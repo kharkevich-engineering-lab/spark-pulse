@@ -44,7 +44,7 @@ from spark_pulse.tools.ssh import (  # noqa: E402
 #: The flags the real client uses, mirrored here so the double transfers the
 #: way production does. ``test_the_rsync_invocation_is_the_one_we_documented``
 #: pins them against :meth:`OpenSSHClient.copy_dir` so this copy cannot drift.
-RSYNC_FLAGS = ["-a", "-W", "--partial"]
+RSYNC_FLAGS = ["-a", "-W", "--partial", "--copy-unsafe-links"]
 
 requires_rsync = pytest.mark.skipif(
     shutil.which("rsync") is None, reason="rsync is not installed"
@@ -311,6 +311,31 @@ class TestTransfer:
         models_tool.replicate_to_nodes(SAMPLE_MODEL, ["n1"], client=nodes)
         snapshot = nodes.node_repo("n1") / "snapshots" / SAMPLE_COMMIT
         for name, data in SAMPLE_FILES.items():
+            assert (snapshot / name).read_bytes() == data
+
+    def test_blobs_kept_in_the_shared_store_arrive_as_files(self, hub, nodes):
+        """A hub that keeps blobs in ``<hub>/blobs`` still replicates whole.
+
+        The entry's own ``blobs/`` then holds links out of the entry, and a
+        copy that kept them as links would deliver a snapshot with nothing
+        behind it.
+        """
+        repo = hub / hub_cache.repo_dir_name(SAMPLE_MODEL)
+        for blob in sorted((repo / "blobs").iterdir()):
+            shared = hub / "blobs" / blob.name[:2] / blob.name
+            shared.parent.mkdir(parents=True, exist_ok=True)
+            blob.rename(shared)
+            blob.symlink_to(Path("..") / ".." / "blobs" / blob.name[:2] / blob.name)
+
+        result = models_tool.replicate_to_nodes(SAMPLE_MODEL, ["n1"], client=nodes)
+        assert result["ok"] is True, result
+
+        node_repo = nodes.node_repo("n1")
+        for blob in (node_repo / "blobs").iterdir():
+            assert blob.is_file() and not blob.is_symlink()
+        snapshot = node_repo / "snapshots" / SAMPLE_COMMIT
+        for name, data in SAMPLE_FILES.items():
+            assert (snapshot / name).is_symlink()
             assert (snapshot / name).read_bytes() == data
 
     def test_all_four_directories_travel_together(self, hub, nodes):
