@@ -58,6 +58,7 @@ from spark_pulse.engines.solo import (
     SoloEngine,
     TrtllmEngine,
 )
+from spark_pulse.engines.tensorfold import TENSORFOLD_STYLE, TensorfoldEngine
 from spark_pulse.engines.vllm import VllmEngine
 
 logger = logging.getLogger(__name__)
@@ -82,6 +83,9 @@ ENGINE_CLASSES: dict[str, type[Engine]] = {
     "trtllm": TrtllmEngine,
     "modular-max": ModularMaxEngine,
     "atlas": AtlasEngine,
+    # One class for both sizes, as for llama.cpp: a variant spans nodes as
+    # ``--tp`` ranks only when its spec declares ``multi_node.style: tensorfold``.
+    "tensorfold": TensorfoldEngine,
 }
 
 #: Every renderer a spec may name with ``runtime.renderer``. The engine's own
@@ -93,7 +97,10 @@ RENDERERS: dict[str, type[Engine]] = {**ENGINE_CLASSES, "solo": SoloEngine}
 
 #: A ``multi_node.style`` that is itself enough to pick the renderer, for a
 #: spec that names neither a known engine nor a renderer.
-STYLE_RENDERERS: dict[str, type[Engine]] = {"llama-rpc": LlamaCppEngine}
+STYLE_RENDERERS: dict[str, type[Engine]] = {
+    "llama-rpc": LlamaCppEngine,
+    TENSORFOLD_STYLE: TensorfoldEngine,
+}
 
 
 def engine_class(spec: EngineSpec) -> type[Engine]:
