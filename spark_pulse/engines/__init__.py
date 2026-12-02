@@ -37,6 +37,7 @@ from spark_pulse.engines.solo import (
     SoloEngine,
     TrtllmEngine,
 )
+from spark_pulse.engines.tensorfold import TensorfoldEngine
 from spark_pulse.engines.vllm import VllmEngine
 
 __all__ = [
@@ -62,6 +63,7 @@ __all__ = [
     "NodeInfo",
     "SglangEngine",
     "SoloEngine",
+    "TensorfoldEngine",
     "Topology",
     "TrtllmEngine",
     "VllmEngine",
