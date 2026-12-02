@@ -714,6 +714,12 @@ class OpenSSHClient(SSHClient):
                 # half-finished multi-gigabyte transfer resumable.
                 "-W",
                 "--partial",
+                # huggingface_hub may keep the large blobs in a store shared by
+                # every repo (<hub>/blobs) and leave links to them in the
+                # entry. Those links point outside the tree being sent, so
+                # send what they point at: the replica is then whole on its
+                # own. Links inside the entry (snapshots -> blobs) stay links.
+                "--copy-unsafe-links",
                 "-e",
                 self._rsync_remote_shell(),
                 f"{local_dir}/",
