@@ -180,8 +180,17 @@ def _deploy_script(docker: Any, rank_plan: state.RankPlan) -> None:
     The copy lands as root (the daemon does the writing), so the mode is set
     to 0755 from root *before* the engine's exec: the launch reads the script
     as the operator, and a 0600 temporary file would be unreadable to it.
+
+    The folder the script goes into is made first, also from root: ``docker
+    cp`` refuses a destination whose parent is missing, and only the engine
+    images built here are known to have it — ``vllm/vllm-openai`` works out of
+    ``/vllm-workspace`` and has no ``/workspace`` at all, so every rank of a
+    deploy on it failed at the copy.
     """
     name = rank_plan.container.name
+    docker.exec_in_container(
+        name, ["mkdir", "-p", os.path.dirname(state.SCRIPT_PATH)], user="root"
+    )
     with tempfile.NamedTemporaryFile(
         "w", suffix=".sh", prefix="spark-pulse-", delete=False
     ) as handle:

@@ -2230,13 +2230,15 @@ class TestSizeOneIsUnchanged:
         native.start(plan, docker=docker, wait=True)
 
         name = plan.container.name
-        # Create the idle container, copy the script in, chmod it, exec it —
-        # the pre-rank sequence, unchanged — and then one more exec per
-        # readiness poll, which is the serve-process liveness probe. It is an
-        # exec rather than anything new because a process inside a container
-        # can only be asked about from inside that container.
+        # Create the idle container, make the folder the script goes into
+        # (an image need not have it), copy the script in, chmod it, exec it —
+        # the pre-rank sequence — and then one more exec per readiness poll,
+        # which is the serve-process liveness probe. It is an exec rather than
+        # anything new because a process inside a container can only be asked
+        # about from inside that container.
         assert journal == [
             ("run_container", "", name),
+            ("exec_in_container", "", name),
             ("copy_to_container", "", name),
             ("exec_in_container", "", name),
             ("exec_in_container", "", name),
@@ -2656,6 +2658,28 @@ class TestStartOrder:
                 user for command, user in container.executed_as if "bash " in command
             )
             assert launch == ""
+
+    def test_the_script_folder_is_made_before_the_script_is_copied(self, native, fleet):
+        """An image need not have the folder the launch script is copied into.
+
+        ``docker cp`` fails on a missing parent, and ``vllm/vllm-openai`` has
+        no ``/workspace``: the deploy died with "could not copy the launch
+        script". So the folder is made first, as root, on every rank.
+        """
+        plan = native.plan(
+            "qwen3-8b-tp3", nodes=NODES, solo=False, deployment_id="dep1"
+        )
+        native.start(plan, services=fleet.services, wait=True)
+
+        folder = os.path.dirname(nr.SCRIPT_PATH)
+        for rank, node in enumerate(NODES):
+            client = fleet.nodes[node].client
+            container = client.containers.get(f"spark-pulse-dep1-r{rank}-g1")
+            commands = [command for command, _ in container.executed_as]
+            assert dict(container.executed_as)[f"mkdir -p {folder}"] == "root"
+            assert commands.index(f"mkdir -p {folder}") < commands.index(
+                f"chmod 0755 {nr.SCRIPT_PATH}"
+            )
 
     def test_each_rank_lands_on_its_own_node(self, native, fleet):
         plan = native.plan(
