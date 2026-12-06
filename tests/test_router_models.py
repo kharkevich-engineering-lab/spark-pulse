@@ -260,17 +260,6 @@ class TestDelete:
         assert "in use" in response.json()["detail"]
 
 
-class TestMcpTools:
-    def test_model_tools_registered(self):
-        from spark_pulse.mcp_http import HANDLERS, TOOLS
-
-        names = {t["name"] for t in TOOLS}
-        assert {"list_models", "download_model", "model_download_status"} <= names
-        assert {"list_models", "download_model", "model_download_status"} <= set(
-            HANDLERS
-        )
-
-
 class TestSseRoute:
     def test_models_stream_registered(self):
         from spark_pulse.sse import router

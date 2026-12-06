@@ -610,5 +610,59 @@
     "results": {
       "error": "llama-benchy is not installed. Install it with: pip install spark-pulse[benchmarking]"
     }
+  },
+  {
+    "benchmark_id": "0bb5c718-71e2-4017-ab98-2f9b743f1995",
+    "deployment_id": "test-deployment",
+    "recipe_id": "",
+    "recipe_name": "",
+    "baseline_id": null,
+    "status": "error",
+    "started_at": "2026-12-06T23:39:19.427237+00:00",
+    "completed_at": "2026-12-06T23:39:19.429348+00:00",
+    "params": {
+      "benchmarks": [
+        "throughput"
+      ]
+    },
+    "results": {
+      "error": "llama-benchy is not installed. Install it with: pip install spark-pulse[benchmarking]"
+    }
+  },
+  {
+    "benchmark_id": "a4a3ae1f-1724-4320-9eae-d1ac85da1283",
+    "deployment_id": "test-deployment",
+    "recipe_id": "",
+    "recipe_name": "",
+    "baseline_id": null,
+    "status": "error",
+    "started_at": "2026-12-06T23:44:13.372512+00:00",
+    "completed_at": "2026-12-06T23:44:13.374725+00:00",
+    "params": {
+      "benchmarks": [
+        "throughput"
+      ]
+    },
+    "results": {
+      "error": "llama-benchy is not installed. Install it with: pip install spark-pulse[benchmarking]"
+    }
+  },
+  {
+    "benchmark_id": "26318ac9-21fd-4753-9d7b-83b946f7f468",
+    "deployment_id": "test-deployment",
+    "recipe_id": "",
+    "recipe_name": "",
+    "baseline_id": null,
+    "status": "error",
+    "started_at": "2026-12-06T23:47:51.083425+00:00",
+    "completed_at": "2026-12-06T23:47:51.085451+00:00",
+    "params": {
+      "benchmarks": [
+        "throughput"
+      ]
+    },
+    "results": {
+      "error": "llama-benchy is not installed. Install it with: pip install spark-pulse[benchmarking]"
+    }
   }
 ]

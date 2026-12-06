@@ -1,13 +1,12 @@
 """FastAPI application factory for Spark Pulse."""
 
 import os
-import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from spark_pulse.agent import runtime as agent_runtime
 from spark_pulse.config import config, assert_safe_startup
@@ -45,7 +44,8 @@ from spark_pulse.tools.oci_registry import (
     stop_background_updater,
 )
 from spark_pulse.version import get_version
-from spark_pulse.mcp_http import handle_mcp, MCP_PATH
+from spark_pulse import mcp_auth
+from spark_pulse.mcp_http import handle_http, MCP_PATH
 
 
 def agent_state_dir() -> Path:
@@ -384,46 +384,46 @@ def create_app() -> FastAPI:
     def version():
         return {"version": get_version()}
 
-    # MCP JSON-RPC endpoint (same port, inherits auth middleware)
+    # MCP over Streamable HTTP (same port, inherits the auth middleware).
     if config.mcp_enabled:
 
-        @app.post(f"/{MCP_PATH}")
+        @app.post(f"/{MCP_PATH}", include_in_schema=False)
         async def mcp_endpoint(request: Request):
-            # `mcp_api_token` was declared in config.yaml and read by nothing,
-            # so an operator who set one got no protection and no sign that
-            # they had not. When it is set it is now required — which is the
-            # only way an MCP client running as a *program* can authenticate,
-            # since it cannot complete an OIDC redirect. Unset keeps the
-            # previous behaviour exactly: the session cookie governs, as it
-            # does for every other route.
-            expected = config.mcp_api_token
-            if expected:
-                offered = request.headers.get("authorization", "")
-                scheme, _, presented = offered.partition(" ")
-                if scheme.lower() != "bearer" or not secrets.compare_digest(
-                    presented.strip(), expected
-                ):
-                    return JSONResponse(
-                        {
-                            "jsonrpc": "2.0",
-                            "error": {"code": -32001, "message": "Unauthorized"},
-                            "id": None,
-                        },
-                        status_code=401,
-                    )
-            try:
-                body = await request.json()
-            except Exception:
+            # `mcp_api_token`, when set, is required here whatever else the
+            # request carries: it is the credential an MCP client running as a
+            # program has, and setting it is the operator saying so. Unset,
+            # the session cookie governs, as it does for every other route.
+            if config.mcp_api_token and not mcp_auth.bearer_matches(request.headers):
                 return JSONResponse(
                     {
                         "jsonrpc": "2.0",
-                        "error": {"code": -32700, "message": "Parse error"},
                         "id": None,
+                        "error": {
+                            "code": -32600,
+                            "message": "Unauthorized: send the mcp_api_token as "
+                            "Authorization: Bearer <token>",
+                        },
                     },
-                    status_code=400,
+                    status_code=401,
+                    headers={"WWW-Authenticate": 'Bearer realm="spark-pulse"'},
                 )
-            result = await handle_mcp(body, headers=request.headers)
-            return JSONResponse(result)
+            status, payload = await handle_http(
+                await request.body(), request.headers, request.app
+            )
+            if payload is None:
+                return Response(status_code=202)
+            return JSONResponse(payload, status_code=status)
+
+        @app.api_route(
+            f"/{MCP_PATH}", methods=["GET", "DELETE"], include_in_schema=False
+        )
+        async def mcp_no_stream():
+            # The standalone GET stream and DELETE of a session belong to the
+            # Streamable HTTP revisions before 2026-07-28. This server mints
+            # no session and opens no stream, and 405 is the answer every
+            # revision names for that — rather than the SPA's index.html,
+            # which a GET here used to get with a 200.
+            return Response(status_code=405, headers={"Allow": "POST"})
 
         print(f"MCP server enabled at /{MCP_PATH}")
 

@@ -266,13 +266,36 @@ class TestServiceStartStop:
 # ── mcp ──────────────────────────────────────────────────────────────────────
 
 
-def test_mcp_hands_control_to_the_stdio_server(runner, monkeypatch):
+def _fake_bridge(monkeypatch):
     fake = types.ModuleType("spark_pulse.mcp_server")
     fake.main = Mock()
     monkeypatch.setitem(sys.modules, "spark_pulse.mcp_server", fake)
+    return fake
+
+
+def test_mcp_bridges_to_this_machine_with_its_own_token(runner, monkeypatch):
+    from spark_pulse.config import config
+
+    fake = _fake_bridge(monkeypatch)
+    monkeypatch.setitem(config._data, "mcp_api_token", "local-token")
+    monkeypatch.delenv("SPARK_PULSE_URL", raising=False)
+    monkeypatch.delenv("SPARK_PULSE_MCP_TOKEN", raising=False)
     result = runner.invoke(main, ["mcp"])
     assert result.exit_code == 0
-    fake.main.assert_called_once_with()
+    fake.main.assert_called_once_with(
+        f"http://127.0.0.1:{config.webui_port}", "local-token"
+    )
+
+
+def test_mcp_bridges_to_a_remote_control_plane(runner, monkeypatch):
+    fake = _fake_bridge(monkeypatch)
+    result = runner.invoke(
+        main,
+        ["mcp"],
+        env={"SPARK_PULSE_URL": "http://spark-01:8100", "SPARK_PULSE_MCP_TOKEN": "t"},
+    )
+    assert result.exit_code == 0
+    fake.main.assert_called_once_with("http://spark-01:8100", "t")
 
 
 # ── recipes validate (the empty-target case) ─────────────────────────────────

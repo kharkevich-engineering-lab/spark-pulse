@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from spark_pulse import sessions
+from spark_pulse import mcp_auth, sessions
 from spark_pulse.config import config
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -316,11 +316,28 @@ class AuthMiddleware(BaseHTTPMiddleware):
         ):
             return await call_next(request)
 
+        # An MCP credential, before the cookie: a tool call's request against
+        # this app's own API (minted per process, see `mcp_auth`), or the
+        # `mcp_api_token` presented at the MCP endpoint. A program cannot
+        # complete an OIDC redirect, so without this a configured token let
+        # nothing in while auth was on.
+        if mcp_auth.is_internal(request.headers) or (
+            path == mcp_auth.mcp_path() and mcp_auth.bearer_matches(request.headers)
+        ):
+            request.state.user = dict(mcp_auth.MCP_PRINCIPAL)
+            return await call_next(request)
+
         # Require session cookie
         token = request.cookies.get("token")
         if not token:
             return JSONResponse(
-                status_code=401, content={"detail": "Not authenticated"}
+                status_code=401,
+                content={"detail": "Not authenticated"},
+                headers=(
+                    {"WWW-Authenticate": 'Bearer realm="spark-pulse"'}
+                    if path == mcp_auth.mcp_path()
+                    else None
+                ),
             )
 
         # The store drops an expired row as it reads it, so "expired" and

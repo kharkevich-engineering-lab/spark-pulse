@@ -84,7 +84,7 @@ image_registry:
 |---|---|---|
 | `mcp_enabled` | `true` | Mounts the MCP JSON-RPC endpoint. |
 | `mcp_path` | `/mcp` | Where it is mounted. |
-| `mcp_api_token` | *(empty)* | Optional token protecting MCP requests. |
+| `mcp_api_token` | *(empty)* | Bearer token `/mcp` requires when set, with auth on or off. See [MCP](mcp.md#authentication). |
 | `auth_enabled` | `false` | Turns on OIDC login and session cookies. |
 | `oidc_provider_url`, `oidc_client_id` | *(empty)* | Your provider. |
 | `oidc_client_secret` | *(empty)* | Stored in `secrets.json`, never returned by the API. |
@@ -98,6 +98,7 @@ image_registry:
 | `SPARK_PULSE_DATABASE_URL` | `database_url` |
 | `SPARK_PULSE_AUTH_ENABLED` | `auth_enabled` |
 | `SPARK_PULSE_MCP_ENABLED` | `mcp_enabled` |
+| `SPARK_PULSE_MCP_API_TOKEN` | `mcp_api_token` |
 | `SPARK_PULSE_BENCHMARKING_ENABLED` | `benchmarking_enabled` |
 | `SIMULATION_MODE` | Runs everything against the simulated cluster. |
 

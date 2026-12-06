@@ -65,8 +65,8 @@ Then open the UI in your browser. The default port is `8100` unless you changed 
 Common runtime commands:
 
 ```bash
-# Start the MCP server for assistants and automation
-spark-pulse mcp
+# Serve MCP on stdio for assistants, bridged to a control plane
+spark-pulse mcp --url http://spark-01:8100 --token "$TOKEN"
 
 # Install and manage the app as a systemd service
 spark-pulse install
@@ -101,7 +101,7 @@ The full table lives in the [configuration reference](https://kharkevich-enginee
 | `cors_allowed_origins` | list | `[]` | Browser origins allowed to call this API. Never `*`. |
 | `mcp_enabled` | bool | `true` | Enable the MCP endpoint. |
 | `mcp_path` | string | `/mcp` | Where it is mounted. |
-| `mcp_api_token` | string | *(empty)* | Optional token protecting MCP requests. |
+| `mcp_api_token` | string | *(empty)* | Bearer token `/mcp` requires when set. |
 | `auth_enabled` | bool | `false` | Enable OIDC authentication. |
 | `oidc_provider_url` | string | *(empty)* | OIDC provider URL. |
 | `oidc_client_id` | string | *(empty)* | OIDC client ID. |
@@ -117,6 +117,7 @@ The following environment variables override their corresponding config keys:
 | `SPARK_PULSE_DATABASE_URL` | `database_url` | Override the database URL. |
 | `SPARK_PULSE_AUTH_ENABLED` | `auth_enabled` | Turn OIDC on or off. |
 | `SPARK_PULSE_MCP_ENABLED` | `mcp_enabled` | Turn the MCP endpoint on or off. |
+| `SPARK_PULSE_MCP_API_TOKEN` | `mcp_api_token` | The bearer token `/mcp` requires. |
 | `SIMULATION_MODE` | — | Run everything against a simulated cluster: no Docker, no GPU. |
 
 ### File Locations

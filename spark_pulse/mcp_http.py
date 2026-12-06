@@ -1,528 +1,451 @@
-"""MCP (Model Context Protocol) HTTP server for spark-pulse.
+"""MCP (Model Context Protocol) over Streamable HTTP, mounted on the app.
 
-Integrated directly into the main FastAPI app at /mcp.
-No separate server — shares the same port and authentication.
+The endpoint lives on the same port as the UI and the REST API and sits
+behind the same middleware. It speaks two eras of the protocol, because
+clients in the wild speak both:
 
-The `spark-pulse mcp` CLI command still uses stdio mode.
+* **Modern** — revision ``2026-07-28`` — is stateless. There is no
+  handshake: every request names its protocol version and the client's
+  capabilities in ``params._meta``, mirrors the version, the method and the
+  tool name into the ``MCP-Protocol-Version``, ``Mcp-Method`` and
+  ``Mcp-Name`` headers (a mismatch is refused, so an intermediary routing on
+  a header cannot be told one thing while the server does another), and
+  ``server/discover`` says what this server is. Every result carries
+  ``resultType`` and the server's identity, and the lists carry caching
+  hints.
+* **Legacy** — ``2025-11-25`` back to ``2024-11-05`` — opens with
+  ``initialize``. Those clients are served statelessly too: this server
+  never mints an ``Mcp-Session-Id``, which every one of those revisions
+  allows, so there is no session to keep.
+
+Every tool is a request against this app's own REST API (``mcp_tools``),
+made in-process over ASGI as the internal caller ``mcp_auth`` recognises.
+So MCP behaviour is REST behaviour, a REST refusal comes back as the tool's
+error with the endpoint's own explanation intact, and nothing depends on
+which port the app happens to listen on.
 """
 
 from __future__ import annotations
 
-import contextvars
+import asyncio
+import base64
+import binascii
 import json
-from typing import Any
+import logging
+from typing import Any, Mapping
 
 import httpx
 
+from spark_pulse import mcp_auth
 from spark_pulse.config import config
+from spark_pulse.mcp_tools import TOOLS, TOOLS_BY_NAME, Tool, validate_arguments
+from spark_pulse.version import get_version
 
-# ── Tool definitions ─────────────────────────────────────────────────────────
-
-TOOLS = [
-    {
-        "name": "list_recipes",
-        "description": (
-            "List all deployment recipes. Each says what it serves (`serves`: "
-            "chat, embedding, image, video or speech; chat when absent)"
-        ),
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "get_recipe",
-        "description": (
-            "Get details of a specific recipe, including what it serves (`serves`)"
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {"name": {"type": "string", "description": "Recipe name"}},
-            "required": ["name"],
-        },
-    },
-    {
-        "name": "create_deployment",
-        "description": "Launch a new deployment",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "recipe_id": {"type": "string", "description": "Recipe name to deploy"},
-                "name": {"type": "string", "description": "Deployment name"},
-                "params": {"type": "object", "description": "Override parameters"},
-            },
-            "required": ["recipe_id", "name"],
-        },
-    },
-    {
-        "name": "list_deployments",
-        "description": (
-            "List all deployments. `serves` is what each run was started as; "
-            "only a chat run can be benchmarked"
-        ),
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "stop_deployment",
-        "description": (
-            "Stop a running deployment, or clear an already-stopped one from "
-            "history. Returns as soon as the intent is recorded; the "
-            "reconciler converges the nodes, and the deployment's `sync` field "
-            "says whether it has settled."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {"id": {"type": "string", "description": "Deployment ID"}},
-            "required": ["id"],
-        },
-    },
-    {
-        "name": "get_deployment_logs",
-        "description": "Get deployment logs",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "id": {"type": "string", "description": "Deployment ID"},
-                "lines": {
-                    "type": "integer",
-                    "description": "Number of lines (default 100)",
-                    "default": 100,
-                },
-            },
-            "required": ["id"],
-        },
-    },
-    {
-        "name": "get_memory",
-        "description": "Get GPU/CPU/disk memory stats",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "list_cache",
-        "description": "List the engine caches on every node",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "clean_cache",
-        "description": "Empty one engine cache on one node",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "node": {
-                    "type": "string",
-                    "description": "Node id, as list_cache reports it",
-                },
-                "name": {
-                    "type": "string",
-                    "description": "Cache name, as list_cache reports it",
-                },
-            },
-            "required": ["node", "name"],
-        },
-    },
-    {
-        "name": "clean_all_caches",
-        "description": "Empty every engine cache on one node except the model cache",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "node": {
-                    "type": "string",
-                    "description": "Node id, as list_cache reports it",
-                },
-            },
-            "required": ["node"],
-        },
-    },
-    {
-        "name": "list_images",
-        "description": (
-            "List the engine image catalogue: which images are present locally, "
-            "their size and engine, and whether a newer digest is available"
-        ),
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "pull_image",
-        "description": "Start an engine image pull job and return the job record",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "ref": {
-                    "type": "string",
-                    "description": "Image reference, e.g. ghcr.io/org/vllm:0.1.0",
-                },
-            },
-            "required": ["ref"],
-        },
-    },
-    {
-        "name": "list_models",
-        "description": "List the model catalogue (cached HF models and local sources)",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "download_model",
-        "description": "Start a model download job and return the job record",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "model": {"type": "string", "description": "HuggingFace model id"},
-                "source": {
-                    "type": "string",
-                    "description": "Model source name (default: first configured)",
-                },
-                "revision": {
-                    "type": "string",
-                    "description": "Model revision (branch, tag or commit sha)",
-                },
-                "allow_patterns": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Optional glob filter for downloaded files",
-                },
-            },
-            "required": ["model"],
-        },
-    },
-    {
-        "name": "model_download_status",
-        "description": "Get one download job by id, or all jobs when id is omitted",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "job_id": {"type": "string", "description": "Download job ID"}
-            },
-        },
-    },
-    {
-        "name": "list_benchmarks",
-        "description": "List all model benchmarks",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "get_benchmark",
-        "description": "Get details of a specific benchmark run",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"id": {"type": "string", "description": "Benchmark ID"}},
-            "required": ["id"],
-        },
-    },
-    {
-        "name": "get_latest_by_recipe",
-        "description": "Get the latest benchmark result for each model/recipe",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "compare_benchmarks",
-        "description": "Compare multiple benchmark runs against each other",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "run_ids": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "List of benchmark IDs to compare",
-                },
-            },
-            "required": ["run_ids"],
-        },
-    },
-    {
-        "name": "list_engines",
-        "description": "List available serving engines with capabilities, image ref and digest",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "render_launch",
-        "description": (
-            "Dry run: render the per-rank launch scripts for a recipe on an engine"
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "recipe_id": {"type": "string", "description": "Recipe id or name"},
-                "engine": {
-                    "type": "string",
-                    "description": (
-                        "Engine override by name; list_engines says which "
-                        "this control plane has"
-                    ),
-                },
-                "variant": {"type": "string", "description": "Engine variant"},
-                "model": {"type": "string", "description": "Model override"},
-                "params": {"type": "object", "description": "Parameter overrides"},
-                "extra_args": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Extra engine args appended to the command",
-                },
-                "nodes": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Node hosts; head first. Empty means solo.",
-                },
-                "solo": {
-                    "type": "boolean",
-                    "description": "Force a single-node render",
-                },
-            },
-            "required": ["recipe_id"],
-        },
-    },
-    {
-        "name": "plan_deployment",
-        "description": (
-            "Dry run a deployment: resolve engine, image, model, mods, port, "
-            "rendered command, container profile and what the run will serve "
-            "without starting anything"
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "recipe_id": {"type": "string", "description": "Recipe id or name"},
-                "engine": {
-                    "type": "string",
-                    "description": (
-                        "Engine override by name; list_engines says which "
-                        "this control plane has"
-                    ),
-                },
-                "variant": {"type": "string", "description": "Engine variant"},
-                "model": {"type": "string", "description": "Model override"},
-                "params": {"type": "object", "description": "Parameter overrides"},
-                "extra_args": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Extra engine args appended to the command",
-                },
-                "nodes": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Node hosts; head first. Empty means solo.",
-                },
-                "allow_missing_model": {
-                    "type": "boolean",
-                    "description": (
-                        "Plan even when the model is not in the local catalogue "
-                        "(default true for a dry run)"
-                    ),
-                },
-            },
-            "required": ["recipe_id"],
-        },
-    },
-]
-
-
-# ── Tool handlers ────────────────────────────────────────────────────────────
-
-
-#: The caller's own credentials, for the duration of one MCP request.
-#:
-#: Every tool is implemented by calling this app's REST API over loopback, so
-#: that MCP behaviour *is* REST behaviour. That call went out anonymous, which
-#: meant every tool answered 401 the moment ``auth_enabled`` was true — the
-#: MCP endpoint inherits the auth middleware, so the caller had been
-#: authenticated and then the work was done as nobody. Carrying the inbound
-#: request's ``Cookie`` and ``Authorization`` across the hop makes the loopback
-#: call the same principal as the request that provoked it, and no more: a
-#: caller the middleware refused never reaches here at all.
-_forwarded_headers: contextvars.ContextVar[dict[str, str]] = contextvars.ContextVar(
-    "mcp_forwarded_headers", default={}
-)
-
-#: Headers worth carrying over the loopback hop. Deliberately short — a
-#: wholesale copy would forward Host, Content-Length and the rest, which
-#: describe the *outer* request and would corrupt the inner one.
-_FORWARDED_HEADER_NAMES = ("cookie", "authorization")
-
-
-def forwarded_headers(headers: Any) -> dict[str, str]:
-    """The subset of ``headers`` an MCP tool call should carry inward."""
-    if not headers:
-        return {}
-    carried = {}
-    for name in _FORWARDED_HEADER_NAMES:
-        value = headers.get(name)
-        if value:
-            carried[name] = value
-    return carried
-
-
-async def _http(
-    method: str, path: str, json_body: dict | None = None, params: dict | None = None
-) -> Any:
-    url = f"http://127.0.0.1:{config.webui_port}/api{path}"
-    headers = _forwarded_headers.get()
-    async with httpx.AsyncClient(timeout=30, headers=headers) as client:
-        if method == "GET":
-            r = await client.get(url, params=params)
-        elif method == "POST":
-            r = await client.post(url, json=json_body)
-        elif method == "DELETE":
-            r = await client.delete(url)
-        else:
-            raise ValueError(f"Unsupported method: {method}")
-        r.raise_for_status()
-        return r.json()
-
-
-HANDLERS: dict[str, Any] = {
-    "list_recipes": lambda args: _http("GET", "/recipes"),
-    "get_recipe": lambda args: _http("GET", f"/recipes/{args['name']}"),
-    "create_deployment": lambda args: _http(
-        "POST",
-        "/deployments",
-        json_body={
-            "recipe_id": args["recipe_id"],
-            "name": args["name"],
-            "params": args.get("params", {}),
-        },
-    ),
-    "list_deployments": lambda args: _http("GET", "/deployments"),
-    "stop_deployment": lambda args: _http("DELETE", f"/deployments/{args['id']}"),
-    "get_deployment_logs": lambda args: _http(
-        "GET",
-        f"/deployments/{args['id']}/logs",
-        params={"lines": args.get("lines", 100)},
-    ),
-    "get_memory": lambda args: _http("GET", "/memory"),
-    "list_cache": lambda args: _http("GET", "/cache"),
-    "clean_cache": lambda args: _http(
-        "POST",
-        "/cache/clean",
-        json_body={"node": args["node"], "name": args["name"]},
-    ),
-    "clean_all_caches": lambda args: _http(
-        "POST", "/cache/clean-all", json_body={"node": args["node"]}
-    ),
-    "list_images": lambda args: _http("GET", "/images"),
-    "pull_image": lambda args: _http(
-        "POST", "/images/pull", json_body={"ref": args["ref"]}
-    ),
-    "list_models": lambda args: _http("GET", "/models"),
-    "download_model": lambda args: _http(
-        "POST",
-        "/models/download",
-        json_body={
-            "model": args["model"],
-            "source": args.get("source"),
-            "revision": args.get("revision"),
-            "allow_patterns": args.get("allow_patterns"),
-        },
-    ),
-    "model_download_status": lambda args: _http(
-        "GET",
-        (
-            f"/models/downloads/{args['job_id']}"
-            if args.get("job_id")
-            else "/models/downloads"
-        ),
-    ),
-    "list_benchmarks": lambda args: _http("GET", "/benchmarks"),
-    "get_benchmark": lambda args: _http("GET", f"/benchmarks/{args['id']}"),
-    "get_latest_by_recipe": lambda args: _http("GET", "/benchmarks/latest-by-recipe"),
-    "compare_benchmarks": lambda args: _http(
-        "POST", "/benchmarks/compare", json_body={"run_ids": args["run_ids"]}
-    ),
-    "list_engines": lambda args: _http("GET", "/engines"),
-    "render_launch": lambda args: _http(
-        "POST",
-        "/engines/render",
-        json_body={
-            "recipe_id": args["recipe_id"],
-            "engine": args.get("engine"),
-            "variant": args.get("variant"),
-            "model": args.get("model"),
-            "params": args.get("params", {}),
-            "extra_args": args.get("extra_args", []),
-            "nodes": args.get("nodes", []),
-            "solo": args.get("solo", False),
-        },
-    ),
-    "plan_deployment": lambda args: _http(
-        "POST",
-        "/deployments/plan",
-        json_body={
-            "recipe_id": args["recipe_id"],
-            "engine": args.get("engine"),
-            "variant": args.get("variant"),
-            "model": args.get("model"),
-            "params": args.get("params", {}),
-            "extra_args": args.get("extra_args", []),
-            "nodes": args.get("nodes", []),
-            "allow_missing_model": args.get("allow_missing_model", True),
-        },
-    ),
-}
-
-
-# ── MCP JSON-RPC endpoint ────────────────────────────────────────────────────
+logger = logging.getLogger(__name__)
 
 MCP_PATH = config.mcp_path.strip("/")
 
+# ── Versions ─────────────────────────────────────────────────────────────────
 
-async def handle_mcp(request_json: dict, *, headers: Any = None) -> dict:
-    """Handle a single MCP JSON-RPC request.
+#: Revisions served statelessly from per-request ``_meta``.
+MODERN_VERSIONS: tuple[str, ...] = ("2026-07-28",)
+#: Revisions that open with ``initialize``, newest first.
+LEGACY_VERSIONS: tuple[str, ...] = (
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+)
+SUPPORTED_VERSIONS: tuple[str, ...] = MODERN_VERSIONS + LEGACY_VERSIONS
+#: What a request with no ``MCP-Protocol-Version`` header is taken to be:
+#: the header arrived in 2025-06-18, and the transport says to assume this.
+HEADERLESS_VERSION = "2025-03-26"
+#: The first revision whose tool results may carry ``structuredContent``.
+_STRUCTURED_SINCE = "2025-06-18"
 
-    ``headers`` are the inbound request's, so a tool call reaches the REST API
-    as the caller that made it rather than anonymously. Optional, because the
-    stdio wrapper has no HTTP request to take them from — and in that mode
-    there is no session to forward.
-    """
-    _forwarded_headers.set(forwarded_headers(headers))
-    method = request_json.get("method", "")
-    params = request_json.get("params", {})
-    req_id = request_json.get("id")
+META_VERSION = "io.modelcontextprotocol/protocolVersion"
+META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
+META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
 
-    if method == "initialize":
-        return {
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "result": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "spark-pulse", "version": "0.1.0"},
-            },
-        }
+# ── Errors ───────────────────────────────────────────────────────────────────
 
-    if method == "notifications/initialized":
-        return {"jsonrpc": "2.0", "result": None}
+PARSE_ERROR = -32700
+INVALID_REQUEST = -32600
+METHOD_NOT_FOUND = -32601
+INVALID_PARAMS = -32602
+INTERNAL_ERROR = -32603
+HEADER_MISMATCH = -32020
+UNSUPPORTED_PROTOCOL_VERSION = -32022
 
-    if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+#: The HTTP status the modern transport gives each error.
+_MODERN_STATUS = {
+    PARSE_ERROR: 400,
+    INVALID_REQUEST: 400,
+    INVALID_PARAMS: 400,
+    HEADER_MISMATCH: 400,
+    UNSUPPORTED_PROTOCOL_VERSION: 400,
+    METHOD_NOT_FOUND: 404,
+    INTERNAL_ERROR: 500,
+}
 
-    if method == "tools/call":
-        tool_name = params.get("name", "")
-        tool_args = params.get("arguments", {})
-        handler = HANDLERS.get(tool_name)
-        if not handler:
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "error": {"code": -32601, "message": f"Unknown tool: {tool_name}"},
-            }
-        try:
-            result = await handler(tool_args)
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(result)}]},
-            }
-        except Exception as e:
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "error": {"code": -32603, "message": str(e)},
-            }
 
-    if method == "resources/list":
-        return {"jsonrpc": "2.0", "id": req_id, "result": {"resources": []}}
+class McpError(Exception):
+    def __init__(self, code: int, message: str, data: Any = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.data = data
 
-    if method == "prompts/list":
-        return {"jsonrpc": "2.0", "id": req_id, "result": {"prompts": []}}
+    def payload(self, req_id: Any) -> dict[str, Any]:
+        error: dict[str, Any] = {"code": self.code, "message": self.message}
+        if self.data is not None:
+            error["data"] = self.data
+        return {"jsonrpc": "2.0", "id": req_id, "error": error}
 
-    return {
-        "jsonrpc": "2.0",
-        "id": req_id,
-        "error": {"code": -32601, "message": f"Unknown method: {method}"},
+
+def _unsupported(requested: Any) -> McpError:
+    return McpError(
+        UNSUPPORTED_PROTOCOL_VERSION,
+        "Unsupported protocol version",
+        {"supported": list(SUPPORTED_VERSIONS), "requested": requested},
+    )
+
+
+# ── What this server is ──────────────────────────────────────────────────────
+
+#: How long a client may treat the tool list as fresh. It changes with an
+#: upgrade and nothing else, and ``listChanged`` is false, so this is the
+#: only refresh signal a client gets.
+TOOLS_TTL_MS = 300_000
+
+CAPABILITIES: dict[str, Any] = {"tools": {"listChanged": False}}
+
+INSTRUCTIONS = (
+    "Spark Pulse runs inference engines on a cluster of NVIDIA DGX Spark nodes. "
+    "A recipe says what to run; a run (deployment) is one started. To deploy: "
+    "list_recipes (check `fit`), plan_deployment to see what would happen, "
+    "run_preflight for a ready/slow/blocked verdict, then create_deployment and "
+    "poll get_deployment until `phase` is running or error (get_deployment_logs "
+    "and get_deployment_events explain an error). A model that is not downloaded "
+    "is refused with `missing_model`: use schedule_deployment, or download_model "
+    "and model_download_status. Multi-node runs take node addresses from "
+    "list_nodes, head first. stop_deployment stops a live run and removes a "
+    "finished one. A refused call returns the REST API's own reason as the "
+    "tool error; read it before retrying."
+)
+
+
+def server_info() -> dict[str, str]:
+    return {"name": "spark-pulse", "title": "Spark Pulse", "version": get_version()}
+
+
+# ── Tool calls ───────────────────────────────────────────────────────────────
+
+#: Calls that outlived their timeout and are finishing in the background —
+#: held so the event loop does not collect them half-done.
+_BACKGROUND: set[asyncio.Task] = set()
+
+
+async def _rest(app: Any, tool: Tool, args: dict[str, Any]) -> httpx.Response:
+    method, path, query, body = tool.request(args)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://spark-pulse.internal",
+        headers=mcp_auth.internal_headers(),
+    ) as client:
+        return await client.request(
+            method,
+            f"/api{path}",
+            params=query or None,
+            json=body if body is not None else None,
+        )
+
+
+def _decode(response: httpx.Response) -> Any:
+    try:
+        return response.json()
+    except ValueError:
+        return response.text
+
+
+def _tool_result(data: Any, *, is_error: bool, structured: bool) -> dict[str, Any]:
+    text = data if isinstance(data, str) else json.dumps(data, default=str)
+    result: dict[str, Any] = {
+        "content": [{"type": "text", "text": text}],
+        "isError": is_error,
     }
+    if structured and not isinstance(data, str):
+        result["structuredContent"] = data
+    return result
+
+
+async def call_tool(app: Any, name: str, args: Any, *, version: str) -> dict[str, Any]:
+    """Run one tool. Raises :class:`McpError` only for an unknown tool.
+
+    Everything else — bad arguments, a refusal from the REST API, a call
+    that outlives its timeout — is a *tool execution* error, returned with
+    ``isError`` so the model reads the reason and can correct itself.
+    """
+    tool = TOOLS_BY_NAME.get(name)
+    if tool is None:
+        raise McpError(INVALID_PARAMS, f"Unknown tool: {name}")
+    args = {} if args is None else args
+    # Modern results may carry any JSON value as structured content; the
+    # revisions that introduced it allowed only an object.
+    modern = version in MODERN_VERSIONS
+    structured_ok = version >= _STRUCTURED_SINCE
+
+    def structured_for(data: Any) -> bool:
+        return structured_ok and (modern or isinstance(data, dict))
+
+    problem = validate_arguments(tool, args)
+    if problem:
+        return _tool_result(
+            f"Invalid arguments: {problem}", is_error=True, structured=False
+        )
+
+    task = asyncio.ensure_future(_rest(app, tool, args))
+    try:
+        # Shielded: a timeout ends the *wait*, not the work. A deploy or an
+        # agent install cancelled halfway would leave the nodes in a state
+        # nobody asked for, so it finishes and the caller is told so.
+        response = await asyncio.wait_for(asyncio.shield(task), tool.timeout)
+    except asyncio.TimeoutError:
+        _BACKGROUND.add(task)
+        task.add_done_callback(_BACKGROUND.discard)
+        logger.warning("MCP tool %s still running after %ss", name, tool.timeout)
+        return _tool_result(
+            f"{name} is still running after {tool.timeout:g}s and is finishing "
+            "in the background. Read the outcome with the matching list or get "
+            "tool rather than calling this again.",
+            is_error=False,
+            structured=False,
+        )
+    except Exception as exc:  # the app raised instead of answering
+        logger.exception("MCP tool %s failed", name)
+        return _tool_result(f"{name} failed: {exc}", is_error=True, structured=False)
+
+    data = _decode(response)
+    if response.status_code >= 400:
+        detail = data.get("detail", data) if isinstance(data, dict) else data
+        logger.info("MCP tool %s refused: %s", name, response.status_code)
+        error = {"status": response.status_code, "detail": detail}
+        return _tool_result(error, is_error=True, structured=structured_for(error))
+    return _tool_result(data, is_error=False, structured=structured_for(data))
+
+
+# ── Requests ─────────────────────────────────────────────────────────────────
+
+
+def _decode_header_value(value: str) -> str | None:
+    """A header value with the transport's Base64 sentinel undone."""
+    if value.startswith("=?base64?") and value.endswith("?="):
+        try:
+            return base64.b64decode(value[9:-2], validate=True).decode("utf-8")
+        except (binascii.Error, UnicodeDecodeError):
+            return None
+    return value
+
+
+def _check_modern_headers(
+    headers: Mapping[str, str], method: str, params: dict, version: str
+) -> None:
+    """The modern transport's header–body agreement, or :class:`McpError`."""
+    header_version = headers.get("mcp-protocol-version")
+    if header_version is None:
+        raise McpError(HEADER_MISMATCH, "Missing MCP-Protocol-Version header")
+    if header_version != version:
+        raise McpError(
+            HEADER_MISMATCH,
+            f"Header mismatch: MCP-Protocol-Version '{header_version}' does not "
+            f"match _meta protocolVersion '{version}'",
+        )
+    header_method = headers.get("mcp-method")
+    if header_method is None:
+        raise McpError(HEADER_MISMATCH, "Missing Mcp-Method header")
+    if header_method != method:
+        raise McpError(
+            HEADER_MISMATCH,
+            f"Header mismatch: Mcp-Method '{header_method}' does not match "
+            f"body method '{method}'",
+        )
+    name_field = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}
+    if method in name_field:
+        raw = headers.get("mcp-name")
+        if raw is None:
+            raise McpError(HEADER_MISMATCH, "Missing Mcp-Name header")
+        expected = params.get(name_field[method])
+        decoded = _decode_header_value(raw)
+        if decoded != expected:
+            raise McpError(
+                HEADER_MISMATCH,
+                f"Header mismatch: Mcp-Name '{raw}' does not match body value "
+                f"'{expected}'",
+            )
+
+
+def _era(
+    method: str, params: dict, headers: Mapping[str, str] | None
+) -> tuple[bool, str]:
+    """``(modern, version)`` for one request, or :class:`McpError`.
+
+    ``headers`` is ``None`` when there is no HTTP layer (a direct call), in
+    which case there is nothing to cross-check.
+    """
+    meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+    meta_version = meta.get(META_VERSION)
+    if method == "initialize":
+        return False, ""  # the handshake negotiates its own version
+    if meta_version is not None:
+        if meta_version not in MODERN_VERSIONS:
+            raise _unsupported(meta_version)
+        if headers is not None:
+            _check_modern_headers(headers, method, params, meta_version)
+        if not isinstance(meta.get(META_CAPABILITIES), dict):
+            raise McpError(
+                INVALID_PARAMS, f"Missing required _meta field: {META_CAPABILITIES}"
+            )
+        return True, meta_version
+    header_version = headers.get("mcp-protocol-version") if headers else None
+    if header_version is None:
+        return False, HEADERLESS_VERSION
+    if header_version in LEGACY_VERSIONS:
+        return False, header_version
+    if header_version in MODERN_VERSIONS:
+        raise McpError(INVALID_PARAMS, f"Missing required _meta field: {META_VERSION}")
+    raise _unsupported(header_version)
+
+
+def _initialize(params: dict) -> dict[str, Any]:
+    requested = params.get("protocolVersion")
+    version = requested if requested in LEGACY_VERSIONS else LEGACY_VERSIONS[0]
+    return {
+        "protocolVersion": version,
+        "capabilities": CAPABILITIES,
+        "serverInfo": server_info(),
+        "instructions": INSTRUCTIONS,
+    }
+
+
+async def _dispatch(
+    method: str, params: dict, *, modern: bool, version: str, app: Any
+) -> dict[str, Any]:
+    cacheable = {"ttlMs": TOOLS_TTL_MS, "cacheScope": "public"} if modern else {}
+    if method == "initialize" and not modern:
+        return _initialize(params)
+    if method == "ping" and not modern:
+        return {}
+    if method == "server/discover":
+        return {
+            "supportedVersions": list(SUPPORTED_VERSIONS),
+            "capabilities": CAPABILITIES,
+            "instructions": INSTRUCTIONS,
+            "ttlMs": TOOLS_TTL_MS,
+            "cacheScope": "public",
+        }
+    if method == "tools/list":
+        # One page. A cursor can only have come from somewhere else.
+        if params.get("cursor") is not None:
+            raise McpError(INVALID_PARAMS, "Invalid cursor")
+        return {"tools": [tool.definition() for tool in TOOLS], **cacheable}
+    if method == "tools/call":
+        name = params.get("name")
+        if not isinstance(name, str):
+            raise McpError(INVALID_PARAMS, "tools/call needs a tool name")
+        return await call_tool(app, name, params.get("arguments"), version=version)
+    # No resources or prompts are offered, and no capability says otherwise;
+    # an empty answer still beats an error to a client that asks anyway.
+    if method in ("resources/list", "resources/templates/list", "prompts/list"):
+        key = {
+            "resources/list": "resources",
+            "resources/templates/list": "resourceTemplates",
+            "prompts/list": "prompts",
+        }[method]
+        return {key: [], **cacheable}
+    raise McpError(METHOD_NOT_FOUND, f"Method not found: {method}")
+
+
+async def handle_message(
+    message: Any, *, headers: Mapping[str, str] | None = None, app: Any = None
+) -> tuple[int, dict[str, Any] | None]:
+    """Serve one JSON-RPC message: ``(http_status, body)``.
+
+    ``body`` is ``None`` for a notification or a response, which the
+    transport acknowledges with ``202`` and nothing else.
+    """
+    if app is None:
+        from spark_pulse.app import app as default_app
+
+        app = default_app
+    if not isinstance(message, dict):
+        return 400, McpError(INVALID_REQUEST, "Invalid Request").payload(None)
+    req_id = message.get("id")
+    method = message.get("method")
+    if method is None and ("result" in message or "error" in message):
+        return 202, None  # a response; this server never asks for one
+    if "id" not in message:
+        return 202, None  # a notification: initialized, cancelled, …
+    modern = False
+    try:
+        if req_id is None or not isinstance(method, str):
+            raise McpError(INVALID_REQUEST, "Invalid Request")
+        params = message.get("params") or {}
+        if not isinstance(params, dict):
+            raise McpError(INVALID_PARAMS, "params must be an object")
+        modern, version = _era(method, params, headers)
+        result = await _dispatch(
+            method, params, modern=modern, version=version, app=app
+        )
+    except McpError as exc:
+        status = (
+            _MODERN_STATUS.get(exc.code, 400)
+            if modern or _is_modern_error(exc)
+            else 200
+        )
+        return status, exc.payload(req_id)
+    if modern:
+        result = {
+            "resultType": "complete",
+            **result,
+            "_meta": {**result.get("_meta", {}), META_SERVER_INFO: server_info()},
+        }
+    elif method == "server/discover":
+        result = {
+            "resultType": "complete",
+            **result,
+            "_meta": {META_SERVER_INFO: server_info()},
+        }
+    return 200, {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+
+def _is_modern_error(exc: McpError) -> bool:
+    """Errors only a modern exchange produces, answered with the modern status
+    even when the request never got as far as being recognised as modern."""
+    return exc.code in (HEADER_MISMATCH, UNSUPPORTED_PROTOCOL_VERSION) or (
+        exc.code == INVALID_PARAMS and "_meta" in exc.message
+    )
+
+
+async def handle_http(
+    raw: bytes, headers: Mapping[str, str], app: Any
+) -> tuple[int, Any]:
+    """Serve one POST body: ``(http_status, body or None)``."""
+    lowered = {k.lower(): v for k, v in headers.items()}
+    try:
+        message = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return 400, McpError(PARSE_ERROR, "Parse error").payload(None)
+    if isinstance(message, list):
+        # Batches existed in 2025-03-26 only; a modern client never sends one.
+        if lowered.get("mcp-protocol-version") in MODERN_VERSIONS or not message:
+            return 400, McpError(
+                INVALID_REQUEST, "Batch requests are not supported"
+            ).payload(None)
+        replies = []
+        for item in message:
+            _status, reply = await handle_message(item, headers=lowered, app=app)
+            if reply is not None:
+                replies.append(reply)
+        return (200, replies) if replies else (202, None)
+    return await handle_message(message, headers=lowered, app=app)

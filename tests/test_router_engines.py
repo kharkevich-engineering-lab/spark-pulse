@@ -246,12 +246,3 @@ class TestSettingsExposure:
         assert data["default_engine"] == "vllm"
         assert isinstance(data["engine_indexes"], list)
         assert data["engines"]["sglang"]["enabled"] is True
-
-
-class TestMcpTools:
-    def test_engine_tools_are_registered(self):
-        from spark_pulse.mcp_http import HANDLERS, TOOLS
-
-        names = {t["name"] for t in TOOLS}
-        assert {"list_engines", "render_launch"} <= names
-        assert {"list_engines", "render_launch"} <= set(HANDLERS)

@@ -10,14 +10,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import SettingsMcp from "@/components/SettingsMcp";
+import SettingsMcp, { type McpTool } from "@/components/SettingsMcp";
 
 /** jsdom serves this suite from http://localhost:3000, and the backend says
  *  8100 — so these tests are looking at the dev server, which is the case an
  *  operator gets wrong by copying the browser's own origin. */
 const ENDPOINT = "http://localhost:8100/mcp";
 
-function stubTools(tools: { name: string; description?: string }[]) {
+function stubTools(tools: McpTool[]) {
   vi.stubGlobal(
     "fetch",
     vi.fn().mockResolvedValue({
@@ -37,8 +37,39 @@ describe("SettingsMcp when the endpoint is mounted", () => {
     render(<SettingsMcp enabled port={8100} />);
 
     expect(await screen.findByText("Active")).toBeInTheDocument();
-    expect(screen.getByText("HTTP (JSON-RPC 2.0)")).toBeInTheDocument();
+    expect(screen.getByText("Streamable HTTP · MCP 2026-07-28 and 2025")).toBeInTheDocument();
     expect(screen.getByText(ENDPOINT)).toBeInTheDocument();
+  });
+
+  /** The page asks the way a 2026-07-28 client does — version and
+   *  capabilities in `_meta`, mirrored into the headers the server checks —
+   *  so a server that refuses modern requests would show up here first. */
+  it("asks for the tools as a modern client", async () => {
+    render(<SettingsMcp enabled port={8100} />);
+    await screen.findByText("get_memory");
+
+    const [url, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(ENDPOINT);
+    const headers = init.headers as Record<string, string>;
+    expect(headers["MCP-Protocol-Version"]).toBe("2026-07-28");
+    expect(headers["Mcp-Method"]).toBe("tools/list");
+    const body = JSON.parse(init.body as string);
+    expect(body.params._meta["io.modelcontextprotocol/protocolVersion"]).toBe("2026-07-28");
+    expect(body.params._meta["io.modelcontextprotocol/clientCapabilities"]).toEqual({});
+  });
+
+  it("marks read-only and destructive tools", async () => {
+    stubTools([
+      { name: "list_recipes", annotations: { readOnlyHint: true } },
+      { name: "stop_deployment", annotations: { readOnlyHint: false, destructiveHint: true } },
+      { name: "create_deployment", annotations: { readOnlyHint: false, destructiveHint: false } },
+    ]);
+    render(<SettingsMcp enabled port={8100} />);
+    await screen.findByText("list_recipes");
+
+    expect(screen.getByText("read-only")).toBeInTheDocument();
+    expect(screen.getByText("destructive")).toBeInTheDocument();
+    expect(screen.getAllByText(/read-only|destructive/)).toHaveLength(2);
   });
 
   it("keeps the setup guides collapsed until one is asked for", async () => {
@@ -46,11 +77,11 @@ describe("SettingsMcp when the endpoint is mounted", () => {
     render(<SettingsMcp enabled port={8100} />);
     await screen.findByText("Active");
 
-    expect(screen.queryByText("claude_desktop_config.json", { selector: "span" })).toBeNull();
+    expect(screen.queryByText("mcp.json", { selector: "span" })).toBeNull();
 
-    await user.click(screen.getByRole("button", { name: /Claude Desktop/ }));
+    await user.click(screen.getByRole("button", { name: /remote HTTP/ }));
 
-    expect(screen.getByText("claude_desktop_config.json", { selector: "span" })).toBeInTheDocument();
+    expect(screen.getByText("mcp.json", { selector: "span" })).toBeInTheDocument();
     // The snippet carries the endpoint the tab just derived, not a placeholder.
     expect(screen.getByText(new RegExp(`"${ENDPOINT}"`))).toBeInTheDocument();
   });
@@ -60,13 +91,25 @@ describe("SettingsMcp when the endpoint is mounted", () => {
     render(<SettingsMcp enabled port={8100} />);
     await screen.findByText("Active");
 
-    const guide = screen.getByRole("button", { name: /Claude Desktop/ });
+    const guide = screen.getByRole("button", { name: /remote HTTP/ });
     await user.click(guide);
     expect(guide).toHaveAttribute("aria-expanded", "true");
 
     await user.click(guide);
     expect(guide).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByText("claude_desktop_config.json", { selector: "span" })).toBeNull();
+    expect(screen.queryByText("mcp.json", { selector: "span" })).toBeNull();
+  });
+
+  it("gives Claude Code the endpoint and the token header", async () => {
+    const user = userEvent.setup();
+    render(<SettingsMcp enabled port={8100} />);
+    await screen.findByText("Active");
+
+    await user.click(screen.getByRole("button", { name: /^Claude Code/ }));
+
+    expect(
+      screen.getByText(new RegExp(`claude mcp add --transport http spark-pulse ${ENDPOINT}`)),
+    ).toBeInTheDocument();
   });
 
   /** A config snippet that cannot be copied is a config snippet that gets
@@ -80,31 +123,26 @@ describe("SettingsMcp when the endpoint is mounted", () => {
     await screen.findByText("Active");
     await user.click(screen.getByRole("button", { name: /curl — quick test/ }));
 
-    const block = screen.getByText("list tools").closest("div")!.parentElement!;
+    const block = screen.getByText("discover the server").closest("div")!.parentElement!;
     await user.click(within(block).getByRole("button", { name: /copy/i }));
 
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining(ENDPOINT));
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("server/discover"));
     expect(await screen.findByText("Copied")).toBeInTheDocument();
   });
 
-  it("offers the stdio route for a client that spawns a process", async () => {
+  /** The stdio bridge reaches the control plane over the network, so the
+   *  snippet names the backend's origin and the token rather than assuming
+   *  the client runs on the control node. */
+  it("offers the stdio bridge pointed at this control plane", async () => {
     const user = userEvent.setup();
     render(<SettingsMcp enabled port={8100} />);
     await screen.findByText("Active");
 
-    await user.click(screen.getByRole("button", { name: /Cursor/ }));
+    await user.click(screen.getByRole("button", { name: /stdio/ }));
 
-    expect(screen.getByText("spark-pulse mcp")).toBeInTheDocument();
-  });
-
-  it("offers a Python client that lists the same tools", async () => {
-    const user = userEvent.setup();
-    render(<SettingsMcp enabled port={8100} />);
-    await screen.findByText("Active");
-
-    await user.click(screen.getByRole("button", { name: /Python client/ }));
-
-    expect(screen.getByText(/await client.list_tools\(\)/)).toBeInTheDocument();
+    expect(screen.getByText(/"SPARK_PULSE_URL": "http:\/\/localhost:8100"/)).toBeInTheDocument();
+    expect(screen.getByText(/SPARK_PULSE_MCP_TOKEN/)).toBeInTheDocument();
   });
 });
 
@@ -131,8 +169,8 @@ describe("SettingsMcp when the endpoint is not mounted", () => {
 
     // And nothing that looks like something a client could connect to.
     expect(screen.queryByText(ENDPOINT)).toBeNull();
-    expect(screen.queryByText("HTTP (JSON-RPC 2.0)")).toBeNull();
-    expect(screen.queryByRole("button", { name: /Claude Desktop/ })).toBeNull();
+    expect(screen.queryByText(/Streamable HTTP/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Claude Code/ })).toBeNull();
   });
 
   /** The tools are still worth documenting — they are what turning it on would

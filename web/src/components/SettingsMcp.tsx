@@ -34,10 +34,15 @@ import SettingsSection from "@/components/SettingsSection";
  *  the dev server; anything else serving this SPA is the backend. */
 const VITE_DEV_PORTS = new Set(["3000", "5173"]);
 
+/** The protocol revision this page speaks, and the newest the server does. */
+export const MCP_PROTOCOL_VERSION = "2026-07-28";
+
 /** One tool, as `tools/list` reports it. */
 export interface McpTool {
   name: string;
+  title?: string;
   description?: string;
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
 }
 
 /** Ask the MCP endpoint for its own tool list.
@@ -45,14 +50,32 @@ export interface McpTool {
  * Not through `lib/api.ts`: that wrapper prefixes `/api` and this is the
  * JSON-RPC endpoint mounted beside it. `origin` is the *backend's* — the same
  * one the snippets carry — so this works from the dev server too, which the
- * default CORS list already allows.
+ * default CORS list already allows. It is a 2026-07-28 request: the version
+ * and capabilities in `_meta`, mirrored into the headers the server checks —
+ * exactly what a modern client sends.
  */
 export async function fetchMcpTools(origin: string, signal?: AbortSignal): Promise<McpTool[]> {
   const res = await fetch(`${origin}/mcp`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
+      "Mcp-Method": "tools/list",
+    },
     credentials: "include",
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/list",
+      params: {
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
+          "io.modelcontextprotocol/clientCapabilities": {},
+          "io.modelcontextprotocol/clientInfo": { name: "spark-pulse-ui", version: "1" },
+        },
+      },
+    }),
     signal,
   });
   if (!res.ok) throw new Error(`MCP ${res.status}`);
@@ -227,7 +250,18 @@ export default function SettingsMcp({ enabled, port }: SettingsMcpProps) {
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
             {(tools ?? []).map((tool) => (
               <div key={tool.name} className="rounded-md border border-line bg-surface p-4">
-                <p className="mb-1 font-mono text-[13px] text-blue2">{tool.name}</p>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <p className="truncate font-mono text-[13px] text-blue2">{tool.name}</p>
+                  {tool.annotations?.readOnlyHint ? (
+                    <span className="shrink-0 rounded-full border border-line px-2 py-0.5 text-[11.5px] text-muted">
+                      {t("mcp.readOnly")}
+                    </span>
+                  ) : tool.annotations?.destructiveHint ? (
+                    <span className="shrink-0 rounded-full bg-bad/15 px-2 py-0.5 text-[11.5px] text-bad">
+                      {t("mcp.destructive")}
+                    </span>
+                  ) : null}
+                </div>
                 <p className="text-[13px] leading-snug text-muted">{tool.description}</p>
               </div>
             ))}
@@ -240,60 +274,70 @@ export default function SettingsMcp({ enabled, port }: SettingsMcpProps) {
       {enabled && (
         <SettingsSection title={t("mcp.guides")} hint={t("settingsPage.guidesHint")}>
           <div className="space-y-2">
-            <SetupSection title={t("mcp.claudeDesktop")}>
-              <p className="text-[13px] text-muted">
-                {t("mcp.claudeDesktopBody")} <Code>claude_desktop_config.json</Code>
-              </p>
+            <SetupSection title={t("mcp.claudeCode")}>
+              <p className="text-[13px] text-muted">{t("mcp.claudeCodeBody")}</p>
               <CodeBlock
-                label="claude_desktop_config.json"
+                label={t("settingsPage.addServerLabel")}
+                code={`claude mcp add --transport http spark-pulse ${endpoint} \\
+  --header "Authorization: Bearer YOUR_TOKEN"`}
+              />
+            </SetupSection>
+
+            <SetupSection title={t("mcp.remote")}>
+              <p className="text-[13px] text-muted">{t("mcp.remoteBody")}</p>
+              <CodeBlock
+                label="mcp.json"
                 code={`{
   "mcpServers": {
     "spark-pulse": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "@modelcontextprotocol/server-http",
-        "--url",
-        "${endpoint}",
-        "--headers",
-        "{\\"Authorization\\": \\"Bearer YOUR_TOKEN\\"}"
-      ]
+      "url": "${endpoint}",
+      "headers": { "Authorization": "Bearer YOUR_TOKEN" }
     }
   }
 }`}
               />
             </SetupSection>
 
-            <SetupSection title={t("mcp.cursor")}>
-              <p className="text-[13px] text-muted">{t("mcp.cursorBody")}</p>
-              <CodeBlock label={t("settingsPage.installLabel")} code={"pip install -e '.[mcp]'"} />
-              <CodeBlock label={t("settingsPage.stdioLabel")} code={"spark-pulse mcp"} />
-            </SetupSection>
-
-            <SetupSection title={t("mcp.python")}>
+            <SetupSection title={t("mcp.stdio")}>
+              <p className="text-[13px] text-muted">
+                {t("mcp.stdioBody")} <Code>claude_desktop_config.json</Code>
+              </p>
               <CodeBlock
-                label="python"
-                code={`from mcp import Client
-
-async with Client("${endpoint}") as client:
-    tools = await client.list_tools()
-    for t in tools:
-        print(t.name)`}
+                label="claude_desktop_config.json"
+                code={`{
+  "mcpServers": {
+    "spark-pulse": {
+      "command": "spark-pulse",
+      "args": ["mcp"],
+      "env": {
+        "SPARK_PULSE_URL": "${backendOrigin}",
+        "SPARK_PULSE_MCP_TOKEN": "YOUR_TOKEN"
+      }
+    }
+  }
+}`}
               />
             </SetupSection>
 
             <SetupSection title={t("mcp.curl")}>
               <CodeBlock
-                label={t("settingsPage.listToolsLabel")}
+                label={t("settingsPage.discoverLabel")}
                 code={`curl -X POST ${endpoint} \\
   -H "Content-Type: application/json" \\
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'`}
+  -H "Accept: application/json, text/event-stream" \\
+  -H "MCP-Protocol-Version: ${MCP_PROTOCOL_VERSION}" \\
+  -H "Mcp-Method: server/discover" \\
+  -d '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"${MCP_PROTOCOL_VERSION}","io.modelcontextprotocol/clientCapabilities":{}}}}'`}
               />
               <CodeBlock
                 label={t("settingsPage.callToolLabel")}
                 code={`curl -X POST ${endpoint} \\
   -H "Content-Type: application/json" \\
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_memory","arguments":{}}}'`}
+  -H "Accept: application/json, text/event-stream" \\
+  -H "MCP-Protocol-Version: ${MCP_PROTOCOL_VERSION}" \\
+  -H "Mcp-Method: tools/call" \\
+  -H "Mcp-Name: get_memory" \\
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_memory","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"${MCP_PROTOCOL_VERSION}","io.modelcontextprotocol/clientCapabilities":{}}}}'`}
               />
             </SetupSection>
           </div>
