@@ -88,7 +88,7 @@ test("lists the mods the API serves", async ({ page, request }) => {
 
   // Mods have their own page now, not a tab on Recipes.
   await gotoPage(page, "/mods");
-  await expect(page.getByRole("heading", { name: "Mods.", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Mods", exact: true })).toBeVisible();
 
   if (mods.length === 0) {
     await expect(page.getByText("No mods found")).toBeVisible();

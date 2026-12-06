@@ -63,6 +63,7 @@ import {
   Toolbar,
   Tr,
   matchesQuery,
+  Skeleton,
 } from "@/ui";
 import type { AlertTone } from "@/ui";
 import type { EngineSummary, ImageEntry, ImagePresence, ImagePullJob } from "@/lib/types";
@@ -611,9 +612,7 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
         </Toolbar>
 
         {loading && (
-          <div className="flex justify-center py-16">
-            <Spinner size="lg" label={t("common.loading")} />
-          </div>
+          <Skeleton variant="table" label={t("common.loading")} />
         )}
         <ErrorLine>{error}</ErrorLine>
 

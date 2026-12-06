@@ -6,7 +6,7 @@ import { tightHere, wontRunHere } from "@/lib/types";
 import type { Deployment, OciCollectionApplyResult, OciCollectionState, OciRecipeState, RecipeDetail, RecipeCustomization, RecipeSummary, CustomRecipeInfo, PreflightReport } from "@/lib/types";
 import { useQuery } from "@/hooks/useQuery";
 import { useDeployments } from "@/hooks/useDeployments";
-import { AlertModal, Button, ConfirmModal, EmptyRow, ErrorLine, IconButton, Modal, SearchInput, Section, Select, Spinner, Table, Tabs, Td, Th, THead, Toolbar, Tr, matchesQuery } from "@/ui";
+import { AlertModal, Button, ConfirmModal, EmptyRow, ErrorLine, IconButton, Modal, SearchInput, Section, Select, Spinner, Table, Tabs, Td, Th, THead, Toolbar, Tr, matchesQuery, Skeleton } from "@/ui";
 import type { AlertTone } from "@/ui";
 import PreflightPanel from "@/components/PreflightPanel";
 import { ChevronDown, Download, Pencil, Plus, RefreshCw, Rocket, Trash2 } from "lucide-react";
@@ -248,6 +248,15 @@ export default function RecipesPage() {
   // The button counts the recipes that are plainly behind; one edited here is
   // sent along too and skipped by the server, which the outcome says.
   const updatable = useMemo(() => rows.filter((row) => row.library === "update"), [rows]);
+  // The header counts what the filters count — "9 installed · 7 available" —
+  // never a third number that matches neither tab.
+  const headerCounts = useMemo(
+    () => ({
+      installed: rows.filter((row) => matchesFilter(row.library, "on_nodes")).length,
+      available: rows.filter((row) => matchesFilter(row.library, "available")).length,
+    }),
+    [rows],
+  );
   const anyClusterBlocked = unavailable.some(r => r.cluster_only && !clusterAvailable);
 
 
@@ -568,7 +577,7 @@ export default function RecipesPage() {
     <div>
       <LibraryKindPage
         title={t("recipes.heading")}
-        description={recipes ? plural("recipes.meta", recipes.length) : undefined}
+        description={recipes ? t("recipes.metaSplit", headerCounts) : undefined}
         action={{ label: t("recipes.newRecipe"), icon: Plus, onClick: () => setShowNewRecipe(true) }}
         sourcesAction={{ label: t("library.addSource"), icon: Plus, onClick: () => setAddingSource(true) }}
         sourcesCount={2 + (registriesQuery.data?.length ?? 0)}
@@ -584,6 +593,7 @@ export default function RecipesPage() {
           tabs={filterTabs}
         />
         <Select
+          className="py-0! min-[600px]:w-[170px]!"
           aria-label={t("recipes.sourceLabel")}
           value={source}
           onChange={(e) => chooseSource(e.target.value)}
@@ -594,16 +604,14 @@ export default function RecipesPage() {
           <option value="custom">{`${t("recipes.sourceCustom")} (${sourceCounts.custom})`}</option>
         </Select>
         {updatable.length > 0 && (
-          <Button size="sm" icon={RefreshCw} loading={bulk} disabled={bulk} onClick={() => void updateAll()}>
+          <Button className="ml-auto" icon={RefreshCw} loading={bulk} disabled={bulk} onClick={() => void updateAll()}>
             {t("collection.updateAll", { count: updatable.length })}
           </Button>
         )}
       </Toolbar>
 
       {recipesLoading && (
-        <div className="flex justify-center py-20">
-          <Spinner size="lg" label={t("common.loading")} />
-        </div>
+        <Skeleton variant="cards" label={t("common.loading")} />
       )}
       {isError && !recipesLoading && <ErrorLine>{recipesError}</ErrorLine>}
 

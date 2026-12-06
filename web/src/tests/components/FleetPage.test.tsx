@@ -97,7 +97,7 @@ describe("FleetPage", () => {
     expect(await screen.findByTestId("node-registry")).toBeInTheDocument();
     expect(screen.getByTestId("fabric-card")).toBeInTheDocument();
     expect(screen.getByTestId("network-discovery")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Nodes.");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Nodes");
     expect(screen.queryByRole("tab")).toBeNull();
   });
 

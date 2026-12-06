@@ -67,6 +67,14 @@ interface HealthHistoryChartProps {
 const MIN_SAMPLES = 2;
 
 /**
+ * The fewest samples the chart *shows* as a line. Two points are honest but
+ * say nothing — a flat stroke across the panel captioned "over the last 1 s",
+ * which reads as a broken chart. Four is fifteen seconds of the five-second
+ * stream: a shape, not a segment. Until then the panel says it is collecting.
+ */
+export const DRAW_MIN_SAMPLES = 4;
+
+/**
  * How many times the usual interval a silence must exceed before it counts as
  * a gap rather than a slow tick. Three is loose enough that one dropped frame
  * is still a line, and tight enough that an `EventSource` reconnect is not.
@@ -246,13 +254,15 @@ export function HealthHistoryChart({
   tall = false,
 }: HealthHistoryChartProps) {
   const { t, plural } = useI18n();
-  const drawable = series.filter((s) => s.samples.length >= MIN_SAMPLES);
+  const drawable = series.filter((s) => s.samples.length >= DRAW_MIN_SAMPLES);
   const collected = series.reduce((most, s) => Math.max(most, s.samples.length), 0);
 
   if (drawable.length === 0 && bare) {
     return (
       <p className={`text-[12.5px] text-muted ${className}`}>
-        {collected === 0 ? t("health.nothingYet") : plural("health.samplesSoFar", collected)}
+        {collected === 0
+          ? t("health.nothingYet")
+          : plural("health.samplesSoFar", collected, { needed: DRAW_MIN_SAMPLES })}
       </p>
     );
   }
@@ -266,11 +276,11 @@ export function HealthHistoryChart({
           <path d="M3 3v18h18" strokeLinecap="round" strokeLinejoin="round" />
           <path d="M7 16l4-8 4 4 4-6" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
-        <span className="text-sm text-text-muted">{t("health.notEnoughHistory")}</span>
+        <span className="text-sm text-text-muted">{t(collected === 0 ? "health.notEnoughHistory" : "health.collecting")}</span>
         <span className="text-[13px] text-muted mt-1">
           {collected === 0
             ? t("health.nothingYet")
-            : plural("health.samplesSoFar", collected)}
+            : plural("health.samplesSoFar", collected, { needed: DRAW_MIN_SAMPLES })}
         </span>
       </div>
     );

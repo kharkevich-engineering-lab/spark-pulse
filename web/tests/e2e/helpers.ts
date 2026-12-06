@@ -31,14 +31,14 @@ export interface Deployment {
  * this fixed list — `expectedNavLabels` adds it from the config.
  */
 export const NAV_GROUPS = [
-  { href: "/", label: "Overview", heading: "Overview." },
-  { href: "/jobs", label: "Runs", heading: "Runs." },
-  { href: "/cluster", label: "Nodes", heading: "Nodes." },
-  { href: "/recipes", label: "Recipes", heading: "Recipes." },
-  { href: "/models", label: "Models", heading: "Models." },
-  { href: "/engines", label: "Engines", heading: "Engines." },
-  { href: "/mods", label: "Mods", heading: "Mods." },
-  { href: "/settings", label: "Settings", heading: "Settings." },
+  { href: "/", label: "Overview", heading: "Overview" },
+  { href: "/jobs", label: "Runs", heading: "Runs" },
+  { href: "/cluster", label: "Nodes", heading: "Nodes" },
+  { href: "/recipes", label: "Recipes", heading: "Recipes" },
+  { href: "/models", label: "Models", heading: "Models" },
+  { href: "/engines", label: "Engines", heading: "Engines" },
+  { href: "/mods", label: "Mods", heading: "Mods" },
+  { href: "/settings", label: "Settings", heading: "Settings" },
 ] as const;
 
 /** The labels the sidebar should carry, given whether benchmarking is on. */
@@ -211,5 +211,5 @@ export async function openRun(page: Page, id: string): Promise<Locator> {
 /** Back from a run's page to the list. */
 export async function backToRuns(page: Page): Promise<void> {
   await page.getByRole("main").getByRole("link", { name: "Runs", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Runs.", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Runs", exact: true })).toBeVisible();
 }

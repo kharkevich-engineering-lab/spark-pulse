@@ -147,7 +147,9 @@ describe("NodeLive pieces", () => {
     });
     const samples = [
       { t: 0, value: 1 },
-      { t: 5000, value: 3 },
+      { t: 5000, value: 2 },
+      { t: 10000, value: 2 },
+      { t: 15000, value: 3 },
     ];
     render(
       <NodeCharts stats={one} history={{ "n|u": [{ label: "GPU utilization", unit: "%", color: "red", samples }] }} />,

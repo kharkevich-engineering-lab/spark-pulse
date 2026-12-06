@@ -44,8 +44,10 @@ describe("HealthHistoryChart", () => {
   it("refuses to draw a line through a single reading, and says how many it has", () => {
     render(<HealthHistoryChart series={[utilization([42])]} />);
 
-    expect(screen.getByText("Not enough history yet")).toBeInTheDocument();
-    expect(screen.getByText("1 sample so far — two are needed to draw a line.")).toBeInTheDocument();
+    expect(screen.getByText("Collecting…")).toBeInTheDocument();
+    expect(
+      screen.getByText("1 of 4 samples so far; the line starts once there is a shape to show."),
+    ).toBeInTheDocument();
   });
 
   it("counts the samples it has when several series are still short", () => {
@@ -55,18 +57,31 @@ describe("HealthHistoryChart", () => {
       />,
     );
 
-    expect(screen.getByText("1 sample so far — two are needed to draw a line.")).toBeInTheDocument();
+    expect(
+      screen.getByText("1 of 4 samples so far; the line starts once there is a shape to show."),
+    ).toBeInTheDocument();
   });
 
-  it("draws a series once there are two readings, with its range", () => {
-    render(<HealthHistoryChart series={[utilization([10, 90, 40])]} />);
+  it("waits for a shape: three readings are still collecting, four are a line", () => {
+    const { unmount } = render(<HealthHistoryChart series={[utilization([10, 20, 30])]} />);
+    expect(screen.getByText("Collecting…")).toBeInTheDocument();
+    expect(screen.queryByRole("img")).toBeNull();
+    unmount();
+
+    render(<HealthHistoryChart series={[utilization([10, 20, 30, 40])]} />);
+    expect(screen.queryByText("Collecting…")).toBeNull();
+    expect(screen.getByRole("img", { name: /4 samples over the last 15 s/ })).toBeInTheDocument();
+  });
+
+  it("draws a series once there are four readings, with its range", () => {
+    render(<HealthHistoryChart series={[utilization([20, 10, 90, 40])]} />);
 
     expect(screen.queryByText("Not enough history yet")).toBeNull();
     expect(screen.getByText("GPU utilization")).toBeInTheDocument();
     expect(screen.getByText(/now 40% . low 10% . peak 90%/)).toBeInTheDocument();
-    expect(screen.getByText("3 samples over the last 10 s")).toBeInTheDocument();
+    expect(screen.getByText("4 samples over the last 15 s")).toBeInTheDocument();
     expect(
-      screen.getByRole("img", { name: /GPU utilization, 3 samples over the last 10 s, now 40%/ }),
+      screen.getByRole("img", { name: /GPU utilization, 4 samples over the last 15 s, now 40%/ }),
     ).toBeInTheDocument();
   });
 
@@ -74,7 +89,7 @@ describe("HealthHistoryChart", () => {
     render(
       <HealthHistoryChart
         series={[
-          utilization([10, 90]),
+          utilization([10, 90, 50, 60]),
           { label: "Temperature", unit: "°C", color: "red", samples: samples([70]) },
         ]}
       />,
@@ -88,7 +103,7 @@ describe("HealthHistoryChart", () => {
   it("carries a title and a caption saying where the numbers came from", () => {
     render(
       <HealthHistoryChart
-        series={[utilization([1, 2])]}
+        series={[utilization([1, 2, 3, 4])]}
         title="Live history"
         caption="Sampled since this page was opened."
         className="mt-4"
@@ -100,22 +115,22 @@ describe("HealthHistoryChart", () => {
   });
 
   it("rounds a fractional reading to one decimal rather than printing float noise", () => {
-    render(<HealthHistoryChart series={[{ ...utilization([33.333333, 66.666666]), unit: "%" }]} />);
+    render(<HealthHistoryChart series={[{ ...utilization([50, 40, 33.333333, 66.666666]), unit: "%" }]} />);
 
     expect(screen.getByText(/now 66.7% . low 33.3% . peak 66.7%/)).toBeInTheDocument();
   });
 
   it("reports the window it covers in minutes and in hours", () => {
     const { unmount } = render(
-      <HealthHistoryChart series={[{ ...utilization([1, 2]), samples: samples([1, 2], 600_000) }]} />,
+      <HealthHistoryChart series={[{ ...utilization([1, 2]), samples: samples([1, 2, 3, 4], 200_000) }]} />,
     );
-    expect(screen.getByText("2 samples over the last 10 min")).toBeInTheDocument();
+    expect(screen.getByText("4 samples over the last 10 min")).toBeInTheDocument();
     unmount();
 
     render(
-      <HealthHistoryChart series={[{ ...utilization([1, 2]), samples: samples([1, 2], 7_200_000) }]} />,
+      <HealthHistoryChart series={[{ ...utilization([1, 2]), samples: samples([1, 2, 3, 4], 2_400_000) }]} />,
     );
-    expect(screen.getByText("2 samples over the last 2 h")).toBeInTheDocument();
+    expect(screen.getByText("4 samples over the last 2 h")).toBeInTheDocument();
   });
 });
 

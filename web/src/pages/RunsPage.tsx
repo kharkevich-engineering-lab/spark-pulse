@@ -34,12 +34,12 @@ import {
   EmptyState,
   ErrorLine,
   PageHeader,
-  Spinner,
   Tabs,
   Button,
   Toolbar,
   SearchInput,
   matchesQuery,
+  Skeleton,
 } from "@/ui";
 import RunRow from "@/components/RunRow";
 import { RunsTable, runPath, teardownKind } from "@/components/RunsTable";
@@ -232,9 +232,7 @@ export default function RunsPage({ initialTab }: RunsPageProps = {}) {
       </Toolbar>
 
       {loading && (
-        <div className="flex justify-center py-20">
-          <Spinner size="lg" label={t("common.loading")} />
-        </div>
+        <Skeleton variant="table" label={t("common.loading")} />
       )}
       <ErrorLine>{error}</ErrorLine>
 

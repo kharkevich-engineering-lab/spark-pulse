@@ -25,7 +25,7 @@ test("home is the overview, with a card per node", async ({ page, request }) => 
   const nodes = (await (await request.get("/api/memory")).json()) as { nodes: { id: string; name: string }[] };
   await gotoPage(page, "/");
 
-  await expect(page.getByRole("heading", { name: "Overview.", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Overview", exact: true })).toBeVisible();
   for (const node of nodes.nodes) {
     await expect(page.getByTestId(`node-card-${node.id}`)).toContainText(node.name);
   }

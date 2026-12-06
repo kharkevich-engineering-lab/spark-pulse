@@ -46,7 +46,12 @@ function window(over: Partial<EngineMetricsWindow> = {}): EngineMetricsWindow {
     sample_interval_seconds: 5,
     window_seconds: 3600,
     volatile: true,
-    samples: [sample(), sample({ t: T0 + 5, running: 4, waiting: 7 })],
+    samples: [
+      sample(),
+      sample({ t: T0 + 5, running: 3, waiting: 2 }),
+      sample({ t: T0 + 10, running: 3, waiting: 4 }),
+      sample({ t: T0 + 15, running: 4, waiting: 7 }),
+    ],
     ...over,
   };
 }
@@ -150,7 +155,7 @@ describe("the live gauges", () => {
   it("counts the samples and names the cadence", () => {
     render(<EngineMetricsPanel window={window()} />);
 
-    expect(screen.getByText("2 samples, every 5s")).toBeInTheDocument();
+    expect(screen.getByText("4 samples, every 5s")).toBeInTheDocument();
   });
 
   it("does not pluralise a single sample", () => {
@@ -172,7 +177,7 @@ describe("the chart", () => {
     expect(screen.queryByRole("img")).toBeNull();
   });
 
-  it("draws the gauges and the differenced rates once there are two", () => {
+  it("draws the gauges and the differenced rates once there is a shape to show", () => {
     render(<EngineMetricsPanel window={window()} />);
 
     expect(screen.getByRole("heading", { name: "Recent load" })).toBeInTheDocument();

@@ -21,7 +21,7 @@ test("loads the SPA and renders the shell", async ({ page }) => {
   await gotoPage(page, "/");
 
   await expect(page.getByRole("link", { name: /Spark Pulse home/ })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Overview." })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
   await expectNoCrash(page);
 });
 
@@ -46,7 +46,7 @@ test("every group navigates to its page", async ({ page }) => {
     const nav = await openNav(page);
     await nav.getByRole("link", { name: group.label }).click();
     await expect(page).toHaveURL(new RegExp(`${group.href.replace(/\//g, "\\/")}$`));
-    await expect(page.getByRole("heading", { name: group.heading, exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: group.heading, exact: true })).toBeVisible();
     await expectNoCrash(page);
   }
 });
@@ -83,7 +83,7 @@ test("reports the backend version in the brand lockup", async ({ page, request }
 test("the shell does not overlap the page", async ({ page }) => {
   await gotoPage(page, "/");
 
-  const title = page.getByRole("heading", { name: "Overview." });
+  const title = page.getByRole("heading", { level: 1, name: "Overview" });
   const titleBox = await title.boundingBox();
   expect(titleBox).not.toBeNull();
 

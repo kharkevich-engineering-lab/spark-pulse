@@ -1074,7 +1074,7 @@ describe("SettingsPage loading", () => {
     vi.mocked(fetchSettings).mockReturnValue(new Promise(() => {}));
     renderPage();
 
-    expect(screen.queryByRole("heading", { name: "Settings." })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Settings" })).toBeNull();
   });
 
   it("surfaces a failed load in place of the whole form", async () => {
@@ -1082,6 +1082,6 @@ describe("SettingsPage loading", () => {
     renderPage();
 
     expect(await screen.findByText("API 500: settings.json is corrupt")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Settings." })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Settings" })).toBeNull();
   });
 });

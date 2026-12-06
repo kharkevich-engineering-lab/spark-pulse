@@ -20,7 +20,7 @@ import { isLiveRun, useDeployments } from "@/hooks/useDeployments";
 import { memoryLayout, runColors } from "@/lib/memoryLayout";
 import { cn } from "@/lib/utils";
 import type { ClusterNode, FabricResponse, NodeFinding, NodeStats } from "@/lib/types";
-import { Button, DetailHeader, EmptyState, ErrorLine, NodeState as NodeStateBadge, Section, Spinner } from "@/ui";
+import { Button, DetailHeader, EmptyState, ErrorLine, NodeState as NodeStateBadge, Section, Spinner, Skeleton } from "@/ui";
 import { FindingLine, NodeActions, STATE_CONDITION, interfaceSummary, useNodeActions } from "@/components/NodeRegistry";
 import { NodeCharts, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
 import { NodeFabricPorts } from "@/components/FabricCard";
@@ -89,17 +89,21 @@ export default function NodeDetailPage() {
       .catch((e) => setFabricError(e instanceof Error ? e.message : String(e)));
   }, []);
 
+  // The header is drawn while the node loads, so the row the page opens with
+  // is the row it keeps — the title arrives, the bar does not jump.
   if (loading && !nodes) {
     return (
-      <div className="flex justify-center py-16">
-        <Spinner size="lg" label={t("common.loading")} />
-      </div>
+      <>
+        <DetailHeader backTo="/cluster" backLabel={t("nav.nodes")} title={id} />
+        <Skeleton variant="detail" label={t("common.loading")} />
+      </>
     );
   }
 
   if (!node) {
     return (
       <div className="space-y-3">
+        <DetailHeader backTo="/cluster" backLabel={t("nav.nodes")} title={id} />
         <ErrorLine>{error}</ErrorLine>
         <EmptyState icon={Server} action={<Link to="/cluster">{t("nodesPage.backToNodes")}</Link>}>
           {t("nodesPage.notFound", { id })}
@@ -120,8 +124,10 @@ export default function NodeDetailPage() {
         title={node.name}
         badge={<NodeStateBadge state={STATE_CONDITION[node.state] ?? "unknown"} />}
         subtitle={
-          <span className="font-mono">
-            {node.address || "—"} · {node.is_control_plane ? t("nodes.controlPlane") : t("nodes.peer")}
+          // Only the address is a machine string; the role and the agent are words.
+          <span>
+            <span className="font-mono">{node.address || "—"}</span> ·{" "}
+            {node.is_control_plane ? t("nodes.controlPlane") : t("nodes.peer")}
             {node.agent?.version && ` · ${t("nodes.agentVersion", { version: node.agent.version })}`}
           </span>
         }

@@ -383,8 +383,8 @@ describe("PageHeader", () => {
   });
 
   it("is just a title when that is all it was given", () => {
-    render(<PageHeader title="Settings." />);
-    expect(screen.getByRole("heading", { name: "Settings." })).toBeInTheDocument();
+    render(<PageHeader title="Settings" />);
+    expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
   });
 });
 

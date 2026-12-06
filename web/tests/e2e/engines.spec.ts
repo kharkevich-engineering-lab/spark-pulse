@@ -42,7 +42,7 @@ test("shows the engines the registry knows about", async ({ page, request }) => 
   expect(engines.length, "simulation mode should serve an engine registry").toBeGreaterThan(0);
 
   await gotoPage(page, "/engines");
-  await expect(page.getByRole("heading", { name: "Engines.", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Engines", exact: true })).toBeVisible();
 
   for (const engine of engines) {
     // The row is keyed by the image reference, which is what the catalogue and

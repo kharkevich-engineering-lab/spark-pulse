@@ -3,9 +3,13 @@
  * A list a console shows is something to narrow, so every list page opens
  * with the same row: a search box on the left, the segmented filters beside
  * it, and anything else on the right.
+ *
+ * The box narrows *this* list, so it says "Filter …" and wears a filter icon:
+ * the magnifier belongs to the command palette at the top of the page, and two
+ * identical boxes a few pixels apart read as one control drawn twice.
  */
 
-import { Search, X } from "lucide-react";
+import { ListFilter, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export function Toolbar({ className, children }: { className?: string; children: React.ReactNode }) {
@@ -24,8 +28,8 @@ export interface SearchInputProps {
 
 export function SearchInput({ value, onChange, label, clearLabel, className }: SearchInputProps) {
   return (
-    <div className={cn("relative w-full min-[600px]:w-[280px]", className)}>
-      <Search size={14} aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
+    <div className={cn("relative w-full min-[600px]:w-auto min-[600px]:min-w-[180px] min-[600px]:max-w-[280px] min-[600px]:flex-1", className)}>
+      <ListFilter size={14} aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
       <input
         type="search"
         value={value}

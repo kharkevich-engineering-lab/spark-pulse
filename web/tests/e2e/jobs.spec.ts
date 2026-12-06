@@ -60,7 +60,7 @@ test("deploys a recipe, shows it on the Runs page and stops it", async ({ page, 
     .toBe("running");
 
   await (await openNav(page)).getByRole("link", { name: "Runs" }).click();
-  await expect(page.getByRole("heading", { name: "Runs.", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Runs", exact: true })).toBeVisible();
 
   // A live run is under Live, which is the pill the page opens on.
   await expect(page.getByRole("tab", { name: /^Live/ })).toHaveAttribute("aria-selected", "true");

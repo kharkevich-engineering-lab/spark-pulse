@@ -232,6 +232,31 @@ def test_a_client_side_route_still_gets_the_app(client, tmp_path, monkeypatch):
     assert response.headers["content-type"].startswith("text/html")
 
 
+def test_a_nested_route_is_the_spa_and_a_missing_asset_is_a_404(
+    client, monkeypatch, tmp_path
+):
+    """A pasted /cluster/<id> loaded a blank page: the bundle was asked for
+    relative to it, and the server answered the missing script with
+    index.html, which a module script refuses. The route still gets the page;
+    a build asset that is not there is an honest 404 rather than HTML."""
+    index = tmp_path / "index.html"
+    index.write_text("<!doctype html><title>Spark Pulse</title>")
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "index-abc.js").write_text("export {};")
+    monkeypatch.setattr(app_module, "_UI_DIR", tmp_path)
+    monkeypatch.setattr(app_module, "_INDEX_FILE", index)
+
+    page = client.get("/cluster/c0ntr01plane00000000000000000001")
+    assert page.status_code == 200
+    assert page.headers["content-type"].startswith("text/html")
+
+    bundle = client.get("/assets/index-abc.js")
+    assert bundle.status_code == 200
+    assert "javascript" in bundle.headers["content-type"]
+
+    assert client.get("/assets/index-gone.js").status_code == 404
+
+
 # ── The MCP endpoint's own credential ───────────────────────────────────────
 
 

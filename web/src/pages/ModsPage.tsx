@@ -28,7 +28,6 @@ import {
   IconButton,
   SearchInput,
   Section,
-  Spinner,
   Table,
   Tabs,
   Td,
@@ -37,6 +36,7 @@ import {
   Toolbar,
   Tr,
   matchesQuery,
+  Skeleton,
 } from "@/ui";
 import SlideDrawer from "@/components/SlideDrawer";
 import CustomModDrawer from "@/components/CustomModDrawer";
@@ -292,9 +292,7 @@ export default function ModsPage() {
       {customError && <ErrorLine>{customError}</ErrorLine>}
 
       {modsLoading ? (
-        <div className="flex justify-center py-20">
-          <Spinner size="lg" label={t("common.loading")} />
-        </div>
+        <Skeleton variant="table" label={t("common.loading")} />
       ) : (
         <Section flush>
           <Table data-testid="mods-table">

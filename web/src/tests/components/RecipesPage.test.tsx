@@ -413,11 +413,11 @@ describe("RecipesPage", () => {
       expect(screen.queryByText("Qwen3 32B")).toBeNull();
 
       await user.selectOptions(source, "all");
-      await user.type(screen.getByRole("searchbox", { name: "Search recipes" }), "sglang");
+      await user.type(screen.getByRole("searchbox", { name: "Filter recipes" }), "sglang");
       expect(screen.getByText("Mine Deployable")).toBeInTheDocument();
       expect(screen.queryByText("Qwen3 8B")).toBeNull();
 
-      await user.type(screen.getByRole("searchbox", { name: "Search recipes" }), " nothing");
+      await user.type(screen.getByRole("searchbox", { name: "Filter recipes" }), " nothing");
       expect(screen.getByText("Nothing matches.")).toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "Clear" }));
       expect(screen.getByText("Qwen3 8B")).toBeInTheDocument();
@@ -428,7 +428,7 @@ describe("RecipesPage", () => {
       Object.defineProperty(window, "innerWidth", { writable: true, configurable: true, value: 1400 });
       renderPage();
       await screen.findByTestId("recipes-table");
-      await user.type(screen.getByRole("searchbox", { name: "Search recipes" }), "zzz");
+      await user.type(screen.getByRole("searchbox", { name: "Filter recipes" }), "zzz");
       expect(within(screen.getByTestId("recipes-table")).getByText("Nothing matches.")).toBeInTheDocument();
     });
 

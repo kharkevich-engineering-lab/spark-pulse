@@ -313,3 +313,14 @@ test("diagnoses a node, and shows its ports, on its own page", async ({ page }) 
   await expect(page).toHaveURL(/\/cluster$/);
   await expectNoCrash(page);
 });
+
+test("a node's page opens from a pasted link, not only from the list", async ({ page, request }) => {
+  // Loaded two segments deep, the page used to ask for /cluster/assets/*.js,
+  // get index.html back, and render nothing.
+  const nodes = (await (await request.get("/api/nodes")).json()) as { id: string; name: string }[];
+  const node = nodes.find((n) => n.name === "spark-02") ?? nodes[0];
+  await gotoPage(page, `/cluster/${node.id}`);
+  const detail = page.locator(`[data-testid="node-detail-${node.id}"]`);
+  await expect(detail.getByRole("heading", { level: 1, name: node.name })).toBeVisible();
+  await expectNoCrash(page);
+});
