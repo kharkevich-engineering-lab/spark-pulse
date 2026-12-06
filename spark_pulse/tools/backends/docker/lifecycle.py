@@ -1672,6 +1672,10 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
     by_name = {c.name: c for c in containers}
     known_ids = {r.get("id") for r in native}
     changed = False
+    # Runs found stopped here, and why, told to the event log once the records
+    # are written: without it a run that died while nobody watched kept
+    # "is serving on port 8000" as the last thing its timeline said.
+    found_stopped: list[tuple[str, str]] = []
 
     for record in native:
         # "pulling" and a not-yet-launched "starting" are records mid-creation:
@@ -1704,6 +1708,16 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
                 record["status"] = "stopped"
                 record.setdefault("stopped_at", state._now())
                 changed = True
+                # A stop or create holding this run's lock owns the transition
+                # and tells the timeline itself; a container it has just
+                # removed is not news, and saying so twice reads as two stops.
+                dep_id = str(record.get("id") or "")
+                lock = _lifecycle_lock(dep_id)
+                if lock.acquire(blocking=False):
+                    lock.release()
+                    name = str(entry.get("container_name") or "its container")
+                    why = "is gone" if container is None else f"is {container.status}"
+                    found_stopped.append((dep_id, f"stopped: {name} {why}"))
                 break
 
     for container in containers:
@@ -1764,6 +1778,8 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
 
     if changed:
         state._save_records(records)
+    for dep_id, message in found_stopped:
+        state.publish_event(EventType.DEPLOYMENT_STOPPED, dep_id, message)
 
     if docker_arg is None:
         # Only with the real resolver: asking this machine's daemon about a

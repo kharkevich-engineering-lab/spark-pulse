@@ -65,6 +65,11 @@ export function RunsTable({ runs, onTeardown, benchmarks, pulls }: RunsTableProp
   const t = useT();
   const navigate = useNavigate();
   const head = "px-3 py-2 text-left text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted";
+  // A column no row has a value for is a column of dashes: finished runs were
+  // never measured and have no uptime, so on that list the two columns go and
+  // the names and models get the width.
+  const showThroughput = runs.some((run) => throughputOf(benchmarks.get(run.id), t) !== "—");
+  const showUp = runs.some((run) => runTiming(run, t) !== "—");
   return (
     <div className="overflow-x-auto rounded-md border border-line bg-surface">
       <table className="w-full border-collapse text-[13px]" data-testid="runs-table">
@@ -76,8 +81,8 @@ export function RunsTable({ runs, onTeardown, benchmarks, pulls }: RunsTableProp
             <th className={head}>{t("runs.model")}</th>
             <th className={head}>{t("overview.colNodes")}</th>
             <th className={head}>{t("overview.colPort")}</th>
-            <th className={cn(head, "text-right")}>{t("runs.throughput")}</th>
-            <th className={cn(head, "text-right")}>{t("overview.colUp")}</th>
+            {showThroughput && <th className={cn(head, "text-right")}>{t("runs.throughput")}</th>}
+            {showUp && <th className={cn(head, "text-right")}>{t("overview.colUp")}</th>}
             <th className={head}>
               <span className="sr-only">{t("runs.actions")}</span>
             </th>
@@ -123,12 +128,16 @@ export function RunsTable({ runs, onTeardown, benchmarks, pulls }: RunsTableProp
                 </td>
                 <td className="whitespace-nowrap px-3 py-2 text-muted">{placement(run, t("runs.thisNode"))}</td>
                 <td className="whitespace-nowrap px-3 py-2 font-mono tabular-nums">{run.port ? `:${run.port}` : "—"}</td>
-                <td className="whitespace-nowrap px-3 py-2 text-right font-mono tabular-nums">
-                  {throughputOf(benchmarks.get(run.id), t)}
-                </td>
-                <td className="whitespace-nowrap px-3 py-2 text-right font-mono tabular-nums text-muted">
-                  {runTiming(run, t)}
-                </td>
+                {showThroughput && (
+                  <td className="whitespace-nowrap px-3 py-2 text-right font-mono tabular-nums">
+                    {throughputOf(benchmarks.get(run.id), t)}
+                  </td>
+                )}
+                {showUp && (
+                  <td className="whitespace-nowrap px-3 py-2 text-right font-mono tabular-nums text-muted">
+                    {runTiming(run, t)}
+                  </td>
+                )}
                 <td className="whitespace-nowrap px-2 py-1 text-right" onClick={(e) => e.stopPropagation()}>
                   <IconButton
                     size="sm"

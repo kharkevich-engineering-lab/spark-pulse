@@ -9,9 +9,13 @@
  *
  * `eyebrow` is still accepted and rendered for screen readers only, so a page
  * that names its section keeps saying so without spending a line on it.
+ *
+ * Inside the shell on a wide screen it is also the top bar (`ShellHeader`):
+ * one sticky row of title, description, actions and the search box.
  */
 
 import { cn } from "@/lib/utils";
+import { SHELL_ROW, useDocumentTitle, useShellHeader } from "./ShellHeader";
 
 export interface PageHeaderProps {
   /** The section this page is in. Read out, not drawn: the nav already shows it. */
@@ -25,6 +29,23 @@ export interface PageHeaderProps {
 }
 
 export function PageHeader({ eyebrow, title, description, actions, className }: PageHeaderProps) {
+  const search = useShellHeader();
+  useDocumentTitle(title);
+
+  if (search) {
+    return (
+      <div className={cn(SHELL_ROW, className)}>
+        <div className="flex min-w-0 flex-1 items-baseline gap-x-3">
+          {eyebrow && <span className="sr-only">{eyebrow}</span>}
+          <h1 className="shrink-0 text-[18px] font-bold leading-tight tracking-[-0.02em]">{title}</h1>
+          {description && <p className="min-w-0 truncate text-[13px] text-muted">{description}</p>}
+        </div>
+        {search}
+        {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+      </div>
+    );
+  }
+
   return (
     <div
       className={cn(

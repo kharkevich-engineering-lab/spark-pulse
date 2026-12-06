@@ -49,7 +49,6 @@ import {
   SearchInput,
   Section,
   Select,
-  Spinner,
   Table,
   Td,
   Th,
@@ -58,6 +57,7 @@ import {
   Tr,
   matchesQuery,
   type NodeCondition,
+  Skeleton,
 } from "@/ui";
 import type { AlertTone } from "@/ui";
 import type {
@@ -674,9 +674,7 @@ export default function ModelsTab({
         </Toolbar>
 
         {loading && (
-          <div className="flex justify-center py-16">
-            <Spinner size="lg" label={t("common.loading")} />
-          </div>
+          <Skeleton variant="table" label={t("common.loading")} />
         )}
         <ErrorLine>{error}</ErrorLine>
 

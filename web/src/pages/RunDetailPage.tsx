@@ -43,10 +43,10 @@ import {
   EmptyState,
   ErrorLine,
   Section,
-  Spinner,
   StatusBadge,
   Tabs,
   isSettling,
+  Skeleton,
 } from "@/ui";
 import EventStreamViewer from "@/components/EventStreamViewer";
 import RankList, { hasRanksToShow } from "@/components/RankList";
@@ -60,6 +60,8 @@ import type { BenchmarkResult, Deployment, EngineMetricsWindow } from "@/lib/typ
 /** How often a running run's per-rank state is re-read, in ms. Matches the
  *  list's own poll so the two never drift by more than one interval. */
 const RANK_POLL_MS = 10000;
+/** How often a run mid-change is re-read, until it settles. */
+const SETTLING_POLL_MS = 1500;
 
 /** How often the engine's metrics window is re-read, in ms. The backend
  *  sampler's own cadence: reading faster returns the same window twice. */
@@ -140,6 +142,18 @@ export default function RunDetailPage() {
     const timer = setInterval(() => refetchBenchmarks(), 3000);
     return () => clearInterval(timer);
   }, [measuring, refetchBenchmarks]);
+
+  // ── A change in flight is watched closely ────────────────────────────────
+  // "Stopping…" is settled by one event, and a page that misses it — a stream
+  // reconnecting, a frame landing before the record is written — would sit on
+  // "Stopping…" until the list's ten-second poll. While the run is mid-change
+  // the page re-reads it every 1.5 s, and stops as soon as it has settled.
+  const settlingNow = run ? isSettling(run.sync, run.phase) || run.sync === "in_progress" : false;
+  useEffect(() => {
+    if (!settlingNow) return;
+    const timer = setInterval(refetch, SETTLING_POLL_MS);
+    return () => clearInterval(timer);
+  }, [settlingNow, refetch]);
 
   // ── The ranks' live state, only while it is running ──────────────────────
   // A pending run has no containers yet and a stopped one has none by design;
@@ -277,9 +291,7 @@ export default function RunDetailPage() {
       <div className="space-y-4">
         <DetailHeader backTo="/jobs" backLabel={t("nav.runs")} title={id} />
         {loading || (!deployments && !error) ? (
-          <div className="flex justify-center py-20">
-            <Spinner size="lg" label={t("common.loading")} />
-          </div>
+          <Skeleton variant="detail" label={t("common.loading")} />
         ) : error ? (
           <ErrorLine>{error}</ErrorLine>
         ) : (

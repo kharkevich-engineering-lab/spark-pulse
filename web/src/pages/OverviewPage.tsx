@@ -27,7 +27,7 @@ import { cn, formatDuration } from "@/lib/utils";
 import { Button, EmptyState, ErrorLine, PageHeader, Spinner, StatusBadge } from "@/ui";
 import NodeCard from "@/components/overview/NodeCard";
 import { placement } from "@/components/RunRow";
-import { openCommandPalette } from "@/components/CommandPalette";
+import { openCommandPalette, paletteShortcut } from "@/components/CommandPalette";
 import type { ClusterNode, Deployment, NodeFinding } from "@/lib/types";
 
 /** How many events the activity column shows. */
@@ -334,7 +334,7 @@ export default function OverviewPage() {
           ) : live.length === 0 ? (
             <EmptyState
               icon={Terminal}
-              hint={t("overview.noRunsHint")}
+              hint={t("overview.noRunsHint", { shortcut: paletteShortcut() })}
               action={
                 <Button size="sm" onClick={() => navigate("/recipes")}>
                   {t("overview.browseRecipes")}

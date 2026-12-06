@@ -30,7 +30,7 @@ test("puts the benchmarks beside the runs rather than on a page of their own", a
 }) => {
   const config = await readConfig(request);
   await gotoPage(page, "/jobs");
-  await expect(page.getByRole("heading", { name: "Runs." })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Runs" })).toBeVisible();
 
   const tab = page.getByRole("tab", { name: /^Benchmarks/ });
   if (!config.benchmarking_enabled) {
@@ -53,11 +53,11 @@ test("deep-links /benchmarking to that tab", async ({ page, request }) => {
 
   if (!config.benchmarking_enabled) {
     // The feature is off, so the route goes home rather than to a blank tab.
-    await expect(page.getByRole("heading", { name: "Overview." })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
     return;
   }
 
-  await expect(page.getByRole("heading", { name: "Runs." })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Runs" })).toBeVisible();
   await expect(page.getByRole("tab", { name: /^Benchmarks/ })).toHaveAttribute(
     "aria-selected",
     "true",

@@ -226,11 +226,12 @@
   },
   "health": {
     "notEnoughHistory": "Pas encore assez d'historique",
+    "collecting": "Collecte en cours…",
     "title": "Historique de santé",
     "nothingYet": "Rien n'est arrivé sur le flux depuis l'ouverture de cette page.",
     "samplesSoFar": {
-      "one": "{count} échantillon jusqu'ici — il en faut deux pour tracer une courbe.",
-      "other": "{count} échantillons jusqu'ici — il en faut deux pour tracer une courbe."
+      "one": "{count} échantillon sur {needed} jusqu'ici ; la courbe s'affiche dès qu'elle a une forme à montrer.",
+      "other": "{count} échantillons sur {needed} jusqu'ici ; la courbe s'affiche dès qu'elle a une forme à montrer."
     },
     "nowLowPeak": "maintenant {now} · min {low} · max {peak}",
     "now": "maintenant {value}",
@@ -248,7 +249,7 @@
     }
   },
   "cluster": {
-    "heading": "Nœuds."
+    "heading": "Nœuds"
   },
   "monitoring": {
     "memory": "Mémoire",
@@ -308,7 +309,7 @@
     "uninstallBody": "{name} est retiré du disque. Réinstallez-le depuis la page Registre OCI si besoin.",
     "uninstallFailed": "Désinstallation de {name} impossible",
     "uninstallRecipeTitle": "Désinstaller cette recette",
-    "heading": "Recettes.",
+    "heading": "Recettes",
     "deploy": "Déployer",
     "emptyScript": "(vide)",
     "loadCustomFailed": "Échec du chargement des données personnalisées",
@@ -330,11 +331,8 @@
     },
     "nothingRunsHere": "Rien dans ce catalogue ne tourne encore sur cette flotte. Les recettes ci-dessous disent pourquoi ; un moteur publié pour cette plateforme, ou une recette pour un moteur qui l'est, y remédie.",
     "uninstall": "Désinstaller",
-    "meta": {
-      "one": "{count} recette",
-      "other": "{count} recettes"
-    },
-    "search": "Chercher une recette",
+    "metaSplit": "{installed} installées · {available} disponibles",
+    "search": "Filtrer les recettes",
     "sourceLabel": "Origine",
     "sourceAll": "Toutes",
     "sourceBundled": "Fournies",
@@ -777,7 +775,7 @@
     "workerThreadsHelp": "Le travail bloquant est déporté ici plutôt qu'exécuté sur la boucle d'événements.",
     "agentAutoUpdate": "Mettre à jour les agents automatiquement",
     "agentAutoUpdateHelp": "Garde l'agent de chaque nœud sur la version livrée par ce plan de contrôle. Un nœud sur un binaire plus ancien est mis à jour par son propre flux, sans SSH. Activé par défaut.",
-    "heading": "Paramètres.",
+    "heading": "Paramètres",
     "envBadge": "env",
     "discard": "Annuler les modifications",
     "more": "En savoir plus"
@@ -834,7 +832,7 @@
     "replicateVerified": "vérifié",
     "replicateSkipped": "déjà vérifié — ignoré",
     "replicateNodeFailed": "échec",
-    "heading": "Modèles.",
+    "heading": "Modèles",
     "downloadModel": "Télécharger un modèle"
   },
   "mcp": {
@@ -961,7 +959,7 @@
     "about": "À propos du fabric"
   },
   "runs": {
-    "heading": "Exécutions.",
+    "heading": "Exécutions",
     "tabLive": "En cours",
     "tabFinished": "Terminées",
     "tabBenchmarks": "Analyses",
@@ -1108,7 +1106,7 @@
     "whereUnknown": "non vérifié",
     "whereDownloading": "téléchargement {percent} %",
     "whereDownloadingUnknown": "téléchargement",
-    "headingEngines": "Moteurs.",
+    "headingEngines": "Moteurs",
     "filterModels": "Filtrer les modèles",
     "modelCount": {
       "one": "{count} modèle",
@@ -1256,7 +1254,7 @@
     "findings": "Ce que l’exécution ne précise pas"
   },
   "overview": {
-    "heading": "Vue d’ensemble.",
+    "heading": "Vue d’ensemble",
     "deploy": "Déployer",
     "runningCount": {
       "one": "{count} exécution en service",
@@ -1276,7 +1274,7 @@
     "activity": "Activité",
     "noActivity": "Rien ne s’est encore produit.",
     "noRuns": "Rien ne tourne.",
-    "noRunsHint": "Appuyez sur ⌘K et tapez le nom d’une recette pour la déployer.",
+    "noRunsHint": "Appuyez sur {shortcut} et tapez le nom d’une recette pour la déployer.",
     "browseRecipes": "Parcourir les recettes",
     "colRun": "Exécution",
     "colPhase": "Phase",
@@ -1323,12 +1321,12 @@
     "customWhere": "Vos propres mods, dans ~/.config/spark-pulse/custom-mods."
   },
   "mods": {
-    "heading": "Mods (correctifs).",
+    "heading": "Mods (correctifs)",
     "meta": {
       "one": "{count} mod disponible",
       "other": "{count} mods disponibles"
     },
-    "search": "Chercher un mod",
+    "search": "Filtrer les mods",
     "sourceLabel": "Origine des mods",
     "colMod": "Mod (correctif)",
     "colDescription": "Description du mod",

@@ -226,11 +226,12 @@
   },
   "health": {
     "notEnoughHistory": "Not enough history yet",
+    "collecting": "Collecting…",
     "title": "Health history",
     "nothingYet": "Nothing has arrived on the stream since this page was opened.",
     "samplesSoFar": {
-      "one": "{count} sample so far — two are needed to draw a line.",
-      "other": "{count} samples so far — two are needed to draw a line."
+      "one": "{count} of {needed} samples so far; the line starts once there is a shape to show.",
+      "other": "{count} of {needed} samples so far; the line starts once there is a shape to show."
     },
     "nowLowPeak": "now {now} · low {low} · peak {peak}",
     "now": "now {value}",
@@ -248,7 +249,7 @@
     }
   },
   "cluster": {
-    "heading": "Nodes."
+    "heading": "Nodes"
   },
   "monitoring": {
     "memory": "Memory",
@@ -308,7 +309,7 @@
     "uninstallBody": "{name} is removed from disk. Reinstall it from the OCI Registry page if you need it again.",
     "uninstallFailed": "Could not uninstall {name}",
     "uninstallRecipeTitle": "Uninstall this recipe",
-    "heading": "Recipes.",
+    "heading": "Recipes",
     "deploy": "Deploy",
     "emptyScript": "(empty)",
     "loadCustomFailed": "Failed to load custom data",
@@ -330,11 +331,8 @@
     },
     "nothingRunsHere": "Nothing in this catalogue runs on this fleet yet. The recipes below say why; an engine published for this platform, or a recipe for one that is, changes that.",
     "uninstall": "Uninstall",
-    "meta": {
-      "one": "{count} recipe",
-      "other": "{count} recipes"
-    },
-    "search": "Search recipes",
+    "metaSplit": "{installed} installed · {available} available",
+    "search": "Filter recipes",
     "sourceLabel": "Source",
     "sourceAll": "All",
     "sourceBundled": "Bundled",
@@ -777,7 +775,7 @@
     "workerThreadsHelp": "Blocking work is offloaded here rather than run on the event loop.",
     "agentAutoUpdate": "Automatically update agents",
     "agentAutoUpdateHelp": "Keep each node's agent on the version this control plane ships. A node running an older binary is updated over its own stream, no SSH. On by default.",
-    "heading": "Settings.",
+    "heading": "Settings",
     "envBadge": "env",
     "discard": "Discard",
     "more": "More about this"
@@ -834,7 +832,7 @@
     "replicateVerified": "verified",
     "replicateSkipped": "already verified — skipped",
     "replicateNodeFailed": "failed",
-    "heading": "Models.",
+    "heading": "Models",
     "downloadModel": "Download model"
   },
   "mcp": {
@@ -961,7 +959,7 @@
     "about": "About the fabric"
   },
   "runs": {
-    "heading": "Runs.",
+    "heading": "Runs",
     "tabLive": "Live",
     "tabFinished": "Finished",
     "tabBenchmarks": "Benchmarks",
@@ -1108,7 +1106,7 @@
     "whereUnknown": "not checked",
     "whereDownloading": "downloading {percent}%",
     "whereDownloadingUnknown": "downloading",
-    "headingEngines": "Engines.",
+    "headingEngines": "Engines",
     "filterModels": "Filter models",
     "modelCount": {
       "one": "{count} model",
@@ -1256,7 +1254,7 @@
     "findings": "What the run does not say"
   },
   "overview": {
-    "heading": "Overview.",
+    "heading": "Overview",
     "deploy": "Deploy",
     "runningCount": {
       "one": "{count} run serving",
@@ -1276,7 +1274,7 @@
     "activity": "Activity",
     "noActivity": "Nothing has happened yet.",
     "noRuns": "Nothing is running.",
-    "noRunsHint": "Press ⌘K and type a recipe name to deploy it.",
+    "noRunsHint": "Press {shortcut} and type a recipe name to deploy it.",
     "browseRecipes": "Browse recipes",
     "colRun": "Run",
     "colPhase": "Phase",
@@ -1323,12 +1321,12 @@
     "customWhere": "Your own mods, in ~/.config/spark-pulse/custom-mods."
   },
   "mods": {
-    "heading": "Mods.",
+    "heading": "Mods",
     "meta": {
       "one": "{count} mod",
       "other": "{count} mods"
     },
-    "search": "Search mods",
+    "search": "Filter mods",
     "sourceLabel": "Source",
     "colMod": "Mod",
     "colDescription": "Description",

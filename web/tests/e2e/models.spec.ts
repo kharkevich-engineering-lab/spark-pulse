@@ -42,7 +42,7 @@ test("lists the cached model catalogue", async ({ page, request }) => {
   expect(models.length, "simulation mode should serve a model catalogue").toBeGreaterThan(0);
 
   await gotoPage(page, "/models");
-  await expect(page.getByRole("heading", { name: "Models.", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Models", exact: true })).toBeVisible();
 
   for (const model of models) {
     const row = page.getByTestId(`model-${model.id}`);
@@ -137,7 +137,7 @@ test("keeps the old /cache address, on the caches section, one node at a time", 
   expect(nodes.length, "simulation mode should serve two nodes").toBeGreaterThan(1);
 
   await gotoPage(page, "/cache");
-  await expect(page.getByRole("heading", { name: "Models.", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Models", exact: true })).toBeVisible();
 
   const caches = page.getByRole("heading", { name: "Caches", exact: true });
   await expect(caches).toBeVisible();

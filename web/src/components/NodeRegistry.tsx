@@ -63,6 +63,7 @@ import {
   Td,
   IconButton,
   type NodeCondition,
+  Skeleton,
 } from "@/ui";
 import { UsageBar } from "@/components/nodes/NodeLive";
 import { formatMb, type MemoryLayout } from "@/lib/memoryLayout";
@@ -1063,9 +1064,7 @@ export default function NodeRegistry({ addOpen, onAddOpenChange, stats, layouts 
         }
       >
         {loading && (
-          <div className="flex justify-center py-10">
-            <Spinner size="lg" label={t("common.loading")} />
-          </div>
+          <Skeleton variant="table" label={t("common.loading")} />
         )}
         {nodes && nodes.length === 0 && <EmptyState icon={Server}>{t("nodes.none")}</EmptyState>}
         {nodes && nodes.length > 0 && (

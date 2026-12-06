@@ -18,7 +18,7 @@ import { expectNoCrash, gotoPage, openNav } from "./helpers";
 test("is the nodes, with nothing disclaiming them", async ({ page }) => {
   await gotoPage(page, "/cluster");
 
-  await expect(page.getByRole("heading", { name: "Nodes." })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Nodes" })).toBeVisible();
   // The page keeps its own notes; what is gone is the one that disclaimed the
   // machines it is about.
   await expect(
@@ -46,7 +46,7 @@ test("points at Runs instead of listing the deployments a second time", async ({
   await page.getByRole("main").getByRole("link", { name: "Runs" }).click();
 
   await expect(page).toHaveURL(/\/jobs$/);
-  await expect(page.getByRole("heading", { name: "Runs." })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Runs" })).toBeVisible();
   await expectNoCrash(page);
 });
 

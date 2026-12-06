@@ -132,7 +132,7 @@ describe("Library — the kind pages", () => {
 
   it("titles models once and offers the two sections, with the sources counted", async () => {
     renderAt("/models");
-    expect(await screen.findByRole("heading", { level: 1, name: "Models." })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Models" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Catalogue" })).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByRole("tab", { name: /^Sources/ })).toHaveTextContent("1");
   });
@@ -141,7 +141,7 @@ describe("Library — the kind pages", () => {
     renderAt("/engines");
 
     expect(await screen.findByTestId("engines-table")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 1, name: "Engines." })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Engines" })).toBeInTheDocument();
     expect(await screen.findByText("1 of 1 pulled, 5.0 GB on disk.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Pull image" }));
     expect(await screen.findByLabelText("Image reference")).toBeInTheDocument();
@@ -171,7 +171,7 @@ describe("Library — the kind pages", () => {
   it("answers /cache with the models catalogue", async () => {
     Element.prototype.scrollIntoView = vi.fn();
     renderAt("/cache");
-    expect(await screen.findByRole("heading", { level: 1, name: "Models." })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Models" })).toBeInTheDocument();
   });
 
   it("opens the download dialog from the header and closes it on cancel", async () => {

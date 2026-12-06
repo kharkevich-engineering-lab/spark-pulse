@@ -2,14 +2,19 @@
  *
  * A sidebar listing every kind of thing this control plane manages — runs,
  * nodes, recipes, models, engines, collections — grouped as Operate, Library
- * and System, and a thin toolbar over the page with the command palette, the
- * language and the theme. It replaced a centred header of five groups, which
- * hid half the object types behind tabs: in a console every object type is
- * one click away and the address names it.
+ * and System, and the page beside it. It replaced a centred header of five
+ * groups, which hid half the object types behind tabs: in a console every
+ * object type is one click away and the address names it.
  *
- * Under 900px the sidebar folds into a menu button whose panel opens beneath
- * the toolbar (Escape closes it, a route change closes it, the body scroll
- * locks, focus goes in and comes back).
+ * There is no bar of the shell's own above a page on a wide screen: the
+ * page's header is the top row, and the shell hands it the command palette's
+ * search box to close that row with (`ui/ShellHeader`). The shell draws its
+ * bar only while no header is on screen — a page still loading — so the
+ * search is never missing and never there twice.
+ *
+ * Under 900px the sidebar folds into a menu button in that bar, always drawn
+ * there, whose panel opens beneath it (Escape closes it, a route change closes
+ * it, the body scroll locks, focus goes in and comes back).
  */
 
 import { useAuth } from "@/lib/auth";
@@ -17,6 +22,8 @@ import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useConfig } from "@/lib/config";
 import { BrandFooter } from "@/components/BrandFooter";
+import { useWideLayout } from "@/hooks/useMediaQuery";
+import { ShellHeaderContext, type ShellHeaderSlot } from "@/ui";
 import {
   BookOpen,
   Box,
@@ -34,7 +41,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import CommandPalette, { openCommandPalette } from "@/components/CommandPalette";
+import CommandPalette, { openCommandPalette, paletteShortcut } from "@/components/CommandPalette";
 import { PulseIcon } from "@/components/BrandIcons";
 import { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import { Link, useLocation } from "react-router-dom";
@@ -97,7 +104,7 @@ const ICON_BUTTON = cn(
 
 
 /** Who is signed in, and the way out. Renders nothing when auth is off. */
-function UserChip({ className }: { className?: string }) {
+function UserChip({ className, rail = false }: { className?: string; rail?: boolean }) {
   const { isAuthenticated, user, logout } = useAuth();
   const { config } = useConfig();
   const t = useT();
@@ -105,8 +112,13 @@ function UserChip({ className }: { className?: string }) {
   if (!(config?.auth_enabled ?? false) || !isAuthenticated) return null;
 
   return (
-    <div className={cn("flex items-center gap-1", className)}>
-      <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-sm text-[13px] text-muted">
+    <div className={cn("flex items-center gap-1", rail && "max-[1199px]:justify-center", className)}>
+      <span
+        className={cn(
+          "inline-flex items-center gap-1.5 px-2 py-1 rounded-sm text-[13px] text-muted",
+          rail && "max-[1199px]:hidden",
+        )}
+      >
         <User size={14} />
         {user?.name || user?.email || "User"}
       </span>
@@ -125,6 +137,12 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const [version, setVersion] = useState("");
   const menuRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const wide = useWideLayout();
+  const [headers, setHeaders] = useState(0);
+  const register = useCallback(() => {
+    setHeaders((n) => n + 1);
+    return () => setHeaders((n) => n - 1);
+  }, []);
 
   useEffect(() => {
     fetch("/version")
@@ -183,9 +201,12 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           if (items.length === 0) return null;
           return (
             <div key={section.id} className="flex flex-col gap-0.5">
-              <p className="px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.1em] text-muted">
+              <p className="px-2.5 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.1em] text-muted min-[900px]:max-[1199px]:sr-only">
                 {t(section.labelKey)}
               </p>
+              {section.id !== SECTIONS[0].id && (
+                <div aria-hidden="true" className="mx-2 mb-1.5 hidden h-px bg-line min-[900px]:max-[1199px]:block" />
+              )}
               {items.map((group) => {
                 const active = current === group.href;
                 const Icon = group.icon;
@@ -193,14 +214,16 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                   <Link
                     key={group.href}
                     to={group.href}
+                    title={t(group.labelKey)}
                     aria-current={active ? "page" : undefined}
                     className={cn(
                       "flex items-center gap-2.5 rounded-sm px-2.5 py-1.5 text-[13.5px] font-medium no-underline hover:no-underline transition-colors",
+                      "min-[900px]:max-[1199px]:justify-center min-[900px]:max-[1199px]:px-0 min-[900px]:max-[1199px]:py-2",
                       active ? "bg-surface text-text shadow-[inset_2px_0_0_var(--blue)]" : cn("text-muted hover:text-text", HOVER),
                     )}
                   >
                     <Icon size={16} aria-hidden="true" className="shrink-0" />
-                    {t(group.labelKey)}
+                    <span className="min-[900px]:max-[1199px]:sr-only">{t(group.labelKey)}</span>
                   </Link>
                 );
               })}
@@ -219,7 +242,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       className="inline-flex items-center gap-2.5 text-text no-underline hover:no-underline"
     >
       <PulseIcon className="text-blue2 shrink-0" size={26} />
-      <span className="flex flex-col leading-[1.05]">
+      <span className="flex flex-col leading-[1.05] min-[900px]:max-[1199px]:hidden">
         <strong className="text-[14.5px] font-bold tracking-[-0.01em] whitespace-nowrap">{t("brand.product")}</strong>
         {version && (
           <small className="mt-[3px] text-[9.5px] font-medium uppercase tracking-[0.2em] text-muted">{version}</small>
@@ -228,51 +251,85 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     </Link>
   );
 
+  // The wide search box, for the end of a page's header row or the shell's own bar.
+  const searchButton = useMemo(
+    () => (
+      <button
+        type="button"
+        onClick={openCommandPalette}
+        aria-label={t("palette.open")}
+        className={cn(
+          "inline-flex shrink-0 items-center gap-2 h-9 w-[220px] min-[1280px]:w-[280px] rounded-sm border border-line",
+          "bg-[color-mix(in_srgb,var(--text)_3%,transparent)] px-2.5 text-[13px] text-muted transition-colors",
+          HOVER,
+          "hover:text-text",
+        )}
+      >
+        <Search size={15} aria-hidden="true" className="shrink-0" />
+        <span className="truncate">{t("palette.trigger")}</span>
+        <kbd className="ml-auto rounded border border-line px-1 font-mono text-[10px]">{paletteShortcut()}</kbd>
+      </button>
+    ),
+    [t],
+  );
+
+  const slot = useMemo<ShellHeaderSlot | null>(
+    () => (wide ? { search: searchButton, register } : null),
+    [wide, register, searchButton],
+  );
+  const showBar = !wide || headers === 0;
+
   return (
-    <div className="min-h-screen bg-bg text-text min-[900px]:grid min-[900px]:grid-cols-[220px_minmax(0,1fr)]">
-      <aside className="hidden min-[900px]:flex sticky top-0 h-screen flex-col gap-6 overflow-y-auto border-r border-line bg-bg2 px-3 py-4">
-        <div className="px-1.5">{brand}</div>
+    // From 900px to 1199px the sidebar is a 64px rail of icons — each link keeps
+    // its name for a screen reader and as a tooltip — and the page gets the
+    // 156px back; at 1200px and up it is the 220px sidebar with its words.
+    <div className="min-h-screen bg-bg text-text min-[900px]:grid min-[900px]:grid-cols-[64px_minmax(0,1fr)] min-[1200px]:grid-cols-[220px_minmax(0,1fr)]">
+      <aside className="hidden min-[900px]:flex sticky top-0 h-screen flex-col gap-6 overflow-y-auto border-r border-line bg-bg2 px-3 py-4 max-[1199px]:px-2">
+        {/* The height of the page's header row, with its rule: one line across the top. */}
+        <div className="-mx-3 -mt-4 flex h-14 shrink-0 items-center border-b border-line px-[18px] max-[1199px]:-mx-2 max-[1199px]:justify-center max-[1199px]:px-0">
+          {brand}
+        </div>
         {renderNav("primary-nav")}
-        <div className="mt-auto flex flex-col gap-3 px-1">
-          <UserChip />
-          <BrandFooter compact />
+        <div className="mt-auto flex flex-col gap-3 px-1 max-[1199px]:px-0">
+          <UserChip rail />
+          <div className="max-[1199px]:hidden">
+            <BrandFooter compact />
+          </div>
         </div>
       </aside>
 
       <div className="flex min-h-screen min-w-0 flex-col">
-        <header
-          className={cn(
-            "sticky top-0 z-50 flex items-center gap-2 h-14 px-4 min-[900px]:px-6",
-            "bg-[color-mix(in_srgb,var(--bg)_86%,transparent)] backdrop-blur-[18px] border-b border-line",
-          )}
-        >
-          <div className="min-[900px]:hidden">{brand}</div>
-          <button
-            type="button"
-            onClick={openCommandPalette}
-            aria-label={t("palette.open")}
+        {showBar && (
+          <header
             className={cn(
-              "ml-auto min-[900px]:ml-0 inline-flex items-center gap-2 h-9 rounded-sm border border-line px-2.5 text-[13px] text-muted transition-colors min-[900px]:w-[360px]",
-              HOVER,
-              "hover:text-text",
+              "sticky top-0 z-50 flex items-center gap-2 h-14 px-4 min-[900px]:px-6",
+              "bg-[color-mix(in_srgb,var(--bg)_86%,transparent)] backdrop-blur-[18px] border-b border-line",
             )}
           >
-            <Search size={15} aria-hidden="true" />
-            <span className="hidden min-[900px]:inline">{t("palette.trigger")}</span>
-            <kbd className="hidden min-[900px]:inline ml-auto rounded border border-line px-1 font-mono text-[10px]">⌘K</kbd>
-          </button>
-          <button
-            ref={menuButtonRef}
-            type="button"
-            className={cn(ICON_BUTTON, "min-[900px]:hidden")}
-            aria-label={t("a11y.menu")}
-            aria-expanded={open}
-            aria-controls="mobile-menu"
-            onClick={() => setOpen((o) => !o)}
-          >
-            {open ? <X size={22} /> : <Menu size={22} />}
-          </button>
-        </header>
+            <div className="min-[900px]:hidden">{brand}</div>
+            {wide ? <div className="ml-auto">{searchButton}</div> : (
+              <button
+                type="button"
+                onClick={openCommandPalette}
+                aria-label={t("palette.open")}
+                className={cn("ml-auto", ICON_BUTTON)}
+              >
+                <Search size={18} aria-hidden="true" />
+              </button>
+            )}
+            <button
+              ref={menuButtonRef}
+              type="button"
+              className={cn(ICON_BUTTON, "min-[900px]:hidden")}
+              aria-label={t("a11y.menu")}
+              aria-expanded={open}
+              aria-controls="mobile-menu"
+              onClick={() => setOpen((o) => !o)}
+            >
+              {open ? <X size={22} /> : <Menu size={22} />}
+            </button>
+          </header>
+        )}
 
         {open && (
           <div
@@ -292,7 +349,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         )}
 
         <main className="flex-1 w-full max-w-[1600px] px-4 pt-5 pb-12 min-[900px]:px-6 min-[900px]:pt-5 min-[900px]:pb-14">
-          {children}
+          <ShellHeaderContext.Provider value={slot}>{children}</ShellHeaderContext.Provider>
         </main>
       </div>
 

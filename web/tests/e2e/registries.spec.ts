@@ -69,7 +69,7 @@ test("sends /oci to the sources of Recipes", async ({ page }) => {
   await gotoPage(page, "/oci");
 
   await expect(page).toHaveURL(/\/recipes#sources$/);
-  await expect(page.getByRole("heading", { name: "Recipes.", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Recipes", exact: true })).toBeVisible();
   await expect(page.getByRole("tab", { name: /^Sources/, selected: true })).toBeVisible();
   await expectNoCrash(page);
 });

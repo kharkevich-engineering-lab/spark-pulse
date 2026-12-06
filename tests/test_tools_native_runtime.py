@@ -1728,6 +1728,57 @@ class TestLifecycle:
         listed = native.list_deployments(docker=docker)
         assert [d["status"] for d in listed] == ["stopped"]
 
+    def test_a_run_found_stopped_says_so_in_its_timeline(self, native, docker):
+        """Reconciliation wrote "stopped" and told nobody, so the run's page
+        showed Stopped over a timeline whose last word was "is serving on port
+        8000". The stop is an event, once, naming the container and why."""
+        plan = self._running(native, docker)
+        docker.stop_container(plan.container.name)
+        captured: list[tuple[str, str, str]] = []
+
+        def _capture(event_type, deployment_id, message="", metadata=None):
+            captured.append((event_type.value, deployment_id, message))
+
+        with patch.object(docker_state, "publish_event", side_effect=_capture):
+            native.list_deployments(docker=docker)
+            native.list_deployments(docker=docker)
+
+        stops = [c for c in captured if c[0] == "deployment_stopped"]
+        assert len(stops) == 1
+        assert stops[0][1] == plan.deployment_id
+        assert plan.container.name in stops[0][2]
+
+    def test_a_stop_in_progress_is_not_reported_twice(self, native, docker):
+        """The stop holds the run's lock and writes its own event; finding its
+        container gone halfway through is not a second stop."""
+        plan = self._running(native, docker)
+        docker.stop_container(plan.container.name)
+        captured: list[str] = []
+
+        def _capture(event_type, deployment_id, message="", metadata=None):
+            captured.append(event_type.value)
+
+        lock = docker_lifecycle._lifecycle_lock(plan.deployment_id)
+        held = threading.Event()
+        release = threading.Event()
+
+        def _stopper():
+            with lock:
+                held.set()
+                release.wait(5)
+
+        worker = threading.Thread(target=_stopper)
+        worker.start()
+        try:
+            held.wait(5)
+            with patch.object(docker_state, "publish_event", side_effect=_capture):
+                native.list_deployments(docker=docker)
+        finally:
+            release.set()
+            worker.join(5)
+
+        assert "deployment_stopped" not in captured
+
     def test_list_leaves_a_pulling_record_alone(self, native, docker):
         """A record mid-creation has no container yet; the creator owns it
         under the lifecycle lock. Reconciling must not mark it stopped on the

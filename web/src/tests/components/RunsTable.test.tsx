@@ -1,0 +1,59 @@
+/** The wide runs table drops a column no row has a value for.
+ *
+ * A finished run was never measured and has no uptime, so the Finished list
+ * used to end in two columns of em dashes.
+ */
+
+import { describe, expect, it } from "vitest";
+import { render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { RunsTable } from "@/components/RunsTable";
+import { I18nProvider } from "@/lib/i18n";
+import type { BenchmarkResult, Deployment } from "@/lib/types";
+
+function run(over: Partial<Deployment> = {}): Deployment {
+  return {
+    id: "r1",
+    recipe_id: "qwen3-8b",
+    name: "Qwen3 8B",
+    params: {},
+    nodes: null,
+    status: "stopped",
+    pid: null,
+    port: 8000,
+    created_at: "2026-01-01T00:00:00+00:00",
+    started_at: null,
+    stopped_at: null,
+    error_message: null,
+    node_count: 1,
+    ...over,
+  } as Deployment;
+}
+
+function table(runs: Deployment[], benchmarks = new Map<string, BenchmarkResult>()) {
+  return render(
+    <I18nProvider>
+      <MemoryRouter>
+        <RunsTable runs={runs} onTeardown={() => {}} benchmarks={benchmarks} pulls={new Map()} />
+      </MemoryRouter>
+    </I18nProvider>,
+  );
+}
+
+describe("RunsTable", () => {
+  it("leaves out throughput and uptime when no row has either", () => {
+    table([run()]);
+    expect(screen.queryByRole("columnheader", { name: "Throughput" })).toBeNull();
+    expect(screen.queryByRole("columnheader", { name: "Up" })).toBeNull();
+    expect(screen.getByRole("columnheader", { name: "Port" })).toBeInTheDocument();
+  });
+
+  it("keeps a column as soon as one row has a value for it", () => {
+    table([
+      run(),
+      run({ id: "r2", name: "live one", status: "running", started_at: "2026-01-01T00:00:00+00:00" }),
+    ]);
+    expect(screen.getByRole("columnheader", { name: "Up" })).toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Throughput" })).toBeNull();
+  });
+});

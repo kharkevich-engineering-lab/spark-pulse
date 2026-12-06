@@ -94,7 +94,7 @@ describe("ModsPage", () => {
 
   it("lists bundled and custom mods in one table, with their files", async () => {
     renderPage();
-    expect(await screen.findByRole("heading", { level: 1, name: "Mods." })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Mods" })).toBeInTheDocument();
     const table = await screen.findByTestId("mods-table");
     await within(table).findByText("My Mod");
     expect(within(table).getByText("flash-attn")).toBeInTheDocument();
@@ -117,9 +117,9 @@ describe("ModsPage", () => {
     expect(screen.queryByText("flash-attn")).toBeNull();
 
     await user.click(screen.getByRole("tab", { name: /^All/ }));
-    await user.type(screen.getByRole("searchbox", { name: "Search mods" }), "kernel");
+    await user.type(screen.getByRole("searchbox", { name: "Filter mods" }), "kernel");
     expect(screen.queryByText("My Mod")).toBeNull();
-    await user.type(screen.getByRole("searchbox", { name: "Search mods" }), "zzz");
+    await user.type(screen.getByRole("searchbox", { name: "Filter mods" }), "zzz");
     expect(screen.getByText("Nothing matches.")).toBeInTheDocument();
   });
 

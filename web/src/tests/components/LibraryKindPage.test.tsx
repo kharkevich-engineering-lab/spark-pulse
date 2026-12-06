@@ -26,7 +26,7 @@ function renderAt(entry: string, get = vi.fn(), add = vi.fn()) {
   render(
     <MemoryRouter initialEntries={[entry]}>
       <LibraryKindPage
-        title="Engines."
+        title="Engines"
         action={{ label: "Pull image", onClick: get }}
         sourcesAction={{ label: "Add source", onClick: add }}
         sourcesCount={2}
@@ -74,7 +74,7 @@ describe("LibraryKindPage", () => {
   it("renders no header action when the section has none", () => {
     render(
       <MemoryRouter initialEntries={["/mods#sources"]}>
-        <LibraryKindPage title="Mods." catalogue={<p>c</p>} sources={<p>s</p>} />
+        <LibraryKindPage title="Mods" catalogue={<p>c</p>} sources={<p>s</p>} />
       </MemoryRouter>,
     );
     expect(screen.queryAllByRole("button")).toHaveLength(0);

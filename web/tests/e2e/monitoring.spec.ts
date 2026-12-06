@@ -43,7 +43,7 @@ async function openNode(page: import("@playwright/test").Page, name: string) {
 test("asks every node, and says which one runs the control plane", async ({ page }) => {
   await gotoPage(page, "/monitoring");
 
-  await expect(page.getByRole("heading", { name: "Nodes.", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Nodes", exact: true })).toBeVisible();
   const table = page.getByTestId("node-registry");
   await expect(table.getByRole("row", { name: "spark-01" })).toBeVisible();
   await expect(table.getByRole("row", { name: "spark-02" })).toBeVisible();

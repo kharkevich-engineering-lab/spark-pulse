@@ -43,6 +43,9 @@ export {
 } from "./ProgressRow";
 export type { ProgressJob, ProgressRowProps } from "./ProgressRow";
 
+export { Skeleton, SkeletonBlock } from "./Skeleton";
+export type { SkeletonProps } from "./Skeleton";
+
 export { Spinner } from "./Spinner";
 export type { SpinnerProps } from "./Spinner";
 
@@ -69,3 +72,4 @@ export { KeyValues } from "./KeyValues";
 export { InfoTip } from "./InfoTip";
 export type { InfoTipProps } from "./InfoTip";
 export { DetailHeader, type DetailHeaderProps } from "./DetailHeader";
+export { ShellHeaderContext, useShellHeader, type ShellHeaderSlot } from "./ShellHeader";

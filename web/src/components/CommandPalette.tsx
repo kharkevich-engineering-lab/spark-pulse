@@ -22,6 +22,14 @@ import type { ClusterNode, Deployment, RecipeSummary } from "@/lib/types";
 
 const OPEN_EVENT = "spark-pulse:command-palette";
 
+/** The palette's shortcut as this machine's keyboard writes it: ⌘K on a Mac, Ctrl K elsewhere. */
+export function paletteShortcut(): string {
+  if (typeof navigator === "undefined") return "Ctrl K";
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  const platform = nav.userAgentData?.platform || nav.platform || nav.userAgent || "";
+  return /mac|iphone|ipad|ipod/i.test(platform) ? "⌘K" : "Ctrl K";
+}
+
 /** Open the palette from a button. */
 export function openCommandPalette(): void {
   window.dispatchEvent(new Event(OPEN_EVENT));

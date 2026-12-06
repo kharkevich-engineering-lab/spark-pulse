@@ -443,6 +443,14 @@ def create_app() -> FastAPI:
         # Browsers never request these prefixes for a client-side route.
         if filename.startswith(("api/", "auth/", "sse/")):
             return JSONResponse({"detail": f"Not Found: /{filename}"}, status_code=404)
+        # A missing build asset is a 404 too. Handing index.html to a <script
+        # type="module"> asking for a stale or misaddressed bundle — a tab left
+        # open across an upgrade, whose hashes no longer exist — makes the
+        # browser refuse it for its MIME type and render nothing at all.
+        if filename.startswith("assets/") and not os.path.isfile(
+            os.path.join(str(_get_ui_dir()), filename)
+        ):
+            return JSONResponse({"detail": f"Not Found: /{filename}"}, status_code=404)
         return _serve_spa(filename)
 
     return app
