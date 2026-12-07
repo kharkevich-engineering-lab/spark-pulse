@@ -53,6 +53,7 @@ fn dry_run_fails_for_an_action_that_needs_a_capability_its_unit_lacks() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env {
         vm_dir: dir.path().to_path_buf(),
+        ..Env::default()
     };
     let registry = vec![registered::<UnderGranted>()];
     assert_eq!(
@@ -70,6 +71,7 @@ fn dry_run_passes_for_write_kernel_knobs_over_files_it_can_open() {
     }
     let env = Env {
         vm_dir: dir.path().to_path_buf(),
+        ..Env::default()
     };
     assert_eq!(
         spark_pulse_helper::dry_run("WriteKernelKnobs", &catalogue::registry(), &env),
@@ -99,4 +101,33 @@ fn json_strings_are_escaped_for_control_and_non_ascii_characters() {
     assert_eq!(json_string("caf\u{e9}"), "\"caf\\u00e9\"");
     // Above the BMP: a surrogate pair.
     assert_eq!(json_string("\u{1F600}"), "\"\\ud83d\\ude00\"");
+}
+
+#[test]
+fn dry_run_still_fails_for_an_unavailable_action_without_the_opt_out() {
+    // WriteKernelKnobs needs its knobs; nothing in the directory, so it fails.
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env {
+        vm_dir: dir.path().to_path_buf(),
+        ..Env::default()
+    };
+    assert_eq!(
+        spark_pulse_helper::dry_run("WriteKernelKnobs", &catalogue::registry(), &env),
+        1
+    );
+}
+
+#[test]
+fn update_helper_dry_run_passes_with_no_roots_compiled_in() {
+    let mut env = Env::default();
+    env.update.roots = Vec::new();
+    // Unavailable by build, not by node: the sandbox check still runs.
+    let dir = tempfile::tempdir().unwrap();
+    env.update.install_dir = dir.path().to_path_buf();
+    env.update.version_file = dir.path().join("helper.version");
+    env.update.min_serial_path = dir.path().join("helper-min-serial");
+    assert_eq!(
+        spark_pulse_helper::dry_run("UpdateHelper", &catalogue::registry(), &env),
+        0
+    );
 }

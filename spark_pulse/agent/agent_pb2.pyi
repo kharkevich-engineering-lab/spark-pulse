@@ -1051,7 +1051,7 @@ class SnapshotRemoval(_message.Message):
     def __init__(self, removed: _Optional[bool] = ..., freed_bytes: _Optional[int] = ..., paths: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class NodeFacts(_message.Message):
-    __slots__ = ("hostname", "boot_id", "machine_id", "os_release", "kernel", "agent_version", "docker_version", "cpu_count", "memory_bytes", "gpu_count", "interfaces", "infiniband_interfaces", "hardware_fingerprint", "roce_links", "binary_sha256", "stable_fingerprint", "container_runtime", "runtime_version", "rootless", "cdi_devices", "platform", "fingerprint_version", "fingerprint_v2", "outbound", "helper_staged_sha256", "helper_staged_runs", "helper_units")
+    __slots__ = ("hostname", "boot_id", "machine_id", "os_release", "kernel", "agent_version", "docker_version", "cpu_count", "memory_bytes", "gpu_count", "interfaces", "infiniband_interfaces", "hardware_fingerprint", "roce_links", "binary_sha256", "stable_fingerprint", "container_runtime", "runtime_version", "rootless", "cdi_devices", "platform", "fingerprint_version", "fingerprint_v2", "outbound", "helper_staged_sha256", "helper_staged_runs", "helper_units", "helper_stage_reason")
     HOSTNAME_FIELD_NUMBER: _ClassVar[int]
     BOOT_ID_FIELD_NUMBER: _ClassVar[int]
     MACHINE_ID_FIELD_NUMBER: _ClassVar[int]
@@ -1079,6 +1079,7 @@ class NodeFacts(_message.Message):
     HELPER_STAGED_SHA256_FIELD_NUMBER: _ClassVar[int]
     HELPER_STAGED_RUNS_FIELD_NUMBER: _ClassVar[int]
     HELPER_UNITS_FIELD_NUMBER: _ClassVar[int]
+    HELPER_STAGE_REASON_FIELD_NUMBER: _ClassVar[int]
     hostname: str
     boot_id: str
     machine_id: str
@@ -1106,7 +1107,8 @@ class NodeFacts(_message.Message):
     helper_staged_sha256: str
     helper_staged_runs: bool
     helper_units: _containers.RepeatedCompositeFieldContainer[UnitStatus]
-    def __init__(self, hostname: _Optional[str] = ..., boot_id: _Optional[str] = ..., machine_id: _Optional[str] = ..., os_release: _Optional[str] = ..., kernel: _Optional[str] = ..., agent_version: _Optional[str] = ..., docker_version: _Optional[str] = ..., cpu_count: _Optional[int] = ..., memory_bytes: _Optional[int] = ..., gpu_count: _Optional[int] = ..., interfaces: _Optional[_Iterable[_Union[NetworkInterface, _Mapping]]] = ..., infiniband_interfaces: _Optional[_Iterable[str]] = ..., hardware_fingerprint: _Optional[str] = ..., roce_links: _Optional[_Iterable[_Union[RoceLink, _Mapping]]] = ..., binary_sha256: _Optional[str] = ..., stable_fingerprint: _Optional[str] = ..., container_runtime: _Optional[str] = ..., runtime_version: _Optional[str] = ..., rootless: _Optional[bool] = ..., cdi_devices: _Optional[_Iterable[str]] = ..., platform: _Optional[str] = ..., fingerprint_version: _Optional[int] = ..., fingerprint_v2: _Optional[str] = ..., outbound: _Optional[_Union[OutboundReach, _Mapping]] = ..., helper_staged_sha256: _Optional[str] = ..., helper_staged_runs: _Optional[bool] = ..., helper_units: _Optional[_Iterable[_Union[UnitStatus, _Mapping]]] = ...) -> None: ...
+    helper_stage_reason: str
+    def __init__(self, hostname: _Optional[str] = ..., boot_id: _Optional[str] = ..., machine_id: _Optional[str] = ..., os_release: _Optional[str] = ..., kernel: _Optional[str] = ..., agent_version: _Optional[str] = ..., docker_version: _Optional[str] = ..., cpu_count: _Optional[int] = ..., memory_bytes: _Optional[int] = ..., gpu_count: _Optional[int] = ..., interfaces: _Optional[_Iterable[_Union[NetworkInterface, _Mapping]]] = ..., infiniband_interfaces: _Optional[_Iterable[str]] = ..., hardware_fingerprint: _Optional[str] = ..., roce_links: _Optional[_Iterable[_Union[RoceLink, _Mapping]]] = ..., binary_sha256: _Optional[str] = ..., stable_fingerprint: _Optional[str] = ..., container_runtime: _Optional[str] = ..., runtime_version: _Optional[str] = ..., rootless: _Optional[bool] = ..., cdi_devices: _Optional[_Iterable[str]] = ..., platform: _Optional[str] = ..., fingerprint_version: _Optional[int] = ..., fingerprint_v2: _Optional[str] = ..., outbound: _Optional[_Union[OutboundReach, _Mapping]] = ..., helper_staged_sha256: _Optional[str] = ..., helper_staged_runs: _Optional[bool] = ..., helper_units: _Optional[_Iterable[_Union[UnitStatus, _Mapping]]] = ..., helper_stage_reason: _Optional[str] = ...) -> None: ...
 
 class InvokeHelper(_message.Message):
     __slots__ = ("unit", "request")

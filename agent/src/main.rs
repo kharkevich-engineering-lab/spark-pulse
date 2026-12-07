@@ -145,6 +145,16 @@ fn main() -> ExitCode {
         tracing::debug!("a rustls crypto provider was already installed");
     }
 
+    // An agent unpacked by one too old to stage its helper does it itself.
+    std::thread::spawn(|| {
+        if let Ok(exe) = std::env::current_exe() {
+            executor::selfupdate::stage_own_bundle(
+                &exe,
+                std::path::Path::new(spark_pulse_agent::facts::HELPER_STAGE_DIR),
+            );
+        }
+    });
+
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => {

@@ -108,6 +108,24 @@ pub fn primary_gid(uid: u32) -> std::io::Result<u32> {
     Ok(pwd.pw_gid)
 }
 
+/// Name of the file `serve` leaves in its runtime directory: the digest of the
+/// binary it is running, for the update action to compare (that unit cannot
+/// read another process's `/proc/<pid>/exe`, and `serve`'s socket answers only
+/// the agent's uid).
+pub const DIGEST_FILE: &str = "serve.digest";
+
+/// Write `serve`'s own digest into `dir`. Best effort: a failure is logged and
+/// reads, to the update action, as an unreadable unit (restart needed).
+pub fn publish_digest(dir: &Path) {
+    let tmp = dir.join(format!(".{DIGEST_FILE}.new"));
+    let written = std::fs::write(&tmp, format!("{}\n", executable_sha256()))
+        .and_then(|_| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)))
+        .and_then(|_| std::fs::rename(&tmp, dir.join(DIGEST_FILE)));
+    if let Err(e) = written {
+        eprintln!("spark-pulse-helper: cannot publish the serve digest: {e}");
+    }
+}
+
 fn executable_sha256() -> &'static str {
     static DIGEST: OnceLock<String> = OnceLock::new();
     DIGEST.get_or_init(|| {

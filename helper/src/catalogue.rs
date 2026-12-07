@@ -58,12 +58,14 @@ pub fn hosts(unit: Unit, spec: &Spec) -> bool {
 #[derive(Debug, Clone)]
 pub struct Env {
     pub vm_dir: PathBuf,
+    pub update: crate::update::UpdateEnv,
 }
 
 impl Default for Env {
     fn default() -> Self {
         Env {
             vm_dir: PathBuf::from("/proc/sys/vm"),
+            update: crate::update::UpdateEnv::default(),
         }
     }
 }
@@ -74,6 +76,11 @@ pub trait Action {
     /// The request message name.
     const NAME: &'static str;
     const TIMEOUT: Duration;
+    /// Whether the sandbox dry run skips the availability gate. Only for an
+    /// action that is unavailable by how this binary was built (no trust roots
+    /// yet), not by what the node lacks: every other action fails its dry run
+    /// when it is unavailable.
+    const DRY_RUN_IGNORES_AVAILABILITY: bool = false;
     /// The reason the action cannot run here; never panics.
     fn available(env: &Env) -> Result<(), String>;
     /// Enum and bounded-value checks. No shell.
@@ -112,7 +119,9 @@ fn invoke<A: Action>(
 fn dry_run_sample<A: Action>(env: &Env) -> Result<(), String> {
     let req = A::sample();
     A::validate(&req).map_err(|e| format!("sample is invalid: {e}"))?;
-    A::available(env)?;
+    if !A::DRY_RUN_IGNORES_AVAILABILITY {
+        A::available(env)?;
+    }
     A::dry_run(&req, env)
 }
 
@@ -133,7 +142,7 @@ macro_rules! registry {
     };
 }
 
-registry![WriteKernelKnobs];
+registry![WriteKernelKnobs, UpdateHelper];
 
 /// Write `drop_caches`, then `compact_memory`. Writing `/proc/sys/vm/*` works
 /// as the files' owner, so it needs no capability.
@@ -236,6 +245,64 @@ impl Action for WriteKernelKnobs {
     }
 }
 
+/// Replace the helper from the staged, signed bundle (#302; `update.rs`).
+pub struct UpdateHelper;
+
+impl Action for UpdateHelper {
+    type Req = proto::UpdateHelper;
+    type Rep = proto::HelperUpdated;
+    const NAME: &'static str = "UpdateHelper";
+    const TIMEOUT: Duration = Duration::from_secs(60);
+    // Unavailable until the key ceremony (#297) compiles a root in; the
+    // sandbox still has to prove its writes.
+    const DRY_RUN_IGNORES_AVAILABILITY: bool = true;
+
+    fn available(env: &Env) -> Result<(), String> {
+        // A helper with no root compiled in can verify nothing.
+        if env.update.roots.is_empty() {
+            return Err("no trust roots compiled in".to_string());
+        }
+        Ok(())
+    }
+
+    fn validate(_req: &Self::Req) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn run(_req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
+        let done = crate::update::apply(&env.update)?;
+        let restarting = env.update.restart && (done.changed || done.restart_needed);
+        if restarting {
+            crate::update::schedule_restart();
+        }
+        Ok(proto::HelperUpdated {
+            version: done.version,
+            serial: done.serial,
+            min_serial: done.min_serial,
+            restarting,
+        })
+    }
+
+    fn sample() -> Self::Req {
+        proto::UpdateHelper {}
+    }
+
+    fn dry_run(_req: &Self::Req, env: &Env) -> Result<(), String> {
+        crate::update::dry_run(&env.update)
+    }
+
+    fn pick(action: &helper_request::Action) -> Option<&Self::Req> {
+        match action {
+            helper_request::Action::UpdateHelper(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    fn outcome(rep: Self::Rep) -> Outcome {
+        Outcome::Updated(rep)
+    }
+}
+
 /// The wire name of a request's oneof member, for the journal.
 pub fn action_name(action: &helper_request::Action) -> &'static str {
     match action {
@@ -243,6 +310,7 @@ pub fn action_name(action: &helper_request::Action) -> &'static str {
         helper_request::Action::Ping(_) => "Ping",
         helper_request::Action::PollEvents(_) => "PollEvents",
         helper_request::Action::WriteKernelKnobs(_) => "WriteKernelKnobs",
+        helper_request::Action::UpdateHelper(_) => "UpdateHelper",
     }
 }
 
