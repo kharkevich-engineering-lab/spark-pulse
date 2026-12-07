@@ -204,7 +204,8 @@ def test_the_ledger_is_reloaded_on_acquiring(counted, ha, monkeypatch):
         with db.session_scope() as session:
             session.execute(update(ControlLease).values(expires_at=0.0))
         leadership.current().tick()
-    assert reloads == [1]
+    # once in prepare, once right before it leads
+    assert reloads == [1, 1]
 
 
 def test_a_too_new_database_is_never_prepared_so_the_runtime_waits(ha, monkeypatch):
@@ -687,3 +688,59 @@ def test_a_standby_get_with_an_unredacted_record_does_not_refuse(ha):
     with TestClient(create_app()) as client:
         response = client.get("/api/deployments")
     assert response.status_code == 200
+
+
+def test_the_lease_is_taken_and_migrated_before_any_store_is_read(ha, monkeypatch):
+    order: list[str] = []
+    real_migrate = db.migrate
+    monkeypatch.setattr(
+        db, "migrate", lambda: order.append("migrate") or real_migrate()
+    )
+    monkeypatch.setattr(
+        tools.deployment_records,
+        "check_state_file",
+        lambda: order.append("check_state_file"),
+    )
+    with TestClient(create_app()):
+        pass
+    assert "migrate" in order and "check_state_file" in order
+    assert order.index("migrate") < order.index("check_state_file")
+
+
+def test_a_standby_never_announces_itself(ha, monkeypatch):
+    announced: list[str] = []
+    monkeypatch.setattr(
+        tools.discovery, "announce_self", lambda *a, **k: announced.append("mdns")
+    )
+    holder = leadership.Leadership(
+        holder="leader:1:aa", url="https://a.example", ha=True, background_gain=False
+    )
+    holder.tick()
+    with TestClient(create_app()):
+        assert not leadership.current().is_leader()
+    assert announced == []
+
+
+def test_the_leader_announces_itself_once_it_leads(ha, monkeypatch):
+    announced: list[str] = []
+    monkeypatch.setattr(
+        tools.discovery, "announce_self", lambda *a, **k: announced.append("mdns")
+    )
+    with TestClient(create_app()) as client:
+        leadership.current().wait_settled(10)
+        assert client.get("/health").json()["role"] == "leader"
+    assert announced == ["mdns"]
+
+
+def test_a_standbys_nodes_are_not_reported_offline(ha):
+    holder = leadership.Leadership(
+        holder="leader:1:aa", url="https://a.example", ha=True, background_gain=False
+    )
+    holder.tick()
+    with TestClient(create_app()) as client:
+        nodes = client.get("/api/nodes").json()
+    for node in nodes:
+        assert node.get("state") != "dead"
+        agent = node.get("agent") or {}
+        if agent.get("enrolled") is not None and "standby" in agent:
+            assert agent["standby"] is True

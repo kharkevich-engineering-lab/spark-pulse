@@ -261,6 +261,11 @@ def _build_leadership(app: FastAPI) -> leadership.Leadership:
         current = runtime()
         if lease.ha and current is not None:
             current.loop.call_soon_threadsafe(current.hub.close_all)
+        if lease.ha and not config.control_agent_enabled:
+            try:
+                tools.discovery.stop_announcement()
+            except Exception:  # pragma: no cover - best effort
+                pass
 
     def recover() -> None:
         # Recover deployment state from container labels: a restart loses
@@ -289,10 +294,27 @@ def _build_leadership(app: FastAPI) -> leadership.Leadership:
         except Exception as e:
             print(f"Warning: could not reconcile scheduled deployments: {e}")
 
+    def reload_ledger() -> None:
+        # Right before this process leads: the runtime (and its ledger copy)
+        # may have started after ``prepare`` ran, and a standby's copy is as old
+        # as its own start.
+        current = runtime()
+        if lease.ha and current is not None:
+            current.server.ledger.reload()
+
+    def announce() -> None:
+        # HA, control-only: the leader announces itself, a standby never does.
+        if lease.ha and not config.control_agent_enabled:
+            try:
+                tools.discovery.announce_self("", config.webui_port, get_version())
+            except Exception as e:
+                print(f"Warning: could not announce over mDNS: {e}")
+
     lease = leadership.Leadership(
         url=config.advertise_url,
         prepare=prepare,
-        settle=[recover, reconcile_scheduled],
+        before_ready=reload_ledger,
+        settle=[announce, recover, reconcile_scheduled],
         on_term=on_term,
         on_lose=on_lose,
     )
@@ -324,6 +346,31 @@ async def lifespan(app: FastAPI):
     # so engines are there before the first request rather than after it.
     get_registry()
 
+    # The lease comes first of everything that reads or publishes state. Single
+    # process: built here and taken below, after the state file check. HA: taken
+    # *now*, before any store is read, so the winner migrates first and a
+    # standby waits (on an older schema) before it touches anything, then reads
+    # but never publishes: no mDNS announcement, no control-node registration.
+    # Installed on every replica, leader or not: a download can finish on a
+    # standby, and the finish hook itself answers only on the leader.
+    tools.models.add_finish_listener(tools.scheduled_deploys.on_download_finished)
+    lease = _build_leadership(app)
+    app.state.leadership = lease
+    leadership.install(lease)
+    _register_leader_loops()
+    if lease.ha:
+        acquiring = threading.Event()
+        try:
+            await _acquire_before_runtime(lease, acquiring)
+        except BaseException as e:
+            acquiring.set()  # the waiting thread stops with us
+            print(f"FATAL: {e}")
+            try:
+                await asyncio.to_thread(lease.stop)
+            finally:
+                leadership.uninstall(lease)
+            raise
+
     # Refuse to start on an unreadable state file. An unreadable state file is
     # not an empty cluster: coming up with an empty view while containers are
     # still running is what lets a control plane tear down live work.
@@ -348,16 +395,9 @@ async def lifespan(app: FastAPI):
         raise
 
     # The lease comes before anything this process would publish: the node
-    # registry, the mDNS announcement and the runtime. In HA that is
-    # `_acquire_before_runtime` below; outside HA it is taken here, so a second
+    # registry, the mDNS announcement and the runtime. In HA it was taken above,
+    # before any store was read; outside HA it is taken here, so a second
     # process on one database is refused before it has touched the registry.
-    # Installed on every replica, leader or not: a download can finish on a
-    # standby, and the hook itself answers only on the leader.
-    tools.models.add_finish_listener(tools.scheduled_deploys.on_download_finished)
-    lease = _build_leadership(app)
-    app.state.leadership = lease
-    leadership.install(lease)
-    _register_leader_loops()
     if not lease.ha:
         # Taken now, but no recovery, reconcile or loop until the runtime is up
         # (runtime_started below): they ask nodes through the hub.
@@ -399,10 +439,11 @@ async def lifespan(app: FastAPI):
         )
         # Still announced, so a node's scan finds this control plane; the record
         # carries no node id because there is no control node to name.
-        try:
-            tools.discovery.announce_self("", config.webui_port, get_version())
-        except Exception as e:
-            print(f"Warning: could not announce over mDNS: {e}")
+        if not lease.ha:  # in HA the leader announces, once it leads (settle step)
+            try:
+                tools.discovery.announce_self("", config.webui_port, get_version())
+            except Exception as e:
+                print(f"Warning: could not announce over mDNS: {e}")
     else:
         try:
             this_node = tools.node_registry.register_self()
@@ -439,22 +480,6 @@ async def lifespan(app: FastAPI):
     from spark_pulse.agent.advertise import advertised_names
 
     dns_names, ip_addresses = advertised_names()
-    if lease.ha:
-        # HA: take the lease (or stand by) *before* the runtime loads the
-        # enrolment ledger and the CA. After an upgrade the winner migrates
-        # first; a replica on an older schema waits without touching a store
-        # the new code cannot yet read.
-        acquiring = threading.Event()
-        try:
-            await _acquire_before_runtime(lease, acquiring)
-        except BaseException as e:
-            acquiring.set()  # the waiting thread stops with us
-            print(f"FATAL: {e}")
-            try:
-                await asyncio.to_thread(lease.stop)
-            finally:
-                leadership.uninstall(lease)
-            raise
     try:
         app.state.control_plane = await agent_runtime.start_runtime(
             leadership=lease,

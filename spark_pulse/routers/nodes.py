@@ -35,6 +35,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
 from spark_pulse import tools
+from spark_pulse.tools import leadership
 from spark_pulse.agent import doctor as node_doctor
 from spark_pulse.agent import node_tuning
 from spark_pulse.agent import join as agent_join
@@ -95,6 +96,12 @@ def _node_payload(node: Any) -> dict[str, Any]:
         data["awaiting"] = agent_join.awaiting_payload(entry)
         return data
     enrolled = entry is not None
+    if not leadership.is_leader():
+        # A standby holds no agent streams, so the hub would call every node
+        # dead. It does not know: the registry's last reading stands, and the
+        # page says the leader is the one that can tell.
+        data["agent"] = {"enrolled": enrolled, "connected": False, "standby": True}
+        return data
     connection = runtime.hub.get(node_id) if enrolled else None
     data["agent"] = {
         "enrolled": enrolled,

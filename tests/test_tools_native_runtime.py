@@ -2162,6 +2162,52 @@ class TestTeardownDoesNotStrandAContainer:
                     ), "the deploy thread did not stop"
         record_error.assert_not_called()
 
+    def test_a_record_a_dead_leader_left_pulling_is_settled_by_recovery(
+        self, native, docker, records
+    ):
+        """No thread anywhere works on it: the new leader's recovery pass
+        marks it error rather than leaving it pulling for ever."""
+        from datetime import datetime, timedelta, timezone
+
+        from spark_pulse.tools import deployment_records
+
+        old = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+        deployment_records.upsert(
+            {
+                "id": "ghost-pull",
+                "recipe_id": "qwen3-8b",
+                "status": "pulling",
+                "runtime": "native",
+                "created_at": old,
+            }
+        )
+        deployment_records.upsert(
+            {
+                "id": "ghost-start",
+                "recipe_id": "qwen3-8b",
+                "status": "starting",
+                "runtime": "native",
+                "created_at": old,
+            }
+        )
+        deployment_records.upsert(
+            {
+                "id": "fresh-pull",
+                "recipe_id": "qwen3-8b",
+                "status": "pulling",
+                "runtime": "native",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        with _one_service(docker):
+            native.list_deployments(docker=docker)
+        assert native.get_deployment("ghost-pull")["status"] == "error"
+        assert native.get_deployment("ghost-start")["status"] == "error"
+        assert "stopped before it finished" in (
+            native.get_deployment("ghost-pull")["error_message"]
+        )
+        assert native.get_deployment("fresh-pull")["status"] == "pulling"
+
     def test_watch_does_not_overwrite_a_stopped_status(self, native, docker, records):
         """A readiness timeout after a deliberate stop is not a crash.
 

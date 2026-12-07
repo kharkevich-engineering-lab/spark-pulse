@@ -278,6 +278,7 @@ class Leadership:
         fence_after: float = FENCE_AFTER_SECONDS,
         clock: Callable[[], float] | None = None,
         prepare: Callable[[int], None] | None = None,
+        before_ready: Callable[[], None] | None = None,
         settle: "Callable[[], object] | Iterable[Callable[[], object]] | None" = None,
         on_term: Callable[[int], None] | None = None,
         on_lose: Callable[[], None] | None = None,
@@ -295,6 +296,7 @@ class Leadership:
         #: ledger, give the hub its epoch) runs before anything is accepted;
         #: ``settle()`` (recovery, scheduled deploys) runs after, then the
         #: registered loops start.
+        self._before_ready = before_ready
         self._prepare = prepare
         if settle is None:
             self._settle_steps: list[Callable[[], object]] = []
@@ -683,37 +685,56 @@ class Leadership:
         with self._lock:
             return self._holds and generation == self._gain_generation
 
+    def _stand_down(self, generation: int, exc: Exception) -> None:
+        logger.error(
+            "acquired the lease but could not prepare to lead (%s); standing down",
+            exc,
+        )
+        with self._lock:
+            if generation == self._gain_generation:
+                self._holds = False
+                self._ready = False
+                self._prepare_error = str(exc) or type(exc).__name__
+                self._retry_at = self._clock() + GAIN_RETRY_SECONDS
+                failed = True
+            else:
+                failed = False
+        # Not ``_prepared``: a waiter must never take a failed migration
+        # for a migrated schema.
+        if failed:
+            self._release_quietly()
+
     def _lead(self, generation: int) -> None:
+        try:
+            self._lead_inner(generation)
+        finally:
+            # Every way out of a gain (done, failed, abandoned) ends the wait
+            # for it; ``wait_settled`` callers check what they got.
+            self._settled.set()
+
+    def _lead_inner(self, generation: int) -> None:
         try:
             if self._prepare is not None:
                 self._prepare(self._term)
             if self._on_term is not None:
                 self._on_term(self._term)
-        except BaseException as exc:
-            logger.error(
-                "acquired the lease but could not prepare to lead (%s); "
-                "standing down",
-                exc,
-            )
-            with self._lock:
-                if generation == self._gain_generation:
-                    self._holds = False
-                    self._ready = False
-                    self._prepare_error = str(exc) or type(exc).__name__
-                    self._retry_at = self._clock() + GAIN_RETRY_SECONDS
-                    failed = True
-                else:
-                    failed = False
-            # Not ``_prepared``: a waiter must never take a failed migration
-            # for a migrated schema.
-            if failed:
-                self._release_quietly()
+        except Exception as exc:
+            self._stand_down(generation, exc)
             return
         self._prepared.set()
         # The process's own runtime (listeners, hub) may still be starting.
         while not self._runtime_started.wait(0.2):
             if not self._current(generation):
                 return
+        try:
+            # What the runtime holds may have moved since ``prepare`` ran (a
+            # standby's copy of the ledger is as old as its start): read it
+            # again right before this process is allowed to lead.
+            if self._before_ready is not None:
+                self._before_ready()
+        except Exception as exc:
+            self._stand_down(generation, exc)
+            return
         with self._lock:
             if not (self._holds and generation == self._gain_generation):
                 return  # lost the lease while preparing: abandon
@@ -1176,8 +1197,10 @@ def fence(session: Session) -> None:
         return
     if session is None:
         raise NotLeader("a record write outside a transaction cannot be fenced")
-    if not lease._holds:
-        lease._refuse("this process does not hold the lease")
+    if not lease._holds or not lease.is_leader():
+        # Holding the row is not leading: until the gain finished (and after a
+        # self-fence) this process may not write a run record.
+        lease._refuse("this process is not the leader")
     if session.info.get(_FENCED):
         return
     session.info[_FENCED] = True

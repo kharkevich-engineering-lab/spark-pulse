@@ -1329,3 +1329,76 @@ def test_the_reconciler_does_not_mark_unknown_on_a_busy_lease_row(monkeypatch):
     with pytest.raises(WriteContended):
         r._finish_delete("d")
     assert marks == []
+
+
+# ── Review round 10 ──────────────────────────────────────────────────────────
+
+
+def test_a_closed_command_gate_raises_not_leader():
+    from spark_pulse.agent.hub import AgentHub
+    from spark_pulse.agent.leadership import LeadershipError
+
+    hub = AgentHub(cluster_id="c", epoch=1)
+    hub.command_gate = lambda: False
+    with pytest.raises(NotLeader) as refused:
+        import asyncio
+
+        asyncio.run(hub.call("n1", object()))
+    assert isinstance(refused.value, LeadershipError)
+
+
+def test_a_pull_refused_by_the_gate_stops_at_once_without_retries(monkeypatch):
+    from spark_pulse.tools.backends.docker import images, state
+
+    calls: list[int] = []
+
+    class Docker:
+        def pull_image(self, *_a, **_k):
+            calls.append(1)
+            raise NotLeader("this control plane is not the leader")
+
+    recorded: list[str] = []
+    monkeypatch.setattr(state, "_record_error", lambda *a, **k: recorded.append("x"))
+    monkeypatch.setattr(images, "PULL_RETRY_BACKOFF_SECONDS", (0.0,))
+    with pytest.raises(NotLeader):
+        images._pull_with_retries(Docker(), "dep", "img:1", "here", lambda p: None, {})
+    assert calls == [1] and recorded == []
+
+
+def test_a_settled_wait_ends_when_the_gain_is_abandoned():
+    a = lease(
+        "a:1:aa", background_gain=True, before_ready=lambda: 1 / 0
+    )  # the ledger reload fails
+    a.runtime_started()
+    a.tick()
+    assert a.wait_settled(5)
+    assert not a.holds()
+    assert a.prepare_error
+    a.stop()
+
+
+def test_the_ledger_is_read_again_right_before_ready():
+    order: list[str] = []
+    a = lease(
+        "a:1:aa",
+        prepare=lambda t: order.append("prepare"),
+        before_ready=lambda: order.append("before_ready"),
+    )
+    a.tick()
+    assert order == ["prepare", "before_ready"]
+    assert a.is_leader()
+
+
+def test_a_writer_is_refused_until_the_gain_is_ready(monkeypatch):
+    a = lease("a:1:aa", background_gain=True)
+    a.hold_for_runtime()
+    a.tick()  # holds the row, not ready
+    leadership.install(a)
+    try:
+        assert a.holds() and not a.is_leader()
+        with pytest.raises(NotLeader):
+            deployment_records.save([dict(RECORD)])
+    finally:
+        leadership.uninstall(a)
+        a.runtime_started()
+        a.stop()

@@ -42,6 +42,7 @@ from typing import Any, Callable
 from spark_pulse.agent import agent_pb2 as pb
 from spark_pulse.agent import control_state
 from spark_pulse.agent.errors import NodeUnreachable, UnreachableReason
+from spark_pulse.agent.leadership import NotLeader
 
 logger = logging.getLogger(__name__)
 
@@ -405,11 +406,9 @@ class AgentHub:
         arrives. There is no third thing this can do.
         """
         if self.command_gate is not None and not self.command_gate():
-            raise NodeUnreachable(
-                node_id,
-                UnreachableReason.NOT_CONNECTED,
-                "this control plane is not the leader",
-            )
+            # Not "the node is unreachable": this process may not command at
+            # all, and a deposed leader's deploy work stops on it.
+            raise NotLeader("this control plane is not the leader")
         connection = self._connections.get(node_id)
         if connection is None:
             raise NodeUnreachable(

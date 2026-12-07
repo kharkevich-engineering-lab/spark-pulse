@@ -58,6 +58,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -1701,6 +1702,7 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
     # are written: without it a run that died while nobody watched kept
     # "is serving on port 8000" as the last thing its timeline said.
     found_stopped: list[tuple[str, str]] = []
+    found_errors: list[tuple[str, str]] = []
 
     for record in native:
         # "pulling" and a not-yet-launched "starting" are records mid-creation:
@@ -1717,9 +1719,27 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
         # — because "running" is only written where readiness is observed, and
         # a control plane that restarts inside that window takes the watcher
         # with it. Without this, that record would say *starting* forever.
-        if record.get("status") in ("stopped", "error", "pulling"):
+        mid_creation = record.get("status") == "pulling" or (
+            record.get("status") == "starting" and not record.get("started_at")
+        )
+        if mid_creation:
+            # Owned by a thread of this process, or by nobody: a record a
+            # deposed leader (or a process that died) left mid-creation has no
+            # thread behind it anywhere, and would otherwise say pulling for
+            # ever. It is settled here, once it has been that way long enough
+            # for a start in flight to have written its next state.
+            if _abandoned_mid_creation(record):
+                dep_id = str(record.get("id") or "")
+                record["status"] = "error"
+                record["error_message"] = (
+                    "this run was being started by a control plane that stopped "
+                    "before it finished; no container was launched. Start it again."
+                )
+                record.setdefault("stopped_at", state._now())
+                changed = True
+                found_errors.append((dep_id, str(record["error_message"])))
             continue
-        if record.get("status") == "starting" and not record.get("started_at"):
+        if record.get("status") in ("stopped", "error"):
             continue
         # Only ranks on the machine we just enumerated produce evidence. A
         # rank on a node we did not ask about says nothing either way, and
@@ -1805,6 +1825,8 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
         state._save_records(records)
     for dep_id, message in found_stopped:
         state.publish_event(EventType.DEPLOYMENT_STOPPED, dep_id, message)
+    for dep_id, message in found_errors:
+        state.publish_event(EventType.DEPLOYMENT_ERROR, dep_id, message)
 
     if docker_arg is None:
         # Only with the real resolver: asking this machine's daemon about a
@@ -1816,6 +1838,31 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
             logger.debug("orphan sweep skipped: %s", exc)
 
     return native
+
+
+#: How old a pulling/starting record must be before "no thread of mine is on
+#: it" is read as "nobody is".
+ABANDONED_AFTER_SECONDS = 120.0
+
+
+def _abandoned_mid_creation(record: dict[str, Any]) -> bool:
+    """A pulling or not-yet-launched record that nothing in this process works on."""
+    dep_id = str(record.get("id") or "")
+    if not dep_id:
+        return False
+    names = {f"native-deploy-{dep_id}", f"native-ready-{dep_id}"}
+    if any(t.name in names for t in threading.enumerate()):
+        return False
+    lock = _lifecycle_lock(dep_id)
+    if not lock.acquire(blocking=False):
+        return False  # a start or stop holds it right now
+    lock.release()
+    try:
+        created = datetime.fromisoformat(str(record.get("created_at") or ""))
+        age = (datetime.now(timezone.utc) - created).total_seconds()
+    except (ValueError, TypeError):
+        return False
+    return age >= ABANDONED_AFTER_SECONDS
 
 
 def sweep_orphans(
