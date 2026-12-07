@@ -250,6 +250,41 @@ pub fn stage_signed_helper(bundle: &Path, stage: &Path) -> Result<(), StageError
     stage_files(bundle, stage).map_err(Io)
 }
 
+/// At startup: stage the helper of the bundle this agent was unpacked from, when
+/// the stage is empty or holds something else. An agent that was updated by one
+/// too old to stage (N-1) never staged it, and the control plane has no other
+/// way to know. A directory that is not a bundle (the wheel layout, a source
+/// build) is left alone.
+pub fn stage_own_bundle(exe: &Path, stage: &Path) {
+    let Some(bundle) = exe.parent().and_then(|bin| bin.parent()) else {
+        return;
+    };
+    if !bundle.join("BUNDLE.json").is_file() || !bundle.join("bin/spark-pulse-helper").is_file() {
+        return;
+    }
+    let same = |from: &str, name: &str| match (
+        std::fs::read(bundle.join(from)),
+        std::fs::read(stage.join(name)),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    let current = stage.join("spark-pulse-helper.meta").is_file()
+        && STAGE_FILES.iter().all(|(from, name)| same(from, name));
+    if current {
+        return;
+    }
+    match stage_signed_helper(bundle, stage) {
+        Ok(()) => tracing::info!("staged the helper of this agent's own bundle"),
+        Err(StageError::NoSignedHelper(why)) => {
+            tracing::info!(reason = %why, "this agent's bundle carries no signed helper");
+        }
+        Err(StageError::Io(e)) => {
+            tracing::warn!(error = %e, "this agent's own helper could not be staged");
+        }
+    }
+}
+
 fn stage_files(bundle: &Path, stage: &Path) -> Result<(), String> {
     let manifest: serde_json::Value = std::fs::read(bundle.join("BUNDLE.json"))
         .map_err(|e| format!("no BUNDLE.json: {e}"))
@@ -608,6 +643,33 @@ mod tests {
             std::fs::read_to_string(stage.join("spark-pulse-helper.meta")).unwrap(),
             "version=1.2.3\nprotocol=1\ntarget=aarch64-unknown-linux-gnu\n"
         );
+    }
+
+    #[test]
+    fn an_agent_stages_its_own_bundles_helper_when_the_stage_is_empty_or_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bundle, stage) = (dir.path().join("b"), dir.path().join("s"));
+        std::fs::create_dir(&stage).unwrap();
+        bundle_with_helper(&bundle, true);
+        let exe = bundle.join("bin/spark-pulse-agent");
+        super::stage_own_bundle(&exe, &stage);
+        assert_eq!(
+            std::fs::read(stage.join("spark-pulse-helper")).unwrap(),
+            b"helper"
+        );
+        assert!(stage.join("spark-pulse-helper.meta").is_file());
+        // Stale: another release's bytes are replaced.
+        std::fs::write(stage.join("spark-pulse-helper"), b"older").unwrap();
+        super::stage_own_bundle(&exe, &stage);
+        assert_eq!(
+            std::fs::read(stage.join("spark-pulse-helper")).unwrap(),
+            b"helper"
+        );
+        // Not a bundle: left alone.
+        let other = dir.path().join("wheel/spark-pulse-agent");
+        std::fs::remove_file(stage.join("spark-pulse-helper.meta")).unwrap();
+        super::stage_own_bundle(&other, &stage);
+        assert!(!stage.join("spark-pulse-helper.meta").exists());
     }
 
     #[test]

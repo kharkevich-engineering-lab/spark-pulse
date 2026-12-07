@@ -41,6 +41,17 @@ protocol, the old helper cannot be updated in place: the node reads
 `unavailable: needs a reinstall (protocol N→M)` and stays that way until
 `spark-pulse install-helper --force` is run on it (root, over SSH or sudo).
 
+The two trust roots are 1-of-N: a certificate signed by either one is
+accepted. There are two for rotation and recovery (lose one, keep releasing),
+not as a two-person rule; whoever holds either key can issue a release key. The
+serial floor is kept in `/etc/spark-pulse/helper-min-serial`, and the helper
+refuses to update at all unless that directory is root-owned and writable by
+nobody else.
+
+An agent updated by one too old to stage the helper stages its own bundle's
+helper when it starts, so the first update after an upgrade needs no second
+push.
+
 The control node's helper is never updated this way: it moves with the package,
 and `spark-pulse install-helper` is the route. `POST /api/nodes/{id}/update`
 runs the helper pass for a peer itself, whatever `agent_auto_update` says: it

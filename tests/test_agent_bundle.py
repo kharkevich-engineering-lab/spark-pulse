@@ -562,3 +562,13 @@ def test_the_release_guard_checks_every_signed_helper(fake_binaries):
     (fake_binaries / f"{base.name}.cert").unlink()
     with pytest.raises(HelperSignatureError, match="only one"):
         verify_packaged_helpers(roots)
+
+
+def test_a_bundle_can_be_built_without_the_helper(fake_binaries):
+    base, roots = _signed_helper(fake_binaries, b"helper-arm")
+    with_helper = build_bundle(target="aarch64-unknown-linux-musl", roots=roots)
+    without = build_bundle(
+        target="aarch64-unknown-linux-musl", roots=roots, with_helper=False
+    )
+    assert "bin/spark-pulse-helper" in names(with_helper)
+    assert names(without) == ["BUNDLE.json", "bin/spark-pulse-agent"]

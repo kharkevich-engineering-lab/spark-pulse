@@ -64,13 +64,13 @@ def _is_unknown_op(exc: Any) -> bool:
     )
 
 
-def _bundle_for(target: str):
+def _bundle_for(target: str, *, with_helper: bool = True):
     from spark_pulse.agent.bundle import build_bundle
     from spark_pulse.agent import runtime as agent_runtime
 
     current = agent_runtime.current()
     cache = current.server.directory / "bundles" if current is not None else None
-    return build_bundle(target=target, cache_dir=cache)
+    return build_bundle(target=target, cache_dir=cache, with_helper=with_helper)
 
 
 def _platform(node: Any) -> str:
@@ -94,6 +94,7 @@ def update_node(node: Any) -> dict[str, Any]:
     from spark_pulse.agent.bundle import (
         DEFAULT_TARGET,
         TARGETS,
+        HelperSignatureError,
         MissingAgentBinary,
         target_for_platform,
     )
@@ -119,8 +120,15 @@ def update_node(node: Any) -> dict[str, Any]:
             f"{', '.join(sorted(TARGETS))}"
         )
         return base
+    helper_note = ""
     try:
-        bundle = _bundle_for(target)
+        try:
+            bundle = _bundle_for(target)
+        except HelperSignatureError as exc:
+            # The agent still updates; the bundle ships without the helper.
+            helper_note = f"; the bundle ships without the helper: {exc}"
+            logger.warning("the helper is left out of the bundle: %s", exc)
+            bundle = _bundle_for(target, with_helper=False)
     except MissingAgentBinary as exc:
         base["detail"] = str(exc)
         return base
@@ -158,7 +166,7 @@ def update_node(node: Any) -> dict[str, Any]:
         "version": result.version,
         "path": result.path,
         "restarting": result.restarting,
-        "detail": "staged and restarting onto the new binary",
+        "detail": "staged and restarting onto the new binary" + helper_note,
     }
 
 
@@ -178,6 +186,15 @@ _restaged: set[tuple[str, str, str]] = set()
 #: Keys whose helper was last read as ``current``: a later push for the same
 #: release leaves that reading alone.
 _current_for: set[tuple[str, str, str]] = set()
+
+#: Keys the bundle was pushed a further time for: an agent already on the
+#: new build whose stage is still empty (its own startup staging cannot have
+#: run), one more push, once.
+_repushed: set[tuple[str, str, str]] = set()
+
+#: How long to wait, after a successful ``UpdateHelper``, for the units to
+#: restart onto the new build before reading them again.
+RESTART_WAIT_SECONDS = 20.0
 
 #: How long ``POST /api/nodes/{id}/update`` waits for the agent to come back on
 #: the pushed bundle before reading the helper (bounded; a timeout leaves the
@@ -247,11 +264,15 @@ def _cannot_restage(reason: str) -> bool:
     return "does not exist" in reason or "not writable" in reason
 
 
-def _units_verdict(node: Any, packaged: str) -> str | None:
+def _units_verdict(
+    node: Any, packaged: str, *, after_update: bool = False
+) -> str | None:
     """``current`` only when **both** units run the packaged helper; an
     ``unavailable: …`` string when they cannot be brought to it by an update
     (a unit that is not running, or one still on another build); ``None`` when
-    the actions unit is stale, which an update fixes."""
+    the actions unit is stale, which an update fixes. A stale ``serve`` unit
+    is fixed by an update too (the helper finishes its own restart), so it is
+    reported as a manual step only once ``after_update`` says one has run."""
     from spark_pulse import tools
 
     report = tools.helper.status(node)
@@ -267,11 +288,62 @@ def _units_verdict(node: Any, packaged: str) -> str | None:
             ": "
         )
     if serve.binary_sha256 != packaged:
+        if not after_update:
+            return None
         return (
             "unavailable: the serve unit still runs the previous helper; "
             "restart spark-pulse-helper.service"
         )
     return "current"
+
+
+def helper_state_now(node: Any) -> str | None:
+    """``node``'s helper state read from the live units, so a ``pending`` that
+    the units have since settled is never reported. Only the reason a helper is
+    ``unavailable`` for (it was never the units' digests) comes from the last
+    look; a node that cannot be asked keeps what was recorded."""
+    if node.is_control_plane:
+        return None
+    recorded = _helper_state.get(node.id)
+    plan = _packaged_helper(node)
+    if isinstance(plan, str):
+        return recorded
+    try:
+        verdict = _units_verdict(node, plan[1])
+    except Exception:
+        return recorded
+    if verdict == "current":
+        _helper_state[node.id] = "current"
+        return "current"
+    if verdict is not None:
+        return verdict
+    # An update would fix it: pending, unless the last look found why it cannot.
+    if recorded and recorded.startswith("unavailable"):
+        return recorded
+    return "pending"
+
+
+def _settle(node: Any, packaged: str, *, restarting: bool) -> str:
+    """After a successful ``UpdateHelper``: read the units again, waiting a
+    bounded time for them to come back on the new build."""
+    deadline = time.monotonic() + RESTART_WAIT_SECONDS
+    verdict: str | None = None
+    while True:
+        try:
+            verdict = _units_verdict(node, packaged, after_update=True)
+        except Exception:
+            verdict = None
+        if verdict == "current" or time.monotonic() >= deadline:
+            break
+        time.sleep(1.0)
+    if verdict is not None:
+        return verdict
+    if restarting:
+        return "pending"
+    return (
+        "unavailable: the packaged helper is installed but the units still "
+        "run the previous build; restart spark-pulse-actions.service"
+    )
 
 
 def note_bundle_pushed(node: Any) -> None:
@@ -289,7 +361,7 @@ def note_bundle_pushed(node: Any) -> None:
         _pending(node)
 
 
-def update_helper(node: Any) -> dict[str, Any]:
+def update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
     """Bring a peer's running helper to the one this control plane ships (#302).
 
     One model: "out of date" is the *running* helper's digest (each unit's own
@@ -341,8 +413,20 @@ def update_helper(node: Any) -> dict[str, Any]:
             return _pending(node, detail=reason)
         # What the agent says is wrong comes before any push: a stage
         # directory that is missing or not writable is not fixed by a bundle.
-        if _cannot_restage(reason) or (key in _restaged and not pushed_now):
+        # One more push is allowed when the agent already runs the new build
+        # and still has an empty stage (an agent too old to stage itself).
+        extra = (
+            repush
+            and key in _restaged
+            and key not in _repushed
+            and not _staged_digest(node)
+            and bool(key[2])
+            and _agent_digest(node) == key[2]
+        )
+        if _cannot_restage(reason) or (key in _restaged and not extra):
             return _helper_unavailable(node, f"could not stage: {reason}")
+        if extra:
+            _repushed.add(key)
         if not pushed_now:
             report = update_node(node)
             if not report.get("updated"):
@@ -374,17 +458,14 @@ def update_helper(node: Any) -> dict[str, Any]:
         return {"node_id": node.id, "state": "pending", "pushed": True}
     except (tools.helper.HelperUnavailable, NodeUnreachable) as exc:
         return _helper_unavailable(node, str(exc))
-    if not getattr(reply, "restarting", True):
-        # The staged binary already was the installed one: nothing restarts.
-        # Say what the units run now rather than waiting for a restart.
-        verdict = _units_verdict(node, packaged) or (
-            "unavailable: the packaged helper is installed but the units still "
-            "run the previous build; restart spark-pulse-actions.service"
-        )
-        _helper_state[node.id] = verdict
-        return {"node_id": node.id, "state": verdict, "pushed": True}
-    _helper_state[node.id] = "pending"
-    return {"node_id": node.id, "state": "pending", "pushed": True}
+    verdict = _settle(
+        node, packaged, restarting=bool(getattr(reply, "restarting", True))
+    )
+    if verdict == "current":
+        _forget(key)
+        _current_for.add(key)
+    _helper_state[node.id] = verdict
+    return {"node_id": node.id, "state": verdict, "pushed": True}
 
 
 def _wait_for_agent(node: Any, agent_digest: str) -> bool:
@@ -408,12 +489,15 @@ def helper_after_update(node: Any, report: dict[str, Any]) -> str | None:
     if node.is_control_plane:
         return None
     try:
-        if report.get("updated"):
-            note_bundle_pushed(node)
-            plan = _packaged_helper(node)
-            if not isinstance(plan, str) and not _wait_for_agent(node, plan[2][2]):
-                return helper_update_state(node.id)
-        return str(update_helper(node)["state"])
+        if not report.get("updated"):
+            # Nothing was pushed, so there is nothing new to act on here; and
+            # this path never pushes a second time.
+            return helper_state_now(node)
+        note_bundle_pushed(node)
+        plan = _packaged_helper(node)
+        if not isinstance(plan, str) and not _wait_for_agent(node, plan[2][2]):
+            return helper_state_now(node)
+        return str(update_helper(node, repush=False)["state"])
     except Exception as exc:
         logger.warning("helper state of %s could not be read: %s", node.id, exc)
         return None
@@ -425,6 +509,11 @@ def _facts(node: Any) -> Any | None:
     current = agent_runtime.current()
     connection = current.hub.get(node.id) if current is not None else None
     return connection.facts if connection is not None else None
+
+
+def _agent_digest(node: Any) -> str:
+    facts = _facts(node)
+    return str(getattr(facts, "binary_sha256", "") or "") if facts else ""
 
 
 def _staged_digest(node: Any) -> str:

@@ -486,6 +486,7 @@ def build_bundle(
     cache_dir: Path | None = None,
     helper: Path | None = None,
     roots: list[bytes] | None = None,
+    with_helper: bool = True,
 ) -> AgentBundle:
     """Build (or reuse) the bundle for this control plane's version.
 
@@ -496,13 +497,16 @@ def build_bundle(
     ``helper`` is the glibc helper to pack as ``bin/spark-pulse-helper``;
     omitted, the packaged one for the target's architecture is used when there
     is one *and* ``binary`` is also omitted; otherwise the bundle is the agent
-    alone.
+    alone. ``with_helper=False`` leaves the packaged helper out (the agent
+    still updates when the helper's signature cannot be verified).
     """
     source = binary or agent_binary(target)
     payload = source.read_bytes()
     # Auto-pick only for a packaged agent: a caller handing in its own agent
     # binary (a test, a host build) is not asking for the packaged helper.
-    helper_source = helper or (helper_binary(target) if binary is None else None)
+    helper_source = helper or (
+        helper_binary(target) if binary is None and with_helper else None
+    )
     helper_payload = helper_source.read_bytes() if helper_source else None
     signatures = (
         helper_signatures(target) if helper is None and helper_payload else None

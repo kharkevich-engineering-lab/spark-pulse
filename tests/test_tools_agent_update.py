@@ -272,8 +272,10 @@ class TestHelperUpdate:
             au._restaged,
             au._helper_final,
             au._current_for,
+            au._repushed,
         ):
             table.clear()
+        monkeypatch.setattr(au, "RESTART_WAIT_SECONDS", 0.0)
         calls = {"invoked": [], "pushed": []}
         state = {
             "actions": "RUNNING",
@@ -459,12 +461,13 @@ class TestHelperUpdate:
         self.attach(running, state, helper_staged_sha256=self.PACKAGED)
         au._helper_state[PEER_ID] = "current"
         au._current_for.add(au._packaged_helper(self.node())[2])
+        state["running"] = self.PACKAGED
         monkeypatch.setattr(au, "update_node", lambda node: {"updated": True})
         monkeypatch.setattr(au, "_wait_for_agent", lambda node, digest: False)
         body = (await client.post(f"/api/nodes/{PEER_ID}/update")).json()
         assert body["helper_update"] == "current" and calls["invoked"] == []
 
-    async def test_the_update_route_runs_the_helper_pass_without_a_push(
+    async def test_a_push_that_did_not_happen_runs_no_helper_pass(
         self, client, running, helper, monkeypatch
     ):
         au, calls, state = helper
@@ -472,7 +475,46 @@ class TestHelperUpdate:
         self.attach(running, state, helper_staged_sha256=self.PACKAGED)
         monkeypatch.setattr(au, "update_node", lambda node: {"updated": False})
         body = (await client.post(f"/api/nodes/{PEER_ID}/update")).json()
-        assert body["helper_update"] == "pending" and calls["invoked"] == [PEER_ID]
+        assert calls == {"invoked": [], "pushed": []}
+        assert body["helper_update"] == "pending"  # read live, never pushed
+
+    async def test_pending_is_never_stale_it_is_read_from_the_units(
+        self, running, helper
+    ):
+        au, calls, state = helper
+        self.attach(running, state)
+        au._helper_state[PEER_ID] = "pending"
+        assert au.helper_state_now(self.node()) == "pending"
+        state["running"] = state["serve_running"] = self.PACKAGED
+        assert au.helper_state_now(self.node()) == "current"
+        assert au.helper_update_state(PEER_ID) == "current"
+        # The reason a helper cannot be updated is the one recorded thing kept.
+        state["running"] = "old"
+        au._helper_state[PEER_ID] = "unavailable: could not stage: x"
+        assert au.helper_state_now(self.node()) == "unavailable: could not stage: x"
+
+    async def test_an_agent_on_the_new_build_with_an_empty_stage_is_pushed_once_more(
+        self, running, helper, monkeypatch
+    ):
+        from spark_pulse.agent import bundle
+
+        au, calls, state = helper
+        monkeypatch.setattr(
+            bundle,
+            "packaged_digests",
+            lambda: {"aarch64-unknown-linux-musl": "agentdigest"},
+        )
+        state["restage"] = False
+        self.attach(running, state, binary_sha256="agentdigest")
+        au.update_helper(self.node())
+        assert calls["pushed"] == [PEER_ID]
+        au.update_helper(self.node(), repush=False)
+        assert calls["pushed"] == [PEER_ID]
+        au.update_helper(self.node())
+        assert calls["pushed"] == [PEER_ID, PEER_ID]
+        # Once, not forever.
+        au.update_helper(self.node())
+        assert calls["pushed"] == [PEER_ID, PEER_ID]
 
     async def test_a_new_packaged_digest_may_be_pushed_again(self, running, helper):
         au, calls, state = helper
@@ -546,10 +588,12 @@ class TestHelperUpdate:
         au, calls, state = helper
         state["running"] = self.PACKAGED
         state["serve_running"] = "old"
-        self.attach(running, state)
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        # A stale serve unit is asked of the helper first (its own restart
+        # path finishes the job); only after that fails is the manual line given.
         report = au.update_helper(self.node())
         assert report["state"].startswith("unavailable: the serve unit still runs")
-        assert calls == {"invoked": [], "pushed": []}
+        assert calls == {"invoked": [PEER_ID], "pushed": []}
         state["serve_running"] = self.PACKAGED
         assert au.update_helper(self.node())["state"] == "current"
 

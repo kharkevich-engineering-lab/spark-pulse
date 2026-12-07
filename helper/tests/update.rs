@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use spark_pulse_helper::catalogue::{self, Env};
 use spark_pulse_helper::trust::{self, Certificate};
 use spark_pulse_helper::update::{self, UpdateEnv};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 const TARGET: &str = "aarch64-unknown-linux-gnu";
@@ -105,6 +105,7 @@ fn fixture(offer: Offer) -> Fixture {
         restart: false,
         after_copy: None,
         running_digests: Vec::new,
+        state_uid: std::fs::metadata(dir.path()).unwrap().uid(),
     };
     Fixture { dir, env }
 }
@@ -443,4 +444,44 @@ fn a_unit_on_another_build_restarts_even_when_nothing_changed() {
     .unwrap();
     g.env.running_digests = Vec::new;
     assert!(!update::apply(&g.env).unwrap().restart_needed);
+}
+
+#[test]
+fn an_untrusted_state_directory_refuses_updates() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture(Offer::default());
+    std::fs::set_permissions(
+        f.env.min_serial_path.parent().unwrap(),
+        std::fs::Permissions::from_mode(0o777),
+    )
+    .unwrap();
+    let err = update::apply(&f.env).err().unwrap();
+    assert!(
+        err.detail.starts_with("untrusted state directory"),
+        "{}",
+        err.detail
+    );
+    let mut g = fixture(Offer::default());
+    g.env.state_uid = g.env.state_uid.wrapping_add(1);
+    let err = update::apply(&g.env).err().unwrap();
+    assert!(
+        err.detail.starts_with("untrusted state directory"),
+        "{}",
+        err.detail
+    );
+}
+
+#[test]
+fn a_plain_file_link_is_kept_under_a_versioned_name() {
+    let f = fixture(Offer::default());
+    std::fs::remove_file(&f.env.link).unwrap();
+    std::fs::write(&f.env.link, b"legacy").unwrap();
+    update::apply(&f.env).unwrap();
+    assert!(std::fs::read_link(&f.env.link).is_ok());
+    let kept: Vec<_> = std::fs::read_dir(&f.env.install_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("spark-pulse-helper-"))
+        .collect();
+    assert_eq!(kept.len(), 2, "{kept:?}");
 }

@@ -13,10 +13,14 @@
 use crate::proto::{Failure, FailureKind};
 use crate::trust::{self, Reason};
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::FromRawFd;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
+
+/// One update at a time in this process: two would share the work directory.
+static APPLY_LOCK: Mutex<()> = Mutex::new(());
 
 pub const BINARY_NAME: &str = "spark-pulse-helper";
 pub const SIG_NAME: &str = "spark-pulse-helper.sig";
@@ -46,6 +50,8 @@ pub struct UpdateEnv {
     pub after_copy: Option<fn(&Path)>,
     /// The digests of the binaries the helper's units are running now.
     pub running_digests: fn() -> Vec<[u8; 32]>,
+    /// The uid that must own the directory holding `min_serial_path`.
+    pub state_uid: u32,
 }
 
 impl Default for UpdateEnv {
@@ -53,7 +59,8 @@ impl Default for UpdateEnv {
         UpdateEnv {
             stage_dir: PathBuf::from("/var/lib/spark-pulse/helper-stage"),
             work_dir: PathBuf::from("/var/lib/spark-pulse/helper-work"),
-            min_serial_path: PathBuf::from("/var/lib/spark-pulse/helper-min-serial"),
+            // Under /etc, root-owned, not under the agent-writable /var/lib tree.
+            min_serial_path: PathBuf::from("/etc/spark-pulse/helper-min-serial"),
             install_dir: PathBuf::from("/usr/local/lib/spark-pulse"),
             link: PathBuf::from(crate::INSTALLED_BINARY),
             version_file: PathBuf::from("/etc/spark-pulse/helper.version"),
@@ -64,6 +71,7 @@ impl Default for UpdateEnv {
             restart: true,
             after_copy: None,
             running_digests: real_running_digests,
+            state_uid: 0,
         }
     }
 }
@@ -310,6 +318,31 @@ fn parse_meta(text: &str) -> Result<(String, u32, String), Failure> {
     }
 }
 
+/// The ratchet is only as good as the directory it sits in: refuse to trust it
+/// (or to update at all) unless that directory is owned by `state_uid` and
+/// writable by nobody else.
+fn check_state_dir(env: &UpdateEnv) -> Result<(), Failure> {
+    let Some(dir) = env.min_serial_path.parent() else {
+        return Ok(());
+    };
+    let meta = match std::fs::metadata(dir) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(failed(format!("cannot inspect {}: {e}", dir.display()))),
+    };
+    if meta.uid() != env.state_uid || meta.mode() & 0o022 != 0 {
+        return Err(refused(
+            "untrusted state directory",
+            format!(
+                "{} must be owned by uid {} and not group- or world-writable",
+                dir.display(),
+                env.state_uid
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn read_min_serial(path: &Path) -> Result<u64, Failure> {
     match std::fs::read_to_string(path) {
         Ok(text) => text
@@ -340,9 +373,11 @@ pub struct Installed {
 
 /// Everything but the restart. Refusals change nothing outside `work_dir`.
 pub fn apply(env: &UpdateEnv) -> Result<Installed, Failure> {
+    let _one_at_a_time = APPLY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if env.roots.is_empty() {
         return Err(named(Reason::NoRoots));
     }
+    check_state_dir(env)?;
     let dir = open_stage_dir(&env.stage_dir)?;
     let read = (|| {
         Ok::<_, Failure>((
@@ -456,9 +491,22 @@ fn verify_and_install(
         .map(|b| format!("{b:02x}"))
         .collect();
     let name = format!("{BINARY_NAME}-{}", &digest[..12]);
-    let previous = std::fs::read_link(&env.link)
+    let mut previous = std::fs::read_link(&env.link)
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+    if previous.is_none() {
+        // A plain file where the link belongs (an install from before links):
+        // keep it under a versioned name so rollback and prune have a binary.
+        if let Ok(old) = std::fs::read(&env.link) {
+            let sum: String = trust::sha256(&old)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            let kept = format!("{BINARY_NAME}-{}", &sum[..12]);
+            replace_file(&env.install_dir.join(&kept), &old, 0o755)?;
+            previous = Some(kept);
+        }
+    }
     // Order: the ratchet first (a failure after it can only make the next
     // update stricter), then the binary, then the link, then the version file;
     // a failure once the link has moved puts the link back.
