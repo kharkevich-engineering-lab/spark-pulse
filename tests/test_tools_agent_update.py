@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 import httpx
 import pytest
@@ -440,32 +441,79 @@ class TestHelperUpdate:
             "unavailable: RuntimeError: the agent exploded"
         )
 
-    async def test_the_update_route_reports_the_helper_state_on_demand(
+    async def test_the_update_route_answers_at_once_and_runs_the_pass_in_the_background(
         self, client, running, helper, monkeypatch
     ):
         au, calls, state = helper
         patch(monkeypatch)
         self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        passes = []
+        monkeypatch.setattr(au, "_helper_pass", lambda node: passes.append(node.id))
         monkeypatch.setattr(au, "update_node", lambda node: {"updated": True})
-        monkeypatch.setattr(au, "_wait_for_agent", lambda node, digest: True)
         body = (await client.post(f"/api/nodes/{PEER_ID}/update")).json()
-        # The helper pass ran itself and returned its real verdict.
         assert body["helper_update"] == "pending"
-        assert calls["invoked"] == [PEER_ID]
+        for _ in range(100):
+            if passes:
+                break
+            time.sleep(0.01)
+        assert passes == [PEER_ID]
 
-    async def test_a_node_that_does_not_come_back_keeps_its_recorded_state(
-        self, client, running, helper, monkeypatch
+    async def test_a_known_unavailable_state_is_not_overwritten_by_a_push(
+        self, running, helper
     ):
         au, calls, state = helper
-        patch(monkeypatch)
-        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
-        au._helper_state[PEER_ID] = "current"
-        au._current_for.add(au._packaged_helper(self.node())[2])
-        state["running"] = self.PACKAGED
-        monkeypatch.setattr(au, "update_node", lambda node: {"updated": True})
-        monkeypatch.setattr(au, "_wait_for_agent", lambda node, digest: False)
-        body = (await client.post(f"/api/nodes/{PEER_ID}/update")).json()
-        assert body["helper_update"] == "current" and calls["invoked"] == []
+        key = au._packaged_helper(self.node())[2]
+        au._helper_state[PEER_ID] = "unavailable: refused: bad signature"
+        au.note_bundle_pushed(self.node())
+        assert au.helper_update_state(PEER_ID) == (
+            "unavailable: refused: bad signature"
+        )
+        au._helper_state.pop(PEER_ID)
+        au._helper_final[key] = "x"
+        au.note_bundle_pushed(self.node())
+        assert au.helper_update_state(PEER_ID) is None
+
+    async def test_the_pass_polls_past_a_stage_being_checked_and_reaches_current(
+        self, running, helper, monkeypatch
+    ):
+        au, calls, state = helper
+        monkeypatch.setattr(au, "_wait_for_agent", lambda node, digest: True)
+        connection = self.attach(
+            running, state, helper_stage_reason="the staged helper is being checked"
+        )
+        polls = []
+
+        def pause():
+            polls.append(1)
+            connection.facts.helper_staged_sha256 = self.PACKAGED
+            connection.facts.helper_stage_reason = ""
+
+        monkeypatch.setattr(au, "_pause", pause)
+        from spark_pulse import tools
+
+        real_invoke = tools.helper.invoke
+
+        def invoke(node, request, **kw):
+            reply = real_invoke(node, request, **kw)
+            state["running"] = state["serve_running"] = self.PACKAGED
+            return reply
+
+        monkeypatch.setattr(tools.helper, "invoke", invoke)
+        au._helper_pass(self.node())
+        assert polls and calls["invoked"] == [PEER_ID]
+        assert au.helper_update_state(PEER_ID) == "current"
+
+    async def test_named_root_refusals_are_final_for_the_release(self, running, helper):
+        au, calls, state = helper
+        for name in ("revoked serial", "lower version", "bad signature"):
+            au.reset()
+            state["refuse"] = f"{name}: nope"
+            self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+            first = au.update_helper(self.node())
+            assert first["state"] == f"unavailable: refused: {name}: nope"
+            invoked = len(calls["invoked"])
+            au.update_helper(self.node())
+            assert len(calls["invoked"]) == invoked  # not asked again
 
     async def test_a_push_that_did_not_happen_runs_no_helper_pass(
         self, client, running, helper, monkeypatch

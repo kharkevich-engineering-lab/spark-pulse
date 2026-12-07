@@ -182,8 +182,8 @@ message KnobsWritten {
 
 // Install the helper the agent staged in `/var/lib/spark-pulse/helper-stage/`
 // (#302). It takes no path: the files have fixed names (`spark-pulse-helper`,
-// `.sig`, `.cert`, `.meta`) and the action copies them into its own
-// root-private directory before verifying anything (#299's chain: a
+// `.sig`, `.cert`, `.meta`) and the action reads them into memory, once,
+// before verifying anything (it only reads that directory; #299's chain: a
 // certificate under a compiled-in root, its serial against the root-owned
 // `min_serial` file, the bundle signature, target, protocol; then no rollback).
 // A refusal's `Failure.detail` starts with its named reason and leaves the
@@ -194,7 +194,7 @@ message UpdateHelper {
     capability: "action.update_helper"
     unit: ACTIONS
     capabilities: ["CAP_DAC_READ_SEARCH"]
-    write_paths: ["/usr/local/lib/spark-pulse", "/etc/spark-pulse", "/var/lib/spark-pulse"]
+    write_paths: ["/usr/local/lib/spark-pulse", "/etc/spark-pulse"]
     disruptive: true
   };
 }

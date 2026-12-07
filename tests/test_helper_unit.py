@@ -139,7 +139,6 @@ def test_read_write_paths_are_exactly_the_union_the_actions_declare():
         # the min_serial state.
         "/usr/local/lib/spark-pulse",
         "/etc/spark-pulse",
-        "/var/lib/spark-pulse",
     }
     got = {p.removeprefix("-") for p in directives(units()[ACTIONS], "ReadWritePaths")}
     assert got == want

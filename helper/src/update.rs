@@ -49,7 +49,9 @@ pub struct UpdateEnv {
     /// Called once the staged files are copied, before anything is verified.
     pub after_copy: Option<fn(&Path)>,
     /// The digests of the binaries the helper's units are running now.
-    pub running_digests: fn() -> Vec<[u8; 32]>,
+    /// `None` is a unit whose binary could not be read: it is not known to
+    /// be on the installed build, so it counts as needing a restart.
+    pub running_digests: fn() -> Vec<Option<[u8; 32]>>,
     /// The uid that must own the directory holding `min_serial_path`.
     pub state_uid: u32,
 }
@@ -77,17 +79,16 @@ impl Default for UpdateEnv {
 
 /// What the two units run: this process's own executable and `serve`'s main
 /// process (asked of systemd). A unit that cannot be read is left out.
-fn real_running_digests() -> Vec<[u8; 32]> {
-    let mut found = Vec::new();
-    if let Ok(bytes) = std::fs::read("/proc/self/exe") {
-        found.push(trust::sha256(&bytes));
-    }
+fn real_running_digests() -> Vec<Option<[u8; 32]>> {
+    let mut found = vec![std::fs::read("/proc/self/exe")
+        .ok()
+        .map(|bytes| trust::sha256(&bytes))];
     let systemctl = if Path::new("/usr/bin/systemctl").exists() {
         "/usr/bin/systemctl"
     } else {
         "systemctl"
     };
-    if let Ok(out) = std::process::Command::new(systemctl)
+    let pid: u32 = std::process::Command::new(systemctl)
         .args([
             "show",
             "-p",
@@ -96,17 +97,16 @@ fn real_running_digests() -> Vec<[u8; 32]> {
             "spark-pulse-helper.service",
         ])
         .output()
-    {
-        let pid: u32 = String::from_utf8_lossy(&out.stdout)
-            .trim()
-            .parse()
-            .unwrap_or(0);
-        if pid > 0 {
-            if let Ok(bytes) = std::fs::read(format!("/proc/{pid}/exe")) {
-                found.push(trust::sha256(&bytes));
-            }
-        }
-    }
+        .ok()
+        .and_then(|out| String::from_utf8_lossy(&out.stdout).trim().parse().ok())
+        .unwrap_or(0);
+    found.push(if pid > 0 {
+        std::fs::read(format!("/proc/{pid}/exe"))
+            .ok()
+            .map(|bytes| trust::sha256(&bytes))
+    } else {
+        None
+    });
     found
 }
 
@@ -470,7 +470,9 @@ pub fn apply(env: &UpdateEnv) -> Result<Installed, Failure> {
             changed: false,
             // A unit left on an older build (a restart that did not happen)
             // is brought along; nothing is written for it.
-            restart_needed: (env.running_digests)().iter().any(|d| *d != installed),
+            restart_needed: (env.running_digests)()
+                .iter()
+                .any(|d| *d != Some(installed)),
         });
     }
 

@@ -426,7 +426,7 @@ fn a_unit_on_another_build_restarts_even_when_nothing_changed() {
         script("9.9.9"),
     )
     .unwrap();
-    f.env.running_digests = || vec![[7u8; 32]];
+    f.env.running_digests = || vec![Some([7u8; 32])];
     let done = update::apply(&f.env).unwrap();
     assert!(!done.changed && done.restart_needed);
     // Every unit already on the installed binary: nothing to restart.
@@ -494,4 +494,16 @@ fn the_verified_bytes_run_without_any_path_being_consulted() {
     f.env.after_copy = Some(vanish);
     let done = update::apply(&f.env).unwrap();
     assert!(done.changed);
+}
+
+#[test]
+fn an_unreadable_running_unit_counts_as_needing_a_restart() {
+    let mut f = fixture(Offer::default());
+    std::fs::write(
+        f.env.install_dir.join("spark-pulse-helper-000000000000"),
+        script("9.9.9"),
+    )
+    .unwrap();
+    f.env.running_digests = || vec![None];
+    assert!(update::apply(&f.env).unwrap().restart_needed);
 }

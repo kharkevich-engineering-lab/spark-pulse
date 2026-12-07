@@ -130,9 +130,7 @@ def update_node(node: Any) -> dict[str, Any]:
         # The agent still updates; `build_bundle` left the helper out and said
         # why. The reason is the helper's state until a release verifies.
         helper_note = f"; the bundle ships without the helper: {helper_error}"
-        base["helper_error"] = (
-            f"the bundle ships without the helper: {helper_error}"
-        )
+        base["helper_error"] = f"the bundle ships without the helper: {helper_error}"
         plan = _packaged_helper(node)
         with _lock:
             _helper_state[node.id] = f"unavailable: {base['helper_error']}"
@@ -202,6 +200,13 @@ _current_for: set[tuple[str, str, str]] = set()
 #: run), one more push, once.
 _repushed: set[tuple[str, str, str]] = set()
 
+#: Seconds between reads while the pass waits (the agent coming back, its
+#: stage being checked).
+POLL_SECONDS = 1.0
+
+#: How long the pass waits for a stage the agent is still checking.
+STAGE_CHECK_WAIT_SECONDS = 60.0
+
 #: How long to wait, after a successful ``UpdateHelper``, for the units to
 #: restart onto the new build before reading them again.
 RESTART_WAIT_SECONDS = 20.0
@@ -214,6 +219,17 @@ RECONNECT_WAIT_SECONDS = 60.0
 #: The same key -> a reason that retrying cannot fix
 #: (a protocol change needs a reinstall); not asked again for that digest.
 _helper_final: dict[tuple[str, str, str], str] = {}
+
+#: Refusals a retry cannot change: the staged release is wrong for this
+#: node, or the node's own state is not trustworthy.
+FINAL_REFUSALS = (
+    "lower version",
+    "revoked serial",
+    "wrong target",
+    "wrong root",
+    "bad signature",
+    "untrusted state directory",
+)
 
 _PROTOCOL = re.compile(r"protocol (\d+), this one (\d+)")
 
@@ -417,7 +433,15 @@ def note_bundle_pushed(node: Any) -> None:
     if isinstance(plan, str):
         return
     key = plan[2]
-    first = key not in _restaged and key not in _current_for
+    recorded = _helper_state.get(node.id) or ""
+    # Never over a known verdict for this release: a final refusal, an
+    # unavailable reason, or a `current` already seen.
+    first = (
+        key not in _restaged
+        and key not in _current_for
+        and key not in _helper_final
+        and not recorded.startswith("unavailable")
+    )
     with _lock:
         _restaged.add(key)
     if first:
@@ -521,7 +545,13 @@ def update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
             return _helper_unavailable(node, reason)
         if exc.detail.startswith("nothing staged"):
             return _helper_unavailable(node, f"could not stage: {exc.detail}")
-        return _helper_unavailable(node, f"refused: {exc.detail}")
+        reason = f"refused: {exc.detail}"
+        if exc.detail.startswith(FINAL_REFUSALS):
+            # The same bytes are refused the same way again: final for this
+            # release, like a protocol mismatch.
+            with _lock:
+                _helper_final[key] = reason
+        return _helper_unavailable(node, reason)
     except tools.helper.HelperOutcomeUnknown:
         # The units restart as part of the update; no answer is not failure.
         with _lock:
@@ -541,6 +571,10 @@ def update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
     return {"node_id": node.id, "state": verdict, "pushed": True}
 
 
+def _pause() -> None:
+    time.sleep(POLL_SECONDS)
+
+
 def _wait_for_agent(node: Any, agent_digest: str) -> bool:
     """Wait, bounded, for ``node``'s agent to report the pushed build."""
     deadline = time.monotonic() + RECONNECT_WAIT_SECONDS
@@ -550,30 +584,66 @@ def _wait_for_agent(node: Any, agent_digest: str) -> bool:
             return True
         if time.monotonic() >= deadline:
             return False
-        time.sleep(1.0)
+        _pause()
+
+
+def _helper_pass(node: Any) -> None:
+    """The helper pass after a pushed bundle, whatever ``agent_auto_update``
+    says: wait (bounded) for the agent to come back on it, keep polling past
+    "the staged helper is being checked", then bring the helper along (one
+    more push is allowed, as in the sweep). Runs in the background; the state
+    it reaches is what ``/api/nodes`` shows."""
+    try:
+        plan = _packaged_helper(node)
+        if isinstance(plan, str):
+            return
+        _, packaged, key = plan
+        if not _wait_for_agent(node, key[2]):
+            return
+        deadline = time.monotonic() + STAGE_CHECK_WAIT_SECONDS
+        while (
+            _staged_digest(node) != packaged
+            and "being checked" in _stage_reason(node)
+            and time.monotonic() < deadline
+        ):
+            _pause()
+        update_helper(node)
+    except Exception as exc:
+        logger.warning("helper pass for %s failed: %s", node.id, exc)
+        with _lock:
+            _helper_state[node.id] = f"unavailable: {type(exc).__name__}: {exc}"
 
 
 def helper_after_update(node: Any, report: dict[str, Any]) -> str | None:
-    """The helper's state after ``POST /api/nodes/{id}/update``, which runs the
-    helper pass itself whatever ``agent_auto_update`` says: after a bundle push
-    it waits (bounded) for the agent to come back, then reads the helper and
-    returns the real verdict; a node that did not come back keeps what was
-    recorded. ``None`` when it could not be asked."""
+    """The helper's state for ``POST /api/nodes/{id}/update``, which answers at
+    once: a pushed bundle records ``pending`` (never over a known verdict) and
+    the helper pass runs in the background; with no push, what the heartbeat
+    says. ``None`` for the control node."""
     if node.is_control_plane:
         return None
     try:
         if not report.get("updated"):
-            # Nothing was pushed, so there is nothing new to act on here; and
-            # this path never pushes a second time.
             return helper_state_now(node)
         note_bundle_pushed(node)
-        plan = _packaged_helper(node)
-        if not isinstance(plan, str) and not _wait_for_agent(node, plan[2][2]):
-            return helper_state_now(node)
-        return str(update_helper(node, repush=False)["state"])
+        threading.Thread(
+            target=_helper_pass,
+            args=(node,),
+            name=f"helper-pass-{node.id[:8]}",
+            daemon=True,
+        ).start()
+        return helper_update_state(node.id)
     except Exception as exc:
         logger.warning("helper state of %s could not be read: %s", node.id, exc)
         return None
+
+
+def reset() -> None:
+    """Forget all remembered helper state (tests, between cases)."""
+    with _lock:
+        for table in (_helper_state, _helper_final):
+            table.clear()
+        for keyed in (_restaged, _current_for, _repushed, _reported_unavailable):
+            keyed.clear()
 
 
 def _facts(node: Any) -> Any | None:
