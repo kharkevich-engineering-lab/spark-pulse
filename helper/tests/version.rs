@@ -25,11 +25,19 @@ fn the_baked_version_is_the_override_or_pyproject_never_the_crates_own() {
         Ok(v) if !v.trim().is_empty() => v.trim().to_string(),
         _ => {
             let text = std::fs::read_to_string("../pyproject.toml").unwrap();
-            let line = text
-                .lines()
-                .find(|l| l.trim_start().starts_with("version"))
-                .unwrap();
-            line.split('"').nth(1).unwrap().to_string()
+            // Scoped to `[project]`, exactly as build.rs reads it.
+            let mut in_project = false;
+            let mut found = None;
+            for line in text.lines() {
+                let line = line.trim();
+                if line.starts_with('[') {
+                    in_project = line == "[project]";
+                } else if in_project && line.starts_with("version") {
+                    found = line.split('"').nth(1).map(str::to_string);
+                    break;
+                }
+            }
+            found.unwrap()
         }
     };
     assert_eq!(spark_pulse_helper::VERSION, expected);

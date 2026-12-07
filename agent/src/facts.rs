@@ -602,19 +602,49 @@ pub fn binary_sha256() -> String {
 /// it runs: `(sha256, runs)`, `("", false)` when none was staged.
 ///
 /// What the *bundle delivered*, not what runs as root; the running helper
-/// reports its own digest. Read once, like [`binary_sha256`]: a self-update
-/// restarts the agent, which is when it is read again.
+/// reports its own digest. Computed **once, off the heartbeat path**: the first
+/// call starts a background thread (reading the file and running `--version`
+/// can take seconds) and answers `("", false)`; the next heartbeat has the
+/// result. A self-update restarts the agent, which is when it is read again.
 pub fn helper_staged() -> (String, bool) {
     static STAGED: OnceLock<(String, bool)> = OnceLock::new();
-    STAGED
-        .get_or_init(|| {
-            std::env::current_exe()
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        std::thread::spawn(|| {
+            let found = std::env::current_exe()
                 .ok()
-                .and_then(|exe| exe.parent().map(|dir| dir.join(HELPER_NAME)))
+                .and_then(|exe| {
+                    helper_candidates(&exe)
+                        .into_iter()
+                        .find(|candidate| candidate.is_file())
+                })
                 .map(|path| inspect_helper(&path))
-                .unwrap_or_default()
-        })
-        .clone()
+                .unwrap_or_default();
+            let _ = STAGED.set(found);
+        });
+    });
+    STAGED.get().cloned().unwrap_or_default()
+}
+
+/// Where the helper may sit relative to the agent executable `exe`, in order:
+/// the bundle layout (`bin/spark-pulse-helper` beside `bin/spark-pulse-agent`)
+/// and the wheel's layout, which the control node's own agent runs from
+/// (`spark-pulse-agent-<arch>-unknown-linux-musl` beside
+/// `spark-pulse-helper-<arch>-unknown-linux-gnu`). Pure.
+pub fn helper_candidates(exe: &Path) -> Vec<std::path::PathBuf> {
+    let Some(dir) = exe.parent() else {
+        return Vec::new();
+    };
+    let mut found = vec![dir.join(HELPER_NAME)];
+    if let Some(arch) = exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix("spark-pulse-agent-"))
+        .and_then(|n| n.strip_suffix("-unknown-linux-musl"))
+    {
+        found.push(dir.join(format!("{HELPER_NAME}-{arch}-unknown-linux-gnu")));
+    }
+    found
 }
 
 /// The file name the helper has in a bundle's `bin/`.
@@ -639,11 +669,20 @@ const HELPER_VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// Whether the helper at `path` answers `--version` with success within
 /// [`HELPER_VERSION_TIMEOUT`]; a timeout is "does not run".
 pub fn helper_runs(path: &Path) -> bool {
-    let mut command = std::process::Command::new(path);
-    command.arg("--version");
-    crate::executor::bounded::run(command, HELPER_VERSION_TIMEOUT)
-        .map(|out| !out.timed_out() && out.status.map(|s| s.success()).unwrap_or(false))
-        .unwrap_or(false)
+    // ETXTBSY (26): a file still open for writing somewhere in this process
+    // (a fork racing a just-written binary) cannot be exec'd yet; try again.
+    for attempt in 0..5 {
+        let mut command = std::process::Command::new(path);
+        command.arg("--version");
+        match crate::executor::bounded::run(command, HELPER_VERSION_TIMEOUT) {
+            Ok(out) => return !out.timed_out() && out.status.map(|s| s.success()).unwrap_or(false),
+            Err(e) if e.raw_os_error() == Some(26) && attempt < 4 => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// What the container runtime on the agent's socket says about itself.

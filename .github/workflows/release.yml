@@ -177,7 +177,7 @@ jobs:
     name: Release
     needs: [agent, helper]
     # `helper` may fail without stopping a release; `agent` may not.
-    if: ${{ always() && needs.agent.result == 'success' }}
+    if: ${{ !cancelled() && needs.agent.result == 'success' }}
     runs-on: ubuntu-latest
     environment:
       name: PyPI
@@ -216,7 +216,21 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x spark_pulse/agent/bin/spark-pulse-agent-*
-          chmod +x spark_pulse/agent/bin/spark-pulse-helper-* || true
+          chmod +x spark_pulse/agent/bin/spark-pulse-helper-* 2>/dev/null || true
+          # Which helpers arrived, said out loud: a missing one is not a
+          # failure (the guard is #299/#300) but must not be silent.
+          found=0
+          for target in aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu; do
+            if [ -f "spark_pulse/agent/bin/spark-pulse-helper-$target" ]; then
+              echo "helper arrived: $target"
+              found=$((found + 1))
+            else
+              echo "helper missing: $target"
+            fi
+          done
+          if [ "$found" -lt 2 ]; then
+            echo "::warning::only $found of 2 helper binaries arrived; this release ships without the rest"
+          fi
           ls -l spark_pulse/agent/bin/
           test -f spark_pulse/agent/bin/spark-pulse-agent-aarch64-unknown-linux-musl
           test -f spark_pulse/agent/bin/spark-pulse-agent-x86_64-unknown-linux-musl

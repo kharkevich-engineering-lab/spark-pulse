@@ -414,3 +414,14 @@ def test_helper_targets_are_gnu_for_both_architectures():
     assert helper_target_for_agent_target("sparc64-unknown-nothing") == ""
     # A macOS host target has an architecture the helper knows, and no Linux.
     assert helper_target_for_agent_target("aarch64-apple-darwin") == ""
+
+
+def test_a_platform_that_maps_to_no_helper_is_never_current(fake_binaries):
+    import hashlib
+
+    from spark_pulse.agent.bundle import is_helper_current
+
+    (fake_binaries / "spark-pulse-helper-aarch64-unknown-linux-gnu").write_bytes(b"arm")
+    digest = hashlib.sha256(b"arm").hexdigest()
+    assert not is_helper_current(digest, "darwin/arm64")
+    assert not is_helper_current(digest, "linux/riscv64")

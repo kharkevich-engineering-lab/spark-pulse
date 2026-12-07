@@ -238,17 +238,21 @@ _HELPER_DIGESTS: dict[str, str] | None = None
 def is_helper_current(digest: str, platform: str = "") -> bool:
     """Whether a node's staged helper digest is what this control plane ships.
 
-    With the platform known only that architecture's helper counts; unknown,
-    any shipped helper does. An empty digest is never current.
+    With the platform known only that architecture's helper counts, and a
+    platform that maps to no helper target is never current; unknown (empty),
+    any shipped helper does. An empty digest is never current. Consumed by the
+    helper install and currency work (#250, #302); not wired to a route yet.
     """
     if not digest:
         return False
     digests = helper_digests()
-    agent_target = target_for_platform(platform)
-    helper_target = helper_target_for_agent_target(agent_target) if agent_target else ""
-    if helper_target:
-        # Platform known: only its architecture's helper counts, and one that
-        # is not shipped is not current.
+    if platform:
+        agent_target = target_for_platform(platform)
+        helper_target = (
+            helper_target_for_agent_target(agent_target) if agent_target else ""
+        )
+        if not helper_target:
+            return False
         return digests.get(helper_target) == digest
     return digest in digests.values()
 

@@ -397,6 +397,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: 1.100.1  # the same version scripts/build-helper.sh pins
           components: rustfmt, clippy
       - name: Check formatting
         run: cargo fmt --all --check

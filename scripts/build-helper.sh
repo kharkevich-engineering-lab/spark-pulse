@@ -9,6 +9,9 @@
 set -euo pipefail
 
 TARGET="${TARGET:-aarch64-unknown-linux-gnu}"
+# One explicit toolchain, the one the CI `rust-helper` job also pins, so what is
+# tested is what is built and a new stable cannot change a release silently.
+RUST_TOOLCHAIN="${RUST_TOOLCHAIN:-1.100.1}"
 ENGINE="${CONTAINER_ENGINE:-}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/spark_pulse/agent/bin"
@@ -47,6 +50,7 @@ echo "build-helper: building $TARGET natively on $HOST_ARCH with $ENGINE"
   -w /src/helper \
   -e CARGO_TARGET_DIR=/target \
   -e SPARK_PULSE_VERSION="${SPARK_PULSE_VERSION:-}" \
+  -e RUST_TOOLCHAIN="$RUST_TOOLCHAIN" \
   docker.io/library/ubuntu:22.04 \
   bash -euc '
     export DEBIAN_FRONTEND=noninteractive
@@ -56,8 +60,8 @@ echo "build-helper: building $TARGET natively on $HOST_ARCH with $ENGINE"
     # run, so a cached build never pins an old stable; only build output is
     # cached, and cargo fingerprints that by rustc version.
     export RUSTUP_HOME=/root/.rustup CARGO_HOME=/root/.cargo PATH=/root/.cargo/bin:$PATH
-    curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable >/dev/null
-    cargo build --release --target '"$TARGET"'
+    curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST_TOOLCHAIN" >/dev/null
+    cargo build --locked --release --target '"$TARGET"'
     BUILT="/target/'"$TARGET"'/release/spark-pulse-helper"
     cp "$BUILT" /src/spark_pulse/agent/bin/spark-pulse-helper-'"$TARGET"'
     # --version must print the spark-pulse version, on the machine that built it.

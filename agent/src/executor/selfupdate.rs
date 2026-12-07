@@ -120,17 +120,21 @@ pub fn install(request: &InstallBundle) -> Result<BundleInstalled, OpError> {
     }
 
     // The helper that came with the bundle, if any, is checked the same way but
-    // **advisory**: one that will not run (glibc below 2.35, say) is logged and
-    // reported through the facts after the restart (`helper_staged_runs`),
-    // never a reason to refuse the agent update. Nothing here starts or
-    // installs it.
+    // **advisory**, and off this path: a detached thread runs it with
+    // `--version` and logs, so a slow or wedged helper never delays the reply
+    // or fails the update. What it reports is read from the facts after the
+    // restart (`helper_staged_runs`). Nothing here starts or installs it.
     let helper = target.join("bin").join(crate::facts::HELPER_NAME);
-    if helper.is_file() && !crate::facts::helper_runs(&helper) {
-        tracing::warn!(
-            path = %helper.display(),
-            "the staged helper did not answer --version; continuing, it will be \
-             reported as not running",
-        );
+    if helper.is_file() {
+        std::thread::spawn(move || {
+            if !crate::facts::helper_runs(&helper) {
+                tracing::warn!(
+                    path = %helper.display(),
+                    "the staged helper did not answer --version; the update is \
+                     unaffected, and it is reported as not running",
+                );
+            }
+        });
     }
 
     // The version this install replaces, read before we repoint — kept
@@ -476,6 +480,28 @@ mod tests {
         assert_eq!(
             crate::facts::inspect_helper(&dir.path().join("absent")),
             (String::new(), false)
+        );
+    }
+
+    #[test]
+    fn the_helper_is_found_by_bundle_layout_and_by_wheel_name() {
+        use std::path::PathBuf;
+        let bundle = crate::facts::helper_candidates(&PathBuf::from(
+            "/opt/spark/1.2.3-abc/bin/spark-pulse-agent",
+        ));
+        assert_eq!(
+            bundle,
+            vec![PathBuf::from("/opt/spark/1.2.3-abc/bin/spark-pulse-helper")]
+        );
+        let wheel = crate::facts::helper_candidates(&PathBuf::from(
+            "/w/bin/spark-pulse-agent-aarch64-unknown-linux-musl",
+        ));
+        assert_eq!(
+            wheel,
+            vec![
+                PathBuf::from("/w/bin/spark-pulse-helper"),
+                PathBuf::from("/w/bin/spark-pulse-helper-aarch64-unknown-linux-gnu"),
+            ]
         );
     }
 
