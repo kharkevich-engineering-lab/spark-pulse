@@ -2,7 +2,13 @@
 //! `scripts/helper-trust.py vectors`): the Python verifier reads the same file
 //! and must agree on every case.
 
-use spark_pulse_helper::trust::{from_hex, parse_roots, verify_bundle, Reason};
+mod support;
+
+use spark_pulse_helper::trust::{
+    self, from_hex, parse_roots, verify_bundle, Certificate, Component, Key, Reason, KEY_LEN,
+    SIG_LEN,
+};
+use support::key;
 
 const VECTORS: &str = include_str!("vectors/trust.json");
 
@@ -14,14 +20,16 @@ fn hex(case: &serde_json::Value, key: &str) -> Vec<u8> {
 fn every_vector_has_the_expected_outcome() {
     let doc: serde_json::Value = serde_json::from_str(VECTORS).unwrap();
     let cases = doc["cases"].as_array().unwrap();
-    assert!(cases.len() >= 10);
+    assert!(cases.len() >= 30);
     for case in cases {
         let name = case["name"].as_str().unwrap();
-        let roots: Vec<[u8; 32]> = case["roots"]
+        let roots: Vec<Key> = case
+            .get("roots")
+            .unwrap_or(&doc["roots"])
             .as_array()
             .unwrap()
             .iter()
-            .map(|r| from_hex(r.as_str().unwrap()).unwrap().try_into().unwrap())
+            .map(|r| Key::from_bytes(&from_hex(r.as_str().unwrap()).unwrap()).unwrap())
             .collect();
         let digest: [u8; 32] = hex(case, "binary_sha256").try_into().unwrap();
         let result = verify_bundle(
@@ -43,7 +51,15 @@ fn every_vector_has_the_expected_outcome() {
                     "{name}"
                 );
             }
-            (expected, Err(r)) => assert_eq!(r.reason.name(), expected, "{name}"),
+            (expected, Err(r)) => {
+                assert_eq!(r.reason.name(), expected, "{name}");
+                let component = r.component.map(|c| match c {
+                    Component::Ed25519 => "ed25519",
+                    Component::MlDsa => "ml-dsa-65",
+                    Component::Both => "both",
+                });
+                assert_eq!(component, case["component"].as_str(), "{name}");
+            }
             (expected, Ok(_)) => panic!("{name}: expected {expected}, was accepted"),
         }
     }
@@ -65,6 +81,11 @@ fn the_vectors_name_each_required_refusal() {
         "wrong-target",
         "wrong-protocol",
         "ambiguous-boundary",
+        "only-the-ed25519-half-signed",
+        "only-the-ml-dsa-half-signed",
+        "ed25519-half-from-the-other-level",
+        "ml-dsa-half-from-the-other-level",
+        "truncated-ml-dsa-signature",
     ] {
         assert!(names.contains(&required), "{required}");
     }
@@ -76,7 +97,7 @@ fn the_non_test_library_has_no_roots_until_the_ceremony() {
     // compiled-in set is trust/roots.pub, which does not exist yet.
     if !std::path::Path::new("trust/roots.pub").exists() {
         assert!(spark_pulse_helper::trust::compiled_roots().is_empty());
-        let r = verify_bundle(&[], 0, "t", 1, &[0; 32], "1", &[0; 64], &[0; 100]).unwrap_err();
+        let r = verify_bundle(&[], 0, "t", 1, &[0; 32], "1", &[0; SIG_LEN], &[0; 100]).unwrap_err();
         assert_eq!(r.reason, Reason::NoRoots);
     }
 }
@@ -86,6 +107,9 @@ fn a_roots_file_parses_with_comments() {
     assert!(parse_roots("# note\n\n").unwrap().is_empty());
     assert!(parse_roots("zz").is_err());
     assert!(parse_roots("abcd").is_err());
+    // A bare Ed25519 key is not a root: both halves or nothing.
+    assert!(parse_roots(&"ab".repeat(32)).is_err());
+    assert!(parse_roots(&"ab".repeat(KEY_LEN)).is_ok());
 }
 
 #[test]
@@ -95,5 +119,172 @@ fn roots_files_follow_the_shared_rule() {
         let name = case["name"].as_str().unwrap();
         let parsed = parse_roots(case["text"].as_str().unwrap());
         assert_eq!(parsed.is_ok(), case["valid"].as_bool().unwrap(), "{name}");
+    }
+}
+
+// --- signed here by the Rust test keys: the same keys the vectors use ---------
+
+const DIGEST: [u8; 32] = [3; 32];
+
+struct Chain {
+    roots: Vec<Key>,
+    cert: Vec<u8>,
+    sig: Vec<u8>,
+}
+
+fn chain() -> Chain {
+    let (root, release) = (key("root-a"), key("release"));
+    let encoded = Certificate {
+        serial: 5,
+        public_key: release.public(),
+        scope: trust::SCOPE.into(),
+        issued_unix: 1,
+        min_serial_ratchet: 4,
+    }
+    .encode();
+    let mut cert = encoded.clone();
+    cert.extend_from_slice(&root.sign(trust::CERT_CONTEXT, &encoded));
+    let message = trust::bundle_message("t", "1.0.0", 1, &DIGEST);
+    Chain {
+        roots: vec![root.public()],
+        cert,
+        sig: release.sign(trust::BUNDLE_CONTEXT, &message),
+    }
+}
+
+fn check(c: &Chain, sig: &[u8], cert: &[u8]) -> Result<trust::Verified, trust::Refusal> {
+    verify_bundle(&c.roots, 1, "t", 1, &DIGEST, "1.0.0", sig, cert)
+}
+
+#[test]
+fn a_chain_signed_in_rust_is_accepted() {
+    let c = chain();
+    assert_eq!(c.sig.len(), SIG_LEN);
+    assert_eq!(check(&c, &c.sig, &c.cert).unwrap().serial, 5);
+}
+
+#[test]
+fn a_bundle_signed_with_only_one_half_is_refused_by_name() {
+    let c = chain();
+    let release = key("release");
+    let message = trust::bundle_message("t", "1.0.0", 1, &DIGEST);
+    let ed_only = [
+        release.sign_ed25519(trust::BUNDLE_CONTEXT, &message),
+        vec![0; trust::PQ_SIG_LEN],
+    ]
+    .concat();
+    let pq_only = [
+        vec![0; trust::ED_SIG_LEN],
+        release.sign_ml_dsa(trust::BUNDLE_CONTEXT, &message),
+    ]
+    .concat();
+    let r = check(&c, &ed_only, &c.cert).unwrap_err();
+    assert_eq!(
+        (r.reason, r.component),
+        (Reason::BadSignature, Some(Component::MlDsa))
+    );
+    assert!(r.to_string().contains("ml-dsa-65 did not verify"));
+    let r = check(&c, &pq_only, &c.cert).unwrap_err();
+    assert_eq!(
+        (r.reason, r.component),
+        (Reason::BadSignature, Some(Component::Ed25519))
+    );
+}
+
+#[test]
+fn a_certificate_signed_by_a_root_with_only_one_half_is_refused() {
+    let c = chain();
+    let root = key("root-a");
+    let body = &c.cert[..c.cert.len() - SIG_LEN];
+    for (half, missing) in [
+        (
+            [
+                root.sign_ed25519(trust::CERT_CONTEXT, body),
+                vec![0; trust::PQ_SIG_LEN],
+            ]
+            .concat(),
+            Component::MlDsa,
+        ),
+        (
+            [
+                vec![0; trust::ED_SIG_LEN],
+                root.sign_ml_dsa(trust::CERT_CONTEXT, body),
+            ]
+            .concat(),
+            Component::Ed25519,
+        ),
+    ] {
+        let cert = [body, &half].concat();
+        let r = check(&c, &c.sig, &cert).unwrap_err();
+        assert_eq!(
+            (r.reason, r.component),
+            (Reason::UntrustedRoot, Some(missing))
+        );
+    }
+}
+
+#[test]
+fn components_lifted_between_levels_are_refused() {
+    let c = chain();
+    let (release, root) = (key("release"), key("root-a"));
+    let message = trust::bundle_message("t", "1.0.0", 1, &DIGEST);
+    // The whole pair, signed under the certificate's context instead.
+    let wrong = release.sign(trust::CERT_CONTEXT, &message);
+    let r = check(&c, &wrong, &c.cert).unwrap_err();
+    assert_eq!(
+        (r.reason, r.component),
+        (Reason::BadSignature, Some(Component::Both))
+    );
+    // One half from the other level, one from this one.
+    let mixed = [
+        release.sign_ed25519(trust::CERT_CONTEXT, &message),
+        release.sign_ml_dsa(trust::BUNDLE_CONTEXT, &message),
+    ]
+    .concat();
+    let r = check(&c, &mixed, &c.cert).unwrap_err();
+    assert_eq!(r.component, Some(Component::Ed25519));
+    let mixed = [
+        release.sign_ed25519(trust::BUNDLE_CONTEXT, &message),
+        release.sign_ml_dsa(trust::CERT_CONTEXT, &message),
+    ]
+    .concat();
+    let r = check(&c, &mixed, &c.cert).unwrap_err();
+    assert_eq!(r.component, Some(Component::MlDsa));
+    // A certificate signed under the bundle context.
+    let body = &c.cert[..c.cert.len() - SIG_LEN];
+    let cert = [body, &root.sign(trust::BUNDLE_CONTEXT, body)].concat();
+    let r = check(&c, &c.sig, &cert).unwrap_err();
+    assert_eq!(r.reason, Reason::UntrustedRoot);
+}
+
+#[test]
+fn a_truncated_or_padded_signature_is_malformed_before_any_parsing() {
+    let c = chain();
+    for sig in [
+        c.sig[..c.sig.len() - 1].to_vec(),
+        c.sig[..trust::ED_SIG_LEN].to_vec(),
+        [c.sig.clone(), vec![0]].concat(),
+        Vec::new(),
+    ] {
+        let r = check(&c, &sig, &c.cert).unwrap_err();
+        assert_eq!((r.reason, r.component), (Reason::MalformedSignature, None));
+    }
+    // A truncated root signature leaves a certificate whose body is cut.
+    let r = check(&c, &c.sig, &c.cert[..c.cert.len() - 1]).unwrap_err();
+    assert_eq!(r.reason, Reason::MalformedCert);
+}
+
+#[test]
+fn the_rust_test_keys_are_the_pyca_test_keys() {
+    let doc: serde_json::Value = serde_json::from_str(VECTORS).unwrap();
+    let roots = doc["roots"].as_array().unwrap();
+    for (i, label) in ["root-a", "root-b"].iter().enumerate() {
+        let hex_key: String = key(label)
+            .public()
+            .to_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(roots[i].as_str().unwrap(), hex_key, "{label}");
     }
 }

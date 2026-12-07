@@ -35,6 +35,9 @@ libc = "0.2"
 sha2 = "0.10"
 # Signature checks for the update path (#299). `verify_strict` only.
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+# Post-quantum half of every key and signature (#349). Pure Rust, so the
+# helper still needs no C toolchain.
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc"] }
 
 [build-dependencies]
 prost-build = "0.14"

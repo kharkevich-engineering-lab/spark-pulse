@@ -478,24 +478,44 @@ def _signed_helper(directory, payload: bytes, version: str = "1.2.3"):
     import hashlib
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
 
     from spark_pulse.agent import helper_trust as ht
 
-    root, release = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+    class Pair:
+        """An Ed25519 and an ML-DSA-65 key: one identity, signing both halves."""
 
-    def raw(key):
-        return key.public_key().public_bytes_raw()
+        def __init__(self):
+            self.ed, self.pq = (
+                Ed25519PrivateKey.generate(),
+                MLDSA65PrivateKey.generate(),
+            )
 
+        def public(self):
+            return self.ed.public_key().public_bytes_raw() + (
+                self.pq.public_key().public_bytes_raw()
+            )
+
+        def sign(self, context, message):
+            return self.ed.sign(ht.ed25519_input(context, message)) + self.pq.sign(
+                message, context=context
+            )
+
+    root, release = Pair(), Pair()
     base = directory / "spark-pulse-helper-aarch64-unknown-linux-gnu"
     base.write_bytes(payload)
     (directory / f"{base.name}.version").write_text(version)
-    cert = ht.encode_cert(5, raw(release), ht.SCOPE, 1_800_000_000, 4)
-    (directory / f"{base.name}.cert").write_bytes(cert + root.sign(cert))
+    cert = ht.encode_cert(5, release.public(), ht.SCOPE, 1_800_000_000, 4)
+    (directory / f"{base.name}.cert").write_bytes(
+        cert + root.sign(ht.CERT_CONTEXT, cert)
+    )
     message = ht.bundle_message(
         "aarch64-unknown-linux-gnu", version, 1, hashlib.sha256(payload).digest()
     )
-    (directory / f"{base.name}.sig").write_bytes(release.sign(message))
-    return base, [raw(root)]
+    (directory / f"{base.name}.sig").write_bytes(
+        release.sign(ht.BUNDLE_CONTEXT, message)
+    )
+    return base, [root.public()]
 
 
 def test_a_matching_signature_is_packed(fake_binaries):

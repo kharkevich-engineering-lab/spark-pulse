@@ -1,9 +1,11 @@
-"""The helper's trust chain, the Python side (#299, #302).
+"""The helper's trust chain, the Python side (#299, #302, #349).
 
 The same format `helper/src/trust.rs` verifies on a node: a root-signed
 certificate for a release key, and a release-key signature over a
-length-prefixed bundle message. `scripts/helper-trust.py` issues and signs with
-it; `build_bundle` verifies the signature it packs with it, and the shared test
+length-prefixed bundle message. Every key is a pair (Ed25519 and ML-DSA-65) and
+every signature is a pair, and both halves must verify; each half signs under a
+context naming the level. `scripts/helper-trust.py` issues and signs with it;
+`build_bundle` verifies the signature it packs with it, and the shared test
 vectors hold it to the Rust verifier.
 """
 
@@ -14,10 +16,20 @@ from dataclasses import dataclass
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
 
-BUNDLE_TAG = b"spark-pulse-helper-v1"
-CERT_TAG = b"spark-pulse-helper-cert-v1"
+# The context each level's component signatures are made under. ML-DSA takes
+# it natively; Ed25519 signs `context || 0x00 || message`.
+BUNDLE_CONTEXT = b"spark-pulse-helper/bundle/v2"
+CERT_CONTEXT = b"spark-pulse-helper/root-cert/v2"
 SCOPE = "helper-release"
+
+ED_KEY_LEN = 32
+PQ_KEY_LEN = 1952
+KEY_LEN = ED_KEY_LEN + PQ_KEY_LEN
+ED_SIG_LEN = 64
+PQ_SIG_LEN = 3309
+SIG_LEN = ED_SIG_LEN + PQ_SIG_LEN
 
 REASONS = {
     "no_roots": "no trust roots compiled in",
@@ -31,10 +43,21 @@ REASONS = {
 }
 
 
+COMPONENTS = {
+    "ed25519": "ed25519",
+    "ml-dsa-65": "ml-dsa-65",
+    "both": "ed25519 and ml-dsa-65",
+}
+
+
 class Refusal(Exception):
-    def __init__(self, reason: str):
-        super().__init__(REASONS[reason])
+    def __init__(self, reason: str, component: str | None = None):
+        text = REASONS[reason]
+        if component:
+            text += f" ({COMPONENTS[component]} did not verify)"
+        super().__init__(text)
         self.reason = reason
+        self.component = component
 
 
 @dataclass
@@ -53,8 +76,7 @@ def bundle_message(
     if len(binary_sha256) != 32:
         raise ValueError("binary_sha256 must be 32 bytes")
     return (
-        BUNDLE_TAG
-        + _put(target.encode())
+        _put(target.encode())
         + _put(version.encode())
         + struct.pack(">I", protocol)
         + binary_sha256
@@ -68,11 +90,10 @@ def encode_cert(
     issued_unix: int,
     min_serial_ratchet: int,
 ) -> bytes:
-    if len(public_key) != 32:
-        raise ValueError("public_key must be 32 bytes")
+    if len(public_key) != KEY_LEN:
+        raise ValueError(f"public_key must be {KEY_LEN} bytes")
     return (
-        CERT_TAG
-        + struct.pack(">Q", serial)
+        struct.pack(">Q", serial)
         + public_key
         + _put(scope.encode())
         + struct.pack(">q", issued_unix)
@@ -82,20 +103,18 @@ def encode_cert(
 
 def decode_cert(data: bytes):
     """Return (serial, public_key, scope, issued_unix, ratchet), or None."""
-    if not data.startswith(CERT_TAG):
-        return None
-    rest = data[len(CERT_TAG) :]
     try:
-        serial = struct.unpack_from(">Q", rest, 0)[0]
-        key = rest[8:40]
-        (length,) = struct.unpack_from(">I", rest, 40)
-        scope = rest[44 : 44 + length]
-        pos = 44 + length
-        issued = struct.unpack_from(">q", rest, pos)[0]
-        ratchet = struct.unpack_from(">Q", rest, pos + 8)[0]
+        serial = struct.unpack_from(">Q", data, 0)[0]
+        key = data[8 : 8 + KEY_LEN]
+        (length,) = struct.unpack_from(">I", data, 8 + KEY_LEN)
+        start = 12 + KEY_LEN
+        scope = data[start : start + length]
+        pos = start + length
+        issued = struct.unpack_from(">q", data, pos)[0]
+        ratchet = struct.unpack_from(">Q", data, pos + 8)[0]
     except struct.error:
         return None
-    if len(key) != 32 or len(scope) != length or len(rest) != pos + 16:
+    if len(key) != KEY_LEN or len(scope) != length or len(data) != pos + 16:
         return None
     try:
         return serial, key, scope.decode(), issued, ratchet
@@ -147,12 +166,16 @@ def _small_order(encoded: bytes) -> bool:
     return point == (0, 1)
 
 
-def _check(key: bytes, message: bytes, sig: bytes) -> bool:
+def ed25519_input(context: bytes, message: bytes) -> bytes:
+    return context + b"\x00" + message
+
+
+def _check_ed25519(key: bytes, message: bytes, sig: bytes) -> bool:
     """``verify_strict``: refuse a non-canonical S (S >= L) and a small-order
     public key or R, then verify. `cryptography` exposes no strict mode and
     OpenSSL accepts a small-order key with a trivial signature, so the checks
     are made here and the shared vectors hold both verifiers to them."""
-    if len(key) != 32 or len(sig) != 64:
+    if len(key) != ED_KEY_LEN or len(sig) != ED_SIG_LEN:
         return False
     if int.from_bytes(sig[32:], "little") >= _L:
         return False
@@ -163,6 +186,33 @@ def _check(key: bytes, message: bytes, sig: bytes) -> bool:
     except (InvalidSignature, ValueError):
         return False
     return True
+
+
+def _check_ml_dsa(key: bytes, context: bytes, message: bytes, sig: bytes) -> bool:
+    if len(key) != PQ_KEY_LEN or len(sig) != PQ_SIG_LEN:
+        return False
+    try:
+        MLDSA65PublicKey.from_public_bytes(key).verify(sig, message, context=context)
+    except (InvalidSignature, ValueError):
+        return False
+    return True
+
+
+def check_pair(key: bytes, context: bytes, message: bytes, sig: bytes) -> str | None:
+    """Verify both halves of a composite signature; both are always evaluated.
+    Returns ``None`` when both verify, else which half failed: ``ed25519``,
+    ``ml-dsa-65`` or ``both``. The lengths are fixed and checked first."""
+    if len(key) != KEY_LEN or len(sig) != SIG_LEN:
+        return "both"
+    ed_ok = _check_ed25519(
+        key[:ED_KEY_LEN], ed25519_input(context, message), sig[:ED_SIG_LEN]
+    )
+    pq_ok = _check_ml_dsa(key[ED_KEY_LEN:], context, message, sig[ED_SIG_LEN:])
+    if ed_ok and pq_ok:
+        return None
+    if ed_ok:
+        return "ml-dsa-65"
+    return "ed25519" if pq_ok else "both"
 
 
 def verify_bundle(
@@ -178,26 +228,30 @@ def verify_bundle(
     """The same checks, in the same order, as `trust::verify_bundle`."""
     if not roots:
         raise Refusal("no_roots")
-    if len(cert) <= 64:
+    if len(cert) <= SIG_LEN:
         raise Refusal("malformed_cert")
-    encoded, root_sig = cert[:-64], cert[-64:]
+    encoded, root_sig = cert[:-SIG_LEN], cert[-SIG_LEN:]
     parsed = decode_cert(encoded)
     if parsed is None:
         raise Refusal("malformed_cert")
     serial, public_key, scope, _issued, ratchet = parsed
-    if not any(_check(root, encoded, root_sig) for root in roots):
-        raise Refusal("untrusted_root")
+    failures = [check_pair(root, CERT_CONTEXT, encoded, root_sig) for root in roots]
+    if None not in failures:
+        # 1-of-N: the root that came closest names the failing half.
+        closest = next((f for f in failures if f != "both"), "both")
+        raise Refusal("untrusted_root", closest)
     if ratchet > serial:
         raise Refusal("invalid_ratchet")
     if scope != SCOPE:
         raise Refusal("unsupported_scope")
     if serial < min_serial:
         raise Refusal("revoked")
-    if len(sig) != 64:
+    if len(sig) != SIG_LEN:
         raise Refusal("malformed_signature")
     message = bundle_message(expected_target, version, expected_protocol, binary_sha256)
-    if not _check(public_key, message, sig):
-        raise Refusal("bad_signature")
+    failed = check_pair(public_key, BUNDLE_CONTEXT, message, sig)
+    if failed:
+        raise Refusal("bad_signature", failed)
     return Verified(serial, ratchet)
 
 
@@ -206,7 +260,11 @@ def parse_roots(text: str) -> list[bytes]:
     for line in text.splitlines():
         line = line.split("#", 1)[0].strip()
         if line:
-            if len(line) != 64 or not all(c in "0123456789abcdefABCDEF" for c in line):
-                raise ValueError(f"not a 64-digit hex public key: {line}")
+            if len(line) != KEY_LEN * 2 or not all(
+                c in "0123456789abcdefABCDEF" for c in line
+            ):
+                raise ValueError(
+                    f"not a {KEY_LEN * 2}-digit hex public key: {line[:16]}..."
+                )
             roots.append(bytes.fromhex(line))
     return roots

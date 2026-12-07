@@ -27,13 +27,14 @@ ht = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = ht
 spec.loader.exec_module(ht)
 
-CASES = json.loads(VECTORS.read_text())["cases"]
+DOC = json.loads(VECTORS.read_text())
+CASES = DOC["cases"]
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_every_vector_has_the_expected_outcome(case):
     args = (
-        [bytes.fromhex(r) for r in case["roots"]],
+        [bytes.fromhex(r) for r in case.get("roots", DOC["roots"])],
         case["min_serial"],
         case["target"],
         case["protocol"],
@@ -50,12 +51,74 @@ def test_every_vector_has_the_expected_outcome(case):
         with pytest.raises(ht.Refusal) as refused:
             ht.verify_bundle(*args)
         assert refused.value.reason == case["expect"]
+        assert refused.value.component == case.get("component")
+
+
+def _shape(doc):
+    """The vectors without the bytes pyca signs differently each time: ML-DSA
+    signing there is randomised, so a regenerated file differs in every
+    signature while saying the same thing."""
+    cases = []
+    for case in doc["cases"]:
+        case = {k: v for k, v in case.items() if k not in ("sig", "cert")}
+        cases.append(case)
+    return {**doc, "cases": cases}
 
 
 def test_the_checked_in_vectors_are_what_the_script_generates():
     roots_text, doc = ht.build_vectors()
-    assert json.loads(VECTORS.read_text()) == doc
+    checked_in = json.loads(VECTORS.read_text())
+    assert _shape(checked_in) == _shape(doc)
     assert (REPO / "helper" / "trust" / "test-roots.pub").read_text() == roots_text
+    # The certificates say the same thing too: only their signatures differ.
+    for ours, theirs in zip(checked_in["cases"], doc["cases"]):
+        lengths = [len(c["cert"]) for c in (ours, theirs)]
+        assert lengths[0] == lengths[1], ours["name"]
+        assert len(ours["sig"]) == len(theirs["sig"]), ours["name"]
+
+
+def test_the_vectors_name_every_way_one_half_can_fail():
+    names = {c["name"] for c in CASES}
+    assert {
+        "only-the-ed25519-half-signed",
+        "only-the-ml-dsa-half-signed",
+        "ed25519-half-from-the-other-level",
+        "ml-dsa-half-from-the-other-level",
+        "bundle-signature-made-under-the-certificate-context",
+        "certificate-signed-under-the-bundle-context",
+        "truncated-ml-dsa-signature",
+    } <= names
+
+
+def test_selftest_passes_on_throwaway_keys(capsys):
+    assert ht.main(["selftest"]) == 0
+    assert "behaved" in capsys.readouterr().out
+
+
+def test_the_sizes_are_the_fixed_ones():
+    assert (ht.KEY_LEN, ht.SIG_LEN) == (32 + 1952, 64 + 3309)
+    pair = ht._test_key("root-a")
+    assert len(pair.public()) == ht.KEY_LEN
+    assert len(pair.sign(ht.BUNDLE_CONTEXT, b"m")) == ht.SIG_LEN
+    assert len(pair.seeds()) == 64
+
+
+def test_a_context_cannot_be_lifted_into_another_level():
+    pair = ht._test_key("root-a")
+    sig = pair.sign(ht.CERT_CONTEXT, b"m")
+    assert ht.check_pair(pair.public(), ht.CERT_CONTEXT, b"m", sig) is None
+    assert ht.check_pair(pair.public(), ht.BUNDLE_CONTEXT, b"m", sig) == "both"
+
+
+def test_each_half_is_required_on_its_own():
+    pair = ht._test_key("root-a")
+    ctx, msg = ht.BUNDLE_CONTEXT, b"m"
+    ed, pq = pair.sign_ed25519(ctx, msg), pair.sign_ml_dsa(ctx, msg)
+    zero_ed, zero_pq = bytes(len(ed)), bytes(len(pq))
+    assert ht.check_pair(pair.public(), ctx, msg, ed + zero_pq) == "ml-dsa-65"
+    assert ht.check_pair(pair.public(), ctx, msg, zero_ed + pq) == "ed25519"
+    assert ht.check_pair(pair.public(), ctx, msg, ed + pq[:-1]) == "both"
+    assert ht.check_pair(pair.public(), ctx, msg, ed + pq) is None
 
 
 def test_the_test_roots_file_names_the_two_test_roots():
@@ -79,6 +142,8 @@ def test_cli_issue_sign_verify_round_trip(tmp_path, capsys):
     assert ht.main(["gen-root", "--out", t("r.key"), "--pub", t("r.pub")]) == 0
     assert ht.main(["gen-release-key", "--out", t("k.key"), "--pub", t("k.pub")]) == 0
     assert (tmp_path / "r.key").stat().st_mode & 0o777 == 0o600
+    assert len(bytes.fromhex((tmp_path / "r.key").read_text())) == 64
+    assert len(bytes.fromhex((tmp_path / "r.pub").read_text())) == ht.KEY_LEN
     issue = [
         "issue-cert", "--root-key", t("r.key"), "--release-pub", t("k.pub"),
         "--serial", "2", "--min-serial-ratchet", "2", "--out", t("c.cert"),
@@ -129,7 +194,7 @@ def test_a_non_strict_verifier_would_accept_what_the_vectors_refuse():
     # The identity key with the trivial signature verifies for any message under
     # a non-strict check; the strict `_check` must not.
     identity = b"\x01" + bytes(31)
-    assert ht._check(identity, b"anything", identity + bytes(32)) is False
+    assert ht._check_ed25519(identity, b"anything", identity + bytes(32)) is False
 
 
 ROOTS_CASES = json.loads(VECTORS.read_text())["roots_cases"]

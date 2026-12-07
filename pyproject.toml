@@ -43,7 +43,7 @@ dependencies = [
     # The CA, the CSRs and the SPIFFE names (§3.2). Already an indirect
     # dependency through authlib; named here because this package imports it
     # directly and must not be at the mercy of another package's pin.
-    "cryptography>=42.0",
+    "cryptography>=49.0",
     # The SSH bootstrap installer (§3.1). In-process rather than an `ssh`
     # subprocess, because the node password must never become an argv entry
     # and `sshpass` is explicitly ruled out. Imported lazily inside
