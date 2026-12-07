@@ -117,6 +117,21 @@ class NotLeader(RuntimeError):
     """This process does not hold the lease, so it may not write a run record."""
 
 
+class LeaseUnreadable(RuntimeError):
+    """The lease could not be read for a reason that may pass (a dropped
+    connection, a restart). Not a reason to run without a lease."""
+
+
+def _lease_table_missing(exc: BaseException) -> bool:
+    """The lease is unreadable *for good*: its table is not there (an
+    unmigrated or older schema)."""
+    text_ = str(exc).lower()
+    return any(
+        marker in text_
+        for marker in ("no such table", "does not exist", "undefined table")
+    )
+
+
 class LeaseHeldElsewhere(RuntimeError):
     """Another live process holds the lease on this database."""
 
@@ -157,7 +172,9 @@ def _db_now(session: Session):
     """The database's clock, as epoch seconds, built per dialect."""
     if session.get_bind().dialect.name == "sqlite":
         return (func.julianday("now") - _EPOCH_JULIAN) * 86400.0
-    return cast(extract("epoch", func.now()), Float)
+    # clock_timestamp(), not now(): now() is the transaction's *start*, and a
+    # fenced writer's transaction can be long.
+    return cast(extract("epoch", func.clock_timestamp()), Float)
 
 
 def process_identity() -> str:
@@ -249,7 +266,7 @@ class Leadership:
         fence_after: float = FENCE_AFTER_SECONDS,
         clock: Callable[[], float] | None = None,
         prepare: Callable[[int], None] | None = None,
-        settle: Callable[[], None] | None = None,
+        settle: "Callable[[], object] | Iterable[Callable[[], object]] | None" = None,
         on_term: Callable[[int], None] | None = None,
         on_lose: Callable[[], None] | None = None,
         background_gain: bool | None = None,
@@ -267,7 +284,12 @@ class Leadership:
         #: ``settle()`` (recovery, scheduled deploys) runs after, then the
         #: registered loops start.
         self._prepare = prepare
-        self._settle = settle
+        if settle is None:
+            self._settle_steps: list[Callable[[], object]] = []
+        elif callable(settle):
+            self._settle_steps = [settle]
+        else:
+            self._settle_steps = list(settle)
         self._on_term = on_term
         self._on_lose = on_lose
         #: In HA the post-acquire work runs on its own thread so a long
@@ -296,6 +318,7 @@ class Leadership:
         self._bump = False
         self._unleased = False
         self._autorun = False
+        self._last_error: BaseException | None = None
         self._prepared = threading.Event()
         #: HA: the process's agent runtime must be up before this process
         #: goes ready (its settle pass and the hub need it). Born set;
@@ -524,8 +547,10 @@ class Leadership:
         try:
             attempt = self._attempt_retrying()
         except Exception as exc:  # a database we cannot reach: unknown
+            self._last_error = exc
             logger.warning("could not reach the leader lease: %s", exc)
             return
+        self._last_error = None
         notify: int | None = None
         gain = False
         lost = None
@@ -641,11 +666,13 @@ class Leadership:
         return self._prepared.wait(timeout)
 
     def _settle_and_start(self, generation: int) -> None:
-        try:
-            if self._settle is not None:
-                self._settle()
-        except Exception as exc:
-            logger.warning("the on-acquire settle pass failed: %s", exc)
+        for step in self._settle_steps:
+            if not self._current(generation):
+                return  # lost the lease between steps: do the rest for nobody
+            try:
+                step()
+            except Exception as exc:
+                logger.warning("an on-acquire settle step failed: %s", exc)
         started: list[str] = []
         for loop in registered_loops():
             if generation != self._gain_generation or not self._ready:
@@ -728,9 +755,14 @@ class Leadership:
         while True:
             try:
                 self._tick_or_raise()
-            except LeaseHeldElsewhere:
+            except (LeaseHeldElsewhere, LeaseUnreadable) as held:
                 if self.ha:
                     break
+                if isinstance(held, LeaseUnreadable):
+                    if self._clock() >= deadline:
+                        raise
+                    time.sleep(min(1.0, self.ttl / 3))
+                    continue
                 if not refuse:
                     logger.warning(
                         "another process holds the lease on this database; "
@@ -794,8 +826,13 @@ class Leadership:
                 return
         if seen.holder:
             raise LeaseHeldElsewhere(seen.holder, seen.url, seen.term)
-        # Nothing readable at all: not a verdict that someone else leads. A
-        # single-process install carries on exactly as it did before the lease.
+        # Nothing read. Only a lease table that is known not to be there (an
+        # unmigrated schema) lets a single-process install carry on without a
+        # lease; one failed read is not that, and is retried or raised.
+        if self._last_error is not None and not _lease_table_missing(self._last_error):
+            raise LeaseUnreadable(
+                f"could not read the leader lease: {self._last_error}"
+            )
         logger.warning("the leader lease could not be read; running without it")
         self._unleased = True
         self._start_unleased()
@@ -823,7 +860,12 @@ class Leadership:
             pending = self._flip_lost() if held else None
         if pending is not None:
             self._finish_lost(*pending, "shutting down")
-        if release and held and not self._unleased:
+        gain, self._gain_thread = self._gain_thread, None
+        if gain is not None and gain is not threading.current_thread():
+            gain.join(timeout=5)  # it abandons itself: the generation moved on
+        if release and not self._unleased:
+            # Unconditional: the statement only touches a row naming this
+            # holder, so a lease already lost (or never won) is a no-op.
             self._release_quietly()
 
     # ── The fence on writes ──────────────────────────────────────────────
@@ -1004,5 +1046,15 @@ def fence(session: Session) -> None:
     session.info[_FENCED] = True
     event.listen(session, "before_commit", lambda s: lease.check_write(s), once=True)
 
+    if not session.info.get(_REARMED):
+        session.info[_REARMED] = True
 
+        def ended(_session, transaction):
+            if transaction.parent is None:  # the root, not a savepoint
+                _session.info.pop(_FENCED, None)
+
+        event.listen(session, "after_transaction_end", ended)
+
+
+_REARMED = "spark_pulse.lease_fence_rearm"
 _FENCED = "spark_pulse.lease_fenced"

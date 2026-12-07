@@ -201,10 +201,30 @@ async def _acquire_before_runtime(lease: leadership.Leadership) -> None:
     def wait() -> None:
         announced = False
         announced_error = ""
+        announced_older = False
         while True:
             if lease.wait_prepared(1.0):
                 return
             stored, required = db.schema_status()
+            if stored is not None and stored > required:
+                # A rolling upgrade: this binary was restarted after the new
+                # one migrated. Its code cannot read what is there.
+                if not announced_older:
+                    announced_older = True
+                    print(
+                        f"Database schema is version {stored}, but this build "
+                        f"only knows {required}: this build is older than the "
+                        "database. Not starting; upgrade this replica"
+                    )
+                continue
+            if lease.prepare_error:
+                if lease.prepare_error != announced_error:
+                    announced_error = lease.prepare_error
+                    print(
+                        f"Warning: preparing to lead failed ({announced_error}); "
+                        "the runtime does not start until it succeeds"
+                    )
+                continue
             if stored is None or stored >= required:
                 return
             if not announced:
@@ -212,14 +232,6 @@ async def _acquire_before_runtime(lease: leadership.Leadership) -> None:
                 print(
                     f"Database schema is version {stored}, this build needs "
                     f"{required}: waiting for the leader to migrate it"
-                )
-            error = lease.prepare_error
-            if error and error != announced_error:
-                announced_error = error
-                print(
-                    f"Warning: the migration failed ({error}); the runtime "
-                    "does not start on an unmigrated schema, so this process "
-                    "keeps waiting and retrying"
                 )
 
     await asyncio.to_thread(wait)
@@ -253,7 +265,7 @@ def _build_leadership(app: FastAPI) -> leadership.Leadership:
         if current is not None:
             current.loop.call_soon_threadsafe(current.hub.close_all)
 
-    def settle() -> None:
+    def recover() -> None:
         # Recover deployment state from container labels: a restart loses
         # nothing the containers still know. `deploy_dispatch.list_deployments`
         # asks every node through its own agent, adopts any container it has
@@ -264,6 +276,8 @@ def _build_leadership(app: FastAPI) -> leadership.Leadership:
             print(f"Reconciliation complete: {len(recovered)} deployments")
         except Exception as e:
             print(f"Warning: reconciliation failed: {e}")
+
+    def reconcile_scheduled() -> None:
         # Deployments queued behind a model download: hook up the trigger,
         # then settle whatever was waiting when the last leader stopped. Both,
         # in that order — the hook only fires for downloads this process runs,
@@ -281,7 +295,7 @@ def _build_leadership(app: FastAPI) -> leadership.Leadership:
     lease = leadership.Leadership(
         url=config.advertise_url,
         prepare=prepare,
-        settle=settle,
+        settle=[recover, reconcile_scheduled],
         on_term=on_term,
         on_lose=on_lose,
     )

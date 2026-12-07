@@ -207,18 +207,21 @@ def test_the_ledger_is_reloaded_on_acquiring(counted, ha, monkeypatch):
     assert reloads == [1]
 
 
-def test_a_leader_migrates_on_acquiring_and_a_too_new_database_is_not_led(
-    counted, ha, monkeypatch
-):
+def test_a_too_new_database_is_never_prepared_so_the_runtime_waits(ha, monkeypatch):
     monkeypatch.setattr(
         db,
         "migrate",
         lambda: (_ for _ in ()).throw(db.SchemaTooNew(99, db.SCHEMA_VERSION)),
     )
-    with TestClient(create_app()):
-        lease = leadership.current()
-        assert not lease.is_leader()
-        assert "start:reconciler" not in counted
+    lease = leadership.Leadership(
+        holder="a:1:aa", ha=True, background_gain=False, prepare=lambda t: db.migrate()
+    )
+    lease.tick()
+    try:
+        assert not lease.wait_prepared(0)
+        assert "99" in lease.prepare_error
+    finally:
+        lease.stop()
 
 
 def test_an_older_schema_without_the_lease_table_still_elects_and_migrates(
@@ -351,31 +354,63 @@ def test_simulation_shares_one_database_between_processes(counted, monkeypatch):
         assert counted["start:reconciler"] == 1
 
 
-def test_a_failed_migration_never_starts_the_runtime(ha, monkeypatch):
+def test_a_failed_prepare_never_starts_the_runtime(ha, monkeypatch):
     import asyncio
 
     from spark_pulse import app as app_module
 
-    monkeypatch.setattr(db, "schema_status", lambda: (1, 2))
+    monkeypatch.setattr(db, "schema_status", lambda: (2, 2))
+    ok = {"v": False}
+
+    def prepare(term):
+        if not ok["v"]:
+            raise RuntimeError("migrate failed")
+
     lease = leadership.Leadership(
-        holder="a:1:aa",
-        ha=True,
-        background_gain=False,
-        prepare=lambda term: (_ for _ in ()).throw(RuntimeError("migrate failed")),
+        holder="a:1:aa", ha=True, background_gain=False, prepare=prepare
     )
 
     async def run():
         task = asyncio.create_task(app_module._acquire_before_runtime(lease))
         await asyncio.sleep(1.5)
         waiting = not task.done()
-        monkeypatch.setattr(db, "schema_status", lambda: (2, 2))
+        ok["v"] = True
+        lease._retry_at = 0.0
+        lease.runtime_started()  # the inline gain waits for the runtime
+        await asyncio.to_thread(lease.tick)
         await asyncio.wait_for(task, 10)
         return waiting
 
     try:
-        assert asyncio.run(run())  # kept waiting: the schema is still old
-        assert "migrate failed" in lease.prepare_error
-        assert not lease.wait_prepared(0)
+        assert asyncio.run(run())  # kept waiting although the schema is current
+        assert lease.wait_prepared(0)
+    finally:
+        lease.stop()
+
+
+def test_a_binary_older_than_the_database_never_starts_the_runtime(ha, monkeypatch):
+    import asyncio
+
+    from spark_pulse import app as app_module
+
+    monkeypatch.setattr(db, "schema_status", lambda: (9, 2))
+    lease = leadership.Leadership(
+        holder="a:1:aa",
+        ha=True,
+        background_gain=False,
+        prepare=lambda term: (_ for _ in ()).throw(RuntimeError("too new")),
+    )
+
+    async def run():
+        task = asyncio.create_task(app_module._acquire_before_runtime(lease))
+        await asyncio.sleep(1.5)
+        waiting = not task.done()
+        lease._prepared.set()  # let the waiting thread end
+        await asyncio.wait_for(task, 10)
+        return waiting
+
+    try:
+        assert asyncio.run(run())
     finally:
         lease.stop()
 

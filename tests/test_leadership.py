@@ -921,3 +921,96 @@ def test_a_slow_settle_outside_ha_does_not_let_the_lease_lapse():
         assert first.term == 1
     finally:
         first.stop()
+
+
+# ── Review round 5 ───────────────────────────────────────────────────────────
+
+
+def test_a_transient_first_read_failure_is_retried_not_unleased(monkeypatch):
+    a = lease("a:1:aa", ha=False)
+    real = a._attempt
+    calls: list[int] = []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("connection reset")
+        return real()
+
+    monkeypatch.setattr(a, "_attempt", flaky)
+    monkeypatch.setattr(leadership.time, "sleep", lambda _s: None)
+    try:
+        a.start(wait_for_holder=5)
+        assert a.is_leader()
+        assert not a._unleased
+    finally:
+        a.stop()
+
+
+def test_a_missing_lease_table_runs_unleased(monkeypatch):
+    a = lease("a:1:aa", ha=False)
+
+    def boom():
+        raise RuntimeError("no such table: control_lease")
+
+    monkeypatch.setattr(a, "_attempt", boom)
+    try:
+        a.start(wait_for_holder=0)
+        assert a._unleased
+    finally:
+        a.stop()
+
+
+def test_a_persistent_read_failure_raises_instead_of_going_unleased(monkeypatch):
+    a = lease("a:1:aa", ha=False)
+
+    def boom():
+        raise RuntimeError("connection reset")
+
+    monkeypatch.setattr(a, "_attempt", boom)
+    with pytest.raises(leadership.LeaseUnreadable):
+        a.start(wait_for_holder=0)
+    assert not a._unleased
+
+
+def test_stop_releases_the_row_even_when_the_lease_was_lost_locally():
+    a = lease("a:1:aa")
+    a.tick()
+    a._holds = False  # lost locally, row still names this holder
+    a.stop()
+    import time
+
+    assert row().expires_at <= time.time() + 1
+
+
+def test_settle_steps_stop_when_the_lease_is_lost_between_them():
+    ran: list[str] = []
+    holder: dict[str, Leadership] = {}
+
+    def first():
+        ran.append("first")
+        holder["a"]._gain_generation += 1  # the lease moved on
+
+    a = lease("a:1:aa", settle=[first, lambda: ran.append("second")])
+    holder["a"] = a
+    a.tick()
+    a.runtime_started()
+    a.wait_prepared(2)
+    a.stop()
+    assert ran == ["first"]
+
+
+def test_the_fence_is_rearmed_for_each_transaction_on_one_session(
+    held_lease, monkeypatch
+):
+    calls: list[int] = []
+    real = held_lease.check_write
+    monkeypatch.setattr(
+        held_lease, "check_write", lambda session: calls.append(1) or real(session)
+    )
+    with db.session_scope() as session:
+        leadership.fence(session)
+        session.commit()
+        leadership.fence(session)
+        session.commit()
+    assert calls == [1, 1]
