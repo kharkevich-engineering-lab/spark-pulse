@@ -108,7 +108,7 @@ def evaluate_linger(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
 
 
 def evaluate_docker_socket(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
-    version, state, journal, who, groups = outputs
+    version, state, journal, who, groups, account = outputs
     user = _first(who.stdout) or "the agent's user"
     if version.ok and version.stdout.strip():
         return Finding(
@@ -155,6 +155,20 @@ def evaluate_docker_socket(outputs: Sequence[Outcome], ctx: CheckContext) -> Fin
             "kill whatever it is still running",
         )
     in_group = "docker" in groups.stdout.split()
+    if not in_group and "docker" in account.stdout.split():
+        # Added to the group since the agent started: the account has it, the
+        # running manager (and so the agent) does not.
+        return Finding(
+            "docker-socket",
+            "broken",
+            f"{user} was added to the docker group, but the agent has not been "
+            "restarted since, so it still runs without it: "
+            f"{problem[:160]}",
+            verdict=FIXABLE,
+            remedy="restart this user's systemd manager "
+            "(systemctl restart user@<uid>.service) so the agent picks the "
+            "group up",
+        )
     return Finding(
         "docker-socket",
         "broken",
@@ -251,6 +265,7 @@ NODE_CHECKS: tuple[Check, ...] = (
             "journalctl -u docker --no-pager -n 20",
             "id -un",
             "id -nG",
+            'id -nG "$(id -un)"',
         ),
         evaluate_docker_socket,
         # The runtime check covers the control node's daemon, and Podman has

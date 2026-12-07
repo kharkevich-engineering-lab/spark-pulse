@@ -872,6 +872,46 @@ async def test_one_hung_command_marks_only_its_own_check_unknown(
     assert found.get("unit").status == "ok"
 
 
+async def test_a_silent_agent_costs_one_wait_not_one_per_command(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    from spark_pulse.agent.operations import NodeOperations
+
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    calls = []
+
+    async def silent(self, command_line, timeout_seconds=0):
+        calls.append(command_line)
+        raise TimeoutError("no answer from the agent")
+
+    monkeypatch.setattr(NodeOperations, "run_host_probe", silent)
+    found = await diagnose(agent_server, report.node_id)
+    # The runtime check asked once and every catalogued command was spared;
+    # the cache check has its own transport (one more ask).
+    assert len(calls) <= 2, calls
+    assert not [
+        c for c in calls if c.startswith(("systemctl", "df", "date", "docker v"))
+    ]
+    for check in ("unit", "linger", "docker-socket", "disk", "clock"):
+        assert found.get(check).status == "unknown", check
+
+
+async def test_a_docker_group_added_after_the_agent_started_says_so(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    node.docker_socket_users.discard(USER)
+    node.agent_groups = ("adm", "sudo")  # the account has docker; the agent not
+    found = await diagnose(agent_server, report.node_id)
+    socket = found.get("docker-socket")
+    assert socket.status == "broken"
+    assert "agent has not been restarted" in socket.detail
+    assert "systemctl restart user@" in socket.remedy
+    assert socket.verdict == FIXABLE
+
+
 async def test_the_to_dict_keeps_its_keys_and_gains_category_and_tier(
     agent_server, agent_fleet, agent_bundle, tmp_path
 ):
@@ -937,6 +977,8 @@ async def test_the_control_node_is_diagnosed_by_the_same_function(
         }[found.runtime]
         assert found.get(daemon).channel == "agent"
         assert found.get("gpu-access").channel == "agent"
+        disk = found.get("disk")
+        assert (disk.status, disk.channel) == ("ok", "agent")
         others = [
             f
             for f in found.problems

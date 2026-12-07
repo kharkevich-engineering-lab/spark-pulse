@@ -240,6 +240,9 @@ class SimulatedNode:
         #: :func:`host_probe_handler`). Off by default: a stub that refuses is
         #: how a test makes an agent that cannot run a check.
         self.answers_probes = False
+        #: The groups the *running* agent holds, when they differ from the
+        #: account's (a group added after it started). ``None``: the same.
+        self.agent_groups: tuple[str, ...] | None = None
         self.units: dict[str, UnitState] = {}
 
         # ── What DGX OS runs besides the agent (the doctor's clean-ups) ───
@@ -1514,9 +1517,12 @@ def _catalogue_probe_answer(
 
     if command == "id -un":
         return 0, user + "\n"
-    if command == "id -nG":
+    if command.startswith("id -nG"):
         account = node.users.get(user)
-        return 0, " ".join(account.groups if account else ()) + "\n"
+        groups = account.groups if account else ()
+        if command == "id -nG" and node.agent_groups is not None:
+            groups = node.agent_groups  # what the running agent was started with
+        return 0, " ".join(groups) + "\n"
     parts = command.split()
     if parts[:1] == ["systemctl"] and parts[-2:-1] in (["is-active"], ["is-enabled"]):
         scope = "user" if "--user" in parts else "system"

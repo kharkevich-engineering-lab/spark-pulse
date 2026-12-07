@@ -48,7 +48,7 @@ import logging
 import re
 import shlex
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Sequence
 
 from spark_pulse.agent import node_tuning
@@ -78,7 +78,6 @@ from spark_pulse.agent.doctor_checks import (
     NEEDS_HUMAN,
     NOTHING_TO_DO,
     SSH_ONLY,
-    Check,
     CheckContext,
     Finding,
     Outcome,
@@ -255,8 +254,9 @@ async def diagnose(
     if connected:
         report.channels.append("agent")
         _check_agent_facts(server, node_id, report)
-        await _check_runtime(server, node_id, entry, report)
-        unanswered = await _check_catalogue(server, node_id, entry, report)
+        probe = _agent_probe(server, node_id)
+        await _check_runtime(server, node_id, entry, report, probe)
+        unanswered = await _check_catalogue(entry, report, probe)
     _check_certificate(entry, report)
 
     if access is None:
@@ -346,7 +346,7 @@ def _agent_probe(server: ControlPlaneServer, node_id: str) -> Any:
     :func:`_check_runtime` does), so a command that overruns comes back as the
     agent's own exit 124 rather than as a hub timeout. A command that never
     answered, or ran out of time, is ``unreachable`` for *its* check only; the
-    asking stops for the whole node only when the stream itself is gone.
+    asking stops for the whole node once the hub itself gets no answer.
     """
     from spark_pulse.agent.operations import NodeOperations
 
@@ -365,8 +365,12 @@ def _agent_probe(server: ControlPlaneServer, node_id: str) -> Any:
                 "the node's agent could not run the check: "
                 f"{str(exc)[:160] or type(exc).__name__}"
             )
-            if not server.hub.is_connected(node_id):
-                lost.append(reason)
+            # The hub gave no answer (the agent holds the stream and is
+            # silent, is too old for the op, or is gone): the rest of the
+            # node's checks are unknown at once rather than one timeout each.
+            # An agent that *answered* a timeout (exit 124) below is only
+            # slow on that command.
+            lost.append(reason)
             return Outcome(reachable=False, error=reason)
         code = int(getattr(result, "exit_code", 1))
         stderr = str(getattr(result, "stderr", "") or "")
@@ -385,16 +389,8 @@ def _agent_probe(server: ControlPlaneServer, node_id: str) -> Any:
     return run
 
 
-async def run_check(check: Check, run: Any, ctx: CheckContext, *, channel: str):
-    """One catalogued check over any ``run(command) -> Outcome`` transport."""
-    from spark_pulse.agent.doctor_checks import evaluate_outputs
-
-    outputs = [await run(command) for command in check.commands]
-    return evaluate_outputs(check, outputs, ctx, channel=channel)
-
-
 async def _check_catalogue(
-    server: ControlPlaneServer, node_id: str, entry: Any, report: DoctorReport
+    entry: Any, report: DoctorReport, run: Any
 ) -> dict[str, Finding]:
     """Every catalogued check that needs only the agent, read through it.
 
@@ -405,23 +401,22 @@ async def _check_catalogue(
     """
     from spark_pulse.agent.doctor_checks import CHECKS, evaluate_outputs
 
-    connection = server.hub.get(node_id)
-    ctx = CheckContext(
-        facts=connection.facts if connection is not None else None,
-        now=time.time(),
+    base = CheckContext(
         runtime=report.runtime,
         control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME,
     )
-    run = _agent_probe(server, node_id)
     unanswered: dict[str, Finding] = {}
     for check in CHECKS:
-        if "ssh" in check.needs or not check.applies(ctx):
+        if "ssh" in check.needs or not check.applies(base):
             continue
         outputs = (
             []
             if check.privilege == "helper-read"
             else [await run(command) for command in check.commands]
         )
+        # The clock is read against the moment its own command came back, not
+        # a moment before the first check began.
+        ctx = replace(base, now=time.time())
         finding = evaluate_outputs(check, outputs, ctx, channel="agent")
         if any(not o.reachable for o in outputs):
             unanswered[check.id] = finding
@@ -514,44 +509,29 @@ _ProbeOutcome = Outcome
 
 
 async def _check_runtime(
-    server: ControlPlaneServer, node_id: str, entry: Any, report: DoctorReport
+    server: ControlPlaneServer,
+    node_id: str,
+    entry: Any,
+    report: DoctorReport,
+    probe: Any,
 ) -> None:
     """The node's container runtime, as the run backend checks it (#168).
 
     Which checks apply — Docker's daemon and toolkit, Podman's CDI GPU,
     socket and subordinate ids, or "no daemon answered" with the socket that
     does exist — is the backend's decision, from the runtime the agent
-    reports. The commands run through the agent, unprivileged, the same
-    ``RunHostProbe`` the pre-flight uses, so the control node is covered with
-    no SSH at all.
+    reports. The commands run through the agent, unprivileged, over the same
+    ``probe`` the catalogue uses, so the control node is covered with no SSH
+    at all and an agent that stops answering costs one timeout for both.
     """
-    from spark_pulse.agent.operations import NodeOperations
     from spark_pulse.tools import backends
 
-    # Bounded at the hub as well as on the node: an agent that stops
-    # answering must cost one timeout, not one per command.
-    ops = NodeOperations(server.hub, node_id, timeout=RUNTIME_PROBE_TIMEOUT)
     loop = asyncio.get_running_loop()
-    unreachable: list[str] = []
 
     def run(command: str) -> _ProbeOutcome:
-        if unreachable:
-            return _ProbeOutcome(reachable=False, error=unreachable[0])
-        future = asyncio.run_coroutine_threadsafe(
-            ops.run_host_probe(command, timeout_seconds=RUNTIME_PROBE_TIMEOUT), loop
-        )
-        try:
-            result = future.result(timeout=RUNTIME_PROBE_TIMEOUT + 5)
-        except Exception as exc:  # noqa: BLE001 — every transport failure alike
-            future.cancel()
-            unreachable.append(str(exc)[:200] or type(exc).__name__)
-            return _ProbeOutcome(reachable=False, error=unreachable[0])
-        return _ProbeOutcome(
-            reachable=True,
-            returncode=int(getattr(result, "exit_code", 1)),
-            stdout=str(getattr(result, "stdout", "") or ""),
-            stderr=str(getattr(result, "stderr", "") or ""),
-        )
+        # The backend's check is synchronous and runs on a worker thread.
+        future = asyncio.run_coroutine_threadsafe(probe(command), loop)
+        return future.result(timeout=2 * RUNTIME_PROBE_TIMEOUT)
 
     label = (getattr(entry, "name", "") or node_id) if entry is not None else node_id
     connection = server.hub.get(node_id)
