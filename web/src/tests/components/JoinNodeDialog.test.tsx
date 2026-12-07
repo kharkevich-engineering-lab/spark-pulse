@@ -4,8 +4,8 @@ import userEvent from "@testing-library/user-event";
 import JoinNodeDialog from "@/components/JoinNodeDialog";
 import type { JoinToken } from "@/lib/types";
 
-vi.mock("@/lib/api", () => ({ createJoinToken: vi.fn() }));
-import { createJoinToken } from "@/lib/api";
+vi.mock("@/lib/api", () => ({ createJoinToken: vi.fn(), revokeJoinToken: vi.fn() }));
+import { createJoinToken, revokeJoinToken } from "@/lib/api";
 
 let authOn = false;
 vi.mock("@/lib/config", async (importOriginal) => {
@@ -14,6 +14,7 @@ vi.mock("@/lib/config", async (importOriginal) => {
 });
 
 const TOKEN: JoinToken = {
+  id: "abcd1234abcd1234",
   token: "sp-join-v1.PIN.SECRET",
   ca_pin: "PIN",
   expires_at: "2030-01-01T00:00:00Z",
@@ -149,5 +150,31 @@ describe("JoinNodeDialog", () => {
     await user.click(screen.getByRole("button", { name: "Create command" }));
     await user.click(await screen.findByRole("button", { name: "Copy" }));
     expect(await screen.findByText(/Could not copy/)).toBeInTheDocument();
+  });
+
+  it("revokes the command it made when asked, and leaves it live on Done", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    vi.mocked(createJoinToken).mockResolvedValue(TOKEN);
+    vi.mocked(revokeJoinToken).mockResolvedValue({ revoked: true });
+    render(<JoinNodeDialog onClose={onClose} />);
+    await user.type(screen.getByLabelText("Name"), "spark-03");
+    await user.click(screen.getByRole("button", { name: "Create command" }));
+    await user.click(await screen.findByRole("button", { name: "Revoke the command" }));
+    expect(revokeJoinToken).toHaveBeenCalledWith(TOKEN.id);
+    expect(onClose).toHaveBeenCalledWith(null);
+  });
+
+  it("says why a revoke failed and stays open", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    vi.mocked(createJoinToken).mockResolvedValue(TOKEN);
+    vi.mocked(revokeJoinToken).mockRejectedValue(new Error("already used"));
+    render(<JoinNodeDialog onClose={onClose} />);
+    await user.type(screen.getByLabelText("Name"), "spark-03");
+    await user.click(screen.getByRole("button", { name: "Create command" }));
+    await user.click(await screen.findByRole("button", { name: "Revoke the command" }));
+    expect(await screen.findByText("already used")).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

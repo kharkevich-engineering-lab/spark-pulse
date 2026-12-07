@@ -673,6 +673,12 @@ const CASES: Case[] = [
     method: "DELETE",
   },
   {
+    name: "revokeJoinToken",
+    call: () => api.revokeJoinToken("abcd1234"),
+    path: "/api/nodes/join-tokens/abcd1234",
+    method: "DELETE",
+  },
+  {
     name: "createJoinToken",
     call: () => api.createJoinToken({ name: "spark-03", ttl_seconds: 900, preapproved: false, sudoers: true, helper: false }),
     path: "/api/nodes/join-tokens",

@@ -662,18 +662,21 @@ class EnrollmentLedger:
                 if e.state == NodeState.AWAITING_APPROVAL.value
             ]
 
-    def live_tokens(self, *, now: float | None = None) -> int:
-        """Tokens that are neither used nor expired: what keeps the enrolment
-        listener worth having open."""
+    def live_tokens(self, *, now: float | None = None, join_only: bool = False) -> int:
+        """Tokens that are neither used nor expired. ``join_only`` counts only
+        those minted for a join (#282): they are what keeps the enrolment
+        listener open; an SSH install opens it for its own call."""
         now = now if now is not None else time.time()
         with self._lock:
             return sum(
                 1
                 for g in self._state.tokens.values()
-                if not g.used_at and now < g.expires_at
+                if not g.used_at and now < g.expires_at and (g.join or not join_only)
             )
 
-    def longest_live_ttl(self, *, now: float | None = None) -> float:
+    def longest_live_ttl(
+        self, *, now: float | None = None, join_only: bool = False
+    ) -> float:
         """Seconds until the last live token expires; zero when none is live."""
         now = now if now is not None else time.time()
         with self._lock:
@@ -681,10 +684,38 @@ class EnrollmentLedger:
                 (
                     g.expires_at - now
                     for g in self._state.tokens.values()
-                    if not g.used_at and now < g.expires_at
+                    if not g.used_at
+                    and now < g.expires_at
+                    and (g.join or not join_only)
                 ),
                 default=0.0,
             )
+
+    @staticmethod
+    def token_id_of(secret: str) -> str:
+        """A short public name for a token: part of its hash, which opens
+        nothing (the secret is what redeems)."""
+        return _hash(secret)[:16]
+
+    def revoke_join_token(self, token_id: str) -> bool | None:
+        """End an unredeemed join token by its id. ``None`` when no join token
+        has it, ``False`` when it was already used or expired."""
+        with self._lock:
+            grant = next(
+                (
+                    g
+                    for h, g in self._state.tokens.items()
+                    if g.join and h.startswith(token_id) and len(token_id) >= 8
+                ),
+                None,
+            )
+            if grant is None:
+                return None
+            if grant.used_at or time.time() >= grant.expires_at:
+                return False
+            grant.used_at = time.time()
+            self._write(tokens=(grant,))
+            return True
 
     def deny(self, node_id: str, reason: str) -> None:
         """Mark a node denied. Takes effect on its next connection."""

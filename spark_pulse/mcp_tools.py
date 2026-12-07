@@ -1728,6 +1728,10 @@ EXCLUDED_ROUTES: dict[str, str] = {
         "by the operator, in the browser or `spark-pulse node join-token`, "
         "never by a tool call"
     ),
+    "DELETE /api/nodes/join-tokens/{token_id}": (
+        "revoking a join token is the operator's half of minting one; the "
+        "credential is never in a tool's reach, so neither is ending it"
+    ),
     "POST /api/nodes/{node_id}/admit": (
         "admitting a node that joined with a token is the human approval the "
         "token flow exists to require; a client must not approve its own join"

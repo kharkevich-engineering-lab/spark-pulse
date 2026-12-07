@@ -622,6 +622,7 @@
       "create": "Create command",
       "command": "Command",
       "copyFailed": "Could not copy. Select the command and copy it.",
+      "revoke": "Revoke the command",
       "expires": "Expires {time}",
       "once": "Single use. The token appears only here.",
       "next": "The node then appears under Awaiting approval.",

@@ -628,3 +628,32 @@ def test_a_joined_install_is_laid_out_for_the_agents_own_helper_staging(
     recorded = json.loads((release / "BUNDLE.json").read_text())
     assert recorded["helper_version"] and recorded["helper_target"]
     assert recorded["helper_protocol"] > 0
+
+
+@pytest.mark.parametrize("flag", ["--sudoers", "--helper"])
+def test_sudo_is_checked_before_the_token_is_spent(sandbox, target, flag):
+    shims = sandbox["tmp"] / "shims"
+    sudo = shims / "sudo"
+    sudo.write_text("#!/bin/sh\nexit 1\n")
+    sudo.chmod(0o755)
+    server = serve(sandbox, target)
+    try:
+        result = run(
+            command_for(server, sandbox["bundle"], target) + f" {flag}", sandbox
+        )
+    finally:
+        server.close()
+    assert result.returncode != 0
+    assert "sudo" in result.stderr and "nothing was enrolled" in result.stderr
+    assert not (sandbox["record"] / "args").exists(), "the token must not be spent"
+
+
+def test_an_already_enrolled_node_is_told_the_new_token_was_not_used(sandbox, target):
+    server = serve(sandbox, target)
+    try:
+        command = command_for(server, sandbox["bundle"], target)
+        assert run(command, sandbox).returncode == 0
+        second = run(command, sandbox)
+    finally:
+        server.close()
+    assert "new token was not used" in second.stdout

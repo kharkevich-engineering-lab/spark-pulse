@@ -36,6 +36,7 @@ vi.mock("@/lib/api", () => ({
   admitNode: vi.fn(),
   denyNode: vi.fn(),
   createJoinToken: vi.fn(),
+  revokeJoinToken: vi.fn(),
 }));
 
 import {

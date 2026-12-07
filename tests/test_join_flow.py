@@ -678,3 +678,73 @@ async def test_a_released_hold_is_checked_again_for_a_longer_token(agent_server)
     assert agent_server.enrollment_open, "a live token still wants the listener"
     await asyncio.sleep(2.5)
     assert not agent_server.enrollment_open
+
+
+# ── Review five ──────────────────────────────────────────────────────────────
+
+
+async def test_only_join_tokens_keep_the_listener_open(agent_server):
+    agent_server.mint_token("ssh")  # an SSH install's token
+    assert agent_server.ledger.live_tokens() == 1
+    assert not agent_server.enrollment_wanted
+    agent_server.mint_token("join", join=True)
+    assert agent_server.enrollment_wanted
+
+
+async def test_a_failed_ssh_install_leaves_the_listener_closed(agent_server):
+    from spark_pulse.agent import bootstrap
+
+    class Session:
+        async def upload(self, *_a, **_k):
+            return None
+
+        async def run(self, *_a, **_k):
+            raise RuntimeError("the node went away")
+
+    class Paths:
+        staging = "/tmp/x"
+        launcher = "agent"
+        identity_dir = "/tmp/id"
+
+    class Report:
+        host = "h"
+
+        def note(self, *_a):
+            pass
+
+    await agent_server.stop_enrollment(grace=0)
+    with pytest.raises(RuntimeError):
+        await bootstrap._enrol(
+            agent_server,
+            Session(),
+            paths=Paths(),
+            report=Report(),
+            control_host="127.0.0.1",
+            name="n",
+        )
+    assert not agent_server.enrollment_open
+    assert agent_server.ledger.live_tokens() == 0
+
+
+async def test_a_bare_secret_is_refused_for_a_join_grant(agent_server, tmp_path):
+    secret = agent_server.mint_token("lab", join=True)
+    with pytest.raises(grpc.aio.AioRpcError) as bare:
+        await join_node(agent_server, tmp_path, secret)
+    assert bare.value.code() == grpc.StatusCode.PERMISSION_DENIED
+    assert "with its pin" in bare.value.details()
+    # Not spent by being refused.
+    assert agent_server.ledger.live_tokens(join_only=True) == 1
+
+
+async def test_an_unredeemed_join_token_can_be_revoked(client, running):
+    body = (await mint(client)).json()
+    assert body["id"] and body["id"] not in body["command"]
+    gone = await client.delete(f"/api/nodes/join-tokens/{body['id']}")
+    assert gone.status_code == 200
+    assert running.server.ledger.live_tokens(join_only=True) == 0
+    assert (
+        await client.delete(f"/api/nodes/join-tokens/{body['id']}")
+    ).status_code == 409
+    assert (
+        await client.delete("/api/nodes/join-tokens/nonexistent0000")
+    ).status_code == 404

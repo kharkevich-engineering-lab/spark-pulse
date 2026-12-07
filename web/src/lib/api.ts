@@ -652,6 +652,11 @@ export async function createJoinToken(body: JoinTokenRequest): Promise<JoinToken
   return json<JoinToken>("/nodes/join-tokens", { method: "POST", body: JSON.stringify(body) });
 }
 
+/** End a join token nobody has used yet. */
+export async function revokeJoinToken(id: string): Promise<{ revoked: boolean }> {
+  return json(`/nodes/join-tokens/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
 /** Let a node that is awaiting approval connect. */
 export async function admitNode(id: string): Promise<ClusterNode> {
   return json<ClusterNode>(`/nodes/${encodeURIComponent(id)}/admit`, { method: "POST" });

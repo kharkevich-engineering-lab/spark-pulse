@@ -8,7 +8,7 @@
 
 import { useRef, useState } from "react";
 import { Check, Copy, KeyRound } from "lucide-react";
-import { createJoinToken } from "@/lib/api";
+import { createJoinToken, revokeJoinToken } from "@/lib/api";
 import { useConfig } from "@/lib/config";
 import { useI18n } from "@/lib/i18n";
 import type { JoinToken } from "@/lib/types";
@@ -69,6 +69,18 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
     }
   };
 
+  /** Ends the command just made, for an operator who will not run it. Closing
+   *  with Done leaves it live: they have copied it. */
+  const revoke = async () => {
+    if (!minted) return;
+    try {
+      await revokeJoinToken(minted.id);
+      onClose(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("nodes.join.failed"));
+    }
+  };
+
   const copy = async () => {
     if (!minted) return;
     setCopyFailed(false);
@@ -99,6 +111,9 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
           <>
             <Button size="sm" icon={copied ? Check : Copy} onClick={copy}>
               {copied ? t("common.copied") : t("common.copy")}
+            </Button>
+            <Button size="sm" onClick={revoke}>
+              {t("nodes.join.revoke")}
             </Button>
             <Button size="sm" variant="primary" onClick={() => onClose(minted)}>
               {t("nodes.join.done")}
@@ -131,6 +146,7 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
           <p className="text-[13px] text-muted">
             {t("nodes.join.expires", { time: new Date(minted.expires_at).toLocaleString() })}
           </p>
+          <ErrorLine>{error}</ErrorLine>
           {copyFailed && <p className="text-[13px] text-warn">{t("nodes.join.copyFailed")}</p>}
           {minted.warning && <p className="text-[13px] text-warn">{minted.warning}</p>}
           {!minted.preapproved && <p className="text-[13px] text-muted">{t("nodes.join.next")}</p>}

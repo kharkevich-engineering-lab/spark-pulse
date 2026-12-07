@@ -169,8 +169,12 @@ impl Standing {
     /// A transport failure: a certificate the TLS layer refused is `Expired`,
     /// anything else could not be asked.
     fn of_failure(text: String) -> Self {
+        // Only the node's *own* certificate having expired is a verdict: the
+        // rustls alert, or the words. A server certificate that is not valid
+        // for the name, an unknown issuer and every connect error say nothing
+        // about this identity, and the installer keeps it then.
         let lower = text.to_lowercase();
-        if lower.contains("certificate") || lower.contains("expired") {
+        if lower.contains("certificateexpired") || lower.contains("certificate expired") {
             Standing::Expired(text)
         } else {
             Standing::Unreachable(text)
@@ -878,10 +882,30 @@ mod tests {
 
     #[test]
     fn a_refused_certificate_is_its_own_standing_and_a_network_failure_is_not() {
-        let expired = Standing::of_failure("invalid peer certificate: Expired".into());
-        assert_eq!(expired.word(), "expired");
-        let down = Standing::of_failure("dialling 10.0.0.1:8110: connection refused".into());
-        assert_eq!(down.word(), "unreachable");
+        for text in [
+            "received fatal alert: CertificateExpired",
+            "tls: certificate expired",
+        ] {
+            assert_eq!(
+                Standing::of_failure(text.into()).word(),
+                "expired",
+                "{text}"
+            );
+        }
+        for text in [
+            "invalid peer certificate: Expired",
+            "invalid peer certificate: NotValidForName",
+            "invalid peer certificate: UnknownIssuer",
+            "received fatal alert: UnknownCA",
+            "dialling 10.0.0.1:8110: connection refused",
+            "dialling 10.0.0.1:8110: deadline has elapsed",
+        ] {
+            assert_eq!(
+                Standing::of_failure(text.into()).word(),
+                "unreachable",
+                "{text}"
+            );
+        }
     }
 
     use super::*;

@@ -242,7 +242,9 @@ async def start_runtime(
     # A join command printed before a restart is still good until its token
     # expires (#282): reopen the enrolment listener, on its stable port, for
     # the longest remaining life.
-    remaining = await asyncio.to_thread(server.ledger.longest_live_ttl)
+    remaining = await asyncio.to_thread(
+        lambda: server.ledger.longest_live_ttl(join_only=True)
+    )
     if remaining > 0:
         await server.hold_enrollment(remaining)
         logger.info(

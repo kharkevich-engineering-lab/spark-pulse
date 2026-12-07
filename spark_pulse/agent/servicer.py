@@ -235,6 +235,15 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
                     "enrollment token was minted for a different cluster",
                 )
                 raise AssertionError("unreachable")  # pragma: no cover
+        known = self.ledger.token_for(secret)
+        if known is not None and known.join and presented is None:
+            # A join token is the whole `sp-join-v1.<pin>.<secret>` string: a
+            # bare secret skips the cluster check the prefix exists for.
+            await context.abort(
+                grpc.StatusCode.PERMISSION_DENIED,
+                "a join token is presented as the command gives it, with its pin",
+            )
+            raise AssertionError("unreachable")  # pragma: no cover
         try:
             node_id = self.ledger.redeem_token(secret)
         except EnrollmentRejected as exc:

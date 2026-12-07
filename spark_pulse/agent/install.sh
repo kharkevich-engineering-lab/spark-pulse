@@ -196,6 +196,18 @@ unset SPARK_PULSE_JOIN_TOKEN
 # is waiting on, is kept. One it denied or does not know is moved aside and the
 # new token enrols the node again.
 ENROLLED=0
+# --sudoers and --helper write under /etc through sudo: find out it works
+# before the token is spent, not after.
+if [ "$SUDOERS" -eq 1 ] || [ "$HELPER" -eq 1 ]; then
+    command -v sudo >/dev/null 2>&1 || die "--sudoers and --helper need sudo, which is not installed; drop the flag or install sudo (nothing was enrolled)"
+    if ! sudo -n true 2>/dev/null; then
+        if [ -t 0 ]; then
+            sudo -v || die "sudo did not accept your password; drop --sudoers/--helper or fix sudo (nothing was enrolled)"
+        else
+            die "--sudoers and --helper need passwordless sudo here (or a terminal to ask on); drop the flag or fix sudo (nothing was enrolled)"
+        fi
+    fi
+fi
 if [ -f "$IDENTITY/identity.json" ] && [ -f "$IDENTITY/node.crt" ] && [ -f "$IDENTITY/node.key" ] && [ -f "$IDENTITY/ca.pem" ]; then
     HELD_PIN=$(sed -n 's/.*"trust_bundle_pin": *"\([^"]*\)".*/\1/p' "$IDENTITY/identity.json" | head -n 1)
     if [ -n "$HELD_PIN" ] && [ "$HELD_PIN" != "$PIN" ]; then
@@ -204,7 +216,7 @@ if [ -f "$IDENTITY/identity.json" ] && [ -f "$IDENTITY/node.crt" ] && [ -f "$IDE
     STANDING=$("$NEW_AGENT" --check-identity --control "$CONTROL" --dir "$IDENTITY" 2>"$WORK/standing.err") || STANDING=error
     case "$STANDING" in
         accepted|awaiting)
-            say "this node is already enrolled here ($STANDING); finishing the install"
+            say "this node is already enrolled here ($STANDING); finishing the install. The new token was not used."
             ENROLLED=1
             ;;
         unknown|denied|expired)

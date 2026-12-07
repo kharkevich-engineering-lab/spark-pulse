@@ -355,6 +355,7 @@ def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
         )
     return {
         "name": name,
+        "id": server.ledger.token_id_of(secret),
         "token": token,
         "ca_pin": server.trust_bundle_pin,
         "expires_at": datetime.fromtimestamp(
@@ -365,6 +366,27 @@ def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
         "bundles": bundles,
         "warning": None,
     }
+
+
+@router.delete("/join-tokens/{token_id}")
+def revoke_join_token(token_id: str):
+    """End a join token that nobody has used yet (#282).
+
+    Declared before ``DELETE /{node_id}`` so ``join-tokens`` is not a node.
+    """
+    runtime = agent_runtime.current()
+    if runtime is None:
+        raise HTTPException(
+            status_code=503, detail="the agent transport is not running"
+        )
+    revoked = runtime.server.ledger.revoke_join_token(token_id)
+    if revoked is None:
+        raise HTTPException(status_code=404, detail="No such join token")
+    if revoked is False:
+        raise HTTPException(
+            status_code=409, detail="that join token is already used or expired"
+        )
+    return {"revoked": True}
 
 
 @router.get("")

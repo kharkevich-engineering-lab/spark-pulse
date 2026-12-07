@@ -1655,15 +1655,19 @@ async def _enrol(
                 ),
                 timeout=120,
             )
+            # Spent or not, this install's token ends before the window does.
+            server.revoke_token(token)
     finally:
         # Whatever happened, the token stops being usable and stops existing on
-        # the node. §3.1 step 8, and it runs on the failure path too.
+        # the node. §3.1 step 8, and it runs on the failure path too. The
+        # revoke comes first: a node that cannot run the shred must not leave
+        # the token live.
+        server.revoke_token(token)
         await session.run(
             f"shred -u {shlex.quote(token_file)} 2>/dev/null || "
             f"rm -f {shlex.quote(token_file)}",
             timeout=30,
         )
-        server.revoke_token(token)
 
     if result.returncode == 2:
         # The agent's own loud refusal, surfaced rather than retried.

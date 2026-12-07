@@ -355,7 +355,13 @@ def for_node(node: Any, services: Any | None = None) -> dict[str, Any]:
 def _registry_nodes() -> list[Any]:
     """The registry's records, control plane first. Empty when unreadable."""
     try:
-        return list(tools.node_registry.admitted_nodes())
+        return [
+            n
+            # registry-all: an inert control row is shown unreachable and never
+            # asked (see the callers); only a node awaiting approval is left out.
+            for n in tools.node_registry.list_nodes()
+            if getattr(n, "state", "") != "awaiting_approval"
+        ]
     except Exception as exc:  # noqa: BLE001 — a registry we cannot read
         logger.warning("could not read the node registry: %s", exc)
         return []

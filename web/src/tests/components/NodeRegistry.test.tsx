@@ -24,6 +24,7 @@ vi.mock("@/lib/api", () => ({
   admitNode: vi.fn(),
   denyNode: vi.fn(),
   createJoinToken: vi.fn(),
+  revokeJoinToken: vi.fn(),
 }));
 
 import {
@@ -1043,6 +1044,7 @@ describe("InstallAgentDialog", () => {
 
     async function mintAndClose(user: ReturnType<typeof userEvent.setup>, expiresInMs: number) {
       vi.mocked(createJoinToken).mockResolvedValue({
+        id: "abcd1234abcd1234",
         token: "sp-join-v1.P.S",
         ca_pin: "P",
         expires_at: new Date(Date.now() + expiresInMs).toISOString(),

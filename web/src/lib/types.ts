@@ -1404,6 +1404,8 @@ export interface JoinTokenRequest {
 /** A join token and the command that carries it. The token is in `command`
  * and appears nowhere else in the UI; nothing keeps it. */
 export interface JoinToken {
+  /** Names the token to revoke it; opens nothing. */
+  id: string;
   token: string;
   ca_pin: string;
   /** ISO 8601, UTC. */

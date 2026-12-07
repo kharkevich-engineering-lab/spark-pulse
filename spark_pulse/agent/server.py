@@ -274,11 +274,12 @@ class ControlPlaneServer:
     @property
     def enrollment_wanted(self) -> bool:
         """Whether a hold or a live token still wants the listener open."""
-        return self.enrollment_held or self.ledger.live_tokens() > 0
+        return self.enrollment_held or self.ledger.live_tokens(join_only=True) > 0
 
     async def _release_hold(self) -> None:
         remaining = max(
-            self.ledger.longest_live_ttl(), self._enrollment_hold_until - time.time()
+            self.ledger.longest_live_ttl(join_only=True),
+            self._enrollment_hold_until - time.time(),
         )
         if remaining > 0:
             # A token minted since (or a longer hold) keeps it open: look again
