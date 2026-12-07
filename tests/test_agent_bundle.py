@@ -425,3 +425,152 @@ def test_a_platform_that_maps_to_no_helper_is_never_current(fake_binaries):
     digest = hashlib.sha256(b"arm").hexdigest()
     assert not is_helper_current(digest, "darwin/arm64")
     assert not is_helper_current(digest, "linux/riscv64")
+
+
+# --- the helper's signature files (#302) -------------------------------------
+
+
+def test_a_signed_helper_brings_its_signature_and_certificate(fake_binaries):
+    base = "spark-pulse-helper-aarch64-unknown-linux-gnu"
+    (fake_binaries / base).write_bytes(b"helper-arm")
+    (fake_binaries / f"{base}.sig").write_bytes(b"S" * 64)
+    (fake_binaries / f"{base}.cert").write_bytes(b"C" * 100)
+    (fake_binaries / f"{base}.version").write_text("1.2.3")
+    bundle = build_bundle(target="aarch64-unknown-linux-musl")
+    assert names(bundle) == [
+        "BUNDLE.json",
+        "bin/spark-pulse-agent",
+        "bin/spark-pulse-helper",
+        "bin/spark-pulse-helper.cert",
+        "bin/spark-pulse-helper.sig",
+    ]
+    recorded = manifest(bundle)
+    assert recorded["helper_signed"] is True
+    assert recorded["helper_target"] == "aarch64-unknown-linux-gnu"
+
+
+def test_an_unsigned_helper_is_shipped_without_signature_files(fake_binaries):
+    from spark_pulse.agent.bundle import helper_signatures
+
+    (fake_binaries / "spark-pulse-helper-aarch64-unknown-linux-gnu").write_bytes(b"h")
+    assert helper_signatures("aarch64-unknown-linux-musl") is None
+    bundle = build_bundle(target="aarch64-unknown-linux-musl")
+    assert "bin/spark-pulse-helper.sig" not in names(bundle)
+    assert "helper_signed" not in manifest(bundle)
+
+
+def test_signature_files_are_not_helper_binaries(fake_binaries, monkeypatch):
+    from spark_pulse.agent.bundle import helper_digests
+
+    base = "spark-pulse-helper-x86_64-unknown-linux-gnu"
+    (fake_binaries / base).write_bytes(b"h")
+    (fake_binaries / f"{base}.sig").write_bytes(b"s")
+    (fake_binaries / f"{base}.cert").write_bytes(b"c")
+    monkeypatch.setattr("spark_pulse.agent.bundle._HELPER_DIGESTS", None)
+    assert list(helper_digests()) == ["x86_64-unknown-linux-gnu"]
+
+
+# --- the packer verifies the signature it ships (#302) -------------------------
+
+
+def _signed_helper(directory, payload: bytes, version: str = "1.2.3"):
+    """A helper beside a signature and certificate made with test keys."""
+    import hashlib
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from spark_pulse.agent import helper_trust as ht
+
+    root, release = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+
+    def raw(key):
+        return key.public_key().public_bytes_raw()
+
+    base = directory / "spark-pulse-helper-aarch64-unknown-linux-gnu"
+    base.write_bytes(payload)
+    (directory / f"{base.name}.version").write_text(version)
+    cert = ht.encode_cert(5, raw(release), ht.SCOPE, 1_800_000_000, 4)
+    (directory / f"{base.name}.cert").write_bytes(cert + root.sign(cert))
+    message = ht.bundle_message(
+        "aarch64-unknown-linux-gnu", version, 1, hashlib.sha256(payload).digest()
+    )
+    (directory / f"{base.name}.sig").write_bytes(release.sign(message))
+    return base, [raw(root)]
+
+
+def test_a_matching_signature_is_packed(fake_binaries):
+    _, roots = _signed_helper(fake_binaries, b"helper")
+    bundle = build_bundle(target="aarch64-unknown-linux-musl", roots=roots)
+    assert "bin/spark-pulse-helper.sig" in names(bundle)
+
+
+def test_a_signature_that_does_not_match_the_payload_fails_the_build(fake_binaries):
+    from spark_pulse.agent.bundle import HelperSignatureError
+
+    base, roots = _signed_helper(fake_binaries, b"helper")
+    base.write_bytes(b"a rebuilt helper")  # the signature is for the old bytes
+    with pytest.raises(HelperSignatureError, match="bad_signature"):
+        build_bundle(target="aarch64-unknown-linux-musl", roots=roots, strict=True)
+    # By default the agent still ships: the helper is left out, with the reason.
+    bundle = build_bundle(target="aarch64-unknown-linux-musl", roots=roots)
+    assert "bad_signature" in bundle.helper_error
+    assert names(bundle) == ["BUNDLE.json", "bin/spark-pulse-agent"]
+
+
+def test_without_roots_nothing_is_verified_at_build(fake_binaries):
+    base, _ = _signed_helper(fake_binaries, b"helper")
+    base.write_bytes(b"a rebuilt helper")
+    bundle = build_bundle(target="aarch64-unknown-linux-musl", roots=[])
+    assert manifest(bundle)["helper_signed"] is True
+
+
+def test_a_signed_helper_without_a_version_is_a_build_error_even_with_no_roots(
+    fake_binaries,
+):
+    from spark_pulse.agent.bundle import HelperSignatureError
+
+    base = "spark-pulse-helper-aarch64-unknown-linux-gnu"
+    (fake_binaries / base).write_bytes(b"helper-arm")
+    (fake_binaries / f"{base}.sig").write_bytes(b"S" * 64)
+    (fake_binaries / f"{base}.cert").write_bytes(b"C" * 100)
+    with pytest.raises(HelperSignatureError, match="no recorded version"):
+        build_bundle(target="aarch64-unknown-linux-musl", roots=[], strict=True)
+    degraded = build_bundle(target="aarch64-unknown-linux-musl", roots=[])
+    assert "no recorded version" in degraded.helper_error
+
+
+def test_a_malformed_roots_file_fails_instead_of_reading_as_no_roots(
+    tmp_path, monkeypatch
+):
+    import spark_pulse.agent.bundle as b
+    from spark_pulse.agent.bundle import HelperSignatureError
+
+    (tmp_path / "pyproject.toml").write_text("")
+    (tmp_path / "helper" / "trust").mkdir(parents=True)
+    (tmp_path / "helper" / "trust" / "roots.pub").write_text("not hex\n")
+    pkg = tmp_path / "spark_pulse" / "agent"
+    pkg.mkdir(parents=True)
+    monkeypatch.setattr(b, "__file__", str(pkg / "bundle.py"))
+    with pytest.raises(HelperSignatureError, match="malformed"):
+        b._trust_roots()
+    # An installed package (no pyproject beside it) never reads the directory.
+    (tmp_path / "pyproject.toml").unlink()
+    assert b._trust_roots() == []
+
+
+def test_the_release_guard_checks_every_signed_helper(fake_binaries):
+    from spark_pulse.agent.bundle import HelperSignatureError, verify_packaged_helpers
+
+    base, roots = _signed_helper(fake_binaries, b"helper-arm")
+    assert verify_packaged_helpers(roots) == [base.name]
+    with pytest.raises(HelperSignatureError):
+        verify_packaged_helpers([b"\x01" * 32])
+    (fake_binaries / f"{base.name}.cert").unlink()
+    with pytest.raises(HelperSignatureError, match="only one"):
+        verify_packaged_helpers(roots)
+
+
+def test_a_verified_helper_is_in_the_bundle_and_carries_no_error(fake_binaries):
+    base, roots = _signed_helper(fake_binaries, b"helper-arm")
+    bundle = build_bundle(target="aarch64-unknown-linux-musl", roots=roots)
+    assert "bin/spark-pulse-helper" in names(bundle) and bundle.helper_error == ""

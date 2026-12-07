@@ -47,12 +47,13 @@ class ActionSpec(_message.Message):
     def __init__(self, capability: _Optional[str] = ..., unit: _Optional[_Union[Unit, str]] = ..., capabilities: _Optional[_Iterable[str]] = ..., write_paths: _Optional[_Iterable[str]] = ..., disruptive: _Optional[bool] = ...) -> None: ...
 
 class HelperRequest(_message.Message):
-    __slots__ = ("id", "hello", "ping", "poll_events", "write_kernel_knobs", "chown_engine_caches", "enable_linger", "add_agent_user_to_group")
+    __slots__ = ("id", "hello", "ping", "poll_events", "write_kernel_knobs", "update_helper", "chown_engine_caches", "enable_linger", "add_agent_user_to_group")
     ID_FIELD_NUMBER: _ClassVar[int]
     HELLO_FIELD_NUMBER: _ClassVar[int]
     PING_FIELD_NUMBER: _ClassVar[int]
     POLL_EVENTS_FIELD_NUMBER: _ClassVar[int]
     WRITE_KERNEL_KNOBS_FIELD_NUMBER: _ClassVar[int]
+    UPDATE_HELPER_FIELD_NUMBER: _ClassVar[int]
     CHOWN_ENGINE_CACHES_FIELD_NUMBER: _ClassVar[int]
     ENABLE_LINGER_FIELD_NUMBER: _ClassVar[int]
     ADD_AGENT_USER_TO_GROUP_FIELD_NUMBER: _ClassVar[int]
@@ -61,19 +62,21 @@ class HelperRequest(_message.Message):
     ping: Ping
     poll_events: PollEvents
     write_kernel_knobs: WriteKernelKnobs
+    update_helper: UpdateHelper
     chown_engine_caches: ChownEngineCaches
     enable_linger: EnableLinger
     add_agent_user_to_group: AddAgentUserToGroup
-    def __init__(self, id: _Optional[int] = ..., hello: _Optional[_Union[Hello, _Mapping]] = ..., ping: _Optional[_Union[Ping, _Mapping]] = ..., poll_events: _Optional[_Union[PollEvents, _Mapping]] = ..., write_kernel_knobs: _Optional[_Union[WriteKernelKnobs, _Mapping]] = ..., chown_engine_caches: _Optional[_Union[ChownEngineCaches, _Mapping]] = ..., enable_linger: _Optional[_Union[EnableLinger, _Mapping]] = ..., add_agent_user_to_group: _Optional[_Union[AddAgentUserToGroup, _Mapping]] = ...) -> None: ...
+    def __init__(self, id: _Optional[int] = ..., hello: _Optional[_Union[Hello, _Mapping]] = ..., ping: _Optional[_Union[Ping, _Mapping]] = ..., poll_events: _Optional[_Union[PollEvents, _Mapping]] = ..., write_kernel_knobs: _Optional[_Union[WriteKernelKnobs, _Mapping]] = ..., update_helper: _Optional[_Union[UpdateHelper, _Mapping]] = ..., chown_engine_caches: _Optional[_Union[ChownEngineCaches, _Mapping]] = ..., enable_linger: _Optional[_Union[EnableLinger, _Mapping]] = ..., add_agent_user_to_group: _Optional[_Union[AddAgentUserToGroup, _Mapping]] = ...) -> None: ...
 
 class HelperReply(_message.Message):
-    __slots__ = ("id", "failure", "hello", "pong", "events", "knobs", "caches_chowned", "linger_enabled", "group_added")
+    __slots__ = ("id", "failure", "hello", "pong", "events", "knobs", "updated", "caches_chowned", "linger_enabled", "group_added")
     ID_FIELD_NUMBER: _ClassVar[int]
     FAILURE_FIELD_NUMBER: _ClassVar[int]
     HELLO_FIELD_NUMBER: _ClassVar[int]
     PONG_FIELD_NUMBER: _ClassVar[int]
     EVENTS_FIELD_NUMBER: _ClassVar[int]
     KNOBS_FIELD_NUMBER: _ClassVar[int]
+    UPDATED_FIELD_NUMBER: _ClassVar[int]
     CACHES_CHOWNED_FIELD_NUMBER: _ClassVar[int]
     LINGER_ENABLED_FIELD_NUMBER: _ClassVar[int]
     GROUP_ADDED_FIELD_NUMBER: _ClassVar[int]
@@ -83,10 +86,11 @@ class HelperReply(_message.Message):
     pong: Pong
     events: HelperEvents
     knobs: KnobsWritten
+    updated: HelperUpdated
     caches_chowned: CachesChowned
     linger_enabled: LingerEnabled
     group_added: GroupAdded
-    def __init__(self, id: _Optional[int] = ..., failure: _Optional[_Union[Failure, _Mapping]] = ..., hello: _Optional[_Union[HelloReply, _Mapping]] = ..., pong: _Optional[_Union[Pong, _Mapping]] = ..., events: _Optional[_Union[HelperEvents, _Mapping]] = ..., knobs: _Optional[_Union[KnobsWritten, _Mapping]] = ..., caches_chowned: _Optional[_Union[CachesChowned, _Mapping]] = ..., linger_enabled: _Optional[_Union[LingerEnabled, _Mapping]] = ..., group_added: _Optional[_Union[GroupAdded, _Mapping]] = ...) -> None: ...
+    def __init__(self, id: _Optional[int] = ..., failure: _Optional[_Union[Failure, _Mapping]] = ..., hello: _Optional[_Union[HelloReply, _Mapping]] = ..., pong: _Optional[_Union[Pong, _Mapping]] = ..., events: _Optional[_Union[HelperEvents, _Mapping]] = ..., knobs: _Optional[_Union[KnobsWritten, _Mapping]] = ..., updated: _Optional[_Union[HelperUpdated, _Mapping]] = ..., caches_chowned: _Optional[_Union[CachesChowned, _Mapping]] = ..., linger_enabled: _Optional[_Union[LingerEnabled, _Mapping]] = ..., group_added: _Optional[_Union[GroupAdded, _Mapping]] = ...) -> None: ...
 
 class Hello(_message.Message):
     __slots__ = ()
@@ -248,3 +252,19 @@ class GroupAdded(_message.Message):
     CHANGED_FIELD_NUMBER: _ClassVar[int]
     changed: bool
     def __init__(self, changed: _Optional[bool] = ...) -> None: ...
+
+class UpdateHelper(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class HelperUpdated(_message.Message):
+    __slots__ = ("version", "serial", "min_serial", "restarting")
+    VERSION_FIELD_NUMBER: _ClassVar[int]
+    SERIAL_FIELD_NUMBER: _ClassVar[int]
+    MIN_SERIAL_FIELD_NUMBER: _ClassVar[int]
+    RESTARTING_FIELD_NUMBER: _ClassVar[int]
+    version: str
+    serial: int
+    min_serial: int
+    restarting: bool
+    def __init__(self, version: _Optional[str] = ..., serial: _Optional[int] = ..., min_serial: _Optional[int] = ..., restarting: _Optional[bool] = ...) -> None: ...

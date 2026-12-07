@@ -91,6 +91,13 @@ def _node_payload(node: Any) -> dict[str, Any]:
         **_agent_currency(connection),
         "runtime": _container_runtime(connection),
     }
+    # `current` | `pending` | `unavailable: <reason>` (#302), read from the live units
+    # of a connected node, else the last look (absent until there was one).
+    data["helper_update"] = (
+        tools.agent_update.helper_state_now(node)
+        if connection is not None
+        else tools.agent_update.helper_update_state(node_id)
+    )
     if enrolled:
         data["state"] = runtime.hub.liveness(node_id).value
     return data
@@ -612,6 +619,10 @@ async def update_node_agent(node_id: str):
             status_code=503, detail="the agent transport is not running"
         )
     report = await asyncio.to_thread(tools.agent_update.update_node, node)
+    # The helper rides the same bundle: say where it stands, now.
+    report["helper_update"] = await asyncio.to_thread(
+        tools.agent_update.helper_after_update, node, report
+    )
     return report
 
 
@@ -781,6 +792,7 @@ def remove_node(node_id: str):
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    tools.agent_update.forget_node(node_id)
     try:
         # Its timeline and cursor go with it: a node enrolled again later is
         # a new machine, not a continuation of this one's history.

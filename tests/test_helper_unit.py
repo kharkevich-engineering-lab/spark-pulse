@@ -125,8 +125,8 @@ def test_capabilities_are_exactly_the_union_the_hosted_actions_declare():
         for key in ("CapabilityBoundingSet", "AmbientCapabilities"):
             (value,) = directives(units()[name], key)
             assert set(value.split()) == want, (name, key)
-    # Serve holds none until an action declares one (eBPF arrives with the
-    # probes, #255-#257); actions holds exactly the cache repair's two (#265).
+    # `serve` holds nothing until the probes declare their set (#255-#257);
+    # `actions` holds what UpdateHelper (#302) and the cache repair (#265) need.
     assert directives(units()[SERVE], "CapabilityBoundingSet") == [""]
     assert directives(units()[ACTIONS], "CapabilityBoundingSet") == [
         "CAP_CHOWN CAP_DAC_READ_SEARCH CAP_FOWNER"
@@ -144,6 +144,10 @@ def test_read_write_paths_are_exactly_the_union_the_actions_declare():
         "/etc/group-",
         "/etc/gshadow",
         "/etc/gshadow-",
+        # UpdateHelper (#302): the installed binaries, the version file and
+        # the min_serial state.
+        "/usr/local/lib/spark-pulse",
+        "/etc/spark-pulse",
     }
     got = {p.removeprefix("-") for p in directives(units()[ACTIONS], "ReadWritePaths")}
     assert got == {p.replace("~", HOME) for p in want}

@@ -64,9 +64,10 @@ UNITS = ("SERVE", "ACTIONS")
 STATES = tuple(pb.UnitStatus.State.keys())
 
 #: The wait for a relayed request. The agent bounds its own read by the helper
-#: registry's longest action timeout plus a margin (35 s today); this is longer
-#: so the agent's answer, not this deadline, is what a slow action produces.
-INVOKE_TIMEOUT = 60.0
+#: registry's longest action timeout plus a margin (65 s today: 60 + 5); this
+#: is longer so the agent's answer, not this deadline, is what a slow action
+#: produces. `tests/test_helper_status.py` holds the two in step.
+INVOKE_TIMEOUT = 90.0
 
 #: What an agent older than the helper ops answers to one of them.
 _NO_OP = "command carries no op"
