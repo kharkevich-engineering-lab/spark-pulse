@@ -395,9 +395,15 @@ async def lifespan(app: FastAPI):
             lease.start,
             wait_for_holder=0.0 if lease.ha else STARTUP_LEASE_WAIT_SECONDS,
         )
-    except leadership.LeaseHeldElsewhere as e:
+    except BaseException as e:
+        # The agent runtime is already listening (and, in production, running
+        # this machine's agent): a refused start must not leave them behind.
         print(f"FATAL: {e}")
         leadership.uninstall(lease)
+        try:
+            await agent_runtime.stop_runtime(getattr(app.state, "control_plane", None))
+        except Exception as stop_error:  # pragma: no cover — best effort
+            print(f"Warning: could not stop the agent transport: {stop_error}")
         raise
     print(
         f"Control plane role: {lease.role()} "

@@ -682,6 +682,9 @@ def _startup(engine: Engine) -> None:
                 stored,
                 SCHEMA_VERSION,
             )
+            # Missing tables are not a migration: the lease itself lives in one,
+            # and it must exist before the first replica can be elected leader.
+            _create_schema(engine)
             return
         if stored is None:
             Meta.__table__.create(engine, checkfirst=True)

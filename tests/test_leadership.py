@@ -140,7 +140,7 @@ def test_a_rolled_back_row_recovers_through_the_floor():
     a._on_term = terms.append
     assert a.raise_floor(7) == 8
     assert row().term == 8
-    assert terms == [8]
+    assert terms == []  # the caller (the hub) sets its own epoch
     # A floor at or below the term changes nothing.
     assert a.raise_floor(3) == 8
 
@@ -194,6 +194,7 @@ def test_a_slow_renew_self_fences_and_then_recovers_as_a_candidate():
     # Nobody took the row, so the next attempt wins it back, as a new gain.
     assert stopped == ["closed"]
     assert a.is_leader()
+    assert a.term == 2  # a re-gain after a self-fence is a new acquisition
 
 
 def test_a_vm_freeze_is_not_leader_until_rechecked():
@@ -522,3 +523,135 @@ def test_the_statements_compile_for_both_dialects():
     for dialect in (postgresql.dialect(), sqlite.dialect()):
         assert "control_lease" in str(stmt.compile(dialect=dialect))
     assert text("select 1") is not None
+
+
+# ── Locking: nothing slow under the lock ─────────────────────────────────────
+
+
+def test_a_write_from_a_loop_thread_during_a_loss_does_not_deadlock(held_lease):
+    """The loop's stop joins its thread; the thread is mid-write and its fence
+    needs the lease lock. The lock must not be held across the stop."""
+    deployment_records.upsert(dict(RECORD))
+    entered = threading.Event()
+    release = threading.Event()
+    outcome: list[str] = []
+
+    def work():
+        entered.set()
+        release.wait(5)
+        try:
+            deployment_records.upsert({**RECORD, "id": "from-loop"})
+            outcome.append("wrote")
+        except NotLeader:
+            outcome.append("refused")
+
+    worker = threading.Thread(target=work)
+
+    def start():
+        worker.start()
+        entered.wait(5)
+
+    def stop():
+        release.set()
+        worker.join(5)
+        assert not worker.is_alive(), "the loop's write deadlocked with the stop"
+
+    leadership.register_loop("writer", start, stop)
+    held_lease._background_gain = False
+    held_lease._settle_and_start(held_lease._gain_generation)
+    result: list[str] = []
+    finisher = threading.Thread(
+        target=lambda: (held_lease._lose("test"), result.append("done"))
+    )
+    finisher.start()
+    finisher.join(10)
+    assert result == ["done"]
+    assert outcome == ["refused"]
+
+
+def test_a_deposed_write_only_flags_and_the_lease_thread_stops_the_loops(held_lease):
+    stopped: list[str] = []
+    leadership.register_loop("l", lambda: None, lambda: stopped.append("l"))
+    held_lease._background_gain = False
+    held_lease._settle_and_start(held_lease._gain_generation)
+    other = lease("b:2:bb")
+    expire_row()
+    other.tick()
+    with pytest.raises(NotLeader):
+        deployment_records.upsert({**RECORD, "id": "x"})
+    assert stopped == []  # the writer did not stop loops itself
+    assert not held_lease.is_leader()
+    held_lease.tick()
+    assert stopped == ["l"]
+
+
+def test_a_failed_prepare_stays_out_until_the_retry_and_is_not_held_elsewhere(
+    monkeypatch,
+):
+    clock = Clock()
+    a = lease(
+        "a:1:aa", clock, prepare=lambda t: (_ for _ in ()).throw(RuntimeError("boom"))
+    )
+    a.start()  # HA: stands by instead of raising "held elsewhere"
+    a.stop(release=False)
+    attempts: list[int] = []
+    real = a._attempt
+    monkeypatch.setattr(a, "_attempt", lambda: attempts.append(1) or real())
+    a.tick()
+    assert attempts == []  # inside the retry window: no win-release churn
+    clock.now += leadership.GAIN_RETRY_SECONDS + 1
+    a.tick()
+    assert attempts == [1]
+
+
+def test_a_single_process_prepare_failure_is_reported_as_such():
+    single = Leadership(
+        holder="a:1:aa",
+        ha=False,
+        prepare=lambda t: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
+    with pytest.raises(RuntimeError, match="could not prepare to lead: boom"):
+        single.start()
+
+
+async def test_a_hello_with_a_higher_epoch_completes_and_never_blocks_the_loop(
+    agent_server, join_agent, monkeypatch
+):
+    """raise_term reaches the lease from the servicer's worker thread; the
+    hub sets its own epoch from the answer (no callback into the hub)."""
+    import asyncio
+    import time
+
+    a = lease("a:1:aa")
+    a.tick()
+    hub = agent_server.hub
+    hub._term_source = a.raise_floor
+    hub.set_epoch(a.term)
+    a._on_term = lambda term: (_ for _ in ()).throw(
+        AssertionError("re-entered the hub")
+    )
+
+    real = a._attempt
+
+    def slow():
+        time.sleep(0.5)
+        return real()
+
+    monkeypatch.setattr(a, "_attempt", slow)
+    ticks = 0
+
+    async def ticker():
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.02)
+            ticks += 1
+
+    task = asyncio.create_task(ticker())
+    try:
+        node = await join_agent("ahead", known_epoch=hub.epoch + 10, connect=False)
+        await node.connect()
+    finally:
+        task.cancel()
+    assert hub.epoch == 12
+    assert node.epoch == 12
+    assert ticks >= 10  # the loop kept running through the 0.5 s of database work

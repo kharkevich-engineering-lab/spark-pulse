@@ -217,23 +217,41 @@ def test_a_leader_migrates_on_acquiring_and_a_too_new_database_is_not_led(
         assert "start:reconciler" not in counted
 
 
-def test_a_replica_does_not_migrate_at_boot(monkeypatch, ha):
-    """In HA the engine build leaves an older database alone."""
-    from sqlalchemy.engine import make_url  # noqa: F401
-
-    monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
-    monkeypatch.setattr(db, "MIGRATIONS", {2: lambda conn: 1 / 0})
-    db.configure(None)
-    # Stamp the database as version 1, as an older release left it.
+def test_an_older_schema_without_the_lease_table_still_elects_and_migrates(
+    ha, monkeypatch
+):
+    """HA leaves the migration to the leader but still creates missing tables,
+    the lease's among them, so the first replica can be elected."""
+    steps: list[int] = []
+    url = db.database_url()
     monkeypatch.setattr(db, "SCHEMA_VERSION", 1)
     monkeypatch.setattr(db, "MIGRATIONS", {})
+    db.configure(url)
     db.engine()
+    with db.session_scope() as session:
+        session.execute(__import__("sqlalchemy").text("DROP TABLE control_lease"))
     monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
-    monkeypatch.setattr(db, "MIGRATIONS", {2: lambda conn: 1 / 0})
-    db.configure(None)
-    db.engine()  # would raise ZeroDivisionError if it migrated
-    with pytest.raises(ZeroDivisionError):
-        db.migrate()
+    monkeypatch.setattr(db, "MIGRATIONS", {2: lambda conn: steps.append(2)})
+    db.configure(url)
+    db.engine()  # boot: does not migrate, but creates control_lease
+    assert steps == []
+    lease = leadership.Leadership(
+        holder="a:1:aa", ha=True, prepare=lambda t: db.migrate()
+    )
+    lease.tick()
+    assert lease.is_leader()
+    assert steps == [2]
+
+
+def test_a_refused_start_stops_the_agent_runtime(counted, monkeypatch):
+    from spark_pulse.agent import runtime as agent_runtime
+
+    monkeypatch.setattr("spark_pulse.app.STARTUP_LEASE_WAIT_SECONDS", 0.0)
+    leadership.Leadership(holder="elsewhere:999:zz", ha=False).tick()
+    with pytest.raises(leadership.LeaseHeldElsewhere):
+        with TestClient(create_app()):
+            pass
+    assert agent_runtime.current() is None
 
 
 def test_every_loop_is_started_only_under_a_held_lease(counted, ha):

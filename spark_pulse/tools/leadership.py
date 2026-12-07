@@ -238,6 +238,13 @@ class Leadership:
         self._gain_thread: threading.Thread | None = None
         self._gain_generation = 0
         self._started_loops: list[str] = []
+        #: Leaderships a record write found deposed, for the lease thread to
+        #: finish (stop the loops) outside any lock.
+        self._pending_lost: list[tuple[bool, list[str]]] = []
+        self._prepare_error = ""
+        #: Set by a self-fence: the next renew of our own row is a new
+        #: acquisition and raises the term by one.
+        self._bump = False
 
     # ── What the rest of the process asks ────────────────────────────────
 
@@ -283,28 +290,36 @@ class Leadership:
         """An agent knows a higher epoch than this lease's term: lift it.
 
         Renews at once with the floor, so the term the hub sends moves above
-        ``floor`` before the next command. Raises ``TermFloorRefused`` for a
-        floor too far above the term to be believed. Returns the new term.
+        ``floor`` before the next command. Does database work, so it is called
+        off the event loop (the servicer reaches it through the hub's
+        ``raise_term`` in ``asyncio.to_thread``). It returns the new term and
+        does **not** call ``on_term``: the hub that asked sets its own epoch
+        from the return value, so nothing re-enters the hub. Raises
+        ``TermFloorRefused`` for a floor too far above the term to be believed.
         """
         from spark_pulse.agent import control_state
 
         with self._lock:
             control_state.check_floor(floor, self._term)
             self._floor = max(self._floor, floor)
-            if not self._holds or floor <= self._term:
-                return self._term
-            sent = self._clock()
-            attempt = self._attempt()
+            holds, term = self._holds, self._term
+        if not holds or floor <= term:
+            return term
+        sent = self._clock()
+        attempt = self._attempt()
+        with self._lock:
             if not attempt.held:
-                self._lose("the lease was lost while raising the term")
-                raise NotLeader("the lease was lost while raising the term")
-            self._renewed_at = sent
+                pending = self._flip_lost()
+            else:
+                pending = None
+                self._renewed_at = max(self._renewed_at, sent)
+                self._term = max(self._term, attempt.term)
+                term = self._term
             self._observe(attempt)
-            if attempt.term != self._term:
-                self._term = attempt.term
-                if self._on_term is not None:
-                    self._on_term(attempt.term)
-            return self._term
+        if pending is not None:
+            self._pending_lost.append(pending)  # the lease thread stops the loops
+            raise NotLeader("the lease was lost while raising the term")
+        return term
 
     # ── The lease statements ─────────────────────────────────────────────
 
@@ -324,7 +339,10 @@ class Leadership:
                     .values(
                         url=self.url,
                         expires_at=now + self.ttl,
-                        term=case((floor > _T.c.term, floor + 1), else_=_T.c.term),
+                        term=case(
+                            (floor > _T.c.term, floor + 1),
+                            else_=_T.c.term + (1 if self._bump else 0),
+                        ),
                     )
                 ).rowcount
                 if not renewed:
@@ -392,41 +410,66 @@ class Leadership:
 
     def tick(self) -> None:
         """One renew-or-acquire attempt. The thread calls this every
-        ``renew_interval``; tests call it directly."""
+        ``renew_interval``; tests call it directly.
+
+        No lock is held across a database call, a join or a callback: state
+        flips happen under ``_lock`` and everything slow runs after it.
+        """
+        self._finish_pending()
         with self._lock:
             now = self._clock()
-            if self.ha and self._holds and now - self._renewed_at >= self.fence_after:
+            fence_now = (
+                self.ha and self._holds and now - self._renewed_at >= self.fence_after
+            )
+            if fence_now:
                 # A slow renew, a suspend or a frozen VM: whatever the row
                 # says, this process may not have been leading for a while.
-                self._lose("the lease was not renewed in time (self-fence)")
-            sent = self._clock()
-            try:
-                attempt = self._attempt()
-            except Exception as exc:  # a database we cannot reach: unknown
-                logger.warning("could not reach the leader lease: %s", exc)
-                return
+                # The re-gain below is a new acquisition, so the term bumps.
+                self._bump = True
+                pending = self._flip_lost()
+            else:
+                pending = None
+        if pending is not None:
+            self._finish_lost(
+                *pending, "the lease was not renewed in time (self-fence)"
+            )
+        sent = self._clock()
+        if sent < self._retry_at:
+            return  # standing down after a failed prepare: no win-release churn
+        try:
+            attempt = self._attempt()
+        except Exception as exc:  # a database we cannot reach: unknown
+            logger.warning("could not reach the leader lease: %s", exc)
+            return
+        notify: int | None = None
+        gain = False
+        lost = None
+        with self._lock:
             self._observe(attempt)
             if not attempt.held:
                 if self._holds:
-                    self._lose("another control plane holds the lease")
-                return
-            self._renewed_at = sent
-            if self._holds and attempt.term == self._term:
-                return  # an ordinary renewal
-            if self._holds:
-                # Our term moved without us asking (a floor raised elsewhere).
-                self._term = attempt.term
-                if self._on_term is not None:
-                    self._on_term(attempt.term)
-                return
-            if sent < self._retry_at:
-                self._release_quietly()
-                return
+                    lost = self._flip_lost()
+            else:
+                self._renewed_at = sent
+                self._bump = False
+                if not self._holds:
+                    gain = True
+                elif attempt.term != self._term:
+                    # Our term moved without us asking (a floor raised elsewhere).
+                    self._term = attempt.term
+                    notify = attempt.term
+        if lost is not None:
+            self._finish_lost(*lost, "another control plane holds the lease")
+        elif notify is not None and self._on_term is not None:
+            self._on_term(notify)
+        elif gain:
             self._gain(attempt.term)
 
     def _gain(self, term: int) -> None:
-        self._holds = True
-        self._term = term
+        with self._lock:
+            self._holds = True
+            self._term = term
+            self._prepare_error = ""
         logger.info("acquired the control lease as %s (term %s)", self.holder, term)
         try:
             if self._prepare is not None:
@@ -439,14 +482,19 @@ class Leadership:
                 "standing down",
                 exc,
             )
-            self._holds = False
-            self._ready = False
-            self._retry_at = self._clock() + GAIN_RETRY_SECONDS
+            with self._lock:
+                self._holds = False
+                self._ready = False
+                self._prepare_error = str(exc) or type(exc).__name__
+                self._retry_at = self._clock() + GAIN_RETRY_SECONDS
             self._release_quietly()
             return
-        self._ready = True
-        self._gain_generation += 1
-        generation = self._gain_generation
+        with self._lock:
+            if not self._holds:
+                return  # deposed while preparing
+            self._ready = True
+            self._gain_generation += 1
+            generation = self._gain_generation
         if self._background_gain:
             self._gain_thread = threading.Thread(
                 target=self._settle_and_start,
@@ -474,10 +522,11 @@ class Leadership:
             except Exception as exc:
                 logger.warning("could not start the %s loop: %s", loop.name, exc)
         with self._lock:
-            if generation == self._gain_generation and self._ready:
+            keep = generation == self._gain_generation and self._ready
+            if keep:
                 self._started_loops = started
-            else:
-                self._stop_loops(started)
+        if not keep:
+            self._stop_loops(started)
 
     def _stop_loops(self, names: Iterable[str]) -> None:
         wanted = set(names)
@@ -488,12 +537,19 @@ class Leadership:
                 except Exception as exc:
                     logger.warning("could not stop the %s loop: %s", loop.name, exc)
 
-    def _lose(self, reason: str) -> None:
+    def _flip_lost(self) -> tuple[bool, list[str]]:
+        """Under ``_lock``: stop believing, and take the list of started loops.
+        Stopping them is :meth:`_finish_lost`, after the lock is released."""
         was = self._holds
         self._holds = False
         self._ready = False
         self._gain_generation += 1
         started, self._started_loops = self._started_loops, []
+        return was, started
+
+    def _finish_lost(self, was: bool, started: list[str], reason: str) -> None:
+        """Outside ``_lock``: log, stop the loops (a loop may be mid-write, and
+        its write takes ``_lock``), close the agent streams."""
         if was:
             logger.warning("no longer the leader: %s", reason)
         self._stop_loops(started or [loop.name for loop in registered_loops()])
@@ -502,6 +558,17 @@ class Leadership:
                 self._on_lose()
             except Exception as exc:
                 logger.warning("closing the agent streams failed: %s", exc)
+
+    def _finish_pending(self) -> None:
+        """Stop the loops of a leadership a record write found deposed."""
+        while self._pending_lost:
+            was, started = self._pending_lost.pop()
+            self._finish_lost(was, started, "a record write found the lease taken")
+
+    def _lose(self, reason: str) -> None:
+        with self._lock:
+            pending = self._flip_lost()
+        self._finish_lost(*pending, reason)
 
     def _release_quietly(self) -> None:
         try:
@@ -543,6 +610,13 @@ class Leadership:
         if self._holds:
             return
         seen = self._observed
+        if self._prepare_error:
+            if self.ha:
+                return  # logged by _gain; stands by and tries again later
+            raise RuntimeError(
+                "took the leader lease but could not prepare to lead: "
+                f"{self._prepare_error}"
+            )
         if self.ha:
             raise LeaseHeldElsewhere(seen.holder, seen.url, seen.term)
         if seen.holder and self._same_process_earlier(seen.holder):
@@ -557,8 +631,6 @@ class Leadership:
             self.tick()
             if self._holds:
                 return
-        if seen.holder == self.holder:
-            raise RuntimeError("took the leader lease but could not prepare to lead")
         if seen.holder:
             raise LeaseHeldElsewhere(seen.holder, seen.url, seen.term)
         # Nothing readable at all: not a verdict that someone else leads. A
@@ -588,9 +660,12 @@ class Leadership:
         thread, self._thread = self._thread, None
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=5)
+        self._finish_pending()
         with self._lock:
             held = self._holds
-            self._lose("shutting down") if held else None
+            pending = self._flip_lost() if held else None
+        if pending is not None:
+            self._finish_lost(*pending, "shutting down")
         if release and held:
             self._release_quietly()
 
@@ -612,10 +687,12 @@ class Leadership:
             .with_for_update(read=True)
         ).first()
         if row is None:
-            # Deposed: stop believing it now rather than at the next renew.
+            # Deposed: stop believing at once (a flag flip under the lock), and
+            # leave stopping the loops to the lease thread. This writer may be
+            # one of those loops, and a loop never joins itself.
             with self._lock:
                 if self._holds:
-                    self._lose("a record write found the lease taken")
+                    self._pending_lost.append(self._flip_lost())
             self._refuse("the lease no longer names this process and term")
 
     def _refuse(self, why: str) -> None:
