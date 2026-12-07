@@ -29,6 +29,13 @@ from spark_pulse.config import (
 )
 
 
+def _restore_env(name: str, value: str | None) -> None:
+    if value is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = value
+
+
 @click.group()
 def main():
     """Spark Pulse — a control plane for NVIDIA Spark-class clusters."""
@@ -75,9 +82,15 @@ def start(host, port, workers, env_file, control_only, dry_run):
     except InsecureBindError as exc:
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
+    # The flag is part of what is validated, so it is applied first. A dry run
+    # puts the environment back: it only prints.
+    before = os.environ.get("SPARK_PULSE_CONTROL_AGENT")
+    if control_only:
+        os.environ["SPARK_PULSE_CONTROL_AGENT"] = "off"
     try:
         config.control_agent  # noqa: B018 — a typo fails here, not at first use
     except ControlAgentError as exc:
+        _restore_env("SPARK_PULSE_CONTROL_AGENT", before)
         click.echo(f"Error: {exc}", err=True)
         sys.exit(2)
 
@@ -87,10 +100,8 @@ def start(host, port, workers, env_file, control_only, dry_run):
         if control_only:
             cmd = f"SPARK_PULSE_CONTROL_AGENT=off {cmd}"
         click.echo(f"Would run: {cmd}")
+        _restore_env("SPARK_PULSE_CONTROL_AGENT", before)
         return
-
-    if control_only:
-        os.environ["SPARK_PULSE_CONTROL_AGENT"] = "off"
 
     os.execvp(
         "uvicorn",
@@ -171,8 +182,16 @@ def install(host, port, service_user, use_user, no_start, control_only, with_age
     try:
         previous = read_control_only(service_user)
     except ControlAgentError as exc:
-        click.echo(f"Error: {exc}", err=True)
-        sys.exit(2)
+        if not explicit:
+            click.echo(f"Error: {exc}", err=True)
+            sys.exit(2)
+        # An explicit flag replaces the unreadable old value.
+        previous = False
+    except SettingsFileError as exc:
+        if explicit:
+            click.echo(f"Error: {exc}", err=True)
+            sys.exit(1)
+        previous = False  # a plain install has no persisted setting to keep
     if not explicit and previous:
         control_only = True
         click.echo("Keeping the control-only setting (control_plane.agent: off).")
@@ -195,8 +214,14 @@ def install(host, port, service_user, use_user, no_start, control_only, with_age
                 control_only=control_only,
             )
         except Exception:
+            click.echo(
+                "Note: the install failed part-way; the unit and environment "
+                "files may already be written. Run 'spark-pulse install' again "
+                "or 'spark-pulse uninstall' to clean up.",
+                err=True,
+            )
             if explicit and previous != control_only:
-                # The install did not happen: put the setting back as it was.
+                # Only the setting is put back as it was; the files are not.
                 try:
                     persist_control_only(service_user, previous)
                 except SettingsFileError as exc:

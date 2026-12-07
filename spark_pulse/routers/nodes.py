@@ -379,7 +379,10 @@ async def install_node_agent(node_id: str, body: dict[str, Any] = Body(...)):
         request = onboarding.parse_request(body)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    control_host = request.control_host or _control_address(node.address)
+    # Discovery, a DNS lookup and an interface scan: off the event loop.
+    control_host = request.control_host or await asyncio.to_thread(
+        _control_address, node.address
+    )
     if not control_host:
         raise HTTPException(
             status_code=400,

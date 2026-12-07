@@ -938,3 +938,68 @@ class TestControlOnlyTenthReview:
 
         monkeypatch.setattr(nodes_router, "_bridge_addresses", scan)
         assert nodes_router._control_address("10.1.2.50") == ""
+
+
+class TestControlOnlyEleventhReview:
+    def test_the_flag_is_applied_before_validating_and_a_dry_run_leaves_the_env(
+        self, monkeypatch
+    ):
+        with monkeypatch.context() as scoped:
+            scoped.setenv("SPARK_PULSE_CONTROL_AGENT", "of")
+            result = CliRunner().invoke(
+                cli.main, ["start", "--control-only", "--dry-run"]
+            )
+            assert result.exit_code == 0, result.output
+            assert "SPARK_PULSE_CONTROL_AGENT=off" in result.output
+            assert os.environ["SPARK_PULSE_CONTROL_AGENT"] == "of"
+
+    def test_an_explicit_flag_replaces_an_unreadable_old_value(
+        self, monkeypatch, tmp_path
+    ):
+        from unittest.mock import patch
+
+        from spark_pulse import service
+
+        settings = tmp_path / "settings.json"
+        settings.write_text('{"control_plane": {"agent": "of"}, "keep": 1}')
+        monkeypatch.setattr(service, "_settings_path", lambda user: settings)
+        with patch.object(cli, "install_systemd") as install:
+            result = CliRunner().invoke(cli.main, ["install", "--control-only"])
+        assert result.exit_code == 0, result.output
+        assert install.call_args.kwargs["control_only"] is True
+        assert service.read_control_only(None) is True
+        assert '"keep": 1' in settings.read_text()
+
+    def test_an_unknown_service_user_is_refused_not_redirected_to_this_home(
+        self, monkeypatch
+    ):
+        from spark_pulse import service
+
+        with pytest.raises(service.SettingsFileError, match="no-such-account-xyz"):
+            service.persist_control_only("no-such-account-xyz", True)
+        with pytest.raises(service.SettingsFileError):
+            service.read_control_only("no-such-account-xyz")
+
+    def test_the_cli_names_the_unknown_service_user(self):
+        from unittest.mock import patch
+
+        with patch.object(cli, "install_systemd") as install:
+            result = CliRunner().invoke(
+                cli.main,
+                ["install", "--control-only", "--service-user", "no-such-account-xyz"],
+            )
+        assert result.exit_code == 1 and "no-such-account-xyz" in result.output
+        install.assert_not_called()
+
+    def test_a_failed_install_does_not_claim_a_rollback(self, monkeypatch, tmp_path):
+        from unittest.mock import patch
+
+        from spark_pulse import service
+
+        settings = tmp_path / "settings.json"
+        monkeypatch.setattr(service, "_settings_path", lambda user: settings)
+        with patch.object(cli, "install_systemd", side_effect=PermissionError):
+            result = CliRunner().invoke(cli.main, ["install", "--control-only"])
+        assert result.exit_code == 1
+        assert "may already be written" in result.output
+        assert "rolled back" not in result.output

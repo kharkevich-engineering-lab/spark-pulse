@@ -18,6 +18,7 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownToLine, Copy, Layers, Trash2 } from "lucide-react";
+import { getConfig, useConfig } from "@/lib/config";
 import {
   cancelImagePull,
   deleteImage,
@@ -207,8 +208,10 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
   const { data: settings, refetch: refetchSettings } = useQuery(fetchSettings);
   const wide = useWideLayout();
   // No registry (control-only): nothing to copy an image through, so no sync.
+  // The config says so from the first render, before settings have loaded.
+  const controlOnly = (useConfig().config ?? getConfig()).control_agent === "off";
   const registry = settings?.environment?.image_registry;
-  const syncAvailable = registry?.available !== false;
+  const syncAvailable = !controlOnly && registry?.available !== false;
 
   const [jobs, setJobs] = useState<ImagePullJob[]>([]);
   const [pulling, setPulling] = useState<string | null>(null);
@@ -620,7 +623,7 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
         <ErrorLine>{error}</ErrorLine>
         {!syncAvailable && (
           <p className="mb-3 text-[13px] text-muted" data-testid="engines-registry-unavailable">
-            {registry?.reason === "control_only" ? t("settings.registryControlOnly") : (registry?.reason ?? "")}
+            {registry?.reason && registry.reason !== "control_only" ? registry.reason : t("settings.registryControlOnly")}
           </p>
         )}
 

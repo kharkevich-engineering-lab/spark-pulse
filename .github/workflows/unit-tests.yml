@@ -309,8 +309,11 @@ jobs:
         # control-only spec skips itself against the backend above.
         if: matrix.backend == 'sqlite'
         run: |
-          SIMULATION_MODE=1 SPARK_PULSE_CONTROL_AGENT=off \
-            SPARK_PULSE_DATABASE_URL=sqlite:////tmp/control-only.db \
+          # Its own HOME (settings, secrets, CA, caches) and database, so it
+          # shares nothing with the backend above.
+          mkdir -p /tmp/control-only-home
+          HOME=/tmp/control-only-home SIMULATION_MODE=1 SPARK_PULSE_CONTROL_AGENT=off \
+            SPARK_PULSE_DATABASE_URL=sqlite:////tmp/control-only-home/spark-pulse.db \
             uvicorn spark_pulse.app:app --host 127.0.0.1 --port 8177 --workers 1 \
             > /tmp/backend-control-only.log 2>&1 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8177/health && break; sleep 1; done || {

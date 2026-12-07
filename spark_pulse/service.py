@@ -103,8 +103,13 @@ def _home_of(user: str | None) -> Path:
         import pwd
 
         return Path(pwd.getpwnam(user).pw_dir)
-    except (ImportError, KeyError):
-        return Path.home()
+    except (ImportError, KeyError) as exc:
+        # Never the invoking user's home: that would write another account's
+        # settings under the wrong owner.
+        raise SettingsFileError(
+            f"cannot find the account '{user}' to locate its settings.json; "
+            "name an existing --service-user"
+        ) from exc
 
 
 def _settings_path(user: str | None) -> Path:
