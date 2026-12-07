@@ -675,7 +675,13 @@ def stop(
     if unavailable_reason() and runner is None and not shutil.which("docker"):
         # Control-only with no Docker CLI: there is no container to remove.
         return status(settings, runner)
-    record = _inspect_container(settings, runner)
+    try:
+        record = _inspect_container(settings, runner)
+    except RegistryError:
+        if unavailable_reason():
+            # Control-only: a daemon that is down or closed to us is no container.
+            return status(settings, runner)
+        raise
     if record is None:
         return status(settings, runner, inspect=True)
     result = _run(runner)(["docker", "rm", "-f", settings.container_name], 120)

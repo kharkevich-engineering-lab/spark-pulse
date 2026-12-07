@@ -224,6 +224,7 @@ def _cluster_block() -> dict:
     """
     try:
         nodes = tools.node_registry.list_nodes()
+        # schedulable_of drops an inert control row, so it is never counted.
         live = tools.node_registry.schedulable_of(nodes)
     except Exception:
         # The report must not fail the page: a settings screen that 500s

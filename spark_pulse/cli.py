@@ -11,20 +11,21 @@ import click
 from spark_pulse.service import (
     SERVICE_NAME,
     install_systemd,
-    SettingsFileError,
-    default_service_user,
-    persist_control_only,
-    read_control_only,
     uninstall_systemd,
     start_server,
     stop_server,
     get_status,
+    SettingsFileError,
+    default_service_user,
+    persist_control_only,
+    read_control_only,
 )
 from spark_pulse.config import (
     config,
     assert_bind_is_safe,
     BIND_HOST_ENV,
     InsecureBindError,
+    ControlAgentError,
 )
 
 
@@ -63,6 +64,7 @@ def start(host, port, workers, env_file, control_only, dry_run):
     """Start the Spark Manager web server."""
     if env_file:
         load_env(env_file)
+
     # Tell the app factory which address uvicorn will bind: it cannot see
     # uvicorn's --host itself. `create_app` refuses a non-loopback bind while
     # auth is off. Check here too so the operator gets a clean message instead
@@ -73,6 +75,11 @@ def start(host, port, workers, env_file, control_only, dry_run):
     except InsecureBindError as exc:
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
+    try:
+        config.control_agent  # noqa: B018 — a typo fails here, not at first use
+    except ControlAgentError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(2)
 
     cmd = f"uvicorn spark_pulse.app:app --host {host} --port {port} --workers {workers}"
 
@@ -161,8 +168,12 @@ def install(host, port, service_user, use_user, no_start, control_only, with_age
         )
         sys.exit(2)
     explicit = control_only or with_agent
-    previous = read_control_only(service_user)
-    if not explicit and read_control_only(service_user):
+    try:
+        previous = read_control_only(service_user)
+    except ControlAgentError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(2)
+    if not explicit and previous:
         control_only = True
         click.echo("Keeping the control-only setting (control_plane.agent: off).")
     if explicit:

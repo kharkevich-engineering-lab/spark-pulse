@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import ipaddress
 import json
-import logging
 import os
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-_WARNED_CONTROL_AGENT: set[str] = set()
 _CONFIG_PATH = Path(__file__).resolve().parent / "config.yaml"
 _SECRETS_PATH = Path.home() / ".config" / "spark-pulse" / "secrets.json"
 _SETTINGS_PATH = Path.home() / ".config" / "spark-pulse" / "settings.json"
@@ -65,11 +63,17 @@ def _save_user_settings(data: dict) -> None:
     write_json_atomic(_SETTINGS_PATH, data, mode=0o600, indent=2)
 
 
+class ControlAgentError(ValueError):
+    """``control_plane.agent`` holds a spelling that is neither auto nor off."""
+
+
 def parse_control_agent(raw: Any) -> str:
     """``auto`` or ``off`` from a raw env or settings value: the one parser.
 
     Missing or blank is ``auto``; YAML 1.1 reads a bare ``off`` as the boolean
-    false, so a bool is a bool; unknown spellings warn once and read as ``auto``.
+    false, so a bool is a bool. Anything else fails closed with
+    :class:`ControlAgentError`: a typo for ``off`` silently reading as ``auto``
+    would start an agent and a control row on a machine meant to have none.
     """
     if raw is None or (isinstance(raw, str) and not raw.strip()):
         return "auto"
@@ -80,12 +84,11 @@ def parse_control_agent(raw: Any) -> str:
         return "off"
     if value in ("auto", "on", "true", "yes", "1"):
         return "auto"
-    if value not in _WARNED_CONTROL_AGENT:
-        _WARNED_CONTROL_AGENT.add(value)
-        logging.getLogger(__name__).warning(
-            "control_plane.agent %r is not auto or off; using auto", raw
-        )
-    return "auto"
+    raise ControlAgentError(
+        f"control_plane.agent / SPARK_PULSE_CONTROL_AGENT is {raw!r}, which is "
+        "not recognised; use auto (on, true, yes, 1) or off (false, no, 0, "
+        "disabled, control-only)"
+    )
 
 
 class _Config:
@@ -231,8 +234,8 @@ class _Config:
         peer. Env ``SPARK_PULSE_CONTROL_AGENT`` overrides settings.json
         (``control_plane.agent``). ``off``/``false``/``0``/``no``/``disabled``/
         ``control-only`` (and the boolean false) read as ``off``, an empty value as
-        unset; ``auto``/``on``/``true``/``yes`` as ``auto``; anything
-        else logs a warning and reads as ``auto``.
+        unset; ``auto``/``on``/``true``/``yes``/``1`` as ``auto``; anything
+        else fails closed (``ControlAgentError``) at startup and install.
         Reported by ``/api/settings``, never editable there.
         """
         raw: Any = os.environ.get("SPARK_PULSE_CONTROL_AGENT")
@@ -764,3 +767,4 @@ def assert_safe_startup(host: str | None = None) -> None:
     """Run the startup guards. Auth config first, so its message wins."""
     assert_auth_config_complete()
     assert_bind_is_safe(host)
+    config.control_agent  # noqa: B018 — raises ControlAgentError on a typo

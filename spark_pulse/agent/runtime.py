@@ -107,6 +107,7 @@ class ControlPlaneRuntime:
         try:
             from spark_pulse.tools import node_registry
 
+            # inert-control: only maps an address to the id it enrolled under
             for record in node_registry.list_nodes():
                 if record.address == address:
                     return record.id

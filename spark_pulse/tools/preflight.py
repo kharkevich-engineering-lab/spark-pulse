@@ -2284,6 +2284,7 @@ def targets_for(plan: dict[str, Any]) -> list[NodeTarget]:
 
 def _registry_records() -> dict[str, Any]:
     try:
+        # inert-control: names a target by address; targets come from the plan.
         return {node.address: node for node in tools.node_registry.list_nodes()}
     except Exception as exc:  # pragma: no cover — an unreadable registry
         logger.debug("could not read the node registry: %s", exc)

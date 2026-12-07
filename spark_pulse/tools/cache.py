@@ -95,6 +95,7 @@ def _services(services: Any | None = None) -> Callable[[Any], Any]:
 def _registry_nodes() -> list[Any]:
     """The registry's records, control plane first. Empty when unreadable."""
     try:
+        # inert-control: shown as unreachable, never asked (see its caller).
         return list(tools.node_registry.list_nodes())
     except Exception as exc:  # noqa: BLE001 — a registry we cannot read
         logger.warning("could not read the node registry: %s", exc)

@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import socket
 from datetime import datetime, timezone
 from typing import Any
 
@@ -168,6 +169,8 @@ def discover(timeout: float = Query(3.0, ge=0.1, le=15.0)):
     ever run Spark Pulse. ``registered`` marks the peers already in the
     registry so the UI does not offer to add them twice.
     """
+    # inert-control: only marks addresses already registered; own addresses
+    # are filtered separately below when the control agent is off.
     nodes = tools.node_registry.list_nodes()
     known = {node.address for node in nodes}
     peers = tools.discovery.browse_peers(timeout=timeout)
@@ -215,6 +218,7 @@ def diagnostics():
 @router.get("")
 def list_nodes():
     """Every registered node, control plane first."""
+    # inert-control: _node_payload reports it as not connected, not schedulable.
     return [_node_payload(node) for node in tools.node_registry.list_nodes()]
 
 
@@ -476,17 +480,14 @@ def _choose_control_address(peer: str = "") -> tuple[str, str]:
         detected = ""
     if ":" in detected:  # an IPv6 literal is no address to hand a node as-is
         detected = ""
-    bridges = _bridge_addresses()
     runtime = agent_runtime.current()
     names = [
         str(n) for n in getattr(getattr(runtime, "server", None), "names", ()) or ()
     ]
     if detected and detected in names:
         return detected, "the address discovery reports, covered by the certificate"
-    try:
-        peer_net = ipaddress.ip_network(f"{peer}/24", strict=False) if peer else None
-    except ValueError:
-        peer_net = None
+    peer_net = _subnet_of(peer)
+    bridges: set[str] | None = None  # asked only if a name passes the cheap tests
     for name in names:
         try:
             ip = ipaddress.ip_address(name)
@@ -498,14 +499,32 @@ def _choose_control_address(peer: str = "") -> tuple[str, str]:
             and ip in peer_net
             and not ip.is_loopback
             and not ip.is_link_local
-            and str(ip) not in bridges
             and ip not in _DOCKER_BRIDGE_NET
         ):
-            return str(ip), "a listener certificate name on the node's subnet"
+            if bridges is None:
+                bridges = _bridge_addresses()
+            if str(ip) not in bridges:
+                return str(ip), "a listener certificate name on the node's subnet"
     return "", "no address found"
 
 
 _DOCKER_BRIDGE_NET = ipaddress.ip_network("172.17.0.0/16")
+
+
+def _subnet_of(peer: str) -> ipaddress.IPv4Network | None:
+    """The /24 around ``peer``, an IPv4 literal or a hostname that resolves to one."""
+    if not peer:
+        return None
+    try:
+        address = ipaddress.ip_address(peer)
+    except ValueError:
+        try:
+            address = ipaddress.ip_address(socket.gethostbyname(peer))
+        except (OSError, ValueError):
+            return None
+    if address.version != 4:
+        return None
+    return ipaddress.ip_network(f"{address}/24", strict=False)  # type: ignore[return-value]
 
 
 def _bridge_addresses() -> set[str]:

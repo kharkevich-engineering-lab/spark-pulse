@@ -63,20 +63,38 @@ class TestTheSetting:
         assert config.control_agent == "off"
         assert config.control_agent_enabled is False
 
-    @pytest.mark.parametrize("value", ["banana", "maybe"])
-    def test_anything_else_warns_and_reads_as_auto(self, monkeypatch, caplog, value):
-        from spark_pulse import config as config_module
+    @pytest.mark.parametrize("value", ["banana", "maybe", "none", "of"])
+    def test_an_unrecognised_spelling_fails_closed(self, monkeypatch, value):
+        from spark_pulse.config import ControlAgentError, assert_safe_startup
 
-        config_module._WARNED_CONTROL_AGENT.discard(value.strip().lower())
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", value)
+        with pytest.raises(ControlAgentError, match=value) as raised:
+            config.control_agent  # noqa: B018
+        assert "auto" in str(raised.value) and "off" in str(raised.value)
+        with pytest.raises(ControlAgentError):
+            assert_safe_startup()
+
+    def test_start_and_install_refuse_a_typo_naming_it(self, monkeypatch, tmp_path):
+        from unittest.mock import patch
+
+        from spark_pulse import service
+
+        with monkeypatch.context() as scoped:
+            scoped.setenv("SPARK_PULSE_CONTROL_AGENT", "of")
+            started = CliRunner().invoke(cli.main, ["start", "--dry-run"])
+        assert started.exit_code == 2 and "'of'" in started.output
+        settings = tmp_path / "settings.json"
+        settings.write_text('{"control_plane": {"agent": "of"}}')
+        monkeypatch.setattr(service, "_settings_path", lambda user: settings)
+        with patch.object(cli, "install_systemd") as install:
+            installed = CliRunner().invoke(cli.main, ["install"])
+        assert installed.exit_code == 2 and "'of'" in installed.output
+        install.assert_not_called()
+
+    @pytest.mark.parametrize("value", ["auto", "ON", "true", "yes", "1"])
+    def test_the_on_spellings_are_auto(self, monkeypatch, value):
         monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", value)
         assert config.control_agent == "auto"
-        assert "is not auto or off" in caplog.text
-
-    @pytest.mark.parametrize("value", ["auto", "ON", "true", "yes"])
-    def test_the_on_spellings_are_auto_and_quiet(self, monkeypatch, caplog, value):
-        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", value)
-        assert config.control_agent == "auto"
-        assert "is not auto or off" not in caplog.text
 
     def test_the_settings_file_uses_the_same_parser(self, monkeypatch):
         monkeypatch.setitem(config._data, "control_plane", {"agent": "No"})
@@ -578,8 +596,6 @@ class TestControlOnlyThirdReview:
         for block in ({"agent": None}, {"agent": " "}, {}):
             monkeypatch.setitem(config._data, "control_plane", block)
             assert config.control_agent == "auto"
-        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "none")
-        assert config.control_agent == "auto"
 
     def test_the_stale_row_is_reported_inert(self, off_client, monkeypatch):
         from spark_pulse import tools
@@ -853,3 +869,72 @@ class TestControlOnlyNinthReviewRemovalAndStop:
         monkeypatch.setattr(real, "_inspect_container", boom)
         status = real.stop()
         assert status["available"] is False and status["reason_code"] == "control_only"
+
+
+class TestControlOnlyTenthReview:
+    def test_the_fleet_does_not_count_an_inert_control_row(self, off, monkeypatch):
+        from spark_pulse import tools
+
+        stale = real_registry.add_node(
+            name="old", address="10.0.0.1", is_control_plane=True
+        )
+        peers = list(mock_registry.list_nodes())
+        monkeypatch.setattr(tools.node_registry, "list_nodes", lambda: [stale, *peers])
+        ids = {n.id for n in recipe_fit.fleet(with_memory=True)}
+        assert stale.id not in ids and "control" not in ids
+        assert ids == {p.id for p in peers if p.schedulable}
+
+    def test_stop_with_an_unreachable_daemon_returns_the_status_in_control_only(
+        self, off, monkeypatch
+    ):
+        import importlib
+        import shutil
+
+        real = importlib.import_module("spark_pulse.tools.registry")
+        monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/docker")
+
+        def down(settings, runner=None):
+            raise real.RegistryError("permission denied on the docker socket")
+
+        monkeypatch.setattr(real, "_inspect_container", down)
+        status = real.stop()
+        assert status["reason_code"] == "control_only"
+
+    def test_a_hostname_peer_is_resolved_before_the_subnet_compare(
+        self, off, monkeypatch
+    ):
+        import socket
+        from types import SimpleNamespace
+
+        from spark_pulse.routers import nodes as nodes_router
+
+        runtime = SimpleNamespace(
+            server=SimpleNamespace(names=["127.0.0.1", "10.1.2.3"])
+        )
+        monkeypatch.setattr(agent_runtime, "current", lambda: runtime)
+        monkeypatch.setattr(
+            nodes_router.tools.discovery, "detect_local_ip", lambda: "10.7.7.7"
+        )
+        monkeypatch.setattr(socket, "gethostbyname", lambda host: "10.1.2.50")
+        assert nodes_router._control_address("spark-02.local") == "10.1.2.3"
+        monkeypatch.setattr(
+            socket, "gethostbyname", lambda host: (_ for _ in ()).throw(OSError())
+        )
+        assert nodes_router._control_address("spark-02.local") == ""
+
+    def test_the_bridge_scan_is_only_made_for_a_candidate(self, off, monkeypatch):
+        from types import SimpleNamespace
+
+        from spark_pulse.routers import nodes as nodes_router
+
+        runtime = SimpleNamespace(server=SimpleNamespace(names=["127.0.0.1"]))
+        monkeypatch.setattr(agent_runtime, "current", lambda: runtime)
+        monkeypatch.setattr(
+            nodes_router.tools.discovery, "detect_local_ip", lambda: "10.7.7.7"
+        )
+
+        def scan():
+            raise AssertionError("no candidate, so no interface scan")
+
+        monkeypatch.setattr(nodes_router, "_bridge_addresses", scan)
+        assert nodes_router._control_address("10.1.2.50") == ""
