@@ -324,6 +324,9 @@ def _repair_env(
         passwordless=caps is not None
         and bool(caps.sudo.is_root or caps.sudo.passwordless_all),
         control_node=control_node,
+        manager_restart=caps is not None
+        and inventory.get("scope") == "user"
+        and caps.uid > 0,
     )
 
 
@@ -436,6 +439,7 @@ async def _diagnose_core(
         inventory["caps"] = caps
         report.capabilities = caps.to_dict()
         paths = await detect_installation(session, caps) or paths_for("user", caps)
+        inventory["scope"] = paths.scope
         if caps.uid == 0 or paths.scope == "system":
             _gate_helper(
                 report,
@@ -2263,7 +2267,7 @@ async def _carry_out(
         return
     while True:
         if transport == doctor_repairs.HELPER:
-            repair = await _via_helper(server, node_id, finding, row, gate)
+            repair = await _via_helper(server, node_id, finding, row, gate, env)
             if repair is not None:
                 report.repairs.append(repair)
                 return
@@ -2306,6 +2310,7 @@ async def _via_helper(
     finding: Finding,
     row: doctor_repairs.RepairAction,
     gate: _SshGate,
+    env: doctor_repairs.RepairEnv,
 ) -> Repair | None:
     """The row's request to the node's helper. ``None`` says nothing was done
     and the next transport may be tried; anything else is the answer, and a
@@ -2366,7 +2371,7 @@ async def _via_helper(
         )
         return None
     applied, detail = await _helper_detail(
-        row, reply, facts, arguments, gate, _agent_run(server, node_id)
+        row, reply, facts, arguments, gate, _agent_run(server, node_id), env
     )
     return Repair(check, shown, applied, detail, via=doctor_repairs.HELPER)
 
@@ -2403,6 +2408,7 @@ async def _helper_detail(
     arguments: dict[str, Any],
     gate: _SshGate,
     run: Any,
+    env: doctor_repairs.RepairEnv,
 ) -> tuple[bool, str]:
     """Whether the helper's answer is a repair, and what is still owed. Built
     from the outcome: a repair is only said to be done when it was."""
@@ -2411,14 +2417,18 @@ async def _helper_detail(
             "lingering enabled" if reply.changed else "lingering was already enabled"
         )
     if row.id == "add-docker-group":
-        return await _group_outcome(reply, facts, gate, run)
+        return await _group_outcome(reply, facts, gate, run, env)
     if row.id == "chown-engine-caches":
         return await _caches_outcome(reply, facts, arguments, gate)
     return True, "done"
 
 
 async def _group_outcome(
-    reply: Any, facts: doctor_repairs.RepairFacts, gate: _SshGate, run: Any
+    reply: Any,
+    facts: doctor_repairs.RepairFacts,
+    gate: _SshGate,
+    run: Any,
+    env: doctor_repairs.RepairEnv,
 ) -> tuple[bool, str]:
     """The group file as the node reads it, not as the unit says it wrote it.
 
@@ -2450,7 +2460,10 @@ async def _group_outcome(
     # The group is written; the manager must restart to see it. SSH does that
     # when there is a login (opened now if it is not yet), else it is the line
     # to run. A login that cannot be had is no step.
-    step = gate.step or await gate.open(elevate=True)
+    # Only where the plan said so: no login, a system unit or root is a line.
+    step = None
+    if env.manager_restart:
+        step = gate.step or await gate.open(elevate=True)
     return True, added + "; " + await _apply_group(step, facts)
 
 
@@ -2460,8 +2473,10 @@ async def _caches_outcome(
     arguments: dict[str, Any],
     gate: _SshGate,
 ) -> tuple[bool, str]:
-    """The cache repair from what happened: done only when nothing was refused,
-    skipped or left unsent, and not a repair at all when nothing changed."""
+    """The cache repair from what happened, per directory: what was changed
+    (by the helper or, for a directory outside its rule, over SSH) is a repair
+    that happened, with what was refused, skipped or left named beside it;
+    nothing changed is not a repair."""
     sent = set(arguments.get("dirs", ()))
     refused = {r.dir: r.reason for r in reply.refused}
     # Unsent: outside the helper's rule. Refused: the helper would not walk it
@@ -2494,7 +2509,8 @@ async def _caches_outcome(
     elif changed:
         head = (
             f"part of the engine caches were given back ({reply.entries_changed} "
-            "entries); the rest is still not the operator's"
+            f"entries{': ' + ', '.join(reply.chowned) if reply.chowned else ''}); "
+            "the rest is still not the operator's"
         )
     else:
         head = "the helper changed nothing"
@@ -2540,7 +2556,7 @@ async def _finish_caches(
             f"the helper refused {listed}: check where it points, then run "
             f"sudo chown -hR $USER {' '.join(refused)}"
         )
-    return ". ".join(parts), done and not refused
+    return ". ".join(parts), done
 
 
 async def _apply_group(step: _SshStep | None, facts: doctor_repairs.RepairFacts) -> str:

@@ -150,11 +150,17 @@ def test_read_write_paths_are_exactly_the_union_the_actions_declare():
         "/usr/local/lib/spark-pulse",
         "/etc/spark-pulse",
     }
-    got = {p.removeprefix("-") for p in directives(units()[ACTIONS], "ReadWritePaths")}
+    got = {
+        p.removeprefix("-")
+        for p in directives(units()[ACTIONS], "ReadWritePaths")
+        + directives(units()[ACTIONS], "BindPaths")
+    }
     assert got == {p.replace("~", HOME) for p in want}
     assert directives(units()[SERVE], "ReadWritePaths") == []
-    # A write under the home makes it read-only rather than hidden.
-    assert directives(units()[ACTIONS], "ProtectHome") == ["read-only"]
+    # A write under the home hides every home but binds that path back in,
+    # read-write: nothing else of any user's is readable.
+    assert directives(units()[ACTIONS], "ProtectHome") == ["tmpfs"]
+    assert directives(units()[ACTIONS], "BindPaths") == [f"-{HOME}/.cache"]
     assert directives(units()[SERVE], "ProtectHome") == ["yes"]
 
 
@@ -171,8 +177,8 @@ def test_a_home_write_path_is_rendered_against_the_home(monkeypatch):
     real = helper_registry.actions()
     monkeypatch.setattr(helper_registry, "actions", lambda: real + [declaration])
     text = render_helper_units(1000, "spark", HOME)[ACTIONS]
-    assert "ReadWritePaths=-/home/spark/.cache/spark-pulse" in text.splitlines()
-    assert directives(text, "ProtectHome") == ["read-only"]
+    assert "BindPaths=-/home/spark/.cache/spark-pulse" in text.splitlines()
+    assert directives(text, "ProtectHome") == ["tmpfs"]
     assert "CAP_CHOWN" in directives(text, "CapabilityBoundingSet")[0].split()
 
 
@@ -249,7 +255,9 @@ def test_no_write_grant_beyond_the_declared_union():
         p.replace("~", HOME) for a in declared_for("ACTIONS") for p in a.write_paths
     }
     granted = {
-        p.removeprefix("-") for p in directives(units()[ACTIONS], "ReadWritePaths")
+        p.removeprefix("-")
+        for p in directives(units()[ACTIONS], "ReadWritePaths")
+        + directives(units()[ACTIONS], "BindPaths")
     }
     assert granted == declared
 

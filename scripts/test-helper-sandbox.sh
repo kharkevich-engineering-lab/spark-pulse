@@ -112,6 +112,11 @@ print(render_helper_config(int(sys.argv[1])), end="")
 # The group repair takes the shadow tools' lock file and may not create it; the
 # tools make it on first use, a fresh runner may not have run them yet.
 [ -e /etc/.pwd.lock ] || sudo touch /etc/.pwd.lock
+# What the repair actions act on, made where a runner lacks it: a docker group,
+# and the agent's ~/.cache (the only part of its home the unit may see).
+getent group docker >/dev/null || sudo groupadd docker
+sudo mkdir -p "$AGENT_HOME/.cache"
+sudo chown "$AGENT_UID" "$AGENT_HOME/.cache"
 
 echo "== dry-run of every registered action under its unit's sandbox"
 mapfile -t ACTIONS < <("$INSTALLED" list-actions --json | "$PYTHON" -c '

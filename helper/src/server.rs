@@ -495,7 +495,9 @@ impl Server {
         // Not a bare copy: a later action with a heap field must still compile.
         #[allow(clippy::clone_on_copy)]
         let action = action.clone();
-        let env = self.env.clone();
+        let mut env = self.env.clone();
+        env.cancelled = Default::default();
+        let cancelled = env.cancelled.clone();
         std::thread::spawn(move || {
             let _slot = slot; // held until the action ends, even past its timeout
             let Registered { invoke, .. } = registered;
@@ -511,11 +513,14 @@ impl Server {
                 outcome: Some(Outcome::Failure(failure)),
             },
             Ok(None) => reply_failure(id, FailureKind::Unsupported, "no handler"),
-            Err(_) => reply_failure(
-                id,
-                FailureKind::Failed,
-                "the action timed out; its outcome is unknown and it may still complete",
-            ),
+            Err(_) => {
+                cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+                reply_failure(
+                    id,
+                    FailureKind::Failed,
+                    "the action timed out; its outcome is unknown and it may still complete",
+                )
+            }
         }
     }
 

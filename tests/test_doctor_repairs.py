@@ -1539,25 +1539,38 @@ def test_a_removal_that_fails_is_reported_and_keeps_the_record(tmp_path, monkeyp
     assert service is not None
 
 
-def test_a_helper_group_repair_with_a_login_is_planned_with_its_restart_step():
+def test_a_helper_group_repair_is_planned_with_its_restart_step_only_when_it_can_run():
     everything = frozenset(a.capability for a in helper_registry.actions())
     base = dict(
         helper_running=True,
         helper_capabilities=everything,
         auth_enabled=True,
         sudo=True,
+        ssh=True,
     )
     with_login = doctor_repairs.plan_entry(
-        finding("docker-socket"), RepairEnv(ssh=True, **base)
+        finding("docker-socket"), RepairEnv(manager_restart=True, **base)
     )
     assert with_login["transport"] == HELPER
     # The manager restart is an SSH step with sudo: said before it is asked.
     assert with_login["needs_ssh"] and with_login["needs_password"]
-    without = doctor_repairs.plan_entry(
-        finding("docker-socket"), RepairEnv(ssh=False, **base)
+    # A login that cannot restart a user manager (a system unit, root) is a
+    # line: nothing is asked that the plan did not say.
+    cannot = doctor_repairs.plan_entry(
+        finding("docker-socket"), RepairEnv(manager_restart=False, **base)
     )
-    assert without["transport"] == HELPER
-    assert not without["needs_ssh"] and not without["needs_password"]
+    assert cannot["transport"] == HELPER
+    assert not cannot["needs_ssh"] and not cannot["needs_password"]
+
+
+def test_the_sudoers_repair_has_a_runnable_line_for_each_kind_of_node():
+    row = next(r for r in doctor_repairs.REPAIRS if r.id == "write-agent-sudoers")
+    control = Finding(
+        "agent-privilege", "warn", "d", remedy="run: sudo spark-pulse install"
+    )
+    assert row.line(control) == "sudo spark-pulse install"
+    peer = Finding("agent-privilege", "warn", "d", remedy="write the drop-ins again")
+    assert "Cluster page" in row.line(peer)
 
 
 @pytest.mark.asyncio
@@ -1630,3 +1643,16 @@ def test_an_agent_running_as_root_needs_no_drop_ins():
         [Outcome(True, 0, listing.replace("root", "alex"))], CheckContext(now=0.0)
     )
     assert other.status != "ok"
+
+
+@pytest.mark.asyncio
+async def test_progress_on_some_directories_is_a_repair_with_the_rest_listed():
+    reply = helper_pb2.CachesChowned(entries_changed=2, chowned=["~/.cache/a"])
+    reply.refused.add(dir="~/.cache/b", reason="is a symlink")
+    plain = doctor_repairs.RepairFacts(user="alex")
+    applied, detail = await doctor._caches_outcome(
+        reply, plain, {"dirs": []}, _NoLogin()
+    )
+    assert applied
+    assert "~/.cache/a" in detail and "~/.cache/b" in detail
+    assert "the rest is still not the operator's" in detail

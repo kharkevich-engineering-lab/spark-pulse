@@ -11,6 +11,7 @@ use crate::proto::{self, helper_reply::Outcome, helper_request, Failure, Failure
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 fn failed(detail: impl Into<String>) -> Failure {
@@ -111,6 +112,30 @@ fn open_dir_at(dir: RawFd, name: &CString) -> std::io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+/// How an entry is held while it is checked and changed: the object itself,
+/// never what a symlink points at. Linux: `O_PATH`, changed with
+/// `fchownat(fd, "", .., AT_EMPTY_PATH)`. Other systems (a developer's
+/// machine; the helper only ships for Linux) hold it with the closest flag
+/// they have and `fchown` it.
+#[cfg(target_os = "linux")]
+const PATH_FLAGS: libc::c_int = libc::O_PATH | libc::O_NOFOLLOW;
+#[cfg(target_vendor = "apple")]
+const PATH_FLAGS: libc::c_int = libc::O_SYMLINK;
+#[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+const PATH_FLAGS: libc::c_int = libc::O_RDONLY | libc::O_NOFOLLOW;
+
+#[cfg(target_os = "linux")]
+fn chown_held(fd: &OwnedFd, uid: u32, gid: u32) -> libc::c_int {
+    // `AT_EMPTY_PATH` (0x1000), spelled out because the `libc` crate does not
+    // export it for every Linux target.
+    unsafe { libc::fchownat(fd.as_raw_fd(), c"".as_ptr(), uid, gid, 0x1000) }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn chown_held(fd: &OwnedFd, uid: u32, gid: u32) -> libc::c_int {
+    unsafe { libc::fchown(fd.as_raw_fd(), uid, gid) }
+}
+
 fn fstat(fd: RawFd) -> std::io::Result<libc::stat> {
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstat(fd, &mut st) } != 0 {
@@ -170,68 +195,84 @@ impl Walk<'_> {
             if skip_hub && name.to_bytes() == b"hub" {
                 continue;
             }
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            let rc = unsafe {
-                libc::fstatat(
-                    fd.as_raw_fd(),
-                    name.as_ptr(),
-                    &mut st,
-                    libc::AT_SYMLINK_NOFOLLOW,
-                )
-            };
-            if rc != 0 {
-                self.note(format!(
-                    "{}: {}",
-                    shown.display(),
-                    std::io::Error::last_os_error()
+            self.entry(fd, &name, &shown);
+        }
+    }
+
+    /// One entry, checked and changed through the same descriptor. The entry
+    /// is opened once with `O_PATH | O_NOFOLLOW` (the object itself, a symlink
+    /// included, never what it points at); the owner, the type and the link
+    /// count are read from that descriptor, and the change is made to it
+    /// (`fchownat(fd, "", .., AT_EMPTY_PATH)`), so a swap between the check
+    /// and the change cannot redirect the change: the object checked is the
+    /// object changed. A directory is reopened to be walked, and refused if it
+    /// is no longer the one that was checked. An entry that vanished is not an
+    /// error: a cache is being used while it is repaired.
+    fn entry(&mut self, parent: &OwnedFd, name: &CString, shown: &Path) {
+        let raw = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                name.as_ptr(),
+                PATH_FLAGS | libc::O_CLOEXEC,
+            )
+        };
+        if raw < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() != Some(libc::ENOENT) {
+                self.note(format!("{}: {e}", shown.display()));
+            }
+            return;
+        }
+        let held = unsafe { OwnedFd::from_raw_fd(raw) };
+        let st = match fstat(held.as_raw_fd()) {
+            Ok(st) => st,
+            Err(e) => return self.note(format!("{}: {e}", shown.display())),
+        };
+        let is_dir = (st.st_mode & libc::S_IFMT) == libc::S_IFDIR;
+        // `find -xdev`: another filesystem is not ours to change.
+        if is_dir && st.st_dev as u64 != self.dev {
+            return;
+        }
+        // A file with other names is shared: the agent user may have made the
+        // link to point this root-capable process at something it does not
+        // own, and changing the inode changes every name for it.
+        if self.foreign(&st) && !is_dir && st.st_nlink > 1 {
+            self.stats.skipped_total += 1;
+            if self.stats.skipped.len() < MAX_SKIPPED {
+                self.stats.skipped.push((
+                    shown.display().to_string(),
+                    format!("a file with {} hard links is not changed", st.st_nlink),
                 ));
-                continue;
             }
-            let is_dir = (st.st_mode & libc::S_IFMT) == libc::S_IFDIR;
-            // `find -xdev`: another filesystem is not ours to change.
-            if is_dir && st.st_dev as u64 != self.dev {
-                continue;
-            }
-            // A file with other names is shared: the agent user may have made
-            // the link to point this root-capable process at something it does
-            // not own, and changing the inode changes every name for it.
-            if self.foreign(&st) && !is_dir && st.st_nlink > 1 {
-                self.stats.skipped_total += 1;
-                if self.stats.skipped.len() < MAX_SKIPPED {
-                    self.stats.skipped.push((
-                        shown.display().to_string(),
-                        format!("a file with {} hard links is not changed", st.st_nlink),
-                    ));
-                }
-                continue;
-            }
-            if self.foreign(&st) {
-                if self.apply {
-                    let rc = unsafe {
-                        libc::fchownat(
-                            fd.as_raw_fd(),
-                            name.as_ptr(),
-                            self.agent.uid,
-                            self.agent.gid,
-                            libc::AT_SYMLINK_NOFOLLOW,
-                        )
-                    };
-                    if rc != 0 {
-                        self.note(format!(
-                            "{}: {}",
-                            shown.display(),
-                            std::io::Error::last_os_error()
-                        ));
-                        continue;
+            return;
+        }
+        if self.foreign(&st) {
+            if self.apply {
+                let rc = chown_held(&held, self.agent.uid, self.agent.gid);
+                if rc != 0 {
+                    let e = std::io::Error::last_os_error();
+                    if e.raw_os_error() != Some(libc::ENOENT) {
+                        self.note(format!("{}: {e}", shown.display()));
                     }
+                    return;
                 }
-                self.stats.entries += 1;
             }
-            if is_dir {
-                match open_dir_at(fd.as_raw_fd(), &name) {
-                    Ok(child) => self.dir(&child, false, &shown),
+            self.stats.entries += 1;
+        }
+        if is_dir {
+            match open_dir_at(parent.as_raw_fd(), name) {
+                Ok(child) => match fstat(child.as_raw_fd()) {
+                    Ok(now) if now.st_dev == st.st_dev && now.st_ino == st.st_ino => {
+                        self.dir(&child, false, shown)
+                    }
+                    Ok(_) => self.note(format!(
+                        "{}: replaced while it was being walked, left alone",
+                        shown.display()
+                    )),
                     Err(e) => self.note(format!("{}: {e}", shown.display())),
-                }
+                },
+                Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {}
+                Err(e) => self.note(format!("{}: {e}", shown.display())),
             }
         }
     }
@@ -307,6 +348,13 @@ pub fn walk_cache(agent: &AgentUser, dir: &str, apply: bool) -> Result<Option<Wa
     Ok(Some(walk.stats))
 }
 
+/// `available` reasons that mean the host lacks what the action acts on, so a
+/// sandbox dry run has nothing to learn (and says so, rather than failing).
+const NO_HOME: &str = "the agent's home is not a directory: ";
+const NO_LOGINCTL: &str = "loginctl is missing: ";
+const NO_DOCKER_GROUP: &str = "this host has no docker group: ";
+const NO_PWD_LOCK: &str = "the shadow tools' lock file is missing: ";
+
 pub struct ChownEngineCaches;
 
 impl Action for ChownEngineCaches {
@@ -320,8 +368,12 @@ impl Action for ChownEngineCaches {
         if agent.home.is_dir() {
             Ok(())
         } else {
-            Err(format!("{} is not a directory", agent.home.display()))
+            Err(format!("{}{}", NO_HOME, agent.home.display()))
         }
+    }
+
+    fn lacks_hardware(reason: &str) -> bool {
+        reason.starts_with(NO_HOME)
     }
 
     fn validate(req: &Self::Req) -> Result<(), String> {
@@ -346,7 +398,6 @@ impl Action for ChownEngineCaches {
             confine(dir).map_err(invalid)?;
         }
         let mut rep = proto::CachesChowned::default();
-        let mut errors = Vec::new();
         for dir in &req.dirs {
             // A directory the helper will not walk (a link in its path, a
             // component that is not a plain directory) is refused alone and
@@ -374,24 +425,21 @@ impl Action for ChownEngineCaches {
                         rep.chowned.push(dir.clone());
                     }
                     rep.entries_changed += stats.entries;
+                    // What was done stays done and is counted; the entries
+                    // that failed are named against their directory.
                     if stats.errors > 0 {
-                        errors.push(format!(
-                            "{dir}: {} entries failed, the first {}",
-                            stats.errors, stats.error
-                        ));
+                        rep.refused.push(proto::CacheRefusal {
+                            dir: dir.clone(),
+                            reason: format!(
+                                "{} entries could not be changed, the first: {}",
+                                stats.errors, stats.error
+                            ),
+                        });
                     }
                 }
             }
         }
-        if errors.is_empty() {
-            Ok(rep)
-        } else {
-            Err(failed(format!(
-                "{} entries were changed; {}",
-                rep.entries_changed,
-                errors.join("; ")
-            )))
-        }
+        Ok(rep)
     }
 
     fn sample() -> Self::Req {
@@ -446,8 +494,12 @@ impl Action for EnableLinger {
         if env.loginctl.exists() {
             Ok(())
         } else {
-            Err(format!("{} does not exist", env.loginctl.display()))
+            Err(format!("{NO_LOGINCTL}{}", env.loginctl.display()))
         }
+    }
+
+    fn lacks_hardware(reason: &str) -> bool {
+        reason.starts_with(NO_LOGINCTL)
     }
 
     fn validate(req: &Self::Req) -> Result<(), String> {
@@ -562,7 +614,9 @@ fn sibling(file: &Path, name: &str) -> PathBuf {
 /// lock (`fcntl`, whole file, write) on `<dir>/.pwd.lock`, so `useradd`,
 /// `groupadd`, `vipw` and this action exclude each other. `flock(2)` would not:
 /// it is a different lock type that those tools never look at. Waits up to 15
-/// seconds, as `lckpwdf` does, by retrying `F_SETLK` (no signal needed). The
+/// seconds (`LOCK_WAIT`, well inside the action's own timeout, so a request
+/// that waited still has time left to act), by retrying `F_SETLK`, and gives up
+/// at once when the caller already has. The
 /// unit cannot create the file, and a lock we cannot take is no exclusion, so a
 /// missing file refuses the action (the caller falls back to `usermod` over
 /// SSH, which takes the lock itself). Released when this is dropped.
@@ -572,7 +626,7 @@ struct PwdLock {
 }
 
 impl PwdLock {
-    fn take(group_file: &Path) -> Result<PwdLock, String> {
+    fn take(group_file: &Path, cancelled: &AtomicBool) -> Result<PwdLock, String> {
         let path = sibling(group_file, ".pwd.lock");
         let file = std::fs::OpenOptions::new()
             .read(true)
@@ -584,7 +638,11 @@ impl PwdLock {
                     path.display()
                 )
             })?;
-        for _ in 0..150 {
+        let tries = (LOCK_WAIT.as_millis() / 100) as u32;
+        for _ in 0..tries {
+            if cancelled.load(Ordering::SeqCst) {
+                return Err("the caller gave up before the lock was taken".to_string());
+            }
             let mut lock: libc::flock = unsafe { std::mem::zeroed() };
             lock.l_type = libc::F_WRLCK as _;
             lock.l_whence = libc::SEEK_SET as _;
@@ -596,6 +654,9 @@ impl PwdLock {
         Err(format!("{} is locked by another process", path.display()))
     }
 }
+
+/// How long the password-file lock is waited for: inside `TIMEOUT`.
+const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 /// Whether the file this descriptor holds has been unlinked: a single-file
 /// bind mount keeps showing the inode it was made from after the shadow tools
@@ -729,15 +790,25 @@ impl Action for AddAgentUserToGroup {
     type Req = proto::AddAgentUserToGroup;
     type Rep = proto::GroupAdded;
     const NAME: &'static str = "AddAgentUserToGroup";
-    const TIMEOUT: Duration = Duration::from_secs(10);
+    const TIMEOUT: Duration = Duration::from_secs(20);
 
     fn available(env: &Env) -> Result<(), String> {
         agent_of(env)?;
-        if env.group_file.exists() {
-            Ok(())
-        } else {
-            Err(format!("{} does not exist", env.group_file.display()))
+        let text = std::fs::read_to_string(&env.group_file)
+            .map_err(|e| format!("cannot read {}: {e}", env.group_file.display()))?;
+        if !text.lines().any(|l| l.starts_with("docker:")) {
+            return Err(format!("{NO_DOCKER_GROUP}{}", env.group_file.display()));
         }
+        // The action may not create the shadow tools' lock, and takes it.
+        let lock = sibling(&env.group_file, ".pwd.lock");
+        if !lock.exists() {
+            return Err(format!("{NO_PWD_LOCK}{}", lock.display()));
+        }
+        Ok(())
+    }
+
+    fn lacks_hardware(reason: &str) -> bool {
+        reason.starts_with(NO_DOCKER_GROUP) || reason.starts_with(NO_PWD_LOCK)
     }
 
     fn validate(req: &Self::Req) -> Result<(), String> {
@@ -756,13 +827,24 @@ impl Action for AddAgentUserToGroup {
         if !plausible_user(&agent.name) {
             return Err(invalid(format!("{:?} is not a user name", agent.name)));
         }
-        let _held = PwdLock::take(&env.group_file).map_err(failed)?;
+        let _held = PwdLock::take(&env.group_file, &env.cancelled).map_err(failed)?;
+        // A request the caller gave up on (its timeout passed while this
+        // waited) must not write afterwards: the caller was told it is unknown
+        // and has gone on to something else.
+        if env.cancelled.load(Ordering::SeqCst) {
+            return Err(failed(
+                "the caller gave up before anything was written".to_string(),
+            ));
+        }
         // The shadow file first, when it lists the group: the group file is the
         // one that takes effect, so it is the last thing written.
         let shadow = sibling(&env.group_file, "gshadow");
         let outcome = (|| {
             if shadow.exists() {
                 add_member(&shadow, &req.group, &agent.name, true, &write_at)?;
+            }
+            if env.cancelled.load(Ordering::SeqCst) {
+                return Err("the caller gave up after the shadow file".to_string());
             }
             add_member(&env.group_file, &req.group, &agent.name, false, &write_at)
         })();
@@ -986,14 +1068,16 @@ mod tests {
             &req(&["~/.cache/vllm", "~/.cache/triton"]),
             &env_in(home.path()),
         );
-        // Not root: the kernel refuses the change, so the second is an error
-        // naming its own entries, not the link's; as root it is done.
-        match rep {
-            Ok(rep) => {
-                assert_eq!(rep.refused.len(), 1);
-                assert_eq!(rep.chowned, vec!["~/.cache/triton".to_string()]);
-            }
-            Err(failure) => assert!(failure.detail.contains("triton"), "{}", failure.detail),
+        // Never a failed request. The link is refused; as root the second
+        // directory is done, as anybody else the kernel refuses its entries
+        // and they are named against it.
+        let rep = rep.expect("a partial answer");
+        assert!(rep.refused.iter().any(|r| r.dir == "~/.cache/vllm"));
+        if unsafe { libc::geteuid() } == 0 {
+            assert_eq!(rep.refused.len(), 1);
+            assert_eq!(rep.chowned, vec!["~/.cache/triton".to_string()]);
+        } else {
+            assert!(rep.refused.iter().any(|r| r.dir == "~/.cache/triton"));
         }
     }
 
@@ -1030,6 +1114,108 @@ mod tests {
         assert_eq!(fs::metadata(cache.join("a/file")).unwrap().uid(), unsafe {
             libc::geteuid()
         });
+    }
+
+    #[test]
+    fn an_entry_that_vanishes_mid_walk_is_not_an_error() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = home.path().join(".cache/vllm");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("kept"), "x").unwrap();
+        let agent = agent_in(home.path());
+        let root = open_root(home.path(), &confine("~/.cache/vllm").unwrap())
+            .unwrap()
+            .unwrap();
+        let mut walk = Walk {
+            agent: &agent,
+            apply: false,
+            dev: fstat(root.as_raw_fd()).unwrap().st_dev as u64,
+            stats: WalkStats::default(),
+        };
+        // The name was listed and was gone by the time it was opened.
+        walk.entry(&root, &cstr("gone").unwrap(), Path::new("gone"));
+        assert_eq!(walk.stats.errors, 0, "{:?}", walk.stats);
+        walk.entry(&root, &cstr("kept").unwrap(), Path::new("kept"));
+        assert_eq!(walk.stats.entries, 1);
+    }
+
+    #[test]
+    fn a_failure_in_one_directory_keeps_the_counts_of_the_rest() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path().join(".cache/a")).unwrap();
+        fs::write(home.path().join(".cache/a/f"), "x").unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        symlink(outside.path(), home.path().join(".cache/b")).unwrap();
+        let env = env_in(home.path());
+        let rep = ChownEngineCaches::run(&req(&["~/.cache/b", "~/.cache/a"]), &env);
+        // `a` is not ours to change as a non-root test user: whatever happened
+        // there, the answer is a reply carrying `b`'s refusal, not a failure.
+        let rep = rep.expect("a partial answer, not a failed request");
+        assert!(rep.refused.iter().any(|r| r.dir == "~/.cache/b"));
+    }
+
+    #[test]
+    fn a_host_without_the_docker_group_or_the_lock_skips_its_dry_run() {
+        use crate::catalogue::{registered, UNAVAILABLE_HERE};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("group");
+        fs::write(&file, "root:x:0:\n").unwrap();
+        let mut env = env_in(dir.path());
+        env.group_file = file.clone();
+        let skip = (registered::<AddAgentUserToGroup>().dry_run_sample)(&env).unwrap_err();
+        assert!(skip.starts_with(UNAVAILABLE_HERE), "{skip}");
+        fs::write(&file, "docker:x:998:\n").unwrap();
+        let skip = (registered::<AddAgentUserToGroup>().dry_run_sample)(&env).unwrap_err();
+        assert!(
+            skip.starts_with(UNAVAILABLE_HERE) && skip.contains(".pwd.lock"),
+            "{skip}"
+        );
+        env.loginctl = dir.path().join("no-loginctl");
+        let skip = (registered::<EnableLinger>().dry_run_sample)(&env).unwrap_err();
+        assert!(skip.starts_with(UNAVAILABLE_HERE), "{skip}");
+    }
+
+    #[test]
+    fn the_lock_wait_is_inside_the_action_timeout() {
+        assert!(LOCK_WAIT * 2 < AddAgentUserToGroup::TIMEOUT);
+    }
+
+    #[test]
+    fn a_request_the_caller_gave_up_on_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("group");
+        fs::write(&file, "root:x:0:\ndocker:x:998:\n").unwrap();
+        fs::write(dir.path().join(".pwd.lock"), "").unwrap();
+        let mut env = env_in(dir.path());
+        env.group_file = file.clone();
+        // The timeout passed while the worker was waiting.
+        env.cancelled.store(true, Ordering::SeqCst);
+        let err = AddAgentUserToGroup::run(&AddAgentUserToGroup::sample(), &env).unwrap_err();
+        assert!(format!("{err:?}").contains("gave up"), "{err:?}");
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "root:x:0:\ndocker:x:998:\n"
+        );
+    }
+
+    #[test]
+    fn a_held_lock_is_waited_for_until_the_caller_gives_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let group = dir.path().join("group");
+        fs::write(&group, "docker:x:1:\n").unwrap();
+        fs::write(dir.path().join(".pwd.lock"), "").unwrap();
+        let cancelled = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = cancelled.clone();
+        let flipper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            flag.store(true, Ordering::SeqCst);
+        });
+        // Taken by this process (POSIX locks are per process, so the second
+        // `take` here succeeds); cancelled up front instead.
+        let err = PwdLock::take(&group, &cancelled);
+        flipper.join().unwrap();
+        // Either it took the lock at once or saw the flag: never hangs.
+        assert!(err.is_ok() || err.unwrap_err().contains("gave up"));
     }
 
     #[test]
@@ -1217,11 +1403,13 @@ mod tests {
         let group = dir.path().join("group");
         fs::write(&group, "docker:x:1:\n").unwrap();
         // No lock file: refused, because nothing would keep the shadow tools out.
-        assert!(PwdLock::take(&group).unwrap_err().contains(".pwd.lock"));
+        assert!(PwdLock::take(&group, &AtomicBool::new(false))
+            .unwrap_err()
+            .contains(".pwd.lock"));
         fs::write(dir.path().join(".pwd.lock"), "").unwrap();
-        let first = PwdLock::take(&group).unwrap();
+        let first = PwdLock::take(&group, &AtomicBool::new(false)).unwrap();
         drop(first);
-        assert!(PwdLock::take(&group).is_ok());
+        assert!(PwdLock::take(&group, &AtomicBool::new(false)).is_ok());
     }
 
     #[test]

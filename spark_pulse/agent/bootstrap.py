@@ -897,15 +897,20 @@ def render_helper_units(
                 "Restart=on-failure",
             ]
         else:
-            home_writes = any(p.startswith(home.rstrip("/") + "/") for p in write_paths)
+            prefix = home.rstrip("/") + "/"
+            home_paths = [p for p in write_paths if p.startswith(prefix)]
+            other_paths = [p for p in write_paths if not p.startswith(prefix)]
             lines += [
-                # A write under the home needs it visible, read-only except
-                # for the named paths.
-                f"ProtectHome={'read-only' if home_writes else 'yes'}",
+                # Homes are not readable by the unit at all: a tmpfs stands in
+                # for /home, and only the named paths under the agent's home
+                # are bound back in, read-write. (`read-only` would show every
+                # user's files to a unit that holds CAP_DAC_READ_SEARCH.)
+                f"ProtectHome={'tmpfs' if home_paths else 'yes'}",
             ]
             # `-` so a knob this kernel lacks does not stop the unit; the
             # action reports itself unavailable instead.
-            lines += [f"ReadWritePaths=-{path}" for path in write_paths]
+            lines += [f"BindPaths=-{path}" for path in home_paths]
+            lines += [f"ReadWritePaths=-{path}" for path in other_paths]
             # `actions` ends by exiting (#302), and must come back.
             lines += ["Restart=always"]
         lines += ["RestartSec=2", ""]

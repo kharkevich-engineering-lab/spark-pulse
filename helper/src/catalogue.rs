@@ -89,6 +89,9 @@ pub struct Env {
     /// single-file bind that goes stale when the shadow tools replace it).
     /// Off by default so a test is never ended by it; on for the real host.
     pub restart_after_group: bool,
+    /// Set by the server when the caller's timeout passed: a worker that
+    /// outlives it must not write afterwards.
+    pub cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for Env {
@@ -103,6 +106,7 @@ impl Default for Env {
             nmcli: PathBuf::from("nmcli"),
             update: crate::update::UpdateEnv::default(),
             restart_after_group: false,
+            cancelled: Default::default(),
         }
     }
 }

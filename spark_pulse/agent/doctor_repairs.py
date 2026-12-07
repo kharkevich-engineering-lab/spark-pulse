@@ -200,6 +200,14 @@ REPAIRS: tuple[RepairAction, ...] = (
         verify="agent-privilege",
         # Rewriting the drop-ins cannot unblock sudo itself.
         when=lambda finding: not finding.detail.startswith("sudo is blocked"),
+        # The control node's is a command; a peer's is the install, which writes
+        # the drop-ins with the rest of the agent.
+        line=lambda finding: (
+            "sudo spark-pulse install"
+            if "spark-pulse install" in finding.remedy
+            else "reinstall the agent from the Cluster page: open this node and "
+            "choose Install agent"
+        ),
     ),
     RepairAction(
         id="tighten-identity-key",
@@ -250,6 +258,10 @@ class RepairEnv:
     #: The sudo password is not asked (passwordless, or the login is root).
     passwordless: bool = False
     control_node: bool = False
+    #: The login can restart the agent's user manager, which a group the helper
+    #: wrote needs before it is seen: the agent runs as a user unit and that
+    #: user is not root. One condition for the plan and for the repair.
+    manager_restart: bool = False
 
     def offers(self, row: RepairAction) -> bool:
         """Whether the helper offers this row's action here."""
@@ -356,7 +368,9 @@ def plan_entry(finding: Finding, env: RepairEnv) -> dict[str, Any] | None:
     # The helper writes the group, but the user manager must restart before it
     # is seen, which is an SSH step with sudo when there is a login: the plan
     # says so, so no password is asked that it did not announce.
-    follow_up = row.id == "add-docker-group" and transport == HELPER and env.ssh
+    follow_up = (
+        row.id == "add-docker-group" and transport == HELPER and env.manager_restart
+    )
     entry: dict[str, Any] = {
         "check": finding.check,
         "repair": row.id,
