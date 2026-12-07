@@ -13,7 +13,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import RunsPage from "@/pages/RunsPage";
 import RunDetailPage from "@/pages/RunDetailPage";
-import { FUN_FACT_TOPICS, curlExample, shellQuote } from "@/components/RunRow";
+import { FUN_FACT_TOPICS, curlExample, curlKind, shellQuote } from "@/components/RunRow";
 import { translatorFor } from "@/lib/i18n";
 import type { BenchmarkResult, Deployment } from "@/lib/types";
 
@@ -484,6 +484,78 @@ describe("RunsPage row", () => {
     expect(fr).toContain("Donne-moi une anecdote surprenante sur les pieuvres");
     const en = curlExample("http://h/v1", "m", translatorFor("en").t, () => 0);
     expect(en).toContain("Tell me one surprising fun fact about octopuses");
+  });
+
+  /** The example was a chat completion for every run, embedding runs included. */
+  it("asks for what the run serves, not always for a chat completion", () => {
+    const { t } = translatorFor("en");
+    const body = (command: string) => {
+      const from = command.indexOf("-d '") + 4;
+      return JSON.parse(command.slice(from, command.indexOf("}'", from) + 1));
+    };
+
+    const embedding = curlExample("http://h/v1", "m", t, () => 0, "embedding");
+    expect(embedding).toMatch(/^curl -s http:\/\/h\/v1\/embeddings /);
+    expect(body(embedding)).toEqual({
+      model: "m",
+      input: "Tell me one surprising fun fact about octopuses, in two sentences.",
+    });
+
+    const image = curlExample("http://h/v1", "m", t, () => 0, "image");
+    expect(image).toMatch(/^curl -s http:\/\/h\/v1\/images\/generations /);
+    expect(body(image)).toEqual({
+      model: "m",
+      prompt: "A postcard illustration about octopuses",
+      size: "1024x1024",
+      response_format: "b64_json",
+    });
+    // The answer is base64 inside JSON, so the command ends by writing a file.
+    expect(image.endsWith(" | jq -r '.data[0].b64_json' | base64 -d > image.png")).toBe(true);
+
+    expect(curlExample("http://h/v1", "m", translatorFor("fr").t, () => 0, "image")).toContain(
+      "Une illustration de carte postale sur les pieuvres",
+    );
+    // Unsaid is chat, as before.
+    expect(curlExample("http://h/v1", "m", t, () => 0)).toContain("/v1/chat/completions ");
+  });
+
+  it("has an example for chat, embedding and image, and none for a kind it cannot ask", () => {
+    expect(curlKind(undefined)).toBe("chat");
+    expect(curlKind(null)).toBe("chat");
+    expect(curlKind("chat")).toBe("chat");
+    expect(curlKind("embedding")).toBe("embedding");
+    expect(curlKind("image")).toBe("image");
+    expect(curlKind("video")).toBeNull();
+    expect(curlKind("speech")).toBeNull();
+    expect(curlKind("hologram")).toBeNull();
+  });
+
+  it.each([
+    ["image", "Copy a curl that asks this run for a picture", "/v1/images/generations "],
+    ["embedding", "Copy a curl that asks this run for an embedding", "/v1/embeddings "],
+  ])("copies a curl for what an %s run serves", async (serves, label, path) => {
+    const run = deployment({ id: `kind-${serves}`, name: `${serves} job`, port: 8000, model: "org/model", serves });
+    vi.mocked(fetchDeployments).mockResolvedValue([run]);
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    show();
+
+    const row = await screen.findByTestId(`deployment-kind-${serves}`);
+    fireEvent.click(within(row).getByRole("button", { name: label }));
+    const command = (writeText.mock.calls[0] as unknown as [string])[0];
+    expect(command).toContain(`http://${window.location.hostname}:8000${path}`);
+    expect(command).toContain('"model":"org/model"');
+    expect(command).not.toContain("chat/completions");
+  });
+
+  it("offers the endpoint and no curl for a kind it has no request for", async () => {
+    const run = deployment({ id: "kind-video", name: "video job", port: 8000, serves: "video" });
+    vi.mocked(fetchDeployments).mockResolvedValue([run]);
+    show();
+
+    const row = await screen.findByTestId("deployment-kind-video");
+    expect(within(row).getByTestId("run-endpoint")).toBeInTheDocument();
+    expect(within(row).queryByTestId("run-curl")).toBeNull();
   });
 
   it("says so on the chip when the clipboard refuses", async () => {

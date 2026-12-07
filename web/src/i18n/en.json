@@ -399,6 +399,8 @@
     "queuedHint": "Requests accepted but not yet running. A deep queue is the clearest sign the model is saturated.",
     "kvCache": "KV cache",
     "kvCacheHint": "How full the KV cache is. Near 100% the engine starts preempting.",
+    "finished": "Finished",
+    "finishedHint": "Requests finished since the engine last started, whatever their outcome, its own warm-up included. Cumulative, not a rate.",
     "preemptions": "Preemptions",
     "preemptionsHint": "Requests evicted and restarted since the engine last started. Cumulative, not a rate.",
     "sampleCount": {
@@ -1083,6 +1085,11 @@
     "endpointCopyFailed": "Could not copy — select it instead",
     "copyCurl": "Copy a curl that asks this run for a fun fact",
     "copyCurlTitle": "Copy a ready-to-run curl: one chat completion asking for a fun fact",
+    "copyCurlEmbedding": "Copy a curl that asks this run for an embedding",
+    "copyCurlEmbeddingTitle": "Copy a ready-to-run curl: one embeddings request for a short question",
+    "copyCurlImage": "Copy a curl that asks this run for a picture",
+    "copyCurlImageTitle": "Copy a ready-to-run curl: one image generation, saved as image.png (needs jq)",
+    "imagePrompt": "A postcard illustration about {topic}",
     "curlCopied": "curl copied",
     "funFact": {
       "prompt": "Tell me one surprising fun fact about {topic}, in two sentences.",

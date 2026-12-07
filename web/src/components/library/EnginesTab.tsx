@@ -804,7 +804,8 @@ function EngineDetail({
   const { engine, image } = row;
   const capabilities = engine
     ? Object.entries(engine.capabilities)
-        .filter(([, on]) => on)
+        // The switches only: `serves` is a list of kinds, not one of them.
+        .filter(([, on]) => on === true)
         .map(([name]) => name)
         .join(", ") || t("engines.noCapabilities")
     : null;

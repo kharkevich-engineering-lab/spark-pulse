@@ -176,6 +176,60 @@ class TestNames:
         assert reading.kv_fraction is None
         assert reading.preemptions_total is None
 
+    def test_the_image_engines_have_maps_of_their_own(self):
+        assert em.names_for("sglang-diffusion")[0] is em.SGLANG_DIFFUSION_METRICS
+        assert em.names_for("vllm-omni")[0] is em.VLLM_OMNI_METRICS
+
+    def test_an_sglang_diffusion_body_becomes_the_numbers_it_publishes(self):
+        """Requests, not tokens: running, queued and finished, the last summed
+        over status and warm-up. Nothing is read off the language server's
+        names, and nothing about tokens or a KV cache is invented."""
+        text = (
+            'sglang:diffusion_num_running_reqs{role="monolithic",replica="0"} 1\n'
+            'sglang:diffusion_num_queue_reqs{role="monolithic",replica="0"} 2\n'
+            'sglang:diffusion_requests_total{role="monolithic",replica="0",'
+            'status="ok",is_warmup="false"} 5\n'
+            'sglang:diffusion_requests_total{role="monolithic",replica="0",'
+            'status="ok",is_warmup="true"} 1\n'
+            'sglang:diffusion_request_latency_seconds_count{status="ok"} 6\n'
+        )
+
+        reading = em.read_families(em.parse_prometheus_text(text), "sglang-diffusion")
+
+        assert (reading.running, reading.waiting) == (1.0, 2.0)
+        assert reading.completed_total == 6.0
+        assert reading.kv_fraction is None
+        assert reading.prompt_tokens_total is None
+        assert reading.generation_tokens_total is None
+        assert reading.preemptions_total is None
+
+    def test_a_vllm_omni_body_becomes_the_numbers_it_publishes(self):
+        text = (
+            'vllm_omni:num_requests_running{model_name="m"} 1\n'
+            'vllm_omni:num_requests_waiting{model_name="m"} 0\n'
+            'vllm_omni:requests_success_total{model_name="m",finished_reason="stop"} 4\n'
+            'vllm_omni:image_count_total{model_name="m"} 4\n'
+        )
+
+        reading = em.read_families(em.parse_prometheus_text(text), "vllm-omni")
+
+        assert (reading.running, reading.waiting) == (1.0, 0.0)
+        assert reading.completed_total == 4.0
+        assert reading.generation_tokens_total is None
+
+    def test_a_language_engine_reports_no_finished_requests(self):
+        text = "vllm:num_requests_running 1\nvllm:prompt_tokens_total 10\n"
+        reading = em.read_families(em.parse_prometheus_text(text), "vllm")
+        assert reading.completed_total is None
+        assert "completed_total" in reading.to_dict()
+
+    def test_finished_requests_going_backwards_is_a_restart(self):
+        before = em.Reading(t=100.0, running=0.0, completed_total=9.0)
+        after = em.Reading(t=105.0, running=0.0, completed_total=1.0)
+        rated = em.with_rates(after, before)
+        assert rated.counter_reset is True
+        assert rated.completed_total == 1.0
+
     def test_an_engine_name_is_matched_case_insensitively(self):
         assert em.names_for("VLLM")[0] is em.VLLM_METRICS
 
