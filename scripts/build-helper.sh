@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Build the node helper, the glibc binary that ships beside the agent.
+#
+# Built like `build-agent.sh` — natively in a container, never emulated — but
+# for glibc, on ubuntu:22.04, so the symbol floor is glibc 2.35 and the binary
+# runs on DGX OS (Ubuntu 24.04) and later. After the build,
+# `check-helper-binary.sh` fails on a GLIBC_ version above 2.35 and on a
+# libnvidia-ml or libbpf NEEDED entry. Unsigned: signing is a later issue.
+set -euo pipefail
+
+TARGET="${TARGET:-aarch64-unknown-linux-gnu}"
+ENGINE="${CONTAINER_ENGINE:-}"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OUT="$ROOT/spark_pulse/agent/bin"
+
+if [[ -z "$ENGINE" ]]; then
+  for candidate in podman docker; do
+    if command -v "$candidate" >/dev/null 2>&1; then ENGINE="$candidate"; break; fi
+  done
+fi
+if [[ -z "$ENGINE" ]]; then
+  echo "build-helper: need podman or docker to build the helper." >&2
+  exit 1
+fi
+
+mkdir -p "$OUT" "$ROOT/.helper-build-cache"
+
+canonical() {
+  case "$1" in
+    aarch64|arm64) echo arm64 ;;
+    x86_64|amd64) echo amd64 ;;
+    *) echo "$1" ;;
+  esac
+}
+TARGET_ARCH="$(canonical "${TARGET%%-*}")"
+HOST_ARCH="$(canonical "$(uname -m)")"
+if [[ "$TARGET_ARCH" != "$HOST_ARCH" ]]; then
+  echo "build-helper: refusing to build $TARGET on $HOST_ARCH (it would run under emulation)." >&2
+  echo "  Run this on a $TARGET_ARCH machine or CI runner." >&2
+  exit 1
+fi
+
+echo "build-helper: building $TARGET natively on $HOST_ARCH with $ENGINE"
+"$ENGINE" run --rm --platform "linux/$TARGET_ARCH" \
+  -v "$ROOT":/src:z \
+  -v "$ROOT/.helper-build-cache":/target:z \
+  -w /src/helper \
+  -e CARGO_TARGET_DIR=/target \
+  -e SPARK_PULSE_VERSION="${SPARK_PULSE_VERSION:-}" \
+  docker.io/library/ubuntu:22.04 \
+  bash -euc '
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq >/dev/null
+    apt-get install -y -qq --no-install-recommends curl ca-certificates gcc libc6-dev binutils >/dev/null
+    export RUSTUP_HOME=/target/rustup CARGO_HOME=/target/cargo PATH=/target/cargo/bin:$PATH
+    if ! command -v cargo >/dev/null; then
+      curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable >/dev/null
+    fi
+    cargo build --release --target '"$TARGET"'
+    BUILT="/target/'"$TARGET"'/release/spark-pulse-helper"
+    cp "$BUILT" /src/spark_pulse/agent/bin/spark-pulse-helper-'"$TARGET"'
+    # --version must print the spark-pulse version, on the machine that built it.
+    "$BUILT" --version
+    # The glibc floor and NEEDED check runs here, where the matching objdump is.
+    /src/scripts/check-helper-binary.sh "$BUILT"
+  '
+
+BINARY="$OUT/spark-pulse-helper-$TARGET"
+chmod 755 "$BINARY"
+echo "build-helper: $(du -h "$BINARY" | cut -f1) -> ${BINARY#"$ROOT"/}"

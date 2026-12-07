@@ -131,9 +131,48 @@ jobs:
           path: spark_pulse/agent/bin/spark-pulse-agent-${{ matrix.target }}
           if-no-files-found: error
 
+  # The glibc helper (#247), built natively per architecture like the agent.
+  # Unsigned and unguarded on purpose: a release without a helper still builds
+  # (signing and the guard are #299 and #300).
+  helper:
+    name: Build the node helper (${{ matrix.target }})
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-unknown-linux-gnu
+            runs-on: ubuntu-24.04-arm
+          - target: x86_64-unknown-linux-gnu
+            runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runs-on }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Cache the helper build
+        uses: actions/cache@v4
+        with:
+          path: .helper-build-cache
+          key: helper-release-${{ matrix.target }}-${{ hashFiles('helper/Cargo.lock') }}
+          restore-keys: helper-release-${{ matrix.target }}-
+      # The script runs `--version` and the glibc-floor / NEEDED check
+      # (scripts/check-helper-binary.sh) inside the build, so a bad binary
+      # fails here.
+      - name: Build
+        env:
+          SPARK_PULSE_VERSION: ${{ needs.version.outputs.version }}
+        run: TARGET=${{ matrix.target }} ./scripts/build-helper.sh
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: spark-pulse-helper-${{ matrix.target }}
+          path: spark_pulse/agent/bin/spark-pulse-helper-${{ matrix.target }}
+          if-no-files-found: error
+
   release:
     name: Release
-    needs: agent
+    needs: [agent, helper]
     runs-on: ubuntu-latest
     environment:
       name: PyPI
@@ -160,10 +199,17 @@ jobs:
           pattern: agent-*
           merge-multiple: true
           path: spark_pulse/agent/bin
+      - name: Collect the helper binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: spark-pulse-helper-*
+          merge-multiple: true
+          path: spark_pulse/agent/bin
       - name: Check the binaries arrived
         run: |
           set -euo pipefail
           chmod +x spark_pulse/agent/bin/spark-pulse-agent-*
+          chmod +x spark_pulse/agent/bin/spark-pulse-helper-* || true
           ls -l spark_pulse/agent/bin/
           test -f spark_pulse/agent/bin/spark-pulse-agent-aarch64-unknown-linux-musl
           test -f spark_pulse/agent/bin/spark-pulse-agent-x86_64-unknown-linux-musl

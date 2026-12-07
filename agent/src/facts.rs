@@ -598,6 +598,48 @@ pub fn binary_sha256() -> String {
         .clone()
 }
 
+/// The helper the agent bundle delivered beside this executable, and whether
+/// it runs: `(sha256, runs)`, `("", false)` when none was staged.
+///
+/// What the *bundle delivered*, not what runs as root; the running helper
+/// reports its own digest. Read once, like [`binary_sha256`]: a self-update
+/// restarts the agent, which is when it is read again.
+pub fn helper_staged() -> (String, bool) {
+    static STAGED: OnceLock<(String, bool)> = OnceLock::new();
+    STAGED
+        .get_or_init(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|dir| dir.join(HELPER_NAME)))
+                .map(|path| inspect_helper(&path))
+                .unwrap_or_default()
+        })
+        .clone()
+}
+
+/// The file name the helper has in a bundle's `bin/`.
+pub const HELPER_NAME: &str = "spark-pulse-helper";
+
+/// `(sha256, runs)` for the helper at `path`; `("", false)` when it is absent.
+/// `runs` is whether `--version` exits 0 (advisory: a helper that will not run
+/// is reported, never an error). Public so the self-update checks the very
+/// same thing.
+pub fn inspect_helper(path: &Path) -> (String, bool) {
+    let Ok(bytes) = fs::read(path) else {
+        return (String::new(), false);
+    };
+    (hex(Sha256::digest(&bytes)), helper_runs(path))
+}
+
+/// Whether the helper at `path` answers `--version` with success.
+pub fn helper_runs(path: &Path) -> bool {
+    std::process::Command::new(path)
+        .arg("--version")
+        .output()
+        .map(|out| out.status.success())
+        .unwrap_or(false)
+}
+
 /// What the container runtime on the agent's socket says about itself.
 ///
 /// Asked of the daemon by the executor, which owns the connection; empty
@@ -781,6 +823,7 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
     let (interfaces, infiniband_interfaces) = interfaces();
     let cpus = cpu_count();
     let memory = memory_bytes();
+    let (helper_staged_sha256, helper_staged_runs) = helper_staged();
     NodeFacts {
         hostname: hostname(),
         boot_id: read_boot_id(),
@@ -807,6 +850,8 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
         platform: platform(),
         // Set by the executor, which owns the last check (#295).
         outbound: None,
+        helper_staged_sha256,
+        helper_staged_runs,
     }
 }
 

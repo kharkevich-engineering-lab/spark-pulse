@@ -947,6 +947,14 @@ message NodeFacts {
   // the control plane named, as of `outbound.checked_unix` (#295). Unset until
   // the agent has been asked to check; unset is unknown, never unreachable.
   OutboundReach outbound = 24;
+  // SHA-256 of `bin/spark-pulse-helper` beside the agent's own executable:
+  // what the agent *bundle delivered*, not what runs as root (the running
+  // helper reports its own digest). Empty when no helper was staged, and from
+  // an agent older than the field.
+  string helper_staged_sha256 = 25;
+  // Whether that staged helper answered `--version`. False when absent or when
+  // it will not run (glibc below 2.35, say); advisory, never fails an update.
+  bool helper_staged_runs = 26;
 }
 
 // Run one outbound-reachability check now: one HEAD of a small public

@@ -283,3 +283,108 @@ class TestIsCurrent:
         from spark_pulse.agent.bundle import is_current
 
         assert not is_current("", "linux/arm64")
+
+
+# --- the glibc helper (#247) -------------------------------------------------
+
+
+@pytest.fixture
+def fake_binaries(tmp_path, monkeypatch):
+    """A packaged-binary directory holding fake agents; helpers added per test."""
+    from spark_pulse.agent import bundle as bundle_module
+
+    monkeypatch.setattr(bundle_module, "binary_dir", lambda: tmp_path)
+    monkeypatch.setattr(bundle_module, "_DIGESTS", None)
+    for name in (
+        "spark-pulse-agent-aarch64-unknown-linux-musl",
+        "spark-pulse-agent-x86_64-unknown-linux-musl",
+    ):
+        (tmp_path / name).write_bytes(name.encode())
+    return tmp_path
+
+
+def test_a_bundle_carries_the_helper_and_records_its_digest(fake_binaries):
+    import hashlib
+
+    (fake_binaries / "spark-pulse-helper-aarch64-unknown-linux-gnu").write_bytes(
+        b"helper-arm"
+    )
+    bundle = build_bundle(target="aarch64-unknown-linux-musl")
+    assert names(bundle) == [
+        "BUNDLE.json",
+        "bin/spark-pulse-agent",
+        "bin/spark-pulse-helper",
+    ]
+    recorded = manifest(bundle)
+    assert recorded["helper_sha256"] == hashlib.sha256(b"helper-arm").hexdigest()
+    assert recorded["helper_size"] == len(b"helper-arm")
+    assert recorded["helper_protocol"] == 1
+
+
+def test_a_release_with_no_helper_still_builds(fake_binaries):
+    bundle = build_bundle(target="x86_64-unknown-linux-musl")
+    assert names(bundle) == ["BUNDLE.json", "bin/spark-pulse-agent"]
+    assert "helper_sha256" not in manifest(bundle)
+
+
+def test_the_helper_bundle_is_deterministic_and_executable(fake_binaries, tmp_path):
+    (fake_binaries / "spark-pulse-helper-x86_64-unknown-linux-gnu").write_bytes(b"h")
+    first = build_bundle(target="x86_64-unknown-linux-musl")
+    second = build_bundle(target="x86_64-unknown-linux-musl")
+    assert first.data == second.data
+    out = unpack_for_test(first, tmp_path / "out")
+    assert (out / "bin" / "spark-pulse-helper").stat().st_mode & 0o111
+
+
+def test_the_helper_changes_the_bundle_digest(fake_binaries):
+    without = build_bundle(target="x86_64-unknown-linux-musl")
+    (fake_binaries / "spark-pulse-helper-x86_64-unknown-linux-gnu").write_bytes(b"h")
+    assert build_bundle(target="x86_64-unknown-linux-musl").digest != without.digest
+
+
+def test_helper_digests_and_currency_are_per_architecture(fake_binaries):
+    import hashlib
+
+    from spark_pulse.agent.bundle import helper_digests, is_helper_current
+
+    arm = hashlib.sha256(b"arm").hexdigest()
+    amd = hashlib.sha256(b"amd").hexdigest()
+    (fake_binaries / "spark-pulse-helper-aarch64-unknown-linux-gnu").write_bytes(b"arm")
+    (fake_binaries / "spark-pulse-helper-x86_64-unknown-linux-gnu").write_bytes(b"amd")
+    assert helper_digests() == {
+        "aarch64-unknown-linux-gnu": arm,
+        "x86_64-unknown-linux-gnu": amd,
+    }
+    assert is_helper_current(arm, "linux/arm64")
+    # The other architecture's helper on an arm node is not current.
+    assert not is_helper_current(amd, "linux/arm64")
+    assert is_helper_current(amd, "linux/amd64")
+    # Platform unknown: any shipped helper counts, as for the agent.
+    assert is_helper_current(amd)
+    assert not is_helper_current("")
+    assert not is_helper_current("nope", "linux/arm64")
+
+
+def test_agent_currency_ignores_the_helper(fake_binaries):
+    import hashlib
+
+    from spark_pulse.agent.bundle import is_current
+
+    (fake_binaries / "spark-pulse-helper-aarch64-unknown-linux-gnu").write_bytes(b"arm")
+    assert not is_current(hashlib.sha256(b"arm").hexdigest(), "linux/arm64")
+    agent = hashlib.sha256(b"spark-pulse-agent-aarch64-unknown-linux-musl").hexdigest()
+    assert is_current(agent, "linux/arm64")
+
+
+def test_helper_targets_are_gnu_for_both_architectures():
+    from spark_pulse.agent.bundle import helper_target_for_agent_target
+
+    assert (
+        helper_target_for_agent_target("aarch64-unknown-linux-musl")
+        == "aarch64-unknown-linux-gnu"
+    )
+    assert (
+        helper_target_for_agent_target("x86_64-unknown-linux-musl")
+        == "x86_64-unknown-linux-gnu"
+    )
+    assert helper_target_for_agent_target("sparc64-unknown-nothing") == ""
