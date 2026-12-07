@@ -253,10 +253,21 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
                     join.register_joined, self.ledger, node_id, address
                 )
             except ValueError as exc:
+                # A taken address or id: the node's problem, not worth a retry.
                 self.ledger.unredeem_token(secret, node_id)
                 await context.abort(
                     grpc.StatusCode.FAILED_PRECONDITION,
                     f"this node could not be registered: {exc}",
+                )
+                raise AssertionError("unreachable")  # pragma: no cover
+            except Exception as exc:  # noqa: BLE001 - ours (the registry), refunded
+                logger.exception("could not register the joined node %s", node_id)
+                self.ledger.unredeem_token(secret, node_id)
+                join.forget_registered(node_id)
+                context.set_trailing_metadata(((REFUNDED_METADATA, "1"),))
+                await context.abort(
+                    grpc.StatusCode.UNAVAILABLE,
+                    f"could not register the node ({exc}); retry",
                 )
                 raise AssertionError("unreachable")  # pragma: no cover
         try:

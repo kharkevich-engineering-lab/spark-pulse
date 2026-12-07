@@ -84,6 +84,7 @@ def test_a_token_carries_its_pin_and_parses_back():
 def test_a_peer_string_gives_an_address():
     assert join.peer_address("ipv4:10.0.0.5:4242") == "10.0.0.5"
     assert join.peer_address("ipv6:[fe80::1]:4242") == "fe80::1"
+    assert join.peer_address("ipv6:%5Bfe80::1%5D:4242") == "fe80::1"
     assert join.peer_address("unix:/x") == ""
     assert join.peer_address("") == ""
 
@@ -356,3 +357,56 @@ async def test_a_missing_binary_is_a_404_not_another_architectures(client, monke
         "/agent/bundle", params={"platform": "aarch64-unknown-linux-musl"}
     )
     assert response.status_code == 404
+
+
+async def test_the_dialog_offers_no_lifetime_the_server_refuses():
+    import re
+    from pathlib import Path
+
+    from spark_pulse.routers import nodes as nodes_router
+
+    source = (
+        Path(__file__).parent.parent / "web/src/components/JoinNodeDialog.tsx"
+    ).read_text()
+    offered = [int(n) for n in re.findall(r"seconds: (\d+)", source)]
+    assert offered
+    assert all(
+        nodes_router.JOIN_TTL_MIN <= n <= nodes_router.JOIN_TTL_MAX for n in offered
+    )
+
+
+async def test_the_options_reach_the_command(client, running):
+    plain = (await mint(client)).json()["command"]
+    assert "--sudoers" not in plain and "--helper" not in plain
+    both = (await mint(client, sudoers=True, helper=True)).json()["command"]
+    assert "--sudoers" in both and "--helper" in both
+    assert (await mint(client, helper="yes")).status_code == 400
+
+
+async def test_a_failed_preparation_leaves_no_live_token(client, running, monkeypatch):
+    def boom(**_kw):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(join, "join_command", boom)
+    before = running.server.ledger.live_tokens()
+    response = await mint(client)
+    assert response.status_code == 503
+    assert running.server.ledger.live_tokens() == before
+
+
+async def test_live_tokens_give_the_listener_a_hold_length(tmp_path):
+    from spark_pulse.agent.enrollment import EnrollmentLedger
+
+    ledger = EnrollmentLedger(tmp_path / "enrollment.json")
+    assert ledger.longest_live_ttl() == 0
+    ledger.mint_token("a", ttl=120, join=True)
+    ledger.mint_token("b", ttl=600, join=True)
+    assert 590 < ledger.longest_live_ttl() <= 600
+
+
+async def test_awaiting_nodes_are_not_admitted_nodes():
+    nodes = [
+        mock_registry.NodeRecord(id="a", address="10.0.0.1", state="healthy"),
+        mock_registry.NodeRecord(id="b", address="10.0.0.2", state="awaiting_approval"),
+    ]
+    assert [n.id for n in mock_registry.admitted_of(nodes)] == ["a"]

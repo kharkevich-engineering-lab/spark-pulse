@@ -24,6 +24,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
+from pathlib import Path
+
 import pytest
 
 from spark_pulse.agent import bootstrap, join
@@ -43,7 +45,9 @@ FAKE_AGENT = """#!/bin/sh
 if [ "$1" = "--help" ]; then exit 0; fi
 : "${AGENT_RECORD:?}"
 printf '%s\\n' "$@" > "$AGENT_RECORD/args"
+DIR=
 while [ $# -gt 0 ]; do
+    if [ "$1" = "--dir" ]; then DIR=$2; fi
     if [ "$1" = "--token-file" ]; then
         cat "$2" > "$AGENT_RECORD/token"
         stat_mode=$(ls -l "$2" | cut -c1-10)
@@ -51,6 +55,10 @@ while [ $# -gt 0 ]; do
     fi
     shift
 done
+if [ -n "${DIR:-}" ]; then
+    mkdir -p "$DIR"
+    for f in identity.json node.crt node.key ca.pem; do echo x > "$DIR/$f"; done
+fi
 echo fake-node-id
 """
 
@@ -119,7 +127,11 @@ def sandbox(tmp_path, target):
     calls = tmp_path / "systemctl.log"
     for name in ("systemctl", "loginctl"):
         path = shims / name
-        path.write_text(f'#!/bin/sh\necho "{name} $*" >> "{calls}"\n')
+        path.write_text(
+            f'#!/bin/sh\necho "{name} $*" >> "{calls}"\n'
+            '[ -n "${FAIL_SYSTEMCTL:-}" ] && [ "$2" = "restart" ] && exit 1\n'
+            "exit 0\n"
+        )
         path.chmod(0o755)
     if sys.platform == "darwin":
         # macOS ships a sha256sum without -c; a Linux node has GNU's.
@@ -342,3 +354,79 @@ def test_the_script_is_executable_posix_sh():
     mode = join.INSTALL_SCRIPT.stat().st_mode
     assert mode & stat.S_IXUSR
     assert join.script_bytes().startswith(b"#!/bin/sh\n")
+
+
+def test_a_rerun_after_a_failed_step_finishes_without_enrolling_again(sandbox, target):
+    """Enrolment succeeded, ``systemctl restart`` did not: the token is spent,
+    the identity is kept, and running the same command again completes the
+    install instead of failing on the spent token."""
+    server = serve(sandbox, target)
+    try:
+        command = command_for(server, sandbox["bundle"], target)
+        failing = {**sandbox, "env": {**sandbox["env"], "FAIL_SYSTEMCTL": "1"}}
+        first = run(command, failing)
+        assert first.returncode != 0
+        assert (sandbox["record"] / "args").exists()
+        (sandbox["record"] / "args").unlink()
+
+        second = run(command, sandbox)
+    finally:
+        server.close()
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert "already enrolled" in second.stdout
+    # The agent was not asked to enrol again.
+    assert not (sandbox["record"] / "args").exists()
+    assert "restart spark-pulse-agent.service" in sandbox["calls"].read_text()
+
+
+def test_an_enrolment_failure_does_not_blame_the_token(sandbox, target):
+    server = serve(sandbox, target)
+    try:
+        agent = sandbox["tmp"] / "fake-agent"
+        agent.write_text(
+            '#!/bin/sh\n[ "$1" = --help ] && exit 0\necho boom >&2\nexit 1\n'
+        )
+        broken = build_bundle(target=target, binary=agent)
+        server.bundle = broken.data
+        result = run(command_for(server, broken, target), sandbox)
+    finally:
+        server.close()
+    assert result.returncode != 0
+    assert "could not enrol" in result.stderr
+    assert "token" not in result.stderr.split("could not enrol")[1].lower()
+
+
+def test_the_helper_option_installs_what_install_helper_installs(sandbox, target):
+    """``--helper`` runs the helper steps through sudo; here sudo is a stub that
+    records the commands and the staged unit text."""
+    shims = sandbox["tmp"] / "shims"
+    log = sandbox["tmp"] / "sudo.log"
+    sudo = shims / "sudo"
+    sudo.write_text(
+        f'#!/bin/sh\necho "$*" >> "{log}"\n'
+        'for a in "$@"; do case "$a" in */helper/*) cat "$a" >> '
+        f'"{log}.files";; esac; done\nexit 0\n'
+    )
+    sudo.chmod(0o755)
+    helper = sandbox["tmp"] / "fake-helper"
+    helper.write_bytes(b"helper-bytes")
+    bundle = build_bundle(
+        target=target, binary=sandbox["tmp"] / "fake-agent", helper=helper
+    )
+    server = serve(sandbox, target, bundle=bundle.data)
+    try:
+        command = command_for(server, bundle, target) + " --helper"
+        result = run(command, sandbox)
+    finally:
+        server.close()
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = log.read_text()
+    assert "install -m 0755 -o root -g root" in commands
+    assert "spark-pulse-helper-" in commands
+    assert (
+        "systemctl enable --now spark-pulse-actions.socket spark-pulse-helper.socket"
+        in commands
+    )
+    files = Path(str(log) + ".files").read_text()
+    assert f"agent_uid = {os.getuid()}" in files
+    assert "SPARKPULSE_AGENT" not in files and "4294967294" not in files

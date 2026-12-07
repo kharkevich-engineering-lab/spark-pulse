@@ -16,11 +16,11 @@ import { Button, ErrorLine, Field, Input, Modal, Select, Toggle } from "@/ui";
 const TTLS = [
   { seconds: 900, key: "nodes.join.expiry15" },
   { seconds: 3600, key: "nodes.join.expiry60" },
-  { seconds: 86400, key: "nodes.join.expiry1440" },
 ] as const;
 
 export interface JoinNodeDialogProps {
-  onClose: () => void;
+  /** `minted` is whether a command was created: only then is a join to watch for. */
+  onClose: (minted: boolean) => void;
 }
 
 export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
@@ -28,6 +28,8 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
   const [name, setName] = useState("");
   const [ttl, setTtl] = useState<number>(TTLS[1].seconds);
   const [preapproved, setPreapproved] = useState(false);
+  const [sudoers, setSudoers] = useState(true);
+  const [helper, setHelper] = useState(false);
   const [minting, setMinting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [minted, setMinted] = useState<JoinToken | null>(null);
@@ -37,7 +39,7 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
     setMinting(true);
     setError(null);
     try {
-      setMinted(await createJoinToken({ name: name.trim(), ttl_seconds: ttl, preapproved }));
+      setMinted(await createJoinToken({ name: name.trim(), ttl_seconds: ttl, preapproved, sudoers, helper }));
     } catch (e) {
       setError(e instanceof Error ? e.message : t("nodes.join.failed"));
     } finally {
@@ -59,7 +61,7 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
   return (
     <Modal
       open
-      onClose={onClose}
+      onClose={() => onClose(minted !== null)}
       size="md"
       title={t("nodes.join.title")}
       icon={<KeyRound size={20} className="text-blue2" />}
@@ -69,13 +71,13 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
             <Button size="sm" icon={copied ? Check : Copy} onClick={copy}>
               {copied ? t("common.copied") : t("common.copy")}
             </Button>
-            <Button size="sm" variant="primary" onClick={onClose}>
+            <Button size="sm" variant="primary" onClick={() => onClose(true)}>
               {t("nodes.join.done")}
             </Button>
           </>
         ) : (
           <>
-            <Button size="sm" onClick={onClose}>
+            <Button size="sm" onClick={() => onClose(false)}>
               {t("common.cancel")}
             </Button>
             <Button size="sm" variant="primary" loading={minting} disabled={!name.trim()} onClick={create}>
@@ -134,6 +136,20 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
               <p className="text-[13px] leading-snug text-muted">{t("nodes.join.preapprovedHint")}</p>
             </div>
             <Toggle on={preapproved} onChange={setPreapproved} label={t("nodes.join.preapproved")} />
+          </div>
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <p className="text-[13px] font-medium">{t("nodes.join.sudoers")}</p>
+              <p className="text-[13px] leading-snug text-muted">{t("nodes.join.sudoersHint")}</p>
+            </div>
+            <Toggle on={sudoers} onChange={setSudoers} label={t("nodes.join.sudoers")} />
+          </div>
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <p className="text-[13px] font-medium">{t("nodes.join.helper")}</p>
+              <p className="text-[13px] leading-snug text-muted">{t("nodes.join.helperHint")}</p>
+            </div>
+            <Toggle on={helper} onChange={setHelper} label={t("nodes.join.helper")} />
           </div>
           <ErrorLine>{error}</ErrorLine>
         </div>

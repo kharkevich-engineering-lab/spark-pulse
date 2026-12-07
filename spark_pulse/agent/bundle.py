@@ -567,11 +567,15 @@ def build_bundle(
             # The unit the join installer writes (#311), as a template.
             # Imported here because bootstrap imports this module.
             from spark_pulse.agent.bootstrap import (
+                render_helper_templates,
                 render_sudoers_templates,
                 render_unit_template,
             )
 
             _add_bytes(tar, UNIT_TEMPLATE, render_unit_template().encode(), 0o644)
+            if helper_payload is not None:
+                for fname, text in render_helper_templates().items():
+                    _add_bytes(tar, f"helper/{fname}.in", text.encode(), 0o644)
             for kind, text in render_sudoers_templates().items():
                 _add_bytes(tar, f"sudoers/{kind}.in", text.encode(), 0o644)
             _add_bytes(

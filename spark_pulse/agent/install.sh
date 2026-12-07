@@ -44,7 +44,7 @@ usage: SPARK_PULSE_JOIN_TOKEN=<token> sh install.sh
          --pin <ca pin>
          --web http://HOST:PORT
          --bundle-sha256 TARGET=SHA256[,TARGET=SHA256...]
-         [--sudoers]
+         [--sudoers] [--helper]
 EOF
 }
 
@@ -54,6 +54,7 @@ PIN=
 WEB=
 BUNDLE_SHAS=
 SUDOERS=0
+HELPER=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -63,6 +64,7 @@ while [ $# -gt 0 ]; do
         --web) [ $# -ge 2 ] || die "--web needs a value"; WEB=$2; shift 2 ;;
         --bundle-sha256) [ $# -ge 2 ] || die "--bundle-sha256 needs a value"; BUNDLE_SHAS=$2; shift 2 ;;
         --sudoers) SUDOERS=1; shift ;;
+        --helper) HELPER=1; shift ;;
         --token|--token=*) die "the token is read from SPARK_PULSE_JOIN_TOKEN, never from an argument (an argument is visible in ps)" ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; die "unknown option: $1" ;;
@@ -109,6 +111,7 @@ sha256_of() {
 }
 
 AGENT_USER=$(id -un)
+AGENT_GROUP=$(id -gn)
 AGENT_UID=$(id -u)
 AGENT_HOME=${HOME:-}
 [ -n "$AGENT_HOME" ] || die "HOME is not set"
@@ -153,7 +156,8 @@ cleanup() {
     fi
     rm -rf "$WORK"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT TERM
 
 say "fetching the $TARGET agent bundle"
 curl -fsS "$WEB/agent/bundle?platform=$TARGET" -o "$WORK/bundle.tar.gz" || die "could not download the agent bundle from $WEB"
@@ -187,16 +191,25 @@ umask 077
 printf '%s\n' "$SPARK_PULSE_JOIN_TOKEN" >"$WORK/token"
 unset SPARK_PULSE_JOIN_TOKEN
 
-mkdir -p "$IDENTITY"
-chmod 0700 "$IDENTITY"
-say "enrolling with $ENROLL"
-if ! NODE_ID=$("$AGENT" --enroll-only \
-    --control "$CONTROL" \
-    --enroll-target "$ENROLL" \
-    --token-file "$WORK/token" \
-    --pin "$PIN" \
-    --dir "$IDENTITY"); then
-    die "enrolment failed; the token is spent or not valid, and nothing was started"
+# A node that is already enrolled (an earlier run got this far and a later step
+# failed) is not enrolled again: the token is spent, the identity is kept, and
+# the rest of the install is finished.
+if [ -f "$IDENTITY/identity.json" ] && [ -f "$IDENTITY/node.crt" ] && [ -f "$IDENTITY/node.key" ] && [ -f "$IDENTITY/ca.pem" ]; then
+    say "this node is already enrolled; finishing the install"
+    NODE_ID=$(sed -n 's/.*"node_id": *"\([^"]*\)".*/\1/p' "$IDENTITY/identity.json" | head -n 1)
+    NODE_ID=${NODE_ID:-existing}
+else
+    mkdir -p "$IDENTITY"
+    chmod 0700 "$IDENTITY"
+    say "enrolling with $ENROLL"
+    if ! NODE_ID=$("$AGENT" --enroll-only \
+        --control "$CONTROL" \
+        --enroll-target "$ENROLL" \
+        --token-file "$WORK/token" \
+        --pin "$PIN" \
+        --dir "$IDENTITY"); then
+        die "the agent could not enrol (its error is above); nothing was started"
+    fi
 fi
 
 sed \
@@ -217,6 +230,49 @@ if [ "$SUDOERS" -eq 1 ]; then
         sudo install -m 0440 -o root -g root "$staged" "/etc/sudoers.d/spark-pulse-agent-$kind"
         say "installed /etc/sudoers.d/spark-pulse-agent-$kind"
     done
+fi
+
+if [ "$HELPER" -eq 1 ]; then
+    # The privileged helper's units, as the SSH installer writes them (the
+    # bundle carries them rendered with stand-ins for the agent's uid, group
+    # and home). Needs root: every step below goes through sudo.
+    helper_bin="$WORK/unpacked/bin/spark-pulse-helper"
+    [ -f "$helper_bin" ] || die "the agent bundle carries no helper for $TARGET"
+    HELPER_SHA=$(sed -n 's/.*"helper_sha256": *"\([0-9a-f]*\)".*/\1/p' "$WORK/unpacked/BUNDLE.json" | head -n 1)
+    [ -n "$HELPER_SHA" ] || die "the agent bundle names no helper digest"
+    [ "$(sha256_of "$helper_bin")" = "$HELPER_SHA" ] || die "the helper does not match the digest the bundle names"
+    HELPER_VERSION=$(sed -n 's/.*"helper_version": *"\([A-Za-z0-9._+-]*\)".*/\1/p' "$WORK/unpacked/BUNDLE.json" | head -n 1)
+    HELPER_DIR=/usr/local/lib/spark-pulse
+    versioned="spark-pulse-helper-$(printf '%s' "$HELPER_SHA" | cut -c1-12)"
+    mkdir "$WORK/helper"
+    for name in helper.toml spark-pulse-actions.service spark-pulse-actions.socket spark-pulse-helper.service spark-pulse-helper.socket; do
+        [ -f "$WORK/unpacked/helper/$name.in" ] || die "the agent bundle is missing helper/$name.in"
+        sed \
+            -e "s|4294967294|$AGENT_UID|g" \
+            -e "s|SPARKPULSE_AGENT_GROUP|$AGENT_GROUP|g" \
+            -e "s|/SPARKPULSE_AGENT_HOME|$AGENT_HOME|g" \
+            "$WORK/unpacked/helper/$name.in" >"$WORK/helper/$name"
+    done
+    if [ -n "$HELPER_VERSION" ]; then
+        printf '%s\n' "$HELPER_VERSION" >"$WORK/helper/helper.version"
+    fi
+    sudo install -d -m 0755 -o root -g root "$HELPER_DIR" /etc/spark-pulse
+    sudo install -m 0755 -o root -g root "$helper_bin" "$HELPER_DIR/$versioned"
+    sudo ln -sfn "$versioned" "$HELPER_DIR/spark-pulse-helper.new"
+    sudo mv -T "$HELPER_DIR/spark-pulse-helper.new" "$HELPER_DIR/spark-pulse-helper"
+    sudo install -m 0644 -o root -g root "$WORK/helper/helper.toml" /etc/spark-pulse/helper.toml
+    if [ -f "$WORK/helper/helper.version" ]; then
+        sudo install -m 0644 -o root -g root "$WORK/helper/helper.version" /etc/spark-pulse/helper.version
+    fi
+    for unit in spark-pulse-actions.service spark-pulse-actions.socket spark-pulse-helper.service spark-pulse-helper.socket; do
+        sudo install -m 0644 -o root -g root "$WORK/helper/$unit" "/etc/systemd/system/$unit"
+    done
+    sudo install -d -m 0755 -o root -g root /var/lib/spark-pulse
+    sudo install -d -m 0700 -o "$AGENT_USER" -g "$AGENT_GROUP" /var/lib/spark-pulse/helper-stage
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now spark-pulse-actions.socket spark-pulse-helper.socket
+    sudo systemctl try-restart spark-pulse-actions.socket spark-pulse-helper.socket spark-pulse-actions.service spark-pulse-helper.service
+    say "installed the privileged helper"
 fi
 
 XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$AGENT_UID}

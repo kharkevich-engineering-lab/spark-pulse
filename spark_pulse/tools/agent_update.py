@@ -796,8 +796,7 @@ def stale_peers() -> list[Any]:
     if current is None:
         return []
     stale: list[Any] = []
-    # inert-control: the control row is skipped outright, inert or not.
-    for node in node_registry.list_nodes():
+    for node in node_registry.admitted_nodes():
         if node.is_control_plane:
             continue
         connection = current.hub.get(node.id)
@@ -819,7 +818,7 @@ def _connected_peers() -> list[Any]:
         return []
     return [
         node
-        for node in node_registry.list_nodes()
+        for node in node_registry.admitted_nodes()
         if not node.is_control_plane and current.hub.get(node.id) is not None
     ]
 

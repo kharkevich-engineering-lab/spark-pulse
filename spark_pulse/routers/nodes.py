@@ -189,7 +189,7 @@ def discover(timeout: float = Query(3.0, ge=0.1, le=15.0)):
     ever run Spark Pulse. ``registered`` marks the peers already in the
     registry so the UI does not offer to add them twice.
     """
-    # inert-control: only marks addresses already registered; own addresses
+    # registry-all: only marks addresses already registered; own addresses
     # are filtered separately below when the control agent is off.
     nodes = tools.node_registry.list_nodes()
     known = {node.address for node in nodes}
@@ -270,24 +270,19 @@ def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
             status_code=400,
             detail=f"ttl_seconds must be {JOIN_TTL_MIN} to {JOIN_TTL_MAX}",
         )
-    preapproved = body.get("preapproved", False)
-    if not isinstance(preapproved, bool):
-        raise HTTPException(status_code=400, detail="preapproved is true or false")
+    flags: dict[str, bool] = {}
+    for key in ("preapproved", "sudoers", "helper"):
+        value = body.get(key, False)
+        if not isinstance(value, bool):
+            raise HTTPException(status_code=400, detail=f"{key} is true or false")
+        flags[key] = value
+    preapproved = flags["preapproved"]
 
     server = runtime.server
+    # Everything the command needs but the token is worked out first: a failure
+    # here costs nothing, where one after minting would leave a live credential
+    # nobody was given.
     host = _control_address() or (request.url.hostname or "")
-    secret = server.mint_token(name, ttl=ttl, preapproved=preapproved, join=True)
-    token = agent_join.format_token(server.trust_bundle_pin, secret)
-    try:
-        asyncio.run_coroutine_threadsafe(
-            server.hold_enrollment(ttl), runtime.loop
-        ).result(timeout=15)
-    except Exception as exc:  # noqa: BLE001 - the token is useless without it
-        server.revoke_token(secret)
-        logger.exception("could not open the enrolment listener for a join")
-        raise HTTPException(
-            status_code=503, detail="the enrolment listener could not be opened"
-        ) from exc
     bundles = agent_join.bundle_hashes()
     warning = None
     if not bundles:
@@ -301,14 +296,28 @@ def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
             "refuse it. Restart the control plane, or run the command with an "
             "address it lists"
         )
-    command = agent_join.join_command(
-        web_url=f"http://{host}:{config.webui_port}",
-        token=token,
-        control=f"{host}:{server.session_port}",
-        enroll_targets=f"{host}:{server.enrollment_port}",
-        ca_pin=server.trust_bundle_pin,
-        bundles=bundles,
-    )
+    secret = server.mint_token(name, ttl=ttl, preapproved=preapproved, join=True)
+    try:
+        token = agent_join.format_token(server.trust_bundle_pin, secret)
+        asyncio.run_coroutine_threadsafe(
+            server.hold_enrollment(ttl), runtime.loop
+        ).result(timeout=15)
+        command = agent_join.join_command(
+            web_url=f"http://{host}:{config.webui_port}",
+            token=token,
+            control=f"{host}:{server.session_port}",
+            enroll_targets=f"{host}:{server.enrollment_port}",
+            ca_pin=server.trust_bundle_pin,
+            bundles=bundles,
+            sudoers=flags["sudoers"],
+            helper=flags["helper"],
+        )
+    except Exception as exc:  # noqa: BLE001 - the token is useless without it
+        server.revoke_token(secret)
+        logger.exception("could not prepare a join token")
+        raise HTTPException(
+            status_code=503, detail="the join command could not be prepared"
+        ) from exc
     from spark_pulse.tools import is_simulation
 
     if is_simulation() and name.startswith("sim-"):
@@ -334,7 +343,8 @@ def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
 @router.get("")
 def list_nodes():
     """Every registered node, control plane first."""
-    # inert-control: _node_payload reports it as not connected, not schedulable.
+    # registry-all: the listing; _node_payload reports an inert control row
+    # and an awaiting node as what they are (not connected, not schedulable).
     return [_node_payload(node) for node in tools.node_registry.list_nodes()]
 
 

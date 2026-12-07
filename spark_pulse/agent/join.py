@@ -22,7 +22,7 @@ import logging
 import shlex
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from spark_pulse.agent import bundle as agent_bundle
 from spark_pulse.agent.enrollment import EnrollmentLedger, LedgerEntry
@@ -80,7 +80,8 @@ def peer_address(peer: str) -> str:
     if kind == "ipv4":
         return rest.rpartition(":")[0]
     if kind == "ipv6":
-        host = rest.rpartition(":")[0]
+        # gRPC percent-encodes the peer string (``ipv6:%5Bfe80::1%5D:4242``).
+        host = unquote(rest).rpartition(":")[0]
         return host.strip("[]")
     return ""
 
@@ -204,6 +205,8 @@ def join_command(
     enroll_targets: str,
     ca_pin: str,
     bundles: dict[str, str],
+    sudoers: bool = False,
+    helper: bool = False,
 ) -> str:
     """The one line an operator pastes on the new node.
 
@@ -229,6 +232,8 @@ def join_command(
             f" --pin {shlex.quote(ca_pin)}"
             f" --web {shlex.quote(base)}"
             + (f" --bundle-sha256 {shlex.quote(hashes)}" if hashes else "")
+            + (" --sudoers" if sudoers else "")
+            + (" --helper" if helper else "")
         ),
     ]
     return " && ".join(parts)

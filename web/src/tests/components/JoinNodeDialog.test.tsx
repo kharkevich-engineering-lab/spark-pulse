@@ -35,11 +35,11 @@ describe("JoinNodeDialog", () => {
     render(<JoinNodeDialog onClose={() => {}} />);
 
     await user.type(screen.getByLabelText("Name"), " spark-03 ");
-    await user.selectOptions(screen.getByLabelText("Valid for"), "86400");
+    await user.selectOptions(screen.getByLabelText("Valid for"), "900");
     await user.click(screen.getByRole("switch", { name: "Admit on arrival" }));
     await user.click(screen.getByRole("button", { name: "Create command" }));
 
-    expect(createJoinToken).toHaveBeenCalledWith({ name: "spark-03", ttl_seconds: 86400, preapproved: true });
+    expect(createJoinToken).toHaveBeenCalledWith({ name: "spark-03", ttl_seconds: 900, preapproved: true, sudoers: true, helper: false });
     expect(await screen.findByTestId("join-command")).toHaveTextContent("SPARK_PULSE_JOIN_TOKEN=sp-join-v1.PIN.SECRET");
     // Held in state only: nothing is written to browser storage.
     expect(JSON.stringify({ ...localStorage })).not.toContain("SECRET");

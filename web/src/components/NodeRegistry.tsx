@@ -1190,9 +1190,9 @@ export default function NodeRegistry({
 
       {showJoin && (
         <JoinNodeDialog
-          onClose={() => {
+          onClose={(minted) => {
             setShowJoin(false);
-            setWatchingJoin(true);
+            if (minted) setWatchingJoin(true);
             reload();
           }}
         />

@@ -45,7 +45,9 @@ def names(bundle) -> list[str]:
 
 def members(bundle) -> list[str]:
     """The agent, the helper and the manifest: not the join templates."""
-    return [n for n in names(bundle) if not n.startswith(("sudoers/", "units/"))]
+    return [
+        n for n in names(bundle) if not n.startswith(("sudoers/", "units/", "helper/"))
+    ]
 
 
 def manifest(bundle) -> dict:
@@ -382,6 +384,33 @@ def test_a_bundle_carries_the_helper_and_records_its_digest(fake_binaries):
     assert recorded["helper_protocol"] == 1
 
 
+def test_the_helper_templates_substituted_are_the_ssh_installers_files(
+    fake_binaries,
+):
+    """``--helper`` writes what ``install-helper`` writes for the same agent."""
+    from spark_pulse.agent import bootstrap
+
+    (fake_binaries / "spark-pulse-helper-aarch64-unknown-linux-gnu").write_bytes(b"h")
+    bundle = build_bundle(target="aarch64-unknown-linux-musl")
+    expected = {
+        "helper.toml": bootstrap.render_helper_config(1001),
+        **bootstrap.render_helper_units(1001, "spark", "/home/spark"),
+    }
+    assert set(expected) == {
+        n.removeprefix("helper/").removesuffix(".in")
+        for n in names(bundle)
+        if n.startswith("helper/")
+    }
+    for fname, want in expected.items():
+        text = read_member(bundle, f"helper/{fname}.in")
+        got = (
+            text.replace(str(bootstrap.HELPER_SENTINEL_UID), "1001")
+            .replace(bootstrap.HELPER_SENTINEL_GROUP, "spark")
+            .replace(bootstrap.HELPER_SENTINEL_HOME, "/home/spark")
+        )
+        assert got == want, fname
+
+
 def test_a_release_with_no_helper_still_builds(fake_binaries):
     bundle = build_bundle(target="x86_64-unknown-linux-musl")
     assert members(bundle) == ["BUNDLE.json", "bin/spark-pulse-agent"]
@@ -497,7 +526,7 @@ def test_a_signed_helper_brings_its_signature_and_certificate(fake_binaries):
     (fake_binaries / f"{base}.cert").write_bytes(b"C" * 100)
     (fake_binaries / f"{base}.version").write_text("1.2.3")
     bundle = build_bundle(target="aarch64-unknown-linux-musl")
-    assert names(bundle) == [
+    assert members(bundle) == [
         "BUNDLE.json",
         "bin/spark-pulse-agent",
         "bin/spark-pulse-helper",
@@ -574,7 +603,7 @@ def test_a_signature_that_does_not_match_the_payload_fails_the_build(fake_binari
     # By default the agent still ships: the helper is left out, with the reason.
     bundle = build_bundle(target="aarch64-unknown-linux-musl", roots=roots)
     assert "bad_signature" in bundle.helper_error
-    assert names(bundle) == ["BUNDLE.json", "bin/spark-pulse-agent"]
+    assert members(bundle) == ["BUNDLE.json", "bin/spark-pulse-agent"]
 
 
 def test_without_roots_nothing_is_verified_at_build(fake_binaries):

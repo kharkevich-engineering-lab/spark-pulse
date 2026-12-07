@@ -673,6 +673,19 @@ class EnrollmentLedger:
                 if not g.used_at and now < g.expires_at
             )
 
+    def longest_live_ttl(self, *, now: float | None = None) -> float:
+        """Seconds until the last live token expires; zero when none is live."""
+        now = now if now is not None else time.time()
+        with self._lock:
+            return max(
+                (
+                    g.expires_at - now
+                    for g in self._state.tokens.values()
+                    if not g.used_at and now < g.expires_at
+                ),
+                default=0.0,
+            )
+
     def deny(self, node_id: str, reason: str) -> None:
         """Mark a node denied. Takes effect on its next connection."""
         with self._lock:

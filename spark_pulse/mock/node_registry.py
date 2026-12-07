@@ -21,6 +21,7 @@ from spark_pulse.tools.node_registry import (  # noqa: F401 — re-exported shap
     NODE_STATES,
     Finding,
     NodeRecord,
+    admitted_of,
     is_inert_control,
     mint_node_id,
     registry_path,
@@ -33,6 +34,8 @@ __all__ = [
     "Finding",
     "NodeRecord",
     "add_node",
+    "admitted_nodes",
+    "admitted_of",
     "register_joined",
     "diagnose",
     "get_node",
@@ -158,6 +161,11 @@ def _sorted(nodes: Iterable[NodeRecord]) -> list[NodeRecord]:
 def list_nodes() -> list[NodeRecord]:
     """Mock: every node, control plane first."""
     return _sorted(_nodes)
+
+
+def admitted_nodes() -> list[NodeRecord]:
+    """Mock: the admitted, real nodes."""
+    return admitted_of(list_nodes())
 
 
 def schedulable_nodes() -> list[NodeRecord]:

@@ -59,6 +59,8 @@ __all__ = [
     "Finding",
     "NodeRecord",
     "add_node",
+    "admitted_nodes",
+    "admitted_of",
     "diagnose",
     "get_node",
     "list_nodes",
@@ -616,6 +618,23 @@ def is_inert_control(node: Any) -> bool:
     return bool(getattr(node, "is_control_plane", False)) and not (
         config.control_agent_enabled
     )
+
+
+def admitted_of(records: Iterable[NodeRecord]) -> list[NodeRecord]:
+    """The records that are real, admitted nodes. Pure: one snapshot, one rule.
+
+    Not an inert control row (#279) and not a node still awaiting approval
+    (#282): neither is asked anything, counted, sized or offered. Whether a run
+    may land on a node is the narrower :func:`schedulable_of`. A reader of the
+    registry either goes through one of the two or says why it may see every
+    row (``# registry-all: <why>``; ``tests/test_no_stale_control_consumers.py``).
+    """
+    return [n for n in records if n.state != AWAITING and not is_inert_control(n)]
+
+
+def admitted_nodes() -> list[NodeRecord]:
+    """The registered nodes that are admitted and real (:func:`admitted_of`)."""
+    return admitted_of(list_nodes())
 
 
 def schedulable_of(records: Iterable[NodeRecord]) -> list[NodeRecord]:

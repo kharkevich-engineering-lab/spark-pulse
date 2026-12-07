@@ -1395,6 +1395,10 @@ export interface JoinTokenRequest {
   name: string;
   ttl_seconds: number;
   preapproved: boolean;
+  /** Add `--sudoers` to the command, as the SSH onboarding offers. */
+  sudoers: boolean;
+  /** Add `--helper`: install the privileged helper (needs sudo on the node). */
+  helper: boolean;
 }
 
 /** A join token and the command that carries it. The token is in `command`

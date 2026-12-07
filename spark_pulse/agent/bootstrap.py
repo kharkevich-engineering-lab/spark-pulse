@@ -110,6 +110,7 @@ __all__ = [
     "render_sudoers",
     "render_unit",
     "render_unit_template",
+    "render_helper_templates",
     "render_sudoers_templates",
     "SUDOERS_SENTINEL_USER",
     "substitute_unit_template",
@@ -416,6 +417,28 @@ WantedBy={paths.wanted_by}
 #: replaced by the installer script with a fixed ``sed``; none is ever a value
 #: the node did not measure or the operator's command did not carry.
 UNIT_PLACEHOLDERS = ("@AGENT_USER@", "@AGENT_UID@", "@AGENT_HOME@", "@CONTROL@")
+
+
+#: Stand-ins for the agent's uid, primary group and home in the helper
+#: templates a join bundle carries (#311); the script replaces them with
+#: ``sed`` and a test holds the result equal to ``render_helper_units``.
+HELPER_SENTINEL_UID = 4294967294
+HELPER_SENTINEL_GROUP = "SPARKPULSE_AGENT_GROUP"
+HELPER_SENTINEL_HOME = "/SPARKPULSE_AGENT_HOME"
+
+
+def render_helper_templates() -> dict[str, str]:
+    """``helper.toml`` and the helper's four units, for the sentinel agent.
+
+    From :func:`render_helper_units` and :func:`render_helper_config`, so the
+    join script installs what the SSH installer installs.
+    """
+    return {
+        "helper.toml": render_helper_config(HELPER_SENTINEL_UID),
+        **render_helper_units(
+            HELPER_SENTINEL_UID, HELPER_SENTINEL_GROUP, HELPER_SENTINEL_HOME
+        ),
+    }
 
 
 def render_unit_template() -> str:
