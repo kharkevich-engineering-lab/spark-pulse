@@ -2,8 +2,17 @@
 //!
 //! The agent is a static musl binary and cannot `dlopen` the driver's
 //! glibc-linked `libnvidia-ml.so.1`, so NVML and the root services live here.
-//! This crate is the place later work lands; today every subcommand is a stub
-//! that says so.
+//! `serve` and `actions` are the two root services (#248): a typed protocol over
+//! a unix socket, a closed catalogue of actions, and nothing a caller can use to
+//! name a path or a command. `gpu-sensor` is still a stub.
+
+pub mod catalogue;
+pub mod client;
+pub mod config;
+pub mod proto;
+pub mod server;
+
+use proto::Unit;
 
 /// The spark-pulse version this binary was built as.
 pub const VERSION: &str = env!("SPARK_PULSE_VERSION");
@@ -17,6 +26,8 @@ pub fn version_line() -> String {
     format!("spark-pulse-helper {VERSION}")
 }
 
+const USAGE: &str = "usage: spark-pulse-helper --version | serve | actions | list-actions --json | dry-run <name> | hello <socket> | gpu-sensor";
+
 /// Run one invocation; returns the process exit code.
 pub fn run(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
@@ -24,18 +35,205 @@ pub fn run(args: &[String]) -> i32 {
             println!("{}", version_line());
             0
         }
-        Some(sub @ ("serve" | "actions" | "gpu-sensor")) => {
+        Some("serve") => serve(Unit::Serve),
+        Some("actions") => serve(Unit::Actions),
+        Some("list-actions") => list_actions(args.get(1).map(String::as_str) == Some("--json")),
+        Some("dry-run") => match args.get(1) {
+            Some(name) => dry_run(name, &catalogue::registry(), &catalogue::Env::default()),
+            None => usage(),
+        },
+        Some("hello") => match args.get(1) {
+            Some(socket) => hello(socket),
+            None => usage(),
+        },
+        Some(sub @ "gpu-sensor") => {
             eprintln!("spark-pulse-helper: `{sub}` is not implemented yet");
             2
         }
         Some(other) => {
             eprintln!("spark-pulse-helper: unknown argument {other:?}");
-            eprintln!("usage: spark-pulse-helper --version | serve | actions | gpu-sensor");
-            2
+            usage()
         }
-        None => {
-            eprintln!("usage: spark-pulse-helper --version | serve | actions | gpu-sensor");
-            2
+        None => usage(),
+    }
+}
+
+fn usage() -> i32 {
+    eprintln!("{USAGE}");
+    2
+}
+
+fn serve(unit: Unit) -> i32 {
+    let config = match config::load(&config::config_path()) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("spark-pulse-helper: {e}");
+            return 2;
+        }
+    };
+    // Under systemd the `.socket` unit owns the socket and hands it over.
+    if std::env::var_os("LISTEN_FDS").is_some() {
+        return match server::Server::from_activation(
+            unit,
+            config.agent_uid,
+            catalogue::Env::default(),
+        ) {
+            Ok(s) => {
+                eprintln!(
+                    "spark-pulse-helper: {} serving the activated socket",
+                    unit.as_str_name()
+                );
+                s.run();
+                0
+            }
+            Err(e) => {
+                eprintln!("spark-pulse-helper: {e}");
+                1
+            }
+        };
+    }
+    let dir = match std::env::var_os(server::RUNTIME_DIR_ENV) {
+        Some(d) if !d.is_empty() && config::overrides_allowed() => std::path::PathBuf::from(d),
+        _ => server::default_runtime_dir(unit),
+    };
+    match server::Server::bind(unit, &dir, config.agent_uid, catalogue::Env::default()) {
+        Ok(s) => {
+            eprintln!(
+                "spark-pulse-helper: {} listening on {}",
+                unit.as_str_name(),
+                s.socket_path()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default()
+            );
+            s.run();
+            0
+        }
+        Err(e) => {
+            eprintln!("spark-pulse-helper: cannot bind: {e}");
+            1
+        }
+    }
+}
+
+/// `s` as a JSON string literal: `"`, `\\` and control characters escaped, and
+/// anything non-ASCII as `\uXXXX` (a surrogate pair above the BMP), so the
+/// output is valid whatever a declaration contains.
+pub fn json_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (' '..='~').contains(&c) => out.push(c),
+            c => {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{:04x}", unit));
+                }
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The registry as JSON: the declaration of every action, from the proto.
+pub fn registry_json() -> String {
+    let list = |items: &[&str]| {
+        items
+            .iter()
+            .map(|i| json_string(i))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let timeouts: Vec<_> = catalogue::registry()
+        .iter()
+        .map(|r| (r.name, r.timeout.as_secs()))
+        .collect();
+    let rows: Vec<String> = catalogue::SPECS
+        .iter()
+        .map(|s| {
+            let unit = Unit::try_from(s.unit).map(|u| u.as_str_name()).unwrap_or("?");
+            let registered = timeouts.iter().find(|(n, _)| *n == s.name);
+            format!(
+                "{{\"name\":{},\"capability\":{},\"unit\":{},\"capabilities\":[{}],\"write_paths\":[{}],\"disruptive\":{},\"registered\":{},\"timeout_seconds\":{}}}",
+                json_string(s.name),
+                json_string(s.capability),
+                json_string(unit),
+                list(s.capabilities),
+                list(s.write_paths),
+                s.disruptive,
+                registered.is_some(),
+                registered.map(|(_, t)| t.to_string()).unwrap_or_else(|| "null".into()),
+            )
+        })
+        .collect();
+    format!("[{}]", rows.join(","))
+}
+
+fn list_actions(json: bool) -> i32 {
+    if !json {
+        return usage();
+    }
+    println!("{}", registry_json());
+    0
+}
+
+/// Run `validate` on the action's sample and then its `dry_run`. The sandbox
+/// harness runs this under the action's own unit properties, so an action that
+/// needs something its unit does not grant fails here.
+pub fn dry_run(name: &str, registry: &[catalogue::Registered], env: &catalogue::Env) -> i32 {
+    let Some(action) = registry.iter().find(|r| r.name == name) else {
+        eprintln!("spark-pulse-helper: no registered action {name:?}");
+        return 2;
+    };
+    match (action.dry_run_sample)(env) {
+        Ok(()) => {
+            println!("{name}: dry run ok");
+            0
+        }
+        Err(e) => {
+            eprintln!("{name}: dry run failed: {e}");
+            1
+        }
+    }
+}
+
+fn hello(socket: &str) -> i32 {
+    let request = proto::HelperRequest {
+        id: 1,
+        action: Some(proto::helper_request::Action::Hello(proto::Hello {})),
+    };
+    match client::call(std::path::Path::new(socket), &request) {
+        Ok(Some(reply)) => match reply.outcome {
+            Some(proto::helper_reply::Outcome::Hello(h)) => {
+                println!(
+                    "unit={} version={} protocol={} capabilities={}",
+                    Unit::try_from(h.unit)
+                        .map(|u| u.as_str_name())
+                        .unwrap_or("?"),
+                    h.helper_version,
+                    h.protocol_version,
+                    h.capabilities.join(",")
+                );
+                0
+            }
+            other => {
+                eprintln!("spark-pulse-helper: unexpected reply {other:?}");
+                1
+            }
+        },
+        Ok(None) => {
+            eprintln!("spark-pulse-helper: the helper closed the connection");
+            1
+        }
+        Err(e) => {
+            eprintln!("spark-pulse-helper: {e}");
+            1
         }
     }
 }
