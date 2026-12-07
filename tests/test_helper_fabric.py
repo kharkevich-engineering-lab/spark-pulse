@@ -166,3 +166,97 @@ def test_the_ports_it_finds_are_the_bound_nodes_not_the_requests_profile(tmp_pat
     with pytest.raises(helper.HelperRefused) as refused:
         configure(service())
     assert "not behind an RDMA device" in refused.value.detail
+
+
+# ── The wait is derived from the Rust side's numbers ──────────────────────────
+
+
+def _rust_number(path: str, pattern: str) -> float:
+    import re
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parent.parent / path).read_text()
+    match = re.search(pattern, text, re.S)
+    assert match, f"{pattern!r} not found in {path}"
+    return float(match.group(1))
+
+
+def test_the_fabric_wait_is_held_in_step_with_the_rust_timeouts():
+    from spark_pulse.agent import sync_service
+
+    assert sync_service.FABRIC_ACTION_SECONDS == _rust_number(
+        "helper/src/catalogue.rs",
+        r"impl Action for ConfigureFabricPort \{.*?const TIMEOUT: Duration = "
+        r"Duration::from_secs\((\d+)\)",
+    )
+    assert sync_service.FABRIC_CLIENT_MARGIN_SECONDS == _rust_number(
+        "helper/src/client.rs", r"const MARGIN: Duration = Duration::from_secs\((\d+)\)"
+    )
+    assert sync_service.FABRIC_READBACK_SECONDS == _rust_number(
+        "agent/src/executor/fabric.rs",
+        r"const READBACK_TIMEOUT: Duration = Duration::from_secs\((\d+)\)",
+    )
+
+
+def test_the_fabric_wait_covers_every_port_validated_changed_and_read_back():
+    from spark_pulse.agent.sync_service import (
+        FABRIC_ACTION_SECONDS,
+        FABRIC_CLIENT_MARGIN_SECONDS,
+        FABRIC_READBACK_SECONDS,
+        fabric_timeout,
+    )
+
+    per_call = FABRIC_ACTION_SECONDS + FABRIC_CLIENT_MARGIN_SECONDS
+    four = fabric_timeout(4, 4)
+    assert four >= 4 * 2 * per_call + 8 * FABRIC_READBACK_SECONDS
+    # More ports never shorten it, and it is never below the old flat budget.
+    assert fabric_timeout(1, 0) <= fabric_timeout(2, 0) <= four
+    assert fabric_timeout(0, 0) >= 120.0
+
+
+def test_the_wait_the_service_hands_the_hub_is_the_derived_one(monkeypatch):
+    import asyncio
+
+    from spark_pulse.agent import sync_service
+
+    seen = {}
+
+    class Ops:
+        timeout = None
+
+        async def configure_fabric(self, interfaces, peers, timeout=None):
+            seen["hub"] = timeout
+            return "result"
+
+    service = sync_service.AgentNodeService.__new__(sync_service.AgentNodeService)
+    service.ops = Ops()
+    service.label = "x"
+
+    def run(coro, *, timeout=None):
+        seen["future"] = timeout
+        return asyncio.run(coro)
+
+    monkeypatch.setattr(service, "_run", run)
+    ports = [("a", "n", "10.0.0.1/24", 9000)] * 4
+    peers = [("a", "10.0.0.2")] * 4
+    assert service.configure_fabric(ports, peers) == "result"
+    expected = sync_service.fabric_timeout(4, 4)
+    assert seen == {"hub": expected, "future": expected}
+
+
+def test_a_node_whose_unit_is_stopped_is_not_delivered_to_not_refused():
+    from spark_pulse.agent.errors import NodeOperationError
+
+    svc = service()
+    svc.set_helper_unit("ACTIONS", "STOPPED")
+    with pytest.raises(helper.HelperUnavailable):
+        configure(svc)
+    svc.set_helper_unit("ACTIONS", "REFUSED")
+    with pytest.raises(helper.HelperUnavailable):
+        configure(svc)
+    # The agent's own kinds: a connect that failed versus a hang-up.
+    stopped = service()
+    stopped.set_helper_unit("ACTIONS", "STOPPED")
+    with pytest.raises(NodeOperationError) as raised:
+        stopped.invoke_helper(helper_pb2.ACTIONS, b"")
+    assert raised.value.error_type == "HelperNotDelivered"

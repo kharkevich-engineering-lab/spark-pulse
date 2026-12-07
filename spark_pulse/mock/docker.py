@@ -868,7 +868,7 @@ class MockDockerService(DockerService):
                 return reply.fabric_port
 
             def never_reached(exc: NodeOperationError) -> bool:
-                return exc.error_type == "HelperUnavailable"
+                return exc.error_type == "HelperNotDelivered"
 
             via = "helper"
             try:
@@ -877,7 +877,9 @@ class MockDockerService(DockerService):
                 for netdev, _name, cidr, mtu in interfaces:
                     call(netdev, cidr, mtu, True)
             except NodeOperationError as exc:
-                if not never_reached(exc):
+                # Only the helper saying no is final: a check changes nothing,
+                # so any other failure of it just means it is not used.
+                if exc.error_type == "HelperRefused":
                     raise
                 via = "sudo"
             if via == "helper":
@@ -1003,7 +1005,9 @@ class MockDockerService(DockerService):
         if state != "RUNNING":
             raise NodeOperationError(
                 self.address or "simulated",
-                "HelperUnavailable",
+                # A refusing unit hangs up on a connection that was made; every
+                # other state is a connect that failed.
+                "HelperUnavailable" if state == "REFUSED" else "HelperNotDelivered",
                 (
                     f"{state}: {detail}"
                     if (detail := self._helper_detail(name, state))

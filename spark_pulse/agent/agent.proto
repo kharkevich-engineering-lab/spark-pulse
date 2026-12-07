@@ -1004,9 +1004,11 @@ message NodeFacts {
 // action never needs an agent release. Authority is the helper's.
 
 // Send one encoded `sparkpulse.helper.v1.HelperRequest` to a unit's socket.
-// Opaque to the agent. An unreachable unit answers `CommandFailure{type:
-// "HelperUnavailable", message: "<state>: <detail>"}`; one that took the request
-// and did not answer in time answers `HelperTimeout`: the outcome is unknown.
+// Opaque to the agent. A unit the connect to which failed answers
+// `CommandFailure{type: "HelperNotDelivered", message: "<state>: <detail>"}`: the
+// request never reached it. One that took the connection and closed it with no
+// reply answers `HelperUnavailable`, and one that took the request and did not
+// answer in time answers `HelperTimeout`: for both the outcome is unknown.
 message InvokeHelper {
   sparkpulse.helper.v1.Unit unit = 1;
   bytes request = 2;

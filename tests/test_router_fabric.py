@@ -531,8 +531,9 @@ class TestHelperPath:
             monkeypatch, replace(profiles.SPARK_WITH_HELPER, rdma_ports=())
         )
         report = await self.apply(client)
-        assert report["applied"] and not report["verified"]
-        assert report["via"] == "helper"
+        # Refused in validation: nothing was changed.
+        assert not report["applied"] and not report["verified"]
+        assert report["via"] == "helper" and report["changed"] == []
         assert any("not behind an RDMA device" in e for e in report["errors"])
         assert "pinned" not in report
         # Refused in validation: no second port tried, nothing done over sudo.
@@ -639,10 +640,50 @@ class TestHelperPath:
             if not helper_pb2.HelperRequest.FromString(
                 request
             ).configure_fabric_port.validate_only:
-                raise NodeOperationError("x", "HelperUnavailable", "STOPPED: gone")
+                raise NodeOperationError("x", "HelperNotDelivered", "STOPPED: gone")
             return real(unit, request, timeout)
 
         monkeypatch.setattr(service, "invoke_helper", refused_to_connect)
         report = await self.apply(client)
         assert report["via"] == "sudo" and report["verified"]
         assert report["changed"] == []
+
+    async def test_a_transport_failure_while_validating_falls_back_to_sudo(
+        self, client, running, monkeypatch
+    ):
+        from spark_pulse.agent.errors import NodeOperationError
+        from spark_pulse.mock import profiles
+
+        connect(running, PEER_ID, facts())
+        service = self.serve(monkeypatch, profiles.SPARK_WITH_HELPER)
+
+        def lost(unit, request, timeout=None):
+            raise NodeOperationError("x", "HelperTimeout", "no reply")
+
+        monkeypatch.setattr(service, "invoke_helper", lost)
+        report = await self.apply(client)
+        # A check changes nothing, so only the helper saying no is final.
+        assert report["via"] == "sudo" and report["verified"], report
+
+    async def test_no_answer_in_time_says_the_agent_may_still_be_applying(
+        self, client, running, monkeypatch
+    ):
+        import importlib
+
+        from spark_pulse.agent.errors import NodeUnreachable, UnreachableReason
+
+        connect(running, PEER_ID, facts())
+        node_service = importlib.import_module("spark_pulse.tools.node_service")
+
+        class Slow:
+            def configure_fabric(self, interfaces, peers):
+                raise NodeUnreachable(
+                    PEER_ID, UnreachableReason.TIMED_OUT, "no result within 120s"
+                )
+
+        monkeypatch.setattr(node_service, "service_for", lambda node, **_: Slow())
+        report = await self.apply(client)
+        assert report["applied"] and not report["verified"]
+        (error,) = report["errors"]
+        assert "may still be applying" in error
+        assert "before applying again" in error

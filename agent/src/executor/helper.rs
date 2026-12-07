@@ -54,17 +54,15 @@ pub use spark_pulse_helper::INSTALLED_BINARY;
 /// `spark_pulse/tools/helper.py`.
 pub const UNAVAILABLE: &str = "HelperUnavailable";
 
-/// How an `invoke` error begins when the unit took the connection and closed it
-/// with no reply. That is the peer check refusing, but it is also what a helper
-/// that died mid-request looks like, so it is not proof the request was not read.
-const CLOSED_PREFIX: &str = "REFUSED: the helper closed the connection";
+/// The request was never delivered: the connect (or the write of the frame)
+/// failed, so the helper cannot have acted on it. It is the one kind a caller
+/// may answer by doing the work another way; everything else (`HelperTimeout`,
+/// a close with no reply, an answer that is not one) leaves open that it did.
+pub const NOT_DELIVERED: &str = "HelperNotDelivered";
 
-/// Did this `invoke` error prove the request never reached the helper (the
-/// connect, or the write of the frame, failed)? Only then may a caller go and do
-/// the work another way: a timeout, a close with no reply or an undecodable
-/// answer all leave open that the helper acted.
+/// Did this `invoke` error prove the request never reached the helper?
 pub fn never_reached(error: &OpError) -> bool {
-    error.kind == UNAVAILABLE && !error.message.starts_with(CLOSED_PREFIX)
+    error.kind == NOT_DELIVERED
 }
 pub const TIMEOUT: &str = "HelperTimeout";
 pub const PROTOCOL: &str = "HelperProtocolError";
@@ -322,7 +320,7 @@ pub fn invoke(paths: &Paths, req: &InvokeHelper) -> Result<HelperAnswer, OpError
     let unavailable = |e: &std::io::Error| {
         let why = classify(e, socket, &paths.binary);
         OpError::new(
-            UNAVAILABLE,
+            NOT_DELIVERED,
             format!("{}: {}", why.state.as_str_name(), why.detail),
         )
     };
@@ -590,6 +588,28 @@ mod tests {
     }
 
     #[test]
+    fn only_a_failed_connect_is_proof_the_request_never_reached_the_helper() {
+        // Nobody listens: the real error `invoke` builds for it.
+        let f = fixture();
+        let error = invoke(&f.paths, &invoke_of(hp::Unit::Actions, hello_bytes())).unwrap_err();
+        assert_eq!(error.kind, NOT_DELIVERED);
+        assert!(never_reached(&error), "{error:?}");
+        // A socket nobody accepts on (bound, then dropped) is a failed connect too.
+        drop(UnixListener::bind(&f.paths.serve).unwrap());
+        let stale = invoke(&f.paths, &invoke_of(hp::Unit::Serve, hello_bytes())).unwrap_err();
+        assert!(never_reached(&stale), "{stale:?}");
+        // The unit took the connection and hung up: it may have been mid-request.
+        f.listen(hp::Unit::Actions, Behaviour::Close);
+        let closed = invoke(&f.paths, &invoke_of(hp::Unit::Actions, hello_bytes())).unwrap_err();
+        assert_eq!(closed.kind, UNAVAILABLE);
+        assert!(!never_reached(&closed), "{closed:?}");
+        // The kinds that say the outcome is unknown are never proof.
+        for kind in [TIMEOUT, PROTOCOL, UNAVAILABLE, "ValueError"] {
+            assert!(!never_reached(&OpError::new(kind, "x")));
+        }
+    }
+
+    #[test]
     fn a_helper_that_hangs_up_has_refused_us() {
         let f = fixture();
         f.listen(hp::Unit::Serve, Behaviour::Close);
@@ -658,7 +678,7 @@ mod tests {
         f.listen(hp::Unit::Serve, Behaviour::Reply(pong));
         // The actions socket does not exist: naming it must not fall back to serve.
         let error = invoke(&f.paths, &invoke_of(hp::Unit::Actions, hello_bytes())).unwrap_err();
-        assert_eq!(error.kind, UNAVAILABLE);
+        assert_eq!(error.kind, NOT_DELIVERED);
         assert!(error.message.starts_with("ABSENT: "), "{}", error.message);
         assert!(f.requests.lock().unwrap().is_empty());
     }
@@ -786,6 +806,6 @@ mod tests {
     fn a_connect_that_fails_is_unavailable_and_nothing_was_sent() {
         let f = fixture();
         let error = invoke(&f.paths, &invoke_of(hp::Unit::Serve, hello_bytes())).unwrap_err();
-        assert_eq!(error.kind, UNAVAILABLE);
+        assert_eq!(error.kind, NOT_DELIVERED);
     }
 }

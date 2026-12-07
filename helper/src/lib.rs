@@ -32,7 +32,7 @@ pub fn version_line() -> String {
     format!("spark-pulse-helper {VERSION}")
 }
 
-const USAGE: &str = "usage: spark-pulse-helper --version | serve | actions | list-actions --json | dry-run <name> | hello <socket> | gpu-sensor";
+const USAGE: &str = "usage: spark-pulse-helper --version | serve | actions | list-actions --json | dry-run <name> [--infiniband-dir D] [--nmcli P] | hello <socket> | gpu-sensor";
 
 /// Run one invocation; returns the process exit code.
 pub fn run(args: &[String]) -> i32 {
@@ -45,7 +45,13 @@ pub fn run(args: &[String]) -> i32 {
         Some("actions") => serve(Unit::Actions),
         Some("list-actions") => list_actions(args.get(1).map(String::as_str) == Some("--json")),
         Some("dry-run") => match args.get(1) {
-            Some(name) => dry_run(name, &catalogue::registry(), &catalogue::Env::default()),
+            Some(name) => match dry_run_env(&args[2..]) {
+                Ok(env) => dry_run(name, &catalogue::registry(), &env),
+                Err(e) => {
+                    eprintln!("spark-pulse-helper: {e}");
+                    usage()
+                }
+            },
             None => usage(),
         },
         Some("hello") => match args.get(1) {
@@ -187,6 +193,26 @@ fn list_actions(json: bool) -> i32 {
     }
     println!("{}", registry_json());
     0
+}
+
+/// The host a dry run looks at. `--infiniband-dir` and `--nmcli` point it at
+/// stand-ins, which is how the sandbox harness exercises an action on a runner
+/// with no ConnectX port or NetworkManager. Only `dry-run` reads them: `serve`
+/// and `actions` never take a path from their command line or environment.
+pub fn dry_run_env(flags: &[String]) -> Result<catalogue::Env, String> {
+    let mut env = catalogue::Env::default();
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
+        let value = flags
+            .next()
+            .ok_or_else(|| format!("{flag} needs a value"))?;
+        match flag.as_str() {
+            "--infiniband-dir" => env.infiniband_dir = value.into(),
+            "--nmcli" => env.nmcli = value.into(),
+            other => return Err(format!("unknown dry-run flag {other:?}")),
+        }
+    }
+    Ok(env)
 }
 
 /// Run `validate` on the action's sample and then its `dry_run`. The sandbox

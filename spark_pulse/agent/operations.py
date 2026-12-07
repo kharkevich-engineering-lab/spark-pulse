@@ -553,6 +553,7 @@ class NodeOperations:
         self,
         interfaces: list[tuple[str, str, str, int]],
         peers: list[tuple[str, str]],
+        timeout: float | None = None,
     ) -> pb.FabricResult:
         """Configure this node's ConnectX fabric through its agent.
 
@@ -577,7 +578,7 @@ class NodeOperations:
                 ],
             )
         )
-        return await self._call(command, "fabric")
+        return await self._call(command, "fabric", timeout=timeout)
 
     async def run_host_probe(
         self, command_line: str, timeout_seconds: int = 0
