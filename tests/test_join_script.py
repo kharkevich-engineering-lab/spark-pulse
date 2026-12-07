@@ -572,3 +572,59 @@ def test_the_joined_release_is_laid_out_as_the_ssh_installer_lays_it(sandbox, ta
 
     assert tree(joined) == tree(expected)
     assert "BUNDLE.json" in tree(joined)
+
+
+def test_a_joined_install_is_laid_out_for_the_agents_own_helper_staging(
+    sandbox, target, monkeypatch
+):
+    """``stage_own_bundle`` (agent/src/executor/selfupdate.rs) takes the release
+    directory to be the exe's grandparent and wants BUNDLE.json and the helper
+    with its .sig and .cert in it. Read from the Rust source, so a change there
+    fails here, and checked over a joined install of a signed-helper bundle."""
+    import json
+    import re
+
+    from spark_pulse.agent import bundle as bundle_module
+
+    source = (
+        Path(__file__).parent.parent / "agent/src/executor/selfupdate.rs"
+    ).read_text()
+    wanted = re.findall(r'\("(bin/[a-z.-]+)", "[a-z.-]+"\)', source)
+    assert sorted(wanted) == [
+        "bin/spark-pulse-helper",
+        "bin/spark-pulse-helper.cert",
+        "bin/spark-pulse-helper.sig",
+    ]
+    assert 'bundle.join("BUNDLE.json")' in source
+    assert "exe.parent().and_then(|bin| bin.parent())" in source
+
+    packaged = sandbox["tmp"] / "packaged"
+    packaged.mkdir()
+    monkeypatch.setattr(bundle_module, "binary_dir", lambda: packaged)
+    monkeypatch.setattr(bundle_module, "_DIGESTS", None)
+    monkeypatch.setattr(bundle_module, "_HELPER_DIGESTS", None)
+    (packaged / f"spark-pulse-agent-{target}").write_text(FAKE_AGENT)
+    base = packaged / "spark-pulse-helper-aarch64-unknown-linux-gnu"
+    if target.startswith("x86_64"):
+        base = packaged / "spark-pulse-helper-x86_64-unknown-linux-gnu"
+    base.write_bytes(b"helper")
+    Path(f"{base}.sig").write_bytes(b"S" * 64)
+    Path(f"{base}.cert").write_bytes(b"C" * 100)
+    Path(f"{base}.version").write_text("1.2.3")
+    bundle = build_bundle(target=target)
+
+    server = serve(sandbox, target, bundle=bundle.data)
+    try:
+        result = run(command_for(server, bundle, target), sandbox)
+    finally:
+        server.close()
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    exe = next(sandbox["home"].rglob("bin/spark-pulse-agent"))
+    release = exe.parent.parent
+    assert release.name == bundle.name
+    for relative in wanted:
+        assert (release / relative).is_file(), relative
+    recorded = json.loads((release / "BUNDLE.json").read_text())
+    assert recorded["helper_version"] and recorded["helper_target"]
+    assert recorded["helper_protocol"] > 0
