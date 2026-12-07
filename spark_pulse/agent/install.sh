@@ -207,7 +207,7 @@ if [ -f "$IDENTITY/identity.json" ] && [ -f "$IDENTITY/node.crt" ] && [ -f "$IDE
             say "this node is already enrolled here ($STANDING); finishing the install"
             ENROLLED=1
             ;;
-        unknown|denied)
+        unknown|denied|expired)
             BACKUP="$IDENTITY.$(date +%Y%m%d%H%M%S).bak"
             mv "$IDENTITY" "$BACKUP" || die "could not move the old identity aside"
             say "the control plane no longer accepts this node's identity ($STANDING); moved it to $BACKUP and enrolling again"
@@ -235,10 +235,11 @@ else
     fi
 fi
 
-# Enrolled: now the agent is installed and made current.
-mkdir -p "$ROOT/$RELEASE/bin" "$UNIT_DIR"
-cp "$NEW_AGENT" "$ROOT/$RELEASE/bin/spark-pulse-agent"
-chmod 0755 "$ROOT/$RELEASE/bin/spark-pulse-agent"
+# Enrolled: now the release is laid out as the SSH installer lays it out (the
+# whole bundle, extracted into <root>/<version>-<digest12>) and made current.
+mkdir -p "$ROOT/$RELEASE" "$UNIT_DIR"
+chmod 0755 "$ROOT/$RELEASE"
+(umask 022; tar -xzf "$WORK/bundle.tar.gz" -C "$ROOT/$RELEASE") || die "the agent bundle did not unpack into $ROOT/$RELEASE"
 ln -sfn "$RELEASE" "$ROOT/current"
 
 sed \

@@ -816,7 +816,7 @@ def _connected_peers() -> list[Any]:
     current = agent_runtime.current()
     if current is None:
         return []
-    # inert-control: the control row is skipped outright, inert or not.
+    # Admitted nodes only; the control row is skipped outright.
     return [
         node
         for node in node_registry.admitted_nodes()

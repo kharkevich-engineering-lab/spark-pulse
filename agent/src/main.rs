@@ -107,7 +107,7 @@ struct Args {
     enroll_only: bool,
 
     /// Ask the control plane where the identity on disk stands and print one
-    /// word: accepted, awaiting, unknown, denied or unreachable. What the join
+    /// word: accepted, awaiting, unknown, denied, expired or unreachable. What the join
     /// installer asks before it reuses an identity (it needs --control).
     #[arg(long)]
     check_identity: bool,
@@ -224,7 +224,10 @@ async fn check_identity(args: &Args, directory: &std::path::Path) -> Result<()> 
     );
     let agent = session::Agent::new(identity, control, executor);
     let standing = agent.standing(&targets).await;
-    if let session::Standing::Denied(reason) | session::Standing::Unreachable(reason) = &standing {
+    if let session::Standing::Denied(reason)
+    | session::Standing::Expired(reason)
+    | session::Standing::Unreachable(reason) = &standing
+    {
         eprintln!("{reason}");
     }
     println!("{}", standing.word());

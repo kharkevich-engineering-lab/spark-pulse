@@ -607,3 +607,74 @@ async def test_minting_is_refused_for_a_host_the_certificate_does_not_cover(
     assert response.status_code == 400
     assert "certificate" in response.json()["detail"]
     assert running.server.ledger.live_tokens() == 0
+
+
+# ── Review four ──────────────────────────────────────────────────────────────
+
+
+async def test_a_patch_cannot_move_a_node_into_or_out_of_awaiting(
+    client, running, agent_server, tmp_path
+):
+    node_id = await awaiting_node(agent_server, tmp_path)
+    # Out of awaiting: any state on an awaiting node.
+    out = await client.patch(f"/api/nodes/{node_id}", json={"state": "healthy"})
+    assert out.status_code == 400
+    assert mock_registry.get_node(node_id).state == "awaiting_approval"
+    # Into awaiting: another node, and the control row.
+    for target in (CONTROL_ID, "9f3c1a2b4d5e6f708192a3b4c5d6e7f8"):
+        before = mock_registry.get_node(target).state
+        into = await client.patch(
+            f"/api/nodes/{target}", json={"state": "awaiting_approval"}
+        )
+        assert into.status_code == 400, target
+        assert mock_registry.get_node(target).state == before
+    # Other fields of an awaiting node are still editable.
+    renamed = await client.patch(f"/api/nodes/{node_id}", json={"name": "lab-9"})
+    assert renamed.status_code == 200
+
+
+async def test_deleting_an_awaiting_node_forgets_its_identity_too(
+    client, running, agent_server, tmp_path
+):
+    node_id = await awaiting_node(agent_server, tmp_path)
+    assert agent_server.ledger.get(node_id) is not None
+    response = await client.delete(f"/api/nodes/{node_id}")
+    assert response.status_code == 200, response.text
+    assert mock_registry.get_node(node_id) is None
+    assert agent_server.ledger.get(node_id) is None
+
+
+async def test_a_failed_ledger_removal_puts_the_row_back(
+    client, running, agent_server, tmp_path, monkeypatch
+):
+    node_id = await awaiting_node(agent_server, tmp_path)
+
+    def broken(_node):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(agent_server.ledger, "remove", broken)
+    with pytest.raises(RuntimeError):
+        await client.delete(f"/api/nodes/{node_id}")
+    assert mock_registry.get_node(node_id).state == "awaiting_approval"
+    assert agent_server.ledger.get(node_id) is not None
+
+
+async def test_the_enrolment_window_closes_when_nothing_holds_it_any_more(
+    agent_server,
+):
+    from spark_pulse.agent import bootstrap
+
+    await agent_server.hold_enrollment(0.3)
+    assert agent_server.enrollment_open
+    async with bootstrap.enrollment_window(agent_server):
+        await asyncio.sleep(0.5)  # the hold runs out while the install uses it
+    assert not agent_server.enrollment_open
+
+
+async def test_a_released_hold_is_checked_again_for_a_longer_token(agent_server):
+    agent_server.mint_token("late", join=True, ttl=2)
+    await agent_server.hold_enrollment(0.2)
+    await asyncio.sleep(1.5)
+    assert agent_server.enrollment_open, "a live token still wants the listener"
+    await asyncio.sleep(2.5)
+    assert not agent_server.enrollment_open

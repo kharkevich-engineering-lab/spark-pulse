@@ -420,6 +420,20 @@ def update_node(node_id: str, body: dict[str, Any] = Body(...)):
     ``schedulable: false`` gates new placements only; a run already on the node
     is left alone. It is refused (409) when it would leave no schedulable node.
     """
+    if "state" in body:
+        # Only a join, an admit and a deny move a node into or out of awaiting
+        # approval; a PATCH that did either would skip the human decision.
+        current = tools.node_registry.get_node(node_id)
+        if body.get("state") == "awaiting_approval" or (
+            current is not None and current.state == "awaiting_approval"
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "a node's approval state changes only by joining, "
+                    "admitting or denying it"
+                ),
+            )
     if body.get("schedulable") is False:
         others = [
             n
@@ -1008,6 +1022,23 @@ def remove_node(node_id: str):
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if node.state == "awaiting_approval":
+        # Its identity goes too: left in the ledger, a rerun of the join would
+        # find an awaiting identity for a node nobody knows and keep it.
+        runtime = agent_runtime.current()
+        if runtime is not None:
+            try:
+                runtime.server.ledger.remove(node_id)
+            except Exception:
+                # Roll the row back: forgotten here and still known there is
+                # the inconsistent half.
+                tools.node_registry.register_joined(
+                    node_id=node.id,
+                    name=node.name,
+                    address=node.address,
+                    state="awaiting_approval",
+                )
+                raise
     tools.agent_update.forget_node(node_id)
     try:
         # Its timeline and cursor go with it: a node enrolled again later is

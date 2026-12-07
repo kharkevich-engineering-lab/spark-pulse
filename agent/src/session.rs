@@ -128,6 +128,9 @@ pub enum Standing {
     Unknown,
     /// Refused, with the reason (denied).
     Denied(String),
+    /// The certificate is expired or the TLS handshake rejected it: the
+    /// identity cannot be used, which is not a network failure.
+    Expired(String),
     /// Could not be asked; not a verdict.
     Unreachable(String),
 }
@@ -140,6 +143,7 @@ impl Standing {
             Standing::Awaiting => "awaiting",
             Standing::Unknown => "unknown",
             Standing::Denied(_) => "denied",
+            Standing::Expired(_) => "expired",
             Standing::Unreachable(_) => "unreachable",
         }
     }
@@ -159,7 +163,18 @@ impl Standing {
             }
             return Standing::Denied(message.to_string());
         }
-        Standing::Unreachable(status.to_string())
+        Standing::of_failure(status.to_string())
+    }
+
+    /// A transport failure: a certificate the TLS layer refused is `Expired`,
+    /// anything else could not be asked.
+    fn of_failure(text: String) -> Self {
+        let lower = text.to_lowercase();
+        if lower.contains("certificate") || lower.contains("expired") {
+            Standing::Expired(text)
+        } else {
+            Standing::Unreachable(text)
+        }
     }
 }
 
@@ -266,7 +281,7 @@ impl Agent {
     async fn standing_at(&self, target: &str) -> Standing {
         let channel = match self.connect(target).await {
             Ok(channel) => channel,
-            Err(error) => return Standing::Unreachable(format!("{error:#}")),
+            Err(error) => return Standing::of_failure(format!("{error:#}")),
         };
         let (outbox, rx) = mpsc::channel::<AgentMessage>(2);
         let hello = AgentMessage {
@@ -859,6 +874,16 @@ fn apply_cancel(
 
 #[cfg(test)]
 mod tests {
+    use super::Standing;
+
+    #[test]
+    fn a_refused_certificate_is_its_own_standing_and_a_network_failure_is_not() {
+        let expired = Standing::of_failure("invalid peer certificate: Expired".into());
+        assert_eq!(expired.word(), "expired");
+        let down = Standing::of_failure("dialling 10.0.0.1:8110: connection refused".into());
+        assert_eq!(down.word(), "unreachable");
+    }
+
     use super::*;
 
     #[tokio::test]

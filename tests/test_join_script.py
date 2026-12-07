@@ -539,3 +539,36 @@ def test_a_user_session_that_never_comes_up_says_to_run_it_again(sandbox, target
         server.close()
     assert result.returncode != 0
     assert "run the same command again" in result.stderr
+
+
+def test_the_joined_release_is_laid_out_as_the_ssh_installer_lays_it(sandbox, target):
+    """The whole bundle is extracted into <root>/<version>-<digest12>, exactly
+    what ``tar -xzf`` of the same bundle gives (the SSH bootstrap's unpack), and
+    ``current`` points at it."""
+    import io
+    import tarfile
+
+    server = serve(sandbox, target)
+    try:
+        result = run(command_for(server, sandbox["bundle"], target), sandbox)
+    finally:
+        server.close()
+    assert result.returncode == 0, result.stdout + result.stderr
+    current = next(sandbox["home"].rglob("current"))
+    assert os.readlink(current) == sandbox["bundle"].name
+    joined = current.parent / sandbox["bundle"].name
+
+    expected = sandbox["tmp"] / "ssh-layout"
+    expected.mkdir()
+    with tarfile.open(fileobj=io.BytesIO(sandbox["bundle"].data), mode="r:gz") as tar:
+        tar.extractall(expected, filter="fully_trusted")
+
+    def tree(root):
+        return {
+            str(p.relative_to(root)): (p.stat().st_mode & 0o777, p.read_bytes())
+            for p in sorted(root.rglob("*"))
+            if p.is_file()
+        }
+
+    assert tree(joined) == tree(expected)
+    assert "BUNDLE.json" in tree(joined)

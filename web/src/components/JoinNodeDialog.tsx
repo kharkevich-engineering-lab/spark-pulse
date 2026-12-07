@@ -6,7 +6,7 @@
  * *Awaiting approval* unless the token was minted pre-approved.
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Check, Copy, KeyRound } from "lucide-react";
 import { createJoinToken } from "@/lib/api";
 import { useConfig } from "@/lib/config";
@@ -30,7 +30,7 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
   // for approval: the server refuses a pre-approved token then.
   const authOn = useConfig().config?.auth_enabled ?? false;
   const [name, setName] = useState("");
-  const [ttl, setTtl] = useState<number>(TTLS[1].seconds);
+  const [ttl, setTtl] = useState<number>(TTLS[0].seconds);
   const [preapproved, setPreapproved] = useState(false);
   const [sudoers, setSudoers] = useState(true);
   const [helper, setHelper] = useState(false);
@@ -38,6 +38,24 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
   const [error, setError] = useState<string | null>(null);
   const [minted, setMinted] = useState<JoinToken | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const commandRef = useRef<HTMLPreElement>(null);
+
+  /** Select the command text and copy the selection; false if the browser refuses. */
+  const copySelected = (): boolean => {
+    const node = commandRef.current;
+    if (!node) return false;
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    try {
+      return document.execCommand("copy");
+    } catch {
+      return false;
+    }
+  };
 
   const create = async () => {
     setMinting(true);
@@ -53,13 +71,20 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
 
   const copy = async () => {
     if (!minted) return;
+    setCopyFailed(false);
     try {
       await navigator.clipboard.writeText(minted.command);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
     } catch {
-      setCopied(false);
+      // No async clipboard outside a secure context: select the text and ask
+      // the browser to copy the selection.
+      if (!copySelected()) {
+        setCopied(false);
+        setCopyFailed(true);
+        return;
+      }
     }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
   };
 
   return (
@@ -95,6 +120,7 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
         <div className="space-y-3">
           <p className="text-[14px] text-muted">{t("nodes.join.once")}</p>
           <pre
+            ref={commandRef}
             aria-label={t("nodes.join.command")}
             tabIndex={0}
             data-testid="join-command"
@@ -105,6 +131,7 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
           <p className="text-[13px] text-muted">
             {t("nodes.join.expires", { time: new Date(minted.expires_at).toLocaleString() })}
           </p>
+          {copyFailed && <p className="text-[13px] text-warn">{t("nodes.join.copyFailed")}</p>}
           {minted.warning && <p className="text-[13px] text-warn">{minted.warning}</p>}
           {!minted.preapproved && <p className="text-[13px] text-muted">{t("nodes.join.next")}</p>}
         </div>

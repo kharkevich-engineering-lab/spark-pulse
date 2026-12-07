@@ -621,6 +621,7 @@
       "preapprovedHint": "Skips approval. Use it only for a node you are about to run this on.",
       "create": "Create command",
       "command": "Command",
+      "copyFailed": "Could not copy. Select the command and copy it.",
       "expires": "Expires {time}",
       "once": "Single use. The token appears only here.",
       "next": "The node then appears under Awaiting approval.",

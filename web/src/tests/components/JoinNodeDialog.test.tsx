@@ -115,4 +115,39 @@ describe("JoinNodeDialog", () => {
     await user.click(screen.getByRole("button", { name: "Create command" }));
     expect(createJoinToken).toHaveBeenCalledWith(expect.objectContaining({ preapproved: false }));
   });
+
+  it("defaults to the shortest lifetime", async () => {
+    const user = userEvent.setup();
+    vi.mocked(createJoinToken).mockResolvedValue(TOKEN);
+    render(<JoinNodeDialog onClose={() => {}} />);
+    await user.type(screen.getByLabelText("Name"), "spark-03");
+    await user.click(screen.getByRole("button", { name: "Create command" }));
+    expect(createJoinToken).toHaveBeenCalledWith(expect.objectContaining({ ttl_seconds: 900 }));
+  });
+
+  it("copies by selection where the clipboard API is missing", async () => {
+    const user = userEvent.setup();
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    const exec = vi.fn().mockReturnValue(true);
+    Object.defineProperty(document, "execCommand", { value: exec, configurable: true });
+    vi.mocked(createJoinToken).mockResolvedValue(TOKEN);
+    render(<JoinNodeDialog onClose={() => {}} />);
+    await user.type(screen.getByLabelText("Name"), "spark-03");
+    await user.click(screen.getByRole("button", { name: "Create command" }));
+    await user.click(await screen.findByRole("button", { name: "Copy" }));
+    expect(exec).toHaveBeenCalledWith("copy");
+    expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
+  });
+
+  it("says so when nothing could copy the command", async () => {
+    const user = userEvent.setup();
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    Object.defineProperty(document, "execCommand", { value: vi.fn().mockReturnValue(false), configurable: true });
+    vi.mocked(createJoinToken).mockResolvedValue(TOKEN);
+    render(<JoinNodeDialog onClose={() => {}} />);
+    await user.type(screen.getByLabelText("Name"), "spark-03");
+    await user.click(screen.getByRole("button", { name: "Create command" }));
+    await user.click(await screen.findByRole("button", { name: "Copy" }));
+    expect(await screen.findByText(/Could not copy/)).toBeInTheDocument();
+  });
 });

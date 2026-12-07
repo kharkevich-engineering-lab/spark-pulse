@@ -621,6 +621,7 @@
       "preapprovedHint": "Saute l'approbation. À réserver à un nœud sur lequel vous allez la lancer.",
       "create": "Créer la commande",
       "command": "Commande",
+      "copyFailed": "Copie impossible. Sélectionnez la commande et copiez-la.",
       "expires": "Expire le {time}",
       "once": "Usage unique. Le jeton n'apparaît qu'ici.",
       "next": "Le nœud apparaît ensuite sous En attente d'approbation.",

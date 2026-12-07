@@ -309,14 +309,17 @@ async def enrollment_window(server: ControlPlaneServer):
     if it was not, it is closed again on the way out.
     """
     already_open = server.enrollment_open
+    wanted_at_entry = already_open and server.enrollment_wanted
     if not already_open:
         await server.start_enrollment()
     try:
         yield server
     finally:
-        # A listener a join token is holding open (#282) is not this
-        # install's to close.
-        if not already_open and not server.enrollment_held:
+        # A listener a join token is holding open (#282) is not this install's
+        # to close while that hold or a live token remains. One that stayed
+        # open only because of a hold that has run out since is closed here:
+        # nothing else would, its timer having fired while the install used it.
+        if (not already_open or wanted_at_entry) and not server.enrollment_wanted:
             await server.stop_enrollment(grace=0.5)
 
 

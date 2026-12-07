@@ -271,8 +271,21 @@ class ControlPlaneServer:
             seconds + 1.0, lambda: asyncio.ensure_future(self._release_hold())
         )
 
+    @property
+    def enrollment_wanted(self) -> bool:
+        """Whether a hold or a live token still wants the listener open."""
+        return self.enrollment_held or self.ledger.live_tokens() > 0
+
     async def _release_hold(self) -> None:
-        if self.enrollment_held or self.ledger.live_tokens() > 0:
+        remaining = max(
+            self.ledger.longest_live_ttl(), self._enrollment_hold_until - time.time()
+        )
+        if remaining > 0:
+            # A token minted since (or a longer hold) keeps it open: look again
+            # when the last of them is due, not never.
+            asyncio.get_running_loop().call_later(
+                remaining + 1.0, lambda: asyncio.ensure_future(self._release_hold())
+            )
             return
         await self.stop_enrollment(grace=0.5)
 
