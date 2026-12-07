@@ -344,7 +344,11 @@ def apply_settings_change(
     if before.key() == after.key() and not only:
         return 0
     try:
-        records = list(tools.node_registry.list_nodes())
+        records = [
+            r
+            for r in tools.node_registry.list_nodes()
+            if not tools.node_registry.is_inert_control(r)
+        ]
     except Exception as exc:  # noqa: BLE001 — a registry we cannot read
         logger.warning("could not read the node registry: %s", exc)
         return 0

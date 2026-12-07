@@ -94,6 +94,7 @@ const SETTINGS: Settings = {
     oidc_provider_url: "https://id.acme.test",
     mcp_enabled: true,
     mcp_path: "/mcp",
+    control_agent: "off",
     thread_pool_size: 40,
     image_registry: { mode: "proxy", address: "10.0.0.1", port: 5000, upstream: "https://ghcr.io" },
   },
@@ -832,6 +833,17 @@ describe("SettingsPage environment tab", () => {
     expect(screen.getByText("http://localhost:8100")).toBeInTheDocument();
     expect(screen.getByText("enabled")).toBeInTheDocument();
     expect(screen.getByText("/mcp")).toBeInTheDocument();
+    expect(screen.getByText("Control agent")).toBeInTheDocument();
+    expect(screen.getByText("off")).toBeInTheDocument();
+  });
+
+  it("says why the image registry is unavailable in a control-only deployment", async () => {
+    const base = structuredClone(SETTINGS);
+    base.environment!.image_registry = { available: false, reason: "control_only" };
+    vi.mocked(fetchSettings).mockResolvedValue(base);
+    renderPage();
+    await openTab(/environment/i);
+    expect(await screen.findByText(/Control-only: this control plane runs no Docker/)).toBeInTheDocument();
   });
 
   /** Everything on this tab is exactly what a browser must not be able to

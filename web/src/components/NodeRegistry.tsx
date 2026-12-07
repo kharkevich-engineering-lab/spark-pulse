@@ -30,6 +30,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { getConfig, useConfig } from "@/lib/config";
 import { useI18n } from "@/lib/i18n";
 import {
   addNode,
@@ -858,6 +859,10 @@ export interface RowActions {
 export function NodeActions({ node, compact, updating, onUpdate, onInstall, onEdit, onForget }: RowActions & { node: ClusterNode; compact?: boolean }) {
   const { t } = useI18n();
   const stale = node.agent?.current === false;
+  // A control row left behind by an earlier run is forgettable once this
+  // control plane runs no agent of its own.
+  const controlOnly = (useConfig().config ?? getConfig()).control_agent === "off";
+  const canForget = !node.is_control_plane || controlOnly;
   const agentLabel = stale
     ? updating
       ? t("nodes.updating")
@@ -877,7 +882,7 @@ export function NodeActions({ node, compact, updating, onUpdate, onInstall, onEd
       danger: false,
     },
     { key: "edit", icon: Pencil, label: t("nodes.edit.action"), title: t("nodes.edit.action"), aria: t("nodes.edit.actionFor", { name: node.name }), onClick: onEdit, loading: false, danger: false },
-    !node.is_control_plane && {
+    canForget && {
       key: "forget",
       icon: Trash2,
       label: t("nodes.forgetConfirm"),

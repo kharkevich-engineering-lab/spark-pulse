@@ -1,4 +1,9 @@
 auth_enabled: false
+control_plane:
+  # `auto` runs an agent for this machine and registers it as the control node.
+  # `off` is a control-only deployment: no local agent, no control node row,
+  # every GPU node an agent-only peer. Env SPARK_PULSE_CONTROL_AGENT wins.
+  agent: auto
 # Offers recipes marked `cluster_only`. The recipes page reads it.
 cluster_enabled: false
 benchmarking_enabled: false

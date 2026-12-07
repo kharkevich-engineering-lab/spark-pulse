@@ -231,7 +231,13 @@ def fleet(with_memory: bool = False) -> list[FleetNode] | None:
     from spark_pulse import tools
 
     try:
-        registered = list(tools.node_registry.list_nodes())
+        # An inert control row (control-only) is no node: not counted, not
+        # sized, whatever schedulable_of is later asked.
+        registered = [
+            n
+            for n in tools.node_registry.list_nodes()
+            if not tools.node_registry.is_inert_control(n)
+        ]
         schedulable = tools.node_registry.schedulable_of(registered)
     except Exception:  # noqa: BLE001 — a listing must not fail on the registry
         logger.debug("node registry unreadable; the fleet is unknown")
@@ -252,14 +258,16 @@ def fleet(with_memory: bool = False) -> list[FleetNode] | None:
                 ),
             )
         )
-    if not any(n.is_control_plane for n in registered):
+    from spark_pulse.config import config
+
+    if config.control_agent_enabled and not any(n.is_control_plane for n in registered):
         # The machine this runs on is always one node, whether or not the
         # registry has caught up with saying so (settings counts it the same).
         out.append(FleetNode("control", "this machine", ""))
     return out
 
 
-def platforms_of(addresses: list[str]) -> list[FleetNode]:
+def platforms_of(addresses: list[str], needed: int = 1) -> list[FleetNode]:
     """The nodes a plan targets, with their platforms; none named is this one.
 
     An empty list is a solo run on the machine this process runs on, the
@@ -271,10 +279,28 @@ def platforms_of(addresses: list[str]) -> list[FleetNode]:
 
     nodes = fleet() or []
     try:
-        records = list(tools.node_registry.list_nodes())
+        records = [
+            n
+            for n in tools.node_registry.list_nodes()
+            if not tools.node_registry.is_inert_control(n)
+        ]
     except Exception:  # noqa: BLE001
         return []
     if not addresses:
+        from spark_pulse.config import config
+
+        if not config.control_agent_enabled:
+            # Nothing runs on this machine: the planner's own default, the
+            # lowest-id schedulable peers the recipe needs.
+            from spark_pulse.tools import node_choice
+
+            # The planner's own rule over the planner's own input: the
+            # registry's schedulable records, never the fleet's list.
+            chosen = node_choice.default_placement(
+                tools.node_registry.schedulable_of(records), needed
+            )
+            ids = {n.id for n in chosen}
+            return [n for n in nodes if n.id in ids]
         control = next((n for n in records if n.is_control_plane), None)
         if control is None:
             return [n for n in nodes if n.id == "control"]

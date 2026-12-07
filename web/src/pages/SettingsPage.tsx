@@ -978,6 +978,28 @@ export default function SettingsPage() {
                 hint={<Brief text={t("settings.workerThreadsHelp")} />}
                 value={<Code>{environment.thread_pool_size}</Code>}
               />
+              {environment.control_agent && (
+                <Fact
+                  label={t("settings.controlAgent")}
+                  hint={<Brief text={t("settings.controlAgentHelp")} />}
+                  value={<Code>{environment.control_agent}</Code>}
+                />
+              )}
+              {environment.image_registry?.available === false && (
+                <Fact
+                  label={t("settings.imageRegistry")}
+                  hint={
+                    <Brief
+                      text={
+                        environment.image_registry.reason === "control_only"
+                          ? t("settings.registryControlOnly")
+                          : (environment.image_registry.reason ?? "")
+                      }
+                    />
+                  }
+                  value={<Code>{t("common.disabled")}</Code>}
+                />
+              )}
               {environment.image_registry?.mode && (
                 <Fact
                   label={t("settings.imageRegistry")}
