@@ -214,8 +214,9 @@ def _cluster_block() -> dict:
     A peer that is merely out of contact still counts. Availability that
     flickers with a heartbeat would fold the recipes away mid-session, and
     unknown is not gone; a peer marked ``dead`` is the one that does not count.
-    ``node_count`` includes the machine this process runs on, which is always
-    one node whether or not the registry has caught up with saying so.
+    ``node_count`` includes the machine this process runs on, which is one node
+    whether or not the registry has caught up with saying so, unless its row is
+    marked not schedulable (#277): a node no run lands on is not capacity.
     """
     try:
         nodes = tools.node_registry.list_nodes()
@@ -223,10 +224,13 @@ def _cluster_block() -> dict:
         # The report must not fail the page: a settings screen that 500s
         # because the registry is unreadable hides every other answer on it.
         nodes = []
-    peers = [n for n in nodes if not n.is_control_plane and n.state != "dead"]
+    live = [n for n in nodes if n.schedulable and n.state != "dead"]
+    peers = [n for n in live if not n.is_control_plane]
+    has_control = any(n.is_control_plane for n in nodes)
+    control_counts = any(n.is_control_plane for n in live) or not has_control
     return {
         "available": bool(peers) or config.cluster_enabled,
-        "node_count": len(peers) + 1,
+        "node_count": len(peers) + (1 if control_counts else 0),
         "forced": config.cluster_enabled,
     }
 

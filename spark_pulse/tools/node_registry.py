@@ -167,6 +167,11 @@ class NodeRecord:
             one cable (a pair, or a QSFP switch), ``mesh`` for the switchless
             three-node ring, ``""`` when it has not been determined. A mesh
             needs three extra NCCL settings that a direct fabric must not get.
+        schedulable: Whether a run may be placed here. ``False`` is the taint of
+            a dedicated control node: the row exists, its agent still serves
+            the registry, the caches and the doctor, and no engine lands on
+            it. A field of the JSON document, so a record written before it
+            reads ``True``.
         state: One of :data:`NODE_STATES`.
         last_seen: ISO-8601 UTC timestamp of the last time we had contact, or
             ``None`` if we never have.
@@ -184,6 +189,7 @@ class NodeRecord:
     infiniband_interfaces: tuple[str, ...] = ()
     fabric_addresses: tuple[str, ...] = ()
     fabric_mode: str = ""
+    schedulable: bool = True
     state: str = "unknown"
     last_seen: str | None = None
     machine_id: str = ""
@@ -220,6 +226,7 @@ class NodeRecord:
             infiniband_interfaces=tuple(str(name) for name in interfaces),
             fabric_addresses=tuple(str(a) for a in fabric_addresses if a),
             fabric_mode=_valid_fabric_mode(data.get("fabric_mode")),
+            schedulable=bool(data.get("schedulable", True)),
             state=state if state in NODE_STATES else "unknown",
             last_seen=data.get("last_seen") or None,
             machine_id=str(data.get("machine_id") or ""),
@@ -545,11 +552,27 @@ _UPDATABLE = frozenset(
         "infiniband_interfaces",
         "fabric_addresses",
         "fabric_mode",
+        "schedulable",
         "state",
         "last_seen",
         "machine_id",
     }
 )
+
+
+def _check_schedulable(changes: dict[str, Any]) -> None:
+    """Refuse a ``schedulable`` that is not a boolean (``"false"`` is truthy)."""
+    if "schedulable" in changes and not isinstance(changes["schedulable"], bool):
+        raise ValueError("schedulable must be true or false")
+
+
+def schedulable_nodes() -> list[NodeRecord]:
+    """The registered nodes a run may be placed on: schedulable, not ``dead``.
+
+    A peer merely out of contact still counts, as everywhere else: availability
+    that flickers with a heartbeat is not availability.
+    """
+    return [n for n in list_nodes() if n.schedulable and n.state != "dead"]
 
 
 def update_node(node_id: str, **changes: Any) -> NodeRecord:
@@ -564,6 +587,7 @@ def update_node(node_id: str, **changes: Any) -> NodeRecord:
         raise ValueError(f"cannot change: {', '.join(sorted(unknown))}")
     if "state" in changes and changes["state"] not in NODE_STATES:
         raise ValueError(f"state must be one of {', '.join(NODE_STATES)}")
+    _check_schedulable(changes)
     if "infiniband_interfaces" in changes:
         changes["infiniband_interfaces"] = tuple(changes["infiniband_interfaces"])
     if "fabric_addresses" in changes:

@@ -156,6 +156,8 @@ def fit(
     nodes it needs.
     """
     needed = nodes_needed(recipe)
+    if not fleet_nodes:
+        return Fit(WONT_RUN, "no schedulable node")
     if len(fleet_nodes) < needed:
         return Fit(
             WONT_RUN,
@@ -227,7 +229,8 @@ def fleet(with_memory: bool = False) -> list[FleetNode]:
     from spark_pulse import tools
 
     try:
-        nodes = [n for n in tools.node_registry.list_nodes() if n.state != "dead"]
+        nodes = list(tools.node_registry.schedulable_nodes())
+        registered = list(tools.node_registry.list_nodes())
     except Exception:  # noqa: BLE001 — a listing must not fail on the registry
         logger.debug("node registry unreadable; fitting against no nodes")
         return []
@@ -247,7 +250,7 @@ def fleet(with_memory: bool = False) -> list[FleetNode]:
                 ),
             )
         )
-    if not any(n for n in nodes if n.is_control_plane):
+    if not any(n for n in registered if n.is_control_plane):
         # The machine this runs on is always one node, whether or not the
         # registry has caught up with saying so (settings counts it the same).
         out.append(FleetNode("control", "this machine", ""))
@@ -271,6 +274,10 @@ def platforms_of(addresses: list[str]) -> list[FleetNode]:
             )
         except Exception:  # noqa: BLE001
             control = None
+        if control is not None and not control.schedulable:
+            # A dedicated control node is never the default; the planner picks
+            # the only schedulable node, or refuses to choose.
+            return nodes[:1] if len(nodes) == 1 else []
         wanted = control.id if control is not None else "control"
         return [n for n in nodes if n.id == wanted]
     from spark_pulse import tools

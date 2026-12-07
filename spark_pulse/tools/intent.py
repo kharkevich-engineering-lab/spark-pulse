@@ -213,6 +213,7 @@ def resolve_intent(
     # An empty node list is not "no nodes": it is this machine. The topology
     # is total, so every size below takes the same code path.
     node_list = [] if solo else [str(n) for n in (nodes or [])]
+    node_list = _apply_schedulable(node_list, warnings)
     # The recipe's own constraints are checked against the requested count
     # first, so "this recipe is solo_only" is reported before anything about
     # the registry: it is the more specific answer.
@@ -496,6 +497,54 @@ def _check_capacity(recipe_id: str, command: str, nodes: int) -> None:
             f"{needed} node(s), or raise the parallelism until tp*pp*dp is "
             f"{nodes}"
         )
+
+
+def _apply_schedulable(node_list: list[str], warnings: list[str]) -> list[str]:
+    """Keep a run off a node that is not schedulable (#277).
+
+    A named node that is not schedulable is refused with its reason. No node
+    named means the control node, unless it is not schedulable: then the only
+    schedulable node, and never a silent choice among several. Where every
+    node is schedulable nothing here changes the plan.
+    """
+    try:
+        records = list(tools.node_registry.list_nodes())
+    except Exception:  # noqa: BLE001 — _resolve_topology reports an unreadable registry
+        return node_list
+    by_address = {n.address: n for n in records if n.address}
+    for address in node_list:
+        record = by_address.get(address)
+        if record is not None and not record.schedulable:
+            raise NativeRuntimeError(
+                f"node '{record.label}' is not schedulable, so no run is placed "
+                "on it. Make it schedulable (PATCH /api/nodes/{id} with "
+                '{"schedulable": true}) or name another node'
+            )
+    if node_list:
+        return node_list
+    control = next((n for n in records if n.is_control_plane), None)
+    if control is None or control.schedulable:
+        return node_list
+    candidates = [
+        n for n in records if n.schedulable and n.state != "dead" and n.address
+    ]
+    if len(candidates) == 1:
+        chosen = candidates[0]
+        warnings.append(
+            f"the control node '{control.label}' is not schedulable, so the run "
+            f"is placed on '{chosen.label}', the only schedulable node"
+        )
+        return [chosen.address]
+    if not candidates:
+        raise NativeRuntimeError(
+            f"no schedulable node: the control node '{control.label}' is not "
+            "schedulable and no other node is registered and schedulable"
+        )
+    names = ", ".join(sorted(f"{n.label} ({n.address})" for n in candidates))
+    raise NativeRuntimeError(
+        f"the control node '{control.label}' is not schedulable and "
+        f"{len(candidates)} nodes are: {names}. Name the node to run on"
+    )
 
 
 def _registry_by_address() -> dict[str, Any]:
