@@ -717,5 +717,90 @@ def oci_remove_registry(name):
         sys.exit(1)
 
 
+@main.group()
+def cluster():
+    """Run several control planes over one database (the cluster key, the CA)."""
+
+
+@cluster.group("key")
+def cluster_key_group():
+    """The cluster key every replica shares."""
+
+
+@cluster_key_group.command("generate")
+@click.option(
+    "--file",
+    "path",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Where to write it (default: $SPARK_PULSE_CLUSTER_KEY_FILE, else "
+    "~/.config/spark-pulse/cluster.key).",
+)
+@click.option("--force", is_flag=True, help="Overwrite an existing key.")
+def cluster_key_generate(path, force):
+    """Write a new 32-byte cluster key, readable by its owner only."""
+    from spark_pulse import cluster as cluster_mod
+
+    target = (
+        path
+        or cluster_mod.key_file()
+        or Path.home() / ".config" / "spark-pulse" / "cluster.key"
+    )
+    try:
+        written = cluster_mod.generate_key_file(target, force=force)
+    except FileExistsError as exc:
+        click.echo(str(exc), err=True)
+        sys.exit(1)
+    click.echo(f"Wrote the cluster key to {written}.")
+    click.echo(
+        f"Give the same file to every control plane and set "
+        f"{cluster_mod.CLUSTER_KEY_FILE_ENV} to its path. Back it up: without "
+        "it the sealed CA cannot be opened and every node must re-enrol."
+    )
+
+
+@cluster.command("adopt-ca")
+@click.option(
+    "--directory",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="The agent directory holding ca/ (default: the control plane's own).",
+)
+def cluster_adopt_ca(directory):
+    """Import this machine's file CA into the shared database, once."""
+    from spark_pulse import cluster as cluster_mod
+    from spark_pulse.agent import ca_store
+    from spark_pulse.app import agent_state_dir
+
+    # The control plane's own directory, which is where its CA lives.
+    base = directory or agent_state_dir()
+    try:
+        cluster_mod.cluster_key()
+        warning = cluster_mod.key_permission_warning()
+        if warning:
+            click.echo(f"Warning: {warning}.", err=True)
+        if not cluster_mod.ha_mode():
+            from sqlalchemy.engine import make_url
+
+            from spark_pulse import db
+
+            target = make_url(db.database_url()).render_as_string(hide_password=True)
+            click.echo(
+                f"Refusing to adopt: this would write the CA into {target}, which "
+                "is not a PostgreSQL database. Point SPARK_PULSE_DATABASE_URL at "
+                "the shared PostgreSQL first.",
+                err=True,
+            )
+            sys.exit(1)
+        adopted = ca_store.adopt_file_ca(base / "ca")
+    except (cluster_mod.ClusterKeyError, ca_store.AdoptRefused) as exc:
+        click.echo(str(exc), err=True)
+        sys.exit(1)
+    if adopted:
+        click.echo("Adopted the CA into the database; its nodes stay enrolled.")
+    else:
+        click.echo("The CA was already adopted; nothing changed.")
+
+
 if __name__ == "__main__":
     main()

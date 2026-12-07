@@ -63,14 +63,26 @@ class AgentMessage(_message.Message):
     def __init__(self, hello: _Optional[_Union[Hello, _Mapping]] = ..., heartbeat: _Optional[_Union[Heartbeat, _Mapping]] = ..., result: _Optional[_Union[CommandResult, _Mapping]] = ..., progress: _Optional[_Union[Progress, _Mapping]] = ...) -> None: ...
 
 class ControlMessage(_message.Message):
-    __slots__ = ("welcome", "command", "cancel")
+    __slots__ = ("welcome", "command", "cancel", "not_leader")
     WELCOME_FIELD_NUMBER: _ClassVar[int]
     COMMAND_FIELD_NUMBER: _ClassVar[int]
     CANCEL_FIELD_NUMBER: _ClassVar[int]
+    NOT_LEADER_FIELD_NUMBER: _ClassVar[int]
     welcome: Welcome
     command: Command
     cancel: Cancel
-    def __init__(self, welcome: _Optional[_Union[Welcome, _Mapping]] = ..., command: _Optional[_Union[Command, _Mapping]] = ..., cancel: _Optional[_Union[Cancel, _Mapping]] = ...) -> None: ...
+    not_leader: NotLeader
+    def __init__(self, welcome: _Optional[_Union[Welcome, _Mapping]] = ..., command: _Optional[_Union[Command, _Mapping]] = ..., cancel: _Optional[_Union[Cancel, _Mapping]] = ..., not_leader: _Optional[_Union[NotLeader, _Mapping]] = ...) -> None: ...
+
+class NotLeader(_message.Message):
+    __slots__ = ("leader", "endpoints", "term")
+    LEADER_FIELD_NUMBER: _ClassVar[int]
+    ENDPOINTS_FIELD_NUMBER: _ClassVar[int]
+    TERM_FIELD_NUMBER: _ClassVar[int]
+    leader: str
+    endpoints: _containers.RepeatedScalarFieldContainer[str]
+    term: int
+    def __init__(self, leader: _Optional[str] = ..., endpoints: _Optional[_Iterable[str]] = ..., term: _Optional[int] = ...) -> None: ...
 
 class Hello(_message.Message):
     __slots__ = ("node_id", "agent_version", "facts", "known_epoch")
@@ -85,20 +97,22 @@ class Hello(_message.Message):
     def __init__(self, node_id: _Optional[str] = ..., agent_version: _Optional[str] = ..., facts: _Optional[_Union[NodeFacts, _Mapping]] = ..., known_epoch: _Optional[int] = ...) -> None: ...
 
 class Welcome(_message.Message):
-    __slots__ = ("cluster_id", "epoch", "server_time_unix", "probe_outbound", "hf_endpoints", "probe_registries")
+    __slots__ = ("cluster_id", "epoch", "server_time_unix", "probe_outbound", "hf_endpoints", "probe_registries", "endpoints")
     CLUSTER_ID_FIELD_NUMBER: _ClassVar[int]
     EPOCH_FIELD_NUMBER: _ClassVar[int]
     SERVER_TIME_UNIX_FIELD_NUMBER: _ClassVar[int]
     PROBE_OUTBOUND_FIELD_NUMBER: _ClassVar[int]
     HF_ENDPOINTS_FIELD_NUMBER: _ClassVar[int]
     PROBE_REGISTRIES_FIELD_NUMBER: _ClassVar[int]
+    ENDPOINTS_FIELD_NUMBER: _ClassVar[int]
     cluster_id: str
     epoch: int
     server_time_unix: int
     probe_outbound: bool
     hf_endpoints: _containers.RepeatedScalarFieldContainer[str]
     probe_registries: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, cluster_id: _Optional[str] = ..., epoch: _Optional[int] = ..., server_time_unix: _Optional[int] = ..., probe_outbound: _Optional[bool] = ..., hf_endpoints: _Optional[_Iterable[str]] = ..., probe_registries: _Optional[_Iterable[str]] = ...) -> None: ...
+    endpoints: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, cluster_id: _Optional[str] = ..., epoch: _Optional[int] = ..., server_time_unix: _Optional[int] = ..., probe_outbound: _Optional[bool] = ..., hf_endpoints: _Optional[_Iterable[str]] = ..., probe_registries: _Optional[_Iterable[str]] = ..., endpoints: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class Heartbeat(_message.Message):
     __slots__ = ("seq", "sent_unix", "facts")

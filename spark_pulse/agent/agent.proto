@@ -105,7 +105,22 @@ message ControlMessage {
     Welcome welcome = 1;
     Command command = 2;
     Cancel cancel = 3;
+    // The first and only reply from a control plane that is not the leader
+    // (#281). Never sent by a single-replica install.
+    NotLeader not_leader = 4;
   }
+}
+
+// A standby's answer to a session: dial the leader. A hint, never a fact: an
+// agent dials `leader` and persists nothing until a Welcome from that address
+// succeeds, and drops a hint whose `term` is older than one it already holds.
+message NotLeader {
+  // The leader's agent address (host:port), when this replica knows it.
+  string leader = 1;
+  // Every replica's agent address this replica knows of.
+  repeated string endpoints = 2;
+  // The term this replica last saw. 0 means it does not know one.
+  uint64 term = 3;
 }
 
 // First message on every stream. The node_id claimed here must equal the uuid
@@ -130,6 +145,10 @@ message Welcome {
   repeated string hf_endpoints = 5;
   // Registry hosts to check, when `probe_outbound`.
   repeated string probe_registries = 6;
+  // Every replica's agent address (host:port), when the control plane runs
+  // as several (#281). The agent merges them into the endpoint list it keeps
+  // in its identity. Empty for a single control plane.
+  repeated string endpoints = 7;
 }
 
 message Heartbeat {
