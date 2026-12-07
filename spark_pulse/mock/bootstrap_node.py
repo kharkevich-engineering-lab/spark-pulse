@@ -274,6 +274,12 @@ class SimulatedNode(FaultInjectors):
         #: How many times ``systemctl restart user@<uid>.service`` was run —
         #: the bootstrap applies the docker group by restarting the manager.
         self.user_manager_restarts = 0
+        #: path -> the account a root ``install -o`` handed it to, so ``test -w``
+        #: can tell the agent's staging directory from the root-owned rest (#250).
+        self.owners: dict[str, str] = {}
+        #: What the installed helper's ``--version`` prints after its name; a
+        #: test sets it to put a newer helper on the node.
+        self.helper_version = "0.0.0"
 
         # ── The ConnectX fabric, as `netplan` and `nmcli` see it ──────────
         #: netdev → CIDR currently on the port, and its MTU.
@@ -712,6 +718,8 @@ class SimulatedSession:
             return RunResult(0, f"{user.uid}\n", "")
         if flag == "-un":
             return RunResult(0, f"{user.name}\n", "")
+        if flag == "-gn":
+            return RunResult(0, f"{user.name}\n", "")
         if flag == "-nG":
             return RunResult(0, " ".join(user.groups) + "\n", "")
         return RunResult(0, f"uid={user.uid}({user.name})\n", "")
@@ -772,6 +780,18 @@ class SimulatedSession:
         if not path.exists():
             return RunResult(1, "", f"stat: cannot statx '{target}'")
         return RunResult(0, f"{path.stat().st_mode & 0o777:o}\n", "")
+
+    async def _cmd_readlink(self, parts, stdin, as_root) -> RunResult:
+        path = self.node.path(parts[-1], self.user.name)
+        if not path.is_symlink():
+            return RunResult(1, "", "")
+        return RunResult(0, os.readlink(path) + "\n", "")
+
+    async def _cmd_spark_pulse_helper(self, parts, stdin, as_root) -> RunResult:
+        """The installed helper, asked ``--version`` (#250)."""
+        if parts[1:] == ["--version"]:
+            return RunResult(0, f"spark-pulse-helper {self.node.helper_version}\n", "")
+        return RunResult(2, "", "usage: spark-pulse-helper --version")
 
     async def _cmd_docker(self, parts, stdin, as_root) -> RunResult:
         node, user = self.node, self.user
@@ -1004,6 +1024,12 @@ class SimulatedSession:
             exists = path.is_dir()
         if flag == "-f":
             exists = path.is_file()
+        if flag == "-w":
+            expanded = self.node.expand(target, self.user.name)
+            exists = exists and (
+                self.node.owners.get(expanded) == self.user.name
+                or _may_write(self.node, self.user, expanded, as_root)
+            )
         return RunResult(0 if exists else 1, "", "")
 
     async def _cmd_rm(self, parts, stdin, as_root) -> RunResult:
@@ -1098,19 +1124,41 @@ class SimulatedSession:
         node, user = self.node, self.user
         mode = 0o755
         positional: list[str] = []
+        directories = False
+        owner = ""
         index = 1
         while index < len(parts):
             token = parts[index]
             if token == "-m":
                 index += 1
                 mode = int(parts[index], 8)
-            elif token in ("-o", "-g"):
+            elif token == "-o":
                 index += 1
+                owner = parts[index]
+            elif token == "-g":
+                index += 1
+            elif token == "-d":
+                directories = True
             elif token.startswith("-"):
                 pass
             else:
                 positional.append(token)
             index += 1
+        if directories:
+            for target in positional:
+                expanded = node.expand(target, user.name)
+                if not _may_write(node, user, expanded, as_root):
+                    return RunResult(
+                        1,
+                        "",
+                        f"install: cannot create directory '{target}': Permission denied",
+                    )
+                made = node.path(target, user.name)
+                made.mkdir(parents=True, exist_ok=True)
+                made.chmod(mode)
+                if owner and owner != "root":
+                    node.owners[expanded] = owner
+            return RunResult(0, "", "")
         if len(positional) != 2:
             return RunResult(1, "", "install: unsupported invocation")
         source, destination = positional
@@ -1243,6 +1291,20 @@ class SimulatedSession:
         if verb == "is-system-running":
             return RunResult(1, "degraded\n", "")
         if verb == "daemon-reload":
+            return RunResult(0, "", "")
+        if verb in ("enable", "start", "restart") and len(args) > 2:
+            for name in args[1:]:
+                done = await self._start_unit(
+                    name, scope, as_root, restart=verb == "restart"
+                )
+                if not done.ok:
+                    return done
+            return RunResult(0, "", "")
+        if verb == "try-restart":
+            for name in args[1:]:
+                held = node.units.get(name)
+                if held is not None and held.active:
+                    held.enabled = True
             return RunResult(0, "", "")
         if verb in ("enable", "start", "restart"):
             return await self._start_unit(
@@ -1395,6 +1457,13 @@ class SimulatedSession:
             return RunResult(
                 1, "", f"Failed to enable unit: Unit file {unit_name} does not exist."
             )
+        if unit_name.startswith(("spark-pulse-helper.", "spark-pulse-actions.")):
+            # The helper's units are root services, not an agent that dials
+            # home: track their state and run nothing (#250).
+            held = node.units.setdefault(unit_name, UnitState(unit_name, scope=scope))
+            held.enabled = True
+            held.active = True
+            return RunResult(0, "", "")
         exec_start = ""
         identity_dir = ""
         for line in unit_file.read_text().splitlines():

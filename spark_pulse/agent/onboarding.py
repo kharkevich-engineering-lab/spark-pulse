@@ -208,5 +208,7 @@ async def onboard(
         # Grant the agent passwordless nmcli so the fabric can be configured
         # over it afterwards, without a second trip for the sudo password.
         offer_sudoers=True,
+        # The helper's root units go in the same trip, where root is available.
+        install_helper=True,
     )
     return report.to_dict()

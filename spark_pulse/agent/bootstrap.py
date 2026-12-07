@@ -82,6 +82,7 @@ from spark_pulse.agent.bundle import (
     AgentBundle,
     MissingAgentBinary,
     build_bundle,
+    helper_binary,
     target_for_machine,
 )
 from spark_pulse.agent.server import ControlPlaneServer
@@ -232,6 +233,10 @@ class InstallReport:
     concessions: list[Concession] = field(default_factory=list)
     steps: list[str] = field(default_factory=list)
     bundle: dict[str, Any] = field(default_factory=dict)
+    #: The privileged helper's install (#250): ``status`` is ``installed``,
+    #: ``unchanged``, ``skipped`` (with ``reason``), ``failed`` or empty when the
+    #: caller did not ask. Never a reason for the onboarding to fail.
+    helper: dict[str, Any] = field(default_factory=dict)
     unit_path: str = ""
     identity_dir: str = ""
 
@@ -820,6 +825,7 @@ async def install_agent(
     bundle: AgentBundle | None = None,
     target: str = "",
     offer_sudoers: bool = False,
+    install_helper: bool = False,
     connect_timeout: float = CONNECT_TIMEOUT,
 ) -> InstallReport:
     """Install, enrol and start an agent on ``host``. §3.1 end to end.
@@ -917,6 +923,7 @@ async def install_agent(
             bundle=bundle,
             target=target,
             offer_sudoers=offer_sudoers,
+            install_helper=install_helper,
             connect_timeout=connect_timeout,
         )
         trust_host_key_for(host, host_key, port=port, report=installed)
@@ -944,6 +951,7 @@ async def _install_over(
     target: str,
     offer_sudoers: bool,
     connect_timeout: float,
+    install_helper: bool = False,
 ) -> InstallReport:
     caps = await probe_node(session, username=username)
     report.capabilities = caps.to_dict()
@@ -969,6 +977,13 @@ async def _install_over(
     if offer_sudoers:
         needs = needs + [
             ("grant the agent passwordless nmcli for fabric config", "install -m 0440")
+        ]
+    if install_helper:
+        needs = needs + [
+            (
+                "install the privileged helper's root services",
+                "install -m 0644 -o root -g root",
+            )
         ]
     runner = PrivilegedRunner(session, caps, password=None, prompt=sudo_password_prompt)
     if needs and not all(runner.can(command) for _, command in needs):
@@ -999,6 +1014,8 @@ async def _install_over(
             offer_sudoers=offer_sudoers,
         )
         report.node_id = installation.node_id
+        if install_helper:
+            await _install_helper(session, runner, caps, paths, report, bundle, target)
         report.connected = await _wait_connected(
             server, installation.node_id, connect_timeout
         )
@@ -1017,6 +1034,64 @@ async def _install_over(
     finally:
         runner.drop()
         report.privileged_calls = [asdict(call) for call in runner.calls]
+
+
+async def _install_helper(
+    session: NodeSession,
+    runner: PrivilegedRunner,
+    caps: NodeCapabilities,
+    paths: InstallPaths,
+    report: InstallReport,
+    bundle: AgentBundle | None,
+    target: str,
+) -> None:
+    """Install the helper's root units after the agent (#250), recording the
+    outcome on ``report.helper``. Never raises: a node with no root, or an
+    architecture with no helper build, is ``skipped`` with the reason."""
+    from spark_pulse.agent import helper_install
+    from spark_pulse.version import __version__
+
+    cost = "no eBPF telemetry or privileged repairs on this node"
+
+    def skipped(reason: str) -> None:
+        report.helper = {"status": "skipped", "reason": reason}
+        report.concede("helper", f"helper: skipped: {reason}", cost)
+
+    agent_target = (
+        (bundle.target if bundle is not None else "")
+        or target
+        or target_for_machine(caps.machine)
+    )
+    binary_path = helper_binary(agent_target)
+    if binary_path is None:
+        skipped(
+            "this control plane ships no helper build for "
+            f"{caps.machine or 'this architecture'}"
+        )
+        return
+    group = (await session.run("id -gn", timeout=15)).stdout.strip() or caps.user
+    try:
+        plan = helper_install.plan_install(
+            binary_path.read_bytes(),
+            user=caps.user,
+            group=group,
+            uid=caps.uid,
+            home=caps.home or f"/home/{caps.user}",
+            version=__version__,
+        )
+    except (HelperUnitError, OSError) as exc:
+        skipped(str(exc))
+        return
+    outcome = await helper_install.install_over_session(
+        session, runner, plan, staging=paths.staging, is_root_login=caps.is_root
+    )
+    report.helper = outcome
+    if outcome["status"] in ("skipped", "failed"):
+        report.concede(
+            "helper", f"helper: {outcome['status']}: {outcome['reason']}", cost
+        )
+    else:
+        report.note(f"helper: {outcome['status']} ({plan.sha12})")
 
 
 def _choose_scope(caps: NodeCapabilities, requested: str) -> tuple[str, str]:

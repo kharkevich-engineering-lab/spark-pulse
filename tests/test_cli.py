@@ -659,3 +659,70 @@ class TestOciRegistries:
             result = runner.invoke(main, ["oci", "remove-registry", "ghost"])
         assert result.exit_code == 1
         assert "Registry 'ghost' not found." in result.stderr
+
+
+# ── install-helper (#250) ────────────────────────────────────────────────────
+
+
+class TestInstallHelper:
+    @pytest.fixture
+    def built(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        binary = tmp_path / "helper"
+        binary.write_bytes(b"fake helper")
+        return binary
+
+    def test_prints_the_sudo_lines_and_runs_nothing(self, runner, built):
+        with patch("subprocess.run") as ran:
+            result = runner.invoke(main, ["install-helper", "--binary", str(built)])
+        assert result.exit_code == 0, result.output
+        assert "sudo install -m 0755 -o root -g root" in result.output
+        assert "sudo systemctl enable --now spark-pulse-actions.socket" in result.output
+        assert "-o root -g root" in result.output
+        ran.assert_not_called()
+
+    def test_apply_runs_every_step_under_sudo(self, runner, built):
+        with patch("spark_pulse.agent.helper_install.subprocess.run") as ran:
+            ran.return_value = Mock(returncode=1, stdout="")
+            result = runner.invoke(
+                main, ["install-helper", "--apply", "--binary", str(built)]
+            )
+        assert result.exit_code == 0, result.output
+        calls = [c.args[0] for c in ran.call_args_list]
+        assert calls and all(argv[0] == "sudo" for argv in calls)
+        assert any(argv[1:3] == ["systemctl", "enable"] for argv in calls)
+        assert "Installed the helper" in result.output
+
+    def test_without_force_a_newer_installed_helper_is_refused(self, runner, built):
+        from spark_pulse.agent import helper_install
+
+        with (
+            patch.object(helper_install, "installed_link", return_value="old"),
+            patch("spark_pulse.agent.helper_install.subprocess.run") as ran,
+        ):
+            ran.return_value = Mock(returncode=0, stdout="spark-pulse-helper 999.0.0")
+            result = runner.invoke(
+                main, ["install-helper", "--apply", "--binary", str(built)]
+            )
+        assert result.exit_code == 1
+        assert "newer" in result.stderr
+        assert all(c.args[0][0] != "sudo" for c in ran.call_args_list)
+
+    def test_force_replaces_it_with_no_version_or_signature_question(
+        self, runner, built
+    ):
+        from spark_pulse.agent import helper_install
+
+        with (
+            patch.object(helper_install, "installed_link", return_value="old"),
+            patch("spark_pulse.agent.helper_install.subprocess.run") as ran,
+        ):
+            ran.return_value = Mock(returncode=0, stdout="spark-pulse-helper 999.0.0")
+            result = runner.invoke(
+                main, ["install-helper", "--apply", "--force", "--binary", str(built)]
+            )
+        assert result.exit_code == 0, result.output
+        calls = [c.args[0] for c in ran.call_args_list]
+        assert not any("--version" in argv for argv in calls)
+        assert any(argv[:2] == ["sudo", "ln"] for argv in calls)
+        assert any("try-restart" in argv for argv in calls)

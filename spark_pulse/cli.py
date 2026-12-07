@@ -151,6 +151,103 @@ def install(host, port, service_user, use_user, no_start):
         sys.exit(1)
 
 
+@main.command("install-helper")
+@click.option(
+    "--apply",
+    "apply_",
+    is_flag=True,
+    help="Run the steps under sudo instead of printing them",
+)
+@click.option(
+    "--force",
+    is_flag=True,
+    help=(
+        "Install over an existing helper, even an older or newer one, with no "
+        "signature check: the compromise-recovery path"
+    ),
+)
+@click.option(
+    "--agent-user",
+    default=None,
+    help="The account this machine's agent runs as (default: you, or SUDO_USER)",
+)
+@click.option(
+    "--binary",
+    "binary",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help="A helper binary to install (default: the one this package ships)",
+)
+def install_helper(apply_, force, agent_user, binary):
+    """Install the privileged helper's root units on this machine.
+
+    The control node is never reached over SSH, so this prints the steps as
+    sudo lines (the files they install are staged under ~/.cache/spark-pulse)
+    and, with --apply, runs them. Safe to run twice: an installed, current
+    helper is left alone. A newer helper is never replaced without --force.
+    """
+    import grp
+    import platform
+    import pwd
+
+    from spark_pulse.agent import helper_install
+    from spark_pulse.agent.bootstrap import HelperUnitError
+    from spark_pulse.agent.bundle import helper_binary, target_for_machine
+    from spark_pulse.version import __version__
+
+    name = (
+        agent_user or os.environ.get("SUDO_USER") or pwd.getpwuid(os.getuid()).pw_name
+    )
+    try:
+        account = pwd.getpwnam(name)
+    except KeyError:
+        click.echo(f"Error: there is no account named {name!r}.", err=True)
+        sys.exit(1)
+    if binary is None:
+        binary = helper_binary(target_for_machine(platform.machine()))
+    if binary is None:
+        click.echo(
+            "Error: this package ships no helper for "
+            f"{platform.machine()}; pass --binary.",
+            err=True,
+        )
+        sys.exit(1)
+    try:
+        plan = helper_install.plan_install(
+            binary.read_bytes(),
+            user=name,
+            group=grp.getgrgid(account.pw_gid).gr_name,
+            uid=account.pw_uid,
+            home=account.pw_dir,
+            version=__version__,
+        )
+    except (HelperUnitError, OSError) as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+
+    stage = str(Path.home() / ".cache" / "spark-pulse" / "helper-install")
+    if apply_:
+        try:
+            outcome = helper_install.apply_locally(plan, stage, force=force)
+        except helper_install.HelperDowngrade as exc:
+            click.echo(f"Error: {exc}", err=True)
+            sys.exit(1)
+        except Exception as exc:  # a sudo or systemctl step that failed
+            click.echo(f"Error: the install stopped: {exc}", err=True)
+            sys.exit(1)
+        click.echo(
+            "The helper is already installed and current."
+            if outcome == "unchanged"
+            else f"Installed the helper ({plan.sha12}) and started its sockets."
+        )
+        return
+    helper_install.stage_files(plan, stage)
+    click.echo(f"# Files staged in {stage}; run these as {name}'s admin:")
+    for line in helper_install.render_script(plan, stage):
+        click.echo(line)
+    click.echo("# Or run `spark-pulse install-helper --apply` to do all of it.")
+
+
 @main.command()
 @click.option(
     "--user", "use_user", is_flag=True, help="Uninstall user-scoped systemd service"
