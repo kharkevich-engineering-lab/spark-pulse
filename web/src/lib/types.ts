@@ -1377,6 +1377,8 @@ export interface DoctorFinding {
   remedy: string;
   /** Set only on a node clean-up (`tuning-*`). */
   tuning?: DoctorTuning | null;
+  /** Set only on a helper finding: a treat that names `helper` can install it here. */
+  install?: boolean;
 }
 
 /** What one node clean-up reads as on one node. */
@@ -1660,6 +1662,9 @@ export interface HelperUnit {
   capabilities: string[];
   unavailable: { capability: string; reason: string }[];
   detail: string;
+  /** How a running unit stands against the helper this control plane ships:
+   *  `current`, `out_of_date`, `newer`, `unreported`, or empty. Absent from an older control plane. */
+  currency?: "current" | "out_of_date" | "newer" | "unreported" | "";
 }
 
 /** `GET /api/nodes/{id}/helper`: both units, each on its own. */

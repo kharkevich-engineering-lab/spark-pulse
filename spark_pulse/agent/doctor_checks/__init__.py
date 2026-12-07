@@ -35,6 +35,8 @@ from spark_pulse.agent.doctor_checks.fabric import FABRIC_CHECKS, FLEET_CHECKS
 from spark_pulse.agent.doctor_checks.helper import (
     CHECK_IDS as HELPER_CHECK_IDS,
     evaluate_helper,
+    cannot_install as helper_cannot_install,
+    currency as helper_currency,
     unknown_findings as unknown_helper_findings,
 )
 from spark_pulse.agent.doctor_checks.node import (
@@ -75,6 +77,8 @@ __all__ = [
     "evaluate_disk",
     "evaluate_fleet",
     "evaluate_helper",
+    "helper_cannot_install",
+    "helper_currency",
     "unknown_helper_findings",
     "evaluate_outputs",
     "free_bytes",

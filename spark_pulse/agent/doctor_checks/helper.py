@@ -76,6 +76,24 @@ def _newer(running: str, shipped: str) -> bool:
     return have is not None and want is not None and have > want
 
 
+def currency(
+    unit: Any,
+    current: Callable[[Any], bool] | None,
+    shipped_version: str = "",
+) -> str:
+    """How a unit stands against the helper this control plane ships:
+    ``current``, ``out_of_date``, ``newer`` (an install would be refused as a
+    downgrade), ``unreported`` (no digest to compare) or ``""`` (not running, or
+    nothing is packaged to compare against)."""
+    if unit.state != "RUNNING" or current is None:
+        return ""
+    if not unit.binary_sha256:
+        return "unreported"
+    if current(unit):
+        return "current"
+    return "newer" if _newer(unit.version, shipped_version) else "out_of_date"
+
+
 def evaluate_helper(
     units: Iterable[Any],
     *,
@@ -88,14 +106,18 @@ def evaluate_helper(
 ) -> list[Finding]:
     """One finding per unit, from the units as ``tools.helper`` read them.
 
+    A helper that was never installed (``ABSENT``) is not a fault: it reads
+    ``ok`` and says what the node goes without. ``STOPPED``, ``INCOMPATIBLE``,
+    ``REFUSED`` and an out-of-date unit warn.
+
     ``ssh`` says whether the doctor can log in to treat; ``current`` is whether
     a unit runs the helper this control plane ships (``None`` when nothing is
     packaged to compare against, so no judgement is made); ``shipped_version``
-    is that helper's version. A unit that reports no digest cannot be judged and
-    is not called out of date. FIXABLE is offered only when the install would
-    change something (``installable``: a helper build is shipped for the node's
-    platform): a helper newer than the shipped one is refused as a
-    downgrade, so that one is for a person to force.
+    is that helper's version; ``installable`` says a build is shipped for the
+    node's platform. ``Finding.install`` is set where a treat that names the
+    helper could install it: never for the control node, a node with no login,
+    or a helper newer than the shipped one (refused as a downgrade). The doctor
+    narrows it further once it knows how the login went.
     """
     findings: list[Finding] = []
     for unit in units:
@@ -103,16 +125,20 @@ def evaluate_helper(
         label = name.lower()
         state = unit.state
         version = f" ({unit.version})" if unit.version else ""
+        verdict, remedy = _remedy(control_node, ssh, installable)
+        offered = verdict == FIXABLE
+        install = False
+        stood = currency(unit, current, shipped_version)
         if state == "RUNNING":
-            if not unit.binary_sha256:
+            if stood == "unreported":
                 finding = Finding(
                     CHECK_IDS[name],
                     "ok",
                     f"the {label} helper unit is running{version}; "
                     "its digest was not reported",
                 )
-            elif current is not None and not current(unit):
-                if _newer(unit.version, shipped_version):
+            elif stood in ("out_of_date", "newer"):
+                if stood == "newer":
                     verdict, remedy = (
                         NEEDS_HUMAN,
                         f"this node's helper ({unit.version}) is newer than the "
@@ -124,8 +150,8 @@ def evaluate_helper(
                             else "reinstall with force_helper"
                         ),
                     )
-                else:
-                    verdict, remedy = _remedy(control_node, ssh, installable)
+                    offered = False
+                install = offered
                 finding = Finding(
                     CHECK_IDS[name],
                     "warn",
@@ -152,8 +178,18 @@ def evaluate_helper(
                 "agent is too old to report it",
                 verdict=NOTHING_TO_DO,
             )
+        elif state == "ABSENT":
+            # Never installed is a choice, not a fault: the node still runs.
+            install = offered
+            finding = Finding(
+                CHECK_IDS[name],
+                "ok",
+                f"the {label} helper unit is not installed: this node goes "
+                f"without {LOSES[name]}",
+                remedy=remedy,
+            )
         else:
-            verdict, remedy = _remedy(control_node, ssh, installable)
+            install = offered
             finding = Finding(
                 CHECK_IDS[name],
                 "warn",
@@ -163,7 +199,15 @@ def evaluate_helper(
                 verdict=verdict,
                 remedy=remedy,
             )
-        findings.append(replace(finding, channel="agent", category=CATEGORY, tier=TIER))
+        findings.append(
+            replace(
+                finding,
+                channel="agent",
+                category=CATEGORY,
+                tier=TIER,
+                install=install,
+            )
+        )
     return findings
 
 
@@ -180,3 +224,12 @@ def unknown_findings(reason: str) -> list[Finding]:
         )
         for check in CHECK_IDS.values()
     ]
+
+
+def cannot_install(finding: Finding, reason: str) -> Finding:
+    """A finding whose install is not offered: it is for a person, with why."""
+    return (
+        replace(finding, install=False, verdict=NEEDS_HUMAN, remedy=reason)
+        if finding.status in ("warn", "broken")
+        else replace(finding, install=False, remedy=reason)
+    )

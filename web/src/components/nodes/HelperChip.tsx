@@ -85,12 +85,15 @@ export interface HelperChipProps {
 
 export default function HelperChip({ node, helper, error }: HelperChipProps) {
   const t = useT();
-  if (error) return <ErrorLine>{t("helper.failed", { error })}</ErrorLine>;
-  if (!helper) return <Spinner size="sm" label={t("common.loading")} />;
+  // A read that failed beside one that worked keeps the last reading on screen.
+  if (!helper) {
+    return error ? <ErrorLine>{t("helper.failed", { error })}</ErrorLine> : <Spinner size="sm" label={t("common.loading")} />;
+  }
 
   const missing = helper.units.filter((u) => u.state !== "RUNNING" && u.state !== "UNKNOWN");
   return (
     <div data-testid={`node-helper-${node.id}`} className="space-y-2 text-[12.5px]">
+      <ErrorLine>{error ? t("helper.failed", { error }) : null}</ErrorLine>
       {helper.units.map((unit) => (
         <div key={unit.unit} data-testid={`helper-unit-${unit.unit.toLowerCase()}`} data-state={unit.state} className="space-y-0.5">
           <p className="flex flex-wrap items-center gap-x-2">
@@ -101,6 +104,8 @@ export default function HelperChip({ node, helper, error }: HelperChipProps) {
             </span>
             {unit.state === "RUNNING" && unit.version && <span className="font-mono text-muted">{unit.version}</span>}
           </p>
+          {unit.state === "RUNNING" && unit.currency === "out_of_date" && <p className="text-warn">{t("helper.outOfDate")}</p>}
+          {unit.state === "RUNNING" && unit.currency === "newer" && <p className="text-muted">{t("helper.newer")}</p>}
           {unit.state !== "RUNNING" && unit.state !== "UNKNOWN" && <p className="text-muted">{t(LOSES[unit.unit])}</p>}
         </div>
       ))}

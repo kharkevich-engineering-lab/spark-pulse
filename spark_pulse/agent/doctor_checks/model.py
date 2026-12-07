@@ -63,6 +63,9 @@ class Finding:
     #: and hand back as ``CheckContext.previous``. ``None`` for every check
     #: that is not a delta.
     readings: dict[str, float] | None = None
+    #: Set only on a helper finding (#303): a treat that names ``helper`` can
+    #: install it here. The generic repair never does; the operator asks for it.
+    install: bool = False
 
     @property
     def ok(self) -> bool:

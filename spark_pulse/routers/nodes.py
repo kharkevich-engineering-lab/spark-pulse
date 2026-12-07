@@ -34,6 +34,7 @@ from spark_pulse import tools
 from spark_pulse.agent import doctor as node_doctor
 from spark_pulse.agent import node_tuning
 from spark_pulse.agent import onboarding
+from spark_pulse.agent.doctor_checks import helper_currency
 from spark_pulse.agent import runtime as agent_runtime
 from spark_pulse.agent.bootstrap import ExistingIdentity
 from spark_pulse.config import config
@@ -316,7 +317,9 @@ def get_node_helper(node_id: str) -> dict[str, Any]:
     """The node's privileged helper, one reading per unit.
 
     ``{units: [{unit, state, version, binary_sha256, protocol_version,
-    capabilities, unavailable, detail}], reason}``. ``serve`` and ``actions``
+    capabilities, unavailable, detail, currency}], reason}``, ``currency`` being
+    ``current``, ``out_of_date``, ``newer`` than shipped, ``unreported`` or
+    empty (not running, or no helper packaged to compare against). ``serve`` and ``actions``
     are independent services and are reported separately; ``state`` is
     ``RUNNING``, ``STOPPED``, ``ABSENT``, ``INCOMPATIBLE``, ``REFUSED`` or
     ``UNKNOWN`` (an agent too old to ask, or a node that could not be asked,
@@ -326,7 +329,16 @@ def get_node_helper(node_id: str) -> dict[str, Any]:
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
-    return tools.helper.status(node).to_dict()
+    report = tools.helper.status(node)
+    data = report.to_dict()
+    # How each running unit stands against the helper this control plane ships.
+    facts = tools.node_facts.facts_for(node.id)
+    current, shipped = node_doctor.helper_standing(
+        str(getattr(facts, "platform", "") or "")
+    )
+    for unit, raw in zip(report.units, data["units"]):
+        raw["currency"] = helper_currency(unit, current, shipped)
+    return data
 
 
 @router.post("/{node_id}/install")
@@ -536,7 +548,9 @@ async def treat_node(node_id: str, body: dict[str, Any] = Body(default={})):
             status_code=503, detail="the agent transport is not running"
         )
     sudo_password = str(body.get("sudo_password") or "") or None
-    apply = _tuning_ids(body, "apply")
+    apply = _tuning_ids(body, "apply", extra=(HELPER_INSTALL,))
+    install_helper = HELPER_INSTALL in apply
+    apply = [i for i in apply if i != HELPER_INSTALL]
     restore = _tuning_ids(body, "restore")
 
     async def sudo(_question: str) -> str | None:
@@ -552,13 +566,20 @@ async def treat_node(node_id: str, body: dict[str, Any] = Body(default={})):
             tunings=config.memory_node_tuning,
             apply=apply,
             restore=restore,
+            install_helper=install_helper,
         )
     except BootstrapError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {**report.to_dict(), "node_id": node.id}
 
 
-def _tuning_ids(body: dict[str, Any], key: str) -> list[str]:
+#: Named in a treat's ``apply``, it asks for the helper's install (#303).
+HELPER_INSTALL = "helper"
+
+
+def _tuning_ids(
+    body: dict[str, Any], key: str, extra: tuple[str, ...] = ()
+) -> list[str]:
     """The node clean-ups a treat names, refused if any is not in the catalogue.
 
     Naming one is the only way one is changed, so an id this build does not
@@ -567,7 +588,7 @@ def _tuning_ids(body: dict[str, Any], key: str) -> list[str]:
     ids = body.get(key) or []
     if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
         raise HTTPException(status_code=400, detail=f"'{key}' must be a list of ids")
-    unknown = sorted(set(ids) - set(node_tuning.TUNING_IDS))
+    unknown = sorted(set(ids) - set(node_tuning.TUNING_IDS) - set(extra))
     if unknown:
         raise HTTPException(
             status_code=400, detail=f"Unknown node clean-up(s): {', '.join(unknown)}"

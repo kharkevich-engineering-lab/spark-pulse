@@ -559,6 +559,8 @@
       "sudoPassword": "Mot de passe sudo",
       "sudoNote": "Seulement si une réparation demande root, comme ajouter le groupe docker. Conservé nulle part.",
       "diagnoseFailed": "Impossible de diagnostiquer le nœud",
+      "installHelper": "Installer l'assistant",
+      "installingHelper": "Installation de l'assistant, puis nouvelle vérification…",
       "repairFailed": "La réparation a échoué",
       "colCheck": "Vérification",
       "colWho": "Qui corrige",
@@ -1508,7 +1510,9 @@
     },
     "installHere": "Lancez ceci sur le nœud de contrôle pour l'installer.",
     "installJoined": "Relancez la commande join du nœud avec --helper pour l'installer.",
-    "installDoctor": "Le médecin peut relancer l'installation par SSH.",
+    "outOfDate": "Périmé : ce n'est pas l'assistant que ce plan de contrôle fournit.",
+    "newer": "Plus récent que l'assistant que ce plan de contrôle fournit.",
+    "installDoctor": "Lancez les vérifications pour voir s'il peut être installé par SSH.",
     "copyCommand": "Copier la commande {command}",
     "failed": "Impossible de lire l'assistant : {error}"
   }

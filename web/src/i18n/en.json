@@ -559,6 +559,8 @@
       "sudoPassword": "sudo password",
       "sudoNote": "Only if a repair needs root, such as adding the docker group. Kept nowhere.",
       "diagnoseFailed": "Could not diagnose the node",
+      "installHelper": "Install the helper",
+      "installingHelper": "Installing the helper, then checking again…",
       "repairFailed": "The repair failed",
       "colCheck": "Check",
       "colWho": "Who fixes it",
@@ -1508,7 +1510,9 @@
     },
     "installHere": "Run this on the control node to install it.",
     "installJoined": "Re-run the node's join command with --helper to install it.",
-    "installDoctor": "The doctor can re-run the install over SSH.",
+    "outOfDate": "Out of date: not the helper this control plane ships.",
+    "newer": "Newer than the helper this control plane ships.",
+    "installDoctor": "Run the doctor to see whether it can be installed over SSH.",
     "copyCommand": "Copy the command {command}",
     "failed": "Could not read the helper: {error}"
   }

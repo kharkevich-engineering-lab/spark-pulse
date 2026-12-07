@@ -70,7 +70,7 @@ describe("HelperChip", () => {
     show({ helper: helper("ABSENT", "ABSENT") });
     expect(screen.getByText(/eBPF events/)).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByText(/doctor can re-run the install/)).toBeInTheDocument();
+    expect(screen.getByText(/whether it can be installed over SSH/)).toBeInTheDocument();
   });
 
   it("names the join command for a node with no SSH user", () => {
@@ -81,7 +81,7 @@ describe("HelperChip", () => {
   it("says why a node could not be asked, and offers no install for it", () => {
     show({ helper: helper("UNKNOWN", "UNKNOWN", "the node's agent is older than the helper protocol") });
     expect(screen.getByText("the node's agent is older than the helper protocol")).toBeInTheDocument();
-    expect(screen.queryByText(/doctor can re-run/)).toBeNull();
+    expect(screen.queryByText(/installed over SSH/)).toBeNull();
   });
 
   it("offers nothing to install when both units run", () => {
@@ -107,6 +107,22 @@ describe("HelperChip", () => {
     show({ node: CONTROL, helper: helper("ABSENT", "ABSENT") });
     await userEvent.click(screen.getByRole("button", { name: /Copy the command/ }));
     expect(screen.queryByText("Copied")).toBeNull();
+  });
+
+  it("says an out of date or newer helper is, from what the route judged", () => {
+    const stale = { ...helper("RUNNING", "RUNNING"), units: [unit("SERVE", "RUNNING", { currency: "out_of_date" }), unit("ACTIONS", "RUNNING", { currency: "newer" })] };
+    show({ helper: stale });
+    expect(within(line("serve")).getByText(/Out of date/)).toBeInTheDocument();
+    expect(within(line("actions")).getByText(/Newer than the helper/)).toBeInTheDocument();
+  });
+
+  it("keeps the last reading on screen beside an error, and shows the error alone only without one", () => {
+    const { unmount } = show({ helper: helper("RUNNING", "STOPPED"), error: "boom" });
+    expect(screen.getByText(/Could not read the helper: boom/)).toBeInTheDocument();
+    expect(line("actions")).toHaveAttribute("data-state", "STOPPED");
+    unmount();
+    show({ helper: null, error: "boom" });
+    expect(screen.queryByTestId("helper-unit-serve")).toBeNull();
   });
 
   it("waits while reading, and says when the read failed", () => {
