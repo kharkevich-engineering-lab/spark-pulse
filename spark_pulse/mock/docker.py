@@ -10,7 +10,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Sequence
 
 from docker import errors as _docker_errors
 
@@ -32,6 +32,16 @@ from spark_pulse.tools.docker import (
     resolve_user as resolve_user,
     split_ref,
 )
+
+
+#: When this process started, so simulated counters have somewhere to count from.
+_SIMULATION_STARTED = time.time()
+
+
+def _psi(line: tuple[float, float, float, int]) -> dict[str, Any]:
+    """One profile PSI line as the keyword arguments of a ``PsiLine``."""
+    avg10, avg60, avg300, total_us = line
+    return {"avg10": avg10, "avg60": avg60, "avg300": avg300, "total_us": total_us}
 
 
 @dataclass
@@ -541,6 +551,12 @@ class MockDockerService(DockerService):
         self.fabric_applied: list = []
         #: One entry per compaction asked of this node (its ``drop_caches``).
         self.compactions: list[bool] = []
+        #: Per-unit overrides of the profile's helper state (#249): unit name ->
+        #: state, set with :meth:`set_helper_unit`. The two units are
+        #: independent, which is the point.
+        self.helper_overrides: dict[str, str] = {}
+        #: Every request relayed to a helper unit: ``(unit name, action)``.
+        self.helper_calls: list[tuple[str, str]] = []
         #: This node's own caches: ``~``-relative path -> (bytes, files).
         #: One table per simulated machine, because that is the property the
         #: real thing has and the one the page is about — two nodes hold two
@@ -549,7 +565,7 @@ class MockDockerService(DockerService):
 
     # ── Beyond containers: what the agent answers about its machine ──────
 
-    def get_node_stats(self) -> Any:
+    def get_node_stats(self, include: Sequence[str] = ()) -> Any:
         """This simulated node's live stats, in the protocol's own shape.
 
         The numbers are a DGX Spark's: one GB10 reporting ``[N/A]`` for GPU
@@ -598,6 +614,43 @@ class MockDockerService(DockerService):
         disk.free_bytes = 1_900_000_000_000
         for process in self._simulated_gpu_processes():
             stats.processes.append(process)
+        if profile.pressure is not None:
+            some, full = profile.pressure
+            stats.pressure.some.CopyFrom(pb.PsiLine(**_psi(some)))
+            stats.pressure.full.CopyFrom(pb.PsiLine(**_psi(full)))
+        elif "proc_pressure" in include:
+            stats.unavailable.append(
+                "pressure: /proc/pressure/memory is unreadable (the kernel may "
+                "be booted with psi=0)"
+            )
+        # Counters that keep moving, as a live kernel's do: the baseline plus
+        # a little for every second since the process started.
+        elapsed = int(time.time() - _SIMULATION_STARTED)
+        for name, value in profile.vm_counters:
+            grows = name in ("allocstall_normal", "pgmajfault")
+            stats.vm_counters[name] = value + (elapsed * 3 if grows else 0)
+        if not include:
+            # No mask is the call as it was: no pressure, no counters.
+            stats.ClearField("pressure")
+            stats.vm_counters.clear()
+        else:
+            # The agent reads only what is named; the simulator answers in full
+            # and drops the rest, which is the same answer.
+            if "gpus" not in include:
+                del stats.gpus[:]
+                del stats.processes[:]
+            if "memory" not in include:
+                stats.ClearField("memory")
+            if "buddy" not in include:
+                stats.ClearField("buddy")
+            if "disks" not in include:
+                del stats.disks[:]
+            if "load" not in include:
+                stats.cpu_count = 0
+                stats.load_average_1m = 0.0
+            if "proc_pressure" not in include:
+                stats.ClearField("pressure")
+                stats.vm_counters.clear()
         return stats
 
     def _simulated_gpu_processes(self) -> list[Any]:
@@ -788,6 +841,142 @@ class MockDockerService(DockerService):
                 for netdev, addr in peers
             ],
             steps=[f"configured {len(interfaces)} port(s) via nmcli (simulated)"],
+        )
+
+    # ── The privileged helper (#249) ─────────────────────────────────────
+
+    def set_helper_unit(self, unit: str, state: str) -> None:
+        """Set one unit's state (``RUNNING``, ``STOPPED``, ``ABSENT``,
+        ``INCOMPATIBLE``, ``REFUSED``, ``UNKNOWN``), leaving the other alone."""
+        if unit not in ("SERVE", "ACTIONS"):
+            raise ValueError(f"{unit!r} is not a helper unit")
+        self.helper_overrides[unit] = state
+
+    def _helper_state(self, unit: str) -> str:
+        from spark_pulse.mock import profiles
+
+        if unit in self.helper_overrides:
+            return self.helper_overrides[unit]
+        return profiles.profile_for(self.address).helper_units.get(unit, "UNKNOWN")
+
+    def _helper_detail(self, unit: str, state: str) -> str:
+        from spark_pulse.mock import helper_sim, profiles
+
+        profile = profiles.profile_for(self.address)
+        return helper_sim.unit_status(unit, state, profile).detail
+
+    def _no_helper_ops(self) -> Any:
+        from spark_pulse.agent.errors import NodeOperationError
+
+        return NodeOperationError(
+            self.address or "simulated", "ValueError", "command carries no op"
+        )
+
+    def get_helper_status(self) -> Any:
+        """Each helper unit as this simulated node's agent would find it.
+
+        A node whose units are both ``UNKNOWN`` is an agent too old for these
+        ops, and answers as one does: ``command carries no op``.
+        """
+        from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.mock import helper_sim, profiles
+
+        states = {unit: self._helper_state(unit) for unit in ("SERVE", "ACTIONS")}
+        if all(state == "UNKNOWN" for state in states.values()):
+            raise self._no_helper_ops()
+        profile = profiles.profile_for(self.address)
+        return pb.HelperStatus(
+            units=[
+                helper_sim.unit_status(unit, state, profile)
+                for unit, state in states.items()
+            ]
+        )
+
+    def invoke_helper(
+        self, unit: int, request: bytes, timeout: float | None = None
+    ) -> Any:
+        """Relay an encoded helper request, failing as the real agent does.
+
+        A unit that is not ``RUNNING`` answers ``HelperUnavailable`` with
+        ``<state>: <detail>``; both units ``UNKNOWN`` is an agent too old to
+        relay at all. Otherwise the simulated helper's handler table answers.
+        """
+        from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.agent import helper_pb2
+        from spark_pulse.agent.errors import NodeOperationError
+        from spark_pulse.mock import helper_sim, profiles
+
+        name = helper_pb2.Unit.Name(unit)
+        if name not in ("SERVE", "ACTIONS"):
+            raise NodeOperationError(
+                self.address or "simulated",
+                "ValueError",
+                "invoke_helper names no unit: it is SERVE or ACTIONS",
+            )
+        states = {u: self._helper_state(u) for u in ("SERVE", "ACTIONS")}
+        if all(state == "UNKNOWN" for state in states.values()):
+            raise self._no_helper_ops()
+        state = states[name]
+        if state != "RUNNING":
+            raise NodeOperationError(
+                self.address or "simulated",
+                "HelperUnavailable",
+                (
+                    f"{state}: {detail}"
+                    if (detail := self._helper_detail(name, state))
+                    else state
+                ),
+            )
+        decoded = helper_pb2.HelperRequest.FromString(request)
+        self.helper_calls.append((name, decoded.WhichOneof("action") or ""))
+        reply = helper_sim.dispatch(
+            unit,
+            request,
+            profiles.profile_for(self.address),
+            helper_sim.node_for(self.address),
+        )
+        return pb.HelperAnswer(reply=reply)
+
+    def probe_outbound(
+        self,
+        registries: Any,
+        periodic: bool = False,
+        hf_endpoints: Any = None,
+        stop: bool = False,
+    ) -> Any:
+        """What this simulated node's profile says it can reach (#295).
+
+        A profile is online unless it says otherwise; a stop answers nothing.
+        """
+        import time
+
+        from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.mock import profiles
+
+        self.outbound_probes = getattr(self, "outbound_probes", [])
+        self.outbound_probes.append(
+            {
+                "registries": list(registries or []),
+                "periodic": bool(periodic),
+                "hf_endpoints": list(hf_endpoints or []),
+                "stop": bool(stop),
+            }
+        )
+        if stop:
+            return pb.OutboundReach()
+        profile = profiles.profile_for(self.address)
+        state = "reachable" if profile.online else "unreachable"
+        return pb.OutboundReach(
+            huggingface=state,
+            hubs=[
+                pb.RegistryReach(host=str(e), state=state)
+                for e in hf_endpoints or ["https://huggingface.co"]
+            ],
+            registries=[
+                pb.RegistryReach(host=str(host), state=state)
+                for host in registries or []
+            ],
+            checked_unix=int(time.time()),
         )
 
     def run_host_probe(self, command_line: str, timeout_seconds: int = 0) -> Any:

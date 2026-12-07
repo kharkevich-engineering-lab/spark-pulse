@@ -35,12 +35,15 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shlex
 import tarfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from spark_pulse.mock import node_signals
+from spark_pulse.mock.node_signals import FaultInjectors, NodeSignals
 from spark_pulse.agent.bootstrap_transport import (
     AuthFailed,
     BootstrapError,
@@ -59,6 +62,7 @@ __all__ = [
     "SimulatedSession",
     "SimulatedUser",
     "SudoPolicy",
+    "skewed_pair",
     "SystemUnit",
     "UnitState",
     "spark_like_node",
@@ -129,7 +133,7 @@ class SystemUnit:
     memory_bytes: int | None = None
 
 
-class SimulatedNode:
+class SimulatedNode(FaultInjectors):
     """One machine: a filesystem, logins, systemd, docker and a sudo policy."""
 
     def kill_agent(self) -> None:
@@ -236,7 +240,17 @@ class SimulatedNode:
         #: verifiable rather than asserted.
         self.foreign_owned: dict[str, int] = dict(foreign_owned or {})
         self.agent_runner = agent_runner or InProcessAgentRunner()
+        #: Whether this node's agent answers ``RunHostProbe`` (through
+        #: :func:`host_probe_handler`). Off by default: a stub that refuses is
+        #: how a test makes an agent that cannot run a check.
+        self.answers_probes = False
+        #: The groups the *running* agent holds, when they differ from the
+        #: account's (a group added after it started). ``None``: the same.
+        self.agent_groups: tuple[str, ...] | None = None
         self.units: dict[str, UnitState] = {}
+        #: Kernel, memory, journal, GPU, fabric, clock, swap and NVMe answers;
+        #: see :mod:`spark_pulse.mock.node_signals` for the injectors.
+        self.signals = NodeSignals.for_profile(profile)
 
         # ── What DGX OS runs besides the agent (the doctor's clean-ups) ───
         self.system_units: dict[str, SystemUnit] = {}
@@ -367,6 +381,24 @@ def spark_like_node(
         linger={user: True},
         profile=profile,
     )
+
+
+def skewed_pair(
+    root: Path,
+    *,
+    hosts: tuple[str, str] = ("10.0.0.1", "10.0.0.2"),
+    user: str = "alex",
+) -> "SimulatedFleet":
+    """Two Sparks that differ, for the fleet-skew check: the second runs a
+    newer kernel, another driver and toolkit, a different NVMe firmware and a
+    Docker storage driver of its own. Everything else is the healthy default."""
+    fleet = SimulatedFleet()
+    fleet.add(spark_like_node(hosts[0], root / "a", user=user))
+    second = fleet.add(spark_like_node(hosts[1], root / "b", user=user))
+    second.with_kernel("7.0.0-1019-nvidia").with_driver("590.10.01")
+    second.with_toolkit("1.19.0").with_docker_storage("overlay2")
+    second.with_nvme(firmware_rev="5B2QJXD7")
+    return fleet
 
 
 # ── The fleet, which is the Connector ───────────────────────────────────────
@@ -587,6 +619,11 @@ class SimulatedSession:
             return await self._sudo(parts[1:], stdin)
 
         verb = parts[0]
+        signalled = node_signals.answer(
+            self.node, parts, privileged=as_root, user=self.user.name
+        )
+        if signalled is not None:
+            return RunResult(*signalled)
         handler = getattr(self, f"_cmd_{Path(verb).name.replace('-', '_')}", None)
         if handler is None:
             if verb.endswith("/spark-pulse-agent") or "spark-pulse-agent" in verb:
@@ -929,9 +966,23 @@ class SimulatedSession:
         return RunResult(0, "".join(out), "")
 
     async def _cmd_grep(self, parts, stdin, as_root) -> RunResult:
-        """Only the one form the installer uses: ``grep -qxF -f needles hay``."""
+        """``grep -qxF -f needles hay`` (the installer's), and a pattern over
+        stdin with ``-c``, ``-i``, ``-q`` and ``-E``, which is how a check
+        counts lines of a read (``journalctl -k | grep -c Xid``)."""
         if "-f" not in parts:
-            return RunResult(2, "", "grep: unsupported invocation")
+            flags = "".join(p[1:] for p in parts[1:] if p.startswith("-"))
+            words = [p for p in parts[1:] if not p.startswith("-")]
+            if stdin is None or len(words) != 1 or set(flags) - set("ciqE"):
+                return RunResult(2, "", "grep: unsupported invocation")
+            try:
+                rx = re.compile(words[0], re.IGNORECASE if "i" in flags else 0)
+            except re.error:
+                return RunResult(2, "", "grep: invalid pattern")
+            hits = [ln for ln in stdin.splitlines() if rx.search(ln)]
+            if "c" in flags:
+                return RunResult(0 if hits else 1, f"{len(hits)}\n", "")
+            out = "" if "q" in flags else "".join(f"{ln}\n" for ln in hits)
+            return RunResult(0 if hits else 1, out, "")
         needles_path = parts[parts.index("-f") + 1]
         hay_path = parts[-1]
         needles = self.node.path(needles_path, self.user.name)
@@ -1475,12 +1526,23 @@ def _probe_answer(node: "SimulatedNode", user: str, command: str) -> tuple[int, 
 
     if command.strip() == "id -un":
         return 0, user + "\n"
+    if node.signals.container_runtime == "podman":
+        podman = _podman_probe_answer(node, command)
+        if podman is not None:
+            return podman
     if command == runtime_checks.DOCKER_COMMAND:
         if not node.docker_running:
             return 1, "Cannot connect to the Docker daemon\n"
-        return 0, f"{node.docker_version}|/var/lib/docker|io.containerd.runc.v2 runc\n"
+        root = node.signals.docker_root
+        return 0, f"{node.docker_version}|{root}|io.containerd.runc.v2 runc\n"
     if command == runtime_checks.TOOLKIT_COMMAND:
         return 0, "hook\nctk\n"
+    catalogued = _catalogue_probe_answer(node, user, command)
+    if catalogued is not None:
+        return catalogued
+    signalled = _signal_probe_answer(node, user, command)
+    if signalled is not None:
+        return signalled
     head = command.split("|", 1)[0].replace("2>/dev/null", "").strip()
     try:
         parts = shlex.split(head)
@@ -1495,6 +1557,130 @@ def _probe_answer(node: "SimulatedNode", user: str, command: str) -> tuple[int, 
     if not node.path(directory, user).is_dir():
         return 0, "0\n"
     return 0, f"{_foreign_under(node, user, directory)}\n"
+
+
+def _catalogue_probe_answer(
+    node: "SimulatedNode", user: str, command: str
+) -> tuple[int, str] | None:
+    """The doctor catalogue's host reads (``spark_pulse.agent.doctor_checks``),
+    answered from the same node model the SSH commands read, so the two
+    channels cannot disagree. ``None`` is "not one of these"."""
+    import time as _time
+
+    if command == "id -un":
+        return 0, user + "\n"
+    if command.startswith("id -nG"):
+        account = node.users.get(user)
+        groups = account.groups if account else ()
+        if command == "id -nG" and node.agent_groups is not None:
+            groups = node.agent_groups  # what the running agent was started with
+        return 0, " ".join(groups) + "\n"
+    parts = command.split()
+    if parts[:1] == ["systemctl"] and parts[-2:-1] in (["is-active"], ["is-enabled"]):
+        scope = "user" if "--user" in parts else "system"
+        verb, name = parts[-2], parts[-1]
+        if scope == "user" and not node.user_manager:
+            return 1, ""
+        if scope == "system" and not node.system_manager:
+            return 1, ""
+        if name == "docker" and verb == "is-active":
+            return (0, "active\n") if node.docker_running else (3, "failed\n")
+        unit = node.units.get(name)
+        if unit is None or unit.scope != scope:
+            return (3, "inactive\n") if verb == "is-active" else (1, "disabled\n")
+        if verb == "is-active":
+            return (0, "active\n") if unit.active else (3, "inactive\n")
+        return (0, "enabled\n") if unit.enabled else (1, "disabled\n")
+    if command.startswith("loginctl show-user"):
+        if not node.loginctl:
+            return 127, ""
+        return 0, f"Linger={'yes' if node.linger.get(user) else 'no'}\n"
+    if command.startswith("docker version"):
+        if not node.docker_running:
+            return 1, (
+                "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. "
+                "Is the docker daemon running?\n"
+            )
+        if user not in node.docker_socket_users:
+            return 1, (
+                "permission denied while trying to connect to the Docker daemon "
+                "socket at unix:///var/run/docker.sock\n"
+            )
+        return 0, node.docker_version + "\n"
+    if command.startswith("journalctl -u docker"):
+        if node.docker_journal_denied:
+            return 1, "No journal files were opened due to insufficient permissions.\n"
+        if node.docker_running:
+            return 0, "-- No entries --\n"
+        tail = node.docker_journal_tail or (
+            'dockerd[987]: time="…" level=error msg="failed to start daemon: '
+            'error initializing graphdriver: driver not supported"'
+        )
+        return 0, tail.rstrip("\n") + "\n"
+    if command.startswith("df -Pk"):
+        blocks = node.free_bytes // 1024
+        return 0, (
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+            f"/dev/nvme0n1p2 {blocks * 2} {blocks} {blocks} 50% /\n"
+        )
+    if command == "date +%s":
+        return 0, f"{int(_time.time() + node.clock_skew)}\n"
+    return None
+
+
+def _podman_probe_answer(node: "SimulatedNode", command: str) -> tuple[int, str] | None:
+    """What a rootless Podman node gives the runtime check: the podman-docker
+    shim cannot render Docker's template, the store is read from the files
+    containers-storage reads, and the socket and subuid ranges are present."""
+    from spark_pulse.tools.backends import runtime_checks
+
+    if command == runtime_checks.DOCKER_COMMAND:
+        return 125, "Error: template parsing error: unknown field .DockerRootDir\n"
+    if command == runtime_checks.PODMAN_STORE_COMMAND:
+        return 0, node.signals.docker_root + "\n"
+    if command == runtime_checks.PODMAN_SOCKET_COMMAND:
+        return 0, "enabled\n"
+    if command == runtime_checks.SUBUID_COMMAND:
+        return 0, "/etc/subuid yes\n/etc/subgid yes\n"
+    return None
+
+
+def _run_sync(coroutine: Any) -> Any:
+    """Drive a coroutine that never awaits real I/O (the simulated shell) to its
+    end from a synchronous handler."""
+    try:
+        coroutine.send(None)
+    except StopIteration as done:
+        return done.value
+    coroutine.close()
+    raise RuntimeError("the simulated shell suspended")
+
+
+def _signal_probe_answer(
+    node: "SimulatedNode", user: str, command: str
+) -> tuple[int, str] | None:
+    """The health reads of :mod:`spark_pulse.mock.node_signals` over the agent
+    channel. The agent runs unprivileged, so a kernel journal the login user
+    cannot read is refused here exactly as it is over SSH. A pipeline whose
+    first stage is one of these reads runs through the same ``_piped`` the SSH
+    shell uses, so the two channels agree on every later stage."""
+    first = command.split("|", 1)[0].replace("2>/dev/null", "")
+    try:
+        parts = shlex.split(first)
+    except ValueError:
+        return None
+    result = node_signals.answer(node, parts, privileged=False, user=user)
+    if result is None:
+        return None
+    account = node.users.get(user)
+    if "|" in command and "||" not in command and account is not None:
+        session = SimulatedSession(node, account)
+        piped = _run_sync(
+            session._piped(command.replace("2>/dev/null", ""), None, as_root=False)
+        )
+        return piped.returncode, piped.stdout or piped.stderr
+    code, stdout, stderr = result
+    return code, stdout or stderr
 
 
 def _tuning_probe_answer(
@@ -1671,7 +1857,7 @@ class SimulatedAgentRunner:
         if args is None:
             return RunResult(2, "", "argument error")
         if background:
-            return await self._start(node, args)
+            return await self._start(node, user, args)
         return await self._enroll(node, args)
 
     async def _enroll(self, node: SimulatedNode, args: dict) -> RunResult:
@@ -1710,7 +1896,9 @@ class SimulatedAgentRunner:
         identity.save()
         return RunResult(0, f"{identity.node_id}\n", "")
 
-    async def _start(self, node: SimulatedNode, args: dict) -> RunResult:
+    async def _start(
+        self, node: SimulatedNode, user: SimulatedUser, args: dict
+    ) -> RunResult:
         """Running the unit: hold a session, as the agent process would."""
         from spark_pulse.agent.store import AgentIdentity
         from spark_pulse.mock import agent_node
@@ -1725,7 +1913,15 @@ class SimulatedAgentRunner:
                 2, "", f"This node has no identity at {directory}, so it must enroll."
             )
         try:
-            stub = agent_node.AgentStub(identity, args["control"])
+            stub = agent_node.AgentStub(
+                identity,
+                args["control"],
+                **(
+                    {"handler": host_probe_handler(node, user.name)}
+                    if node.answers_probes
+                    else {}
+                ),
+            )
             await stub.connect()
         except Exception as exc:
             return RunResult(1, "", f"the agent could not connect: {exc}")

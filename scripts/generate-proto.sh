@@ -25,4 +25,12 @@ fi
     --grpc_python_out=. \
     spark_pulse/agent/agent.proto
 
-echo "regenerated spark_pulse/agent/agent_pb2.py, agent_pb2.pyi, agent_pb2_grpc.py"
+# The helper protocol is plain messages over a unix socket: no gRPC service, so
+# no `_grpc` module.
+"$PYTHON" -m grpc_tools.protoc \
+    -I. \
+    --python_out=. \
+    --pyi_out=. \
+    spark_pulse/agent/helper.proto
+
+echo "regenerated spark_pulse/agent/{agent,helper}_pb2.py, *_pb2.pyi, agent_pb2_grpc.py"

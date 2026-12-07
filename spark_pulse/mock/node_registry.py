@@ -23,6 +23,7 @@ from spark_pulse.tools.node_registry import (  # noqa: F401 — re-exported shap
     NodeRecord,
     mint_node_id,
     registry_path,
+    schedulable_of,
 )
 from spark_pulse.tools import node_registry as _real
 
@@ -39,6 +40,8 @@ __all__ = [
     "register_self",
     "registry_path",
     "remove_node",
+    "schedulable_nodes",
+    "schedulable_of",
     "reset",
     "self_node",
     "update_node",
@@ -64,7 +67,40 @@ _FABRIC = {
 _nodes: list[NodeRecord] = []
 
 
+def _fleet(name: str) -> list[NodeRecord]:
+    from spark_pulse.mock import profiles
+
+    out = []
+    for index, (label, address, control, schedulable) in enumerate(
+        profiles.FLEETS[name]
+    ):
+        out.append(
+            NodeRecord(
+                id=(
+                    "c0ntr01plane00000000000000000001"
+                    if control
+                    else f"f1eet{index:027d}"
+                ),
+                name=label,
+                address=address,
+                is_control_plane=control,
+                ssh_user="" if control else "spark",
+                ethernet_interface="eth0",
+                fabric_addresses=_FABRIC.get(address, ()),
+                schedulable=schedulable,
+                state="healthy",
+                last_seen="2026-09-04T09:00:00+00:00",
+            )
+        )
+    return out
+
+
 def _seed() -> list[NodeRecord]:
+    from spark_pulse.mock import profiles
+
+    fleet = profiles.fleet_name()
+    if fleet:
+        return _fleet(fleet)
     return [
         NodeRecord(
             id="c0ntr01plane00000000000000000001",
@@ -109,6 +145,11 @@ def _sorted(nodes: Iterable[NodeRecord]) -> list[NodeRecord]:
 def list_nodes() -> list[NodeRecord]:
     """Mock: every node, control plane first."""
     return _sorted(_nodes)
+
+
+def schedulable_nodes() -> list[NodeRecord]:
+    """Mock: the nodes a run may be placed on."""
+    return schedulable_of(list_nodes())
 
 
 def get_node(node_id: str) -> NodeRecord | None:
@@ -176,6 +217,7 @@ def update_node(node_id: str, **changes: Any) -> NodeRecord:
     unknown = set(changes) - _real._UPDATABLE
     if unknown:
         raise ValueError(f"cannot change: {', '.join(sorted(unknown))}")
+    _real._check_schedulable(changes)
     if "state" in changes and changes["state"] not in NODE_STATES:
         raise ValueError(f"state must be one of {', '.join(NODE_STATES)}")
     if "infiniband_interfaces" in changes:

@@ -84,3 +84,41 @@ def test_the_fixture_exercises_every_branch():
 def test_the_rules_themselves(name: str, expected: str):
     """Stated directly, so the intent survives a regenerated fixture."""
     assert _classify_interface(name) == expected
+
+
+def test_node_facts_carry_the_staged_helper_and_default_to_absent():
+    """The two facts #247 adds: empty/false from an agent that predates them
+    or a node whose bundle carried no helper, and they survive the wire."""
+    from spark_pulse.agent import agent_pb2 as pb
+
+    assert pb.NodeFacts().helper_staged_sha256 == ""
+    assert pb.NodeFacts().helper_staged_runs is False
+    facts = pb.NodeFacts(helper_staged_sha256="ab" * 32, helper_staged_runs=True)
+    again = pb.NodeFacts.FromString(facts.SerializeToString())
+    assert again.helper_staged_sha256 == "ab" * 32
+    assert again.helper_staged_runs is True
+
+
+def test_node_facts_carry_the_helper_units_on_field_27():
+    """`helper_units` (#249): unit, state and version, on the wire number the
+    agent's generated code uses. An agent older than the field sends none, which
+    reads as unknown, never as absent."""
+    from spark_pulse.agent import agent_pb2 as pb
+    from spark_pulse.agent import helper_pb2
+
+    assert pb.NodeFacts.DESCRIPTOR.fields_by_name["helper_units"].number == 27
+    facts = pb.NodeFacts(
+        helper_units=[
+            pb.UnitStatus(
+                unit=helper_pb2.SERVE, state=pb.UnitStatus.RUNNING, version="1.2.3"
+            ),
+            pb.UnitStatus(unit=helper_pb2.ACTIONS, state=pb.UnitStatus.STOPPED),
+        ]
+    )
+    again = pb.NodeFacts.FromString(facts.SerializeToString())
+    assert [(u.unit, u.state, u.version) for u in again.helper_units] == [
+        (helper_pb2.SERVE, pb.UnitStatus.RUNNING, "1.2.3"),
+        (helper_pb2.ACTIONS, pb.UnitStatus.STOPPED, ""),
+    ]
+    assert list(pb.NodeFacts().helper_units) == []
+    assert pb.UnitStatus.State.Value("UNKNOWN") == 0, "the zero value is unknown"

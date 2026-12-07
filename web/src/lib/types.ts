@@ -230,6 +230,41 @@ export interface EngineMetricsWindow {
   samples: EngineMetricSample[];
 }
 
+export interface NodeSignalSample {
+  t: number;
+  psi_some_avg10: number | null;
+  psi_some_avg60: number | null;
+  psi_full_avg10: number | null;
+  psi_full_avg60: number | null;
+  reclaim_stalls_per_minute: number | null;
+  compact_stalls_per_minute: number | null;
+  compact_fails_per_minute: number | null;
+  oom_kills_per_minute: number | null;
+  major_faults_per_second: number | null;
+  swap_in_per_second: number | null;
+  swap_out_per_second: number | null;
+  oom_kills_total: number | null;
+  /** A counter went backwards (a reboot): the rates across it are null. */
+  counter_reset: boolean;
+  /** More than three intervals since the previous reading: no rates across it. */
+  gap: boolean;
+}
+
+/** A node's memory-pressure window, in the engine metrics' triple shape. */
+export interface NodeSignalsWindow {
+  node_id: string;
+  available: boolean;
+  reason: string | null;
+  detail: string | null;
+  sample_interval_seconds: number;
+  window_seconds: number;
+  /** Always true: in memory, emptied by a control plane restart. */
+  volatile: boolean;
+  /** Epoch seconds when this window began; it moves when the control plane restarts. */
+  started_at: number;
+  series: NodeSignalSample[];
+}
+
 export interface GPUStats {
   index: number;
   gpu: string;
@@ -1250,6 +1285,19 @@ export interface ImageDeleteResult {
  */
 export type NodeState = "healthy" | "unknown" | "dead";
 
+/** Whether a node reaches the Hugging Face Hub and the image registries, as its
+ * agent last reported. `unknown` is an older agent or a node never asked. */
+export type Reach = "reachable" | "unreachable" | "unknown";
+export interface NodeOutbound {
+  huggingface: Reach;
+  /** One entry per Hub endpoint checked. */
+  hubs?: { host: string; state: Reach; detail?: string }[];
+  registries: { host: string; state: Reach; detail?: string }[];
+  checked_unix: number;
+  /** A proxy from the agent's environment carried at least one request. */
+  via_proxy?: boolean;
+}
+
 /** One machine the control plane knows about.
  *
  * `id` is minted by the server and is not derived from the name, the address
@@ -1257,10 +1305,15 @@ export type NodeState = "healthy" | "unknown" | "dead";
  * or re-addressing a node does not move its identity.
  */
 export interface ClusterNode {
+  /** Absent from a control plane older than the field. */
+  outbound?: NodeOutbound;
   id: string;
   name: string;
   address: string;
   is_control_plane: boolean;
+  /** Whether new runs may be placed on it. Absent from a control plane older
+   * than the field, which means true. */
+  schedulable?: boolean;
   ssh_user: string;
   ssh_key_path: string;
   ethernet_interface: string;

@@ -26,14 +26,18 @@ backend started with it is a workstation fleet).
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass, field, replace
+from typing import Any, Mapping
 
 __all__ = [
     "NodeProfile",
     "PROFILES",
+    "OFFLINE",
     "SPARK",
+    "SPARK_WITH_HELPER",
     "WORKSTATION",
+    "FLEETS",
+    "fleet_name",
     "profile_for",
     "reset",
     "use",
@@ -80,7 +84,56 @@ class NodeProfile:
     watermark_boost: int | None = None
     #: ``/proc/cmdline``; DGX OS boots with ``splash``.
     cmdline: str = "BOOT_IMAGE=/boot/vmlinuz root=/dev/nvme0n1p2 ro quiet splash"
+    #: The kernel and GPU stack the node reports, for the doctor's Spark-only
+    #: checks: DGX OS's kernel with a CMA pool, or a stock Ubuntu one with none.
+    kernel_release: str = "6.17.0-1021-nvidia"
+    cma_total_kb: int = 1_048_576
+    driver_version: str = "580.95.05"
+    ctk_version: str = "1.18.0"
+    #: ConnectX ports (RDMA device, netdev), the NVMe drive and swap. A Spark has
+    #: two ports, a 4 TB Samsung and no swap; a desktop has none of the ports.
+    rdma_ports: tuple[tuple[str, str], ...] = (
+        ("rocep1s0f0", "enp1s0f0np0"),
+        ("rocep1s0f1", "enp1s0f1np1"),
+    )
+    nvme_model: str = "Samsung SSD 990 PRO 4TB"
+    nvme_firmware: str = "4B2QJXD7"
+    swap_kb: int = 0
+    #: ``/proc/pressure/memory`` as ``(some, full)`` lines of
+    #: ``(avg10, avg60, avg300, total_us)``, and the ``/proc/vmstat`` counters
+    #: the pressure sampler reads. ``None`` pressure is a kernel booted with
+    #: ``psi=0``.
+    pressure: (
+        tuple[tuple[float, float, float, int], tuple[float, float, float, int]] | None
+    ) = (
+        (0.42, 0.31, 0.12, 8_412_000),
+        (0.05, 0.04, 0.01, 1_230_000),
+    )
+    vm_counters: tuple[tuple[str, int], ...] = (
+        ("allocstall_normal", 1_204),
+        ("allocstall_movable", 37),
+        ("compact_stall", 412),
+        ("compact_fail", 96),
+        ("oom_kill", 0),
+        ("pgmajfault", 88_120),
+        ("pswpin", 0),
+        ("pswpout", 0),
+    )
     extra_facts: dict[str, Any] = field(default_factory=dict)
+    #: Whether the node reaches the internet: the Hub and the registries (#295).
+    online: bool = True
+    #: The privileged helper's units on this node (#249): unit name (``SERVE``,
+    #: ``ACTIONS``) -> state (``RUNNING``, ``STOPPED``, ``ABSENT``,
+    #: ``INCOMPATIBLE``, ``REFUSED``, ``UNKNOWN``). A unit not named is
+    #: ``UNKNOWN``, and empty is both: an agent too old to have the helper ops,
+    #: which is what every profile was before and why none of them changes.
+    helper_units: Mapping[str, str] = field(default_factory=dict)
+    #: The capabilities a running helper reports. ``None`` is every action the
+    #: simulated helper has a handler for (``mock/helper_sim.py``).
+    helper_capabilities: tuple[str, ...] | None = None
+    #: Capabilities a running helper knows and cannot offer on this machine, as
+    #: ``(capability, reason)``: what its ``Hello`` reports as ``unavailable``.
+    helper_unavailable: tuple[tuple[str, str], ...] = ()
 
     @property
     def discrete(self) -> bool:
@@ -88,8 +141,25 @@ class NodeProfile:
 
     def facts(self) -> Any:
         """The ``NodeFacts`` this machine's agent would send."""
+        import time
+
+        from spark_pulse.agent import agent_pb2 as pb
         from spark_pulse.mock import agent_node
 
+        extra = dict(self.extra_facts)
+        if self.helper_units:
+            from spark_pulse.mock import helper_sim
+
+            extra.setdefault("helper_units", helper_sim.unit_facts(self))
+        if not self.online:
+            # An air-gapped node has been checked and found without the
+            # internet; an online one has simply not been asked (unknown).
+            extra.setdefault(
+                "outbound",
+                pb.OutboundReach(
+                    huggingface="unreachable", checked_unix=int(time.time())
+                ),
+            )
         return agent_node.facts(
             cpu_count=self.cpu_count,
             memory_bytes=self.memory_total_bytes,
@@ -99,7 +169,7 @@ class NodeProfile:
             rootless=self.rootless,
             cdi_devices=list(self.cdi_devices),
             platform=self.platform,
-            **self.extra_facts,
+            **extra,
         )
 
     def nvidia_smi_row(self) -> str:
@@ -185,6 +255,15 @@ WORKSTATION = NodeProfile(
         "nvidia.com/gpu=all",
     ),
     store_root="/home/ark/.local/share/containers/storage",
+    # Ubuntu 24.04 on x86: the stock kernel, no CMA pool, an older driver.
+    kernel_release="6.8.0-45-generic",
+    cma_total_kb=0,
+    driver_version="550.120",
+    ctk_version="1.16.1",
+    rdma_ports=(),
+    nvme_model="WDC WDS100T2B0C",
+    nvme_firmware="211070WD",
+    swap_kb=8_388_608,
     # A Podman node runs no Docker daemon; the field is Docker's own version.
     extra_facts={"docker_version": ""},
     # An Ubuntu desktop, not DGX OS: the same desktop and print services, the
@@ -208,7 +287,23 @@ WORKSTATION = NodeProfile(
     watermark_boost=15000,
 )
 
-PROFILES = {profile.name: profile for profile in (SPARK, WORKSTATION)}
+#: A Spark with no route to the internet: the Hub and every registry refuse it
+#: (#295). It reports facts, because its agent was asked and said so.
+OFFLINE = replace(SPARK, name="offline", reports_facts=True, online=False)
+
+#: A Spark whose helper is installed and answering on both units (#249). It
+#: reports facts because that is how its agent says the helper is there.
+SPARK_WITH_HELPER = replace(
+    SPARK,
+    name="spark-with-helper",
+    reports_facts=True,
+    helper_units={"SERVE": "RUNNING", "ACTIONS": "RUNNING"},
+)
+
+PROFILES = {
+    profile.name: profile
+    for profile in (SPARK, SPARK_WITH_HELPER, WORKSTATION, OFFLINE)
+}
 
 #: Profiles chosen per node address, over the environment's default.
 _chosen: dict[str, NodeProfile] = {}
@@ -229,3 +324,23 @@ def profile_for(address: str) -> NodeProfile:
         return _chosen[address]
     default = os.environ.get("SPARK_PULSE_SIM_PROFILE", "").strip().lower()
     return PROFILES.get(default, SPARK)
+
+
+#: Which machines a simulated registry holds, as opposed to what each is.
+#: ``default`` is the two seeded Sparks; ``control-only`` is a dedicated
+#: control node (a row marked ``schedulable: false``) beside two GPU peers
+#: (#277), the fleet the scheduling tests and the HA work run over. Each row is
+#: (name, address, is_control_plane, schedulable).
+FLEETS: dict[str, tuple[tuple[str, str, bool, bool], ...]] = {
+    "control-only": (
+        ("control-01", "192.168.1.100", True, False),
+        ("spark-02", "10.0.0.11", False, True),
+        ("spark-03", "10.0.0.12", False, True),
+    ),
+}
+
+
+def fleet_name() -> str:
+    """The fleet ``SPARK_PULSE_SIM_FLEET`` selects, read on each ask."""
+    name = os.environ.get("SPARK_PULSE_SIM_FLEET", "").strip().lower()
+    return name if name in FLEETS else ""

@@ -598,6 +598,93 @@ pub fn binary_sha256() -> String {
         .clone()
 }
 
+/// The helper the agent bundle delivered beside this executable, and whether
+/// it runs: `(sha256, runs)`, `("", false)` when none was staged.
+///
+/// What the *bundle delivered*, not what runs as root; the running helper
+/// reports its own digest. Computed **once, off the heartbeat path**: the first
+/// call starts a background thread (reading the file and running `--version`
+/// can take seconds) and answers `("", false)`; the next heartbeat has the
+/// result. A self-update restarts the agent, which is when it is read again.
+pub fn helper_staged() -> (String, bool) {
+    static STAGED: OnceLock<(String, bool)> = OnceLock::new();
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        std::thread::spawn(|| {
+            let found = std::env::current_exe()
+                .ok()
+                .and_then(|exe| {
+                    helper_candidates(&exe)
+                        .into_iter()
+                        .find(|candidate| candidate.is_file())
+                })
+                .map(|path| inspect_helper(&path))
+                .unwrap_or_default();
+            let _ = STAGED.set(found);
+        });
+    });
+    STAGED.get().cloned().unwrap_or_default()
+}
+
+/// Where the helper may sit relative to the agent executable `exe`, in order:
+/// the bundle layout (`bin/spark-pulse-helper` beside `bin/spark-pulse-agent`)
+/// and the wheel's layout, which the control node's own agent runs from
+/// (`spark-pulse-agent-<arch>-unknown-linux-musl` beside
+/// `spark-pulse-helper-<arch>-unknown-linux-gnu`). Pure.
+pub fn helper_candidates(exe: &Path) -> Vec<std::path::PathBuf> {
+    let Some(dir) = exe.parent() else {
+        return Vec::new();
+    };
+    let mut found = vec![dir.join(HELPER_NAME)];
+    if let Some(arch) = exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix("spark-pulse-agent-"))
+        .and_then(|n| n.strip_suffix("-unknown-linux-musl"))
+    {
+        found.push(dir.join(format!("{HELPER_NAME}-{arch}-unknown-linux-gnu")));
+    }
+    found
+}
+
+/// The file name the helper has in a bundle's `bin/`.
+pub const HELPER_NAME: &str = "spark-pulse-helper";
+
+/// `(sha256, runs)` for the helper at `path`; `("", false)` when it is absent.
+/// `runs` is whether `--version` exits 0 (advisory: a helper that will not run
+/// is reported, never an error). Public so the self-update checks the very
+/// same thing.
+pub fn inspect_helper(path: &Path) -> (String, bool) {
+    let Ok(bytes) = fs::read(path) else {
+        return (String::new(), false);
+    };
+    (hex(Sha256::digest(&bytes)), helper_runs(path))
+}
+
+/// How long a helper may take to answer `--version` before it counts as not
+/// running. Facts are collected on the heartbeat path, so a wedged binary must
+/// not hold it.
+const HELPER_VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether the helper at `path` answers `--version` with success within
+/// [`HELPER_VERSION_TIMEOUT`]; a timeout is "does not run".
+pub fn helper_runs(path: &Path) -> bool {
+    // ETXTBSY (26): a file still open for writing somewhere in this process
+    // (a fork racing a just-written binary) cannot be exec'd yet; try again.
+    for attempt in 0..5 {
+        let mut command = std::process::Command::new(path);
+        command.arg("--version");
+        match crate::executor::bounded::run(command, HELPER_VERSION_TIMEOUT) {
+            Ok(out) => return !out.timed_out() && out.status.map(|s| s.success()).unwrap_or(false),
+            Err(e) if e.raw_os_error() == Some(26) && attempt < 4 => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
 /// What the container runtime on the agent's socket says about itself.
 ///
 /// Asked of the daemon by the executor, which owns the connection; empty
@@ -781,6 +868,7 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
     let (interfaces, infiniband_interfaces) = interfaces();
     let cpus = cpu_count();
     let memory = memory_bytes();
+    let (helper_staged_sha256, helper_staged_runs) = helper_staged();
     NodeFacts {
         hostname: hostname(),
         boot_id: read_boot_id(),
@@ -805,6 +893,12 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
         rootless: runtime.rootless,
         cdi_devices: cdi_devices(),
         platform: platform(),
+        // Set by the executor, which owns the last check (#295).
+        outbound: None,
+        helper_staged_sha256,
+        helper_staged_runs,
+        // Set by the executor, which owns the cached helper status (#249).
+        helper_units: Vec::new(),
     }
 }
 

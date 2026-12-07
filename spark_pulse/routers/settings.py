@@ -214,19 +214,26 @@ def _cluster_block() -> dict:
     A peer that is merely out of contact still counts. Availability that
     flickers with a heartbeat would fold the recipes away mid-session, and
     unknown is not gone; a peer marked ``dead`` is the one that does not count.
-    ``node_count`` includes the machine this process runs on, which is always
-    one node whether or not the registry has caught up with saying so.
+    ``node_count`` includes the machine this process runs on, which is one node
+    whether or not the registry has caught up with saying so, unless its row is
+    marked not schedulable (#277): a node no run lands on is not capacity.
     """
     try:
         nodes = tools.node_registry.list_nodes()
+        live = tools.node_registry.schedulable_of(nodes)
     except Exception:
         # The report must not fail the page: a settings screen that 500s
         # because the registry is unreadable hides every other answer on it.
-        nodes = []
-    peers = [n for n in nodes if not n.is_control_plane and n.state != "dead"]
+        nodes, live = [], []
+    peers = [n for n in live if not n.is_control_plane]
+    control = next((n for n in nodes if n.is_control_plane), None)
+    # The control row counts unless it is marked unschedulable; its state is
+    # not consulted, since this process is running on it.
+    control_counts = control is None or control.schedulable
+    node_count = len(peers) + (1 if control_counts else 0)
     return {
-        "available": bool(peers) or config.cluster_enabled,
-        "node_count": len(peers) + 1,
+        "available": node_count >= 2 or config.cluster_enabled,
+        "node_count": node_count,
         "forced": config.cluster_enabled,
     }
 
@@ -366,7 +373,11 @@ def update_settings(req: dict):
             )
         incoming["memory"] = block
 
+    before = tools.outbound.current_probe()
     config.update(**incoming)
+    # A setting that newly reads (or stops reading) a node's reachability
+    # starts or stops the checks on connected agents, with no reconnect.
+    tools.outbound.apply_in_background(before, tools.outbound.current_probe())
     # Engine settings feed the registry; drop it so the next call rebuilds.
     if any(k.startswith(("engine", "default_engine")) for k in req):
         reset_registry()

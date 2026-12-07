@@ -16,6 +16,7 @@
     "env": {
       "GLOO_SOCKET_IFNAME": "lo",
       "HF_HOME": "/home/spark/.cache/huggingface",
+      "HF_HUB_DISABLE_SHARED_BLOBS": "1",
       "HF_TOKEN": "[REDACTED]",
       "HOME": "/home/spark",
       "NCCL_IB_DISABLE": "0",
@@ -169,6 +170,7 @@
         "env": {
           "GLOO_SOCKET_IFNAME": "lo",
           "HF_HOME": "/home/spark/.cache/huggingface",
+          "HF_HUB_DISABLE_SHARED_BLOBS": "1",
           "HF_TOKEN": "[REDACTED]",
           "HOME": "/home/spark",
           "NCCL_IB_DISABLE": "0",

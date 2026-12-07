@@ -1,0 +1,324 @@
+"""The privileged helper, as the control plane talks to it (#249).
+
+The helper is two root services on a node (``serve`` and ``actions``, #248)
+that the node's *agent* reaches over unix sockets. The control plane never
+touches either: it names a node and a unit, and that node's agent relays the
+bytes (``InvokeHelper``) or reports what it found (``GetHelperStatus``). This
+module is the typed layer over that: Python over ``helper_pb2``, reaching the
+node only through its node service, so ``tests/test_no_local_operations.py``
+holds it to the same rule as every other tool.
+
+Two rules from the rest of the system apply here:
+
+* **The control plane, not the agent, picks the unit.** :func:`unit_of` reads
+  it from the request message's ``action`` option, so a new action never needs
+  an agent release.
+* **Unknown is not absent, and one unit is not the other.** Each unit has its
+  own state; a node whose agent is too old to ask, or that could not be asked,
+  reads ``UNKNOWN`` with the reason, never ``ABSENT``; and everything that
+  depends on the helper degrades to an explained absence, not a missing number.
+"""
+
+from __future__ import annotations
+
+import itertools
+import logging
+from dataclasses import dataclass, field
+from typing import Any
+
+from spark_pulse import tools
+from spark_pulse.agent import agent_pb2 as pb
+from spark_pulse.agent import helper_pb2, helper_registry
+from spark_pulse.agent.errors import (
+    AgentError,
+    NodeOperationError,
+    NodeUnreachable,
+    UnreachableReason,
+)
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "HelperError",
+    "HelperOutcomeUnknown",
+    "HelperRefused",
+    "HelperUnavailable",
+    "INVOKE_TIMEOUT",
+    "STATES",
+    "UNITS",
+    "UnitReading",
+    "available",
+    "invoke",
+    "status",
+    "unit_of",
+]
+
+#: The helper's two units, by the ``Unit`` enum's names.
+UNITS = ("SERVE", "ACTIONS")
+
+#: The states a unit reports, by the ``UnitStatus.State`` enum's names.
+STATES = tuple(pb.UnitStatus.State.keys())
+
+#: The wait for a relayed request. The agent bounds its own read by the helper
+#: registry's longest action timeout plus a margin (35 s today); this is longer
+#: so the agent's answer, not this deadline, is what a slow action produces.
+INVOKE_TIMEOUT = 60.0
+
+#: What an agent older than the helper ops answers to one of them.
+_NO_OP = "command carries no op"
+
+_ids = itertools.count(1)
+
+
+class HelperError(RuntimeError):
+    """Base of what talking to the helper can raise."""
+
+
+class HelperUnavailable(HelperError):
+    """The unit could not be reached or cannot be spoken to.
+
+    ``state`` is the unit's ``UnitStatus.State`` name: ``STOPPED``, ``ABSENT``,
+    ``INCOMPATIBLE``, ``REFUSED``, or ``UNKNOWN`` for an agent too old to relay.
+    The request was **not** acted on.
+    """
+
+    def __init__(self, unit: str, state: str, detail: str = ""):
+        self.unit = unit
+        self.state = state
+        self.detail = detail
+        super().__init__(
+            f"the {unit} helper unit is {state}: {detail}"
+            if detail
+            else f"the {unit} helper unit is {state}"
+        )
+
+
+class HelperOutcomeUnknown(HelperError):
+    """The request reached the unit and no reply came back in time: it may have
+    been carried out. Never retry it as though it had not been."""
+
+    def __init__(self, unit: str, detail: str = ""):
+        self.unit = unit
+        self.detail = detail
+        super().__init__(f"the {unit} helper unit did not answer: {detail}")
+
+
+class HelperRefused(HelperError):
+    """The helper answered with a ``Failure``: it understood and said no."""
+
+    def __init__(self, kind: str, detail: str = ""):
+        self.kind = kind
+        self.detail = detail
+        super().__init__(f"the helper refused ({kind}): {detail}")
+
+
+@dataclass(frozen=True)
+class UnitReading:
+    """One unit as its node's agent found it."""
+
+    unit: str
+    state: str
+    version: str = ""
+    binary_sha256: str = ""
+    protocol_version: int = 0
+    capabilities: tuple[str, ...] = ()
+    unavailable: tuple[tuple[str, str], ...] = ()
+    detail: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "unit": self.unit,
+            "state": self.state,
+            "version": self.version,
+            "binary_sha256": self.binary_sha256,
+            "protocol_version": self.protocol_version,
+            "capabilities": list(self.capabilities),
+            "unavailable": [
+                {"capability": c, "reason": r} for c, r in self.unavailable
+            ],
+            "detail": self.detail,
+        }
+
+
+@dataclass(frozen=True)
+class HelperReport:
+    """Both units, and why they read as they do when the node could not say."""
+
+    units: tuple[UnitReading, ...] = field(default_factory=tuple)
+    reason: str = ""
+
+    def unit(self, name: str) -> UnitReading:
+        return next(u for u in self.units if u.unit == name)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"units": [u.to_dict() for u in self.units], "reason": self.reason}
+
+
+def unit_of(request: Any) -> str:
+    """The unit that hosts ``request``, from its message's ``action`` option.
+
+    ``request`` is one of the actions in ``HelperRequest``'s oneof. ``Hello``
+    and ``Ping`` are hosted by either unit, so they have no unit of their own:
+    the caller names one to :func:`invoke`.
+    """
+    unit = helper_registry.unit_for(type(request).DESCRIPTOR.name)
+    if unit not in UNITS:
+        raise ValueError(
+            f"{type(request).DESCRIPTOR.name} is hosted by either unit; name one"
+        )
+    return unit
+
+
+def _node_ref(node: Any) -> Any:
+    """The node reference for a registry record (or one already a reference)."""
+    if not hasattr(node, "is_control_plane"):
+        return node
+    if node.is_control_plane:
+        return tools.node_service.control_node(address=node.address or "")
+    return tools.node_service.node_for(
+        node.address, ssh_user=getattr(node, "ssh_user", "") or ""
+    )
+
+
+def _service(node: Any, services: Any | None) -> Any:
+    resolve = services if services is not None else tools.node_service.NodeServices()
+    return resolve(_node_ref(node))
+
+
+def _split(text: str) -> tuple[str, str]:
+    """``"<STATE>: <detail>"`` as the agent writes it."""
+    state, _, detail = text.partition(": ")
+    if state in STATES:
+        return state, detail
+    return "UNKNOWN", text
+
+
+def _reading(unit: Any) -> UnitReading:
+    return UnitReading(
+        unit=helper_pb2.Unit.Name(unit.unit),
+        state=pb.UnitStatus.State.Name(unit.state),
+        version=unit.version,
+        binary_sha256=unit.binary_sha256,
+        protocol_version=unit.protocol_version,
+        capabilities=tuple(unit.capabilities),
+        unavailable=tuple((u.capability, u.reason) for u in unit.unavailable),
+        detail=unit.detail,
+    )
+
+
+def _unknown(reason: str) -> HelperReport:
+    return HelperReport(
+        units=tuple(UnitReading(unit=u, state="UNKNOWN", detail=reason) for u in UNITS),
+        reason=reason,
+    )
+
+
+def status(node: Any, services: Any | None = None) -> HelperReport:
+    """Each of the node's helper units, read live through its agent.
+
+    An agent older than the helper ops, or one that could not be asked, is
+    ``UNKNOWN`` for both units with the reason: never ``ABSENT``, which is a
+    finding the agent has to make. Nothing here raises for an unreachable node.
+    """
+    try:
+        answer = _service(node, services).get_helper_status()
+    except NodeUnreachable as exc:
+        return _unknown(f"the node's agent could not be reached: {exc}")
+    except NodeOperationError as exc:
+        if _NO_OP in exc.error_message:
+            return _unknown(
+                "the node's agent is older than the helper protocol "
+                f"({_NO_OP}); update it"
+            )
+        return _unknown(f"{exc.error_type}: {exc.error_message}")
+    except (AgentError, OSError, TimeoutError) as exc:
+        # The transport's own failures: the node could not be asked.
+        return _unknown(f"the node could not be asked: {exc}")
+    except Exception:
+        # A bug, not an unreachable node: say so loudly and let it surface.
+        logger.exception("reading the helper status failed unexpectedly")
+        raise
+    readings = {r.unit: r for r in (_reading(u) for u in answer.units)}
+    # The agent answers both; a unit it left out is not known, not absent.
+    return HelperReport(
+        units=tuple(
+            readings.get(u)
+            or UnitReading(unit=u, state="UNKNOWN", detail="the agent did not say")
+            for u in UNITS
+        )
+    )
+
+
+def available(node: Any, unit: str, services: Any | None = None) -> bool:
+    """True only when ``unit`` is ``RUNNING`` on the node right now."""
+    return status(node, services).unit(unit).state == "RUNNING"
+
+
+def invoke(
+    node: Any,
+    request: Any,
+    *,
+    unit: str | None = None,
+    services: Any | None = None,
+) -> Any:
+    """Send one action to the node's helper and return its typed reply.
+
+    ``request`` is the action message (``helper_pb2.WriteKernelKnobs(...)``);
+    the unit comes from its declaration unless the action is hosted by either
+    (``Hello``, ``Ping``), when ``unit`` names one. Raises
+    :class:`HelperUnavailable` (nothing was done), :class:`HelperOutcomeUnknown`
+    (it may have been) or :class:`HelperRefused` (the helper said no); an
+    unreachable *node* raises ``NodeUnreachable`` untouched, because that is not
+    a statement about the helper.
+    """
+    declared = helper_registry.unit_for(type(request).DESCRIPTOR.name)
+    if unit is None:
+        unit = unit_of(request)
+    elif declared in UNITS and declared != unit:
+        raise ValueError(
+            f"{type(request).DESCRIPTOR.name} is hosted by {declared}, not {unit}"
+        )
+    envelope = helper_pb2.HelperRequest(id=next(_ids))
+    member = next(
+        m
+        for m in helper_pb2.HelperRequest.DESCRIPTOR.oneofs_by_name["action"].fields
+        if m.message_type is type(request).DESCRIPTOR
+    )
+    getattr(envelope, member.name).CopyFrom(request)
+    try:
+        answer = _service(node, services).invoke_helper(
+            helper_pb2.Unit.Value(unit),
+            envelope.SerializeToString(),
+            INVOKE_TIMEOUT,
+        )
+    except NodeUnreachable as exc:
+        # The agent took a request and the answer never came back: the helper
+        # may have acted. Not being connected at all is not that.
+        if exc.reason is UnreachableReason.TIMED_OUT:
+            raise HelperOutcomeUnknown(
+                unit, "the node's agent did not answer in time"
+            ) from None
+        raise
+    except NodeOperationError as exc:
+        if exc.error_type == "HelperUnavailable":
+            state, detail = _split(exc.error_message)
+            raise HelperUnavailable(unit, state, detail) from None
+        if exc.error_type == "HelperProtocolError":
+            state, detail = _split(exc.error_message)
+            raise HelperUnavailable(unit, "INCOMPATIBLE", detail) from None
+        if exc.error_type == "HelperTimeout":
+            raise HelperOutcomeUnknown(unit, exc.error_message) from None
+        if _NO_OP in exc.error_message:
+            raise HelperUnavailable(
+                unit, "UNKNOWN", f"the node's agent is too old to relay ({_NO_OP})"
+            ) from None
+        raise
+    reply = helper_pb2.HelperReply.FromString(answer.reply)
+    outcome = reply.WhichOneof("outcome")
+    if outcome is None:
+        raise HelperRefused("UNSPECIFIED", "the helper answered with no outcome")
+    if outcome == "failure":
+        raise HelperRefused(
+            helper_pb2.FailureKind.Name(reply.failure.kind), reply.failure.detail
+        )
+    return getattr(reply, outcome)

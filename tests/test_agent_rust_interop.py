@@ -552,6 +552,135 @@ async def test_sigterm_ends_the_session_cleanly(rust_agent, agent_server, tmp_pa
     assert not agent_server.hub.is_connected(agent.node_id)
 
 
+# ── Outbound reachability (#295) ────────────────────────────────────────────
+
+
+class _CountingServer:
+    """A loopback HTTP server that counts requests and sends no credential."""
+
+    def __init__(self, status: int = 200):
+        import http.server
+        import threading
+
+        self.requests: list[tuple[str, str, dict]] = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def _answer(self):
+                outer.requests.append((self.command, self.path, dict(self.headers)))
+                self.send_response(status)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_GET = do_HEAD = _answer
+
+            def log_message(self, *_args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+
+
+async def test_an_agent_told_nothing_makes_no_outbound_request(
+    rust_agent, agent_server, tmp_path, monkeypatch
+):
+    """No setting reads the fact, so the Welcome asks for nothing."""
+    from spark_pulse.config import config
+
+    hub = _CountingServer()
+    monkeypatch.setitem(
+        config._data,
+        "model_sources",
+        [{"name": "x", "type": "hf_hub", "endpoint": hub.url}],
+    )
+    agent = await start_agent(rust_agent, agent_server, tmp_path)
+    try:
+        await asyncio.sleep(2)
+        assert hub.requests == []
+        facts = agent_server.hub.get(agent.node_id).facts
+        assert not facts.HasField("outbound")
+    finally:
+        await agent.stop()
+        hub.close()
+
+
+async def test_probe_outbound_checks_now_and_sends_no_credential(
+    rust_agent, agent_server, tmp_path
+):
+    from spark_pulse.agent.operations import NodeOperations
+
+    hub, registry = _CountingServer(200), _CountingServer(401)
+    agent = await start_agent(rust_agent, agent_server, tmp_path)
+    try:
+        reach = await NodeOperations(
+            agent_server.hub, agent.node_id, timeout=20
+        ).probe_outbound([registry.url], False, [hub.url])
+        assert reach.huggingface == "reachable"
+        assert [(r.host, r.state) for r in reach.registries] == [
+            (registry.url, "reachable")
+        ]
+        assert [(m, p) for m, p, _ in hub.requests] == [
+            ("HEAD", "/openai-community/gpt2/resolve/main/config.json")
+        ]
+        assert [(m, p) for m, p, _ in registry.requests] == [("GET", "/v2/")]
+        for _, _, headers in hub.requests + registry.requests:
+            assert not {k.lower() for k in headers} & {"authorization", "cookie"}
+    finally:
+        await agent.stop()
+        hub.close()
+        registry.close()
+
+
+async def test_a_node_that_cannot_reach_the_hub_says_unreachable(
+    rust_agent, agent_server, tmp_path
+):
+    import socket
+
+    from spark_pulse.agent.operations import NodeOperations
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        dead = probe.getsockname()[1]
+    agent = await start_agent(rust_agent, agent_server, tmp_path)
+    try:
+        reach = await NodeOperations(
+            agent_server.hub, agent.node_id, timeout=20
+        ).probe_outbound([], False, [f"http://127.0.0.1:{dead}"])
+        assert reach.huggingface == "unreachable"
+    finally:
+        await agent.stop()
+
+
+async def test_a_welcome_that_asks_starts_the_checks_and_the_heartbeat_reports_them(
+    rust_agent, agent_server, tmp_path, monkeypatch
+):
+    from spark_pulse.config import config
+
+    hub = _CountingServer()
+    monkeypatch.setitem(config._data, "models", {"download_on": "auto"})
+    monkeypatch.setitem(
+        config._data,
+        "model_sources",
+        [{"name": "x", "type": "hf_hub", "endpoint": hub.url}],
+    )
+    agent = await start_agent(rust_agent, agent_server, tmp_path)
+    try:
+        for _ in range(300):  # up to 15s: the next heartbeat carries it
+            facts = agent_server.hub.get(agent.node_id).facts
+            if facts.HasField("outbound"):
+                break
+            await asyncio.sleep(0.05)
+        assert facts.outbound.huggingface == "reachable"
+        assert hub.requests
+    finally:
+        await agent.stop()
+        hub.close()
+
+
 # ── Against a real Docker daemon ────────────────────────────────────────────
 #
 # The agent's read, exec, copy and teardown paths, driven through the control
@@ -1000,3 +1129,192 @@ async def test_the_agent_renews_its_certificate_before_it_expires(
         assert json.loads(meta_path.read_text())["not_after"] > meta["not_after"]
     finally:
         await agent.stop()
+
+
+async def test_the_fencing_epoch_survives_an_agent_restart(
+    rust_agent, agent_server, tmp_path
+):
+    """The high-water mark is on disk, so a restart does not forget it.
+
+    Restart against a hub whose epoch is older than the stored one: the hub
+    refuses the node before it attaches and the file is untouched. Against the
+    current hub the node returns, and older commands, epoch 0 included, are
+    refused. `--reset-epoch` then clears the mark and nothing else.
+    """
+    from spark_pulse.agent import agent_pb2 as pb
+
+    agent = await start_agent(rust_agent, agent_server, tmp_path)
+    epoch = agent_server.hub.epoch
+    await agent.stop()
+    for _ in range(200):
+        if not agent_server.hub.is_connected(agent.node_id):
+            break
+        await asyncio.sleep(0.05)
+    assert not agent_server.hub.is_connected(agent.node_id)
+    epoch_file = tmp_path / "identity" / "epoch"
+    assert epoch_file.read_text().strip() == str(epoch)
+
+    async def start_process():
+        # Output is discarded: nothing here reads it, and a full pipe would
+        # stall the agent.
+        return await asyncio.create_subprocess_exec(
+            str(rust_agent),
+            "--control",
+            agent_server.session_target(),
+            "--dir",
+            str(tmp_path / "identity"),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+
+    # A superseded control plane: the node knows a newer epoch than it has.
+    agent_server.hub.epoch = epoch - 1
+    process = await start_process()
+    try:
+        for _ in range(200):  # the hub records the refusal when it makes it
+            if agent.node_id in agent_server.hub.epoch_refusals:
+                break
+            await asyncio.sleep(0.05)
+        assert agent.node_id in agent_server.hub.epoch_refusals
+        assert not agent_server.hub.is_connected(agent.node_id)
+        assert epoch_file.read_text().strip() == str(epoch)
+    finally:
+        process.terminate()
+        await process.wait()
+
+    # The current control plane is welcome again, and an older command is not.
+    agent_server.hub.epoch = epoch
+    process = await start_process()
+    try:
+        for _ in range(400):
+            if agent_server.hub.is_connected(agent.node_id):
+                break
+            await asyncio.sleep(0.05)
+        assert agent_server.hub.is_connected(agent.node_id)
+        for stale_epoch in (epoch - 1, 0):
+            result = await agent_server.hub.call(
+                agent.node_id,
+                pb.Command(
+                    command_id=f"stale-{stale_epoch}",
+                    epoch=stale_epoch,
+                    get_facts=pb.GetFacts(),
+                ),
+                timeout=20,
+            )
+            assert result.failure.type == "StaleEpochError"
+    finally:
+        process.terminate()
+        await process.wait()
+
+
+async def test_reset_epoch_clears_the_mark_and_keeps_the_identity(
+    rust_agent, agent_server, tmp_path
+):
+    enrolled = await enroll_with_rust(rust_agent, agent_server, tmp_path)
+    assert enrolled.returncode == 0, enrolled.stderr
+    directory = tmp_path / "identity"
+    (directory / "epoch").write_text("7")
+    before = (directory / "identity.json").read_bytes()
+
+    result = await run_agent(rust_agent, "--reset-epoch", "--dir", str(directory))
+
+    assert result.returncode == 0, result.stderr
+    assert not (directory / "epoch").exists()
+    assert (directory / "identity.json").read_bytes() == before
+
+
+async def test_a_damaged_epoch_file_stops_the_agent_and_names_the_remedy(
+    rust_agent, agent_server, tmp_path
+):
+    enrolled = await enroll_with_rust(rust_agent, agent_server, tmp_path)
+    assert enrolled.returncode == 0, enrolled.stderr
+    directory = tmp_path / "identity"
+    (directory / "epoch").write_text("garbage")
+
+    result = await run_agent(
+        rust_agent,
+        "--control",
+        agent_server.session_target(),
+        "--dir",
+        str(directory),
+    )
+
+    # 2 is the unit's RestartPreventExitStatus: restarting cannot fix a file.
+    assert result.returncode == 2
+    assert "--reset-epoch" in result.stderr
+
+
+async def test_an_unreadable_epoch_file_is_an_ordinary_error(
+    rust_agent, agent_server, tmp_path
+):
+    """Only a file that does not parse is a configuration error (exit 2); an
+    I/O failure may pass, so it exits 1 and systemd retries."""
+    enrolled = await enroll_with_rust(rust_agent, agent_server, tmp_path)
+    assert enrolled.returncode == 0, enrolled.stderr
+    directory = tmp_path / "identity"
+    (directory / "epoch").mkdir()
+
+    result = await run_agent(
+        rust_agent,
+        "--control",
+        agent_server.session_target(),
+        "--dir",
+        str(directory),
+    )
+
+    assert result.returncode == 1
+
+
+async def test_a_missing_control_address_exits_with_the_usage_status(
+    rust_agent, tmp_path
+):
+    result = await run_agent(rust_agent, "--dir", str(tmp_path / "identity"))
+
+    assert result.returncode == 2
+    assert "--control" in result.stderr
+
+
+async def test_reset_epoch_reaches_a_running_agent(rust_agent, agent_server, tmp_path):
+    """Refused, then reset on disk while the agent runs: it attaches on its
+    next attempt, without a restart."""
+    agent = await start_agent(rust_agent, agent_server, tmp_path)
+    epoch = agent_server.hub.epoch
+    await agent.stop()
+    for _ in range(200):
+        if not agent_server.hub.is_connected(agent.node_id):
+            break
+        await asyncio.sleep(0.05)
+    directory = tmp_path / "identity"
+
+    agent_server.hub.epoch = epoch - 1
+    process = await asyncio.create_subprocess_exec(
+        str(rust_agent),
+        "--control",
+        agent_server.session_target(),
+        "--dir",
+        str(directory),
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+        # A test knob: the slowest redial, so this takes seconds.
+        env={**os.environ, "SPARK_PULSE_AGENT_RECONNECT_MAX_MS": "500"},
+    )
+    try:
+        for _ in range(200):
+            if agent.node_id in agent_server.hub.epoch_refusals:
+                break
+            await asyncio.sleep(0.05)
+        assert agent.node_id in agent_server.hub.epoch_refusals
+        assert not agent_server.hub.is_connected(agent.node_id)
+
+        reset = await run_agent(rust_agent, "--reset-epoch", "--dir", str(directory))
+        assert reset.returncode == 0, reset.stderr
+
+        for _ in range(300):  # 15s, with the redial capped at 500ms
+            if agent_server.hub.is_connected(agent.node_id):
+                break
+            await asyncio.sleep(0.05)
+        assert agent_server.hub.is_connected(agent.node_id)
+        assert agent.node_id not in agent_server.hub.epoch_refusals
+    finally:
+        process.terminate()
+        await process.wait()

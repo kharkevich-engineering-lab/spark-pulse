@@ -30,7 +30,7 @@ import logging
 import os
 import tarfile
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Sequence
 
 from spark_pulse.agent import agent_pb2 as pb
 from spark_pulse.agent import codec
@@ -388,14 +388,21 @@ class NodeOperations:
         command = self.hub.new_command(get_facts=pb.GetFacts())
         return await self._call(command, "facts")
 
-    async def get_node_stats(self) -> pb.NodeStats:
+    async def get_node_stats(self, include: Sequence[str] = ()) -> pb.NodeStats:
         """What the node is doing: utilisation, memory, disks, GPU processes.
+
+        ``include`` names the sections to read (``gpus``, ``memory``,
+        ``buddy``, ``disks``, ``load``, ``proc_pressure``); empty is everything.
+        A sampler that wants ``proc_pressure`` alone makes the agent start no
+        process.
 
         The live half of ``get_facts``. Every node answers the same question,
         including the one this process runs on — the monitoring page asks all
         of them the same way.
         """
-        command = self.hub.new_command(get_node_stats=pb.GetNodeStats())
+        command = self.hub.new_command(
+            get_node_stats=pb.GetNodeStats(include=list(include))
+        )
         return await self._call(command, "stats")
 
     # ── Model snapshots ──────────────────────────────────────────────────
@@ -475,6 +482,54 @@ class NodeOperations:
             )
         )
         return await self._call(command, "memory_compaction")
+
+    # ── Reachability ─────────────────────────────────────────────────────
+
+    async def probe_outbound(
+        self,
+        registries: Iterable[str],
+        periodic: bool = False,
+        hf_endpoints: Iterable[str] | None = None,
+        stop: bool = False,
+    ) -> pb.OutboundReach:
+        """Check now whether this node reaches the Hub and these registries.
+
+        ``periodic`` also repeats it every ten minutes until the session ends;
+        ``stop`` ends that and forgets the answer, making no request. No
+        credential is ever sent: the agent has none to send.
+        """
+        command = self.hub.new_command(
+            probe_outbound=pb.ProbeOutbound(
+                registries=[str(r) for r in registries],
+                periodic=bool(periodic),
+                hf_endpoints=[str(e) for e in hf_endpoints or ()],
+                stop=bool(stop),
+            )
+        )
+        return await self._call(command, "outbound")
+
+    # ── The privileged helper ────────────────────────────────────────────
+
+    async def invoke_helper(
+        self, unit: int, request: bytes, timeout: float | None = None
+    ) -> pb.HelperAnswer:
+        """Relay one encoded ``HelperRequest`` to ``unit``'s socket on this node.
+
+        The agent never reads the request: the caller names the unit (from the
+        request's own ``action`` declaration, see ``tools/helper.py``) and the
+        helper decides whether to act. An unreachable unit raises
+        ``NodeOperationError`` typed ``HelperUnavailable``; a unit that took the
+        request and went quiet, ``HelperTimeout`` (the outcome is unknown).
+        """
+        command = self.hub.new_command(
+            invoke_helper=pb.InvokeHelper(unit=unit, request=bytes(request))
+        )
+        return await self._call(command, "helper_answer", timeout=timeout)
+
+    async def get_helper_status(self) -> pb.HelperStatus:
+        """A ``Hello`` to each of the helper's units, each failure classified."""
+        command = self.hub.new_command(get_helper_status=pb.GetHelperStatus())
+        return await self._call(command, "helper_status")
 
     # ── Processes ────────────────────────────────────────────────────────
 

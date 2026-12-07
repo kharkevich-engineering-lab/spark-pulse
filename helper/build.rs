@@ -1,0 +1,123 @@
+//! Bake spark-pulse's version into the helper, exactly as the agent's
+//! `build.rs` does: `SPARK_PULSE_VERSION` wins (the release workflow works the
+//! next version out before building), else `[project] version` in the
+//! repository's `pyproject.toml`. One product, one version number.
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../pyproject.toml");
+    println!("cargo:rerun-if-env-changed=SPARK_PULSE_VERSION");
+    let version = match std::env::var("SPARK_PULSE_VERSION") {
+        Ok(value) if !value.trim().is_empty() => value.trim().to_string(),
+        _ => spark_pulse_version()?,
+    };
+    println!("cargo:rustc-env=SPARK_PULSE_VERSION={version}");
+    protocol()
+}
+
+/// Compile the one protocol file, which lives with the control plane (a second
+/// copy of a contract drifts), then read each request message's `action`
+/// option from it and emit the registry constants. The option is the single
+/// declaration of an action's unit, capabilities, write paths and
+/// disruptiveness; nothing about an action is written twice.
+fn protocol() -> Result<(), Box<dyn std::error::Error>> {
+    use prost_reflect::{DescriptorPool, Value};
+    use std::fmt::Write as _;
+
+    let proto = "../spark_pulse/agent/helper.proto";
+    println!("cargo:rerun-if-changed={proto}");
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR")?);
+    let fds_path = out.join("helper_descriptor.bin");
+    prost_build::Config::new()
+        .file_descriptor_set_path(&fds_path)
+        .compile_protos(&[proto], &["../spark_pulse/agent"])?;
+
+    let pool = DescriptorPool::decode(std::fs::read(&fds_path)?.as_slice())?;
+    let ext = pool
+        .get_extension_by_name("sparkpulse.helper.v1.action")
+        .ok_or("helper.proto declares no `action` option")?;
+    let request = pool
+        .get_message_by_name("sparkpulse.helper.v1.HelperRequest")
+        .ok_or("no HelperRequest")?;
+    let mut specs = String::from("pub const SPECS: &[crate::catalogue::Spec] = &[\n");
+    for field in request.fields().filter(|f| f.containing_oneof().is_some()) {
+        let message = match field.kind() {
+            prost_reflect::Kind::Message(m) => m,
+            _ => return Err(format!("{} is not a message", field.name()).into()),
+        };
+        let options = message.options();
+        if !options.has_extension(&ext) {
+            return Err(format!("{} carries no `action` option", message.name()).into());
+        }
+        let spec = match options.get_extension(&ext).into_owned() {
+            Value::Message(m) => m,
+            _ => return Err("the action option is not a message".into()),
+        };
+        let text = |name: &str| -> String {
+            spec.get_field_by_name(name)
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default()
+        };
+        let list = |name: &str| -> Vec<String> {
+            spec.get_field_by_name(name)
+                .and_then(|v| {
+                    v.as_list().map(|l| {
+                        l.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
+                })
+                .unwrap_or_default()
+        };
+        let unit = spec
+            .get_field_by_name("unit")
+            .and_then(|v| v.as_enum_number())
+            .unwrap_or(0);
+        let disruptive = spec
+            .get_field_by_name("disruptive")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let capability = text("capability");
+        if capability.is_empty() {
+            return Err(format!("{} declares no capability name", message.name()).into());
+        }
+        let quoted = |items: Vec<String>| {
+            items
+                .iter()
+                .map(|i| format!("{i:?}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        writeln!(
+            specs,
+            "    crate::catalogue::Spec {{ name: {:?}, field: {:?}, capability: {capability:?}, unit: {unit}, capabilities: &[{}], write_paths: &[{}], disruptive: {disruptive} }},",
+            message.name(),
+            field.name(),
+            quoted(list("capabilities")),
+            quoted(list("write_paths")),
+        )?;
+    }
+    specs.push_str("];\n");
+    std::fs::write(out.join("registry_gen.rs"), specs)?;
+    Ok(())
+}
+
+fn spark_pulse_version() -> Result<String, Box<dyn std::error::Error>> {
+    let text = std::fs::read_to_string("../pyproject.toml")?;
+    let mut in_project = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_project = line == "[project]";
+            continue;
+        }
+        if in_project {
+            if let Some(rest) = line.strip_prefix("version") {
+                if let Some(value) = rest.trim_start().strip_prefix('=') {
+                    return Ok(value.trim().trim_matches('"').to_string());
+                }
+            }
+        }
+    }
+    Err("no version under [project] in ../pyproject.toml".into())
+}

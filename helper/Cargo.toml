@@ -1,0 +1,52 @@
+[package]
+name = "spark-pulse-helper"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "The spark-pulse node helper: a glibc binary beside the static agent, for what a static musl binary cannot load (NVML) and for the root services."
+license = "MIT"
+publish = false
+
+# Workspace-free on purpose, like `agent/`: its own lockfile, its own target.
+[workspace]
+
+[lib]
+name = "spark_pulse_helper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "spark-pulse-helper"
+path = "src/main.rs"
+
+# NVML is `dlopen`ed by later issues, never linked, and
+# `scripts/check-helper-binary.sh` fails the build on a NEEDED entry for it.
+[features]
+# Lets the environment point the helper at a scratch config file and runtime
+# directory. Off in every release build: a root service does not read its
+# trust anchors from its environment.
+dev-overrides = []
+
+[dependencies]
+prost = "0.14"
+# Reads a request as a dynamic message first, so a field the proto does not
+# name is refused instead of silently dropped by the typed decode.
+prost-reflect = "0.16"
+libc = "0.2"
+sha2 = "0.10"
+
+[build-dependencies]
+prost-build = "0.14"
+prost-reflect = "0.16"
+
+[dev-dependencies]
+# The helper's own `dev-overrides` feature, on for its tests only: the
+# binary-level tests point it at a scratch config through the environment.
+spark-pulse-helper = { path = ".", features = ["dev-overrides"] }
+tempfile = "3"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

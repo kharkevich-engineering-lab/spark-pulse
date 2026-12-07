@@ -12,7 +12,9 @@ from typing import Any
 
 from spark_pulse.tools import node_facts as _real
 
-__all__ = ["facts_for"]
+__all__ = ["facts_for", "facts_age"]
+
+facts_age = _real.facts_age
 
 
 def facts_for(node_id: str) -> Any | None:

@@ -57,6 +57,12 @@ def _node_payload(node: Any) -> dict[str, Any]:
     all — which is the difference between "add one" and "it is down".
     """
     data = node.to_dict()
+    # Whether the node reaches the Hub and the registries, as its agent last
+    # reported; ``unknown`` throughout for an older agent or one never asked.
+    data["outbound"] = tools.outbound.reach_payload(
+        tools.node_facts.facts_for(node.id),
+        received_age=tools.node_facts.facts_age(node.id),
+    )
     runtime = agent_runtime.current()
     if runtime is None:
         data["agent"] = {"enrolled": False, "connected": False}
@@ -230,7 +236,23 @@ def update_node(node_id: str, body: dict[str, Any] = Body(...)):
 
     ``id`` and ``is_control_plane`` are not among them: identity does not move,
     and which machine we are running on is not an editable opinion.
+    ``schedulable: false`` gates new placements only; a run already on the node
+    is left alone. It is refused (409) when it would leave no schedulable node.
     """
+    if body.get("schedulable") is False:
+        others = [
+            n
+            for n in tools.node_registry.schedulable_of(
+                tools.node_registry.list_nodes()
+            )
+            if n.id != node_id
+        ]
+        if not others and tools.node_registry.get_node(node_id) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="this is the only schedulable node; marking it not "
+                "schedulable would leave nowhere to place a run",
+            )
     try:
         node = tools.node_registry.update_node(node_id, **body)
     except KeyError as exc:
@@ -260,6 +282,51 @@ async def node_host_key(node_id: str, port: int = Query(22, ge=1, le=65535)):
         "algorithm": key.algorithm,
         "fingerprint": key.fingerprint,
     }
+
+
+@router.get("/{node_id}/signals")
+def get_node_signals(
+    node_id: str,
+    window: int = Query(
+        3600,
+        ge=10,
+        le=3600,
+        description="Seconds of history to return, at most an hour",
+    ),
+    since: float | None = Query(
+        None, description="Unix seconds: return only readings newer than this"
+    ),
+) -> dict[str, Any]:
+    """Memory pressure on one node: PSI and the reclaim counters.
+
+    ``{available, reason, detail, series}`` — the shape of the engine metrics
+    route. The series is in this process's memory and is empty after a
+    restart; ``started_at`` says when it began. ``since`` returns only the
+    readings newer than it, so a page loads the window once and then polls
+    for the difference.
+    """
+    node = tools.node_registry.get_node(node_id)
+    if node is None:
+        raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    return tools.host_signals.snapshot(node_id, float(window), since)
+
+
+@router.get("/{node_id}/helper")
+def get_node_helper(node_id: str) -> dict[str, Any]:
+    """The node's privileged helper, one reading per unit.
+
+    ``{units: [{unit, state, version, binary_sha256, protocol_version,
+    capabilities, unavailable, detail}], reason}``. ``serve`` and ``actions``
+    are independent services and are reported separately; ``state`` is
+    ``RUNNING``, ``STOPPED``, ``ABSENT``, ``INCOMPATIBLE``, ``REFUSED`` or
+    ``UNKNOWN`` (an agent too old to ask, or a node that could not be asked,
+    with the ``reason``: unknown is never reported as absent). Nothing here
+    fails for a node without a helper.
+    """
+    node = tools.node_registry.get_node(node_id)
+    if node is None:
+        raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    return tools.helper.status(node).to_dict()
 
 
 @router.post("/{node_id}/install")
@@ -383,6 +450,30 @@ async def update_node_agent(node_id: str):
         )
     report = await asyncio.to_thread(tools.agent_update.update_node, node)
     return report
+
+
+@router.post("/{node_id}/outbound-probe")
+def probe_node_outbound(node_id: str):
+    """Check now whether the node reaches the Hugging Face Hub and its registries.
+
+    One ``HEAD`` of a small public file on the Hub endpoint and one ``GET /v2/``
+    per registry host, with no credential and a short timeout. Runs whether or
+    not a setting reads the fact: asking is the request. The answer is the
+    node's, not inferred: a node that cannot be asked is a 502, never
+    ``unreachable``.
+    """
+    node = tools.node_registry.get_node(node_id)
+    if node is None:
+        raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    try:
+        return tools.outbound.probe_node(node)
+    except Exception as exc:  # noqa: BLE001 — the transport's own words
+        text = str(exc)
+        if "carries no op" in text:
+            text = "this node's agent is too old to check; update it"
+        raise HTTPException(
+            status_code=502, detail=text or exc.__class__.__name__
+        ) from exc
 
 
 @router.get("/{node_id}/doctor")

@@ -505,6 +505,42 @@ class TestModernToolCalls:
         assert mcp_http._BACKGROUND
         await asyncio.wait_for(finished.wait(), 1)
 
+    def test_probe_node_outbound_checks_a_node_through_its_route(self, client):
+        peer = client.get("/api/nodes").json()[1]
+        result = call(client, "probe_node_outbound", {"node_id": peer["id"]})
+        assert result["isError"] is False, result
+        body = result["structuredContent"]
+        assert body["huggingface"] in ("reachable", "unreachable", "unknown")
+        missing = call(client, "probe_node_outbound", {"node_id": "no-such"})
+        assert missing["isError"] is True
+
+    def test_update_node_carries_schedulable_and_the_refusal(self, client):
+        assert "schedulable" in TOOLS_BY_NAME["update_node"].description
+        nodes = client.get("/api/nodes").json()
+        peer = next(n for n in nodes if not n["is_control_plane"])
+        control = next(n for n in nodes if n["is_control_plane"])
+        off = call(
+            client,
+            "update_node",
+            {"node_id": peer["id"], "changes": {"schedulable": False}},
+        )
+        assert off["isError"] is False, off
+        assert off["structuredContent"]["schedulable"] is False
+        # The peer is out, so the control node is the last one taking runs.
+        refused = call(
+            client,
+            "update_node",
+            {"node_id": control["id"], "changes": {"schedulable": False}},
+        )
+        assert refused["isError"] is True
+        assert "schedulable" in refused["content"][0]["text"]
+        back = call(
+            client,
+            "update_node",
+            {"node_id": peer["id"], "changes": {"schedulable": True}},
+        )
+        assert back["structuredContent"]["schedulable"] is True
+
     def test_the_real_simulation_answers_through_several_tools(self, client):
         for tool, args in [
             ("list_deployments", {}),

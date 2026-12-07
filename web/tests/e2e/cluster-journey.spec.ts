@@ -121,8 +121,8 @@ test("enrol, select, preview, deploy, see the ranks, stop", async ({ page, reque
 
   const enrolledRow = registry.getByRole("row", { name: "spark-journey" });
   await expect(enrolledRow).toContainText(enrolled);
-  // Its role is in its panel; the row carries a chip only for the control plane.
-  await expect(enrolledRow).not.toContainText("Control plane");
+  // The row carries its role as a chip: an enrolled peer takes runs.
+  await expect(enrolledRow.getByText("gpu", { exact: true })).toHaveCount(1);
 
   // Interface names are not an operator-typed field — they come from the
   // node's own probe — so the row that has them is the peer the backend

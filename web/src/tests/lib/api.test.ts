@@ -140,6 +140,18 @@ const CASES: Case[] = [
     method: "GET",
   },
   {
+    name: "fetchNodeSignals",
+    call: () => api.fetchNodeSignals("n1", 600),
+    path: "/api/nodes/n1/signals?window=600",
+    method: "GET",
+  },
+  {
+    name: "fetchNodeSignals incremental",
+    call: () => api.fetchNodeSignals("n1", 600, 1700000005),
+    path: "/api/nodes/n1/signals?window=600&since=1700000005",
+    method: "GET",
+  },
+  {
     name: "fetchDeploymentEvents",
     call: () => api.fetchDeploymentEvents("abc123", { limit: 50 }),
     path: "/api/deployments/abc123/events?limit=50",
@@ -728,6 +740,12 @@ const CASES: Case[] = [
     name: "updateNodeAgent",
     call: () => api.updateNodeAgent("node-1"),
     path: "/api/nodes/node-1/update",
+    method: "POST",
+  },
+  {
+    name: "probeNodeOutbound",
+    call: () => api.probeNodeOutbound("node-1"),
+    path: "/api/nodes/node-1/outbound-probe",
     method: "POST",
   },
   { name: "fetchFabric", call: () => api.fetchFabric(), path: "/api/fabric", method: "GET" },

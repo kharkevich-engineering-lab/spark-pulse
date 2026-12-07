@@ -58,6 +58,10 @@ pub async fn enroll(request: Enrolment<'_>) -> Result<AgentIdentity> {
         }
     }
 
+    // A new identity is a new history: no epoch seen yet. Cleared before the
+    // token is spent, so a failure here cannot cost an enrolment.
+    identity::clear_epoch(request.directory).context("clearing the old epoch")?;
+
     let pair = identity::build_csr(identity::CSR_COMMON_NAME)?;
     tracing::debug!(target = %request.target, "dialling the enrolment listener");
     let tls =

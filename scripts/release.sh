@@ -80,6 +80,13 @@ for binary in "${AGENT_BIN}"/spark-pulse-agent-*; do
   echo "  $(basename "$binary")  $(du -h "$binary" | cut -f1)"
 done
 
+# The glibc helper (#247) is listed, never required: a release without one still
+# builds. The signing it will need and the guard that requires it are #300.
+for binary in "${AGENT_BIN}"/spark-pulse-helper-*; do
+  [[ -f "$binary" ]] || continue
+  echo "  $(basename "$binary")  $(du -h "$binary" | cut -f1)"
+done
+
 # Build Python package
 echo "Building Python package..."
 python3 -m pip install --upgrade pip build

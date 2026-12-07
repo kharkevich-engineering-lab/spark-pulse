@@ -28,7 +28,7 @@ dependencies = [
     "sqlalchemy>=2.0",
     "oras>=0.2.0",
     "docker>=7.0.0",
-    "huggingface_hub>=0.26.0",
+    "huggingface_hub>=1.32,<3",
     # Peer discovery over mDNS. Tested on the Spark against a running
     # avahi-daemon in both directions; see docs/cluster-agent-plan.md §6.
     "zeroconf>=0.132.0",
@@ -124,6 +124,9 @@ spark_pulse = [
     # architecture would make it uninstallable on a control plane that is not
     # itself a Spark, which is backwards.
     "agent/bin/spark-pulse-agent-*",
+    # The glibc helper (#247), one file per gnu triple, built by
+    # scripts/build-helper.sh and carried the same way.
+    "agent/bin/spark-pulse-helper-*",
 ]
 
 # ── Formatting and linting ──────────────────────────────────────────────────
@@ -135,7 +138,7 @@ spark_pulse = [
 # happens to be committed so an install needs no protoc.
 
 [tool.black]
-force-exclude = "spark_pulse/agent/agent_pb2(_grpc)?\\.pyi?$"
+force-exclude = "spark_pulse/agent/(agent|helper)_pb2(_grpc)?\\.pyi?$"
 
 [tool.ruff]
-extend-exclude = ["spark_pulse/agent/agent_pb2.py", "spark_pulse/agent/agent_pb2_grpc.py", "spark_pulse/agent/agent_pb2.pyi"]
+extend-exclude = ["spark_pulse/agent/agent_pb2.py", "spark_pulse/agent/agent_pb2_grpc.py", "spark_pulse/agent/agent_pb2.pyi", "spark_pulse/agent/helper_pb2.py", "spark_pulse/agent/helper_pb2.pyi"]

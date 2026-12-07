@@ -102,6 +102,8 @@ class AgentConnection:
         self.facts = facts or pb.NodeFacts()
         self.connected_at = time.monotonic()
         self.last_seen = self.connected_at
+        #: When ``facts`` last arrived, on this process's monotonic clock.
+        self.facts_at = self.connected_at
         self.outbox: asyncio.Queue[pb.ControlMessage] = asyncio.Queue()
         self.closed = asyncio.Event()
         self._pending: dict[str, asyncio.Future[pb.CommandResult]] = {}
@@ -113,6 +115,7 @@ class AgentConnection:
         self.last_seen = time.monotonic()
         if facts is not None and facts.ByteSize():
             self.facts = facts
+            self.facts_at = self.last_seen
 
     def liveness(self, *, now: float | None = None) -> Liveness:
         age = (now if now is not None else time.monotonic()) - self.last_seen
@@ -150,10 +153,11 @@ class AgentConnection:
         self.outbox.put_nowait(pb.ControlMessage(command=command))
         return future
 
-    def cancel_command(self, command_id: str) -> None:
-        """Ask the agent to stop a command that is still running."""
+    def cancel_command(self, command_id: str, epoch: int) -> None:
+        """Ask the agent to stop a command that is still running. The epoch is
+        the control plane's, so a node fences a cancel as it fences a command."""
         self.outbox.put_nowait(
-            pb.ControlMessage(cancel=pb.Cancel(command_id=command_id))
+            pb.ControlMessage(cancel=pb.Cancel(command_id=command_id, epoch=epoch))
         )
 
     def deliver(self, result: pb.CommandResult) -> None:
@@ -221,12 +225,20 @@ class AgentHub:
         epoch: int = 1,
         default_timeout: float = DEFAULT_COMMAND_TIMEOUT,
     ):
+        if epoch < 1:
+            raise ValueError(
+                f"epoch must be at least 1, got {epoch}: 0 is refused by an agent "
+                "that has seen any epoch"
+            )
         self.cluster_id = cluster_id or str(uuid.uuid4())
         #: Bumped once per control-plane start, and carried on every command.
         #: An agent refuses anything older, so a command from a control plane
         #: that has been replaced cannot act even if it is still in flight.
         self.epoch = epoch
         self.default_timeout = default_timeout
+        #: Nodes this process has refused for knowing a higher epoch than ours,
+        #: so the warning is logged once per node and not per redial.
+        self.epoch_refusals: set[str] = set()
         self._connections: dict[str, AgentConnection] = {}
         self._listeners: list[Callable[[str, bool], None]] = []
 
@@ -322,7 +334,7 @@ class AgentHub:
         try:
             return await asyncio.wait_for(future, timeout=deadline)
         except asyncio.TimeoutError:
-            connection.cancel_command(command.command_id)
+            connection.cancel_command(command.command_id, self.epoch)
             # The command may still be running on the node. That is the point:
             # a deadline bounds our waiting, not the node's working, so the
             # outcome is unknown rather than failed.
@@ -332,7 +344,7 @@ class AgentHub:
                 f"no result within {deadline:g}s",
             ) from None
         except asyncio.CancelledError:
-            connection.cancel_command(command.command_id)
+            connection.cancel_command(command.command_id, self.epoch)
             raise
         finally:
             connection.discard(command.command_id)
@@ -348,7 +360,7 @@ class AgentHub:
         """
         connection = self._connections.get(node_id)
         if connection is not None:
-            connection.cancel_command(command_id)
+            connection.cancel_command(command_id, self.epoch)
 
     async def shutdown(self) -> None:
         """Abandon every connection, reporting every in-flight call unknown."""

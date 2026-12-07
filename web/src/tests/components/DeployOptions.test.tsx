@@ -8,6 +8,7 @@ import DeployOptions, {
   describeModelSource,
   describeBudget,
   defaultPeers,
+  defaultWithoutControl,
   describeOccupancy,
   eligibleEngines,
   engineChoices,
@@ -718,7 +719,30 @@ describe("proposeParallelism", () => {
   });
 });
 
+describe("defaultWithoutControl", () => {
+  const two = { tensor_parallel: 2, pipeline_parallel: 1 };
+  it("takes the lowest-id schedulable peers the shape occupies", () => {
+    const off = node("spark-09", "10.0.0.19", { id: "peer-0", schedulable: false });
+    expect(defaultWithoutControl([CONTROL_NODE, PEER_NODE_2, off, PEER_NODE], two)).toEqual([
+      PEER_NODE.address,
+      PEER_NODE_2.address,
+    ]);
+  });
+
+  it("falls back to one node when too few are usable", () => {
+    expect(defaultWithoutControl([CONTROL_NODE, PEER_NODE], two)).toEqual([PEER_NODE.address]);
+    expect(defaultWithoutControl([CONTROL_NODE], two)).toEqual([]);
+  });
+});
+
 describe("defaultPeers", () => {
+  it("skips a peer that is not schedulable", () => {
+    const off = node("spark-09", "10.0.0.19", { id: "peer-0", schedulable: false });
+    expect(defaultPeers([CONTROL_NODE, off, PEER_NODE], { tensor_parallel: 2, pipeline_parallel: 1 })).toEqual([
+      PEER_NODE.address,
+    ]);
+  });
+
   const two = { tensor_parallel: 2, pipeline_parallel: 1 };
 
   it("picks as many peers as the shape occupies beyond the control node", () => {
@@ -1039,6 +1063,105 @@ describe("DeployOptions node selection", () => {
     await waitFor(() =>
       expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("3 nodes, ranks 0-2"),
     );
+  });
+
+  it("never lists a node that is not schedulable, and says which were left out", async () => {
+    const off = node("spark-09", "10.0.0.19", { id: "peer-9", schedulable: false });
+    vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, PEER_NODE, off]);
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /deploy options/i }));
+
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    expect(screen.queryByLabelText(/spark-09/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/spark-02/)).toBeInTheDocument();
+    expect(screen.getByTestId("deploy-hidden-nodes")).toHaveTextContent("spark-09");
+  });
+
+  it("lets the operator choose among peers when the control node takes no runs", async () => {
+    const control = { ...CONTROL_NODE, schedulable: false };
+    vi.mocked(fetchNodes).mockResolvedValue([control, PEER_NODE_2, PEER_NODE]);
+    const onChange = vi.fn();
+    function Harness() {
+      const [value, setValue] = useState<DeployOptionsValue>({});
+      return (
+        <DeployOptions
+          recipe={V1_RECIPE}
+          value={value}
+          onChange={(v) => {
+            onChange(v);
+            setValue(v);
+          }}
+        />
+      );
+    }
+    render(<Harness />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /deploy options/i }));
+
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    expect(screen.queryByLabelText(/spark-01/)).not.toBeInTheDocument();
+    // The lowest id is seeded, as the server would pick it; the last one
+    // ticked cannot be unticked.
+    expect(screen.getByLabelText(/spark-02/)).toBeChecked();
+    expect(screen.getByLabelText(/spark-02/)).toBeDisabled();
+    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node, ranks 0-0");
+
+    await user.click(screen.getByLabelText(/spark-03/));
+    await waitFor(() => expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("2 nodes"));
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ nodes: [PEER_NODE.address, PEER_NODE_2.address] }),
+    );
+  });
+
+  it("says so when no node takes runs", async () => {
+    vi.mocked(fetchNodes).mockResolvedValue([{ ...CONTROL_NODE, schedulable: false }]);
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
+    expect(await screen.findByTestId("deploy-no-schedulable")).toBeInTheDocument();
+    expect(screen.queryByTestId("deploy-nodes")).not.toBeInTheDocument();
+  });
+
+  it("still says which nodes were left out when none remain to choose between", async () => {
+    const off = node("spark-09", "10.0.0.19", { id: "peer-9", schedulable: false });
+    vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, off]);
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
+    expect(await screen.findByTestId("deploy-hidden-nodes")).toHaveTextContent("spark-09");
+    expect(screen.queryByTestId("deploy-nodes")).not.toBeInTheDocument();
+  });
+
+  it("drops a node switched off while the dialog was closed and brings the form back", async () => {
+    vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, PEER_NODE, PEER_NODE_2]);
+    const onChange = vi.fn();
+    function Harness() {
+      const [value, setValue] = useState<DeployOptionsValue>({});
+      return (
+        <DeployOptions
+          recipe={V1_RECIPE}
+          value={value}
+          onChange={(v) => {
+            onChange(v);
+            setValue(v);
+          }}
+        />
+      );
+    }
+    render(<Harness />);
+    const user = userEvent.setup();
+    const toggle = screen.getByRole("button", { name: /deploy options/i });
+    await user.click(toggle);
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    await user.click(screen.getByLabelText(/spark-02/));
+    await waitFor(() => expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("2 nodes"));
+
+    // spark-02 is switched off elsewhere; reopening reads the registry again.
+    vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, { ...PEER_NODE, schedulable: false }, PEER_NODE_2]);
+    await user.click(toggle);
+    await user.click(toggle);
+    await waitFor(() => expect(screen.queryByLabelText(/spark-02/)).not.toBeInTheDocument());
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ nodes: undefined }));
+    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node, ranks 0-0");
   });
 
   /** Two nodes carried a warning box while multi-node was unproven. Two

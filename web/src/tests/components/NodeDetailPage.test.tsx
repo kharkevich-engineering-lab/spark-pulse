@@ -7,7 +7,7 @@
  * the node leaves its page for the list.
  */
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -17,6 +17,7 @@ import type { ClusterNode, NodeStats } from "@/lib/types";
 vi.mock("@/lib/api", () => ({
   fetchNodes: vi.fn(),
   fetchNodeDiagnostics: vi.fn(),
+  fetchNodeSignals: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchFabric: vi.fn(),
   fetchMemory: vi.fn(),
   connectMetricsStream: vi.fn(),
@@ -26,6 +27,7 @@ vi.mock("@/lib/api", () => ({
   removeNode: vi.fn(),
   updateNode: vi.fn(),
   updateNodeAgent: vi.fn(),
+  probeNodeOutbound: vi.fn(),
   installNodeAgent: vi.fn(),
   fetchNodeHostKey: vi.fn(),
   addNode: vi.fn(),
@@ -42,7 +44,9 @@ import {
   fetchNodeDoctor,
   fetchNodes,
   killGpuProcess,
+  probeNodeOutbound,
   removeNode,
+  updateNode,
   updateNodeAgent,
 } from "@/lib/api";
 
@@ -251,6 +255,140 @@ describe("NodeDetailPage", () => {
     expect(await screen.findByText("spark-02: agent refused")).toBeInTheDocument();
   });
 
+  it("says a node was never checked, and what it found once it is", async () => {
+    const user = userEvent.setup();
+    vi.mocked(probeNodeOutbound).mockResolvedValue({
+      huggingface: "unreachable",
+      registries: [{ host: "ghcr.io", state: "reachable" }],
+      checked_unix: 1_700_000_000,
+    });
+    renderAt("/cluster/peer");
+    const line = await screen.findByTestId("node-reach-peer");
+    expect(line).toHaveTextContent("Not checked yet.");
+    await user.click(screen.getByRole("button", { name: "Check now" }));
+    expect(probeNodeOutbound).toHaveBeenCalledWith("peer");
+    await waitFor(() => expect(line).toHaveTextContent("Hugging Face: unreachable"));
+    expect(line).toHaveTextContent("ghcr.io: reachable");
+  });
+
+  describe("a reading made here", () => {
+    const FOUND = {
+      huggingface: "reachable" as const,
+      registries: [{ host: "ghcr.io", state: "reachable" as const }],
+      checked_unix: 1_700_000_000,
+    };
+    const NEVER = { huggingface: "unknown" as const, registries: [], checked_unix: 0 };
+
+    afterEach(() => vi.useRealTimers());
+
+    // Check now, then have the node re-read (Update reloads after the agent
+    // restarts, 4s on), returning `refetched` as the node's own reading.
+    async function checkThenRefetch(refetched: object) {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      vi.mocked(probeNodeOutbound).mockResolvedValue(FOUND);
+      vi.mocked(updateNodeAgent).mockResolvedValue({ updated: true, needs_reinstall: false, detail: "" } as never);
+      renderAt("/cluster/peer");
+      const line = await screen.findByTestId("node-reach-peer");
+      await user.click(screen.getByRole("button", { name: "Check now" }));
+      await waitFor(() => expect(line).toHaveTextContent("Hugging Face: reachable"));
+      vi.mocked(fetchNodes).mockClear();
+      vi.mocked(fetchNodes).mockResolvedValue([CONTROL, { ...PEER, outbound: refetched as never }]);
+      const again = async () => {
+        await user.click(screen.getByRole("button", { name: "Update" }));
+        await vi.advanceTimersByTimeAsync(4100);
+      };
+      await again();
+      await waitFor(() => expect(fetchNodes).toHaveBeenCalledTimes(1));
+      return { line, again };
+    }
+
+    it("still shows when the node refetches with no reading of its own", async () => {
+      const { line } = await checkThenRefetch(NEVER);
+      expect(line).toHaveTextContent("Hugging Face: reachable");
+    });
+
+    it("gives way to a reading the node reports that is older than it", async () => {
+      const { line } = await checkThenRefetch({
+        huggingface: "unreachable",
+        registries: [],
+        checked_unix: 1_600_000_000,
+      });
+      await waitFor(() => expect(line).toHaveTextContent("Hugging Face: unreachable"));
+    });
+
+    it("is dropped once it is past the twenty minute window", async () => {
+      const { line, again } = await checkThenRefetch(NEVER);
+      expect(line).toHaveTextContent("Hugging Face: reachable");
+      await vi.advanceTimersByTimeAsync(21 * 60 * 1000);
+      await again();
+      await waitFor(() => expect(line).toHaveTextContent("Not checked yet."));
+    });
+  });
+
+  it("lists each Hub endpoint, with why a reachable one is not trusted", async () => {
+    vi.mocked(fetchNodes).mockResolvedValue([
+      CONTROL,
+      {
+        ...PEER,
+        outbound: {
+          huggingface: "reachable",
+          hubs: [
+            { host: "https://huggingface.co", state: "reachable" },
+            { host: "https://hf.corp", state: "reachable", detail: "certificate not trusted" },
+          ],
+          registries: [],
+          checked_unix: 1_700_000_000,
+        },
+      },
+    ]);
+    renderAt("/cluster/peer");
+    const line = await screen.findByTestId("node-reach-peer");
+    expect(line).toHaveTextContent("https://huggingface.co: reachable");
+    expect(line).toHaveTextContent("https://hf.corp: reachable (certificate not trusted)");
+  });
+
+  it("says not checked only when there is no reading, not for a reading of unknowns", async () => {
+    vi.mocked(fetchNodes).mockResolvedValue([
+      CONTROL,
+      { ...PEER, outbound: { huggingface: "unknown", hubs: [{ host: "", state: "unknown" }], registries: [], checked_unix: 1_700_000_000 } },
+    ]);
+    renderAt("/cluster/peer");
+    const line = await screen.findByTestId("node-reach-peer");
+    expect(line).not.toHaveTextContent("Not checked yet.");
+    expect(line).toHaveTextContent("Hugging Face: unknown");
+  });
+
+  it("shows the newer reading, and says when a proxy carried it", async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchNodes).mockResolvedValue([
+      CONTROL,
+      { ...PEER, outbound: { huggingface: "reachable", registries: [], checked_unix: 2_000_000_000, via_proxy: true } },
+    ]);
+    // A manual check older than the agent's own periodic one does not win.
+    vi.mocked(probeNodeOutbound).mockResolvedValue({ huggingface: "unreachable", registries: [], checked_unix: 1_000_000_000 });
+    renderAt("/cluster/peer");
+    const line = await screen.findByTestId("node-reach-peer");
+    expect(line).toHaveTextContent("via proxy");
+    await user.click(screen.getByRole("button", { name: "Check now" }));
+    await waitFor(() => expect(probeNodeOutbound).toHaveBeenCalled());
+    expect(line).toHaveTextContent("Hugging Face: reachable");
+  });
+
+  it("shows what the agent last reported and why a check failed", async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchNodes).mockResolvedValue([
+      CONTROL,
+      { ...PEER, outbound: { huggingface: "reachable", registries: [], checked_unix: 1_700_000_000 } },
+    ]);
+    vi.mocked(probeNodeOutbound).mockRejectedValue(new Error("agent too old"));
+    renderAt("/cluster/peer");
+    const line = await screen.findByTestId("node-reach-peer");
+    expect(line).toHaveTextContent("Hugging Face: reachable");
+    await user.click(screen.getByRole("button", { name: "Check now" }));
+    expect(await screen.findByText("Could not check: agent too old")).toBeInTheDocument();
+  });
+
   it("says so, with the way back, for a node it does not know", async () => {
     renderAt("/cluster/nope");
     expect(await screen.findByText("No node with id nope.")).toBeInTheDocument();
@@ -264,5 +402,51 @@ describe("NodeDetailPage", () => {
     expect(screen.queryByRole("button", { name: "Forget" })).toBeNull();
     expect(screen.getByRole("button", { name: "Edit node" })).toBeInTheDocument();
     expect(screen.getByTestId("node-detail-control")).toHaveTextContent("Control plane");
+  });
+
+  describe("scheduling", () => {
+    it("shows the role and a switch that is on for a schedulable node", async () => {
+      renderAt("/cluster/peer");
+      await screen.findByTestId("node-detail-peer");
+      expect(screen.getByTestId("node-role-peer")).toHaveTextContent("gpu");
+      const toggle = screen.getByRole("switch", { name: "Schedulable" });
+      expect(toggle).toHaveAttribute("aria-checked", "true");
+    });
+
+    it("reads control-only when the control node is switched off", async () => {
+      vi.mocked(fetchNodes).mockResolvedValue([{ ...CONTROL, schedulable: false }, PEER]);
+      renderAt("/cluster/control");
+      await screen.findByTestId("node-detail-control");
+      expect(screen.getByTestId("node-role-control")).toHaveTextContent("control-only");
+      expect(screen.getByRole("switch", { name: "Schedulable" })).toHaveAttribute("aria-checked", "false");
+    });
+
+    it("patches schedulable and refetches", async () => {
+      vi.mocked(updateNode).mockResolvedValue({ ...PEER, schedulable: false });
+      renderAt("/cluster/peer");
+      await screen.findByTestId("node-detail-peer");
+      const calls = vi.mocked(fetchNodes).mock.calls.length;
+      await userEvent.click(screen.getByRole("switch", { name: "Schedulable" }));
+      await waitFor(() => expect(updateNode).toHaveBeenCalledWith("peer", { schedulable: false }));
+      await waitFor(() => expect(vi.mocked(fetchNodes).mock.calls.length).toBeGreaterThan(calls));
+    });
+
+    it("shows the server's reason when it refuses", async () => {
+      vi.mocked(updateNode).mockRejectedValue(new Error("this is the only schedulable node"));
+      renderAt("/cluster/peer");
+      await screen.findByTestId("node-detail-peer");
+      await userEvent.click(screen.getByRole("switch", { name: "Schedulable" }));
+      expect(await screen.findByText(/only schedulable node/)).toBeInTheDocument();
+    });
+
+    it("reads a non-schedulable peer as such, and a bare error as text", async () => {
+      vi.mocked(fetchNodes).mockResolvedValue([CONTROL, { ...PEER, schedulable: false }]);
+      vi.mocked(updateNode).mockRejectedValue("boom");
+      renderAt("/cluster/peer");
+      await screen.findByTestId("node-detail-peer");
+      expect(screen.getByTestId("node-role-peer")).toHaveTextContent("not schedulable");
+      await userEvent.click(screen.getByRole("switch", { name: "Schedulable" }));
+      expect(await screen.findByText(/boom/)).toBeInTheDocument();
+    });
   });
 });

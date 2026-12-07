@@ -24,7 +24,11 @@ use std::process::Command;
 use std::time::Duration;
 
 use super::bounded;
-use crate::proto::{BuddyInfo, DiskStat, GpuProcess, GpuStat, MemoryStat, NodeStats};
+use std::collections::HashMap;
+
+use crate::proto::{
+    BuddyInfo, DiskStat, GpuProcess, GpuStat, MemoryStat, NodeStats, PressureStat, PsiLine,
+};
 
 /// How long `nvidia-smi` may run before it is killed and reported unavailable.
 ///
@@ -51,56 +55,190 @@ const PROCESS_QUERY: &str = "pid,process_name,used_gpu_memory";
 /// control plane's own state live.
 const MOUNTS: &[&str] = &["/", "/var/lib/docker", "/home"];
 
-pub fn collect() -> NodeStats {
+/// The `/proc/vmstat` counters worth keeping: the ones that say a node was
+/// stalling on memory. A fixed list, so a kernel that adds a hundred counters
+/// cannot bloat the message; `allocstall_*` is a prefix because the zone
+/// suffix (`_dma`, `_normal`, `_movable`, `_device`) varies by kernel.
+const VMSTAT_EXACT: &[&str] = &[
+    "compact_stall",
+    "compact_fail",
+    "oom_kill",
+    "pgmajfault",
+    "pswpin",
+    "pswpout",
+];
+const VMSTAT_PREFIX: &str = "allocstall_";
+
+/// Whether `section` was asked for. An empty mask means everything.
+fn wants(include: &[String], section: &str) -> bool {
+    include.is_empty() || include.iter().any(|s| s == section)
+}
+
+/// Read the sections named in `include` (empty reads everything).
+///
+/// A section that is not named is not read and starts nothing: a sampler that
+/// asks for `proc_pressure` alone costs two `/proc` reads and never forks
+/// `nvidia-smi`.
+pub fn collect(include: &[String]) -> NodeStats {
     let mut unavailable = Vec::new();
 
-    let gpus = match nvidia_smi(&["--query-gpu", GPU_QUERY]) {
-        Ok(rows) => rows.iter().filter_map(|row| gpu_from(row)).collect(),
-        Err(reason) => {
-            unavailable.push(format!("GPUs: {reason}"));
+    let (gpus, processes) = if wants(include, "gpus") {
+        let gpus = match nvidia_smi(&["--query-gpu", GPU_QUERY]) {
+            Ok(rows) => rows.iter().filter_map(|row| gpu_from(row)).collect(),
+            Err(reason) => {
+                unavailable.push(format!("GPUs: {reason}"));
+                Vec::new()
+            }
+        };
+        let processes = match nvidia_smi(&["--query-compute-apps", PROCESS_QUERY]) {
+            Ok(rows) => rows.iter().filter_map(|row| process_from(row)).collect(),
+            Err(reason) => {
+                unavailable.push(format!("GPU processes: {reason}"));
+                Vec::new()
+            }
+        };
+        (gpus, processes)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    let memory = if wants(include, "memory") {
+        match meminfo() {
+            Some(memory) => Some(memory),
+            None => {
+                unavailable.push("memory: /proc/meminfo is unreadable".to_string());
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let buddy = if wants(include, "buddy") {
+        match fs::read_to_string("/proc/buddyinfo") {
+            Ok(text) => Some(BuddyInfo {
+                page_size_bytes: page_size(),
+                free_blocks: buddy_blocks(&text),
+            }),
+            Err(error) => {
+                unavailable.push(format!(
+                    "memory shape: /proc/buddyinfo is unreadable ({error})"
+                ));
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    // Only a request that names it reads (or reports on) these two files: an
+    // empty mask is the stats call as it was before they existed, and a node
+    // with psi=0 must not gain an `unavailable` line for it.
+    let (pressure, vm_counters) = if include.iter().any(|s| s == "proc_pressure") {
+        let pressure = match fs::read_to_string("/proc/pressure/memory") {
+            Ok(text) => parse_psi(&text),
+            Err(error) => {
+                unavailable.push(format!(
+                    "pressure: /proc/pressure/memory is unreadable ({error}); \
+                     the kernel may be booted with psi=0"
+                ));
+                None
+            }
+        };
+        let counters = match fs::read_to_string("/proc/vmstat") {
+            Ok(text) => parse_vmstat(&text),
+            Err(error) => {
+                unavailable.push(format!("reclaim: /proc/vmstat is unreadable ({error})"));
+                HashMap::new()
+            }
+        };
+        (pressure, counters)
+    } else {
+        (None, HashMap::new())
+    };
+
+    let (disks, cpu_count, load_average_1m) = (
+        if wants(include, "disks") {
+            disks()
+        } else {
             Vec::new()
-        }
-    };
-
-    let processes = match nvidia_smi(&["--query-compute-apps", PROCESS_QUERY]) {
-        Ok(rows) => rows.iter().filter_map(|row| process_from(row)).collect(),
-        Err(reason) => {
-            unavailable.push(format!("GPU processes: {reason}"));
-            Vec::new()
-        }
-    };
-
-    let memory = match meminfo() {
-        Some(memory) => Some(memory),
-        None => {
-            unavailable.push("memory: /proc/meminfo is unreadable".to_string());
-            None
-        }
-    };
-
-    let buddy = match fs::read_to_string("/proc/buddyinfo") {
-        Ok(text) => Some(BuddyInfo {
-            page_size_bytes: page_size(),
-            free_blocks: buddy_blocks(&text),
-        }),
-        Err(error) => {
-            unavailable.push(format!(
-                "memory shape: /proc/buddyinfo is unreadable ({error})"
-            ));
-            None
-        }
-    };
+        },
+        if wants(include, "load") {
+            num_cpus()
+        } else {
+            0
+        },
+        if wants(include, "load") {
+            load_average().unwrap_or(0.0)
+        } else {
+            0.0
+        },
+    );
 
     NodeStats {
         gpus,
         memory,
         buddy,
-        disks: disks(),
+        disks,
         processes,
-        cpu_count: num_cpus(),
-        load_average_1m: load_average().unwrap_or(0.0),
+        cpu_count,
+        load_average_1m,
+        pressure,
+        vm_counters,
         unavailable,
     }
+}
+
+/// `/proc/pressure/memory`: `some avg10=0.00 avg60=0.00 avg300=0.00 total=0`
+/// and the same for `full`. `None` when neither line parses.
+pub(crate) fn parse_psi(text: &str) -> Option<PressureStat> {
+    let mut stat = PressureStat::default();
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        let kind = words.next();
+        let Some(parsed) = psi_line(words) else {
+            continue;
+        };
+        match kind {
+            Some("some") => stat.some = Some(parsed),
+            Some("full") => stat.full = Some(parsed),
+            _ => {}
+        }
+    }
+    (stat.some.is_some() || stat.full.is_some()).then_some(stat)
+}
+
+fn psi_line<'a>(words: impl Iterator<Item = &'a str>) -> Option<PsiLine> {
+    let mut line = PsiLine::default();
+    let mut seen = 0;
+    for word in words {
+        let Some((key, value)) = word.split_once('=') else {
+            continue;
+        };
+        match key {
+            "avg10" => line.avg10 = value.parse().ok()?,
+            "avg60" => line.avg60 = value.parse().ok()?,
+            "avg300" => line.avg300 = value.parse().ok()?,
+            "total" => line.total_us = value.parse().ok()?,
+            _ => continue,
+        }
+        seen += 1;
+    }
+    (seen == 4).then_some(line)
+}
+
+/// The allowlisted counters of `/proc/vmstat`; everything else is ignored.
+pub(crate) fn parse_vmstat(text: &str) -> HashMap<String, u64> {
+    text.lines()
+        .filter_map(|line| {
+            let (name, value) = line.split_once(' ')?;
+            let wanted = VMSTAT_EXACT.contains(&name) || name.starts_with(VMSTAT_PREFIX);
+            if !wanted {
+                return None;
+            }
+            Some((name.to_string(), value.trim().parse().ok()?))
+        })
+        .collect()
 }
 
 /// Run one `nvidia-smi` query and split its CSV into fields.
@@ -382,7 +520,71 @@ mod tests {
     #[test]
     fn collecting_never_panics_without_a_driver() {
         // The point of the module: a node with no nvidia-smi still answers.
-        let stats = collect();
+        let stats = collect(&[]);
         assert!(stats.cpu_count > 0);
+    }
+
+    #[test]
+    fn psi_reads_some_and_full() {
+        let text = "some avg10=1.50 avg60=0.75 avg300=0.10 total=12345\n\
+                    full avg10=0.25 avg60=0.00 avg300=0.00 total=99\n";
+        let stat = parse_psi(text).unwrap();
+        let some = stat.some.unwrap();
+        assert_eq!(some.avg10, 1.5);
+        assert_eq!(some.total_us, 12345);
+        assert_eq!(stat.full.unwrap().avg10, 0.25);
+    }
+
+    #[test]
+    fn psi_with_no_parsable_line_is_absent() {
+        assert!(parse_psi("").is_none());
+        assert!(parse_psi("some avg10=x\n").is_none());
+    }
+
+    #[test]
+    fn psi_tolerates_a_kernel_with_extra_fields() {
+        let text = "some avg10=0.00 avg60=0.00 avg300=0.00 total=1 extra=7\n";
+        assert_eq!(parse_psi(text).unwrap().some.unwrap().total_us, 1);
+    }
+
+    #[test]
+    fn vmstat_keeps_only_the_allowlist() {
+        let text = "nr_free_pages 100\nallocstall_normal 7\nallocstall_movable 2\n\
+                    compact_stall 3\ncompact_fail 1\noom_kill 0\npgmajfault 55\n\
+                    pswpin 4\npswpout 5\nsome_new_counter 9\ncompact_success 8\n";
+        let counters = parse_vmstat(text);
+        assert_eq!(counters.len(), 8);
+        assert_eq!(counters["allocstall_normal"], 7);
+        assert_eq!(counters["pswpout"], 5);
+        assert!(!counters.contains_key("some_new_counter"));
+        assert!(!counters.contains_key("compact_success"));
+    }
+
+    #[test]
+    fn vmstat_skips_a_line_that_does_not_parse() {
+        assert!(parse_vmstat("oom_kill lots\noom_kill\n").is_empty());
+    }
+
+    #[test]
+    fn an_empty_mask_reads_no_pressure_and_reports_nothing_about_it() {
+        let stats = collect(&[]);
+        assert!(stats.pressure.is_none());
+        assert!(stats.vm_counters.is_empty());
+        assert!(!stats
+            .unavailable
+            .iter()
+            .any(|u| u.starts_with("pressure") || u.starts_with("reclaim")));
+    }
+
+    #[test]
+    fn the_mask_limits_what_is_read() {
+        // Naming only proc_pressure reads nothing else: no GPUs, no memory,
+        // and so no nvidia-smi was started to produce an empty list.
+        let stats = collect(&["proc_pressure".to_string()]);
+        assert!(stats.gpus.is_empty() && stats.processes.is_empty());
+        assert!(stats.memory.is_none() && stats.buddy.is_none());
+        assert!(stats.disks.is_empty());
+        assert_eq!(stats.cpu_count, 0);
+        assert!(!stats.unavailable.iter().any(|u| u.starts_with("GPUs")));
     }
 }

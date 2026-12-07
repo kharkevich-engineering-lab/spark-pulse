@@ -170,6 +170,10 @@ async def enroll(
     )
 
 
+class StaleEpochError(Exception):
+    """A Welcome from a control plane older than one already seen."""
+
+
 class AgentStub:
     """One session, held open, answering whatever the test tells it to."""
 
@@ -181,6 +185,7 @@ class AgentStub:
         handler: Handler = answer_facts,
         claim_node_id: str | None = None,
         present_certificate: bool = True,
+        known_epoch: int = 0,
     ):
         self.identity = identity
         self.target = target
@@ -190,6 +195,10 @@ class AgentStub:
         #: tested from the only side that can violate it.
         self.claim_node_id = claim_node_id or identity.node_id
         self.present_certificate = present_certificate
+        #: The highest controller epoch seen, kept as the Rust agent keeps it:
+        #: a command or a Welcome older than it is refused, and 0 is older than
+        #: anything once a real epoch is known.
+        self.epoch = known_epoch
         self.welcome: pb.Welcome | None = None
         self.commands: list[pb.Command] = []
         self.cancels: list[str] = []
@@ -224,6 +233,12 @@ class AgentStub:
 
     async def connect(self, timeout: float = 10.0) -> AgentStub:
         """Open the session and wait for the Welcome."""
+        # A refused session can be dialled again; the epoch mark is kept. The
+        # previous channel and reader are closed first, so nothing is leaked.
+        await self.close()
+        self._error = None
+        self._ended.clear()
+        self._connected.clear()
         self._channel = grpc.aio.secure_channel(self.target, self._credentials())
         stub = pb_grpc.NodeSessionStub(self._channel)
         call = self._call = stub.Session()
@@ -233,7 +248,7 @@ class AgentStub:
                     node_id=self.claim_node_id,
                     agent_version=__version__,
                     facts=facts(),
-                    known_epoch=0,
+                    known_epoch=self.epoch,
                 )
             )
         )
@@ -264,19 +279,43 @@ class AgentStub:
                     return
                 body = message.WhichOneof("body")
                 if body == "welcome":
+                    if message.welcome.epoch < self.epoch:
+                        raise StaleEpochError(
+                            f"welcome epoch {message.welcome.epoch} is older "
+                            f"than {self.epoch}"
+                        )
+                    self.epoch = message.welcome.epoch
                     self.welcome = message.welcome
                     self._connected.set()
                 elif body == "command":
                     self.commands.append(message.command)
+                    if message.command.epoch < self.epoch:
+                        reply = pb.CommandResult(command_id=message.command.command_id)
+                        reply.failure.CopyFrom(
+                            pb.CommandFailure(
+                                type="StaleEpochError",
+                                message=f"command epoch {message.command.epoch} "
+                                f"is older than {self.epoch}",
+                            )
+                        )
+                        self._outbox.put_nowait(pb.AgentMessage(result=reply))
+                        continue
+                    self.epoch = message.command.epoch
                     reply = self.handler(message.command)
                     if reply is not None:
                         self._outbox.put_nowait(pb.AgentMessage(result=reply))
                 elif body == "cancel":
-                    self.cancels.append(message.cancel.command_id)
+                    # Fenced like a command: a cancel from a superseded control
+                    # plane is ignored.
+                    if message.cancel.epoch >= self.epoch:
+                        self.cancels.append(message.cancel.command_id)
         except asyncio.CancelledError:
             raise
         except BaseException as exc:  # noqa: BLE001 — replayed to the caller
             self._error = exc
+            if isinstance(exc, StaleEpochError):
+                # Drop the stream, as the agent does, so the hub sees the node go.
+                call.cancel()
         finally:
             writer.cancel()
             self._ended.set()

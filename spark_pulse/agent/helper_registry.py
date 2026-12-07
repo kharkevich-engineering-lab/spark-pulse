@@ -1,0 +1,73 @@
+"""The privileged helper's action catalogue, as the proto declares it (#248).
+
+Every request message in ``HelperRequest``'s oneof carries an ``action`` option
+(``helper.proto``): the unit that hosts it, the Linux capabilities it needs,
+the paths it writes and whether it is disruptive. That declaration is the one
+source; this module reads it from the generated descriptors, and the helper's
+``build.rs`` reads the same file for the Rust registry, so nothing is declared
+twice. Pure: no I/O beyond importing the generated module.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from spark_pulse.agent import helper_pb2
+
+#: The units, by the ``Unit`` enum's names.
+SERVE = "SERVE"
+ACTIONS = "ACTIONS"
+ANY = "UNIT_UNSPECIFIED"
+
+
+@dataclass(frozen=True)
+class ActionDecl:
+    """One request message's declaration."""
+
+    name: str  # the request message name, e.g. WriteKernelKnobs
+    field: str  # its member of the HelperRequest oneof
+    capability: str
+    unit: str  # SERVE, ACTIONS, or UNIT_UNSPECIFIED (either unit)
+    capabilities: tuple[str, ...]
+    write_paths: tuple[str, ...]
+    disruptive: bool
+
+    def hosted_by(self, unit: str) -> bool:
+        return self.unit in (unit, ANY)
+
+
+def actions() -> list[ActionDecl]:
+    """Every request in the oneof with its declaration, in field order."""
+    oneof = helper_pb2.HelperRequest.DESCRIPTOR.oneofs_by_name["action"]
+    unit_names = helper_pb2.Unit.DESCRIPTOR.values_by_number
+    declarations = []
+    for member in oneof.fields:
+        message = member.message_type
+        options = message.GetOptions()
+        if not options.HasExtension(helper_pb2.action):
+            raise ValueError(f"{message.name} carries no `action` option")
+        spec = options.Extensions[helper_pb2.action]
+        declarations.append(
+            ActionDecl(
+                name=message.name,
+                field=member.name,
+                capability=spec.capability,
+                unit=unit_names[spec.unit].name,
+                capabilities=tuple(spec.capabilities),
+                write_paths=tuple(spec.write_paths),
+                disruptive=spec.disruptive,
+            )
+        )
+    return declarations
+
+
+def hosted_by(unit: str) -> list[ActionDecl]:
+    return [a for a in actions() if a.hosted_by(unit)]
+
+
+def unit_for(request_name: str) -> str:
+    """The unit that hosts the named request; ``KeyError`` for an unknown one."""
+    for declaration in actions():
+        if declaration.name == request_name:
+            return declaration.unit
+    raise KeyError(request_name)

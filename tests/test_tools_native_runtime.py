@@ -3156,6 +3156,40 @@ class TestLlamaCppModelSource:
         warning = next(w for w in plan.warnings if "download its own copy" in w)
         assert "--hf-file" in warning
 
+    def test_only_rank_zero_of_a_hub_fetching_engine_carries_the_blob_switch(
+        self, native
+    ):
+        """Rank zero is the one that fetches, and only vLLM and SGLang fetch
+        through huggingface_hub; llama.cpp has its own downloader (#296)."""
+        solo = native.plan("qwen3-8b")
+        assert solo.container.env["HF_HUB_DISABLE_SHARED_BLOBS"] == "1"
+
+        sglang = native.plan("generic", engine="sglang")
+        assert sglang.container.env["HF_HUB_DISABLE_SHARED_BLOBS"] == "1"
+
+        # Not only vLLM and SGLang: any engine but llama.cpp (#296).
+        other = native.plan("generic", engine="trtllm")
+        assert other.container.env["HF_HUB_DISABLE_SHARED_BLOBS"] == "1"
+
+        multi = native.plan("qwen3-8b-tp3", nodes=NODES, solo=False)
+        env = [rank.container.env for rank in multi.rank_plans]
+        assert len(env) > 1
+        assert env[0]["HF_HUB_DISABLE_SHARED_BLOBS"] == "1"
+        assert all("HF_HUB_DISABLE_SHARED_BLOBS" not in e for e in env[1:])
+
+        llama = native.plan("bonsai-gguf-q8", services=self.node(None))
+        assert llama.model_source == "engine-download"
+        assert "HF_HUB_DISABLE_SHARED_BLOBS" not in llama.container.env
+
+    def test_the_blob_switch_is_not_part_of_what_the_run_is(self, native):
+        with_switch = native.plan("qwen3-8b")
+        assert with_switch.container.env["HF_HUB_DISABLE_SHARED_BLOBS"] == "1"
+        with patch.object(docker_planning, "_hub_switch_applies", return_value=False):
+            without = native.plan("qwen3-8b")
+        assert "HF_HUB_DISABLE_SHARED_BLOBS" not in without.container.env
+        assert with_switch.intent_hash == without.intent_hash
+        assert "HF_HUB_DISABLE_SHARED_BLOBS" not in json.dumps(with_switch.intent)
+
     def test_a_dangling_symlink_is_not_a_file(self, native):
         """A snapshot copied without its blobs lists every name and resolves
         none of them, which is the whole reason the node is asked to *list*."""
@@ -3786,6 +3820,53 @@ class TestRunIntent:
             if name == banned or name.startswith(banned + ".")
         )
         assert not leaked, f"tools/intent.py imports execution modules: {leaked}"
+
+    def test_nothing_intent_reaches_by_import_executes_either(self):
+        """The same rule, transitively, over the ``spark_pulse.tools`` modules
+        ``intent.py`` imports (``node_choice`` is one of them, #277)."""
+        import ast
+
+        root = Path(__file__).parent.parent / "spark_pulse" / "tools"
+
+        def imports_of(path):
+            found = set()
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.ImportFrom) and node.module:
+                    found.add(node.module)
+                    found.update(f"{node.module}.{a.name}" for a in node.names)
+                elif isinstance(node, ast.Import):
+                    found.update(a.name for a in node.names)
+            return found
+
+        def module_file(name):
+            parts = name.split(".")
+            if parts[:2] != ["spark_pulse", "tools"] or len(parts) != 3:
+                return None
+            path = root / f"{parts[2]}.py"
+            return path if path.exists() else None
+
+        def banned(name):
+            return any(name == b or name.startswith(b + ".") for b in NOT_IN_AN_INTENT)
+
+        seen: set[str] = set()
+        queue = []
+        for name in imports_of(root / "intent.py"):
+            target = module_file(name)
+            if target is not None and name not in seen:
+                seen.add(name)
+                queue.append(target)
+        assert "spark_pulse.tools.node_choice" in seen
+        leaks = []
+        while queue:
+            path = queue.pop()
+            for name in imports_of(path):
+                if banned(name):
+                    leaks.append((path.name, name))
+                target = module_file(name)
+                if target is not None and name not in seen:
+                    seen.add(name)
+                    queue.append(target)
+        assert not leaks, f"modules intent.py reaches import execution: {leaks}"
 
     def test_a_plan_is_its_intent_realised(self, native, registry):
         """plan() is resolve_intent() then realise(), nothing more."""

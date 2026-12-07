@@ -49,6 +49,8 @@ describe("the dictionaries", () => {
    *  French borrowed unchanged. */
   const IDENTICAL_ON_PURPOSE = new Set([
     "common.ok",
+    // The accelerator, written the same in French.
+    "nodeRole.gpu",
     // A product's name.
     "mcp.claudeCode",
     // The Library's two sections and a held item's state: Catalogue, Sources
@@ -65,6 +67,7 @@ describe("the dictionaries", () => {
     "nav.collections",
     // A node page's GPU tab and section; "Fabric" is the ConnectX term of art.
     "nodesPage.tabGpu",
+    "nodesPage.reachHub",
     "nodesPage.gpu",
     "nodesPage.tabFabric",
     // Kubernetes and its object kinds are names, the same in every language.

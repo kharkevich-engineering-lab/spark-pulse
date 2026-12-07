@@ -48,6 +48,8 @@ The nodes, in two tabs over the same hardware. **Nodes** is what you have; **Mon
 
 A node is two lines: its name and whether it is answering, then its address, its role, the interfaces we derived rather than guessed, and its agent's version with *current* or *update available* beside it. Anything the fleet diagnostic says about that node — a duplicate machine-id, say — is a warn line under its name rather than a box at the top of a list it may not be about.
 
+The **Role** column says what each node is for: `gpu`, `control-only` (the control node, kept off the GPU work) or `control + gpu`. A node's own page has a **Schedulable** switch: off keeps new runs off it and leaves the ones already there alone, and the server refuses to switch off the last node that takes runs, with its reason shown beside the switch. The deploy dialog lists only nodes that take runs, and when the control node does not, you choose among the others rather than relying on the lowest-id default.
+
 Opening a row shows what that node's ConnectX ports are doing and what the doctor makes of it, inline. The doctor runs because the row was opened: a diagnosis changes nothing, so there is no second button to press, and the reading no longer covers the list it belongs to.
 
 Adding a node takes an address. Discovery *offers* what it found over mDNS and nothing is ever required to come from it — **Find nodes on this network**, collapsed at the foot of the page, is where you look when a node you expected is not in the list.

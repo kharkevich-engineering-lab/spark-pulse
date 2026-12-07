@@ -10,21 +10,24 @@
 
 import { Children, useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { RefreshCw, Server, Stethoscope } from "lucide-react";
+import { Globe, RefreshCw, Server, Stethoscope } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { fetchFabric, fetchNodeDiagnostics, fetchNodes } from "@/lib/api";
+import { fetchFabric, fetchNodeDiagnostics, fetchNodeSignals, fetchNodes, probeNodeOutbound, updateNode } from "@/lib/api";
+import { isSchedulable } from "@/lib/nodeRole";
 import { useQuery } from "@/hooks/useQuery";
 import { useNodeStats } from "@/hooks/useNodeStats";
 import { useGpuHistory } from "@/hooks/useGpuHistory";
 import { isLiveRun, useDeployments } from "@/hooks/useDeployments";
 import { memoryLayout, runColors } from "@/lib/memoryLayout";
 import { cn } from "@/lib/utils";
-import type { ClusterNode, FabricResponse, NodeFinding, NodeStats } from "@/lib/types";
-import { Button, DetailHeader, EmptyState, ErrorLine, NodeState as NodeStateBadge, Section, Spinner, Skeleton } from "@/ui";
+import type { ClusterNode, FabricResponse, NodeFinding, NodeOutbound, NodeSignalsWindow, NodeStats } from "@/lib/types";
+import { Button, DetailHeader, EmptyState, ErrorLine, NodeState as NodeStateBadge, Section, Spinner, Skeleton, Toggle } from "@/ui";
 import { FindingLine, NodeActions, STATE_CONDITION, interfaceSummary, useNodeActions } from "@/components/NodeRegistry";
 import { NodeCharts, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
 import { NodeFabricPorts } from "@/components/FabricCard";
+import NodePressure, { mergeSignals } from "@/components/nodes/NodePressure";
 import NodeDoctor from "@/components/NodeDoctor";
+import NodeRole from "@/components/nodes/NodeRole";
 
 /** Two things side by side at a wide width, or the one that is there across
  *  all of it — never a half-width section beside a hole. */
@@ -44,6 +47,119 @@ function Row({ wide = false, children }: { wide?: boolean; children: React.React
   );
 }
 
+/** The agent's stale window: twice its ten-minute interval. */
+const REACH_STALE_MS = 20 * 60 * 1000;
+
+/** Whether the node reaches the Hub and its registries: one line, and a button
+ *  that asks its agent now. A node never asked says so — unknown is not down. */
+function NodeReach({ node }: { node: ClusterNode }) {
+  const { t } = useI18n();
+  const [local, setLocal] = useState<{ reading: NodeOutbound; at: number } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Whichever reading is newer: the agent's own periodic one can overtake a
+  // manual check made a while ago.
+  // The local reading is dropped once it is past the stale window (this
+  // browser's clock, from when it arrived), or once the node reports a reading
+  // of its own that is older than it. A node reporting none (checked_unix 0)
+  // has not contradicted it: a fresh check stands until the node says more.
+  const nodeForgot = !!local && (node.outbound?.checked_unix ?? 0) > 0 && node.outbound!.checked_unix < local.reading.checked_unix;
+  const checked = local && Date.now() - local.at <= REACH_STALE_MS && !nodeForgot ? local.reading : null;
+  const reach =
+    checked && checked.checked_unix >= (node.outbound?.checked_unix ?? 0) ? checked : node.outbound;
+  // A literal map, so each key is visible to the i18n lint, and any state a
+  // newer agent invents reads as unknown rather than as a missing key.
+  const word = (state: string) =>
+    state === "reachable"
+      ? t("nodesPage.reachReachable")
+      : state === "unreachable"
+        ? t("nodesPage.reachUnreachable")
+        : t("nodesPage.reachUnknown");
+
+  const check = () => {
+    setBusy(true);
+    setError(null);
+    probeNodeOutbound(node.id)
+      .then((reading) => setLocal({ reading, at: Date.now() }))
+      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setBusy(false));
+  };
+
+  // Each Hub endpoint on its own line; an agent that reports only the total
+  // (or a control plane older than the field) gets the one summary line.
+  const hubs = reach?.hubs?.length ? reach.hubs : [{ host: "", state: reach?.huggingface ?? "unknown", detail: "" }];
+  const detail = (d?: string) => (d ? ` (${d === "certificate not trusted" ? t("nodesPage.reachCertNotTrusted") : d})` : "");
+  // Never checked is no reading at all; a reading of unknowns still says what it found.
+  const never = !reach || reach.checked_unix === 0;
+  return (
+    <Section
+      title={t("nodesPage.reachTitle")}
+      actions={
+        <Button size="sm" icon={Globe} onClick={check} disabled={busy}>
+          {busy ? t("nodesPage.reachChecking") : t("nodesPage.reachCheck")}
+        </Button>
+      }
+    >
+      <div data-testid={`node-reach-${node.id}`} className="space-y-1 text-[12.5px]">
+        {never || !reach ? (
+          <p className="text-muted">{t("nodesPage.reachNever")}</p>
+        ) : (
+          <>
+            {hubs.map((h) => (
+              <p key={`hub-${h.host}`}>
+                {t("nodesPage.reachLine", { target: hubs.length > 1 ? h.host : t("nodesPage.reachHub"), state: word(h.state) })}
+                {detail(h.detail)}
+              </p>
+            ))}
+            {reach.registries.map((r) => (
+              <p key={r.host}>
+                {t("nodesPage.reachLine", { target: r.host, state: word(r.state) })}
+                {detail(r.detail)}
+              </p>
+            ))}
+            {reach.checked_unix > 0 && (
+              <p className="text-muted">
+                {t("nodesPage.reachCheckedAt", { time: new Date(reach.checked_unix * 1000).toLocaleTimeString() })}
+                {reach.via_proxy && ` · ${t("nodesPage.reachViaProxy")}`}
+              </p>
+            )}
+          </>
+        )}
+        <ErrorLine>{error ? t("nodesPage.reachFailed", { error }) : null}</ErrorLine>
+      </div>
+    </Section>
+  );
+}
+
+/** Whether new runs may be placed here. One switch, applied at once; the
+ *  server's refusal (the last schedulable node cannot be switched off) is
+ *  shown as it came. */
+function NodeScheduling({ node, onChanged }: { node: ClusterNode; onChanged: () => void }) {
+  const { t } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const on = isSchedulable(node);
+  const change = (next: boolean) => {
+    setBusy(true);
+    setError(null);
+    updateNode(node.id, { schedulable: next })
+      .then(onChanged)
+      .catch((e) => setError(t("nodesPage.schedulableFailed", { error: e instanceof Error ? e.message : String(e) })))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <Section
+      title={t("nodesPage.schedulable")}
+      actions={<Toggle on={on} onChange={change} label={t("nodesPage.schedulable")} disabled={busy} />}
+    >
+      <div data-testid={`node-scheduling-${node.id}`} className="space-y-1 text-[12.5px]">
+        <p className="text-muted">{t("nodesPage.schedulableHelp")}</p>
+        <ErrorLine>{error}</ErrorLine>
+      </div>
+    </Section>
+  );
+}
+
 export default function NodeDetailPage() {
   const { t } = useI18n();
   const { id = "" } = useParams();
@@ -58,6 +174,60 @@ export default function NodeDetailPage() {
   const [fabricError, setFabricError] = useState<string | null>(null);
   // The doctor is asked when somebody asks: it logs into the machine.
   const [checksRun, setChecksRun] = useState(0);
+
+  // The node's memory pressure, polled while the page is open. A missed poll
+  // keeps the last window.
+  const [signals, setSignals] = useState<NodeSignalsWindow | null>(null);
+  const [signalsLoading, setSignalsLoading] = useState(true);
+  const [signalsError, setSignalsError] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    let held: NodeSignalsWindow | null = null;
+    setSignals(null);
+    setSignalsLoading(true);
+    setSignalsError(null);
+    // The window once, then only what is newer than the last reading held.
+    const load = (): Promise<void> => {
+      const last = held && held.series.length ? held.series[held.series.length - 1].t : undefined;
+      const incremental = held !== null && last !== undefined;
+      return fetchNodeSignals(id, 3600, incremental ? last : undefined)
+        .then((w) => {
+          if (!alive) return;
+          if (!w || w.node_id !== id) {
+            held = null;
+          } else if (incremental && held) {
+            const merged = mergeSignals(held, w);
+            if (merged === null) {
+              held = null;
+              return load();
+            }
+            held = merged;
+          } else {
+            held = w;
+          }
+          setSignals(held);
+          setSignalsLoading(false);
+          setSignalsError(null);
+        })
+        .catch((e: unknown) => {
+          if (!alive) return;
+          setSignalsLoading(false);
+          setSignalsError(e instanceof Error ? e.message : String(e));
+        });
+    };
+    load();
+    // A hidden tab asks for nothing; it catches up when it is shown again.
+    const tick = () => {
+      if (!document.hidden) void load();
+    };
+    const timer = setInterval(tick, 10_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [id]);
 
   const node = nodes?.find((n) => n.id === id);
   const live: NodeStats | undefined = stats.nodes.find((s) => s.id === id);
@@ -128,7 +298,8 @@ export default function NodeDetailPage() {
           <span>
             <span className="font-mono">{node.address || "—"}</span> ·{" "}
             {node.is_control_plane ? t("nodes.controlPlane") : t("nodes.peer")}
-            {node.agent?.version && ` · ${t("nodes.agentVersion", { version: node.agent.version })}`}
+            {node.agent?.version && ` · ${t("nodes.agentVersion", { version: node.agent.version })}`}{" "}
+            <NodeRole node={node} />
           </span>
         }
         actions={<NodeActions node={node} {...actions.actionsFor(node)} />}
@@ -140,6 +311,11 @@ export default function NodeDetailPage() {
         <NodeStatStrip node={node} interfaces={interfaceSummary(node)} stats={live} layout={layout} loading={stats.loading} />
 
         {live && <NodeCharts stats={live} history={history} />}
+
+        <Section title={t("pressure.heading")}>
+          <ErrorLine>{signalsError}</ErrorLine>
+          <NodePressure window={signals} loading={signalsLoading} />
+        </Section>
 
         {live && reachable && (
           <Row wide>
@@ -172,6 +348,10 @@ export default function NodeDetailPage() {
             )}
           </Section>
         </Row>
+
+        <NodeScheduling node={node} onChanged={reload} />
+
+        <NodeReach key={node.id} node={node} />
 
         <Section
           title={t("fleet.doctorSection")}

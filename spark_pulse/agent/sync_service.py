@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 from typing import Any, Callable, Coroutine
 
@@ -353,13 +353,13 @@ class AgentNodeService:
         """
         return self._run(self.ops.get_facts())
 
-    def get_node_stats(self) -> Any:
+    def get_node_stats(self, include: Sequence[str] = ()) -> Any:
         """What the node is doing right now.
 
         Same reasoning as :meth:`get_facts`: a caller holding a service for a
         node asks that node its own questions through it.
         """
-        return self._run(self.ops.get_node_stats())
+        return self._run(self.ops.get_node_stats(include))
 
     def list_snapshot(
         self, repo_path: str, revision: str = "", deep: bool = False
@@ -382,6 +382,30 @@ class AgentNodeService:
     def compact_memory(self, drop_caches: bool = True, compact: bool = True) -> Any:
         """Drop caches and (unless ``compact`` is false) compact free memory."""
         return self._run(self.ops.compact_memory(drop_caches, compact))
+
+    def probe_outbound(
+        self,
+        registries: list[str],
+        periodic: bool = False,
+        hf_endpoints: list[str] | None = None,
+        stop: bool = False,
+    ) -> Any:
+        """Check the node's reach of the Hub and registries (#295)."""
+        return self._run(
+            self.ops.probe_outbound(registries, periodic, hf_endpoints, stop)
+        )
+
+    def invoke_helper(
+        self, unit: int, request: bytes, timeout: float | None = None
+    ) -> Any:
+        """Relay an encoded helper request to one of the node's helper units."""
+        return self._run(
+            self.ops.invoke_helper(unit, request, timeout), timeout=timeout
+        )
+
+    def get_helper_status(self) -> Any:
+        """The node's helper, one reading per unit."""
+        return self._run(self.ops.get_helper_status())
 
     def terminate_process(self, pid: int, force: bool = False) -> Any:
         """Signal one process on the node."""

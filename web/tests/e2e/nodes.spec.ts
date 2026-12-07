@@ -87,7 +87,7 @@ test("lists the nodes the backend holds, with interfaces, role and state", async
   expect(control, "a control-plane node should exist").toBeTruthy();
   await expect(
     registry.getByRole("row", { name: control!.name }),
-  ).toContainText("Control plane");
+  ).toContainText("control + gpu");
 
   // Three states, shown as three states — never a bare spinner.
   const peer = nodes.find((n) => !n.is_control_plane);
@@ -322,5 +322,28 @@ test("a node's page opens from a pasted link, not only from the list", async ({ 
   await gotoPage(page, `/cluster/${node.id}`);
   const detail = page.locator(`[data-testid="node-detail-${node.id}"]`);
   await expect(detail.getByRole("heading", { level: 1, name: node.name })).toBeVisible();
+  await expectNoCrash(page);
+});
+
+test("a node's page charts its memory pressure, from the simulated node's PSI", async ({ page, request }) => {
+  const nodes = (await (await request.get("/api/nodes")).json()) as { id: string; name: string }[];
+  const node = nodes[0];
+  // The sampler runs every five seconds; wait for its first readings instead
+  // of asserting on a window that has not begun.
+  await expect
+    .poll(
+      async () => {
+        const w = (await (await request.get(`/api/nodes/${node.id}/signals`)).json()) as {
+          series: unknown[];
+        };
+        return w.series.length;
+      },
+      { timeout: 30_000 },
+    )
+    .toBeGreaterThan(0);
+  await gotoPage(page, `/cluster/${node.id}`);
+  const detail = page.locator(`[data-testid="node-detail-${node.id}"]`);
+  await expect(detail.getByRole("heading", { name: "Pressure" })).toBeVisible();
+  await expect(detail.getByTestId("node-pressure")).toBeVisible();
   await expectNoCrash(page);
 });

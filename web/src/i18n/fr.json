@@ -406,6 +406,17 @@
     "volatileCaption": "Lu sur le point de terminaison /metrics du moteur et gardé uniquement en mémoire du plan de contrôle. Redémarrer Spark Pulse perd cette fenêtre ; rien ici n'est écrit sur disque.",
     "noPercentiles": "Les centiles de latence ne sont pas affichés : les deux moteurs publient des histogrammes et aucun centile pré-calculé, donc un p95 honnête demande que Prometheus interroge ce même point de terminaison."
   },
+  "pressure": {
+    "heading": "Pression",
+    "someAvg10": "Blocage mémoire, partiel (10 s)",
+    "fullAvg10": "Blocage mémoire, total (10 s)",
+    "reclaimStalls": "Blocages de récupération par minute",
+    "reading": "Lecture de la pression mémoire du nœud…",
+    "noneYet": "Aucun échantillon de pression pour l'instant.",
+    "unavailable": "Pression mémoire indisponible",
+    "unreadable": "L'agent du nœud n'a pas répondu.",
+    "volatileCaption": "Lu dans le /proc du nœud et gardé uniquement en mémoire du plan de contrôle. Redémarrer Spark Pulse perd cette fenêtre."
+  },
   "customFiles": {
     "files": "Fichiers",
     "noFiles": "Aucun fichier",
@@ -646,7 +657,9 @@
     "shm": "shm {gb} Go",
     "notForThisFleet": "aucune image pour la plateforme de cette flotte",
     "recipeDefaultEngine": "{engine} (par défaut de la recette)",
-    "recipeDefault": "Valeur par défaut de la recette"
+    "recipeDefault": "Valeur par défaut de la recette",
+    "noSchedulable": "Aucun nœud n'accepte de nouveaux runs. Activez d'abord Planifiable sur la page d'un nœud.",
+    "notSchedulableHidden": "Non affichés : non planifiables ({names})."
   },
   "newRecipe": {
     "validationFailed": "Échec de la validation",
@@ -1377,7 +1390,24 @@
     "noGpu": "Aucun GPU signalé.",
     "memoryShape": "Libre contigu",
     "memoryShapeDetail": "{contiguous} sur {free} en blocs de 2 Mio ou plus · le plus grand {largest}",
-    "memoryShapeFragmented": "Fragmentée. Compactez-la avant la prochaine exécution."
+    "memoryShapeFragmented": "Fragmentée. Compactez-la avant la prochaine exécution.",
+    "reachTitle": "Accès Internet",
+    "reachHub": "Hugging Face",
+    "reachNever": "Pas encore vérifié.",
+    "reachCheck": "Vérifier maintenant",
+    "reachChecking": "Vérification…",
+    "reachReachable": "joignable",
+    "reachUnreachable": "injoignable",
+    "reachUnknown": "inconnu",
+    "reachLine": "{target} : {state}",
+    "reachCheckedAt": "Vérifié à {time}",
+    "reachFailed": "Vérification impossible : {error}",
+    "reachViaProxy": "via un proxy",
+    "reachCertNotTrusted": "certificat non approuvé",
+    "colRole": "Rôle",
+    "schedulable": "Planifiable",
+    "schedulableHelp": "Activé, de nouveaux runs peuvent être placés sur ce nœud. Les runs déjà présents ne bougent pas.",
+    "schedulableFailed": "Impossible de modifier ce nœud : {error}"
   },
   "memorySettings": {
     "tab": "Mémoire",
@@ -1451,5 +1481,11 @@
       "confirmSnapd": "Ces snaps ne sont plus mis à jour, et les services qu'ils lancent s'arrêtent : {snaps}. Rétablir relance snapd.",
       "confirmSnapdNone": "Aucun snap n'est installé. Rétablir relance snapd."
     }
+  },
+  "nodeRole": {
+    "gpu": "gpu",
+    "controlOnly": "plan de contrôle seul",
+    "controlGpu": "plan de contrôle + gpu",
+    "unschedulable": "non planifiable"
   }
 }

@@ -129,7 +129,10 @@ def reset() -> None:
     """Forget every simulated peer, and with it every container on one."""
     from spark_pulse.mock import profiles
 
+    from spark_pulse.mock import helper_sim
+
     profiles.reset()
+    helper_sim.reset()
     _peers.clear()
     unreachable.clear()
     daemon_down.clear()

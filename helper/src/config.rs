@@ -1,0 +1,153 @@
+//! `/etc/spark-pulse/helper.toml`: the one fact the helper trusts about who may
+//! call it. Written by the installer (#250), root-owned.
+
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+pub const DEFAULT_PATH: &str = "/etc/spark-pulse/helper.toml";
+/// Honoured only in a build with the `dev-overrides` feature, and then never
+/// by a process running as root.
+pub const PATH_ENV: &str = "SPARK_PULSE_HELPER_CONFIG";
+
+/// Whether the environment may override the config and runtime paths.
+pub fn overrides_allowed() -> bool {
+    cfg!(feature = "dev-overrides") && unsafe { libc::geteuid() } != 0
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    /// The only uid whose connections are answered.
+    pub agent_uid: u32,
+}
+
+pub fn config_path() -> PathBuf {
+    match std::env::var_os(PATH_ENV) {
+        Some(p) if !p.is_empty() && overrides_allowed() => PathBuf::from(p),
+        _ => PathBuf::from(DEFAULT_PATH),
+    }
+}
+
+/// Parse `agent_uid = <n>`; comments and blank lines are skipped and any other
+/// key is an error, so a typo cannot silently leave the helper unconfigured.
+pub fn parse(text: &str) -> Result<Config, String> {
+    let mut agent_uid = None;
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (key, value) = line
+            .split_once('=')
+            .ok_or_else(|| format!("not a key = value line: {line:?}"))?;
+        match key.trim() {
+            "agent_uid" => {
+                let n: u32 = value
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("agent_uid is not a uid: {:?}", value.trim()))?;
+                agent_uid = Some(n);
+            }
+            other => return Err(format!("unknown key {other:?}")),
+        }
+    }
+    agent_uid
+        .map(|agent_uid| Config { agent_uid })
+        .ok_or_else(|| "agent_uid is not set".to_string())
+}
+
+/// Whether something at `uid`/`mode` may be trusted by a process running as
+/// `euid`. As root, it must be root's, not a symlink, and not writable by group
+/// or others; otherwise root or the process's own user (how the tests run).
+pub fn judge(what: &str, uid: u32, mode: u32, is_symlink: bool, euid: u32) -> Result<(), String> {
+    if euid == 0 && is_symlink {
+        return Err(format!("{what} is a symlink"));
+    }
+    if uid != 0 && !(euid != 0 && uid == euid) {
+        return Err(format!("{what} is owned by uid {uid}, not root"));
+    }
+    if mode & 0o022 != 0 {
+        return Err(format!(
+            "{what} is writable by group or others (mode {:o})",
+            mode & 0o7777
+        ));
+    }
+    Ok(())
+}
+
+/// Load the file. Run as root, the file and its directory must both be root's
+/// and not symlinks, so nobody else can choose who the agent is.
+pub fn load(path: &Path) -> Result<Config, String> {
+    let euid = unsafe { libc::geteuid() };
+    let link = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let meta =
+        std::fs::metadata(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    judge(
+        &path.display().to_string(),
+        meta.uid(),
+        meta.mode(),
+        link.file_type().is_symlink(),
+        euid,
+    )?;
+    if euid == 0 {
+        let dir = path.parent().unwrap_or(Path::new("/"));
+        let dir_link = std::fs::symlink_metadata(dir)
+            .map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+        judge(
+            &dir.display().to_string(),
+            dir_link.uid(),
+            dir_link.mode(),
+            dir_link.file_type().is_symlink(),
+            euid,
+        )?;
+    }
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    parse(&text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_the_uid() {
+        assert_eq!(parse("agent_uid = 1000\n").unwrap().agent_uid, 1000);
+        assert_eq!(
+            parse("# installed\n\nagent_uid=1001 # the agent\n")
+                .unwrap()
+                .agent_uid,
+            1001
+        );
+    }
+
+    #[test]
+    fn root_trusts_only_root_owned_unwritable_non_symlinks() {
+        assert!(judge("f", 0, 0o100644, false, 0).is_ok());
+        assert!(judge("f", 1000, 0o100644, false, 0).is_err(), "not root's");
+        assert!(judge("f", 0, 0o100644, true, 0).is_err(), "a symlink");
+        assert!(judge("f", 0, 0o100664, false, 0).is_err(), "group-writable");
+        assert!(judge("d", 0, 0o040777, false, 0).is_err(), "world-writable");
+        // A non-root process (the tests) also trusts its own files.
+        assert!(judge("f", 1000, 0o100644, false, 1000).is_ok());
+        assert!(judge("f", 1001, 0o100644, false, 1000).is_err());
+    }
+
+    #[test]
+    fn the_environment_cannot_move_the_config_without_the_feature() {
+        if !cfg!(feature = "dev-overrides") {
+            std::env::set_var(PATH_ENV, "/tmp/evil.toml");
+            assert_eq!(config_path(), PathBuf::from(DEFAULT_PATH));
+            std::env::remove_var(PATH_ENV);
+        }
+    }
+
+    #[test]
+    fn refuses_anything_else() {
+        assert!(parse("").is_err());
+        assert!(parse("agent_uid = -1").is_err());
+        assert!(parse("agent_uid = root").is_err());
+        assert!(parse("agent_uid = 1\nagent_gid = 2").is_err());
+        assert!(parse("garbage").is_err());
+    }
+}

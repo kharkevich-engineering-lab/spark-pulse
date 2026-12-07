@@ -14,17 +14,21 @@
 //! the highest this agent has seen is refused *here* — by the process that
 //! owns the Docker daemon — so a command issued by a control plane that has
 //! since been replaced cannot act even if it is still in flight somewhere.
-//! There is no leader election to be on the wrong side of.
+//! There is no leader election to be on the wrong side of. Epoch 0 is "no
+//! epoch" and is refused as well once a mark exists; the mark itself is kept
+//! on disk and only `--reset-epoch` lowers it.
 
 pub mod bounded;
 pub mod cache;
 pub mod containers;
 pub mod copy;
 pub mod fabric;
+pub mod helper;
 pub mod images;
 pub mod labels;
 pub mod libpod;
 pub mod memory;
+pub mod outbound;
 pub mod probe;
 pub mod processes;
 pub mod selfupdate;
@@ -33,7 +37,7 @@ pub mod socket;
 pub mod stats;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::facts;
@@ -52,6 +56,11 @@ use crate::proto::{
 /// Python does not know becomes a generic `NodeOperationError`, which is
 /// correct but less useful — so they are the Python names.
 pub const STALE_EPOCH: &str = "StaleEpochError";
+
+/// The epoch could not be written down. Not staleness: the command may be
+/// perfectly current, it is refused because acting on a mark that cannot be
+/// remembered would let a restart forget it.
+pub const EPOCH_PERSIST: &str = "EpochPersistError";
 
 /// A failure with the *name of the exception* the control plane should see.
 ///
@@ -153,13 +162,38 @@ pub fn decode_cmd(cmd: &crate::proto::Cmd) -> Option<Vec<String>> {
     }
 }
 
+/// An outbound reading, and when it was stored (monotonic).
+struct Stored {
+    reach: crate::proto::OutboundReach,
+    at: std::time::Instant,
+    /// From a one-off check, which expires; a periodic one is refreshed.
+    manual: bool,
+}
+
 /// Executes commands against this machine's Docker daemon.
 pub struct Executor {
     docker: Option<bollard::Docker>,
     /// The unix socket the daemon answered on, when it is one: where
     /// Podman's own API is reached for a create (#167).
     socket: Option<std::path::PathBuf>,
-    epoch: AtomicU64,
+    epoch: Arc<AtomicU64>,
+    /// Where the high-water mark is kept so a restart does not forget it, and
+    /// the lock that keeps two writers from landing out of order.
+    epoch_dir: Option<std::path::PathBuf>,
+    epoch_write: Arc<std::sync::Mutex<()>>,
+    /// The last outbound-reachability check (#295); `None` until asked.
+    reach: Arc<std::sync::Mutex<Option<Stored>>>,
+    manual_ttl: std::time::Duration,
+    /// The periodic check of this session, if one is running.
+    reach_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Serialises outbound probes (held across the check and the install).
+    probe_lock: tokio::sync::Mutex<()>,
+    /// Bumped by `stop_outbound`; a check started under an older one is dropped.
+    generation: Arc<AtomicU64>,
+    loops_alive: Arc<AtomicUsize>,
+    period: std::time::Duration,
+    /// The privileged helper's units: what the agent last found them to be (#249).
+    helper: helper::Cache,
 }
 
 impl Executor {
@@ -175,8 +209,161 @@ impl Executor {
         Self {
             docker: daemon.docker,
             socket: daemon.socket,
-            epoch: AtomicU64::new(0),
+            epoch: Arc::new(AtomicU64::new(0)),
+            epoch_dir: None,
+            epoch_write: Arc::new(std::sync::Mutex::new(())),
+            reach: Arc::new(std::sync::Mutex::new(None)),
+            manual_ttl: outbound::MANUAL_TTL,
+            reach_task: std::sync::Mutex::new(None),
+            probe_lock: tokio::sync::Mutex::new(()),
+            generation: Arc::new(AtomicU64::new(0)),
+            loops_alive: Arc::new(AtomicUsize::new(0)),
+            period: outbound::PERIOD,
+            helper: helper::Cache::new(helper::Paths::default()),
         }
+    }
+
+    /// Look for the helper's sockets somewhere else, for tests.
+    pub fn with_helper_paths(mut self, paths: helper::Paths) -> Self {
+        self.helper = helper::Cache::new(paths);
+        self
+    }
+
+    /// Keep the epoch high-water mark in `directory` (the identity's), and
+    /// start from whatever it already holds. Without this a restarted agent
+    /// forgets which control plane replaced the last one, and a stale
+    /// controller's commands are accepted again.
+    ///
+    /// Fails closed: a file that exists but cannot be read or parsed is an
+    /// error, never 0.
+    pub fn with_epoch_dir(mut self, directory: &std::path::Path) -> anyhow::Result<Self> {
+        let stored = crate::identity::load_epoch(directory)?;
+        // A reset done while the agent was stopped is already in the file.
+        crate::identity::take_reset_marker(directory);
+        self.epoch = Arc::new(AtomicU64::new(stored));
+        self.epoch_dir = Some(directory.to_path_buf());
+        Ok(self)
+    }
+
+    /// End the periodic outbound check and forget its answer: a session that
+    /// is over, or a control plane that no longer reads the fact, leaves no
+    /// request being made and no stale reading being reported. A check already
+    /// in flight finishes into nothing: the generation it started under is gone.
+    ///
+    /// The generation is bumped while both locks are held, and a check stores
+    /// and installs only after re-reading it under the same locks, so no store
+    /// or install can land between the bump and the clearing.
+    pub fn stop_outbound(&self) {
+        let mut reach = self.reach.lock().unwrap();
+        let mut task = self.reach_task.lock().unwrap();
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        if let Some(task) = task.take() {
+            task.abort();
+        }
+        *reach = None;
+    }
+
+    /// A shorter period for the periodic check, for tests.
+    #[cfg(test)]
+    pub fn with_period(mut self, period: std::time::Duration) -> Self {
+        self.period = period;
+        self
+    }
+
+    /// The reading as it stands now: `None` when there is none or a one-off
+    /// one has outlived its life. Expiry is on the monotonic clock, from when
+    /// the reading was stored; `checked_unix` is only for display. The age goes
+    /// out with it so the control plane never has to compare two wall clocks.
+    fn current_reading(&self) -> Option<crate::proto::OutboundReach> {
+        let mut slot = self.reach.lock().unwrap();
+        let stored = slot.as_ref()?;
+        let age = stored.at.elapsed();
+        if stored.manual && age >= self.manual_ttl {
+            *slot = None;
+            return None;
+        }
+        let mut reading = stored.reach.clone();
+        reading.age_seconds = age.as_secs() as i64;
+        Some(reading)
+    }
+
+    /// A shorter life for a one-off reading, for tests.
+    #[cfg(test)]
+    pub fn with_manual_ttl(mut self, ttl: std::time::Duration) -> Self {
+        self.manual_ttl = ttl;
+        self
+    }
+
+    /// How many periodic outbound loops are alive (there is never more than one).
+    pub fn outbound_loops(&self) -> usize {
+        self.loops_alive.load(Ordering::SeqCst)
+    }
+
+    /// Check now, store the answer, and when `periodic` keep checking every
+    /// period until `stop_outbound`. Replaces any running loop.
+    ///
+    /// Serialised: the lock is held across the first check and the install, so
+    /// two overlapping periodic probes cannot each start a loop, and whatever
+    /// handle is present at install time is aborted. A `stop_outbound` that
+    /// lands during the check bumps the generation, and this then neither
+    /// stores the answer nor installs a loop.
+    pub async fn probe_outbound(
+        &self,
+        hf_endpoints: Vec<String>,
+        registries: Vec<String>,
+        periodic: bool,
+    ) -> crate::proto::OutboundReach {
+        // Read before queueing behind another probe: a stop that lands while
+        // this one waits must discard it, not be overtaken by it.
+        let generation = self.generation.load(Ordering::SeqCst);
+        let _serial = self.probe_lock.lock().await;
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return crate::proto::OutboundReach::default();
+        }
+        let first = outbound::check(&hf_endpoints, &registries).await;
+        let mut reach = self.reach.lock().unwrap();
+        let mut handle = self.reach_task.lock().unwrap();
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return first;
+        }
+        *reach = Some(Stored {
+            reach: first.clone(),
+            at: std::time::Instant::now(),
+            manual: !periodic,
+        });
+        if periodic {
+            let slot = Arc::clone(&self.reach);
+            let current = Arc::clone(&self.generation);
+            let alive = Arc::clone(&self.loops_alive);
+            let period = self.period;
+            alive.fetch_add(1, Ordering::SeqCst);
+            let task = tokio::spawn(async move {
+                struct Alive(Arc<AtomicUsize>);
+                impl Drop for Alive {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
+                let _alive = Alive(alive);
+                loop {
+                    tokio::time::sleep(period).await;
+                    let next = outbound::check(&hf_endpoints, &registries).await;
+                    let mut slot = slot.lock().unwrap();
+                    if current.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    *slot = Some(Stored {
+                        reach: next,
+                        at: std::time::Instant::now(),
+                        manual: false,
+                    });
+                }
+            });
+            if let Some(old) = handle.replace(task) {
+                old.abort();
+            }
+        }
+        first
     }
 
     /// How a container is created on this node: through Podman's own API
@@ -201,9 +388,109 @@ impl Executor {
         self.epoch.load(Ordering::SeqCst)
     }
 
+    /// Where the high-water mark is kept, when it is.
+    pub fn epoch_dir(&self) -> Option<&std::path::Path> {
+        self.epoch_dir.as_deref()
+    }
+
+    /// Re-read the epoch file before a dial. This is the one sanctioned way
+    /// the in-memory mark goes down: `--reset-epoch` removes the file and
+    /// leaves an `epoch.reset` marker, and only with that marker does the next
+    /// attempt lower the mark. A missing file without it is damage: the mark is
+    /// kept and written back. A file that cannot be read leaves the mark alone.
+    pub async fn reload_epoch(&self) {
+        let Some(directory) = self.epoch_dir.clone() else {
+            return;
+        };
+        let mark = Arc::clone(&self.epoch);
+        let lock = Arc::clone(&self.epoch_write);
+        let reread = tokio::task::spawn_blocking(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let reset = crate::identity::take_reset_marker(&directory);
+            let stored = match crate::identity::load_epoch(&directory) {
+                Ok(stored) => stored,
+                Err(error) => {
+                    tracing::warn!("re-reading the stored epoch: {error:#}");
+                    return;
+                }
+            };
+            let held = mark.load(Ordering::SeqCst);
+            if reset {
+                mark.store(stored, Ordering::SeqCst);
+                tracing::warn!(
+                    "--reset-epoch: the epoch mark is now {stored} (was {held} in memory)"
+                );
+            } else if stored < held {
+                // Raised by another process we take over; lowered or removed by
+                // nobody who said so. Keep what was obeyed, and put it back.
+                tracing::error!(
+                    "the epoch file says {stored} but {held} was obeyed and no reset was \
+                     asked for; keeping {held} and writing it back"
+                );
+                if let Err(error) = crate::identity::store_epoch(&directory, held) {
+                    tracing::error!("writing the epoch back: {error:#}");
+                }
+            } else {
+                mark.fetch_max(stored, Ordering::SeqCst);
+            }
+        })
+        .await;
+        if let Err(error) = reread {
+            tracing::warn!("re-reading the stored epoch did not finish: {error}");
+        }
+    }
+
     /// Record a controller epoch, keeping the highest.
-    pub fn note_epoch(&self, epoch: u64) {
-        self.epoch.fetch_max(epoch, Ordering::SeqCst);
+    ///
+    /// Persist, then publish: the file is written first and the in-memory
+    /// mark raised only once it is durable, so a mark that was acted on is a
+    /// mark that survives a restart. The write is an fsync, so it runs on the
+    /// blocking pool rather than on an async worker.
+    pub async fn note_epoch(&self, epoch: u64) -> Result<(), String> {
+        if epoch <= self.epoch() {
+            return Ok(());
+        }
+        let mark = Arc::clone(&self.epoch);
+        let lock = Arc::clone(&self.epoch_write);
+        let directory = self.epoch_dir.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if epoch <= mark.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            if let Some(directory) = directory {
+                crate::identity::store_epoch(&directory, epoch)
+                    .map_err(|error| format!("{error:#}"))?;
+            }
+            mark.fetch_max(epoch, Ordering::SeqCst);
+            Ok(())
+        })
+        .await;
+        match outcome {
+            Ok(result) => result,
+            Err(error) => Err(format!("the epoch write did not finish: {error}")),
+        }
+    }
+
+    /// Whether a command epoch is older than the one on record. Epoch 0 is
+    /// "no epoch", which only a node that has seen none accepts.
+    pub fn is_stale(&self, epoch: u64) -> bool {
+        epoch < self.epoch()
+    }
+
+    /// A `Welcome` from a control plane older than one already seen ends the
+    /// session; the high-water mark is kept.
+    pub async fn accept_welcome(&self, epoch: u64) -> Result<(), String> {
+        if self.is_stale(epoch) {
+            return Err(format!(
+                "{STALE_EPOCH}: welcome epoch {epoch} is older than {}; a newer \
+                 control plane has taken over",
+                self.epoch()
+            ));
+        }
+        self.note_epoch(epoch).await.map_err(|error| {
+            format!("{EPOCH_PERSIST}: cannot persist welcome epoch {epoch}: {error}")
+        })
     }
 
     /// What the daemon on the agent's socket is: its version, and which
@@ -269,8 +556,14 @@ impl Executor {
 
     /// Describe this machine, including whatever its daemon says about itself.
     pub async fn collect_facts(&self) -> NodeFacts {
+        // Read before awaiting runtime detection, which can take seconds: the
+        // reading's age is the age at the time it is asked for.
+        let outbound = self.current_reading();
         let runtime = self.container_runtime().await;
-        facts::collect(runtime.version.clone(), runtime)
+        let mut facts = facts::collect(runtime.version.clone(), runtime);
+        facts.outbound = outbound;
+        facts.helper_units = self.helper.units_for_facts();
+        facts
     }
 
     /// Run one command and return its outcome as payload. Never fails.
@@ -279,7 +572,7 @@ impl Executor {
         let Some(op) = command.op else {
             return failure(id, "ValueError", "command carries no op");
         };
-        if command.epoch != 0 && command.epoch < self.epoch() {
+        if self.is_stale(command.epoch) {
             return failure(
                 id,
                 STALE_EPOCH,
@@ -291,7 +584,15 @@ impl Executor {
                 ),
             );
         }
-        self.note_epoch(command.epoch);
+        if let Err(error) = self.note_epoch(command.epoch).await {
+            // Acting on an epoch that cannot be remembered would let a restart
+            // forget it, so the command is refused instead.
+            return failure(
+                id,
+                EPOCH_PERSIST,
+                format!("cannot persist command epoch {}: {error}", command.epoch),
+            );
+        }
         self.dispatch(id, op, context).await
     }
 
@@ -386,8 +687,8 @@ impl Executor {
                     // Hardware and disk are readable without a daemon, and a
                     // node whose Docker is down is exactly when an operator
                     // wants to see its GPU and its free space.
-                    Op::GetNodeStats(_) => {
-                        let stats = blocking!(stats::collect());
+                    Op::GetNodeStats(req) => {
+                        let stats = blocking!(stats::collect(&req.include));
                         return ok!(Outcome::Stats(stats));
                     }
                     Op::ListSnapshot(req) => {
@@ -426,6 +727,27 @@ impl Executor {
                         let compaction = blocking!(memory::compact(&req));
                         return ok!(Outcome::MemoryCompaction(compaction));
                     }
+                    Op::InvokeHelper(req) => {
+                        let paths = self.helper.paths().clone();
+                        let answer = attempt!(blocking!(helper::invoke(&paths, &req)));
+                        return ok!(Outcome::HelperAnswer(answer));
+                    }
+                    Op::GetHelperStatus(_) => {
+                        let paths = self.helper.paths().clone();
+                        let status = blocking!(helper::status(&paths));
+                        self.helper.store(&status);
+                        return ok!(Outcome::HelperStatus(status));
+                    }
+                    Op::ProbeOutbound(req) if req.stop => {
+                        self.stop_outbound();
+                        return ok!(Outcome::Outbound(crate::proto::OutboundReach::default()));
+                    }
+                    Op::ProbeOutbound(req) => {
+                        let reach = self
+                            .probe_outbound(req.hf_endpoints, req.registries, req.periodic)
+                            .await;
+                        return ok!(Outcome::Outbound(reach));
+                    }
                     _ => {}
                 }
                 return failure(id, &error.kind, error.message);
@@ -441,8 +763,8 @@ impl Executor {
             // daemon *is*
             // present, which is the wrong gate for them — see the `docker`
             // binding, which lets `GetFacts` through for exactly this reason.
-            Op::GetNodeStats(_) => {
-                let stats = blocking!(stats::collect());
+            Op::GetNodeStats(req) => {
+                let stats = blocking!(stats::collect(&req.include));
                 ok!(Outcome::Stats(stats))
             }
             Op::ListSnapshot(req) => {
@@ -480,6 +802,27 @@ impl Executor {
             Op::CompactMemory(req) => {
                 let compaction = blocking!(memory::compact(&req));
                 ok!(Outcome::MemoryCompaction(compaction))
+            }
+            Op::InvokeHelper(req) => {
+                let paths = self.helper.paths().clone();
+                let answer = attempt!(blocking!(helper::invoke(&paths, &req)));
+                ok!(Outcome::HelperAnswer(answer))
+            }
+            Op::GetHelperStatus(_) => {
+                let paths = self.helper.paths().clone();
+                let status = blocking!(helper::status(&paths));
+                self.helper.store(&status);
+                ok!(Outcome::HelperStatus(status))
+            }
+            Op::ProbeOutbound(req) if req.stop => {
+                self.stop_outbound();
+                ok!(Outcome::Outbound(crate::proto::OutboundReach::default()))
+            }
+            Op::ProbeOutbound(req) => {
+                let reach = self
+                    .probe_outbound(req.hf_endpoints, req.registries, req.periodic)
+                    .await;
+                ok!(Outcome::Outbound(reach))
             }
 
             Op::RunContainer(req) => {

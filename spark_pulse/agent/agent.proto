@@ -27,6 +27,8 @@ syntax = "proto3";
 
 package sparkpulse.agent.v1;
 
+import "spark_pulse/agent/helper.proto";
+
 // ── Services ────────────────────────────────────────────────────────────────
 
 // Bootstrap and certificate lifecycle.
@@ -119,6 +121,15 @@ message Welcome {
   string cluster_id = 1;
   uint64 epoch = 2;
   int64 server_time_unix = 3;
+  // Whether anything reads this node's outbound reachability (#295). False
+  // means the agent makes no outbound request at all. An agent older than the
+  // field reads false, which is the same.
+  bool probe_outbound = 4;
+  // The Hub endpoints to check, when `probe_outbound`: every distinct hf_hub
+  // source's. Empty is the public Hub.
+  repeated string hf_endpoints = 5;
+  // Registry hosts to check, when `probe_outbound`.
+  repeated string probe_registries = 6;
 }
 
 message Heartbeat {
@@ -132,6 +143,9 @@ message Heartbeat {
 
 message Cancel {
   string command_id = 1;
+  // The controller's epoch, fenced like a command's: a cancel from a superseded
+  // control plane is ignored.
+  uint64 epoch = 2;
 }
 
 // Out-of-band progress for a command still running. Never an outcome.
@@ -185,6 +199,9 @@ message Command {
     ScanCache scan_cache = 34;
     CleanCache clean_cache = 35;
     CompactMemory compact_memory = 36;
+    ProbeOutbound probe_outbound = 37;
+    InvokeHelper invoke_helper = 38;
+    GetHelperStatus get_helper_status = 39;
   }
 }
 
@@ -216,6 +233,9 @@ message CommandResult {
     CacheScan cache_scan = 21;
     CacheClean cache_clean = 22;
     MemoryCompaction memory_compaction = 23;
+    OutboundReach outbound = 24;
+    HelperAnswer helper_answer = 25;
+    HelperStatus helper_status = 26;
   }
 }
 
@@ -372,7 +392,15 @@ message GetFacts {}
 // temperature, free memory, the processes holding it. The monitoring page
 // asks every node the same question, and asking the machine the control
 // plane happens to run on is not a different operation.
-message GetNodeStats {}
+message GetNodeStats {
+  // Which sections to read: `gpus` (the GPUs and their processes), `memory`,
+  // `buddy`, `disks`, `load` and `proc_pressure` (PSI and the vmstat
+  // counters). Empty means what the call always returned, which does not
+  // include `proc_pressure`: that is read, and its failures reported, only
+  // when named. A sampler that wants only the cheap /proc files names them
+  // and the agent starts no process for it.
+  repeated string include = 1;
+}
 
 // The files of one HuggingFace snapshot, as they are on this node.
 //
@@ -567,6 +595,28 @@ message NodeStats {
   // The shape of the free memory, from /proc/buddyinfo. Absent when the node
   // could not read it, which `unavailable` then says.
   BuddyInfo buddy = 8;
+  // /proc/pressure/memory. Absent when the node has no PSI (`psi=0`, an old
+  // kernel), which `unavailable` then says.
+  PressureStat pressure = 9;
+  // A fixed allowlist of /proc/vmstat counters (allocstall_*, compact_stall,
+  // compact_fail, oom_kill, pgmajfault, pswpin, pswpout), cumulative since
+  // boot. A counter the kernel does not have is simply not in the map.
+  map<string, uint64> vm_counters = 10;
+}
+
+// Memory pressure stall information: the share of time tasks were stalled on
+// memory (`some`) and the share when every task was (`full`).
+message PressureStat {
+  PsiLine some = 1;
+  PsiLine full = 2;
+}
+
+message PsiLine {
+  double avg10 = 1;
+  double avg60 = 2;
+  double avg300 = 3;
+  // Cumulative stall time in microseconds.
+  uint64 total_us = 4;
 }
 
 // How the kernel's free memory is cut up: `free_blocks[order]` is how many
@@ -899,6 +949,114 @@ message NodeFacts {
   // compares only it from then on; `stable_fingerprint` is still sent for a
   // control plane that does not know this field.
   string fingerprint_v2 = 23;
+  // Whether this node can reach the Hugging Face Hub and the image registries
+  // the control plane named, as of `outbound.checked_unix` (#295). Unset until
+  // the agent has been asked to check; unset is unknown, never unreachable.
+  OutboundReach outbound = 24;
+  // SHA-256 of `bin/spark-pulse-helper` beside the agent's own executable:
+  // what the agent *bundle delivered*, not what runs as root (the running
+  // helper reports its own digest). Empty when no helper was staged, and from
+  // an agent older than the field.
+  string helper_staged_sha256 = 25;
+  // Whether that staged helper answered `--version`. False when absent or when
+  // it will not run (glibc below 2.35, say); advisory, never fails an update.
+  bool helper_staged_runs = 26;
+  // The helper's two units as the agent last found them (unit, state and
+  // version only; `GetHelperStatus` has the rest). Refreshed from a cached
+  // status at most once per heartbeat interval. Empty from an agent older than
+  // the field, which is unknown, never absent.
+  repeated UnitStatus helper_units = 27;
+}
+
+// ── The privileged helper (#249) ────────────────────────────────────────────
+//
+// The agent is a dumb relay: the control plane names the unit, the agent
+// connects to that unit's socket and moves bytes. Which unit hosts an action
+// is declared once, on the request message in helper.proto, so adding an
+// action never needs an agent release. Authority is the helper's.
+
+// Send one encoded `sparkpulse.helper.v1.HelperRequest` to a unit's socket.
+// Opaque to the agent. An unreachable unit answers `CommandFailure{type:
+// "HelperUnavailable", message: "<state>: <detail>"}`; one that took the request
+// and did not answer in time answers `HelperTimeout`: the outcome is unknown.
+message InvokeHelper {
+  sparkpulse.helper.v1.Unit unit = 1;
+  bytes request = 2;
+}
+
+// The encoded `sparkpulse.helper.v1.HelperReply`.
+message HelperAnswer {
+  bytes reply = 1;
+}
+
+// A `Hello` to each unit, each failure classified.
+message GetHelperStatus {}
+
+message UnitStatus {
+  enum State {
+    // An agent too old to ask, or a unit not yet asked.
+    UNKNOWN = 0;
+    RUNNING = 1;
+    // Installed and not answering.
+    STOPPED = 2;
+    // No socket and no installed binary.
+    ABSENT = 3;
+    // The protocol version or the unit does not match this agent's.
+    INCOMPATIBLE = 4;
+    // The helper refused us: our uid is not the one it serves.
+    REFUSED = 5;
+  }
+  sparkpulse.helper.v1.Unit unit = 1;
+  State state = 2;
+  string version = 3;
+  string binary_sha256 = 4;
+  uint32 protocol_version = 5;
+  repeated string capabilities = 6;
+  repeated sparkpulse.helper.v1.Unavailable unavailable = 7;
+  string detail = 8;
+}
+
+message HelperStatus {
+  repeated UnitStatus units = 1;
+}
+
+// Run one outbound-reachability check now: one HEAD of a small public
+// `resolve/` URL on the Hub endpoint and one `GET /v2/` per registry host. No
+// credential is sent and no body is read; 401 and 403 count as reachable.
+message ProbeOutbound {
+  repeated string registries = 1;
+  // Repeat the check every ten minutes until the session ends.
+  bool periodic = 2;
+  // The Hub endpoints; empty is the public Hub.
+  repeated string hf_endpoints = 3;
+  // Stop checking and forget the last answer; no request is made. Sent when
+  // nothing reads the fact any more.
+  bool stop = 4;
+}
+
+message OutboundReach {
+  // `reachable` | `unreachable` | `unknown`, over every Hub endpoint: reachable
+  // only when all are, unreachable when any is not.
+  string huggingface = 1;
+  repeated RegistryReach registries = 2;
+  int64 checked_unix = 3;
+  // At least one request of the check went through an HTTP(S) proxy named by
+  // the agent's environment.
+  bool via_proxy = 4;
+  // One entry per Hub endpoint checked (`host` is the endpoint as given).
+  repeated RegistryReach hubs = 5;
+  // How old this reading is, by the agent's own monotonic clock, when the
+  // facts carrying it were built. The control plane judges staleness by this,
+  // never by comparing `checked_unix` (the node's wall clock) with its own.
+  int64 age_seconds = 6;
+}
+
+message RegistryReach {
+  string host = 1;
+  string state = 2;
+  // Why, when the state alone would mislead: `certificate not trusted` means
+  // the host answered but its certificate did not verify (reachable).
+  string detail = 3;
 }
 
 message RoceLink {

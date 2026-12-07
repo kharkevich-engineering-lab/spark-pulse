@@ -1420,7 +1420,9 @@ TOOLS: list[Tool] = [
     Tool(
         "update_node",
         "Change a node",
-        "Change a node's editable fields (name, address, ssh_user, interfaces…)",
+        "Change a node's editable fields (name, address, ssh_user, interfaces, "
+        "schedulable: false keeps new runs off it, existing runs are untouched; "
+        "refused when it would leave no schedulable node)",
         "PATCH",
         "/nodes/{node_id}",
         properties={"node_id": NODE_ID, "changes": _o("Fields to change")},
@@ -1489,6 +1491,58 @@ TOOLS: list[Tool] = [
         body=None,
         idempotent=True,
         timeout=300,
+    ),
+    Tool(
+        "get_node_signals",
+        "Get a node's memory pressure",
+        "Memory pressure (PSI) and reclaim, compaction, OOM and swap rates for "
+        "a node over the last hour, sampled every 5 seconds from its agent. "
+        "Held in memory: empty after a control plane restart",
+        "GET",
+        "/nodes/{node_id}/signals",
+        properties={
+            "node_id": NODE_ID,
+            "window": {
+                "type": "integer",
+                "minimum": 10,
+                "maximum": 3600,
+                "description": "Seconds of history (10 to 3600)",
+            },
+            "since": {
+                "type": "number",
+                "description": "Unix seconds; return only readings newer than this",
+            },
+        },
+        required=("node_id",),
+        query=("window", "since"),
+        read_only=True,
+    ),
+    Tool(
+        "get_node_helper",
+        "Read a node's privileged helper",
+        "The state of a node's two helper services, serve and actions, each "
+        "running, stopped, absent, incompatible, refused or unknown (an agent "
+        "too old to ask, or a node that could not be asked), with version, "
+        "capabilities and what each cannot offer here",
+        "GET",
+        "/nodes/{node_id}/helper",
+        properties={"node_id": NODE_ID},
+        required=("node_id",),
+        read_only=True,
+    ),
+    Tool(
+        "probe_node_outbound",
+        "Check a node's internet",
+        "Check now whether a node reaches the Hugging Face Hub and the image "
+        "registries (one HEAD and one GET /v2/ each, no credential). Answers "
+        "reachable, unreachable or unknown per target",
+        "POST",
+        "/nodes/{node_id}/outbound-probe",
+        properties={"node_id": NODE_ID},
+        required=("node_id",),
+        body=None,
+        idempotent=True,
+        timeout=60,
     ),
     Tool(
         "diagnose_node",
