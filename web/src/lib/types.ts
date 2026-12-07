@@ -1285,6 +1285,19 @@ export interface ImageDeleteResult {
  */
 export type NodeState = "healthy" | "unknown" | "dead";
 
+/** Whether a node reaches the Hugging Face Hub and the image registries, as its
+ * agent last reported. `unknown` is an older agent or a node never asked. */
+export type Reach = "reachable" | "unreachable" | "unknown";
+export interface NodeOutbound {
+  huggingface: Reach;
+  /** One entry per Hub endpoint checked. */
+  hubs?: { host: string; state: Reach; detail?: string }[];
+  registries: { host: string; state: Reach; detail?: string }[];
+  checked_unix: number;
+  /** A proxy from the agent's environment carried at least one request. */
+  via_proxy?: boolean;
+}
+
 /** One machine the control plane knows about.
  *
  * `id` is minted by the server and is not derived from the name, the address
@@ -1292,6 +1305,8 @@ export type NodeState = "healthy" | "unknown" | "dead";
  * or re-addressing a node does not move its identity.
  */
 export interface ClusterNode {
+  /** Absent from a control plane older than the field. */
+  outbound?: NodeOutbound;
   id: string;
   name: string;
   address: string;

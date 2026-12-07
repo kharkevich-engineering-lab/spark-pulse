@@ -511,6 +511,16 @@ class NodeService(Protocol):
         """Drop caches and (unless ``compact`` is false) compact free memory."""
         ...
 
+    def probe_outbound(
+        self,
+        registries: list[str],
+        periodic: bool = False,
+        hf_endpoints: list[str] | None = None,
+        stop: bool = False,
+    ) -> Any:
+        """Check whether the node reaches the Hub and these registries (#295)."""
+        ...
+
 
 #: The method names the three implementations must agree on.
 NODE_SERVICE_METHODS: tuple[str, ...] = (
@@ -554,6 +564,7 @@ NODE_MACHINE_METHODS: tuple[str, ...] = (
     "configure_fabric",
     "install_bundle",
     "run_host_probe",
+    "probe_outbound",
 )
 
 

@@ -10,16 +10,16 @@
 
 import { Children, useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { RefreshCw, Server, Stethoscope } from "lucide-react";
+import { Globe, RefreshCw, Server, Stethoscope } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { fetchFabric, fetchNodeDiagnostics, fetchNodeSignals, fetchNodes } from "@/lib/api";
+import { fetchFabric, fetchNodeDiagnostics, fetchNodeSignals, fetchNodes, probeNodeOutbound } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { useNodeStats } from "@/hooks/useNodeStats";
 import { useGpuHistory } from "@/hooks/useGpuHistory";
 import { isLiveRun, useDeployments } from "@/hooks/useDeployments";
 import { memoryLayout, runColors } from "@/lib/memoryLayout";
 import { cn } from "@/lib/utils";
-import type { ClusterNode, FabricResponse, NodeFinding, NodeSignalsWindow, NodeStats } from "@/lib/types";
+import type { ClusterNode, FabricResponse, NodeFinding, NodeOutbound, NodeSignalsWindow, NodeStats } from "@/lib/types";
 import { Button, DetailHeader, EmptyState, ErrorLine, NodeState as NodeStateBadge, Section, Spinner, Skeleton } from "@/ui";
 import { FindingLine, NodeActions, STATE_CONDITION, interfaceSummary, useNodeActions } from "@/components/NodeRegistry";
 import { NodeCharts, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
@@ -42,6 +42,90 @@ function Row({ wide = false, children }: { wide?: boolean; children: React.React
     >
       {present}
     </div>
+  );
+}
+
+/** The agent's stale window: twice its ten-minute interval. */
+const REACH_STALE_MS = 20 * 60 * 1000;
+
+/** Whether the node reaches the Hub and its registries: one line, and a button
+ *  that asks its agent now. A node never asked says so — unknown is not down. */
+function NodeReach({ node }: { node: ClusterNode }) {
+  const { t } = useI18n();
+  const [local, setLocal] = useState<{ reading: NodeOutbound; at: number } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Whichever reading is newer: the agent's own periodic one can overtake a
+  // manual check made a while ago.
+  // The local reading is dropped once it is past the stale window (this
+  // browser's clock, from when it arrived), or once the node reports a reading
+  // of its own that is older than it. A node reporting none (checked_unix 0)
+  // has not contradicted it: a fresh check stands until the node says more.
+  const nodeForgot = !!local && (node.outbound?.checked_unix ?? 0) > 0 && node.outbound!.checked_unix < local.reading.checked_unix;
+  const checked = local && Date.now() - local.at <= REACH_STALE_MS && !nodeForgot ? local.reading : null;
+  const reach =
+    checked && checked.checked_unix >= (node.outbound?.checked_unix ?? 0) ? checked : node.outbound;
+  // A literal map, so each key is visible to the i18n lint, and any state a
+  // newer agent invents reads as unknown rather than as a missing key.
+  const word = (state: string) =>
+    state === "reachable"
+      ? t("nodesPage.reachReachable")
+      : state === "unreachable"
+        ? t("nodesPage.reachUnreachable")
+        : t("nodesPage.reachUnknown");
+
+  const check = () => {
+    setBusy(true);
+    setError(null);
+    probeNodeOutbound(node.id)
+      .then((reading) => setLocal({ reading, at: Date.now() }))
+      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setBusy(false));
+  };
+
+  // Each Hub endpoint on its own line; an agent that reports only the total
+  // (or a control plane older than the field) gets the one summary line.
+  const hubs = reach?.hubs?.length ? reach.hubs : [{ host: "", state: reach?.huggingface ?? "unknown", detail: "" }];
+  const detail = (d?: string) => (d ? ` (${d === "certificate not trusted" ? t("nodesPage.reachCertNotTrusted") : d})` : "");
+  // Never checked is no reading at all; a reading of unknowns still says what it found.
+  const never = !reach || reach.checked_unix === 0;
+  return (
+    <Section
+      title={t("nodesPage.reachTitle")}
+      actions={
+        <Button size="sm" icon={Globe} onClick={check} disabled={busy}>
+          {busy ? t("nodesPage.reachChecking") : t("nodesPage.reachCheck")}
+        </Button>
+      }
+    >
+      <div data-testid={`node-reach-${node.id}`} className="space-y-1 text-[12.5px]">
+        {never || !reach ? (
+          <p className="text-muted">{t("nodesPage.reachNever")}</p>
+        ) : (
+          <>
+            {hubs.map((h) => (
+              <p key={`hub-${h.host}`}>
+                {t("nodesPage.reachLine", { target: hubs.length > 1 ? h.host : t("nodesPage.reachHub"), state: word(h.state) })}
+                {detail(h.detail)}
+              </p>
+            ))}
+            {reach.registries.map((r) => (
+              <p key={r.host}>
+                {t("nodesPage.reachLine", { target: r.host, state: word(r.state) })}
+                {detail(r.detail)}
+              </p>
+            ))}
+            {reach.checked_unix > 0 && (
+              <p className="text-muted">
+                {t("nodesPage.reachCheckedAt", { time: new Date(reach.checked_unix * 1000).toLocaleTimeString() })}
+                {reach.via_proxy && ` · ${t("nodesPage.reachViaProxy")}`}
+              </p>
+            )}
+          </>
+        )}
+        <ErrorLine>{error ? t("nodesPage.reachFailed", { error }) : null}</ErrorLine>
+      </div>
+    </Section>
   );
 }
 
@@ -232,6 +316,8 @@ export default function NodeDetailPage() {
             )}
           </Section>
         </Row>
+
+        <NodeReach key={node.id} node={node} />
 
         <Section
           title={t("fleet.doctorSection")}

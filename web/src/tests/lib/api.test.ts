@@ -742,6 +742,12 @@ const CASES: Case[] = [
     path: "/api/nodes/node-1/update",
     method: "POST",
   },
+  {
+    name: "probeNodeOutbound",
+    call: () => api.probeNodeOutbound("node-1"),
+    path: "/api/nodes/node-1/outbound-probe",
+    method: "POST",
+  },
   { name: "fetchFabric", call: () => api.fetchFabric(), path: "/api/fabric", method: "GET" },
   {
     name: "fetchFabric with override",

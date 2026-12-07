@@ -57,6 +57,12 @@ def _node_payload(node: Any) -> dict[str, Any]:
     all — which is the difference between "add one" and "it is down".
     """
     data = node.to_dict()
+    # Whether the node reaches the Hub and the registries, as its agent last
+    # reported; ``unknown`` throughout for an older agent or one never asked.
+    data["outbound"] = tools.outbound.reach_payload(
+        tools.node_facts.facts_for(node.id),
+        received_age=tools.node_facts.facts_age(node.id),
+    )
     runtime = agent_runtime.current()
     if runtime is None:
         data["agent"] = {"enrolled": False, "connected": False}
@@ -410,6 +416,30 @@ async def update_node_agent(node_id: str):
         )
     report = await asyncio.to_thread(tools.agent_update.update_node, node)
     return report
+
+
+@router.post("/{node_id}/outbound-probe")
+def probe_node_outbound(node_id: str):
+    """Check now whether the node reaches the Hugging Face Hub and its registries.
+
+    One ``HEAD`` of a small public file on the Hub endpoint and one ``GET /v2/``
+    per registry host, with no credential and a short timeout. Runs whether or
+    not a setting reads the fact: asking is the request. The answer is the
+    node's, not inferred: a node that cannot be asked is a 502, never
+    ``unreachable``.
+    """
+    node = tools.node_registry.get_node(node_id)
+    if node is None:
+        raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    try:
+        return tools.outbound.probe_node(node)
+    except Exception as exc:  # noqa: BLE001 — the transport's own words
+        text = str(exc)
+        if "carries no op" in text:
+            text = "this node's agent is too old to check; update it"
+        raise HTTPException(
+            status_code=502, detail=text or exc.__class__.__name__
+        ) from exc
 
 
 @router.get("/{node_id}/doctor")

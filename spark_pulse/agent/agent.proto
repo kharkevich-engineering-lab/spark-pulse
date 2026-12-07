@@ -119,6 +119,15 @@ message Welcome {
   string cluster_id = 1;
   uint64 epoch = 2;
   int64 server_time_unix = 3;
+  // Whether anything reads this node's outbound reachability (#295). False
+  // means the agent makes no outbound request at all. An agent older than the
+  // field reads false, which is the same.
+  bool probe_outbound = 4;
+  // The Hub endpoints to check, when `probe_outbound`: every distinct hf_hub
+  // source's. Empty is the public Hub.
+  repeated string hf_endpoints = 5;
+  // Registry hosts to check, when `probe_outbound`.
+  repeated string probe_registries = 6;
 }
 
 message Heartbeat {
@@ -188,6 +197,7 @@ message Command {
     ScanCache scan_cache = 34;
     CleanCache clean_cache = 35;
     CompactMemory compact_memory = 36;
+    ProbeOutbound probe_outbound = 37;
   }
 }
 
@@ -219,6 +229,7 @@ message CommandResult {
     CacheScan cache_scan = 21;
     CacheClean cache_clean = 22;
     MemoryCompaction memory_compaction = 23;
+    OutboundReach outbound = 24;
   }
 }
 
@@ -932,6 +943,49 @@ message NodeFacts {
   // compares only it from then on; `stable_fingerprint` is still sent for a
   // control plane that does not know this field.
   string fingerprint_v2 = 23;
+  // Whether this node can reach the Hugging Face Hub and the image registries
+  // the control plane named, as of `outbound.checked_unix` (#295). Unset until
+  // the agent has been asked to check; unset is unknown, never unreachable.
+  OutboundReach outbound = 24;
+}
+
+// Run one outbound-reachability check now: one HEAD of a small public
+// `resolve/` URL on the Hub endpoint and one `GET /v2/` per registry host. No
+// credential is sent and no body is read; 401 and 403 count as reachable.
+message ProbeOutbound {
+  repeated string registries = 1;
+  // Repeat the check every ten minutes until the session ends.
+  bool periodic = 2;
+  // The Hub endpoints; empty is the public Hub.
+  repeated string hf_endpoints = 3;
+  // Stop checking and forget the last answer; no request is made. Sent when
+  // nothing reads the fact any more.
+  bool stop = 4;
+}
+
+message OutboundReach {
+  // `reachable` | `unreachable` | `unknown`, over every Hub endpoint: reachable
+  // only when all are, unreachable when any is not.
+  string huggingface = 1;
+  repeated RegistryReach registries = 2;
+  int64 checked_unix = 3;
+  // At least one request of the check went through an HTTP(S) proxy named by
+  // the agent's environment.
+  bool via_proxy = 4;
+  // One entry per Hub endpoint checked (`host` is the endpoint as given).
+  repeated RegistryReach hubs = 5;
+  // How old this reading is, by the agent's own monotonic clock, when the
+  // facts carrying it were built. The control plane judges staleness by this,
+  // never by comparing `checked_unix` (the node's wall clock) with its own.
+  int64 age_seconds = 6;
+}
+
+message RegistryReach {
+  string host = 1;
+  string state = 2;
+  // Why, when the state alone would mislead: `certificate not trusted` means
+  // the host answered but its certificate did not verify (reachable).
+  string detail = 3;
 }
 
 message RoceLink {

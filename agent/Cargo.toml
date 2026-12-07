@@ -51,11 +51,21 @@ flate2 = "1"
 libc = "0.2"
 rand = "0.9"
 tar = "0.4"
+# The outbound-reachability check (#295) speaks https; the roots are bundled so
+# one static binary needs nothing from the node.
+webpki-roots = "1"
+rustls-native-certs = "0.8"
+# The client for those checks: proxies (credentials, https proxies), IPv6 and
+# status parsing are its job. No default features: the TLS provider is the
+# agent's own ring, handed in as a preconfigured config.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 
 [build-dependencies]
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
+# The TLS server the certificate test talks to.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
 tempfile = "3"
 serde_json = "1"
 

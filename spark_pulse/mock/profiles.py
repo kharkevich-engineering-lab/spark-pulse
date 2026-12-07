@@ -26,12 +26,13 @@ backend started with it is a workstation fleet).
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 __all__ = [
     "NodeProfile",
     "PROFILES",
+    "OFFLINE",
     "SPARK",
     "WORKSTATION",
     "profile_for",
@@ -101,6 +102,8 @@ class NodeProfile:
         ("pswpout", 0),
     )
     extra_facts: dict[str, Any] = field(default_factory=dict)
+    #: Whether the node reaches the internet: the Hub and the registries (#295).
+    online: bool = True
 
     @property
     def discrete(self) -> bool:
@@ -108,8 +111,21 @@ class NodeProfile:
 
     def facts(self) -> Any:
         """The ``NodeFacts`` this machine's agent would send."""
+        import time
+
+        from spark_pulse.agent import agent_pb2 as pb
         from spark_pulse.mock import agent_node
 
+        extra = dict(self.extra_facts)
+        if not self.online:
+            # An air-gapped node has been checked and found without the
+            # internet; an online one has simply not been asked (unknown).
+            extra.setdefault(
+                "outbound",
+                pb.OutboundReach(
+                    huggingface="unreachable", checked_unix=int(time.time())
+                ),
+            )
         return agent_node.facts(
             cpu_count=self.cpu_count,
             memory_bytes=self.memory_total_bytes,
@@ -119,7 +135,7 @@ class NodeProfile:
             rootless=self.rootless,
             cdi_devices=list(self.cdi_devices),
             platform=self.platform,
-            **self.extra_facts,
+            **extra,
         )
 
     def nvidia_smi_row(self) -> str:
@@ -228,7 +244,11 @@ WORKSTATION = NodeProfile(
     watermark_boost=15000,
 )
 
-PROFILES = {profile.name: profile for profile in (SPARK, WORKSTATION)}
+#: A Spark with no route to the internet: the Hub and every registry refuse it
+#: (#295). It reports facts, because its agent was asked and said so.
+OFFLINE = replace(SPARK, name="offline", reports_facts=True, online=False)
+
+PROFILES = {profile.name: profile for profile in (SPARK, WORKSTATION, OFFLINE)}
 
 #: Profiles chosen per node address, over the environment's default.
 _chosen: dict[str, NodeProfile] = {}

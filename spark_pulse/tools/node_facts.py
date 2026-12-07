@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["facts_for"]
+__all__ = ["facts_for", "facts_age"]
 
 
 def facts_for(node_id: str) -> Any | None:
@@ -33,3 +33,28 @@ def facts_for(node_id: str) -> Any | None:
         if node is not None and node.is_control_plane:
             connection = current.hub.get(current.control_node_id)
     return connection.facts if connection is not None else None
+
+
+def facts_age(node_id: str) -> float:
+    """Seconds since the control plane received the node's facts, by its own clock.
+
+    ``0.0`` when there is no connection to measure from (simulation, or no
+    agent): the reading then carries no age of its own to add to.
+    """
+    import time
+
+    from spark_pulse.agent import runtime as agent_runtime
+
+    current = agent_runtime.current()
+    if current is None or not node_id:
+        return 0.0
+    connection = current.hub.get(node_id)
+    if connection is None and current.control_node_id:
+        from spark_pulse import tools
+
+        node = tools.node_registry.get_node(node_id)
+        if node is not None and node.is_control_plane:
+            connection = current.hub.get(current.control_node_id)
+    if connection is None:
+        return 0.0
+    return max(0.0, time.monotonic() - connection.facts_at)

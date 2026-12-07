@@ -102,6 +102,8 @@ class AgentConnection:
         self.facts = facts or pb.NodeFacts()
         self.connected_at = time.monotonic()
         self.last_seen = self.connected_at
+        #: When ``facts`` last arrived, on this process's monotonic clock.
+        self.facts_at = self.connected_at
         self.outbox: asyncio.Queue[pb.ControlMessage] = asyncio.Queue()
         self.closed = asyncio.Event()
         self._pending: dict[str, asyncio.Future[pb.CommandResult]] = {}
@@ -113,6 +115,7 @@ class AgentConnection:
         self.last_seen = time.monotonic()
         if facts is not None and facts.ByteSize():
             self.facts = facts
+            self.facts_at = self.last_seen
 
     def liveness(self, *, now: float | None = None) -> Liveness:
         age = (now if now is not None else time.monotonic()) - self.last_seen

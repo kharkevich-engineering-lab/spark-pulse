@@ -607,7 +607,7 @@ export async function fetchImagePresence(ref: string, nodes: string[]): Promise<
 
 // ── Node registry ────────────────────────────────────────────────────────────
 
-import type { AddNodeRequest, AgentUpdateResult, ClusterNode, DiscoverNodesResult, DoctorReport, FabricApplyRequest, FabricApplyResponse, FabricResponse, InstallAgentRequest, InstallReport, NodeFinding, NodeHostKey } from "@/lib/types";
+import type { AddNodeRequest, AgentUpdateResult, ClusterNode, DiscoverNodesResult, DoctorReport, FabricApplyRequest, FabricApplyResponse, FabricResponse, InstallAgentRequest, InstallReport, NodeFinding, NodeHostKey, NodeOutbound } from "@/lib/types";
 
 export async function fetchNodes(signal?: AbortSignal): Promise<ClusterNode[]> {
   return json<ClusterNode[]>("/nodes", { signal });
@@ -640,6 +640,11 @@ export async function fetchNodeDiagnostics(): Promise<{ findings: NodeFinding[] 
  * bundle, repoints current, replies, and restarts onto it. */
 export async function updateNodeAgent(id: string): Promise<AgentUpdateResult> {
   return json<AgentUpdateResult>(`/nodes/${encodeURIComponent(id)}/update`, { method: "POST" });
+}
+
+/** Check now whether a node reaches the Hub and its registries. */
+export async function probeNodeOutbound(id: string): Promise<NodeOutbound> {
+  return json<NodeOutbound>(`/nodes/${encodeURIComponent(id)}/outbound-probe`, { method: "POST" });
 }
 
 /** Why is a node not working, read-only — nothing is changed. */
