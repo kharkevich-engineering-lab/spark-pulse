@@ -545,3 +545,62 @@ def test_loading_the_tables_keeps_the_simulation_switch(monkeypatch):
     monkeypatch.setattr(tools, "benchmarking", simulated)
     db._load_models()
     assert tools.benchmarking is simulated
+
+
+def _version(tmp_path):
+    db.configure(f"sqlite:///{tmp_path / 'v.db'}")
+    return db.schema_status()
+
+
+def test_a_fresh_database_is_stamped_current(tmp_path):
+    assert _version(tmp_path) == (db.SCHEMA_VERSION, db.SCHEMA_VERSION)
+
+
+def test_an_existing_unversioned_database_is_stamped_without_touching_tables(tmp_path):
+    _version(tmp_path)
+    with db.session_scope() as s:
+        s.add(db.Meta(key="keep", value="1"))
+        s.query(db.Meta).filter_by(key="schema_version").delete()
+    db.configure(f"sqlite:///{tmp_path / 'v.db'}")
+    assert db.schema_status() == (db.SCHEMA_VERSION, db.SCHEMA_VERSION)
+    assert db.is_done("keep")
+
+
+def test_a_newer_database_is_refused_naming_both_versions(tmp_path):
+    _version(tmp_path)
+    with db.session_scope() as s:
+        s.get(db.Meta, "schema_version").value = str(db.SCHEMA_VERSION + 4)
+    with pytest.raises(db.SchemaTooNew) as exc:
+        db.configure(f"sqlite:///{tmp_path / 'v.db'}")
+        db.engine()
+    assert str(db.SCHEMA_VERSION + 4) in str(exc.value)
+    assert str(db.SCHEMA_VERSION) in str(exc.value)
+
+
+def test_migrate_applies_each_step_once_in_order(tmp_path, monkeypatch):
+    _version(tmp_path)
+    calls = []
+    base = db.SCHEMA_VERSION
+    monkeypatch.setattr(db, "SCHEMA_VERSION", base + 2)
+    monkeypatch.setattr(
+        db,
+        "MIGRATIONS",
+        {base + 1: lambda c: calls.append("a"), base + 2: lambda c: calls.append("b")},
+    )
+    assert db.migrate() == base + 2
+    assert db.migrate() == base + 2
+    assert calls == ["a", "b"]
+    assert db.schema_status()[0] == base + 2
+
+
+def test_a_failing_step_is_not_stamped(tmp_path, monkeypatch):
+    stored, required = _version(tmp_path)
+
+    def boom(conn):
+        raise ValueError("x")
+
+    monkeypatch.setattr(db, "SCHEMA_VERSION", required + 1)
+    monkeypatch.setattr(db, "MIGRATIONS", {required + 1: boom})
+    with pytest.raises(ValueError):
+        db.migrate()
+    assert db.schema_status()[0] == stored

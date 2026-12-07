@@ -52,10 +52,11 @@ import os
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from sqlalchemy import create_engine, event
-from sqlalchemy.engine import Engine, make_url
+from sqlalchemy import insert, select, update
+from sqlalchemy.engine import Connection, Engine, make_url
 from sqlalchemy import String, Text
 from sqlalchemy.orm import (
     DeclarativeBase,
@@ -75,9 +76,14 @@ __all__ = [
     "default_database_url",
     "dispose",
     "engine",
+    "MIGRATIONS",
+    "SCHEMA_VERSION",
+    "SchemaTooNew",
     "is_done",
     "mark_done",
     "mark_done_within",
+    "migrate",
+    "schema_status",
     "session_scope",
 ]
 
@@ -345,6 +351,94 @@ def _create_schema(engine: Engine) -> None:
                 raise
 
 
+#: The schema version this binary needs. Version 1 is the schema as ``create_all``
+#: builds it; a later version adds a step to :data:`MIGRATIONS` and raises this.
+SCHEMA_VERSION = 1
+
+#: Additive steps keyed by the version each one produces: new tables, new
+#: nullable columns, never a drop or a rewrite across a minor release. A step
+#: takes the open connection and runs in the same transaction that stamps it.
+MIGRATIONS: dict[int, Callable[[Connection], None]] = {}
+
+_VERSION_KEY = "schema_version"
+
+
+class SchemaTooNew(RuntimeError):
+    """The database is at a schema version newer than this binary knows."""
+
+    def __init__(self, stored: int, required: int) -> None:
+        self.stored = stored
+        self.required = required
+        super().__init__(
+            f"the database is at schema version {stored}, but this spark-pulse "
+            f"only knows version {required}; upgrade spark-pulse rather than "
+            "run it against a newer database"
+        )
+
+
+def _stored_version(conn: Connection) -> int | None:
+    row = conn.execute(select(Meta.value).where(Meta.key == _VERSION_KEY)).first()
+    if row is None:
+        return None
+    try:
+        return int(row[0])
+    except (TypeError, ValueError):
+        return None
+
+
+def _stamp(conn: Connection, version: int, *, exists: bool) -> None:
+    if exists:
+        conn.execute(
+            update(Meta).where(Meta.key == _VERSION_KEY).values(value=str(version))
+        )
+    else:
+        conn.execute(insert(Meta).values(key=_VERSION_KEY, value=str(version)))
+
+
+def _migrate(engine: Engine) -> int:
+    """Bring ``engine``'s database to :data:`SCHEMA_VERSION`; return the version it ends at.
+
+    No stored version means a fresh database or one that predates versioning:
+    it is stamped current without touching a table. A newer one is refused.
+    Each step and its stamp commit together, so a step is applied once even if
+    two processes race: the loser's stamp collides or its re-read sees the
+    version already moved.
+    """
+    from sqlalchemy.exc import IntegrityError
+
+    while True:
+        try:
+            with engine.begin() as conn:
+                stored = _stored_version(conn)
+                if stored is None:
+                    _stamp(conn, SCHEMA_VERSION, exists=False)
+                    return SCHEMA_VERSION
+                if stored > SCHEMA_VERSION:
+                    raise SchemaTooNew(stored, SCHEMA_VERSION)
+                if stored == SCHEMA_VERSION:
+                    return stored
+                nxt = min(v for v in MIGRATIONS if v > stored)
+                MIGRATIONS[nxt](conn)
+                _stamp(conn, nxt, exists=True)
+        except IntegrityError:
+            continue  # another instance stamped first; look again
+
+
+def migrate() -> int:
+    """Apply every migration above the stored version, in order, once each.
+
+    Idempotent. Returns the version the database ends at. Single-replica mode
+    runs this when the engine is built; in HA the lease holder calls it.
+    """
+    return _migrate(engine())
+
+
+def schema_status() -> tuple[int | None, int]:
+    """``(stored, required)``: the database's version (None if unstamped) and ours."""
+    with engine().connect() as conn:
+        return _stored_version(conn), SCHEMA_VERSION
+
+
 def _session_factory() -> "sessionmaker[Session]":
     """The session factory, built if needed, read under the lock that builds it."""
     engine()
@@ -367,6 +461,7 @@ def engine() -> Engine:
             _configured_url = url
             _load_models()
             _create_schema(_engine)
+            _migrate(_engine)
         return _engine
 
 
