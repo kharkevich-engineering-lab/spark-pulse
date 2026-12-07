@@ -29,7 +29,7 @@ client id or client secret unset is likewise refused rather than served open.
 ## As a service
 
 ```bash
-spark-pulse install [--host …] [--port …] [--service-user …] [--user] [--no-start] [--control-only]
+spark-pulse install [--host …] [--port …] [--service-user …] [--user] [--no-start] [--control-only | --with-agent]
 spark-pulse status  [--user]
 spark-pulse start-service [--user]
 spark-pulse stop-service  [--user]

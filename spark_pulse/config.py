@@ -78,7 +78,7 @@ def parse_control_agent(raw: Any) -> str:
     value = str(raw).strip().lower()
     if value in ("off", "false", "0", "no", "disabled", "control-only"):
         return "off"
-    if value in ("auto", "on", "true", "yes"):
+    if value in ("auto", "on", "true", "yes", "1"):
         return "auto"
     if value not in _WARNED_CONTROL_AGENT:
         _WARNED_CONTROL_AGENT.add(value)

@@ -12,6 +12,7 @@ from spark_pulse.service import (
     SERVICE_NAME,
     install_systemd,
     SettingsFileError,
+    default_service_user,
     persist_control_only,
     read_control_only,
     uninstall_systemd,
@@ -116,8 +117,8 @@ def start(host, port, workers, env_file, control_only, dry_run):
 @click.option(
     "--service-user",
     "service_user",
-    default=os.environ.get("USER", "spark"),
-    help="System service Unix user",
+    default=None,
+    help="System service Unix user (default: the invoking user)",
 )
 @click.option(
     "--user", "use_user", is_flag=True, help="Install a user-scoped systemd service"
@@ -153,6 +154,7 @@ def install(host, port, service_user, use_user, no_start, control_only, with_age
             err=True,
         )
     scope = "user" if use_user else "system"
+    service_user = service_user or default_service_user()
     if control_only and with_agent:
         click.echo(
             "Error: --control-only and --with-agent contradict each other.", err=True

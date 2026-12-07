@@ -472,7 +472,7 @@ export default function DeployOptions({
   const { t, plural } = i18n;
   const [engines, setEngines] = useState<EngineSummary[]>([]);
   const [models, setModels] = useState<string[]>([]);
-  const [nodes, setNodes] = useState<ClusterNode[]>([]);
+  const [allNodes, setNodes] = useState<ClusterNode[]>([]);
   const [extraArgsText, setExtraArgsText] = useState("");
   // Free text rather than the number itself: a controlled number input snaps
   // an emptied field back to a digit, so clearing it to retype "2" would give
@@ -528,13 +528,20 @@ export default function DeployOptions({
   // A node that is not schedulable is never offered: the server would refuse
   // it. When it is the control node that is out, the operator picks among the
   // peers and the first one picked leads (rank 0).
-  const controlRecord = useMemo(() => nodes.find((n) => n.is_control_plane), [nodes]);
+  // In a control-only deployment a control row is a leftover of an earlier
+  // run: never a node to pick, count or list as switched off.
+  const offered = useMemo(
+    () => (controlOnly ? allNodes.filter((n) => !n.is_control_plane) : allNodes),
+    [allNodes, controlOnly],
+  );
+  const nodes = offered;
+  const controlRecord = useMemo(() => offered.find((n) => n.is_control_plane), [offered]);
   const controlNode = controlRecord && isSchedulable(controlRecord) ? controlRecord : undefined;
   // No control node leading is the same case whether its row is switched off or
   // the deployment is control-only: the world size is the nodes picked.
-  const controlExcluded = nodes.length > 0 && !controlNode && (!!controlRecord || controlOnly);
-  const otherNodes = useMemo(() => nodes.filter((n) => !n.is_control_plane && isSchedulable(n)), [nodes]);
-  const hiddenNodes = useMemo(() => nodes.filter((n) => !isSchedulable(n)), [nodes]);
+  const controlExcluded = offered.length > 0 && !controlNode && (!!controlRecord || controlOnly);
+  const otherNodes = useMemo(() => offered.filter((n) => !n.is_control_plane && isSchedulable(n)), [offered]);
+  const hiddenNodes = useMemo(() => offered.filter((n) => !isSchedulable(n)), [offered]);
 
   // Seed from the recipe, once per recipe. Seeding the *parent's* value —
   // rather than only the text on screen — is the point: the plan, the
@@ -547,6 +554,8 @@ export default function DeployOptions({
   // each start from the same stale `value` and the second would drop the first.
   const seededFor = useRef<string | null>(null);
   const nodesSeededFor = useRef<string | null>(null);
+  // The array the seed wrote, so an edit by the operator is told apart from it.
+  const nodesSeededValue = useRef<string[] | undefined>(undefined);
   useEffect(() => {
     let next: DeployOptionsValue | null = null;
     if (seededFor.current !== recipe.id) {
@@ -565,7 +574,13 @@ export default function DeployOptions({
         gpu_memory_utilization: undefined,
       };
     }
-    if (nodes.length > 0 && nodesSeededFor.current !== `${recipe.id}|${controlOnly}`) {
+    // Once per recipe. The config may land after the nodes, flipping control-only
+    // on; that re-seeds only while the operator has not chosen nodes of their own.
+    const seededKey = nodesSeededFor.current;
+    const sameRecipe = seededKey?.split("|")[0] === recipe.id;
+    const flipped = sameRecipe && seededKey !== `${recipe.id}|${controlOnly}`;
+    const untouched = (next ?? value).nodes === undefined || nodesSeededValue.current === (next ?? value).nodes;
+    if (nodes.length > 0 && (!sameRecipe || (flipped && untouched))) {
       nodesSeededFor.current = `${recipe.id}|${controlOnly}`;
       if (controlExcluded) {
         const chosen = defaultWithoutControl(nodes, declared);
@@ -612,6 +627,7 @@ export default function DeployOptions({
         next = { ...(next ?? value), nodes: chosen && chosen.length > 0 ? chosen : undefined, ...fits };
       }
     }
+    nodesSeededValue.current = next?.nodes ?? nodesSeededValue.current;
     if (next) onChange(next);
     // Deliberately only `recipe.id` and the registry: `value` and `onChange`
     // are read fresh from the render that changed it, and re-running on every

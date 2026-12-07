@@ -45,6 +45,9 @@ import { fetchEngines, fetchModels, fetchNodes, planDeployment, runPreflight } f
 
 // What /api/config says about the control agent; auto until a test says off.
 let controlAgent: "auto" | "off" = "auto";
+beforeEach(() => {
+  controlAgent = "auto";
+});
 vi.mock("@/lib/config", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/lib/config")>();
   return { ...real, getConfig: () => ({ ...real.getConfig(), control_agent: controlAgent }) };
@@ -1163,6 +1166,29 @@ describe("DeployOptions node selection", () => {
     await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
     expect(screen.queryByLabelText(/spark-01/)).not.toBeInTheDocument();
     expect(screen.getByLabelText(/spark-02/)).toBeChecked();
+  });
+
+  it("lists no stale control row as switched off in a control-only deployment", async () => {
+    controlAgent = "off";
+    vi.mocked(fetchNodes).mockResolvedValue([{ ...CONTROL_NODE, schedulable: false }, PEER_NODE, PEER_NODE_2]);
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    expect(screen.queryByTestId("deploy-hidden-nodes")).not.toBeInTheDocument();
+  });
+
+  it("does not re-seed over the operator's choice when the config says control-only late", async () => {
+    vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, PEER_NODE, PEER_NODE_2]);
+    const user = userEvent.setup();
+    const { rerender } = render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await user.click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    await user.click(screen.getByLabelText(/spark-03/));
+    expect(screen.getByLabelText(/spark-03/)).toBeChecked();
+    controlAgent = "off";
+    rerender(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    expect(screen.getByLabelText(/spark-03/)).toBeChecked();
   });
 
   it("says so when no node takes runs", async () => {

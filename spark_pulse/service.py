@@ -83,6 +83,11 @@ def _get_service_dir(scope: ServiceScope = "system") -> Path:
     return Path("/var/lib/spark-pulse")
 
 
+def default_service_user() -> str:
+    """The service user when none is named: the invoking user, else ``spark``."""
+    return os.environ.get("USER", "spark")
+
+
 def _home_of(user: str | None) -> Path:
     """The home of ``user``; the invoking user's is ``Path.home()``, as everywhere else."""
     if not user:
@@ -279,7 +284,7 @@ def install_systemd(
 ) -> None:
     """Install the systemd service unit file and environment file."""
     if user is None:
-        user = os.environ.get("USER", "spark")
+        user = default_service_user()
 
     package_dir = _get_package_dir()
     work_dir = _get_service_dir(scope)

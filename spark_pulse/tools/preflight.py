@@ -875,10 +875,15 @@ def _check_image(target: NodeTarget, ctx: _Context) -> Check:
             f"{row.get('digest') or row.get('image_id') or 'an unknown digest'}"
             f", but the plan pins {ctx.wanted_digest or 'a different digest'}; "
             f"{_transfer(target, ctx)}",
-            f"Digest drift, not a broken node. Refresh it: seed the control "
-            f"node's registry and have {target.label} pull from it with "
-            "POST /api/images/sync, which keeps the registry credential on "
-            "this machine.",
+            (
+                f"Digest drift, not a broken node; {target.label} pulls the "
+                "pinned image from upstream on deploy."
+                if _no_registry()
+                else f"Digest drift, not a broken node. Refresh it: seed the control "
+                f"node's registry and have {target.label} pull from it with "
+                "POST /api/images/sync, which keeps the registry credential on "
+                "this machine."
+            ),
             delay_bytes=_image_bytes(target, ctx),
             costs_time=True,
             ref=ref,
@@ -892,10 +897,15 @@ def _check_image(target: NodeTarget, ctx: _Context) -> Check:
         STATUS_WARN,
         f"{ref} is not on {target.label}; {_transfer(target, ctx)} "
         "before the container starts",
-        f"Not a failure — a wait. Pre-seed it so the deploy does not pay for "
-        f"it: POST /api/images/sync copies the image into this machine's "
-        f"registry once and has {target.label} pull from there over the fast "
-        "link, with no registry credential leaving the control node.",
+        (
+            f"Not a failure, a wait: {target.label} pulls it from upstream "
+            "before the container starts."
+            if _no_registry()
+            else f"Not a failure — a wait. Pre-seed it so the deploy does not pay for "
+            f"it: POST /api/images/sync copies the image into this machine's "
+            f"registry once and has {target.label} pull from there over the fast "
+            "link, with no registry credential leaving the control node."
+        ),
         delay_bytes=_image_bytes(target, ctx),
         costs_time=True,
         ref=ref,
@@ -1598,10 +1608,17 @@ def _transfer(target: NodeTarget, ctx: _Context) -> str:
     The pre-flight once printed an assumed 25 GB here for every image it
     could not size, which read as an estimate and was off by an order of
     magnitude for the lab's llama.cpp image (#210)."""
+    if _no_registry():
+        return f"{target.label} pulls it from upstream"
     size = _image_bytes(target, ctx)
     if size:
         return f"about {_bytes(size)} will transfer"
     return "a pull of unknown size is needed"
+
+
+def _no_registry() -> bool:
+    """Control-only keeps no image registry: nodes pull from upstream (#279)."""
+    return bool(tools.registry.unavailable_reason())
 
 
 def _needed_model_bytes(target: NodeTarget, ctx: _Context) -> int:
@@ -2414,7 +2431,7 @@ def _registry_sizes(
     registry that does not answer, is left out: unknown, not a guess.
     """
     needing = [t for t in targets if not (rows.get(t.id) or {}).get("matches")]
-    if not ref or not needing:
+    if not ref or not needing or _no_registry():
         return {}
     platforms = {n.id: n.platform for n in tools.recipe_fit.fleet() or [] if n.platform}
     sizes: dict[str, int] = {}

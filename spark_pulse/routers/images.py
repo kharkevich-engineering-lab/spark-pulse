@@ -83,8 +83,11 @@ def registry_start():
 
 @router.post("/registry/stop")
 def registry_stop():
-    """Stop the registry on the control node. Idempotent."""
-    _refuse_when_control_only()
+    """Stop the registry on the control node. Idempotent.
+
+    Allowed in control-only too: a container left by an earlier run is still
+    this machine's to remove.
+    """
     try:
         return tools.registry.stop()
     except RuntimeError as exc:

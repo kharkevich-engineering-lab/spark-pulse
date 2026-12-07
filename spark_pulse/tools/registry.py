@@ -536,31 +536,6 @@ def status(
     """What the registry is, where it listens, and whether it is up."""
     settings = settings or load_settings()
     reason = unavailable_reason()
-    if reason:
-        # The shape of the normal answer, so a reader never meets a missing
-        # key; what does not apply is null.
-        return {
-            "mode": settings.mode,
-            "default_mode": DEFAULT_MODE,
-            "available": False,
-            "reason_code": "control_only",
-            "running": False,
-            "container_running": False,
-            "published": [],
-            "exists": False,
-            "container": settings.container_name,
-            "image": settings.image,
-            "address": None,
-            "port": None,
-            "base": None,
-            "url": None,
-            "data_dir": settings.data_dir,
-            "upstream": None,
-            "proxy_ttl": None,
-            "nodes_need_credentials": False,
-            "credentials_on_control_node": False,
-            "error": reason,
-        }
     try:
         record = _inspect_container(settings, runner)
         error: str | None = None
@@ -574,7 +549,7 @@ def status(
             f"{', '.join(sorted(_expected(settings) - _published(record)))}; "
             "starting it again recreates it with the right bindings"
         )
-    return {
+    out = {
         "mode": settings.mode,
         "default_mode": DEFAULT_MODE,
         # Reachable, not merely up: see `_serving`.
@@ -596,6 +571,23 @@ def status(
         "credentials_on_control_node": bool(user or password),
         "error": error,
     }
+    if reason:
+        # Control-only: nothing here serves, whatever a leftover container
+        # says. The container is still inspected (`exists`, `container_running`)
+        # so it can be seen and stopped; what cannot apply is null.
+        out.update(
+            available=False,
+            reason_code="control_only",
+            running=False,
+            error=reason,
+            address=None,
+            port=None,
+            base=None,
+            url=None,
+            upstream=None,
+            proxy_ttl=None,
+        )
+    return out
 
 
 def start(

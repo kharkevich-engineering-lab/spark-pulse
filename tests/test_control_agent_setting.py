@@ -395,7 +395,6 @@ class TestControlOnlyThirdReview:
         assert "nodes pull images from upstream" in status["error"]
         for path, body in (
             ("/api/images/registry/start", {}),
-            ("/api/images/registry/stop", {}),
             ("/api/images/registry/seed", {"ref": "x/y:1"}),
             ("/api/images/sync", {"ref": "x/y:1", "nodes": ["10.0.0.11"]}),
         ):
@@ -624,3 +623,73 @@ class TestControlOnlyThirdReview:
         monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "auto")
         with pytest.raises(LookupError, match="no enrolled agent"):
             runtime.service_for(control_node())
+
+
+class TestControlOnlySeventhReview:
+    def _check(self, row):
+        import importlib
+
+        preflight = importlib.import_module("spark_pulse.tools.preflight")
+        target = preflight.NodeTarget("n1", "spark-02", "10.0.0.12")
+        ctx = preflight._Context(
+            plan={"image_ref": "ghcr.io/x/y:1"},
+            targets=[target],
+            facts={},
+            image_rows={"n1": row},
+            model_rows={},
+            hub_dir="",
+            image_bytes=0,
+            model_bytes=0,
+            wanted_digest="sha256:aa",
+            image_bytes_by_node={"n1": 5_000_000_000},
+        )
+        return preflight._check_image(target, ctx)
+
+    @pytest.mark.parametrize(
+        "row", [{}, {"present": True, "digest": "sha256:bb", "matches": False}]
+    )
+    def test_the_image_remedy_never_points_at_the_registry(self, off, row):
+        check = self._check(row)
+        text = f"{check.observed} {check.remedy}"
+        assert "upstream" in text
+        assert "/api/images/sync" not in text
+        assert "registry" not in text
+        assert "will transfer" not in text
+
+    def test_with_an_agent_the_registry_advice_stays(self, monkeypatch):
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "auto")
+        check = self._check({})
+        assert "/api/images/sync" in check.remedy
+        assert "will transfer" in check.observed
+
+    def test_stop_is_allowed_and_status_inspects_the_container(self, off_client):
+        stopped = off_client.post("/api/images/registry/stop")
+        assert stopped.status_code == 200
+        body = stopped.json()
+        assert body["available"] is False and body["reason_code"] == "control_only"
+        assert "exists" in body and body["running"] is False
+
+    def test_one_is_auto_when_zero_is_off(self):
+        from spark_pulse.config import parse_control_agent
+
+        assert parse_control_agent("0") == "off"
+        assert parse_control_agent("1") == "auto"
+
+    def test_install_resolves_the_default_user_once(self, monkeypatch):
+        from unittest.mock import patch
+
+        from spark_pulse import service
+
+        monkeypatch.setenv("USER", "someone")
+        assert service.default_service_user() == "someone"
+        seen = []
+        with (
+            patch.object(cli, "install_systemd") as install,
+            patch.object(
+                cli, "persist_control_only", side_effect=lambda u, on: seen.append(u)
+            ),
+            patch.object(cli, "read_control_only", return_value=False),
+        ):
+            CliRunner().invoke(cli.main, ["install", "--control-only"])
+        assert seen == ["someone"]
+        assert install.call_args.kwargs["user"] == "someone"
