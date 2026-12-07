@@ -27,13 +27,14 @@ ht = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = ht
 spec.loader.exec_module(ht)
 
-CASES = json.loads(VECTORS.read_text())["cases"]
+DOC = json.loads(VECTORS.read_text())
+CASES = DOC["cases"]
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_every_vector_has_the_expected_outcome(case):
     args = (
-        [bytes.fromhex(r) for r in case["roots"]],
+        [bytes.fromhex(r) for r in case.get("roots", DOC["roots"])],
         case["min_serial"],
         case["target"],
         case["protocol"],
@@ -50,12 +51,74 @@ def test_every_vector_has_the_expected_outcome(case):
         with pytest.raises(ht.Refusal) as refused:
             ht.verify_bundle(*args)
         assert refused.value.reason == case["expect"]
+        assert refused.value.component == case.get("component")
+
+
+def _shape(doc):
+    """The vectors without the bytes pyca signs differently each time: ML-DSA
+    signing there is randomised, so a regenerated file differs in every
+    signature while saying the same thing."""
+    cases = []
+    for case in doc["cases"]:
+        case = {k: v for k, v in case.items() if k not in ("sig", "cert")}
+        cases.append(case)
+    return {**doc, "cases": cases}
 
 
 def test_the_checked_in_vectors_are_what_the_script_generates():
     roots_text, doc = ht.build_vectors()
-    assert json.loads(VECTORS.read_text()) == doc
+    checked_in = json.loads(VECTORS.read_text())
+    assert _shape(checked_in) == _shape(doc)
     assert (REPO / "helper" / "trust" / "test-roots.pub").read_text() == roots_text
+    # The certificates say the same thing too: only their signatures differ.
+    for ours, theirs in zip(checked_in["cases"], doc["cases"]):
+        lengths = [len(c["cert"]) for c in (ours, theirs)]
+        assert lengths[0] == lengths[1], ours["name"]
+        assert len(ours["sig"]) == len(theirs["sig"]), ours["name"]
+
+
+def test_the_vectors_name_every_way_one_half_can_fail():
+    names = {c["name"] for c in CASES}
+    assert {
+        "only-the-ed25519-half-signed",
+        "only-the-ml-dsa-half-signed",
+        "ed25519-half-from-the-other-level",
+        "ml-dsa-half-from-the-other-level",
+        "bundle-signature-made-under-the-certificate-context",
+        "certificate-signed-under-the-bundle-context",
+        "truncated-ml-dsa-signature",
+    } <= names
+
+
+def test_selftest_passes_on_throwaway_keys(capsys):
+    assert ht.main(["selftest"]) == 0
+    assert "behaved" in capsys.readouterr().out
+
+
+def test_the_sizes_are_the_fixed_ones():
+    assert (ht.KEY_LEN, ht.SIG_LEN) == (32 + 1952, 64 + 3309)
+    pair = ht._test_key("root-a")
+    assert len(pair.public()) == ht.KEY_LEN
+    assert len(pair.sign(ht.BUNDLE_CONTEXT, b"m")) == ht.SIG_LEN
+    assert len(pair.seeds()) == 64
+
+
+def test_a_context_cannot_be_lifted_into_another_level():
+    pair = ht._test_key("root-a")
+    sig = pair.sign(ht.CERT_CONTEXT, b"m")
+    assert ht.check_pair(pair.public(), ht.CERT_CONTEXT, b"m", sig) is None
+    assert ht.check_pair(pair.public(), ht.BUNDLE_CONTEXT, b"m", sig) == "both"
+
+
+def test_each_half_is_required_on_its_own():
+    pair = ht._test_key("root-a")
+    ctx, msg = ht.BUNDLE_CONTEXT, b"m"
+    ed, pq = pair.sign_ed25519(ctx, msg), pair.sign_ml_dsa(ctx, msg)
+    zero_ed, zero_pq = bytes(len(ed)), bytes(len(pq))
+    assert ht.check_pair(pair.public(), ctx, msg, ed + zero_pq) == "ml-dsa-65"
+    assert ht.check_pair(pair.public(), ctx, msg, zero_ed + pq) == "ed25519"
+    assert ht.check_pair(pair.public(), ctx, msg, ed + pq[:-1]) == "both"
+    assert ht.check_pair(pair.public(), ctx, msg, ed + pq) is None
 
 
 def test_the_test_roots_file_names_the_two_test_roots():
@@ -79,6 +142,8 @@ def test_cli_issue_sign_verify_round_trip(tmp_path, capsys):
     assert ht.main(["gen-root", "--out", t("r.key"), "--pub", t("r.pub")]) == 0
     assert ht.main(["gen-release-key", "--out", t("k.key"), "--pub", t("k.pub")]) == 0
     assert (tmp_path / "r.key").stat().st_mode & 0o777 == 0o600
+    assert len(bytes.fromhex((tmp_path / "r.key").read_text())) == 64
+    assert len(bytes.fromhex((tmp_path / "r.pub").read_text())) == ht.KEY_LEN
     issue = [
         "issue-cert", "--root-key", t("r.key"), "--release-pub", t("k.pub"),
         "--serial", "2", "--min-serial-ratchet", "2", "--out", t("c.cert"),
@@ -129,7 +194,7 @@ def test_a_non_strict_verifier_would_accept_what_the_vectors_refuse():
     # The identity key with the trivial signature verifies for any message under
     # a non-strict check; the strict `_check` must not.
     identity = b"\x01" + bytes(31)
-    assert ht._check(identity, b"anything", identity + bytes(32)) is False
+    assert ht._check_ed25519(identity, b"anything", identity + bytes(32)) is False
 
 
 ROOTS_CASES = json.loads(VECTORS.read_text())["roots_cases"]
@@ -168,3 +233,122 @@ def test_verify_prints_a_refusal_for_unreadable_input(tmp_path, capsys):
     )
     assert code == 1
     assert "refused" in capsys.readouterr().err
+
+
+# --- a vector cannot drift from its name ---------------------------------------
+#
+# pyca's ML-DSA signing is randomised (no deterministic mode), so the vectors
+# cannot be compared byte for byte with a regeneration. Instead each tampered
+# case is re-derived from the valid one, and what differs is asserted.
+
+
+def _flip(data, i):
+    out = bytearray(data)
+    out[i] ^= 1
+    return bytes(out)
+
+
+def test_each_tampered_vector_is_its_valid_one_with_exactly_the_named_change():
+    by_name = {c["name"]: c for c in CASES}
+    good = by_name["accepted"]
+    sig, cert = bytes.fromhex(good["sig"]), bytes.fromhex(good["cert"])
+    msg = ht.bundle_message(
+        good["target"],
+        good["version"],
+        good["protocol"],
+        bytes.fromhex(good["binary_sha256"]),
+    )
+    release, root = ht._test_key("release"), ht._test_key("root-a")
+    body = cert[: -ht.SIG_LEN]
+    ed, pq = sig[: ht.ED_SIG_LEN], sig[ht.ED_SIG_LEN :]
+    zero_ed, zero_pq = bytes(ht.ED_SIG_LEN), bytes(ht.PQ_SIG_LEN)
+
+    # Ed25519 is deterministic, so its halves are recomputed from the key.
+    assert ed == release.sign_ed25519(ht.BUNDLE_CONTEXT, msg)
+    sigs = {
+        "only-the-ed25519-half-signed": ed + zero_pq,
+        "only-the-ml-dsa-half-signed": zero_ed + pq,
+        "ed25519-half-tampered": _flip(sig, 5),
+        "ml-dsa-half-tampered": _flip(sig, ht.ED_SIG_LEN + 100),
+        "truncated-ml-dsa-signature": sig[:-1],
+        "ml-dsa-signature-cut-in-half": sig[: ht.ED_SIG_LEN + ht.PQ_SIG_LEN // 2],
+        "ed25519-signature-alone": ed,
+        "extra-byte-after-the-signature": sig + b"\x00",
+        "empty-signature": b"",
+        "ed25519-half-from-the-other-level": (
+            release.sign_ed25519(ht.CERT_CONTEXT, msg) + pq
+        ),
+    }
+    certs = {
+        "root-only-the-ed25519-half-signed": body
+        + root.sign_ed25519(ht.CERT_CONTEXT, body)
+        + zero_pq,
+        "tampered-certificate": _flip(cert, 3),
+        "truncated-root-signature": cert[:-1],
+        "truncated-certificate": cert[:50],
+    }
+    for name, expected in sigs.items():
+        assert bytes.fromhex(by_name[name]["sig"]) == expected, name
+        assert by_name[name]["cert"] == good["cert"], name
+    for name, expected in certs.items():
+        assert bytes.fromhex(by_name[name]["cert"]) == expected, name
+        assert by_name[name]["sig"] == good["sig"], name
+
+    # The cases carrying a fresh ML-DSA signature: the other half is the valid
+    # one, and the fresh one verifies at the other level's context and no other.
+    other = bytes.fromhex(by_name["ml-dsa-half-from-the-other-level"]["sig"])
+    assert other[: ht.ED_SIG_LEN] == ed
+    release_pq = release.public()[ht.ED_KEY_LEN :]
+    fresh = other[ht.ED_SIG_LEN :]
+    assert ht._check_ml_dsa(release_pq, ht.CERT_CONTEXT, msg, fresh)
+    assert not ht._check_ml_dsa(release_pq, ht.BUNDLE_CONTEXT, msg, fresh)
+
+    only_pq = bytes.fromhex(by_name["root-only-the-ml-dsa-half-signed"]["cert"])
+    assert only_pq[: len(body)] == body
+    start = len(body)
+    assert only_pq[start : start + ht.ED_SIG_LEN] == zero_ed
+    assert ht._check_ml_dsa(
+        root.public()[ht.ED_KEY_LEN :],
+        ht.CERT_CONTEXT,
+        body,
+        only_pq[start + ht.ED_SIG_LEN :],
+    )
+
+    # A mutation of the Ed25519 half leaves the ML-DSA half valid.
+    nc = bytes.fromhex(by_name["non-canonical-s"]["sig"])
+    assert nc[ht.ED_SIG_LEN :] == pq
+    assert nc[:32] == ed[:32] and nc[32:64] != ed[32:]
+    weak = bytes.fromhex(by_name["small-order-release-key"]["sig"])
+    assert weak[: ht.ED_SIG_LEN] == b"\x01" + bytes(31) + bytes(32)
+    assert weak[ht.ED_SIG_LEN :] == pq
+
+
+def test_without_ml_dsa_the_verifier_says_so_instead_of_refusing(monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def no_mldsa(name, *args, **kwargs):
+        if name.endswith("asymmetric.mldsa"):
+            raise ImportError("no ML-DSA in this build")
+        return real_import(name, *args, **kwargs)
+
+    pair = ht._test_key("root-a")
+    sig = pair.sign(ht.BUNDLE_CONTEXT, b"m")
+    monkeypatch.setattr(builtins, "__import__", no_mldsa)
+    with pytest.raises(ht.MlDsaUnavailable, match="OpenSSL >= 3.5"):
+        ht.check_pair(pair.public(), ht.BUNDLE_CONTEXT, b"m", sig)
+
+
+def test_an_unsupported_algorithm_is_the_same_environment_error(monkeypatch):
+    from cryptography.exceptions import UnsupportedAlgorithm
+    from cryptography.hazmat.primitives.asymmetric import mldsa
+
+    def unsupported(*_args, **_kwargs):
+        raise UnsupportedAlgorithm("no ML-DSA")
+
+    monkeypatch.setattr(mldsa.MLDSA65PublicKey, "from_public_bytes", unsupported)
+    pair = ht._test_key("root-a")
+    sig = pair.sign(ht.BUNDLE_CONTEXT, b"m")
+    with pytest.raises(ht.MlDsaUnavailable, match="has no ML-DSA"):
+        ht.check_pair(pair.public(), ht.BUNDLE_CONTEXT, b"m", sig)

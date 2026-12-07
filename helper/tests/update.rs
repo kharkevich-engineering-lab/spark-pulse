@@ -2,7 +2,6 @@
 //! and the dry run. Keys are the public test keys of `scripts/helper-trust.py`
 //! (the seed is the hash of a label); nothing here is a real root.
 
-use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
 use spark_pulse_helper::catalogue::{self, Env};
 use spark_pulse_helper::trust::{self, Certificate};
@@ -12,10 +11,8 @@ use std::path::Path;
 
 const TARGET: &str = "aarch64-unknown-linux-gnu";
 
-fn key(label: &str) -> SigningKey {
-    let seed: [u8; 32] = Sha256::digest(format!("spark-pulse-test-{label}")).into();
-    SigningKey::from_bytes(&seed)
-}
+mod support;
+use support::key;
 
 fn script(version: &str) -> Vec<u8> {
     format!("#!/bin/sh\necho 'spark-pulse-helper {version}'\n").into_bytes()
@@ -66,25 +63,23 @@ fn fixture(offer: Offer) -> Fixture {
     });
     let release = key("release");
     let digest: [u8; 32] = Sha256::digest(&binary).into();
-    let sig = release.sign(&trust::bundle_message(
-        offer.sign_target,
-        offer.version,
-        1,
-        &digest,
-    ));
+    let sig = release.sign(
+        trust::BUNDLE_CONTEXT,
+        &trust::bundle_message(offer.sign_target, offer.version, 1, &digest),
+    );
     let cert = Certificate {
         serial: offer.serial,
-        public_key: release.verifying_key().to_bytes(),
+        public_key: release.public(),
         scope: trust::SCOPE.into(),
         issued_unix: 1_800_000_000,
         min_serial_ratchet: offer.ratchet,
     }
     .encode();
     let mut cert_file = cert.clone();
-    cert_file.extend_from_slice(&key(offer.root).sign(&cert).to_bytes());
+    cert_file.extend_from_slice(&key(offer.root).sign(trust::CERT_CONTEXT, &cert));
     let stage = p("stage");
     std::fs::write(stage.join(update::BINARY_NAME), &binary).unwrap();
-    std::fs::write(stage.join(update::SIG_NAME), sig.to_bytes()).unwrap();
+    std::fs::write(stage.join(update::SIG_NAME), sig).unwrap();
     std::fs::write(stage.join(update::CERT_NAME), cert_file).unwrap();
     std::fs::write(
         stage.join(update::META_NAME),

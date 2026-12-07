@@ -31,6 +31,16 @@ by one of those roots and a bundle signature from the certificate's key
 (`helper/src/trust.rs`, `scripts/helper-trust.py`). Attestations are for a person
 checking a download; they are not part of that chain.
 
+Every key in that chain is a pair, Ed25519 plus ML-DSA-65 (FIPS 204), and every
+signature is the pair of signatures: **both must verify**, and a bundle signed
+with only one half is refused. ML-DSA covers a future quantum computer forging
+the roots that stay in shipped binaries for years; Ed25519 covers a defect in a
+young ML-DSA implementation. Each half signs under a context naming its level
+(`spark-pulse-helper/root-cert/v2` for the certificate, `.../bundle/v2` for the
+bundle), so a signature cannot be lifted from one level to another. A root
+key is 1984 bytes and a signature 3373, which is why a roots file line is 3968
+hex digits.
+
 ## Updating the helper
 
 The helper updates itself from a signed bundle, pushed by the control plane

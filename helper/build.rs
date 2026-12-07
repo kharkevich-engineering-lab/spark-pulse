@@ -39,14 +39,44 @@ fn trust_roots() -> Result<(), Box<dyn std::error::Error>> {
     };
     // A malformed roots file fails the build: shipping a helper that trusts
     // nothing by accident is worse than not shipping one.
+    // An Ed25519 key (32 bytes) then an ML-DSA-65 key (1952), as hex (#349).
+    const KEY_HEX_DIGITS: usize = (32 + 1952) * 2;
     for (n, raw) in text.lines().enumerate() {
         let line = raw.split('#').next().unwrap_or("").trim();
-        if !line.is_empty() && !(line.len() == 64 && line.bytes().all(|b| b.is_ascii_hexdigit())) {
+        if !line.is_empty()
+            && !(line.len() == KEY_HEX_DIGITS && line.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
             return Err(format!(
-                "trust/roots.pub line {}: not a 64-digit hex public key: {raw:?}",
-                n + 1
+                "trust/roots.pub line {}: not a {KEY_HEX_DIGITS}-digit hex public key: {:?}...",
+                n + 1,
+                raw.chars().take(16).collect::<String>()
             )
             .into());
+        }
+    }
+    // The Ed25519 half of every root must be a usable point (decodable, not
+    // small-order). That is all a build can check of a real root: it cannot
+    // prove the key verifies, because the private half is offline by design.
+    // `scripts/helper-trust.py selftest` proves the test roots do verify.
+    for (n, raw) in text.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let key: Vec<u8> = (0..32 * 2)
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&line[i..i + 2], 16))
+            .collect::<Result<_, _>>()?;
+        let key: [u8; 32] = key.try_into().map_err(|_| "short key")?;
+        match ed25519_dalek::VerifyingKey::from_bytes(&key) {
+            Ok(k) if !k.is_weak() => {}
+            _ => {
+                return Err(format!(
+                    "trust/roots.pub line {}: the Ed25519 half is not a valid public key",
+                    n + 1
+                )
+                .into())
+            }
         }
     }
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR")?);
