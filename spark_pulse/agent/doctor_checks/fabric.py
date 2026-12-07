@@ -34,17 +34,26 @@ EXPECTED_RATE_GBPS = 200.0
 
 IB_ROOT = "/sys/class/infiniband"
 
-#: ``counters/`` entries the kernel keeps per port.
+#: The hard link errors: a cable, a transceiver or a port that is failing.
+#: These alone are judged as a delta. They do not move on a busy fabric.
 PORT_COUNTERS: tuple[str, ...] = (
-    "symbol_error",
     "link_downed",
+    "symbol_error",
     "port_rcv_errors",
-    "port_xmit_discards",
+    "local_link_integrity_errors",
+    "excessive_buffer_overrun_errors",
 )
 
-#: Error-type ``hw_counters/`` names present on every port of both Sparks. A
-#: name outside this list is never read: the directory holds dozens that are
-#: statistics, not faults, and some differ between drivers.
+#: ``counters/`` entries that are reported but never judged: discards move
+#: with congestion as much as with faults.
+PORT_REPORTED_COUNTERS: tuple[str, ...] = ("port_xmit_discards",)
+
+#: ``hw_counters/`` names present on every port of both Sparks (measured
+#: 2026-12-07). A name outside the allowlists is never read: the directory
+#: holds dozens that are statistics, not faults, and some differ between
+#: drivers. All of these are reported, none judged: sequence errors, retries
+#: and buffer overruns are what congestion and loss look like, and a fabric
+#: that is only busy must not read as broken.
 HW_ERROR_COUNTERS: tuple[str, ...] = (
     "out_of_buffer",
     "packet_seq_err",
@@ -66,25 +75,14 @@ HW_ECN_COUNTERS: tuple[str, ...] = (
     "rp_cnp_handled",
 )
 
-#: Read, and reported beside the verdict, but never the cause of one: on a
-#: busy fabric these move without anything being wrong with a cable. A
-#: ``symbol_error`` or ``link_downed`` does not move that way.
-HW_CONGESTION_COUNTERS: tuple[str, ...] = (
-    "out_of_buffer",
-    "out_of_sequence",
-    "rnr_nak_retry_err",
-    "local_ack_timeout_err",
+JUDGED_COUNTERS = tuple(f"counters/{n}" for n in PORT_COUNTERS)
+REPORTED_COUNTERS = tuple(f"counters/{n}" for n in PORT_REPORTED_COUNTERS) + tuple(
+    f"hw_counters/{n}" for n in HW_ERROR_COUNTERS + HW_ECN_COUNTERS
 )
 
-JUDGED_COUNTERS = tuple(f"counters/{n}" for n in PORT_COUNTERS) + tuple(
-    f"hw_counters/{n}" for n in HW_ERROR_COUNTERS if n not in HW_CONGESTION_COUNTERS
-)
-REPORTED_COUNTERS = tuple(
-    f"hw_counters/{n}" for n in HW_CONGESTION_COUNTERS + HW_ECN_COUNTERS
-)
-
-#: One line per RDMA device: ``device|state|rate|netdev|operstate|mtu|cidr``.
-#: Fields the node cannot read are empty.
+#: One line per RDMA device: ``device|state|rate|netdev|operstate|mtu|cidrs``.
+#: ``cidrs`` is every IPv4 address the netdev holds, comma-joined (a
+#: link-local one may come first). Fields the node cannot read are empty.
 PORTS_COMMAND = (
     f'for d in {IB_ROOT}/*; do [ -e "$d" ] || continue; '
     'n=$(ls "$d/device/net" 2>/dev/null | head -n 1); '
@@ -93,8 +91,8 @@ PORTS_COMMAND = (
     '"$(cat "$d/ports/1/rate" 2>/dev/null)" "$n" '
     '"$(cat "/sys/class/net/$n/operstate" 2>/dev/null)" '
     '"$(cat "/sys/class/net/$n/mtu" 2>/dev/null)" '
-    '"$(ip -o -f inet addr show dev "$n" 2>/dev/null | awk \'{print $4}\' '
-    '| head -n 1)"; done'
+    '"$(ip -o -f inet addr show dev "$n" 2>/dev/null '
+    '| awk \'{printf "%s%s", s, $4; s=","}\')"; done'
 )
 
 #: One ``<path>=<value>`` line per allowlisted counter of every device and
@@ -117,12 +115,20 @@ DRIVER_COMMAND = "nvidia-smi --query-gpu=driver_version --format=csv,noheader"
 RUNTIME_COMMAND = "docker version --format '{{.Server.Version}}'"
 
 
+#: The most peer addresses one run of ``fabric-peer`` asks.
+MAX_PEERS = 4
+
+
 def peer_ping_command(address: str) -> str:
     """Three MTU-clean pings: 8972 payload bytes plus headers is a 9000 frame,
     and ``-M do`` forbids fragmenting it, so a path that cannot carry it fails.
-    ``ping`` exits zero when any reply came back, so a non-zero exit is every
-    one lost, and one dropped packet is not a finding."""
-    return f"ping -c 3 -W 2 -M do -s 8972 {address}"
+    ``ping`` exits zero when any reply came back, and 1 when every one was
+    lost, so one dropped packet is not a finding. Any other exit is the tool
+    failing (no route, a local ``message too long``), which is not the peer's
+    fault and reads as unknown. ``-w 6`` is the whole command's deadline, and
+    at most :data:`MAX_PEERS` addresses are asked, so the check costs at most
+    ``MAX_PEERS * 6`` seconds however many peers the registry lists."""
+    return f"ping -c 3 -W 2 -w 6 -M do -s 8972 {address}"
 
 
 # -- Parsing ---------------------------------------------------------------
@@ -136,15 +142,15 @@ class PortRow:
     netdev: str
     operstate: str
     mtu: int | None
-    cidr: str
+    cidrs: tuple[str, ...]
 
     @property
     def active(self) -> bool:
         return "ACTIVE" in self.state.upper() and "INACTIVE" not in self.state.upper()
 
     @property
-    def address(self) -> str:
-        return self.cidr.partition("/")[0]
+    def addresses(self) -> tuple[str, ...]:
+        return tuple(c.partition("/")[0] for c in self.cidrs)
 
 
 def parse_ports(text: str) -> list[PortRow]:
@@ -154,6 +160,7 @@ def parse_ports(text: str) -> list[PortRow]:
         if len(fields) != 7 or not fields[0].strip():
             continue
         dev, state, rate, netdev, oper, mtu, cidr = (f.strip() for f in fields)
+        cidrs = tuple(c.strip() for c in cidr.split(",") if c.strip())
         rows.append(
             PortRow(
                 dev,
@@ -162,7 +169,7 @@ def parse_ports(text: str) -> list[PortRow]:
                 netdev,
                 oper,
                 int(mtu) if mtu.isdigit() else None,
-                cidr,
+                cidrs,
             )
         )
     return rows
@@ -194,6 +201,19 @@ def parse_counters(text: str) -> dict[str, float]:
     return found
 
 
+def _by_netdev(rows) -> list[PortRow]:
+    """One row per netdev: the twin RoCE devices of a port share a netdev, its
+    MTU and its addresses, and a finding must name that once."""
+    seen: set[str] = set()
+    kept: list[PortRow] = []
+    for row in rows:
+        key = row.netdev or row.device
+        if key not in seen:
+            seen.add(key)
+            kept.append(row)
+    return kept
+
+
 def _label(row: PortRow) -> str:
     return f"{row.device} ({row.netdev})" if row.netdev else row.device
 
@@ -217,17 +237,28 @@ def evaluate_ports(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | N
         return None
     named = set(ctx.fabric.infiniband_interfaces) if ctx.fabric else set()
     problems: list[str] = []
+    told: set[tuple[str, str]] = set()
     up = 0
     for row in rows:
+        key = row.netdev or row.device
         if row.active:
             up += 1
             rate = parse_rate_gbps(row.rate)
-            if rate is not None and rate < EXPECTED_RATE_GBPS:
+            if (
+                rate is not None
+                and rate < EXPECTED_RATE_GBPS
+                and (key, "rate") not in told
+            ):
+                told.add((key, "rate"))
                 problems.append(
                     f"{_label(row)} is up at {row.rate.split(' (')[0]}, "
                     f"expected {EXPECTED_RATE_GBPS:.0f} Gb/sec"
                 )
-        elif row.device in named or row.operstate == "up":
+        elif (row.device in named or row.operstate == "up") and (
+            key,
+            "state",
+        ) not in told:
+            told.add((key, "state"))
             # An uncabled twin is normal (one QSFP port is two RoCE devices);
             # one the registry names, or whose netdev says it is up, is not.
             state = row.state.split(":")[-1].strip() or "unreadable"
@@ -260,7 +291,7 @@ def evaluate_mtu(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | Non
     rows = parse_ports(out.stdout)
     if not rows:
         return None
-    mine = [r for r in rows if r.address in ctx.fabric.addresses]
+    mine = _by_netdev(r for r in rows if set(r.addresses) & set(ctx.fabric.addresses))
     if not mine:
         return None  # fabric-registry names the missing address
     bad = [r for r in mine if r.mtu is not None and r.mtu != EXPECTED_MTU]
@@ -312,7 +343,7 @@ def evaluate_registry(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding 
         )
     devices = {r.device for r in rows}
     netdevs = {r.netdev for r in rows if r.netdev}
-    held = {r.address for r in rows if r.address}
+    held = {a for r in rows for a in r.addresses}
     problems = [
         f"RoCE device {d} is not on the node"
         for d in record.infiniband_interfaces
@@ -366,7 +397,7 @@ def evaluate_errors(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | 
         )
 
     before = ctx.previous
-    if before is None:
+    if not before:
         nonzero = {k: v for k, v in judged.items() if v}
         if not nonzero:
             return finding("ok", "no baseline yet; every error counter reads zero")
@@ -407,33 +438,40 @@ def evaluate_errors(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | 
 # -- fabric-peer -----------------------------------------------------------
 
 
+def _peers_of(ctx: CheckContext) -> tuple[str, ...]:
+    return tuple(ctx.fabric.peer_addresses[:MAX_PEERS]) if ctx.fabric else ()
+
+
 def _peer_commands(ctx: CheckContext) -> tuple[str, ...]:
-    peers = ctx.fabric.peer_addresses if ctx.fabric else ()
-    return tuple(peer_ping_command(a) for a in peers)
+    return tuple(peer_ping_command(a) for a in _peers_of(ctx))
 
 
 def evaluate_peer(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | None:
-    peers = ctx.fabric.peer_addresses if ctx.fabric else ()
+    peers = _peers_of(ctx)
     if not peers:
         return None
-    lost = [(a, o) for a, o in zip(peers, outputs) if not o.ok]
-    if not lost:
+    lost = [(a, o) for a, o in zip(peers, outputs) if o.returncode == 1]
+    failed = [(a, o) for a, o in zip(peers, outputs) if o.returncode not in (0, 1)]
+    if lost:
         return Finding(
             "fabric-peer",
-            "ok",
-            f"{len(peers)} peer address(es) answer a 9000-byte ping",
+            "warn",
+            "; ".join(f"{a} answers none of three 9000-byte pings" for a, _ in lost)
+            + "".join(f"; {a}: {o.message or 'ping failed'}" for a, o in failed),
+            verdict=NEEDS_DECISION,
+            remedy="a path that drops 8972-byte packets is a cable, an MTU "
+            "mismatch on either end, or a peer that is down",
+        )
+    if failed:
+        return Finding(
+            "fabric-peer",
+            "unknown",
+            "; ".join(f"{a}: {o.message or 'ping failed'}" for a, o in failed),
         )
     return Finding(
         "fabric-peer",
-        "warn",
-        "; ".join(
-            f"{a} answers none of three 9000-byte pings"
-            + (f" ({o.message})" if o.message else "")
-            for a, o in lost
-        ),
-        verdict=NEEDS_DECISION,
-        remedy="a path that drops 8972-byte packets is a cable, an MTU "
-        "mismatch on either end, or a peer that is down",
+        "ok",
+        f"{len(peers)} peer address(es) answer a 9000-byte ping",
     )
 
 

@@ -488,9 +488,9 @@ def _egress_mtu(node: "SimulatedNode", target: str) -> int | None:
         address = None
     ports = node.signals.ports.values()
     for netdev in ports:
-        cidr = node.addresses.get(netdev, "")
-        if address and cidr and address in IPv4Interface(cidr).network:
-            return net_mtu(node, netdev)
+        for cidr in filter(None, node.addresses.get(netdev, "").split(",")):
+            if address and address in IPv4Interface(cidr).network:
+                return net_mtu(node, netdev)
     mtus = [net_mtu(node, n) for n in ports]
     return min(mtus) if mtus else None
 

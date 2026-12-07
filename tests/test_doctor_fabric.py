@@ -88,7 +88,7 @@ def test_the_probe_reads_both_directories_and_only_allowlisted_names():
     names = re.findall(r"(?:hw_)?counters/\w+", fc.COUNTERS_COMMAND)
     assert set(names) == set(fc.JUDGED_COUNTERS) | set(fc.REPORTED_COUNTERS)
     assert {n.split("/")[0] for n in names} == {"counters", "hw_counters"}
-    assert len(fc.HW_ERROR_COUNTERS) == 11 and len(fc.PORT_COUNTERS) == 4
+    assert len(fc.HW_ERROR_COUNTERS) == 11 and len(fc.PORT_COUNTERS) == 5
     assert "rx_write_requests" not in fc.COUNTERS_COMMAND
 
 
@@ -225,7 +225,8 @@ def test_a_ping_uses_the_mtu_of_the_port_holding_the_targets_subnet(tmp_path):
         RECORD.addresses,
         ("192.168.101.12",),
     )
-    assert check("fabric-peer", node, CheckContext(fabric=small)).status == "warn"
+    tiny = check("fabric-peer", node, CheckContext(fabric=small))
+    assert tiny.status == "unknown" and "message too long" in tiny.detail
 
 
 def test_a_node_with_no_rdma_hardware_produces_nothing(tmp_path):
@@ -270,21 +271,33 @@ def test_a_climbing_counter_is_a_warning_naming_it(tmp_path):
     assert again.status == "ok"
 
 
-def test_congestion_counters_are_reported_and_never_judged(tmp_path):
+def test_only_the_hard_link_errors_are_judged_and_everything_else_is_reported(tmp_path):
+    assert {c.split("/")[1] for c in fc.JUDGED_COUNTERS} == {
+        "link_downed",
+        "symbol_error",
+        "port_rcv_errors",
+        "local_link_integrity_errors",
+        "excessive_buffer_overrun_errors",
+    }
+    assert all(c.startswith("counters/") for c in fc.JUDGED_COUNTERS)
     node = node_of(tmp_path)
     first = check("fabric-errors", node, CheckContext(fabric=RECORD))
-    for name in fc.HW_CONGESTION_COUNTERS:
+    for name in ("port_xmit_discards",):
+        node.with_rdma_counter(name, 40)
+    for name in ("out_of_buffer", "packet_seq_err", "implied_nak_seq_err"):
         node.with_rdma_counter(name, 40, hw=True)
     second = check(
         "fabric-errors", node, CheckContext(fabric=RECORD, previous=first.readings)
     )
     assert second.status == "ok"
-    assert (
-        "out_of_buffer=40" in second.detail and "rnr_nak_retry_err=40" in second.detail
-    )
-    assert not set(fc.HW_CONGESTION_COUNTERS) & {
-        c.split("/")[1] for c in fc.JUDGED_COUNTERS if c.startswith("hw_")
-    }
+    for name in ("port_xmit_discards", "out_of_buffer", "packet_seq_err"):
+        assert f"{name}=40" in second.detail
+
+
+def test_an_empty_previous_reading_is_no_baseline(tmp_path):
+    node = node_of(tmp_path).with_rdma_counter("link_downed", 2)
+    finding = check("fabric-errors", node, CheckContext(fabric=RECORD, previous={}))
+    assert finding.status == "unknown" and "no baseline yet" in finding.detail
 
 
 def test_the_ssh_readable_set_is_every_check_that_is_not_agent_only():
@@ -323,7 +336,7 @@ def test_ecn_counters_are_reported_and_never_judged(tmp_path):
 def test_the_peer_check_is_one_unfragmentable_ping_per_peer(tmp_path):
     spec = dc.check_for("fabric-peer")
     assert spec.commands_for(CheckContext(fabric=RECORD)) == (
-        "ping -c 3 -W 2 -M do -s 8972 192.168.100.12",
+        "ping -c 3 -W 2 -w 6 -M do -s 8972 192.168.100.12",
     )
     assert not spec.applies(CheckContext())
     assert spec.tier == "full"
@@ -335,14 +348,51 @@ def test_a_peer_answers_when_the_path_carries_a_jumbo_frame(tmp_path):
     assert check("fabric-peer", node, CheckContext(fabric=RECORD)).status == "ok"
 
 
-def test_a_peer_that_is_lost_or_too_big_for_the_path_warns(tmp_path):
+def test_a_lost_peer_warns_and_any_other_ping_failure_is_unknown(tmp_path):
     node = node_of(tmp_path).with_fabric_mtu()
     lost = check("fabric-peer", node, CheckContext(fabric=RECORD))
     assert lost.status == "warn" and "192.168.100.12" in lost.detail
     node.with_mtu_mismatch(1500)
     node.fabric_peers.add("192.168.100.12")
     big = check("fabric-peer", node, CheckContext(fabric=RECORD))
-    assert big.status == "warn" and "message too long" in big.detail
+    assert big.status == "unknown" and "message too long" in big.detail
+
+
+def test_the_peers_asked_are_capped_so_the_check_has_a_time_bound():
+    many = FabricRecord(
+        "e",
+        ("d",),
+        ("192.168.100.11",),
+        tuple(f"192.168.100.{n}" for n in range(12, 22)),
+    )
+    assert (
+        len(dc.check_for("fabric-peer").commands_for(CheckContext(fabric=many)))
+        == fc.MAX_PEERS
+    )
+    assert "-w 6" in fc.peer_ping_command("x")
+
+
+def test_a_link_local_address_first_does_not_hide_the_recorded_one(tmp_path):
+    node = node_of(tmp_path).with_mtu_mismatch(1500, "rocep1s0f0")
+    node.addresses["enp1s0f0np0"] = "169.254.7.7/16,192.168.100.11/24"
+    ctx = CheckContext(fabric=RECORD)
+    assert check("fabric-mtu", node, ctx).status == "warn"
+    assert "enp1s0f0np0 has MTU 1500" in check("fabric-mtu", node, ctx).detail
+    node.with_fabric_mtu()
+    assert check("fabric-registry", node, ctx).status == "ok"
+
+
+def test_twin_devices_sharing_a_netdev_are_named_once(tmp_path):
+    node = node_of(tmp_path).with_fabric_mtu()
+    node.signals.ports["roceP2p1s0f0"] = "enp1s0f0np0"
+    node.with_link_rate("25 Gb/sec (1X EDR)", "rocep1s0f0")
+    node.with_link_rate("25 Gb/sec (1X EDR)", "roceP2p1s0f0")
+    ports = check("fabric-ports", node, CheckContext(fabric=RECORD))
+    assert ports.detail.count("25 Gb/sec") == 1
+    node.with_mtu_mismatch(1500, "rocep1s0f0")
+    node.addresses["enp1s0f0np0"] = "192.168.100.11/24"
+    mtu = check("fabric-mtu", node, CheckContext(fabric=RECORD))
+    assert mtu.detail.count("enp1s0f0np0 has MTU") == 1
 
 
 # -- fleet-skew ------------------------------------------------------------

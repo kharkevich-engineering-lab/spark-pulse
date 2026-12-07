@@ -263,13 +263,11 @@ async def diagnose(
             report,
             probe,
             facts=connection.facts if connection is not None else None,
-            # The registry is a database read: off the event loop.
-            fabric=await asyncio.to_thread(
-                fabric_record_for,
-                node_id,
-                control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME,
-            ),
+            fabric=await _fabric_record(node_id, entry),
         )
+    else:
+        # Not connected: nothing but the agent can read these, SSH included.
+        unanswered = _agent_did_not_answer(entry, await _fabric_record(node_id, entry))
     _check_certificate(entry, report)
 
     if access is None:
@@ -446,6 +444,46 @@ def fabric_record_for(node_id: str, *, control_node: bool = False) -> Any:
     return FabricRecord(
         mine.ethernet_interface, tuple(mine.infiniband_interfaces), addresses, peers
     )
+
+
+async def _fabric_record(node_id: str, entry: Any) -> Any:
+    """The registry's fabric record, read off the event loop (it is a database
+    read). A failure is logged and reads as no record: the fabric checks then
+    do not apply, rather than the whole diagnosis failing."""
+    try:
+        return await asyncio.to_thread(
+            fabric_record_for,
+            node_id,
+            control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME,
+        )
+    except Exception:  # noqa: BLE001 - a registry fault must not end the doctor
+        logger.warning(
+            "doctor: could not read the fabric record of %s", node_id, exc_info=True
+        )
+        return None
+
+
+def _agent_did_not_answer(entry: Any, fabric: Any) -> dict[str, Finding]:
+    """Every applicable agent-only check as ``unknown``, for a node whose agent
+    is not connected: nothing else can read it, SSH included."""
+
+    ctx = CheckContext(
+        control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME, fabric=fabric
+    )
+    from spark_pulse.agent.doctor_checks import CHECKS
+
+    return {
+        c.id: Finding(
+            c.id,
+            "unknown",
+            "the agent did not answer",
+            channel="agent",
+            category=c.category,
+            tier=c.tier,
+        )
+        for c in CHECKS
+        if c.agent_only and c.applies(ctx)
+    }
 
 
 async def _check_catalogue(

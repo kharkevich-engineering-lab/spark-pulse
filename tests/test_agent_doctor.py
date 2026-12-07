@@ -1123,9 +1123,36 @@ async def test_with_the_agent_down_no_fabric_check_is_read_over_ssh(
     found = await diagnose(
         agent_server, report.node_id, access=access(), connector=agent_fleet
     )
-    assert _fabric_findings(found) == []
-    assert [f for f in found.findings if f.check == "versions"] == []
+    # The agent is down and SSH works: what only the agent reads is unknown,
+    # once, and nothing tries to read it over the login.
+    for check in ("fabric-ports", "fabric-mtu", "fabric-errors", "fabric-registry"):
+        mine = [f for f in found.findings if f.check == check]
+        assert len(mine) == 1, check
+        assert (mine[0].status, mine[0].detail) == (
+            "unknown",
+            "the agent did not answer",
+        )
+    assert [f.status for f in found.findings if f.check == "versions"] == ["unknown"]
     assert len([f for f in found.findings if f.check == "disk"]) == 1
+    from spark_pulse.agent.doctor_checks import fabric as fc
+
+    assert fc.PORTS_COMMAND not in [c["command"] for c in node.commands]
+
+
+async def test_a_registry_failure_means_no_fabric_checks_not_no_diagnosis(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    from spark_pulse.agent import doctor as doctor_module
+
+    def broken(*a, **k):
+        raise RuntimeError("the registry is locked")
+
+    monkeypatch.setattr(doctor_module, "fabric_record_for", broken)
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    found = await diagnose(agent_server, report.node_id)
+    assert _fabric_findings(found) == []
+    assert found.get("disk").status == "ok"
 
 
 async def _unknown_once(found):
