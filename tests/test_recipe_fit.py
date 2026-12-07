@@ -119,7 +119,9 @@ class TestThePlanRefusal:
             for r in client.get("/api/recipes").json()
             if r.get("engine") == "vllm" and not r.get("cluster_only")
         )
-        with patch.object(recipe_fit, "platforms_of", lambda _nodes: [UNSERVED]):
+        with patch.object(
+            recipe_fit, "platforms_of", lambda _nodes, _needed=1: [UNSERVED]
+        ):
             response = client.post(
                 "/api/deployments/plan", json={"recipe_id": recipe_id}
             )
