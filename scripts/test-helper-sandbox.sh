@@ -72,6 +72,15 @@ trap diagnose ERR
 
 failures=0
 
+# The repair actions act for the agent's user, which the helper learns from its
+# config (#265): the dry runs read it the way the units do.
+sudo mkdir -p /etc/spark-pulse
+"$PYTHON" -c '
+import sys
+from spark_pulse.agent.bootstrap import render_helper_config
+print(render_helper_config(int(sys.argv[1])), end="")
+' "$AGENT_UID" | sudo tee /etc/spark-pulse/helper.toml >/dev/null
+
 echo "== dry-run of every registered action under its unit's sandbox"
 mapfile -t ACTIONS < <("$INSTALLED" list-actions --json | "$PYTHON" -c '
 import json, sys
