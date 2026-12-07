@@ -785,6 +785,8 @@
     "webuiPort": "Web UI port",
     "webuiPortEnv": "Controlled by the WEBUI_PORT environment variable.",
     "workerThreads": "Worker threads",
+    "controlAgent": "Control agent",
+    "controlAgentHelp": "auto runs an agent for this machine; off is a control-only deployment with no node of its own. Set in settings.json or SPARK_PULSE_CONTROL_AGENT.",
     "workerThreadsHelp": "Blocking work is offloaded here rather than run on the event loop.",
     "agentAutoUpdate": "Automatically update agents",
     "agentAutoUpdateHelp": "Keep each node's agent on the version this control plane ships. A node running an older binary is updated over its own stream, no SSH. On by default.",

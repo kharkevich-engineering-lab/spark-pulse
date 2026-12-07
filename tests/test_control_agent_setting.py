@@ -57,13 +57,13 @@ class TestTheSetting:
         assert config.control_agent == "auto"
         assert config.control_agent_enabled is True
 
-    @pytest.mark.parametrize("value", ["off", "OFF", " off "])
+    @pytest.mark.parametrize("value", ["off", "OFF", " off ", "false", "0", "No"])
     def test_the_env_var_turns_it_off(self, monkeypatch, value):
         monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", value)
         assert config.control_agent == "off"
         assert config.control_agent_enabled is False
 
-    @pytest.mark.parametrize("value", ["banana", "false", "0", ""])
+    @pytest.mark.parametrize("value", ["banana", "maybe", ""])
     def test_anything_else_warns_and_reads_as_auto(self, monkeypatch, caplog, value):
         from spark_pulse import config as config_module
 
@@ -71,6 +71,16 @@ class TestTheSetting:
         monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", value)
         assert config.control_agent == "auto"
         assert "is not auto or off" in caplog.text
+
+    @pytest.mark.parametrize("value", ["auto", "ON", "true", "yes"])
+    def test_the_on_spellings_are_auto_and_quiet(self, monkeypatch, caplog, value):
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", value)
+        assert config.control_agent == "auto"
+        assert "is not auto or off" not in caplog.text
+
+    def test_the_settings_file_uses_the_same_parser(self, monkeypatch):
+        monkeypatch.setitem(config._data, "control_plane", {"agent": "No"})
+        assert config.control_agent == "off"
 
     def test_a_yaml_boolean_false_is_off(self, monkeypatch):
         monkeypatch.setitem(config._data, "control_plane", {"agent": False})
@@ -111,15 +121,15 @@ class TestOff:
     def test_a_production_start_asks_for_no_local_agent(self, off, monkeypatch):
         monkeypatch.setattr("spark_pulse.app.is_simulation", lambda: False)
         calls: dict = {}
-        real = agent_runtime.start_runtime
 
-        async def spy(**kwargs):
+        async def stop_here(**kwargs):
             calls.update(kwargs)
-            return await real(**kwargs)
+            raise RuntimeError("stop")
 
-        monkeypatch.setattr(agent_runtime, "start_runtime", spy)
-        with TestClient(create_app()):
-            pass
+        monkeypatch.setattr(agent_runtime, "start_runtime", stop_here)
+        with pytest.raises(RuntimeError):
+            with TestClient(create_app()):
+                pass
         assert calls["local_agent"] is False
 
     def test_auto_in_production_asks_for_one(self, monkeypatch):
@@ -229,3 +239,62 @@ class TestOff:
         monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
         mock_registry.reset()
         assert {n.name for n in mock_registry.list_nodes()} == {"spark-02", "spark-03"}
+
+
+class TestControlOnlyDetails:
+    def test_the_announcement_carries_no_node_id(self, off, monkeypatch):
+        from spark_pulse import tools
+
+        seen = []
+        monkeypatch.setattr(
+            tools.discovery, "announce_self", lambda *a: seen.append(a) or False
+        )
+        with TestClient(create_app()):
+            pass
+        assert seen and seen[0][0] == ""
+
+    def test_the_install_address_prefers_the_certificates_non_loopback_ip(
+        self, off, monkeypatch, caplog
+    ):
+        from types import SimpleNamespace
+
+        from spark_pulse.routers import nodes as nodes_router
+
+        runtime = SimpleNamespace(
+            server=SimpleNamespace(names=["localhost", "127.0.0.1", "10.1.2.3"])
+        )
+        monkeypatch.setattr(agent_runtime, "current", lambda: runtime)
+        monkeypatch.setattr(
+            nodes_router.tools.discovery, "detect_local_ip", lambda: "192.168.9.9"
+        )
+        with caplog.at_level("INFO", logger=nodes_router.__name__):
+            assert nodes_router._control_address() == "10.1.2.3"
+        assert "advertised names" in caplog.text
+
+    def test_with_only_loopback_names_discovery_answers(self, off, monkeypatch):
+        from types import SimpleNamespace
+
+        from spark_pulse.routers import nodes as nodes_router
+
+        runtime = SimpleNamespace(server=SimpleNamespace(names=["127.0.0.1"]))
+        monkeypatch.setattr(agent_runtime, "current", lambda: runtime)
+        monkeypatch.setattr(
+            nodes_router.tools.discovery, "detect_local_ip", lambda: "192.168.9.9"
+        )
+        assert nodes_router._control_address() == "192.168.9.9"
+
+    def test_the_env_file_of_a_control_only_install_says_off(
+        self, monkeypatch, tmp_path
+    ):
+        from spark_pulse import service
+
+        env = tmp_path / "pulse.env"
+        monkeypatch.setattr(service, "_get_env_file", lambda scope: env)
+        monkeypatch.setattr(service, "_get_unit_dir", lambda scope: tmp_path)
+        monkeypatch.setattr(service, "_get_service_dir", lambda scope: tmp_path / "w")
+        monkeypatch.setattr(service, "_get_package_dir", lambda: tmp_path / "p")
+        monkeypatch.setattr(service, "_run_cmd", lambda *a, **k: None)
+        service.install_systemd(scope="user", start=False, control_only=True)
+        assert "SPARK_PULSE_CONTROL_AGENT=off" in env.read_text()
+        service.install_systemd(scope="user", start=False)
+        assert "CONTROL_AGENT" not in env.read_text()

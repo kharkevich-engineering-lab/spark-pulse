@@ -523,7 +523,9 @@ export default function DeployOptions({
   // peers and the first one picked leads (rank 0).
   const controlRecord = useMemo(() => nodes.find((n) => n.is_control_plane), [nodes]);
   const controlNode = controlRecord && isSchedulable(controlRecord) ? controlRecord : undefined;
-  const controlExcluded = !!controlRecord && !controlNode;
+  // No control node leading is the same case whether its row is switched off or
+  // absent altogether (control-only): the world size is the nodes picked.
+  const controlExcluded = nodes.length > 0 && !controlNode;
   const otherNodes = useMemo(() => nodes.filter((n) => !n.is_control_plane && isSchedulable(n)), [nodes]);
   const hiddenNodes = useMemo(() => nodes.filter((n) => !isSchedulable(n)), [nodes]);
 

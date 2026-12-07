@@ -785,6 +785,8 @@
     "webuiPort": "Port de l'interface web",
     "webuiPortEnv": "Contrôlé par la variable d'environnement WEBUI_PORT.",
     "workerThreads": "Fils de travail",
+    "controlAgent": "Agent du plan de contrôle",
+    "controlAgentHelp": "auto lance un agent pour cette machine ; off est un déploiement sans nœud propre. Défini dans settings.json ou SPARK_PULSE_CONTROL_AGENT.",
     "workerThreadsHelp": "Le travail bloquant est déporté ici plutôt qu'exécuté sur la boucle d'événements.",
     "agentAutoUpdate": "Mettre à jour les agents automatiquement",
     "agentAutoUpdateHelp": "Garde l'agent de chaque nœud sur la version livrée par ce plan de contrôle. Un nœud sur un binaire plus ancien est mis à jour par son propre flux, sans SSH. Activé par défaut.",

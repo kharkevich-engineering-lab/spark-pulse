@@ -165,6 +165,10 @@ def install_systemd(
 
     # Create env file
     env_content = ENV_TEMPLATE.format(port=port)
+    if control_only:
+        # The EnvironmentFile is read after Environment=, so it is the file that
+        # has to say it for a hand-edited unit or a later reinstall to agree.
+        env_content += "SPARK_PULSE_CONTROL_AGENT=off\n"
     env_file.write_text(env_content)
     if scope == "system":
         env_file.chmod(0o644)

@@ -1114,6 +1114,26 @@ describe("DeployOptions node selection", () => {
     );
   });
 
+  it("counts only the peers when there is no control node at all", async () => {
+    vi.mocked(fetchNodes).mockResolvedValue([PEER_NODE]);
+    const { unmount } = render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    expect(screen.getByLabelText(/spark-02/)).toBeChecked();
+    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node, ranks 0-0");
+    expect(screen.getByTestId("deploy-occupancy")).toHaveTextContent("occupies 1 node");
+    unmount();
+
+    vi.mocked(fetchNodes).mockResolvedValue([PEER_NODE, PEER_NODE_2]);
+    render(<ControlledDeployOptions recipe={TP2_RECIPE} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    expect(screen.getByLabelText(/spark-02/)).toBeChecked();
+    expect(screen.getByLabelText(/spark-03/)).toBeChecked();
+    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("2 nodes, ranks 0-1");
+    expect(screen.getByTestId("deploy-occupancy")).toHaveTextContent("occupies 2 nodes");
+  });
+
   it("says so when no node takes runs", async () => {
     vi.mocked(fetchNodes).mockResolvedValue([{ ...CONTROL_NODE, schedulable: false }]);
     render(<ControlledDeployOptions recipe={V1_RECIPE} />);

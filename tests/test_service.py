@@ -104,6 +104,6 @@ def test_a_control_only_unit_sets_the_env_and_needs_no_docker(monkeypatch, tmp_p
         plain = service._render_service_content(scope=scope, **kwargs)
         only = service._render_service_content(scope=scope, control_only=True, **kwargs)
         assert "SPARK_PULSE_CONTROL_AGENT" not in plain
-        assert "docker.service" in plain or scope == "user"
+        assert "docker.service" in plain
         assert "Environment=SPARK_PULSE_CONTROL_AGENT=off\n" in only
         assert "docker.service" not in only

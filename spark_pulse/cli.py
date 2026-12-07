@@ -124,8 +124,9 @@ def start(host, port, workers, env_file, control_only, dry_run):
     "--control-only",
     is_flag=True,
     help=(
-        "Control-only service: SPARK_PULSE_CONTROL_AGENT=off in the unit, and no "
-        "dependency on Docker"
+        "Control-only service: SPARK_PULSE_CONTROL_AGENT=off in the unit and its "
+        "env file, and no dependency on Docker. Repeat it on every reinstall, or "
+        "persist it as control_plane.agent in settings.json"
     ),
 )
 def install(host, port, service_user, use_user, no_start, control_only):

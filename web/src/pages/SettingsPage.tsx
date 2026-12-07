@@ -978,6 +978,13 @@ export default function SettingsPage() {
                 hint={<Brief text={t("settings.workerThreadsHelp")} />}
                 value={<Code>{environment.thread_pool_size}</Code>}
               />
+              {environment.control_agent && (
+                <Fact
+                  label={t("settings.controlAgent")}
+                  hint={<Brief text={t("settings.controlAgentHelp")} />}
+                  value={<Code>{environment.control_agent}</Code>}
+                />
+              )}
               {environment.image_registry?.mode && (
                 <Fact
                   label={t("settings.imageRegistry")}

@@ -551,13 +551,12 @@ def _apply_schedulable(
     )
     if node_list or runs_here:
         return node_list
-    what = (
-        f"the control node '{control.label}' is not schedulable"
-        if control is not None
-        else "this control plane runs no agent of its own"
-    )
     needed = recipe_fit.nodes_needed(recipe)
     candidates = [n for n in schedulable if n.address]
+    if not config.control_agent_enabled:
+        what = "this control plane runs no agent of its own"
+    else:
+        what = f"the control node '{control.label}' is not schedulable"
     if not candidates:
         raise NativeRuntimeError(
             f"no schedulable node: {what} and no other node is registered "
@@ -570,11 +569,12 @@ def _apply_schedulable(
         )
     chosen = node_choice.default_nodes(candidates, needed)
     names = ", ".join(n.label for n in chosen)
+    # Control-only is the normal configuration, not a caveat: nothing to warn of.
     if config.control_agent_enabled:
         warnings.append(
-            f"{what}; running on {names} (lowest id). Name nodes to choose."
+            f"the control node is not schedulable; running on {names} "
+            "(lowest id). Name nodes to choose."
         )
-    # Control-only is the normal configuration, not a caveat: nothing to warn of.
     return [n.address for n in chosen]
 
 

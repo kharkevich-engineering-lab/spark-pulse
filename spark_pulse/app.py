@@ -176,6 +176,12 @@ async def lifespan(app: FastAPI):
             "Control-only: no agent runs on this machine and no control node "
             "is registered"
         )
+        # Still announced, so a node's scan finds this control plane; the record
+        # carries no node id because there is no control node to name.
+        try:
+            tools.discovery.announce_self("", config.webui_port, get_version())
+        except Exception as e:
+            print(f"Warning: could not announce over mDNS: {e}")
     else:
         try:
             this_node = tools.node_registry.register_self()

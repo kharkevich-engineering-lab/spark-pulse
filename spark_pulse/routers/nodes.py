@@ -25,6 +25,8 @@ things about the shape are deliberate:
 from __future__ import annotations
 
 import asyncio
+import ipaddress
+import logging
 from datetime import datetime, timezone
 from typing import Any
 
@@ -44,6 +46,8 @@ from spark_pulse.agent.bootstrap_transport import (
     Unreachable,
     UnusableKey,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/nodes", tags=["nodes"])
 
@@ -423,18 +427,36 @@ def _control_address() -> str:
     """The address peers dial.
 
     The control plane's own registry entry when it has an agent of its own.
-    With none (control-only) there is no such row, or a stale one, so it is the
-    address this machine advertises — the one its listener certificate carries.
+    With none (control-only) there is no such row, or a stale one, so it is an
+    address this machine advertises: a non-loopback IP its listener
+    certificate already covers, else the one discovery reports. The choice and
+    where it came from are logged.
     """
+    address, source = _choose_control_address()
+    if address:
+        logger.info("control address for an install: %s (%s)", address, source)
+    return address
+
+
+def _choose_control_address() -> tuple[str, str]:
     if config.control_agent_enabled:
         control = tools.node_registry.self_node()
         address = str(getattr(control, "address", "") or "")
         if address:
-            return address
+            return address, "the control node's registry entry"
+    runtime = agent_runtime.current()
+    for name in getattr(getattr(runtime, "server", None), "names", ()) or ():
+        try:
+            ip = ipaddress.ip_address(str(name))
+        except ValueError:
+            continue
+        if not ip.is_loopback and not ip.is_link_local:
+            return str(name), "the listener certificate's advertised names"
     try:
-        return str(tools.discovery.detect_local_ip() or "")
+        detected = str(tools.discovery.detect_local_ip() or "")
     except Exception:  # noqa: BLE001 — no address is a 400 for the caller
-        return ""
+        detected = ""
+    return detected, "the address discovery reports"
 
 
 @router.post("/{node_id}/update")
