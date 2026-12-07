@@ -302,6 +302,18 @@ async def _wait_with_heartbeat(
             task.add_done_callback(_BACKGROUND.discard)
             raise
         except asyncio.TimeoutError:
+            # The call itself may have ended by raising TimeoutError (a
+            # socket or agent timeout inside the app): that is its outcome,
+            # not this wait's, and looping on it would spin without yielding.
+            if task.done():
+                failure = task.exception()
+                if failure is not None:
+                    # Not TimeoutError: the caller reads that as "still
+                    # running", and this call is over.
+                    raise RuntimeError(
+                        f"the request timed out inside the app: {failure!r}"
+                    ) from failure
+                return task.result()
             if time.monotonic() >= deadline:
                 raise
             await call.progress(f"{name} running ({time.monotonic() - started:.0f}s)")
@@ -385,13 +397,19 @@ async def call_tool(
                 return result(_refusal(response, data), is_error=True)
             if spec is None:
                 return result(data, is_error=False)
-            outcome, _ended, failed = await mcp_tasks.follow(
+            outcome, ended, failed = await mcp_tasks.follow(
                 spec,
                 data,
                 read=lambda n, a: _read(call, n, a),
                 report=report,
             )
-            return result(mcp_tasks.followed_result(data, outcome), is_error=failed)
+            followed = mcp_tasks.followed_result(data, outcome)
+            if not ended:
+                followed["note"] = (
+                    f"stopped following: the operation could no longer be read "
+                    f"with {spec.tool}"
+                )
+            return result(followed, is_error=failed)
 
         record = mcp_tasks.start(call.subject, work, message=f"{name} started")
         return {"resultType": "task", **record.wire()}
@@ -941,8 +959,13 @@ async def handle_http(
     except (ValueError, UnicodeDecodeError):
         return 400, McpError(PARSE_ERROR, "Parse error").payload(None)
     if isinstance(message, list):
-        # Batches existed in 2025-03-26 only; a modern client never sends one.
-        if lowered.get("mcp-protocol-version") in MODERN_VERSIONS or not message:
+        # Batches existed in 2025-03-26 only (and a request with no version
+        # header is that revision); every later one removed them.
+        if (
+            lowered.get("mcp-protocol-version", HEADERLESS_VERSION)
+            != HEADERLESS_VERSION
+            or not message
+        ):
             return 400, McpError(
                 INVALID_REQUEST, "Batch requests are not supported"
             ).payload(None)

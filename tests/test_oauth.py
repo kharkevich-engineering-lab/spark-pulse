@@ -266,6 +266,34 @@ class TestRegistration:
         assert response.status_code == 400
         assert response.json()["error"] == "invalid_request"
 
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"redirect_uris": [REDIRECT] * 11},
+            {"redirect_uris": ["http://127.0.0.1/" + "x" * 2001]},
+            {"redirect_uris": [REDIRECT], "client_name": "x" * 20000},
+        ],
+    )
+    def test_a_registration_is_bounded_in_size(self, app_client, body):
+        assert app_client.post("/oauth/register", json=body).status_code == 400
+
+    def test_unused_registrations_are_forgotten(self, app_client, monkeypatch):
+        """Registration is open to anyone, so a table that only grows is a
+        table a script can fill: a client nobody holds a live token for is
+        forgotten after a day, and its slot is free again."""
+        monkeypatch.setattr(oauth, "MAX_REGISTERED_CLIENTS", 1)
+        old = register(app_client)
+        # A day on: the cut-off moved past the old registration.
+        monkeypatch.setattr(oauth, "UNUSED_CLIENT_SECONDS", -10)
+        fresh = app_client.post("/oauth/register", json={"redirect_uris": [REDIRECT]})
+        assert fresh.status_code == 201
+        assert oauth_store.get_client(old["client_id"]) is None
+
+    def test_a_client_with_a_live_grant_is_kept(self, signed_in):
+        registered, _tokens = full_flow(signed_in)
+        assert oauth_store.forget_unused_clients(time.time() + 10) == 0
+        assert oauth_store.get_client(registered["client_id"]) is not None
+
     def test_a_cross_origin_registration_is_allowed(self, app_client):
         """A browser-based client registers from its own origin, and no cookie
         authorizes registration, so the CSRF origin check has nothing to guard."""
@@ -739,6 +767,40 @@ class TestGrants:
         assert signed_in.get("/api/oauth/grants").json()["grants"] == []
         again = signed_in.delete(f"/api/oauth/grants/{registered['client_id']}")
         assert again.status_code == 404
+
+    def test_disconnecting_one_users_grant_leaves_the_others(self, signed_in):
+        """A metadata-document client is one id shared by every user of it:
+        the row the operator clicked is the one that goes."""
+        registered = register(signed_in)
+        for sub in ("op-1", "op-2"):
+            oauth_store.issue_tokens(
+                client_id=registered["client_id"],
+                scope="mcp",
+                resource=RESOURCE,
+                user={"sub": sub, "email": f"{sub}@example.test"},
+            )
+        rows = signed_in.get("/api/oauth/grants").json()["grants"]
+        assert sorted(g["subject"] for g in rows) == ["op-1", "op-2"]
+        gone = signed_in.delete(
+            f"/api/oauth/grants/{registered['client_id']}", params={"subject": "op-1"}
+        )
+        assert gone.json()["revoked"] == 2  # its access and refresh token
+        rows = signed_in.get("/api/oauth/grants").json()["grants"]
+        assert [g["subject"] for g in rows] == ["op-2"]
+
+    @pytest.mark.parametrize(
+        "verifier,challenge_value",
+        [("é" * 43, "a" * 43), ("a" * 43, "é" * 43), ("a" * 43, "short")],
+    )
+    def test_pkce_refuses_rather_than_raising(self, verifier, challenge_value):
+        assert oauth.pkce_matches(verifier, challenge_value) is False
+
+    def test_an_authorization_with_a_malformed_challenge_is_refused(self, signed_in):
+        registered = register(signed_in)
+        params = authorize_params(registered["client_id"], "é" * 43)
+        response = signed_in.get("/oauth/authorize", params=params)
+        assert response.status_code == 302
+        assert "error=invalid_request" in response.headers["location"]
 
     def test_an_mcp_client_cannot_manage_grants(self, signed_in):
         _registered, tokens = full_flow(signed_in)

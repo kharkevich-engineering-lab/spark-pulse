@@ -149,6 +149,7 @@ describe("SettingsMcp while sign-in is on", () => {
           client_id: "sp-abc",
           client_name: "Claude Code",
           user: "op@example.test",
+          subject: "op-1",
           last_used: 1_700_000_000,
           scope: "mcp",
         },
@@ -192,7 +193,7 @@ describe("SettingsMcp while sign-in is on", () => {
     vi.mocked(fetchMcpGrants).mockResolvedValue({ enabled: true, grants: [] });
     await user.click(screen.getByRole("button", { name: "Disconnect" }));
 
-    expect(revokeMcpGrant).toHaveBeenCalledWith("sp-abc");
+    expect(revokeMcpGrant).toHaveBeenCalledWith("sp-abc", "op-1");
     expect(await screen.findByText("No client has connected yet.")).toBeInTheDocument();
   });
 

@@ -174,9 +174,14 @@ export interface McpTool {
  *  with the session, because `/mcp` takes only an OAuth token while sign-in is
  *  on. */
 export async function fetchMcpTools(signal?: AbortSignal): Promise<McpTool[]> { return (await json<{ tools?: McpTool[] }>("/mcp/tools", { signal })).tools ?? []; }
-export interface McpGrant { client_id: string; client_name: string; user: string; last_used: number; scope: string }
+export interface McpGrant { client_id: string; client_name: string; user: string; subject?: string; last_used: number; scope: string }
 export async function fetchMcpGrants(signal?: AbortSignal): Promise<{ enabled: boolean; grants: McpGrant[] }> { return json("/oauth/grants", { signal }); }
-export async function revokeMcpGrant(clientId: string): Promise<void> { await json(`/oauth/grants/${encodeURIComponent(clientId)}`, { method: "DELETE" }); }
+/** Disconnect one user's grant of a client — a metadata-document client is
+ *  one id shared by every user of it. */
+export async function revokeMcpGrant(clientId: string, subject?: string): Promise<void> {
+  const query = subject ? `?subject=${encodeURIComponent(subject)}` : "";
+  await json(`/oauth/grants/${encodeURIComponent(clientId)}${query}`, { method: "DELETE" });
+}
 
 // ── Mods ─────────────────────────────────────────────────────────────────────
 

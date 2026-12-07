@@ -898,6 +898,66 @@ class TestTasks:
     def test_what_each_reading_says(self, name, reading, expected):
         assert mcp_tasks.FOLLOWS[name].describe(reading) == expected
 
+    @pytest.mark.parametrize(
+        "readings,expected_reads",
+        [
+            ([(404, {"detail": "gone"})], 1),
+            ([(500, {"detail": "x"})], 3),
+        ],
+    )
+    def test_an_operation_that_cannot_be_read_ends_the_following(
+        self, monkeypatch, readings, expected_reads
+    ):
+        """A run deleted while queued must not leave a task working forever."""
+        monkeypatch.setattr(mcp_tasks, "FOLLOW_SECONDS", 0)
+        monkeypatch.setattr(mcp_tasks, "MAX_FAILED_READS", 3)
+        spec = mcp_tasks.FOLLOWS["create_deployment"]
+        reads = []
+
+        async def read(tool, args):
+            reads.append(args)
+            return readings[0]
+
+        async def report(text):
+            pass
+
+        outcome = asyncio.run(
+            mcp_tasks.follow(spec, {"id": "r1"}, read=read, report=report)
+        )
+        assert outcome[1:] == (False, False)
+        assert len(reads) == expected_reads
+
+    def test_following_has_a_ceiling_even_without_a_deadline(self, monkeypatch):
+        monkeypatch.setattr(mcp_tasks, "FOLLOW_SECONDS", 0)
+        monkeypatch.setattr(mcp_tasks, "FOLLOW_LIMIT_SECONDS", 0)
+        spec = mcp_tasks.FOLLOWS["create_deployment"]
+
+        async def read(tool, args):
+            return 200, {"phase": "starting"}
+
+        async def report(text):
+            pass
+
+        outcome = asyncio.run(
+            mcp_tasks.follow(spec, {"id": "r1"}, read=read, report=report)
+        )
+        assert outcome[1] is False
+
+    def test_a_task_whose_operation_vanished_says_so(self, client, monkeypatch):
+        monkeypatch.setattr(mcp_tasks, "FOLLOW_SECONDS", 0)
+        monkeypatch.setattr(
+            mcp_http,
+            "_rest",
+            fake_rest(
+                {
+                    "download_model": {"id": "job-1", "status": "queued"},
+                    "model_download_status": (404, {"detail": "no such job"}),
+                }
+            ),
+        )
+        done = self.wait(client, self.start(client)["taskId"], "completed")
+        assert "stopped following" in done["result"]["structuredContent"]["note"]
+
     def test_a_start_without_an_id_is_not_followed(self):
         spec = mcp_tasks.FOLLOWS["download_model"]
 

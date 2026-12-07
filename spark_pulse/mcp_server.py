@@ -284,26 +284,25 @@ class OAuth:
         if "S256" not in (server.get("code_challenge_methods_supported") or []):
             raise LoginError("the authorization server does not support PKCE S256")
 
-        entry = self.store.load(self.endpoint)
-        client_id = entry.get("client_id") if entry.get("issuer") == issuer else None
-        if not client_id:
-            registration = server.get("registration_endpoint")
-            if not registration:
-                raise LoginError("the authorization server offers no registration")
-            answer = await self.client.post(
-                registration,
-                json={
-                    "client_name": "Spark Pulse MCP bridge",
-                    "redirect_uris": ["http://127.0.0.1/callback"],
-                    "token_endpoint_auth_method": "none",
-                    "grant_types": ["authorization_code", "refresh_token"],
-                    "response_types": ["code"],
-                    "application_type": "native",
-                },
-            )
-            if answer.status_code != 201:
-                raise LoginError(f"registration answered {answer.status_code}")
-            client_id = answer.json()["client_id"]
+        # A fresh registration at every sign-in: the server forgets a client
+        # that holds no live token, so an old client id may name nothing.
+        registration = server.get("registration_endpoint")
+        if not registration:
+            raise LoginError("the authorization server offers no registration")
+        answer = await self.client.post(
+            registration,
+            json={
+                "client_name": "Spark Pulse MCP bridge",
+                "redirect_uris": ["http://127.0.0.1/callback"],
+                "token_endpoint_auth_method": "none",
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+                "application_type": "native",
+            },
+        )
+        if answer.status_code != 201:
+            raise LoginError(f"registration answered {answer.status_code}")
+        client_id = answer.json()["client_id"]
 
         callback = _Callback()
         await callback.start()

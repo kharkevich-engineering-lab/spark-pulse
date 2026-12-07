@@ -37,7 +37,7 @@ flowchart LR
   R --> T["tools/*"]
 ```
 
-Every tool is one request against the app's own REST API, made in-process. So MCP behaviour *is* REST behaviour. There is no second implementation to drift, and a fix to an endpoint is a fix to the tool. `spark_pulse/mcp_tools.py` holds the catalogue, one row per tool naming its route, and `tests/test_mcp.py` holds that catalogue to the router. Every REST route must have a tool or a stated reason not to. The exclusions are few: the two multipart uploads, whose tools take the content directly; the OCI updater's start/stop, which `set_oci_auto_update` governs; managing OAuth grants, which is the operator's; and the Settings page's copy of the catalogue.
+Every tool is one request against the app's own REST API, made in-process. A path argument cannot leave its route: a slash in a one-segment placeholder, a `.` or `..` segment and an encoded separator are refused before any request is made. So MCP behaviour *is* REST behaviour. There is no second implementation to drift, and a fix to an endpoint is a fix to the tool. `spark_pulse/mcp_tools.py` holds the catalogue, one row per tool naming its route, and `tests/test_mcp.py` holds that catalogue to the router. Every REST route must have a tool or a stated reason not to. The exclusions are few: the two multipart uploads, whose tools take the content directly; the OCI updater's start/stop, which `set_oci_auto_update` governs; managing OAuth grants, which is the operator's; and the Settings page's copy of the catalogue.
 
 **Errors the model can act on.** A refusal from the REST API comes back as a tool result with `isError: true`, carrying the endpoint's own status and `detail`, for example a blocked pre-flight with every failed check, or `missing_model` with the model to fetch. Bad arguments come back the same way, naming the argument. Only an unknown tool or a malformed request is a JSON-RPC error.
 
@@ -130,11 +130,11 @@ Every client signs in this way, including the stdio bridge, which listens on a l
 
 Tokens are opaque and stored only as their SHA-256. An access token is accepted only for the resource it was issued for. A refresh token presented a second time revokes the whole grant, since somebody else holds a copy. The redirect carries `iss` (RFC 9207). Tokens can be revoked at `/oauth/revoke` (RFC 7009).
 
-**Settings → MCP → Connected clients** lists every client holding a grant, who approved it and when. Disconnect stops its tokens at once. Managing grants is deliberately not an MCP tool.
+**Settings → MCP → Connected clients** lists every client holding a grant, who approved it and when. Disconnect stops that user's tokens for that client at once. Managing grants is deliberately not an MCP tool.
 
 The spec requires the authorization endpoints to be served over HTTPS, and a client is entitled to refuse an `http://` issuer that is not `localhost`. Serve Spark Pulse behind TLS when sign-in is on and clients connect from other machines. Behind a proxy that terminates TLS, set `external_url`. The issuer, the resource and every endpoint in the metadata are built from it, and a client compares them.
 
-Registration is open to anybody who can reach the port, as the spec expects. It creates nothing usable until the operator approves the client, and it is capped at 1000 registered clients. A metadata document is fetched only for a signed-in operator, over HTTPS, without following redirects, never from a literal private address, and at most 64 KiB.
+Registration is open to anybody who can reach the port, as the spec expects. It creates nothing usable until the operator approves the client. A registration is at most 16 KiB with up to ten redirect URIs, the table is capped at 1000, and a registered client nobody holds a live token for is forgotten after a day — which is also why the stdio bridge registers afresh at each sign-in. A metadata document is fetched only for a signed-in operator, over HTTPS, without following redirects, never from a literal private address, and at most 64 KiB.
 
 ## Pointing a client at it
 

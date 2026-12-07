@@ -38,6 +38,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
+import json
 import html
 import ipaddress
 import logging
@@ -65,6 +67,15 @@ SCOPES_SUPPORTED = [SCOPE]
 #: Registered clients past this many are refused: registration is open to
 #: anybody who can reach the port, so it needs a bound.
 MAX_REGISTERED_CLIENTS = 1000
+#: A registered client nobody holds a live token for is forgotten after this
+#: (an abandoned registration, a disconnected client, a script filling the
+#: table). The bridge registers afresh at each sign-in, so nothing relies on
+#: an old registration surviving.
+UNUSED_CLIENT_SECONDS = 24 * 3600
+#: What one registration may carry.
+MAX_REGISTRATION_BYTES = 16 * 1024
+MAX_REDIRECT_URIS = 10
+MAX_REDIRECT_URI_LENGTH = 2000
 #: A metadata document larger than this is not one.
 MAX_METADATA_BYTES = 64 * 1024
 #: How long an authorization request waits on the consent page.
@@ -247,20 +258,27 @@ def _registration_error(description: str, error: str = "invalid_client_metadata"
 async def register(request: Request):
     """Dynamic Client Registration (RFC 7591)."""
     _enabled()
+    raw = await request.body()
+    if len(raw) > MAX_REGISTRATION_BYTES:
+        return _registration_error("the registration is too large")
     try:
-        body = await request.json()
-    except ValueError:
+        body = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
         return _registration_error("the body must be JSON")
     if not isinstance(body, dict):
         return _registration_error("the body must be a JSON object")
     redirect_uris = body.get("redirect_uris")
     if (
         not isinstance(redirect_uris, list)
-        or not redirect_uris
-        or not all(isinstance(u, str) for u in redirect_uris)
+        or not 1 <= len(redirect_uris) <= MAX_REDIRECT_URIS
+        or not all(
+            isinstance(u, str) and len(u) <= MAX_REDIRECT_URI_LENGTH
+            for u in redirect_uris
+        )
     ):
         return _registration_error(
-            "redirect_uris must be a non-empty list", "invalid_redirect_uri"
+            f"redirect_uris must be a list of 1 to {MAX_REDIRECT_URIS} URIs",
+            "invalid_redirect_uri",
         )
     bad = [u for u in redirect_uris if not redirect_uri_acceptable(u)]
     if bad:
@@ -282,6 +300,9 @@ async def register(request: Request):
     if not set(str(scope).split()) <= set(SCOPES_SUPPORTED):
         return _registration_error(f"scope must be {SCOPE}")
 
+    await run_in_threadpool(
+        oauth_store.forget_unused_clients, time.time() - UNUSED_CLIENT_SECONDS
+    )
     count = await run_in_threadpool(_registered_count)
     if count >= MAX_REGISTERED_CLIENTS:
         return _registration_error(
@@ -514,7 +535,10 @@ async def authorize(request: Request):
     if params.get("response_type") != "code":
         return fail("unsupported_response_type", "only response_type=code")
     challenge_value = params.get("code_challenge", "")
-    if not challenge_value or params.get("code_challenge_method") != "S256":
+    if (
+        not _S256_CHALLENGE.fullmatch(challenge_value)
+        or params.get("code_challenge_method") != "S256"
+    ):
         return fail(
             "invalid_request", "PKCE with code_challenge_method=S256 is required"
         )
@@ -627,8 +651,16 @@ def _token_error(error: str, description: str, status: int = 400) -> JSONRespons
     )
 
 
+#: An S256 challenge: the base64url SHA-256 of the verifier, unpadded.
+_S256_CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}")
+#: RFC 7636's verifier alphabet and length.
+_VERIFIER = re.compile(r"[A-Za-z0-9._~-]{43,128}")
+
+
 def pkce_matches(verifier: str, challenge_value: str) -> bool:
-    if not 43 <= len(verifier) <= 128:
+    if not _VERIFIER.fullmatch(verifier) or not _S256_CHALLENGE.fullmatch(
+        challenge_value
+    ):
         return False
     computed = (
         base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest())
@@ -752,9 +784,13 @@ def list_grants() -> dict[str, Any]:
 
 
 @router.delete("/api/oauth/grants/{client_id:path}")
-def revoke_grant(client_id: str) -> dict[str, Any]:
-    """Disconnect a client: every token it holds stops working at once."""
-    revoked = oauth_store.revoke_client(client_id)
+def revoke_grant(client_id: str, subject: str | None = None) -> dict[str, Any]:
+    """Disconnect a client: every token it holds stops working at once.
+
+    ``subject`` narrows it to one user's grant — the row the operator clicked
+    — since a metadata-document client is one id shared by all its users.
+    """
+    revoked = oauth_store.revoke_client(client_id, subject=subject)
     if not revoked:
         raise HTTPException(status_code=404, detail=f"No live grant for {client_id}")
     return {"revoked": revoked, "client_id": client_id}

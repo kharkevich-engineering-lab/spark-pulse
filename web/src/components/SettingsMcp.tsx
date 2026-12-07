@@ -116,7 +116,7 @@ function ConnectedClients() {
     setBusy(grant.client_id);
     setFailed(false);
     try {
-      await revokeMcpGrant(grant.client_id);
+      await revokeMcpGrant(grant.client_id, grant.subject);
       refetch();
     } catch {
       setFailed(true);
@@ -139,7 +139,7 @@ function ConnectedClients() {
       {failed && <ErrorLine>{t("mcp.disconnectFailed")}</ErrorLine>}
       {grants.map((grant) => (
         <div
-          key={grant.client_id}
+          key={`${grant.client_id}\u0000${grant.subject ?? ""}`}
           className="flex items-center justify-between gap-3 rounded-md border border-line bg-surface px-4 py-3"
         >
           <div className="min-w-0">

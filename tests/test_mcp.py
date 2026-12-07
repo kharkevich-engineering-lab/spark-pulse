@@ -135,8 +135,8 @@ class TestRequests:
             {"recipe_id": "bundled/qwen3.8-27b"}
         )
         assert (method, path) == ("GET", "/recipes/bundled/qwen3.8-27b")
-        _m, path, _q, _b = TOOLS_BY_NAME["get_deployment"].request({"id": "a/b c"})
-        assert path == "/deployments/a%2Fb%20c"
+        _m, path, _q, _b = TOOLS_BY_NAME["get_deployment"].request({"id": "a b?"})
+        assert path == "/deployments/a%20b%3F"
 
     def test_lists_join_with_commas_and_booleans_are_lowercase(self):
         _m, path, query, body = TOOLS_BY_NAME["get_model_presence"].request(
@@ -659,6 +659,26 @@ class TestTransport:
             assert response.status_code == 400
             assert response.json()["error"]["code"] == -32600
 
+    @pytest.mark.parametrize("version", ["2025-06-18", "2025-11-25"])
+    def test_a_batch_from_a_revision_that_removed_them_is_refused(
+        self, client, version
+    ):
+        response = client.post(
+            ENDPOINT,
+            json=[{"jsonrpc": "2.0", "id": 1, "method": "ping"}],
+            headers={"MCP-Protocol-Version": version},
+        )
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == -32600
+
+    def test_a_batch_that_says_2025_03_26_is_served(self, client):
+        response = client.post(
+            ENDPOINT,
+            json=[{"jsonrpc": "2.0", "id": 1, "method": "ping"}],
+            headers={"MCP-Protocol-Version": "2025-03-26"},
+        )
+        assert response.json() == [{"jsonrpc": "2.0", "id": 1, "result": {}}]
+
     def test_a_message_that_is_not_an_object_is_invalid(self, client):
         response = client.post(ENDPOINT, json="hello")
         assert response.status_code == 400
@@ -748,6 +768,29 @@ class TestAuth:
         )
         assert modern(guarded, "tools/list").status_code == 401
 
+    def test_a_signed_in_browser_opening_mcp_gets_the_app(
+        self, guarded, monkeypatch, tmp_path
+    ):
+        """With sign-in on, a bookmark of /mcp is a page visit, not an MCP
+        call: it takes the session like any other page."""
+        import time
+
+        from spark_pulse import app as app_module, sessions
+
+        index = tmp_path / "index.html"
+        index.write_text("<!doctype html><title>Spark Pulse</title>")
+        monkeypatch.setattr(app_module, "_UI_DIR", tmp_path)
+        monkeypatch.setattr(app_module, "_INDEX_FILE", index)
+        guarded.cookies.set(
+            "token", sessions.create(expires_at=time.time() + 60, user={"sub": "x"})
+        )
+        response = guarded.get(ENDPOINT, headers={"Accept": "text/html"})
+        assert response.status_code == 200
+        assert "text/html" in response.headers["content-type"]
+        # An MCP client's GET is still the MCP answer.
+        guarded.cookies.clear()
+        assert guarded.get(ENDPOINT).status_code == 401
+
     def test_the_token_opens_only_the_mcp_endpoint(self, guarded):
         response = guarded.get(
             "/api/deployments", headers={"Authorization": f"Bearer {oauth_token()}"}
@@ -788,3 +831,96 @@ class TestCatalogueForTheUi:
 
     def test_it_is_the_session_that_opens_it_not_a_bearer(self, guarded):
         assert guarded.get("/api/mcp/tools").status_code == 401
+
+
+class TestPathArguments:
+    """A path argument cannot steer the in-process request to another route:
+    httpx collapses dot segments and the ASGI transport decodes %2F, so
+    ``../../oauth/grants/x`` would otherwise reach a route MCP leaves out."""
+
+    @pytest.mark.parametrize(
+        "tool,args",
+        [
+            ("delete_custom_recipe", {"recipe_id": "../../oauth/grants/sp-abc"}),
+            ("get_recipe", {"recipe_id": "bundled/../../../oauth/grants"}),
+            ("get_recipe", {"recipe_id": "."}),
+            ("get_recipe", {"recipe_id": "a%2F..%2Fb"}),
+            ("get_recipe", {"recipe_id": "a\\..\\b"}),
+            ("get_deployment", {"id": "../oauth"}),
+            ("get_deployment", {"id": ".."}),
+        ],
+    )
+    def test_it_is_refused_before_any_request(self, tool, args):
+        problem = validate_arguments(TOOLS_BY_NAME[tool], dict(args))
+        assert problem and tool and "cannot contain" in problem
+
+    def test_the_call_says_so_and_nothing_runs(self, client, monkeypatch):
+        async def never(*args, **kwargs):
+            raise AssertionError("no request may be made")
+
+        monkeypatch.setattr(mcp_http, "_rest", never)
+        result = call(
+            client, "delete_custom_recipe", {"recipe_id": "../../oauth/grants/x"}
+        )
+        assert result["isError"] is True
+        assert "Invalid arguments" in result["content"][0]["text"]
+
+    def test_a_recipe_id_with_a_slash_still_works(self):
+        assert (
+            validate_arguments(
+                TOOLS_BY_NAME["get_recipe"], {"recipe_id": "bundled/qwen3.8-27b"}
+            )
+            is None
+        )
+        assert (
+            validate_arguments(TOOLS_BY_NAME["get_recipe"], {"recipe_id": "oci-v1..2"})
+            is None
+        )
+
+
+class TestIntegers:
+    def test_an_integral_float_is_sent_as_an_integer(self):
+        tool = TOOLS_BY_NAME["kill_gpu_process"]
+        args = {"pid": 1234.0, "node": "a"}
+        assert validate_arguments(tool, args) is None
+        assert args["pid"] == 1234 and isinstance(args["pid"], int)
+        _method, path, _query, _body = tool.request(args)
+        assert path.endswith("/1234")
+
+    def test_a_fraction_is_not_an_integer(self):
+        problem = validate_arguments(
+            TOOLS_BY_NAME["kill_gpu_process"], {"pid": 1.5, "node": "a"}
+        )
+        assert problem == "pid must be an integer"
+
+
+class TestCallsThatTimeOutInside:
+    async def test_a_timeout_raised_by_the_app_is_its_failure_not_a_hang(
+        self, monkeypatch
+    ):
+        """wait_for(shield(task)) re-raises a finished task's TimeoutError at
+        once; treating that as the wait's own would spin without yielding
+        until the budget ran out, then report the call as still running."""
+
+        async def times_out(app, tool, args, principal=None):
+            raise asyncio.TimeoutError("agent did not answer")
+
+        monkeypatch.setattr(mcp_http, "_rest", times_out)
+        ticks = 0
+
+        async def ticker():
+            nonlocal ticks
+            while True:
+                ticks += 1
+                await asyncio.sleep(0.01)
+
+        background = asyncio.ensure_future(ticker())
+        try:
+            result = await asyncio.wait_for(
+                mcp_http.call_tool(None, "get_config", {}, version=MODERN), 2
+            )
+        finally:
+            background.cancel()
+        assert result["isError"] is True
+        assert "timed out inside the app" in result["content"][0]["text"]
+        assert "still running" not in result["content"][0]["text"]

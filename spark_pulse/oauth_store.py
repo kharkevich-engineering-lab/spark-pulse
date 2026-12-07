@@ -342,6 +342,7 @@ def grants() -> list[dict[str, Any]]:
                 client = db.get(OAuthClient, row.client_id)
                 found[key] = {
                     "client_id": row.client_id,
+                    "subject": subject,
                     "client_name": client.client_name if client else "",
                     "user": user.get("email") or user.get("name") or subject,
                     "last_used": row.created_at,
@@ -350,15 +351,51 @@ def grants() -> list[dict[str, Any]]:
     return sorted(found.values(), key=lambda g: -g["last_used"])
 
 
-def revoke_client(client_id: str) -> int:
-    """Revoke every token issued to ``client_id``; how many were live."""
+def revoke_client(client_id: str, *, subject: str | None = None) -> int:
+    """Revoke the tokens issued to ``client_id`` — only ``subject``'s when one
+    is named; how many were live."""
     with session_scope() as db:
-        result = db.execute(
-            update(OAuthToken)
-            .where(OAuthToken.client_id == client_id, OAuthToken.revoked.is_(False))
-            .values(revoked=True)
+        rows = db.execute(
+            select(OAuthToken).where(
+                OAuthToken.client_id == client_id, OAuthToken.revoked.is_(False)
+            )
+        ).scalars()
+        revoked = 0
+        for row in rows:
+            if subject is not None and str((row.user or {}).get("sub", "")) != subject:
+                continue
+            row.revoked = True
+            revoked += 1
+        return revoked
+
+
+def forget_unused_clients(created_before: float) -> int:
+    """Delete registered clients made before ``created_before`` that hold no
+    live token; how many. Metadata-document clients are kept — their id is a
+    URL anyone can present again, and they take no slot."""
+    now = time.time()
+    with session_scope() as db:
+        live = set(
+            db.execute(
+                select(OAuthToken.client_id).where(
+                    OAuthToken.revoked.is_(False), OAuthToken.expires_at > now
+                )
+            ).scalars()
         )
-        return int(result.rowcount or 0)
+        stale = [
+            row
+            for row in db.execute(
+                select(OAuthClient).where(
+                    OAuthClient.kind == "registered",
+                    OAuthClient.created_at < created_before,
+                )
+            ).scalars()
+            if row.client_id not in live
+        ]
+        for row in stale:
+            db.execute(delete(OAuthCode).where(OAuthCode.client_id == row.client_id))
+            db.delete(row)
+        return len(stale)
 
 
 def clear() -> None:

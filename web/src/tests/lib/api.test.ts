@@ -203,6 +203,12 @@ const CASES: Case[] = [
     path: "/api/oauth/grants/https%3A%2F%2Fclient.example%2Fmeta.json",
     method: "DELETE",
   },
+  {
+    name: "revokeMcpGrant names the user whose grant it is",
+    call: () => api.revokeMcpGrant("sp-1", "op 1"),
+    path: "/api/oauth/grants/sp-1?subject=op%201",
+    method: "DELETE",
+  },
 
   // ── Mods ──────────────────────────────────────────────────────────────────
   { name: "fetchMods", call: () => api.fetchMods(), path: "/api/mods", method: "GET" },

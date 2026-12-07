@@ -536,7 +536,9 @@ class TestOAuthSignIn:
         refreshed = store.load("http://cp/mcp")
         assert refreshed["refresh_token"] != entry["refresh_token"]  # rotated
 
-    async def test_a_known_client_is_not_registered_again(self, guarded, tmp_path):
+    async def test_a_new_sign_in_registers_afresh(self, guarded, tmp_path):
+        """The server forgets a client that holds no live token, so a stored
+        client id is never trusted to still exist."""
         client, browser = guarded
         store = TokenStore(tmp_path / "bridge.json")
         flow = OAuth("http://cp/mcp", client, store, operator(browser))
@@ -549,8 +551,9 @@ class TestOAuthSignIn:
             "http://cp/mcp",
             {**entry, "access_token": "gone", "refresh_token": "gone"},
         )
-        await asyncio.wait_for(collect(bridge, TOOLS_CALL), 10)
-        assert store.load("http://cp/mcp")["client_id"] == client_id
+        [reply] = await asyncio.wait_for(collect(bridge, TOOLS_CALL), 10)
+        assert reply["result"]["isError"] is False
+        assert store.load("http://cp/mcp")["client_id"] != client_id
 
     async def test_a_denied_consent_is_an_error_the_assistant_can_show(
         self, guarded, tmp_path, capsys

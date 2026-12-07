@@ -44,6 +44,10 @@ TTL_MS = 3_600_000
 POLL_INTERVAL_MS = 2_000
 #: Between two readings of a followed operation.
 FOLLOW_SECONDS = 2.0
+#: How long a task follows at most, deadline or not.
+FOLLOW_LIMIT_SECONDS = 24 * 3600.0
+#: Readings in a row that may fail before the operation counts as unreadable.
+MAX_FAILED_READS = 30
 
 TERMINAL = ("completed", "failed", "cancelled")
 
@@ -169,15 +173,29 @@ async def follow(
     """Read the operation ``response`` started until it ends.
 
     Returns ``(last_reading, ended, failed)``. ``ended`` is False when the
-    deadline came first or the operation could not be read.
+    deadline came first or the operation could not be read: gone (404), or
+    ``MAX_FAILED_READS`` failures in a row, or ``FOLLOW_LIMIT_SECONDS`` spent —
+    so a run deleted while it was queued does not leave a task working
+    forever.
     """
     op_id = spec.id_of(response)
     if op_id is None:
         return None, False, False
     reading: Any = response
     last_text = ""
+    failures = 0
+    limit = time.monotonic() + FOLLOW_LIMIT_SECONDS
+    deadline = limit if deadline is None else min(deadline, limit)
     while True:
         status, data = await read(spec.tool, {spec.arg: op_id})
+        if status == 404:
+            return reading, False, False
+        if status >= 400 or not isinstance(data, dict):
+            failures += 1
+            if failures >= MAX_FAILED_READS:
+                return reading, False, False
+        else:
+            failures = 0
         if status < 400 and isinstance(data, dict):
             reading = data
             text = spec.describe(data)
@@ -187,7 +205,7 @@ async def follow(
             state = spec.state_of(data)
             if state in spec.done:
                 return reading, True, state in spec.failed
-        if deadline is not None and time.monotonic() >= deadline:
+        if time.monotonic() >= deadline:
             return reading, False, False
         await asyncio.sleep(FOLLOW_SECONDS)
 

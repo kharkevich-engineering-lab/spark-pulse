@@ -165,7 +165,9 @@ class Tool:
         def fill(match: re.Match[str]) -> str:
             name, keep_slashes = match.group(1), bool(match.group(2))
             used.add(name)
-            return quote(str(args[name]), safe="/" if keep_slashes else "")
+            value = str(args[name])
+            unsafe_path_value(name, value, keep_slashes=keep_slashes)
+            return quote(value, safe="/" if keep_slashes else "")
 
         path = _PLACEHOLDER.sub(fill, template)
 
@@ -189,6 +191,31 @@ class Tool:
         elif self.body is not None:
             body = args.get(self.body)
         return self.method, path, query, body
+
+
+class UnsafePathArgument(ValueError):
+    """A path argument that would take the request to another route."""
+
+
+def unsafe_path_value(name: str, value: str, *, keep_slashes: bool) -> None:
+    """Refuse a value that would leave its route.
+
+    The call is an in-process request, and httpx collapses ``.``/``..``
+    segments before it goes out while the ASGI transport decodes ``%2F`` back
+    into a slash. So ``recipe_id="../../oauth/grants/x"`` would reach a route
+    MCP leaves out on purpose, as the internal caller, past the tool's own
+    annotations. A placeholder that is one segment cannot hold a slash at all;
+    a ``:path`` one may, but none of its segments may be a dot segment, and
+    neither may contain a backslash or a percent-encoded separator.
+    """
+    if not keep_slashes and "/" in value:
+        raise UnsafePathArgument(f"{name} cannot contain '/'")
+    segments = value.split("/") if keep_slashes else [value]
+    if any(segment in (".", "..") for segment in segments):
+        raise UnsafePathArgument(f"{name} cannot contain '.' or '..' segments")
+    lowered = value.lower()
+    if "\\" in value or "%2f" in lowered or "%2e" in lowered or "%5c" in lowered:
+        raise UnsafePathArgument(f"{name} cannot contain encoded separators")
 
 
 # ── The catalogue ────────────────────────────────────────────────────────────
@@ -1645,8 +1672,6 @@ _TYPES: dict[str, tuple[type, ...]] = {
 def _type_ok(value: Any, kind: str) -> bool:
     if kind in ("integer", "number") and isinstance(value, bool):
         return False
-    if kind == "integer" and isinstance(value, float) and value.is_integer():
-        return True
     return isinstance(value, _TYPES[kind])
 
 
@@ -1669,11 +1694,15 @@ def validate_arguments(tool: Tool, args: Any) -> str | None:
     missing = [name for name in tool.required if args.get(name) is None]
     if missing:
         return f"missing required argument(s): {', '.join(missing)}"
-    for name, value in args.items():
+    for name, value in list(args.items()):
         if value is None:
             continue
         schema = tool.properties[name]
         kind = schema.get("type")
+        # 1234.0 is what some clients send for 1234; forwarded as-is it would
+        # land in a path or a query as "1234.0" and fail to parse there.
+        if kind == "integer" and isinstance(value, float) and value.is_integer():
+            value = args[name] = int(value)
         if kind and not _type_ok(value, kind):
             return f"{name} must be {'an' if kind[0] in 'aeiou' else 'a'} {kind}"
         if "enum" in schema and value not in schema["enum"]:
@@ -1682,4 +1711,8 @@ def validate_arguments(tool: Tool, args: Any) -> str | None:
         if kind == "array" and item_kind:
             if not all(_type_ok(item, item_kind) for item in value):
                 return f"every item of {name} must be {item_kind}"
+    try:
+        tool.request(args)
+    except UnsafePathArgument as exc:
+        return str(exc)
     return None

@@ -353,7 +353,13 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # server issued for it. Not the session cookie (the UI reads the
         # catalogue from /api/mcp/tools) and nothing static. The token opens
         # /mcp only, never /api/*.
-        if path == mcp_auth.mcp_path():
+        # A browser opening /mcp (a bookmark, the old page's address) is not
+        # an MCP client: it takes the normal sign-in path to the SPA, which
+        # sends it on to Settings → MCP.
+        browser_visit = request.method == "GET" and "text/html" in request.headers.get(
+            "accept", ""
+        )
+        if path == mcp_auth.mcp_path() and not browser_visit:
             principal = await run_in_threadpool(oauth.bearer_principal, request)
             if principal is not None:
                 request.state.user = principal
