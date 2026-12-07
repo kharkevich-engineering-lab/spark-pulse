@@ -124,18 +124,40 @@ def cluster_key() -> bytes:
 
 
 def generate_key_file(path: Path | str, *, force: bool = False) -> Path:
-    """Write a fresh key to ``path``, 0600 from creation. Never overwrites."""
+    """Write a fresh key to ``path``, 0600 from creation.
+
+    Without ``force`` the file is created exclusively, so an existing key is
+    never touched (and two racing generators cannot both win). With it the new
+    key is written to a private temporary file in the same directory and
+    renamed over the old one, so a crash leaves one whole key, never half.
+    """
     path = Path(path).expanduser()
-    if path.exists() and not force:
-        raise FileExistsError(
-            f"{path} exists; replacing the cluster key makes every sealed row "
-            "unreadable. Pass --force only if that is what you want."
-        )
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(base64.b64encode(secrets.token_bytes(KEY_BYTES)) + b"\n")
-    os.chmod(path, 0o600)
+    data = base64.b64encode(secrets.token_bytes(KEY_BYTES)) + b"\n"
+    if not force:
+        try:
+            fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            raise FileExistsError(
+                f"{path} exists; replacing the cluster key makes every sealed row "
+                "unreadable. Pass --force only if that is what you want."
+            ) from None
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        return path
+    temp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(str(temp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
     return path
 
 

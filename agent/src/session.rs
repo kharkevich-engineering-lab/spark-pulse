@@ -221,19 +221,19 @@ impl Agent {
                     tracing::warn!(target = %target, "session ended: {error:#}");
                     if let Some(refused) = error.downcast_ref::<NotLeaderRefused>() {
                         // A standby: go where it points, promptly, and keep
-                        // the backoff where it was. An old hint is dropped
-                        // and the next endpoint is tried instead.
+                        // the backoff where it was. A hint that is old, or
+                        // names nothing new to dial, is a failed dial: the
+                        // cursor moves on and the backoff applies.
                         let held = self.executor.epoch();
-                        let mut book = lock(&self.endpoints);
-                        if !book.hint(&refused.hint, &target, held) {
+                        if lock(&self.endpoints).not_leader(&refused.hint, &target, held) {
+                            delay = min;
+                        } else {
                             tracing::warn!(
                                 hint_term = refused.hint.term,
                                 held_term = held,
-                                "dropping a leader hint older than the term this node holds"
+                                "no leader to dial from {target}"
                             );
-                            book.failed();
                         }
-                        delay = min;
                     } else {
                         lock(&self.endpoints).failed();
                     }
@@ -976,7 +976,7 @@ mod tests {
             leader: "leader:1".into(),
             ..Default::default()
         };
-        assert!(lock(&agent.endpoints).hint(&hint, "a:1", 0));
+        assert!(lock(&agent.endpoints).not_leader(&hint, "a:1", 0));
         assert_eq!(
             lock(&agent.identity).meta.control_endpoints,
             Vec::<String>::new()
@@ -987,7 +987,7 @@ mod tests {
         let on_disk = AgentIdentity::load(&dir).unwrap().unwrap();
         assert_eq!(
             on_disk.meta.control_endpoints,
-            vec!["a:1", "b:1", "leader:1", "c:1"]
+            vec!["leader:1", "c:1", "a:1", "b:1"]
         );
 
         // A restart naming one target keeps the whole list, last good first
@@ -996,7 +996,7 @@ mod tests {
         let again = Agent::new(on_disk, "a:1".into(), executor);
         assert_eq!(
             lock(&again.endpoints).order(),
-            vec!["a:1", "b:1", "leader:1", "c:1"]
+            vec!["leader:1", "c:1", "b:1", "a:1"]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

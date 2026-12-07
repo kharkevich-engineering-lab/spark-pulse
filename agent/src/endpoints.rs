@@ -5,20 +5,25 @@
 //! list, as k3s and Nomad agents do, and learns more from the server.
 //!
 //! **Trust, in one place.** The *list* (what is persisted in the identity)
-//! grows only from an mTLS-verified `Welcome`: [`EndpointBook::welcomed`] is
-//! the only way an address enters it besides the operator's own `--control`.
-//! A `NotLeader` frame names an address to *dial*, never to keep:
-//! [`EndpointBook::hint`] holds it in memory until a `Welcome` from that
-//! address succeeds, and drops one whose term is older than the epoch the
-//! agent already holds. A standby's TLS identity is still checked against the
-//! CA like any other.
+//! changes only from an mTLS-verified `Welcome`: [`EndpointBook::welcomed`] is
+//! the only way a learned address enters it. A `NotLeader` frame names an
+//! address to *dial*, never to keep: [`EndpointBook::not_leader`] holds it in
+//! memory until a `Welcome` from that address succeeds, and drops one whose
+//! term is older than the epoch the agent already holds. A standby's TLS
+//! identity is still checked against the CA like any other.
+//!
+//! **Two kinds of entry.** The operator's own `--control` targets are never
+//! dropped. Everything else is *learned*, and each verified `Welcome` replaces
+//! the learned part with the address that sent it plus what it advertised, so a
+//! replica that left the cluster stops being dialled. The cap applies to the
+//! learned part.
 //!
 //! **Order.** The last address that welcomed us, then a hinted leader, then
-//! the list in order, then the operator's original targets. The book is a
-//! plain value with no I/O so the order and the trust rules are unit-tested.
+//! the list in order, then the operator's targets. The book is a plain value
+//! with no I/O so the order and the trust rules are unit-tested.
 
-/// The most addresses the list will hold. A server that sends more is not
-/// believed past this: the list is persisted, and its growth is bounded.
+/// The most learned addresses the list will hold. A server that sends more is
+/// not believed past this: the list is persisted, and its growth is bounded.
 pub const MAX_ENDPOINTS: usize = 32;
 
 /// Split a comma-separated list (`--control a:8110,b:8110`), dropping blanks
@@ -60,33 +65,55 @@ pub struct Hint {
 
 #[derive(Debug, Clone, Default)]
 pub struct EndpointBook {
-    /// What is persisted: stored endpoints, then the operator's, then whatever
-    /// verified `Welcome`s added.
+    /// What is persisted: the learned addresses, then the operator's.
     list: Vec<String>,
-    /// The operator's own `--control`, kept as the last resort.
+    learned: Vec<String>,
+    /// The operator's own `--control`, never dropped.
     original: Vec<String>,
     last_good: Option<String>,
     /// Addresses from a `NotLeader`, dialled but never persisted.
     hinted: Vec<String>,
     cursor: usize,
+    /// A `Welcome` arrived on the current session: if it drops, the next dial
+    /// starts again from the last good address rather than moving on.
+    settled: bool,
 }
 
 impl EndpointBook {
     /// `stored` is what the identity holds; `original` what `--control` said.
-    /// A stored list that is empty (an identity written before the field) is
-    /// simply seeded from `original`.
+    /// Stored addresses the operator did not name are the learned ones.
     pub fn new(stored: &[String], original: Vec<String>) -> Self {
-        let mut list: Vec<String> = Vec::new();
-        for address in stored.iter().chain(original.iter()) {
-            if usable(address) && !list.contains(address) && list.len() < MAX_ENDPOINTS {
-                list.push(address.clone());
-            }
-        }
-        Self {
-            list,
+        let mut book = Self {
             original,
             ..Default::default()
+        };
+        book.learned = book.learn(stored.iter());
+        book.rebuild();
+        book
+    }
+
+    /// The addresses worth keeping as learned: valid, not the operator's, once.
+    fn learn<'a>(&self, from: impl Iterator<Item = &'a String>) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for address in from {
+            if usable(address)
+                && !self.original.contains(address)
+                && !out.contains(address)
+                && out.len() < MAX_ENDPOINTS
+            {
+                out.push(address.clone());
+            }
         }
+        out
+    }
+
+    fn rebuild(&mut self) {
+        self.list = self
+            .learned
+            .iter()
+            .chain(self.original.iter())
+            .cloned()
+            .collect();
     }
 
     /// The persisted list.
@@ -105,8 +132,7 @@ impl EndpointBook {
             .last_good
             .iter()
             .chain(self.hinted.iter())
-            .chain(self.list.iter())
-            .chain(self.original.iter());
+            .chain(self.list.iter());
         for address in candidates {
             if !out.contains(address) {
                 out.push(address.clone());
@@ -125,48 +151,70 @@ impl EndpointBook {
         order[self.cursor % order.len()].clone()
     }
 
-    /// The last attempt did not give a session: try the next one.
+    /// The session ended without serving. One that had been welcomed starts
+    /// over from the last good address; only a dial or handshake that never
+    /// got a `Welcome` moves on to the next endpoint.
     pub fn failed(&mut self) {
-        self.cursor += 1;
+        if self.settled {
+            self.settled = false;
+            self.cursor = 0;
+        } else {
+            self.cursor += 1;
+        }
     }
 
-    /// A standby named the leader. Takes the hint when its term is not older
-    /// than `held_term` (0 means the standby knows none, which is accepted);
-    /// returns whether it did. `from` is the address that sent it: it is not
-    /// the leader, so it stops being the last good one.
-    pub fn hint(&mut self, hint: &Hint, from: &str, held_term: u64) -> bool {
+    /// A standby answered with `NotLeader`. Returns whether there is now a
+    /// leader to dial: false for a hint older than `held_term` (0 means the
+    /// standby knows none, which is accepted) and for one that names nothing
+    /// new to dial. In both cases the cursor moves past `from`, exactly as for
+    /// a failed dial, and the caller keeps its backoff.
+    pub fn not_leader(&mut self, hint: &Hint, from: &str, held_term: u64) -> bool {
+        if self.hint(hint, from, held_term) {
+            return true;
+        }
+        self.failed();
+        false
+    }
+
+    fn hint(&mut self, hint: &Hint, from: &str, held_term: u64) -> bool {
+        self.settled = false;
         if hint.term != 0 && hint.term < held_term {
+            return false;
+        }
+        let mut hinted: Vec<String> = Vec::new();
+        for address in std::iter::once(&hint.leader).chain(hint.endpoints.iter()) {
+            if usable(address) && address != from && !hinted.contains(address) {
+                hinted.push(address.clone());
+            }
+        }
+        hinted.truncate(MAX_ENDPOINTS);
+        if hinted.is_empty() {
             return false;
         }
         if self.last_good.as_deref() == Some(from) {
             self.last_good = None;
         }
-        self.hinted.clear();
-        for address in std::iter::once(&hint.leader).chain(hint.endpoints.iter()) {
-            if usable(address) && address != from && !self.hinted.contains(address) {
-                self.hinted.push(address.clone());
-            }
-        }
-        self.hinted.truncate(MAX_ENDPOINTS);
+        self.hinted = hinted;
         self.cursor = 0;
         true
     }
 
     /// A `Welcome` arrived over mTLS from `from`. It is the leader, so it is
-    /// the last good address, and it and the endpoints the `Welcome` carried
-    /// join the persisted list. Returns whether the list changed (and so
-    /// needs writing).
+    /// the last good address, and the learned part of the list becomes it plus
+    /// what the `Welcome` advertised. Returns whether the list changed.
     pub fn welcomed(&mut self, from: &str, advertised: &[String]) -> bool {
         self.last_good = Some(from.to_string());
         self.hinted.clear();
         self.cursor = 0;
-        let before = self.list.len();
-        for address in std::iter::once(&from.to_string()).chain(advertised.iter()) {
-            if usable(address) && !self.list.contains(address) && self.list.len() < MAX_ENDPOINTS {
-                self.list.push(address.clone());
-            }
-        }
-        self.list.len() != before
+        self.settled = true;
+        let incoming: Vec<String> = std::iter::once(from.to_string())
+            .chain(advertised.iter().cloned())
+            .collect();
+        let learned = self.learn(incoming.iter());
+        let changed = learned != self.learned;
+        self.learned = learned;
+        self.rebuild();
+        changed
     }
 }
 
@@ -176,6 +224,10 @@ mod tests {
 
     fn s(items: &[&str]) -> Vec<String> {
         items.iter().map(|i| i.to_string()).collect()
+    }
+
+    fn nothing() -> Hint {
+        Hint::default()
     }
 
     #[test]
@@ -195,14 +247,16 @@ mod tests {
         assert_eq!(book.attempt(), "a:1");
 
         book.welcomed("b:1", &[]);
-        assert_eq!(book.order(), s(&["b:1", "a:1", "o:1"]));
+        assert_eq!(book.order()[0], "b:1");
 
         let hint = Hint {
             leader: "h:1".into(),
             ..Default::default()
         };
-        assert!(book.hint(&hint, "a:1", 0));
-        assert_eq!(book.order(), s(&["b:1", "h:1", "a:1", "o:1"]));
+        assert!(book.not_leader(&hint, "a:1", 0));
+        let order = book.order();
+        assert_eq!(&order[..2], s(&["b:1", "h:1"]).as_slice());
+        assert_eq!(order.last().unwrap(), "o:1");
     }
 
     #[test]
@@ -217,11 +271,13 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_list_wins_and_the_operators_targets_are_appended() {
+    fn the_operators_targets_are_kept_and_the_rest_is_learned() {
         let book = EndpointBook::new(&s(&["a:1"]), s(&["b:1", "a:1"]));
-        assert_eq!(book.list(), s(&["a:1", "b:1"]).as_slice());
+        assert_eq!(book.list(), s(&["b:1", "a:1"]).as_slice());
         let seeded = EndpointBook::new(&[], s(&["x:1"]));
         assert_eq!(seeded.list(), s(&["x:1"]).as_slice());
+        let stored = EndpointBook::new(&s(&["old:1", "x:1"]), s(&["x:1"]));
+        assert_eq!(stored.list(), s(&["old:1", "x:1"]).as_slice());
     }
 
     #[test]
@@ -232,7 +288,7 @@ mod tests {
             endpoints: s(&["m:1"]),
             term: 5,
         };
-        assert!(book.hint(&hint, "a:1", 5));
+        assert!(book.not_leader(&hint, "a:1", 5));
         assert_eq!(book.attempt(), "l:1");
         assert_eq!(book.list(), s(&["a:1"]).as_slice(), "not persisted");
 
@@ -242,22 +298,22 @@ mod tests {
 
         // Only a Welcome from it does.
         assert!(book.welcomed("l:1", &s(&["a:1", "z:1"])));
-        assert_eq!(book.list(), s(&["a:1", "l:1", "z:1"]).as_slice());
+        assert_eq!(book.list(), s(&["l:1", "z:1", "a:1"]).as_slice());
         assert_eq!(book.last_good(), Some("l:1"));
     }
 
     #[test]
-    fn a_hint_older_than_the_held_term_is_dropped() {
-        let mut book = EndpointBook::new(&s(&["a:1"]), vec![]);
+    fn a_hint_older_than_the_held_term_is_dropped_and_moves_on() {
+        let mut book = EndpointBook::new(&[], s(&["a:1", "b:1"]));
         let old = Hint {
             leader: "l:1".into(),
             term: 3,
             ..Default::default()
         };
-        assert!(!book.hint(&old, "a:1", 4));
-        assert_eq!(book.order(), s(&["a:1"]));
+        assert!(!book.not_leader(&old, "a:1", 4));
+        assert_eq!(book.attempt(), "b:1", "the cursor moved past the sender");
         // Equal is current; zero is "the standby knows no term".
-        assert!(book.hint(
+        assert!(book.not_leader(
             &Hint {
                 term: 4,
                 ..old.clone()
@@ -265,35 +321,31 @@ mod tests {
             "a:1",
             4
         ));
-        assert!(book.hint(&Hint { term: 0, ..old }, "a:1", 4));
+        assert!(book.not_leader(&Hint { term: 0, ..old }, "a:1", 4));
     }
 
     #[test]
-    fn the_standby_that_sent_a_hint_is_no_longer_the_last_good() {
-        let mut book = EndpointBook::new(&s(&["a:1", "b:1"]), vec![]);
-        book.welcomed("a:1", &[]);
-        book.hint(
-            &Hint {
-                leader: "b:1".into(),
-                ..Default::default()
-            },
-            "a:1",
-            0,
-        );
-        assert_eq!(book.last_good(), None);
-        assert_eq!(book.attempt(), "b:1");
+    fn a_welcome_replaces_the_learned_part_and_never_the_operators() {
+        let mut book = EndpointBook::new(&s(&["gone:1", "b:1"]), s(&["op:1"]));
+        assert!(book.welcomed("b:1", &s(&["c:1"])));
+        assert_eq!(book.list(), s(&["b:1", "c:1", "op:1"]).as_slice());
+        // A Welcome that advertises nothing leaves only the sender and the
+        // operator's own.
+        assert!(book.welcomed("c:1", &[]));
+        assert_eq!(book.list(), s(&["c:1", "op:1"]).as_slice());
+        assert!(!book.welcomed("c:1", &[]));
     }
 
     #[test]
-    fn what_a_server_sends_is_validated_and_bounded() {
-        let mut book = EndpointBook::new(&s(&["a:1"]), vec![]);
+    fn what_a_server_sends_is_validated_and_the_learned_part_bounded() {
+        let mut book = EndpointBook::new(&[], s(&["op:1", "op:2"]));
         let mut many: Vec<String> = (0..100).map(|i| format!("h{i}:1")).collect();
         many.push("not an address".into());
         book.welcomed("a:1", &many);
-        assert_eq!(book.list().len(), MAX_ENDPOINTS);
+        assert_eq!(book.list().len(), MAX_ENDPOINTS + 2);
+        assert!(book.list().contains(&"op:2".to_string()));
         assert!(!book.list().iter().any(|e| e.contains(' ')));
-        // Nothing new: nothing to write.
-        assert!(!book.welcomed("a:1", &[]));
+        assert!(!book.welcomed("a:1", &many));
     }
 
     #[test]
@@ -304,5 +356,72 @@ mod tests {
             book.failed();
         }
         assert!(!book.welcomed("only:1", &[]));
+    }
+
+    #[test]
+    fn a_hint_that_names_nothing_to_dial_is_a_failed_dial() {
+        let mut book = EndpointBook::new(&[], s(&["a:1", "b:1"]));
+        // The standby names itself, or nobody.
+        assert!(!book.not_leader(&nothing(), "a:1", 0));
+        assert_eq!(book.attempt(), "b:1");
+        let only_self = Hint {
+            leader: "b:1".into(),
+            ..Default::default()
+        };
+        assert!(!book.not_leader(&only_self, "b:1", 0));
+        assert_eq!(book.attempt(), "a:1", "two standbys alternate");
+    }
+
+    #[test]
+    fn two_standbys_alternate_until_one_leads() {
+        let mut book = EndpointBook::new(&[], s(&["a:1", "b:1"]));
+        let mut dialled = Vec::new();
+        let mut backed_off = 0;
+        for _ in 0..4 {
+            let target = book.attempt();
+            dialled.push(target.clone());
+            // Both are standbys that know no leader.
+            if !book.not_leader(&nothing(), &target, 0) {
+                backed_off += 1; // the caller does not reset its backoff
+            }
+        }
+        assert_eq!(dialled, s(&["a:1", "b:1", "a:1", "b:1"]));
+        assert_eq!(backed_off, 4);
+        // b now leads.
+        assert_eq!(book.attempt(), "a:1");
+        book.failed();
+        assert_eq!(book.attempt(), "b:1");
+        book.welcomed("b:1", &[]);
+        assert_eq!(book.attempt(), "b:1");
+    }
+
+    #[test]
+    fn a_session_that_was_welcomed_restarts_from_the_last_good() {
+        let mut book = EndpointBook::new(&[], s(&["a:1", "b:1", "c:1"]));
+        book.failed(); // a: dial failed
+        assert_eq!(book.attempt(), "b:1");
+        book.welcomed("b:1", &[]);
+        // The session served, then dropped: b again, not c.
+        book.failed();
+        assert_eq!(book.attempt(), "b:1");
+        // A dial that then never gets a Welcome moves on.
+        book.failed();
+        assert_ne!(book.attempt(), "b:1");
+    }
+
+    #[test]
+    fn the_standby_that_sent_a_hint_is_no_longer_the_last_good() {
+        let mut book = EndpointBook::new(&[], s(&["a:1", "b:1"]));
+        book.welcomed("a:1", &[]);
+        book.not_leader(
+            &Hint {
+                leader: "b:1".into(),
+                ..Default::default()
+            },
+            "a:1",
+            0,
+        );
+        assert_eq!(book.last_good(), None);
+        assert_eq!(book.attempt(), "b:1");
     }
 }

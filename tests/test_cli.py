@@ -978,6 +978,7 @@ def test_cluster_adopt_ca_imports_once(runner, tmp_path, monkeypatch):
 
     key = cluster.generate_key_file(tmp_path / "cluster.key")
     monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(key))
+    monkeypatch.setattr(cluster, "ha_mode", lambda: True)
     ident.CertificateAuthority.load_or_create(tmp_path / "agent" / "ca")
     args = ["cluster", "adopt-ca", "--directory", str(tmp_path / "agent")]
     first = runner.invoke(main, args)
@@ -997,8 +998,32 @@ def test_cluster_adopt_ca_needs_a_key_and_a_ca(runner, tmp_path, monkeypatch):
     assert cluster.CLUSTER_KEY_FILE_ENV in result.output
     key = cluster.generate_key_file(tmp_path / "cluster.key")
     monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(key))
+    monkeypatch.setattr(cluster, "ha_mode", lambda: True)
     result = runner.invoke(
         main, ["cluster", "adopt-ca", "--directory", str(tmp_path / "none")]
     )
     assert result.exit_code == 1
     assert "no CA" in result.output
+
+
+def test_cluster_adopt_ca_refuses_outside_ha_mode_and_names_the_database(
+    runner, tmp_path, monkeypatch
+):
+    from spark_pulse import cluster
+    from spark_pulse.agent import ca_store
+    from spark_pulse.agent import identity as ident
+
+    key = cluster.generate_key_file(tmp_path / "cluster.key")
+    monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(key))
+    ident.CertificateAuthority.load_or_create(tmp_path / "agent" / "ca")
+    result = runner.invoke(
+        main, ["cluster", "adopt-ca", "--directory", str(tmp_path / "agent")]
+    )
+    assert result.exit_code == 1
+    assert "not a PostgreSQL database" in result.output
+    assert "sqlite" in result.output
+    assert ca_store.CaRow.__tablename__  # nothing was written (below)
+    from spark_pulse import db
+
+    with db.session_scope() as session:
+        assert session.query(ca_store.CaRow).count() == 0

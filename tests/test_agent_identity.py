@@ -867,6 +867,7 @@ def test_two_stores_over_one_database_share_one_ca(tmp_path, cluster_key):
     # issuance is recorded sealed.
     pair = ident.build_csr()
     issued = a.issue_node_certificate(pair.csr_pem, "node-1")
+    a.record(issued, "node-1")
     cert = x509.load_pem_x509_certificate(issued.certificate_pem)
     cert.verify_directly_issued_by(x509.load_pem_x509_certificate(b.trust_bundle_pem))
     assert _rows(ca_store.IssuedCertificateRow) == 1
@@ -975,3 +976,48 @@ def test_a_database_holding_a_ca_without_a_key_is_refused(
     monkeypatch.setattr(ca_store, "_postgres", lambda: True)
     with pytest.raises(cluster.ClusterKeyMissing):
         ca_store.store_for(tmp_path / "ca")
+
+
+def test_issuing_does_not_record_and_recording_is_its_own_step(tmp_path, cluster_key):
+    from spark_pulse.agent import ca_store
+
+    ca = ca_store.DbStore().load_or_create()
+    pair = ident.build_csr()
+    issued = ca.issue_node_certificate(pair.csr_pem, "node-1")
+    assert _rows(ca_store.IssuedCertificateRow) == 0
+    ca.record(issued, "node-1")
+    assert _rows(ca_store.IssuedCertificateRow) == 1
+
+
+def test_issuance_rows_past_expiry_and_retention_are_pruned_on_write(
+    tmp_path, cluster_key
+):
+    from spark_pulse import db
+    from spark_pulse.agent import ca_store
+
+    ca = ca_store.DbStore().load_or_create()
+    pair = ident.build_csr()
+    old = ca.issue_node_certificate(pair.csr_pem, "old")
+    ca.record(old, "old")
+    with db.session_scope() as session:
+        row = session.query(ca_store.IssuedCertificateRow).one()
+        row.not_after = 1.0  # long expired
+    fresh = ca.issue_node_certificate(pair.csr_pem, "new")
+    ca.record(fresh, "new")
+    with db.session_scope() as session:
+        assert [r.node_id for r in session.query(ca_store.IssuedCertificateRow)] == [
+            "new"
+        ]
+
+
+def test_forcing_a_new_key_replaces_it_atomically_and_leaves_no_temp(tmp_path):
+    import os
+
+    from spark_pulse import cluster
+
+    path = cluster.generate_key_file(tmp_path / "k")
+    before = path.read_text()
+    cluster.generate_key_file(path, force=True)
+    assert path.read_text() != before
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert os.listdir(tmp_path) == ["k"]

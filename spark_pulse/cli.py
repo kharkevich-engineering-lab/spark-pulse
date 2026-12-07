@@ -775,6 +775,19 @@ def cluster_adopt_ca(directory):
     base = directory or default_identity_dir()
     try:
         cluster_mod.cluster_key()
+        if not cluster_mod.ha_mode():
+            from sqlalchemy.engine import make_url
+
+            from spark_pulse import db
+
+            target = make_url(db.database_url()).render_as_string(hide_password=True)
+            click.echo(
+                f"Refusing to adopt: this would write the CA into {target}, which "
+                "is not a PostgreSQL database. Point SPARK_PULSE_DATABASE_URL at "
+                "the shared PostgreSQL first.",
+                err=True,
+            )
+            sys.exit(1)
         adopted = ca_store.adopt_file_ca(base / "ca")
     except (cluster_mod.ClusterKeyError, ca_store.AdoptRefused) as exc:
         click.echo(str(exc), err=True)

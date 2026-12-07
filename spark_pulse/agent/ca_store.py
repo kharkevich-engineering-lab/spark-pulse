@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Protocol
 
 from cryptography import x509
-from sqlalchemy import Float, String, Text
+from sqlalchemy import Float, String, Text, delete
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -60,6 +60,11 @@ __all__ = [
 ADOPTED_KEY = "cluster.ca_adopted"
 _CA_ROW = "ca"
 _PURPOSE = "ca-seal"
+
+#: How long an issuance row is kept after its certificate expired. The rows are
+#: an audit trail, not something anything reads on a hot path, so they are
+#: pruned on write rather than growing for the life of the cluster.
+ISSUED_RETENTION_SECONDS = 30 * 86400
 
 
 class CaRow(db.Base):
@@ -200,6 +205,12 @@ class DbStore:
         )
         sealed = cluster.seal(_PURPOSE, meta.encode(), serial.encode(), key=self.key)
         with db.session_scope() as session:
+            session.execute(
+                delete(IssuedCertificateRow).where(
+                    IssuedCertificateRow.not_after
+                    < time.time() - ISSUED_RETENTION_SECONDS
+                )
+            )
             session.add(
                 IssuedCertificateRow(
                     serial=serial,

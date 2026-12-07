@@ -412,8 +412,8 @@ class CertificateAuthority:
         """The CA key as PEM, for a store that seals it. Never log or send it."""
         return _key_pem(self._key)
 
-    #: Called with ``(issued, node_id)`` for every node certificate signed, so a
-    #: store can keep the issuance record beside the CA (#283).
+    #: Called by :meth:`record` with ``(issued, node_id)`` for every node
+    #: certificate signed, so a store can keep the issuance beside the CA (#283).
     recorder = None
 
     # ── The bundle ───────────────────────────────────────────────────────
@@ -494,15 +494,21 @@ class CertificateAuthority:
         cannot stand up something the other agents will talk to.
         """
         csr = x509.load_pem_x509_csr(csr_pem)
-        issued = self._sign(
+        return self._sign(
             csr,
             node_spiffe_id(node_id),
             lifetime_days or NODE_CERT_LIFETIME_DAYS,
             server=False,
         )
+
+    def record(self, issued: IssuedCertificate, node_id: str) -> None:
+        """Keep the issuance beside the CA, when the store keeps one.
+
+        A step of its own, after signing: a database failure here is not a bad
+        CSR and must not be reported or cleaned up as one.
+        """
         if self.recorder is not None:
             self.recorder(issued, node_id)
-        return issued
 
     def issue_server_certificate(
         self,

@@ -1013,3 +1013,85 @@ async def test_enroll_and_renew_against_a_standby_answer_not_leader(
         assert caught.value.details() == NOT_LEADER_DETAIL
     finally:
         await standby.stop(grace=0)
+
+
+async def test_a_standby_authenticates_the_hello_before_saying_not_leader(
+    agent_server, join_agent, tmp_path
+):
+    from spark_pulse.agent.leadership import NotLeaderInfo
+
+    node = await join_agent("spark-a", connect=False, claim_node_id="someone-else")
+    standby = await _standby(
+        agent_server, tmp_path, lambda: NotLeaderInfo(leader="x:1", term=1)
+    )
+    try:
+        node.endpoints = [standby.session_target()]
+        with pytest.raises(grpc.aio.AioRpcError) as caught:
+            await node.connect()
+        assert caught.value.code() is grpc.StatusCode.PERMISSION_DENIED
+        assert node.hints == []
+    finally:
+        await standby.stop(grace=0)
+
+
+async def test_a_standby_refuses_a_denied_node_instead_of_hinting(
+    agent_server, join_agent, tmp_path
+):
+    from spark_pulse.agent.leadership import NotLeaderInfo
+
+    node = await join_agent("spark-a", connect=False)
+    agent_server.ledger.deny(node.node_id, "test")
+    standby = await _standby(
+        agent_server, tmp_path, lambda: NotLeaderInfo(leader="x:1", term=1)
+    )
+    try:
+        node.endpoints = [standby.session_target()]
+        with pytest.raises(grpc.aio.AioRpcError) as caught:
+            await node.connect()
+        assert caught.value.code() is grpc.StatusCode.PERMISSION_DENIED
+    finally:
+        await standby.stop(grace=0)
+
+
+async def test_a_database_failure_recording_an_issuance_is_not_a_bad_csr(
+    agent_server, agent_node, monkeypatch
+):
+    from spark_pulse.agent import servicer
+
+    monkeypatch.setattr(servicer, "RECORD_BACKOFF", 0)
+
+    def broken(issued, node_id):
+        raise RuntimeError("database is down")
+
+    agent_server.ca.recorder = broken
+    identity = agent_node.identity
+    creds = grpc.ssl_channel_credentials(
+        root_certificates=identity.trust_bundle_pem,
+        private_key=identity.key_pem,
+        certificate_chain=identity.certificate_pem,
+    )
+    pair = ident.build_csr()
+    async with grpc.aio.secure_channel(agent_server.session_target(), creds) as channel:
+        with pytest.raises(grpc.aio.AioRpcError) as caught:
+            await pb_grpc.EnrollmentStub(channel).Renew(
+                pb.RenewRequest(csr_pem=pair.csr_pem)
+            )
+    assert caught.value.code() is grpc.StatusCode.UNAVAILABLE
+    assert "bad CSR" not in caught.value.details()
+
+    # Enrolment: the same refusal, and the node stays in the ledger.
+    node_id = "enrol-me"
+    token = agent_server.mint_token("spark-new", node_id=node_id)
+    creds = grpc.ssl_channel_credentials(
+        root_certificates=agent_server.trust_bundle_pem
+    )
+    async with grpc.aio.secure_channel(
+        agent_server.enrollment_target(), creds
+    ) as channel:
+        with pytest.raises(grpc.aio.AioRpcError) as caught:
+            await pb_grpc.EnrollmentStub(channel).Enroll(
+                pb.EnrollRequest(token=token, csr_pem=pair.csr_pem)
+            )
+    assert caught.value.code() is grpc.StatusCode.UNAVAILABLE
+    assert "bad CSR" not in caught.value.details()
+    assert agent_server.ledger.get(node_id) is not None
