@@ -1696,7 +1696,7 @@ export interface FabricApplyResponse {
 export type HelperUnitState = "RUNNING" | "STOPPED" | "ABSENT" | "INCOMPATIBLE" | "REFUSED" | "UNKNOWN";
 
 export interface HelperUnit {
-  unit: "SERVE" | "ACTIONS";
+  unit: "SERVE" | "ACTIONS" | "CACHES";
   state: HelperUnitState;
   version: string;
   binary_sha256: string;

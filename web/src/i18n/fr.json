@@ -1522,7 +1522,8 @@
     "title": "Assistant privilégié",
     "unit": {
       "serve": "Serve · lectures et événements",
-      "actions": "Actions · changements root"
+      "actions": "Actions · changements root",
+      "caches": "Caches · propriété des caches"
     },
     "state": {
       "running": "En marche",
@@ -1534,7 +1535,8 @@
     },
     "loses": {
       "serve": "Sans lui, ce nœud renonce aux événements eBPF et aux lectures privilégiées derrière les contrôles de mémoire et de noyau.",
-      "actions": "Sans lui, ce nœud renonce à la compaction mémoire par l'assistant et aux réparations root."
+      "actions": "Sans lui, ce nœud renonce à la compaction mémoire par l'assistant et aux réparations root.",
+      "caches": "Sans lui, ce nœud ne peut pas rendre les caches des moteurs à l'opérateur par l'assistant."
     },
     "installHere": "Lancez ceci sur le nœud de contrôle pour l'installer.",
     "installJoined": "Relancez la commande join du nœud avec --helper pour l'installer.",
