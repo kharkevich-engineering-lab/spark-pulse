@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -186,7 +187,9 @@ def _not_leader_response(exc: Exception) -> JSONResponse:
     )
 
 
-async def _acquire_before_runtime(lease: leadership.Leadership) -> None:
+async def _acquire_before_runtime(
+    lease: leadership.Leadership, stop: threading.Event | None = None
+) -> None:
     """HA start-up: acquire or stand by, and wait until the stores are readable.
 
     Readable means this process migrated them (it won the lease and its
@@ -203,6 +206,8 @@ async def _acquire_before_runtime(lease: leadership.Leadership) -> None:
         announced_error = ""
         announced_older = False
         while True:
+            if stop is not None and stop.is_set():
+                return  # shut down while waiting: give up cleanly
             if lease.wait_prepared(1.0):
                 return
             stored, required = db.schema_status()
@@ -444,9 +449,11 @@ async def lifespan(app: FastAPI):
         # enrolment ledger and the CA. After an upgrade the winner migrates
         # first; a replica on an older schema waits without touching a store
         # the new code cannot yet read.
+        acquiring = threading.Event()
         try:
-            await _acquire_before_runtime(lease)
+            await _acquire_before_runtime(lease, acquiring)
         except BaseException as e:
+            acquiring.set()  # the waiting thread stops with us
             print(f"FATAL: {e}")
             try:
                 await asyncio.to_thread(lease.stop)

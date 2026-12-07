@@ -292,6 +292,13 @@ class AgentHub:
         else:
             new = control_state.next_term(floor, base=base)
         with self._term_lock:
+            # Another caller may have raised the term while this one asked the
+            # database: if what it reached already covers the floor, or this
+            # node's one raise is spent, there is nothing left to apply.
+            if floor <= self.epoch:
+                return self.epoch
+            if node_id and node_id in self._term_raisers:
+                return self.epoch
             self.epoch = max(self.epoch, new)
             if node_id:
                 self._term_raisers.add(node_id)

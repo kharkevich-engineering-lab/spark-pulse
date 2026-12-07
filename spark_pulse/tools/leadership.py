@@ -76,7 +76,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from spark_pulse import cluster, db
-from spark_pulse.agent.leadership import NotLeaderInfo
+from spark_pulse.agent.leadership import LeadershipError, NotLeaderInfo
 from spark_pulse.db import Base
 
 logger = logging.getLogger(__name__)
@@ -86,6 +86,7 @@ __all__ = [
     "ControlLease",
     "LeaseHeldElsewhere",
     "Leadership",
+    "LeadershipError",
     "NotLeader",
     "WriteContended",
     "current",
@@ -115,7 +116,7 @@ GAIN_RETRY_SECONDS = 30.0
 _EPOCH_JULIAN = 2440587.5
 
 
-class NotLeader(RuntimeError):
+class NotLeader(LeadershipError):
     """This process does not hold the lease, so it may not write a run record."""
 
 
@@ -123,7 +124,7 @@ class NotLeader(RuntimeError):
 WRITER_LOCK_TIMEOUT_MS = 1000
 
 
-class WriteContended(RuntimeError):
+class WriteContended(LeadershipError):
     """A fenced write could not get the lease row's share lock in time. Only
     that write fails (and may be retried); it says nothing about leadership."""
 
@@ -334,6 +335,7 @@ class Leadership:
         self._bump = False
         self._unleased = False
         self._autorun = False
+        self._stopped = False
         self._last_error: BaseException | None = None
         self._prepared = threading.Event()
         #: Set once a gain's post-acquire work (settle steps, loops) is done.
@@ -454,13 +456,17 @@ class Leadership:
 
     # ── The lease statements ─────────────────────────────────────────────
 
-    def _attempt(self) -> _Attempt:
-        """Renew, else take over, else insert: one transaction, DB clock."""
+    def _attempt(self, window: float | None = None) -> _Attempt:
+        """Renew, else take over, else insert: one transaction, DB clock.
+
+        ``window`` is the time this attempt may spend (default: the self-fence
+        window); its statement and lock timeouts are half of it."""
         floor = literal(self._floor, BigInteger)
         try:
             with db.session_scope() as session:
                 for statement in _timeout_statements(
-                    session.get_bind().dialect.name, self.fence_after
+                    session.get_bind().dialect.name,
+                    self.fence_after if window is None else window,
                 ):
                     session.execute(text(statement))
                 now = _db_now(session)
@@ -529,14 +535,19 @@ class Leadership:
         not a partition, so it is not a reason to wait a whole interval; the
         self-fence clock is unchanged, because an unconfirmed lease is
         unconfirmed whatever the reason."""
-        for _ in range(2):
-            try:
-                return self._attempt()
-            except Exception as exc:
-                if "lock timeout" not in str(exc).lower():
-                    raise
-                logger.info("the lease renew waited on a lock; retrying: %s", exc)
-        return self._attempt()
+        started = self._clock()
+        try:
+            return self._attempt()
+        except Exception as exc:
+            if "lock timeout" not in str(exc).lower():
+                raise
+            # One retry, inside what is left below the self-fence window: the
+            # first attempt may have spent half of it already.
+            remaining = self.fence_after - (self._clock() - started)
+            if remaining < self.fence_after * 0.2:
+                raise
+            logger.info("the lease renew waited on a lock; retrying: %s", exc)
+            return self._attempt(window=remaining * 0.8)
 
     def _read_only(self) -> _Attempt:
         with db.session_scope() as session:
@@ -821,6 +832,7 @@ class Leadership:
         this process runs *without* the lease, as it did before there was one.
         """
         self._autorun = True
+        self._stopped = False
         deadline = self._clock() + wait_for_holder
         while True:
             try:
@@ -866,7 +878,7 @@ class Leadership:
 
     def _ensure_thread(self) -> None:
         with self._lock:
-            if self._thread is not None:
+            if self._thread is not None or self._stopped:
                 return
             self._stop.clear()
             self._thread = threading.Thread(
@@ -952,6 +964,7 @@ class Leadership:
 
     def stop(self, *, release: bool = True) -> None:
         """Stop renewing, stop the loops and give the lease up."""
+        self._stopped = True  # nothing restarts the renew thread after this
         self._stop.set()
         thread, self._thread = self._thread, None
         if thread is not None and thread is not threading.current_thread():
@@ -1004,6 +1017,11 @@ class Leadership:
                     "retry the write"
                 ) from exc
             raise
+        if session.get_bind().dialect.name == "postgresql":
+            # The short timeout covered the share lock only: the writer's own
+            # flush and commit (which may wait on a row another transaction
+            # holds) keep the connection's setting.
+            session.execute(text("SET LOCAL lock_timeout = DEFAULT"))
         if row is not None and row[0] == self.holder and row[2]:
             # Still us. One compare-and-set on the term this process knows: only
             # the writer that actually raised it registers the notification,

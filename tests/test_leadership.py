@@ -901,7 +901,7 @@ def test_a_lock_timeout_on_a_renew_is_retried_at_once(monkeypatch):
     real = a._attempt
     attempts: list[int] = []
 
-    def flaky():
+    def flaky(*_a, **_k):
         attempts.append(1)
         if len(attempts) == 1:
             raise OperationalError(
@@ -1162,3 +1162,74 @@ def test_a_refused_raise_leaves_the_hub_unchanged():
     with pytest.raises(NotLeader):
         hub.raise_term(5, "n1")
     assert hub.epoch == 1 and hub._term_raisers == set()
+
+
+# ── Review round 8 ───────────────────────────────────────────────────────────
+
+
+def test_a_lock_timeout_is_retried_at_most_once_and_inside_the_budget(monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    clock = Clock()
+    a = lease("a:1:aa", clock=clock)
+    a.tick()
+    attempts: list[object] = []
+
+    def always(window=None):
+        attempts.append(window)
+        clock.now += 9.0  # the first attempt spent most of the 10 s window
+        raise OperationalError("UPDATE", {}, Exception("lock timeout"))
+
+    monkeypatch.setattr(a, "_attempt", always)
+    with pytest.raises(OperationalError):
+        a._attempt_retrying()
+    assert len(attempts) == 1  # too little left: no retry
+
+    attempts.clear()
+    clock.now = 0.0
+
+    def cheap(window=None):
+        attempts.append(window)
+        clock.now += 0.1
+        raise OperationalError("UPDATE", {}, Exception("lock timeout"))
+
+    monkeypatch.setattr(a, "_attempt", cheap)
+    with pytest.raises(OperationalError):
+        a._attempt_retrying()
+    assert len(attempts) == 2
+    assert attempts[1] is not None and attempts[1] < a.fence_after
+
+
+def test_a_stopped_lease_never_restarts_its_renew_thread():
+    a = lease("a:1:aa")
+    a.start()
+    a.stop()
+    a._ensure_thread()
+    assert a._thread is None
+
+
+def test_two_concurrent_raises_with_one_floor_apply_once():
+    from spark_pulse.agent.hub import AgentHub
+
+    gate = threading.Barrier(2)
+    sources: list[int] = []
+
+    def source(floor):
+        sources.append(floor)
+        gate.wait(5)  # both callers are past the first look
+        return floor + 1
+
+    hub = AgentHub(cluster_id="c", epoch=1, term_source=source)
+    results: list[int] = []
+
+    def raise_it():
+        results.append(hub.raise_term(5, "n1"))
+
+    threads = [threading.Thread(target=raise_it) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert results == [6, 6]
+    assert hub.epoch == 6
+    assert hub._term_raisers == {"n1"}

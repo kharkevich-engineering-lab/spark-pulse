@@ -2099,6 +2099,33 @@ class TestTeardownDoesNotStrandAContainer:
             "deleted — the exact strand the lifecycle lock exists to prevent"
         )
 
+    def test_a_deposed_leaders_deploy_thread_stops_without_writing_an_error(
+        self, native, docker, records
+    ):
+        """NotLeader out of the background start ends the thread: it neither
+        writes an error over a record it no longer owns nor carries on."""
+        from spark_pulse.tools import leadership
+        from spark_pulse.tools.backends.docker import state
+
+        image_ref = native.plan("qwen3-8b").container.image
+        _forget_image(docker, image_ref)
+
+        def _deposed(*_a, **_k):
+            raise leadership.NotLeader("the lease no longer names this process")
+
+        with _one_service(docker):
+            with patch.object(docker, "pull_image", side_effect=_deposed):
+                with patch.object(state, "_record_error") as record_error:
+                    record = native.create_deployment("qwen3-8b")
+                    dep_id = record["id"]
+                    assert self._wait_until(
+                        lambda: not any(
+                            t.name == f"native-deploy-{dep_id}"
+                            for t in threading.enumerate()
+                        )
+                    ), "the deploy thread did not stop"
+        record_error.assert_not_called()
+
     def test_watch_does_not_overwrite_a_stopped_status(self, native, docker, records):
         """A readiness timeout after a deliberate stop is not a crash.
 

@@ -16,6 +16,7 @@ RECORD = {"id": "run-1", "status": "stopped", "runtime": "native"}
 
 
 def lease(holder: str, **kw) -> Leadership:
+    kw.setdefault("background_gain", False)
     return Leadership(holder=holder, url="https://x.example", ha=True, **kw)
 
 
@@ -191,3 +192,37 @@ def test_renewals_keep_succeeding_under_many_fenced_writers(ha_env):
         a.stop()
     assert not errors
     assert renewals > 20
+
+
+def test_a_writer_waiting_longer_than_the_fence_lock_timeout_still_succeeds(ha_env):
+    """The 1 s lock_timeout covers the lease share lock only, not the flush."""
+    a = lease("a:1:aa")
+    a.tick()
+    leadership.install(a)
+    deployment_records.upsert(dict(RECORD))
+    holding = threading.Event()
+
+    def hold_row() -> None:
+        with db.session_scope() as session:
+            row = session.get(deployment_records.DeploymentRow, "run-1")
+            session.execute(
+                deployment_records.DeploymentRow.__table__.update()
+                .where(deployment_records.DeploymentRow.id == "run-1")
+                .values(runtime="native")
+            )
+            assert row is not None
+            holding.set()
+            time.sleep(2.0)
+
+    thread = threading.Thread(target=hold_row)
+    thread.start()
+    try:
+        assert holding.wait(5)
+        started = time.monotonic()
+        deployment_records.upsert({**RECORD, "status": "running"})
+        assert time.monotonic() - started > 1.0
+    finally:
+        thread.join()
+        leadership.uninstall(a)
+        a.stop()
+    assert deployment_records.get("run-1")["status"] == "running"

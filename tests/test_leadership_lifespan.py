@@ -531,7 +531,7 @@ def test_a_single_process_recovers_only_after_the_runtime_is_up(monkeypatch):
 def test_a_failed_ha_acquire_releases_and_uninstalls(ha, monkeypatch):
     from spark_pulse import app as app_module
 
-    async def boom(lease):
+    async def boom(lease, *_args):
         raise RuntimeError("acquire failed")
 
     monkeypatch.setattr(app_module, "_acquire_before_runtime", boom)
@@ -570,3 +570,38 @@ def test_the_reconciler_survives_a_busy_lease_row(monkeypatch):
     finally:
         reconciler.stop()
     assert len(calls) >= 2
+
+
+def test_a_replica_waiting_on_a_newer_schema_exits_promptly_on_shutdown(
+    ha, monkeypatch
+):
+    import asyncio
+    import threading
+
+    from spark_pulse import app as app_module
+
+    monkeypatch.setattr(db, "schema_status", lambda: (1, 2))
+    lease = leadership.Leadership(
+        holder="a:1:aa", ha=True, background_gain=False, prepare=lambda t: None
+    )
+    # Another replica leads, so this one only stands by and waits.
+    other = leadership.Leadership(holder="b:2:bb", ha=True, background_gain=False)
+    other.tick()
+    stop = threading.Event()
+
+    async def run():
+        task = asyncio.create_task(app_module._acquire_before_runtime(lease, stop))
+        await asyncio.sleep(1.2)
+        waiting = not task.done()
+        stop.set()
+        started = time.monotonic()
+        await asyncio.wait_for(task, 5)
+        return waiting, time.monotonic() - started
+
+    try:
+        waiting, took = asyncio.run(run())
+    finally:
+        lease.stop()
+        other.stop()
+    assert waiting
+    assert took < 3.0

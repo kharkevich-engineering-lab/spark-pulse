@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Callable, Sequence
 
 __all__ = [
+    "LeadershipError",
     "NotLeaderInfo",
     "LeaderCheck",
     "EndpointsSource",
@@ -26,6 +27,13 @@ __all__ = [
     "REFUNDED_METADATA",
     "trailing_metadata",
 ]
+
+
+class LeadershipError(RuntimeError):
+    """Base of what the lease refuses a write with: ``NotLeader`` (this process
+    is not the leader) and ``WriteContended`` (the lease row was busy). A
+    background writer re-raises it out of a broad ``except`` rather than
+    carrying on as though its write had landed."""
 
 
 @dataclass(frozen=True)
