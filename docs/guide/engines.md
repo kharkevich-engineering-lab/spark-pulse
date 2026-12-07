@@ -41,6 +41,8 @@ capabilities: {solo: true, serves: [image]}
 
 The rule is the simplest one: a spec that lists `serves` claims **exactly** those kinds, in place of its renderer's, and a spec that lists nothing claims what its renderer does — which is every spec written before the field. So the engine above serves pictures and refuses a chat recipe, with the reason. A claim is a statement that the kind has been launched from this image, and the spec's `verified` is where that run is recorded; nothing is rendered because of it, so `serve` and `runtime.extra_args` have to be the whole launch. `extra_args` exists for a server that wants its model first: the fixed flags cannot ride in `serve`, which comes before the model, so the spec-driven renderer puts them after the model and the mapped params.
 
+That renderer also starts the engine in the spec's `runtime.workdir` when it names one, as a `cd` line of the launch script. An image somebody else built keeps its files where its publisher put them, the engine runs as the operator rather than as root, and a server that writes beside itself is refused there; SGLang Diffusion's `outputs/` is why its spec says `workdir: /tmp`. The engines with a renderer of their own are launched where they always were. `GET /api/engines` reports `capabilities.serves` as what each engine serves, whoever made the claim: the spec's kinds when it lists any, the renderer's otherwise.
+
 ## Spanning nodes
 
 `multi_node.style` says *how* an engine crosses machines, and each style is a different shape:

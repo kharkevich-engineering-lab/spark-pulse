@@ -208,7 +208,7 @@
       "node": "",
       "rank": 0,
       "rpc_endpoints": [],
-      "script": "#!/usr/bin/env bash\nset -euo pipefail\n\nexport GLOO_SOCKET_IFNAME=\"lo\"\nexport HF_HUB_OFFLINE=\"1\"\n\nvllm serve black-forest-labs/FLUX.2-klein-4B --host 0.0.0.0 --port 8000 --omni --log-stats --served-model-name flux2-klein\n"
+      "script": "#!/usr/bin/env bash\nset -euo pipefail\n\nexport GLOO_SOCKET_IFNAME=\"lo\"\nexport HF_HUB_OFFLINE=\"1\"\n\ncd /tmp\nvllm serve black-forest-labs/FLUX.2-klein-4B --host 0.0.0.0 --port 8000 --omni --log-stats --served-model-name flux2-klein\n"
     }
   ],
   "ranks": [
@@ -220,7 +220,7 @@
       },
       "host": "golden-host",
       "node_rank": 0,
-      "script": "#!/usr/bin/env bash\nset -euo pipefail\n\nexport GLOO_SOCKET_IFNAME=\"lo\"\nexport HF_HUB_OFFLINE=\"1\"\n\nvllm serve black-forest-labs/FLUX.2-klein-4B --host 0.0.0.0 --port 8000 --omni --log-stats --served-model-name flux2-klein\n"
+      "script": "#!/usr/bin/env bash\nset -euo pipefail\n\nexport GLOO_SOCKET_IFNAME=\"lo\"\nexport HF_HUB_OFFLINE=\"1\"\n\ncd /tmp\nvllm serve black-forest-labs/FLUX.2-klein-4B --host 0.0.0.0 --port 8000 --omni --log-stats --served-model-name flux2-klein\n"
     }
   ],
   "readiness_path": "/health",

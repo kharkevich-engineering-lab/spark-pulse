@@ -99,6 +99,32 @@ def test_fixed_arguments_follow_the_model_and_precede_the_recipes():
     )
 
 
+def test_the_launch_starts_in_the_specs_working_directory():
+    """A line of the script, not of the command: the command still starts
+    with the program, which is what the liveness probe looks for."""
+    engine = GenericEngine(_spec(runtime={"workdir": "/tmp"}))
+    launch = engine.render(RECIPE)
+    assert launch.command == (
+        "newcomer serve --model org/model --host 0.0.0.0 --port 9000"
+    )
+    assert launch.script.endswith(f"\ncd /tmp\n{launch.command}\n")
+
+
+def test_a_working_directory_with_a_space_is_one_word():
+    engine = GenericEngine(_spec(runtime={"workdir": "/opt/my engine"}))
+    assert "\ncd '/opt/my engine'\n" in engine.render(RECIPE).script
+
+
+def test_a_spec_without_a_working_directory_changes_to_none():
+    assert "cd " not in GenericEngine(_spec()).render(RECIPE).script
+
+
+def test_an_engine_with_a_class_of_its_own_is_launched_where_it_always_was():
+    spec = _spec(engine="vllm-fork", runtime={"renderer": "vllm", "workdir": "/tmp"})
+    recipe = {"name": "r", "model": "org/model"}
+    assert "cd " not in engine_class(spec)(spec).render(recipe).script
+
+
 def test_a_spec_without_fixed_arguments_renders_none():
     assert _spec().runtime.extra_args == []
     assert "  " not in GenericEngine(_spec()).render(RECIPE).command

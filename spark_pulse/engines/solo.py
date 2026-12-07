@@ -38,6 +38,7 @@ node builds the same serve line rather than a second copy of it.
 
 from __future__ import annotations
 
+import shlex
 from typing import Any
 
 from spark_pulse.engines.base import (
@@ -217,7 +218,21 @@ class GenericEngine(SoloEngine):
     whatever the spec claims: a spec that spans nodes in a dialect this build
     does not render must say ``runtime.renderer``, and until a renderer exists
     for it the honest answer is "one node".
+
+    The launch starts in the spec's ``runtime.workdir`` when it names one. An
+    image nobody here built keeps its files where its publisher put them, the
+    engine runs as the operator rather than as root, and a server that writes
+    beside itself — SGLang Diffusion's ``outputs/`` — is refused there. The
+    ``cd`` is a line of the script and not part of the command, so the command
+    still starts with the program and the liveness probe still names it. The
+    engines with a class of their own are launched where they always were.
     """
+
+    def _script(self, env: dict[str, str], command: str) -> str:
+        workdir = (self.spec.runtime.workdir or "").strip()
+        if workdir:
+            command = f"cd {shlex.quote(workdir)}\n{command}"
+        return super()._script(env, command)
 
     def supports_size(self, node_count: int) -> tuple[bool, str]:
         ok, reason = super().supports_size(node_count)
