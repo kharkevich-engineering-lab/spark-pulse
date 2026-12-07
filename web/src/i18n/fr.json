@@ -393,6 +393,8 @@
     "queuedHint": "Requêtes acceptées mais pas encore lancées. Une file profonde est le signe le plus clair que le modèle est saturé.",
     "kvCache": "Cache KV",
     "kvCacheHint": "Le remplissage du cache KV. Près de 100 %, le moteur commence à préempter.",
+    "finished": "Terminées",
+    "finishedHint": "Requêtes terminées depuis le dernier démarrage du moteur, quelle qu'en soit l'issue, sa propre mise en chauffe comprise. Un cumul, pas un débit.",
     "preemptions": "Préemptions",
     "preemptionsHint": "Requêtes évincées puis relancées depuis le dernier démarrage du moteur. Cumulé, pas un débit.",
     "sampleCount": {

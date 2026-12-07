@@ -106,7 +106,7 @@ engines:
 - **The curl a run offers asks for what it serves**: a chat completion, an embedding, or one picture written to `image.png`.
 - **v1 serves chat.** Its `command` is a verbatim `vllm serve` line nothing rewrites, so a v1 recipe that claims another kind fails validation; declare it in v2.
 
-`video` and `speech` are reserved for an engine that serves them; today no engine claims them, so a recipe naming one is refused at plan time — as an `image` recipe is on any engine but the two above. What an image run does not have yet: a memory claim before its first run (the engine has no fraction flag, so the budget learns the footprint by measuring it), engine metrics the panel can read (both publish under names of their own, and the panel says so), and a benchmark. The published schemas are in `spark_pulse/schemas/`.
+`video` and `speech` are reserved for an engine that serves them; today no engine claims them, so a recipe naming one is refused at plan time — as an `image` recipe is on any engine but the two above. What an image run does not have yet: a memory claim before its first run (the engine has no fraction flag, so the budget learns the footprint by measuring it) and a benchmark. Its metrics panel shows requests running, queued and finished: an image engine counts no tokens. The published schemas are in `spark_pulse/schemas/`.
 
 ## Stopping and removing
 

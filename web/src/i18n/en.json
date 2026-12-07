@@ -393,6 +393,8 @@
     "queuedHint": "Requests accepted but not yet running. A deep queue is the clearest sign the model is saturated.",
     "kvCache": "KV cache",
     "kvCacheHint": "How full the KV cache is. Near 100% the engine starts preempting.",
+    "finished": "Finished",
+    "finishedHint": "Requests finished since the engine last started, whatever their outcome, its own warm-up included. Cumulative, not a rate.",
     "preemptions": "Preemptions",
     "preemptionsHint": "Requests evicted and restarted since the engine last started. Cumulative, not a rate.",
     "sampleCount": {

@@ -38,6 +38,27 @@ iteration stats, not Prometheus text) or names nobody here has read off a
 running instance, so they have no map: an unknown engine is tried against
 every map in turn, and a body in one of these dialects still charts.
 
+The two image engines count requests rather than tokens, and are read for
+what they count:
+
+| Reading field | SGLang Diffusion | vLLM-Omni |
+|---|---|---|
+| `running` | `sglang:diffusion_num_running_reqs` | `vllm_omni:num_requests_running` |
+| `waiting` | `sglang:diffusion_num_queue_reqs` | `vllm_omni:num_requests_waiting` |
+| `completed_total` | `sglang:diffusion_requests_total` | `vllm_omni:requests_success_total` |
+
+`completed_total` is requests finished since the engine started, summed over
+every label: for SGLang Diffusion that is every status and the start-up
+warm-up, for vLLM-Omni every finish reason, aborts among them. It is `null`
+for an engine that counts tokens. The names were read from the sources of
+SGLang v1.0.0 (`multimodal_gen/runtime/observability/metrics.py`) and
+vLLM-Omni v0.34.0 (`vllm_omni/metrics/`), not off a running instance. Nothing
+else is mapped: both publish latency only as histograms, vLLM-Omni's token
+counters are left alone because it is launched here for pictures, and there
+is no KV cache or preemption to report. For such a run the panel shows
+running, queued and finished, and leaves out the two cells it could never
+fill.
+
 `GET /api/deployments/{id}/metrics` returns the window. The Runs page
 shows the newest reading as a row of gauges and the window behind them as
 sparklines.
@@ -93,7 +114,7 @@ sentence in `detail`, and the UI prints the sentence. The reasons:
 | `no_endpoint` | The engine declares no metrics path. |
 | `not_enabled` | SGLang started without `--enable-metrics` — see below. |
 | `unreachable` | The endpoint did not answer. It may still be starting. |
-| `unrecognised` | It answered, but published no metric this build knows. An image engine (`vllm-omni`, `sglang-diffusion`) reads this way: it publishes request and diffusion timings under names of its own, and there is no map for them yet. |
+| `unrecognised` | It answered, but published no metric this build knows. |
 
 None of these ever appends a placeholder reading.
 

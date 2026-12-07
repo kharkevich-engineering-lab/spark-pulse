@@ -26,8 +26,8 @@ runtime:
   extra_args: [--omni, --log-stats]
   readiness: /health
   models_endpoint: /v1/models
-  # Served, under `vllm_omni:` names the metrics sampler has no map for; the
-  # panel says the endpoint answered with nothing it can read.
+  # Served under `vllm_omni:` names, which the metrics sampler has a map for:
+  # requests running, waiting and finished.
   metrics: /metrics
   ports: {api: 8000}
   cache_mounts: [~/.cache/huggingface]
