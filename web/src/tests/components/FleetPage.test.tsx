@@ -33,6 +33,10 @@ vi.mock("@/lib/api", () => ({
   connectMetricsStream: vi.fn(),
   fetchDeployments: vi.fn(() => Promise.resolve([])),
   connectEventStream: vi.fn(() => () => {}),
+  admitNode: vi.fn(),
+  denyNode: vi.fn(),
+  createJoinToken: vi.fn(),
+  revokeJoinToken: vi.fn(),
 }));
 
 import {

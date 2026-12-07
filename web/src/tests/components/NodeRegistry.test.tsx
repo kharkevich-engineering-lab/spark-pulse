@@ -21,10 +21,17 @@ vi.mock("@/lib/api", () => ({
   installNodeAgent: vi.fn(),
   updateNodeAgent: vi.fn(),
   treatNode: vi.fn(),
+  admitNode: vi.fn(),
+  denyNode: vi.fn(),
+  createJoinToken: vi.fn(),
+  revokeJoinToken: vi.fn(),
 }));
 
 import {
   addNode,
+  admitNode,
+  createJoinToken,
+  denyNode,
   discoverNodes,
   fetchNodeDiagnostics,
   fetchNodeHostKey,
@@ -946,6 +953,161 @@ describe("InstallAgentDialog", () => {
     // Instead of a cryptic error, the operator is handed the reinstall dialog.
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+  describe("awaiting approval", () => {
+    const WAITING = node({
+      id: "new",
+      name: "sim-lab",
+      address: "10.0.0.50",
+      state: "awaiting_approval",
+      schedulable: false,
+      awaiting: {
+        fingerprint: "ab12cd34ef56",
+        facts: { hostname: "lab", platform: "linux/arm64", cpu_count: 20, memory_bytes: 137438953472 },
+        enrolled_at: 1,
+      },
+    });
+
+    it("lists a waiting node apart from the table, with its fingerprint", async () => {
+      mockApi({ nodes: [CONTROL, WAITING] });
+      render(<NodeRegistry />);
+      const row = await screen.findByTestId("awaiting-row-new");
+      expect(row).toHaveTextContent("ab12cd34ef56");
+      expect(row).toHaveTextContent("linux/arm64");
+      expect(screen.queryByRole("row", { name: /sim-lab/ })).toBeNull();
+    });
+
+    it("admits a node and reads the list again", async () => {
+      const user = userEvent.setup();
+      mockApi({ nodes: [CONTROL, WAITING] });
+      vi.mocked(admitNode).mockResolvedValue({ ...WAITING, state: "unknown" });
+      render(<NodeRegistry />);
+      await user.click(await screen.findByRole("button", { name: "Admit sim-lab" }));
+      await waitFor(() => expect(admitNode).toHaveBeenCalledWith("new"));
+      await waitFor(() => expect(fetchNodes).toHaveBeenCalledTimes(2));
+    });
+
+    it("denies only after confirming", async () => {
+      const user = userEvent.setup();
+      mockApi({ nodes: [CONTROL, WAITING] });
+      vi.mocked(denyNode).mockResolvedValue({ denied: true, node: WAITING });
+      render(<NodeRegistry />);
+      await user.click(await screen.findByRole("button", { name: "Deny sim-lab" }));
+      expect(denyNode).not.toHaveBeenCalled();
+      const dialog = await screen.findByRole("dialog");
+      await user.click(within(dialog).getByRole("button", { name: "Deny" }));
+      await waitFor(() => expect(denyNode).toHaveBeenCalledWith("new"));
+    });
+
+    it("says why a decision failed", async () => {
+      const user = userEvent.setup();
+      mockApi({ nodes: [CONTROL, WAITING] });
+      vi.mocked(admitNode).mockRejectedValue(new Error("not awaiting"));
+      render(<NodeRegistry />);
+      await user.click(await screen.findByRole("button", { name: "Admit sim-lab" }));
+      expect(await screen.findByText("not awaiting")).toBeInTheDocument();
+    });
+
+    it("says why a denial failed", async () => {
+      const user = userEvent.setup();
+      mockApi({ nodes: [CONTROL, WAITING] });
+      vi.mocked(denyNode).mockRejectedValue(new Error("gone"));
+      render(<NodeRegistry />);
+      await user.click(await screen.findByRole("button", { name: "Deny sim-lab" }));
+      const dialog = await screen.findByRole("dialog");
+      await user.click(within(dialog).getByRole("button", { name: "Deny" }));
+      expect(await screen.findByText("gone")).toBeInTheDocument();
+    });
+
+    it("opens the join dialog from the section header", async () => {
+      const user = userEvent.setup();
+      render(<NodeRegistry />);
+      await user.click(await screen.findByRole("button", { name: "Join a node" }));
+      expect(await screen.findByRole("dialog")).toHaveTextContent("Join a node");
+    });
+
+    it("does not watch for a node when the dialog closed without a command", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        render(<NodeRegistry />);
+        await user.click(await screen.findByRole("button", { name: "Join a node" }));
+        await user.keyboard("{Escape}");
+        await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+        const before = vi.mocked(fetchNodes).mock.calls.length;
+        await vi.advanceTimersByTimeAsync(8500);
+        expect(vi.mocked(fetchNodes).mock.calls.length).toBe(before);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    async function mintAndClose(user: ReturnType<typeof userEvent.setup>, expiresInMs: number) {
+      vi.mocked(createJoinToken).mockResolvedValue({
+        id: "abcd1234abcd1234",
+        token: "sp-join-v1.P.S",
+        ca_pin: "P",
+        expires_at: new Date(Date.now() + expiresInMs).toISOString(),
+        preapproved: false,
+        name: "spark-03",
+        command: "cmd",
+        bundles: {},
+        warning: null,
+      });
+      await user.click(await screen.findByRole("button", { name: "Join a node" }));
+      await user.type(screen.getByLabelText("Name"), "spark-03");
+      await user.click(screen.getByRole("button", { name: "Create command" }));
+      await user.click(await screen.findByRole("button", { name: "Done" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    }
+
+    it("looks for the arriving node again every few seconds once a command was made", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        render(<NodeRegistry />);
+        await mintAndClose(user, 3_600_000);
+        const before = vi.mocked(fetchNodes).mock.calls.length;
+        await vi.advanceTimersByTimeAsync(8500);
+        expect(vi.mocked(fetchNodes).mock.calls.length).toBeGreaterThanOrEqual(before + 2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("stops looking once the token has expired", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        render(<NodeRegistry />);
+        await mintAndClose(user, 5000);
+        await vi.advanceTimersByTimeAsync(9000);
+        const after = vi.mocked(fetchNodes).mock.calls.length;
+        await vi.advanceTimersByTimeAsync(12000);
+        expect(vi.mocked(fetchNodes).mock.calls.length).toBe(after);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("stops looking once a node has arrived", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        render(<NodeRegistry />);
+        await mintAndClose(user, 3_600_000);
+        vi.mocked(fetchNodes).mockResolvedValue([CONTROL, PEER, node({ id: "new", name: "sim-lab", address: "10.0.0.99", state: "healthy" })]);
+        const seen: number[] = [];
+        for (let i = 0; i < 8; i++) {
+          await vi.advanceTimersByTimeAsync(3000);
+          seen.push(vi.mocked(fetchNodes).mock.calls.length);
+        }
+        // Settled: the last readings are all the same.
+        expect(new Set(seen.slice(-4)).size).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });
 

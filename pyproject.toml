@@ -120,6 +120,8 @@ spark_pulse = [
     # debugging a node can read the contract on the node.
     "agent/*.proto",
     "agent/*.pyi",
+    # The join installer (#311), served at /agent/install.sh.
+    "agent/install.sh",
     # The node agent binary. One static file per target triple, built by
     # scripts/build-agent.sh and shipped as data — never imported here, and
     # never for this machine's platform: it is cargo for a *node*. The wheel

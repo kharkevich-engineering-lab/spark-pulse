@@ -59,11 +59,14 @@ __all__ = [
     "Finding",
     "NodeRecord",
     "add_node",
+    "admitted_nodes",
+    "admitted_of",
     "diagnose",
     "get_node",
     "list_nodes",
     "mint_node_id",
     "read_machine_id",
+    "register_joined",
     "register_self",
     "registry_path",
     "remove_node",
@@ -78,7 +81,10 @@ _REGISTRY_PATH = Path.home() / ".config" / "spark-pulse" / "nodes.json"
 #: The three states section 8 insists are shown as three states. ``unknown`` is
 #: the one that matters: a node we cannot reach while its rank is still serving
 #: is unverified, not failed.
-NODE_STATES = ("healthy", "unknown", "dead")
+NODE_STATES = ("healthy", "unknown", "dead", "awaiting_approval")
+
+#: A joined node an operator has not admitted (#282). It is never schedulable.
+AWAITING = "awaiting_approval"
 
 #: Files systemd and dbus keep the machine-id in. Read for diagnostics only.
 _MACHINE_ID_FILES = (
@@ -543,6 +549,48 @@ def add_node(
     return node
 
 
+def register_joined(
+    *, node_id: str, name: str, address: str, state: str = AWAITING
+) -> NodeRecord:
+    """Register a node that enrolled with a join token (#282).
+
+    The one exception to "the caller does not choose the id": the enrolment
+    ledger minted it at redemption, and the registry row must carry the same
+    string (one machine, one identity). ``address`` is where the enrolment
+    connection came from. Raises :class:`ValueError` for a taken address or id.
+    """
+    address = address.strip()
+    if not address:
+        raise ValueError("a joined node needs the address it connected from")
+    node = NodeRecord(
+        id=node_id,
+        name=name.strip() or address,
+        address=address,
+        state=state,
+    )
+    with _transaction():
+        _migrate_from_json()
+        with session_scope() as db:
+            if _get(db, node_id) is not None:
+                raise ValueError(f"node {node_id} is already registered")
+            _refuse_duplicate_address(db, address)
+            _upsert(db, node)
+    return node
+
+
+def restore_node(node: NodeRecord) -> NodeRecord:
+    """Put back a record exactly as it was (the rollback of a join that took
+    the row over). Refuses a taken id or address like any other write."""
+    with _transaction():
+        _migrate_from_json()
+        with session_scope() as db:
+            if _get(db, node.id) is not None:
+                raise ValueError(f"node {node.id} is already registered")
+            _refuse_duplicate_address(db, node.address)
+            _upsert(db, node)
+    return node
+
+
 #: Fields :func:`update_node` will change, ``schedulable`` (a boolean: the taint
 #: of a dedicated control node) among them. ``id`` and ``is_control_plane`` are
 #: absent on purpose: identity does not move, and which machine we are running
@@ -585,6 +633,23 @@ def is_inert_control(node: Any) -> bool:
     )
 
 
+def admitted_of(records: Iterable[NodeRecord]) -> list[NodeRecord]:
+    """The records that are real, admitted nodes. Pure: one snapshot, one rule.
+
+    Not an inert control row (#279) and not a node still awaiting approval
+    (#282): neither is asked anything, counted, sized or offered. Whether a run
+    may land on a node is the narrower :func:`schedulable_of`. A reader of the
+    registry either goes through one of the two or says why it may see every
+    row (``# registry-all: <why>``; ``tests/test_no_stale_control_consumers.py``).
+    """
+    return [n for n in records if n.state != AWAITING and not is_inert_control(n)]
+
+
+def admitted_nodes() -> list[NodeRecord]:
+    """The registered nodes that are admitted and real (:func:`admitted_of`)."""
+    return admitted_of(list_nodes())
+
+
 def schedulable_of(records: Iterable[NodeRecord]) -> list[NodeRecord]:
     """The records a run may be placed on. Pure: one snapshot, one rule.
 
@@ -599,6 +664,7 @@ def schedulable_of(records: Iterable[NodeRecord]) -> list[NodeRecord]:
         n
         for n in records
         if n.schedulable
+        and n.state != AWAITING
         and not is_inert_control(n)
         and (n.is_control_plane or n.state != "dead")
     ]

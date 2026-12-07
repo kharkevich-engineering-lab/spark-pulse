@@ -8,6 +8,16 @@ from typing import ClassVar as _ClassVar, Optional as _Optional, Union as _Union
 
 DESCRIPTOR: _descriptor.FileDescriptor
 
+class TrustBundleRequest(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class TrustBundle(_message.Message):
+    __slots__ = ("trust_bundle_pem",)
+    TRUST_BUNDLE_PEM_FIELD_NUMBER: _ClassVar[int]
+    trust_bundle_pem: bytes
+    def __init__(self, trust_bundle_pem: _Optional[bytes] = ...) -> None: ...
+
 class EnrollRequest(_message.Message):
     __slots__ = ("token", "csr_pem", "requested_name", "facts")
     TOKEN_FIELD_NUMBER: _ClassVar[int]
@@ -85,16 +95,18 @@ class NotLeader(_message.Message):
     def __init__(self, leader: _Optional[str] = ..., endpoints: _Optional[_Iterable[str]] = ..., term: _Optional[int] = ...) -> None: ...
 
 class Hello(_message.Message):
-    __slots__ = ("node_id", "agent_version", "facts", "known_epoch")
+    __slots__ = ("node_id", "agent_version", "facts", "known_epoch", "probe")
     NODE_ID_FIELD_NUMBER: _ClassVar[int]
     AGENT_VERSION_FIELD_NUMBER: _ClassVar[int]
     FACTS_FIELD_NUMBER: _ClassVar[int]
     KNOWN_EPOCH_FIELD_NUMBER: _ClassVar[int]
+    PROBE_FIELD_NUMBER: _ClassVar[int]
     node_id: str
     agent_version: str
     facts: NodeFacts
     known_epoch: int
-    def __init__(self, node_id: _Optional[str] = ..., agent_version: _Optional[str] = ..., facts: _Optional[_Union[NodeFacts, _Mapping]] = ..., known_epoch: _Optional[int] = ...) -> None: ...
+    probe: bool
+    def __init__(self, node_id: _Optional[str] = ..., agent_version: _Optional[str] = ..., facts: _Optional[_Union[NodeFacts, _Mapping]] = ..., known_epoch: _Optional[int] = ..., probe: _Optional[bool] = ...) -> None: ...
 
 class Welcome(_message.Message):
     __slots__ = ("cluster_id", "epoch", "server_time_unix", "probe_outbound", "hf_endpoints", "probe_registries", "endpoints")

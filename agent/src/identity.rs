@@ -127,6 +127,18 @@ fn certificates_in(bundle_pem: &[u8]) -> Result<Vec<Vec<u8>>> {
     Ok(out)
 }
 
+/// When the first certificate in `cert_pem` ends, as unix seconds. Read from
+/// the certificate itself, not from what was recorded about it.
+pub fn certificate_not_after(cert_pem: &[u8]) -> Result<i64> {
+    let certs = certificates_in(cert_pem)?;
+    let Some(der) = certs.first() else {
+        bail!("no certificate to read");
+    };
+    let (_, cert) = x509_parser::parse_x509_certificate(der)
+        .map_err(|e| anyhow::anyhow!("parsing the node certificate: {e}"))?;
+    Ok(cert.validity().not_after.timestamp())
+}
+
 /// The SPIFFE URI SAN a certificate carries, if it has one.
 ///
 /// The control plane refuses a stream whose peer certificate does not name the

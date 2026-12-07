@@ -28,6 +28,7 @@ from spark_pulse.routers import (
     custom_files as custom_files_router,
     oci as oci_router,
     discovery as discovery_router,
+    agent_public,
     nodes as nodes_router,
     fabric as fabric_router,
     engines as engines_router,
@@ -223,6 +224,7 @@ async def lifespan(app: FastAPI):
             directory=agent_state_dir(),
             node_id=this_node.id if this_node is not None else "",
             session_port=0 if is_simulation() else None,
+            enrollment_port=0 if is_simulation() else None,
             dns_names=dns_names,
             ip_addresses=ip_addresses,
             # In simulation the resolver is the mock and never consults the
@@ -423,6 +425,7 @@ def create_app() -> FastAPI:
     app.include_router(oci_router.router)
     app.include_router(discovery_router.router)
     app.include_router(nodes_router.router)
+    app.include_router(agent_public.router)
     app.include_router(fabric_router.router)
     app.include_router(engines_router.router)
     app.include_router(preflight_router.router)

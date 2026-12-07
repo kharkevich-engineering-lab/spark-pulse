@@ -1,0 +1,411 @@
+"""Joining a node without SSH (#282, #311).
+
+A join token is a credential. It is stored only as a SHA-256 hash (the ledger's
+rule for every token), it is single use and short lived, it is shown once, in
+the response that minted it, and nothing here logs it. What the operator copies
+is one string, ``sp-join-v1.<ca_pin>.<secret>``: the pin of the cluster's CA
+travels *inside* the token, so a token cannot be separated from the check that
+the control plane answering is the one that minted it, and there is no flag to
+skip that check.
+
+The token is presented only on the enrolment listener, over TLS, after the
+agent has verified the CA against the pin. It never touches the web port: the
+web port serves the installer script and the agent bundle, both public and
+both trusted only by a SHA-256 the operator's own command carries.
+"""
+
+from __future__ import annotations
+
+import functools
+import hashlib
+import ipaddress
+import logging
+import shlex
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlsplit
+
+from spark_pulse.agent import bundle as agent_bundle
+from spark_pulse.agent.enrollment import EnrollmentLedger, LedgerEntry
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "JOIN_PREFIX",
+    "bundle_hashes",
+    "bundle_for",
+    "forget_registered",
+    "format_token",
+    "parse_token",
+    "peer_address",
+    "register_joined",
+    "script_bytes",
+    "script_sha256",
+    "summary_of",
+    "awaiting_payload",
+]
+
+#: The token's version tag. A control plane that does not know a newer tag
+#: reads the token as an opaque legacy one and refuses it as "not recognised".
+JOIN_PREFIX = "sp-join-v1"
+
+#: The environment variable the command passes the token through: an argument
+#: is visible in ``ps`` to every user on the node, the environment is not.
+TOKEN_ENV = "SPARK_PULSE_JOIN_TOKEN"
+
+INSTALL_SCRIPT = Path(__file__).resolve().parent / "install.sh"
+
+
+def format_token(ca_pin: str, secret: str) -> str:
+    return f"{JOIN_PREFIX}.{ca_pin}.{secret}"
+
+
+def parse_token(token: str) -> tuple[str, str] | None:
+    """``(ca_pin, secret)`` for a join token, ``None`` for anything else.
+
+    A legacy token (the SSH installer's) has no prefix and is not a join token.
+    Pure: nothing about a token is checked here beyond its shape.
+    """
+    parts = token.strip().split(".")
+    if len(parts) != 3 or parts[0] != JOIN_PREFIX or not parts[1] or not parts[2]:
+        return None
+    return parts[1], parts[2]
+
+
+def peer_address(peer: str) -> str:
+    """The IP address in a gRPC peer string (``ipv4:1.2.3.4:5678``), or ``""``.
+
+    Empty is reported as empty: a registry row is never made with a guess.
+    """
+    kind, _, rest = (peer or "").partition(":")
+    if kind == "ipv4":
+        return rest.rpartition(":")[0]
+    if kind == "ipv6":
+        # gRPC percent-encodes the peer string (``ipv6:%5Bfe80::1%5D:4242``).
+        host = unquote(rest).rpartition(":")[0].strip("[]")
+        try:
+            mapped = ipaddress.ip_address(host).ipv4_mapped
+        except ValueError:
+            return host
+        # A dual-stack listener reports an IPv4 peer as ``::ffff:a.b.c.d``; the
+        # registry holds it dotted, as every other path writes it.
+        return str(mapped) if mapped is not None else host
+    return ""
+
+
+def summary_of(facts: Any) -> dict[str, Any]:
+    """What the operator deciding on a node is shown, from the facts it sent."""
+    return {
+        "hostname": str(getattr(facts, "hostname", "") or ""),
+        "platform": str(getattr(facts, "platform", "") or ""),
+        "kernel": str(getattr(facts, "kernel", "") or ""),
+        "cpu_count": int(getattr(facts, "cpu_count", 0) or 0),
+        "memory_bytes": int(getattr(facts, "memory_bytes", 0) or 0),
+        "agent_version": str(getattr(facts, "agent_version", "") or ""),
+    }
+
+
+def short_fingerprint(entry: LedgerEntry) -> str:
+    """The first twelve characters of the print the ledger compares, or ``""``."""
+    full = (
+        entry.fingerprint_v2 or entry.stable_fingerprint or entry.hardware_fingerprint
+    )
+    return full[:12]
+
+
+def awaiting_payload(entry: LedgerEntry) -> dict[str, Any]:
+    """The ``awaiting`` block of a node listing: what an operator decides on."""
+    return {
+        "fingerprint": short_fingerprint(entry),
+        "facts": dict(entry.summary),
+        "enrolled_at": entry.enrolled_at,
+    }
+
+
+class Registration:
+    """What :func:`register_joined` did, held by the enrolment in flight.
+
+    Truthy when this call made the row. ``adopted`` is the snapshot of the row
+    it took over, which a rollback puts back; it lives only as long as the
+    enrolment does and is dropped when the join becomes final.
+    """
+
+    __slots__ = ("created", "adopted")
+
+    def __init__(self, created: bool, adopted: Any = None):
+        self.created = created
+        self.adopted = adopted
+
+    def __bool__(self) -> bool:
+        return self.created
+
+
+def register_joined(
+    ledger: EnrollmentLedger, node_id: str, address: str
+) -> Registration:
+    """Create the registry row for a node that just redeemed a join token.
+
+    With the address its enrolment connection came from. A row that cannot be
+    made (the address is another node's) raises :class:`ValueError`, which the
+    caller turns into a refused enrolment. Returns ``True``: this call made
+    the row, which is what :func:`forget_registered` is handed to take it back.
+
+    A row already at the address is *taken over* when no live identity stands
+    behind it: it was registered by hand (no ledger entry) or its identity was
+    denied (the machine is back after a reimage). It is kept as a snapshot,
+    its settings are carried onto the new row, and it is restored on any
+    failure after it was removed, a later :func:`forget_registered` included.
+    """
+    from spark_pulse import tools
+    from spark_pulse.tools import is_simulation
+
+    entry = ledger.get(node_id)
+    awaiting = entry is not None and entry.state == "awaiting_approval"
+    if is_simulation() and _is_loopback(address):
+        address = _simulated_address()
+    taken = _row_to_take_over(ledger, address)
+    if taken is not None:
+        tools.node_registry.remove_node(taken.id)
+    try:
+        tools.node_registry.register_joined(
+            node_id=node_id,
+            name=entry.name if entry is not None else "",
+            address=address,
+            state="awaiting_approval" if awaiting else "unknown",
+        )
+        if taken is not None:
+            carried = {
+                key: getattr(taken, key)
+                for key in _CARRIED
+                if getattr(taken, key) != getattr(type(taken)(id=""), key)
+            }
+            if carried:
+                tools.node_registry.update_node(node_id, **carried)
+    except Exception:
+        if taken is not None:
+            forget_registered(node_id, Registration(True, taken))
+        raise
+    return Registration(True, taken)
+
+
+#: What a joining machine keeps of the row it replaces: everything but its id
+#: (a new identity), its name (the token's) and its state (awaiting).
+_CARRIED = (
+    "ssh_user",
+    "ssh_key_path",
+    "ethernet_interface",
+    "infiniband_interfaces",
+    "fabric_addresses",
+    "fabric_mode",
+    "schedulable",
+    "machine_id",
+)
+
+
+def _is_loopback(address: str) -> bool:
+    try:
+        return ipaddress.ip_address(address).is_loopback
+    except ValueError:
+        return address == "localhost"
+
+
+def _simulated_address() -> str:
+    """A distinct loopback address per simulated join, so the registry's
+    one-address-one-node rule holds in simulation exactly as in production."""
+    from spark_pulse import tools
+
+    # registry-all: every row's address, whatever its state.
+    used = {n.address for n in tools.node_registry.list_nodes()}
+    for index in range(2, 255):
+        candidate = f"127.0.0.{index}"
+        if candidate not in used:
+            return candidate
+    return "127.0.0.1"
+
+
+def _lapsed(entry: LedgerEntry) -> bool:
+    """An accepted identity whose issued certificate has expired, by the
+    expiry the ledger recorded at issue: it cannot connect any more, and
+    taking its row over still needs an operator-minted token."""
+    return (
+        entry.state == "accepted"
+        and entry.cert_not_after > 0
+        and entry.cert_not_after < time.time()
+    )
+
+
+def _row_to_take_over(ledger: EnrollmentLedger, address: str):
+    """The row already holding ``address`` when it may be taken over: not the
+    control plane's, and no live identity behind it (none at all, or a denied
+    one). An awaiting, pending or accepted identity is another machine's and
+    the join is refused (the registry says so)."""
+    from spark_pulse import tools
+
+    # registry-all: looking for whoever holds this address, whatever its state.
+    for row in tools.node_registry.list_nodes():
+        if getattr(row, "address", "") != address:
+            continue
+        if getattr(row, "is_control_plane", False):
+            return None
+        held = ledger.get(row.id)
+        if held is not None and held.state != "denied" and not _lapsed(held):
+            return None
+        return row
+    return None
+
+
+def forget_registered(node_id: str, created: "bool | Registration") -> None:
+    """Take back the registry row *this enrolment created*, whatever its state.
+
+    ``created`` is what :func:`register_joined` returned: a pre-approved join's
+    row is not awaiting, and an SSH token's enrolment made none, so the state
+    says nothing about whose row it is. A row the join took over is put back
+    as it was. Best effort.
+    """
+    from spark_pulse import tools
+
+    if not created:
+        return
+    try:
+        tools.node_registry.remove_node(node_id)
+    except Exception:  # noqa: BLE001 — a rollback never raises
+        logger.exception("could not take back the registry row of %s", node_id)
+    taken = getattr(created, "adopted", None)
+    if taken is not None:
+        try:
+            tools.node_registry.restore_node(taken)
+        except Exception:  # noqa: BLE001 — a rollback never raises
+            logger.exception("could not put back the registry row of %s", taken.id)
+
+
+# ── What the web port serves ─────────────────────────────────────────────────
+
+
+def script_bytes() -> bytes:
+    return INSTALL_SCRIPT.read_bytes()
+
+
+def script_sha256() -> str:
+    return hashlib.sha256(script_bytes()).hexdigest()
+
+
+def bundle_targets() -> list[str]:
+    """Every target this control plane has an agent binary for."""
+    found = []
+    for target in agent_bundle.TARGETS.values():
+        try:
+            agent_bundle.agent_binary(target)
+        except agent_bundle.MissingAgentBinary:
+            continue
+        found.append(target)
+    return found
+
+
+@functools.lru_cache(maxsize=8)
+def _bundle(target: str, stamp: tuple) -> agent_bundle.AgentBundle:
+    return agent_bundle.build_bundle(target=target)
+
+
+def _stat_of(path: Path | None) -> tuple[int, int]:
+    if path is None or not path.is_file():
+        return (0, 0)
+    info = path.stat()
+    return (info.st_size, info.st_mtime_ns)
+
+
+def _bundle_stamp(target: str) -> tuple:
+    """Everything the bundle is built from: the agent binary, the helper and
+    its signatures, the version and the text of every template it carries."""
+    from spark_pulse.version import __version__
+    from spark_pulse.agent.bootstrap import (
+        render_helper_templates,
+        render_sudoers_templates,
+        render_unit_template,
+    )
+
+    helper = agent_bundle.helper_binary(target)
+    templates = hashlib.sha256()
+    templates.update(render_unit_template().encode())
+    for table in (render_helper_templates(), render_sudoers_templates()):
+        for name in sorted(table):
+            templates.update(name.encode())
+            templates.update(table[name].encode())
+    return (
+        _stat_of(agent_bundle.agent_binary(target)),
+        _stat_of(helper),
+        _stat_of(Path(f"{helper}.sig") if helper else None),
+        _stat_of(Path(f"{helper}.cert") if helper else None),
+        __version__,
+        templates.hexdigest(),
+    )
+
+
+def bundle_for(target: str) -> agent_bundle.AgentBundle:
+    """The bundle for ``target``, built once per binary on disk.
+
+    Keyed on what it is built from (:func:`_bundle_stamp`: the agent and the
+    helper with their signatures, the version and the templates' text), so a
+    replaced file or an edited template is a new bundle.
+    Raises :class:`~spark_pulse.agent.bundle.MissingAgentBinary`.
+    """
+    return _bundle(target, _bundle_stamp(target))
+
+
+def bundle_hashes() -> dict[str, str]:
+    """``{target: sha256 of the bundle}`` for every packaged target."""
+    return {target: bundle_for(target).digest for target in bundle_targets()}
+
+
+# ── The command ──────────────────────────────────────────────────────────────
+
+
+def host_port(host: str, port: int | str) -> str:
+    """``host:port``, an IPv6 literal bracketed."""
+    return (
+        f"[{host}]:{port}"
+        if ":" in host and not host.startswith("[")
+        else f"{host}:{port}"
+    )
+
+
+def join_command(
+    *,
+    web_url: str,
+    token: str,
+    control: str,
+    enroll_targets: str,
+    ca_pin: str,
+    bundles: dict[str, str],
+    sudoers: bool = False,
+    helper: bool = False,
+) -> str:
+    """The one line an operator pastes on the new node.
+
+    The token rides in the environment, never in an argument; the script and
+    the bundles are pinned by hashes written into the command itself, so
+    nothing the node fetches over plain HTTP is trusted by anything else.
+    """
+    base = web_url.rstrip("/")
+    parsed = urlsplit(base)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"not a usable control plane URL: {web_url!r}")
+    sha = script_sha256()
+    hashes = ",".join(
+        f"{target}={digest}" for target, digest in sorted(bundles.items())
+    )
+    parts = [
+        f"curl -fsS {shlex.quote(base + '/agent/install.sh')} -o spark-pulse-join.sh",
+        f'echo "{sha}  spark-pulse-join.sh" | sha256sum -c',
+        (
+            f"{TOKEN_ENV}={shlex.quote(token)} sh spark-pulse-join.sh"
+            f" --control {shlex.quote(control)}"
+            f" --enroll-target {shlex.quote(enroll_targets)}"
+            f" --pin {shlex.quote(ca_pin)}"
+            f" --web {shlex.quote(base)}"
+            + (f" --bundle-sha256 {shlex.quote(hashes)}" if hashes else "")
+            + (" --sudoers" if sudoers else "")
+            + (" --helper" if helper else "")
+        ),
+    ]
+    return " && ".join(parts)
