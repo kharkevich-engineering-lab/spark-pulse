@@ -281,7 +281,6 @@
         "env": {
           "GLOO_SOCKET_IFNAME": "eth0",
           "HF_HOME": "/home/spark/.cache/huggingface",
-          "HF_HUB_DISABLE_SHARED_BLOBS": "1",
           "HOME": "/home/spark",
           "MN_IF_NAME": "eth0",
           "NCCL_IB_DISABLE": "0",

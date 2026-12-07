@@ -53,6 +53,10 @@ jobs:
           pytest --tb=short -v tests/
         env:
           SPARK_PULSE_REQUIRE_RUST: "1"
+          # One real download of a tiny public repo (#296), on this leg only:
+          # it proves the huggingface_hub this build resolves still behaves
+          # the way tools/models.py expects. Retried once inside the test.
+          SPARK_PULSE_NETWORK_TESTS: "1"
 
   # The same suite, a second time, against a real PostgreSQL.
   #

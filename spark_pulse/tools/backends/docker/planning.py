@@ -156,6 +156,10 @@ def _container_profile(engine_obj: Engine) -> dict[str, Any]:
     return profile
 
 
+#: Engines whose model fetch is ``huggingface_hub``'s.
+HUB_FETCHING_DIALECTS = frozenset({"vllm", "sglang"})
+
+
 def _build_env(
     engine_obj: Engine,
     recipe: dict[str, Any],
@@ -179,11 +183,6 @@ def _build_env(
     # The image's own HOME is root's, and the container is not root's. Set
     # after the recipe's block env, so a recipe that names one still wins.
     env.setdefault("HOME", state.CONTAINER_HOME)
-    # Every engine container mounts the hub cache and any of them may fetch
-    # into it, so each repository stays self-contained like our own downloads.
-    # Best effort: only an image whose huggingface_hub is 1.32+ honours it.
-    # A deployment setting, outside the intent hash.
-    env.setdefault("HF_HUB_DISABLE_SHARED_BLOBS", "1")
     # Experimental (`memory.lazy_nccl_communicators`): torch 2.16+ builds every
     # NCCL communicator eagerly, which costs device memory on a multi-node
     # head rank; `TORCH_DIST_USE_NCCL2=0` defers them. Set only where ranks
@@ -200,6 +199,13 @@ def _build_env(
         for key in tools.models.TOKEN_ENV_KEYS:
             env.pop(key, None)
         return env
+    # Rank zero is the only rank that fetches (a peer is HF_HUB_OFFLINE), and
+    # only an engine whose fetch is huggingface_hub can honour this; llama.cpp
+    # has its own downloader. Advisory: it takes effect only where the image's
+    # huggingface_hub is 1.32 or later. A deployment setting, outside the
+    # intent hash; a recipe that names the variable wins.
+    if engine_obj.dialect in HUB_FETCHING_DIALECTS:
+        env.setdefault("HF_HUB_DISABLE_SHARED_BLOBS", "1")
     token = config.hf_token
     if token:
         env["HF_TOKEN"] = token
@@ -494,12 +500,7 @@ def realise(
                     image=image_ref,
                     name=state.rank_container_name(dep_id, rank, generation),
                     command=str(profile.get("keepalive") or "sleep infinity"),
-                    env=_build_env(
-                        engine_obj,
-                        recipe,
-                        topology,
-                        node_rank=rank,
-                    ),
+                    env=_build_env(engine_obj, recipe, topology, node_rank=rank),
                     labels=metadata.to_labels(),
                     mounts=mounts,
                     privileged=privileged,
