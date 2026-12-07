@@ -821,7 +821,7 @@ def test_the_startup_lock_is_taken_and_released_on_postgresql():
 
 def test_steps_run_on_whichever_backend_is_configured():
     """On the PostgreSQL job this is the real server, lock calls included."""
-    from sqlalchemy import inspect
+    from sqlalchemy import delete as sa_delete, inspect
 
     stored, _required = db.schema_status()
     calls = []
@@ -833,7 +833,9 @@ def test_steps_run_on_whichever_backend_is_configured():
     saved = (db.SCHEMA_VERSION, db.MIGRATIONS)
     try:
         with db.session_scope() as s:
-            s.get(db.Meta, "schema_version").value = "1"
+            # The shared server database has its meta rows emptied between
+            # tests, so the row may not exist: write it rather than edit it.
+            s.merge(db.Meta(key="schema_version", value="1"))
         db.SCHEMA_VERSION, db.MIGRATIONS = 2, {2: step}
         assert db.migrate() == 2
         assert db.migrate() == 2
@@ -842,9 +844,9 @@ def test_steps_run_on_whichever_backend_is_configured():
         db.SCHEMA_VERSION, db.MIGRATIONS = saved
         with db.engine().begin() as conn:
             conn.exec_driver_sql("DROP TABLE IF EXISTS zz_step_probe")
-            conn.execute(
-                db.update(db.Meta)
-                .where(db.Meta.key == "schema_version")
-                .values(value=str(stored))
-            )
+            conn.execute(sa_delete(db.Meta).where(db.Meta.key == "schema_version"))
+            if stored is not None:
+                conn.execute(
+                    db.insert(db.Meta).values(key="schema_version", value=str(stored))
+                )
     assert "zz_step_probe" not in inspect(db.engine()).get_table_names()
