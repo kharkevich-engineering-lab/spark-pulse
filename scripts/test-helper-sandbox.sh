@@ -49,13 +49,25 @@ sudo install -D -m 0755 "$BUILT" "$INSTALLED"
 # Set only if this script put `nobody` in the agent's group, so cleanup never
 # removes a membership that was already there.
 ADDED_NOBODY=0
+# A helper config this script did not write is put back, not deleted.
+HELPER_TOML=/etc/spark-pulse/helper.toml
+HELPER_TOML_BACKUP=""
+if [ -e "$HELPER_TOML" ]; then
+  HELPER_TOML_BACKUP="$(mktemp)"
+  sudo cp -p "$HELPER_TOML" "$HELPER_TOML_BACKUP"
+fi
 RUN_DIRS=(/run/spark-pulse-helper /run/spark-pulse-actions)
 
 cleanup() {
   if [ "$ADDED_NOBODY" = 1 ]; then sudo gpasswd -d nobody "$AGENT_GROUP" >/dev/null 2>&1 || true; fi
   sudo systemctl stop "${SOCKET_UNITS[@]}" "${UNITS[@]}" 2>/dev/null || true
   for unit in "${UNITS[@]}" "${SOCKET_UNITS[@]}"; do sudo rm -f "/etc/systemd/system/$unit"; done
-  sudo rm -f /etc/spark-pulse/helper.toml "$INSTALLED"
+  sudo rm -f "$INSTALLED"
+  if [ -n "$HELPER_TOML_BACKUP" ]; then
+    sudo cp -p "$HELPER_TOML_BACKUP" "$HELPER_TOML" && rm -f "$HELPER_TOML_BACKUP"
+  else
+    sudo rm -f "$HELPER_TOML"
+  fi
   sudo rm -rf "${RUN_DIRS[@]}"
   sudo systemctl daemon-reload || true
 }

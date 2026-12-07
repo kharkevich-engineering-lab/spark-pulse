@@ -29,7 +29,7 @@ def confine_cache_dir(raw: str) -> tuple[str, ...]:
     it. A symlink anywhere along the way is refused by whoever opens the path
     (the helper does, one ``O_NOFOLLOW`` step at a time).
     """
-    if len(raw) > MAX_DIR_LEN:
+    if len(raw.encode()) > MAX_DIR_LEN:
         raise ValueError(f"a directory is at most {MAX_DIR_LEN} bytes")
     if not raw.startswith("~/"):
         raise ValueError(f"{raw!r} is not a ~/ path under the agent user's home")

@@ -548,12 +548,32 @@ fn lock(file: &std::fs::File, what: &Path) -> Result<(), String> {
     Err(format!("{} is locked by another process", what.display()))
 }
 
-/// Add `user` to `group` in a group-format file: under a lock, the previous
-/// contents kept beside it as `<name>-` (the backup the shadow tools keep), the
-/// new contents built in memory and written once and synced. In place, so mode
-/// and owner are the file's own. `Ok(false)`: already a member.
-fn add_member(path: &Path, group: &str, user: &str) -> Result<bool, String> {
-    use std::io::{Read, Seek, Write};
+/// How bytes reach the file: `write_all_at` in production; a test swaps in one
+/// that fails part-way.
+type WriteAt = dyn Fn(&std::fs::File, &[u8], u64) -> std::io::Result<()>;
+
+fn write_at(file: &std::fs::File, bytes: &[u8], offset: u64) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.write_all_at(bytes, offset)
+}
+
+/// Add `user` to `group` in a group-format file, in place and with no moment
+/// in which the file is empty or short of what it held. Under a lock; the
+/// previous contents are written to `<name>-` first (and the change is refused
+/// if they cannot be); then the new contents are written over the old from
+/// offset 0 and synced, and only then is the file cut to the new length (the
+/// new text is never shorter, so nothing of the old is left past it). On any
+/// write error the original text is put back and synced. `Ok(false)`: already a
+/// member, or (`lenient`) the group is not in this file, which for `gshadow`
+/// means there is nothing to update.
+fn add_member(
+    path: &Path,
+    group: &str,
+    user: &str,
+    lenient: bool,
+    write: &WriteAt,
+) -> Result<bool, String> {
+    use std::io::Read;
     let mut file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -563,7 +583,11 @@ fn add_member(path: &Path, group: &str, user: &str) -> Result<bool, String> {
     let mut text = String::new();
     file.read_to_string(&mut text)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let (updated, changed) = with_member(&text, group, user)?;
+    let (updated, changed) = match with_member(&text, group, user) {
+        Ok(done) => done,
+        Err(_) if lenient => return Ok(false),
+        Err(e) => return Err(e),
+    };
     if !changed {
         return Ok(false);
     }
@@ -574,15 +598,31 @@ fn add_member(path: &Path, group: &str, user: &str) -> Result<bool, String> {
             path.file_name().and_then(|n| n.to_str()).unwrap_or("group")
         ),
     );
-    if backup.exists() {
-        std::fs::write(&backup, text.as_bytes())
-            .map_err(|e| format!("cannot write the backup {}: {e}", backup.display()))?;
+    std::fs::write(&backup, text.as_bytes())
+        .map_err(|e| format!("cannot write the backup {}: {e}", backup.display()))?;
+    let put = |bytes: &[u8]| -> std::io::Result<()> {
+        write(&file, bytes, 0)?;
+        file.sync_all()?;
+        file.set_len(bytes.len() as u64)?;
+        file.sync_all()
+    };
+    if let Err(e) = put(updated.as_bytes()) {
+        // Put the original back, with the same two steps.
+        let restored = write_at(&file, text.as_bytes(), 0)
+            .and_then(|()| file.set_len(text.len() as u64))
+            .and_then(|()| file.sync_all());
+        return Err(match restored {
+            Ok(()) => format!(
+                "cannot write {}: {e}; the original was restored",
+                path.display()
+            ),
+            Err(r) => format!(
+                "cannot write {}: {e}; restoring it failed too ({r}): the backup is {}",
+                path.display(),
+                backup.display()
+            ),
+        });
     }
-    file.set_len(0)
-        .and_then(|()| file.seek(std::io::SeekFrom::Start(0)).map(|_| ()))
-        .and_then(|()| file.write_all(updated.as_bytes()))
-        .and_then(|()| file.sync_all())
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(true)
 }
 
@@ -619,12 +659,14 @@ impl Action for AddAgentUserToGroup {
         if !plausible_user(&agent.name) {
             return Err(invalid(format!("{:?} is not a user name", agent.name)));
         }
-        let changed = add_member(&env.group_file, &req.group, &agent.name).map_err(failed)?;
-        // The shadow file lists the group's members too, when it lists the group.
+        // The shadow file first, when it lists the group: the group file is the
+        // one that takes effect, so it is the last thing written.
         let shadow = sibling(&env.group_file, "gshadow");
         if shadow.exists() {
-            add_member(&shadow, &req.group, &agent.name).map_err(failed)?;
+            add_member(&shadow, &req.group, &agent.name, true, &write_at).map_err(failed)?;
         }
+        let changed = add_member(&env.group_file, &req.group, &agent.name, false, &write_at)
+            .map_err(failed)?;
         Ok(proto::GroupAdded { changed })
     }
 
@@ -642,13 +684,22 @@ impl Action for AddAgentUserToGroup {
             .map_err(|e| format!("cannot read {}: {e}", env.group_file.display()))?;
         with_member(&text, &req.group, &agent.name)?;
         let shadow = sibling(&env.group_file, "gshadow");
-        for file in [env.group_file.clone(), shadow] {
-            if file.exists() {
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(&file)
-                    .map_err(|e| format!("cannot open {} for writing: {e}", file.display()))?;
+        for (file, lenient) in [(env.group_file.clone(), false), (shadow, true)] {
+            if !file.exists() {
+                continue;
             }
+            let body = std::fs::read_to_string(&file)
+                .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+            match with_member(&body, &req.group, &agent.name) {
+                Err(_) if lenient => continue, // the group is not listed: nothing to do
+                other => {
+                    other?;
+                }
+            }
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&file)
+                .map_err(|e| format!("cannot open {} for writing: {e}", file.display()))?;
         }
         Ok(())
     }
@@ -970,6 +1021,46 @@ mod tests {
         assert!(with_member("root:x:0:\n", "docker", "spark").is_err());
         // A group whose name merely starts with docker is not docker.
         assert!(with_member("dockerx:x:1:\n", "docker", "spark").is_err());
+    }
+
+    #[test]
+    fn a_write_that_fails_part_way_leaves_the_original_and_a_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("group");
+        let original = "root:x:0:\ndocker:x:998:\n";
+        fs::write(&file, original).unwrap();
+        // The first write lands half and fails; the restore uses the real one.
+        let failing = |f: &std::fs::File, bytes: &[u8], at: u64| -> std::io::Result<()> {
+            write_at(f, &bytes[..bytes.len() / 2], at)?;
+            Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
+        };
+        let err = add_member(&file, "docker", "spark", false, &failing).unwrap_err();
+        assert!(err.contains("restored"), "{err}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
+        // The backup is written before anything else is touched.
+        assert_eq!(
+            fs::read_to_string(dir.path().join("group-")).unwrap(),
+            original
+        );
+        // And the real writer still works afterwards.
+        assert!(add_member(&file, "docker", "spark", false, &write_at).unwrap());
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "root:x:0:\ndocker:x:998:spark\n"
+        );
+    }
+
+    #[test]
+    fn a_missing_backup_refuses_the_change_and_a_shadow_without_the_group_is_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("gshadow");
+        fs::write(&file, "root:*::\n").unwrap();
+        // Lenient: the group is not listed, so there is nothing to update.
+        assert!(!add_member(&file, "docker", "spark", true, &write_at).unwrap());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "root:*::\n");
+        // Strict, with no directory to hold the backup: refused, unchanged.
+        let nested = dir.path().join("none/group");
+        assert!(add_member(&nested, "docker", "spark", false, &write_at).is_err());
     }
 
     #[test]

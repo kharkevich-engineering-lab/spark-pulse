@@ -2210,6 +2210,11 @@ async def _via_helper(
     step = gate.step
     facts = await _repair_facts(server, node_id, row, step)
     arguments = dict(row.build(facts)) if row.build else {}
+    if row.id == "chown-engine-caches" and facts.error:
+        # Unknown is not clean: say nothing was done and let the next
+        # transport read it for itself.
+        logger.info("doctor: cache scan for the helper failed: %s", facts.error)
+        return None
     if row.id == "chown-engine-caches" and not facts.foreign_dirs:
         return Repair(
             check,
@@ -2273,10 +2278,15 @@ async def _repair_facts(
     if not user and step is not None:
         user = step.caps.user
     foreign: tuple[str, ...] = ()
-    if row.id == "chown-engine-caches" and user:
-        found, error = await _foreign_owned(run, _engine_cache_dirs(), user)
-        foreign = tuple(directory for directory, _ in found)
-    return doctor_repairs.RepairFacts(user=user, foreign_dirs=foreign)
+    failed = ""
+    if row.id == "chown-engine-caches":
+        if not user:
+            failed = error or "the agent's user could not be read"
+        else:
+            found, scan_error = await _foreign_owned(run, _engine_cache_dirs(), user)
+            foreign = tuple(directory for directory, _ in found)
+            failed = scan_error or ""
+    return doctor_repairs.RepairFacts(user=user, foreign_dirs=foreign, error=failed)
 
 
 async def _helper_detail(
@@ -2299,46 +2309,59 @@ async def _helper_detail(
     if row.id == "chown-engine-caches":
         sent = set(arguments.get("dirs", ()))
         refused = {r.dir: r.reason for r in reply.refused}
-        # What the helper did not do: outside its rule, or refused by it (a
-        # link in the path). SSH with sudo gets it when there is a login, else
-        # it is a line for a person; a link is never followed on the way.
-        left = [d for d in facts.foreign_dirs if d not in sent or d in refused]
+        # Unsent: outside the helper's rule. Refused: the helper would not walk
+        # it (a link in its path, the hub included). The first may go to SSH;
+        # the second never does, because the helper said no for a reason.
+        unsent = [d for d in facts.foreign_dirs if d not in sent]
         detail = (
             f"the engine caches are the operator's again ({reply.entries_changed} "
             "entries); a deploy can write them"
         )
-        if left:
-            detail += ". " + await _finish_caches(gate, left, refused)
+        if unsent or refused:
+            detail += ". " + await _finish_caches(gate, unsent, refused)
         return detail
     return "done"
 
 
 async def _finish_caches(
-    gate: _SshGate, left: list[str], refused: dict[str, str]
+    gate: _SshGate, unsent: list[str], refused: dict[str, str]
 ) -> str:
-    """The cache directories the helper left: chowned over SSH when there is a
-    login that can, else named with the line to run."""
-    why = "; ".join(f"{d}: {refused[d]}" for d in left if d in refused)
-    line = f"run sudo chown -hR $USER {' '.join(left)}"
-    try:
-        step = await gate.open(elevate=True)
-    except (SudoDeclined, BootstrapError):
-        step = None
-    if step is not None:
-        action = (
-            f"chown -hR {shlex.quote(step.caps.user)}:{shlex.quote(step.caps.user)} "
-            + " ".join(_shell_path(d) for d in left)
-        )
+    """What the helper left. Directories outside its rule are chowned over SSH
+    when there is a login that can, else named with the line to run. A
+    directory it refused is never retried with sudo: it is reported with its
+    reason and the line, for a person to decide."""
+    parts: list[str] = []
+    if unsent:
+        line = f"run sudo chown -hR $USER {' '.join(unsent)}"
         try:
-            result = await step.runner.run(
-                action, why=f"give {', '.join(left)} back to {step.caps.user}"
-            )
+            step = await gate.open(elevate=True)
         except (SudoDeclined, BootstrapError):
-            result = None
-        if result is not None and result.ok:
-            return f"{', '.join(left)} given back over SSH"
-    suffix = f" ({why})" if why else ""
-    return f"{', '.join(left)} is outside what the helper repairs{suffix}: {line}"
+            step = None
+        done = False
+        if step is not None:
+            action = (
+                f"chown -hR {shlex.quote(step.caps.user)}:{shlex.quote(step.caps.user)} "
+                + " ".join(_shell_path(d) for d in unsent)
+            )
+            try:
+                result = await step.runner.run(
+                    action, why=f"give {', '.join(unsent)} back to {step.caps.user}"
+                )
+                done = result.ok
+            except (SudoDeclined, BootstrapError):
+                done = False
+        parts.append(
+            f"{', '.join(unsent)} given back over SSH"
+            if done
+            else f"{', '.join(unsent)} is outside what the helper repairs: {line}"
+        )
+    if refused:
+        listed = "; ".join(f"{d} ({reason})" for d, reason in refused.items())
+        parts.append(
+            f"the helper refused {listed}: check where it points, then run "
+            f"sudo chown -hR $USER {' '.join(refused)}"
+        )
+    return ". ".join(parts)
 
 
 async def _apply_group(step: _SshStep | None, facts: doctor_repairs.RepairFacts) -> str:

@@ -64,6 +64,9 @@ class RepairFacts:
     user: str = ""
     #: The engine cache directories holding files that user does not own.
     foreign_dirs: tuple[str, ...] = ()
+    #: Why the node could not be read (a scan that failed, no user): unknown,
+    #: which is never the same as clean.
+    error: str = ""
 
 
 @dataclass(frozen=True)

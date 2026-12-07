@@ -1069,7 +1069,7 @@ async def test_a_symlinked_cache_is_refused_alone_and_the_rest_are_done(
 
 
 @pytest.mark.asyncio
-async def test_what_the_helper_refused_goes_to_ssh_when_there_is_a_login(
+async def test_what_the_helper_refused_is_never_retried_with_sudo(
     agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
 ):
     node = make_node(tmp_path)
@@ -1082,6 +1082,7 @@ async def test_what_the_helper_refused_goes_to_ssh_when_there_is_a_login(
     elsewhere.mkdir()
     vllm.symlink_to(elsewhere)
     node.foreign_owned.update({"~/.cache/vllm": 3})
+    mark = len(node.commands)
     treated = await treat(
         agent_server,
         report.node_id,
@@ -1091,7 +1092,120 @@ async def test_what_the_helper_refused_goes_to_ssh_when_there_is_a_login(
     )
     repair = next(r for r in treated.repairs if r.check == ENGINE_CACHE_CHECK)
     assert repair.via == "helper" and repair.applied
-    assert "over SSH" in repair.detail
+    assert "the helper refused ~/.cache/vllm" in repair.detail
+    assert "symlink" in repair.detail
+    assert not any("chown" in m for m in mutations(node, mark))
+    assert node.foreign_owned == {"~/.cache/vllm": 3}
+
+
+@pytest.mark.asyncio
+async def test_a_symlinked_hub_is_reported_not_swallowed(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    make_caches(node)
+    hub = node.path("~/.cache/huggingface/hub", USER)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    hub.symlink_to(elsewhere)
+    node.foreign_owned.update({"~/.cache/huggingface": 2})
+    treated = await treat(agent_server, report.node_id, access=None)
+    repair = next(r for r in treated.repairs if r.check == ENGINE_CACHE_CHECK)
+    assert "the helper refused ~/.cache/huggingface/hub" in repair.detail
+    assert "sudo chown -hR $USER ~/.cache/huggingface/hub" in repair.detail
+
+
+@pytest.mark.asyncio
+async def test_a_directory_outside_the_rule_goes_to_ssh_beside_the_helpers_share(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    make_caches(node)
+    node.path("~/.triton", USER).mkdir(parents=True, exist_ok=True)
+    node.foreign_owned.update({"~/.cache/vllm": 3, "~/.triton": 9})
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=access(),
+        connector=agent_fleet,
+        sudo_password_prompt=password_prompt(PASSWORD),
+    )
+    repair = next(r for r in treated.repairs if r.check == ENGINE_CACHE_CHECK)
+    assert repair.via == "helper" and repair.applied
+    assert "~/.triton given back over SSH" in repair.detail
+    assert node.foreign_owned == {}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_cache_scan_is_not_clean_and_the_next_transport_reads_it(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    make_caches(node)
+    node.foreign_owned["~/.cache/vllm"] = 3
+    real = doctor._foreign_owned
+    calls = []
+
+    async def timing_out(run, dirs, user):
+        calls.append(run)
+        if len(calls) == 2:  # the helper path's read (the diagnosis was first)
+            return [], "the find timed out"
+        return await real(run, dirs, user)
+
+    monkeypatch.setattr(doctor, "_foreign_owned", timing_out)
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=access(),
+        connector=agent_fleet,
+        sudo_password_prompt=password_prompt(PASSWORD),
+    )
+    repair = next(r for r in treated.repairs if r.check == ENGINE_CACHE_CHECK)
+    # Not "nothing foreign-owned is left": the helper was not asked and the
+    # SSH step read the node itself.
+    assert repair.via == "ssh" and repair.applied, repair.detail
+    assert helper_fleet.service is None or helper_fleet.service.helper_calls == []
+
+
+@pytest.mark.asyncio
+async def test_with_no_other_transport_an_unreadable_cache_is_a_line_not_clean(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    make_caches(node)
+    node.foreign_owned["~/.cache/vllm"] = 3
+    real = doctor._foreign_owned
+
+    calls = []
+
+    async def timing_out(run, dirs, user):
+        calls.append(1)
+        return (
+            ([], "the find timed out")
+            if len(calls) > 1
+            else await real(run, dirs, user)
+        )
+
+    monkeypatch.setattr(doctor, "_foreign_owned", timing_out)
+    treated = await treat(agent_server, report.node_id, access=None)
+    repair = next((r for r in treated.repairs if r.check == ENGINE_CACHE_CHECK), None)
+    assert repair is None or not repair.applied
+    assert "nothing foreign-owned is left" not in (repair.detail if repair else "")
+    assert node.foreign_owned == {"~/.cache/vllm": 3}
+
+
+def test_the_length_limit_counts_bytes_like_the_helper_does():
+    long_name = "~/.cache/" + "é" * 130  # 130 characters, 260 bytes
+    assert len(long_name) < helper_rules.MAX_DIR_LEN
+    assert not helper_rules.helper_can_chown(long_name)
 
 
 @pytest.mark.asyncio
