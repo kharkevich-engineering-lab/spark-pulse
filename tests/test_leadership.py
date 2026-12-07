@@ -1014,3 +1014,82 @@ def test_the_fence_is_rearmed_for_each_transaction_on_one_session(
         leadership.fence(session)
         session.commit()
     assert calls == [1, 1]
+
+
+# ── Review round 6 ───────────────────────────────────────────────────────────
+
+
+def _legacy_file(tmp_path, monkeypatch):
+    import json
+
+    legacy = tmp_path / "legacy-deployments.json"
+    legacy.write_text(
+        json.dumps([{"id": "old-1", "status": "stopped", "runtime": "native"}])
+    )
+    monkeypatch.setattr(deployment_records, "RECORDS_FILE", legacy)
+
+
+def test_a_standby_load_with_a_pending_import_does_not_refuse(tmp_path, monkeypatch):
+    _legacy_file(tmp_path, monkeypatch)
+    standby = lease("b:2:bb")
+    leader = lease("a:1:aa")
+    leader.tick()
+    standby.tick()
+    assert not standby.is_leader()
+    leadership.install(standby)
+    try:
+        assert deployment_records.load() == []  # no NotLeader, nothing imported
+    finally:
+        leadership.uninstall(standby)
+        leader.stop()
+    assert not db.is_done(deployment_records._IMPORT_KEY)
+
+
+def test_the_holder_imports_the_legacy_file_without_the_fence(
+    tmp_path, monkeypatch, held_lease
+):
+    _legacy_file(tmp_path, monkeypatch)
+    calls: list[int] = []
+    monkeypatch.setattr(held_lease, "check_write", lambda s: calls.append(1))
+    assert [r["id"] for r in deployment_records.load()] == ["old-1"]
+    assert calls == []
+
+
+def test_two_ticks_cannot_both_gain():
+    prepared: list[int] = []
+    a = lease(
+        "a:1:aa", background_gain=True, prepare=lambda term: prepared.append(term)
+    )
+    a.runtime_started()
+    threads = [threading.Thread(target=a.tick) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert a.wait_prepared(2)
+    a.stop()
+    assert prepared == [1]
+
+
+def test_a_regain_does_not_run_settle_on_the_lease_thread():
+    release = threading.Event()
+    started = threading.Event()
+    runs: list[int] = []
+
+    def slow():
+        runs.append(1)
+        started.set()
+        release.wait(10)
+
+    a = lease("a:1:aa", background_gain=True, settle=[slow])
+    a.runtime_started()
+    a.tick()  # returns without waiting for settle
+    assert started.wait(5)
+    release.set()
+    a.stop()
+    assert runs == [1]
+
+
+def test_the_default_gain_is_always_in_the_background():
+    a = Leadership(holder="a:1:aa", ha=False)
+    assert a._background_gain is True

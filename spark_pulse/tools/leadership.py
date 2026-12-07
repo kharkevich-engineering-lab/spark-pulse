@@ -117,6 +117,15 @@ class NotLeader(RuntimeError):
     """This process does not hold the lease, so it may not write a run record."""
 
 
+#: How long a fenced writer waits for the share lock on the lease row.
+WRITER_LOCK_TIMEOUT_MS = 1000
+
+
+class WriteContended(RuntimeError):
+    """A fenced write could not get the lease row's share lock in time. Only
+    that write fails (and may be retried); it says nothing about leadership."""
+
+
 class LeaseUnreadable(RuntimeError):
     """The lease could not be read for a reason that may pass (a dropped
     connection, a restart). Not a reason to run without a lease."""
@@ -294,7 +303,7 @@ class Leadership:
         self._on_lose = on_lose
         #: In HA the post-acquire work runs on its own thread so a long
         #: recovery pass cannot stall the renewals.
-        self._background_gain = self.ha if background_gain is None else background_gain
+        self._background_gain = True if background_gain is None else background_gain
         self._lock = threading.RLock()
         self._holds = False
         self._ready = False
@@ -552,7 +561,7 @@ class Leadership:
             return
         self._last_error = None
         notify: int | None = None
-        gain = False
+        generation: int | None = None
         lost = None
         with self._lock:
             self._observe(attempt)
@@ -563,7 +572,10 @@ class Leadership:
                 self._renewed_at = sent
                 self._bump = False
                 if not self._holds:
-                    gain = True
+                    # Decided and recorded in one critical section: a second
+                    # tick (the start path and the renew thread) now sees the
+                    # lease held and cannot gain it again.
+                    generation = self._begin_gain(attempt.term)
                 elif attempt.term != self._term:
                     # Our term moved without us asking (a floor raised elsewhere).
                     self._term = attempt.term
@@ -572,10 +584,19 @@ class Leadership:
             self._finish_lost(*lost, "another control plane holds the lease")
         elif notify is not None and self._on_term is not None:
             self._on_term(notify)
-        elif gain:
-            self._gain(attempt.term)
+        elif generation is not None:
+            self._gain(attempt.term, generation)
 
-    def _gain(self, term: int) -> None:
+    def _begin_gain(self, term: int) -> int:
+        """Hold the lease from now on. Caller holds ``_lock``."""
+        self._holds = True
+        self._term = term
+        self._prepare_error = ""
+        self._prepared.clear()
+        self._gain_generation += 1
+        return self._gain_generation
+
+    def _gain(self, term: int, generation: int) -> None:
         """Hold the lease from now on; prepare to lead without stalling renewals.
 
         ``prepare`` (a migration, a ledger reload) can outlast the TTL, so in
@@ -583,13 +604,6 @@ class Leadership:
         Nothing is accepted (``is_leader()`` stays false) until it is done and
         the lease is confirmed still held.
         """
-        with self._lock:
-            self._holds = True
-            self._term = term
-            self._prepare_error = ""
-            self._prepared.clear()
-            self._gain_generation += 1
-            generation = self._gain_generation
         logger.info("acquired the control lease as %s (term %s)", self.holder, term)
         if self._autorun:
             # Renewing must not wait for the post-acquire work, background or
@@ -776,6 +790,22 @@ class Leadership:
                 time.sleep(min(1.0, self.ttl / 3))
                 continue
             break
+        if not self.ha and not self._unleased:
+            # The post-acquire work runs on its own thread, but a single
+            # process reports a failed prepare at start, as it always did.
+            wait_until = self._clock() + 60.0
+            while (
+                not self._prepared.is_set()
+                and not self._prepare_error
+                and self._holds
+                and self._clock() < wait_until
+            ):
+                time.sleep(0.02)
+            if self._prepare_error:
+                raise RuntimeError(
+                    "took the leader lease but could not prepare to lead: "
+                    f"{self._prepare_error}"
+                )
         self._ensure_thread()
 
     def _ensure_thread(self) -> None:
@@ -882,11 +912,26 @@ class Leadership:
         if not self._holds:
             self._refuse("this process does not hold the lease")
         now = _db_now(session)
-        row = session.execute(
-            select(_T.c.holder, _T.c.term, _T.c.expires_at > now)
-            .where(_T.c.name == self.name)
-            .with_for_update(read=True)
-        ).first()
+        if session.get_bind().dialect.name == "postgresql":
+            # Writers yield to the renew, never the reverse: the renew's UPDATE
+            # needs the row exclusively, and many share-lockers queued ahead of
+            # it could starve it past the self-fence window. A writer that
+            # cannot get the share lock soon fails *its own write* (the caller
+            # retries), and the lease is untouched.
+            session.execute(text(f"SET LOCAL lock_timeout = {WRITER_LOCK_TIMEOUT_MS}"))
+        try:
+            row = session.execute(
+                select(_T.c.holder, _T.c.term, _T.c.expires_at > now)
+                .where(_T.c.name == self.name)
+                .with_for_update(read=True)
+            ).first()
+        except Exception as exc:
+            if "lock timeout" in str(exc).lower():
+                raise WriteContended(
+                    "the lease row is busy (a renewal is in progress); "
+                    "retry the write"
+                ) from exc
+            raise
         if row is not None and row[0] == self.holder and row[2]:
             # Still us. One compare-and-set on the term this process knows: only
             # the writer that actually raised it registers the notification,

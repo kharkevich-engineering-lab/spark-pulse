@@ -147,3 +147,47 @@ def test_the_recovery_pass_runs_once_per_acquire(ha_env, monkeypatch):
     expire()
     b.tick()
     assert runs == [1, 1]
+
+
+def test_renewals_keep_succeeding_under_many_fenced_writers(ha_env):
+    """Share-lockers on the lease row must not starve the renew's UPDATE."""
+    a = lease("a:1:aa")
+    a.runtime_started()
+    a.tick()
+    leadership.install(a)
+    stop = threading.Event()
+    errors: list[BaseException] = []
+
+    def writer(n: int) -> None:
+        i = 0
+        while not stop.is_set():
+            i += 1
+            try:
+                deployment_records.upsert(
+                    {"id": f"w{n}-{i % 5}", "status": "stopped", "runtime": "native"}
+                )
+            except leadership.WriteContended:
+                continue  # that write retries; the lease is untouched
+            except BaseException as exc:  # pragma: no cover - reported below
+                errors.append(exc)
+                return
+
+    threads = [threading.Thread(target=writer, args=(n,)) for n in range(8)]
+    for t in threads:
+        t.start()
+    renewals = 0
+    try:
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            a.tick()
+            assert a.is_leader(), "a renewal failed under writer load"
+            renewals += 1
+            time.sleep(0.1)
+    finally:
+        stop.set()
+        for t in threads:
+            t.join()
+        leadership.uninstall(a)
+        a.stop()
+    assert not errors
+    assert renewals > 20

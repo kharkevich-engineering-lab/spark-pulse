@@ -262,7 +262,7 @@ def _build_leadership(app: FastAPI) -> leadership.Leadership:
     def on_lose() -> None:
         # Closes every agent stream: the agents redial and are told who leads.
         current = runtime()
-        if current is not None:
+        if lease.ha and current is not None:
             current.loop.call_soon_threadsafe(current.hub.close_all)
 
     def recover() -> None:
@@ -350,6 +350,31 @@ async def lifespan(app: FastAPI):
         print("FATAL: refusing to start with an empty view of running deployments.")
         raise
 
+    # The lease comes before anything this process would publish: the node
+    # registry, the mDNS announcement and the runtime. In HA that is
+    # `_acquire_before_runtime` below; outside HA it is taken here, so a second
+    # process on one database is refused before it has touched the registry.
+    lease = _build_leadership(app)
+    app.state.leadership = lease
+    leadership.install(lease)
+    _register_leader_loops()
+    if not lease.ha:
+        try:
+            await asyncio.to_thread(
+                lease.start,
+                wait_for_holder=STARTUP_LEASE_WAIT_SECONDS,
+                # Simulation shares one database file between a dev server, an
+                # e2e run on another port and the screenshot flow, on purpose.
+                refuse=not is_simulation() or bool(os.environ.get(ENFORCE_LEASE_ENV)),
+            )
+        except BaseException as e:
+            print(f"FATAL: {e}")
+            try:
+                await asyncio.to_thread(lease.stop)
+            finally:
+                leadership.uninstall(lease)
+            raise
+
     # Put this machine in the node registry, then say so on the LAN.
     #
     # `register_self` is idempotent and fills blanks only, so a restart never
@@ -411,10 +436,6 @@ async def lifespan(app: FastAPI):
     from spark_pulse.agent.advertise import advertised_names
 
     dns_names, ip_addresses = advertised_names()
-    lease = _build_leadership(app)
-    app.state.leadership = lease
-    leadership.install(lease)
-    _register_leader_loops()
     if lease.ha:
         # HA: take the lease (or stand by) *before* the runtime loads the
         # enrolment ledger and the CA. After an upgrade the winner migrates
@@ -474,14 +495,6 @@ async def lifespan(app: FastAPI):
     # With no other replica the lease is taken here, now, and this is exactly
     # the order it always was.
     try:
-        if not lease.ha:
-            await asyncio.to_thread(
-                lease.start,
-                wait_for_holder=STARTUP_LEASE_WAIT_SECONDS,
-                # Simulation shares one database file between a dev server, an
-                # e2e run on another port and the screenshot flow, on purpose.
-                refuse=not is_simulation() or bool(os.environ.get(ENFORCE_LEASE_ENV)),
-            )
         # A standby that won the lease while the runtime was starting ran its
         # on-acquire step before there was a hub to tell; tell it now.
         current = getattr(app.state, "control_plane", None)
@@ -492,6 +505,10 @@ async def lifespan(app: FastAPI):
         # The agent runtime is already listening (and, in production, running
         # this machine's agent): a refused start must not leave them behind.
         print(f"FATAL: {e}")
+        try:
+            await asyncio.to_thread(lease.stop)
+        except Exception as stop_error:  # pragma: no cover — best effort
+            print(f"Warning: could not release the leader lease: {stop_error}")
         leadership.uninstall(lease)
         try:
             await agent_runtime.stop_runtime(getattr(app.state, "control_plane", None))

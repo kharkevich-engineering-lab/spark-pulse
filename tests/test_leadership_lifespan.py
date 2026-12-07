@@ -484,3 +484,22 @@ def test_a_standby_that_wins_while_the_runtime_starts_hands_its_term_to_the_hub(
         lease._gain_thread.join(timeout=10)
         assert lease.term == 2
         assert client.app.state.control_plane.hub.epoch == 2
+
+
+def test_a_second_process_is_refused_before_it_touches_the_registry(
+    counted, monkeypatch
+):
+    monkeypatch.setattr("spark_pulse.app.STARTUP_LEASE_WAIT_SECONDS", 0.0)
+    monkeypatch.setenv("SPARK_PULSE_ENFORCE_LEASE", "1")
+    leadership.Leadership(holder="elsewhere:999:zz", ha=False).tick()
+    touched: list[str] = []
+    monkeypatch.setattr(
+        tools.node_registry, "register_self", lambda *a, **k: touched.append("reg")
+    )
+    monkeypatch.setattr(
+        tools.discovery, "announce_self", lambda *a, **k: touched.append("mdns")
+    )
+    with pytest.raises(leadership.LeaseHeldElsewhere):
+        with TestClient(create_app()):
+            pass
+    assert touched == []

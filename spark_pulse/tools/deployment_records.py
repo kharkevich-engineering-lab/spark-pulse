@@ -107,8 +107,9 @@ def _fence(db: Any) -> None:
     leadership.fence(db)
 
 
-def _row_of(record: dict[str, Any], db: Any) -> DeploymentRow:
-    _fence(db)
+def _row_of(record: dict[str, Any], db: Any, fenced: bool = True) -> DeploymentRow:
+    if fenced:
+        _fence(db)
     _guard_transition(None, record)
     return DeploymentRow(**_fields_of(record))
 
@@ -132,7 +133,7 @@ def _guard_transition(before: dict[str, Any] | None, after: dict[str, Any]) -> N
     logger.error("deployment record written outside the state machine: %s", refusal)
 
 
-def _apply(row: DeploymentRow, record: dict[str, Any]) -> bool:
+def _apply(row: DeploymentRow, record: dict[str, Any], fenced: bool = True) -> bool:
     """Copy ``record`` onto an existing row; ``False`` if nothing differed.
 
     Assigning an equal-but-distinct dict to a JSON column still marks the
@@ -146,7 +147,7 @@ def _apply(row: DeploymentRow, record: dict[str, Any]) -> bool:
     changed = False
     for column, value in _fields_of(record).items():
         if getattr(row, column) != value:
-            if not changed:
+            if not changed and fenced:
                 # Only a write that changes something is fenced: a no-op save
                 # must not take a lock on the lease row per untouched record.
                 _fence(object_session(row))
@@ -169,7 +170,7 @@ _IMPORT_KEY = "deployments.imported_from_json"
 _IMPORT_LOCK = threading.Lock()
 
 
-def _write_row(db, record: dict[str, Any]) -> None:
+def _write_row(db, record: dict[str, Any], fenced: bool = True) -> None:
     """Store one record inside the caller's transaction.
 
     Get-then-write, not ``merge``: see the house rule in :mod:`spark_pulse.db`
@@ -178,9 +179,18 @@ def _write_row(db, record: dict[str, Any]) -> None:
     """
     row = db.get(DeploymentRow, str(record.get("id") or ""))
     if row is None:
-        db.add(_row_of(record, db))
+        db.add(_row_of(record, db, fenced))
     else:
-        _apply(row, record)
+        _apply(row, record, fenced)
+
+
+def _may_import() -> bool:
+    """Only the lease holder imports the legacy file (HA). A standby reads the
+    table as it is, so a pending import never turns into a refused write."""
+    from spark_pulse.tools import leadership
+
+    lease = leadership.current()
+    return lease is None or not lease.ha or lease._holds
 
 
 def _migrate_from_json() -> None:
@@ -191,6 +201,8 @@ def _migrate_from_json() -> None:
     should be able to see what was imported.
     """
     if is_done(_IMPORT_KEY):
+        return
+    if not _may_import():
         return
     with _IMPORT_LOCK:
         if is_done(_IMPORT_KEY):
@@ -211,7 +223,10 @@ def _migrate_from_json() -> None:
                     return
                 for record in data:
                     if isinstance(record, dict) and record.get("id"):
-                        _write_row(db, record)
+                        # Unfenced: a startup import is the holder's own and
+                        # runs on the way to leading, before the lease is
+                        # ready; a standby never gets here (_may_import).
+                        _write_row(db, record, fenced=False)
         except IntegrityError:
             # A second control plane against the same PostgreSQL claimed it
             # between the read and the insert. Our whole transaction rolled
