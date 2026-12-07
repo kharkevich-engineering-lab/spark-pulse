@@ -986,6 +986,7 @@ async def _install_over(
     if (
         install_helper
         and paths.scope == "user"
+        and caps.uid != 0
         and _helper_build(bundle, target, caps) is not None
     ):
         needs = needs + [
@@ -1074,30 +1075,32 @@ async def _install_helper(
     architecture with no helper build, is ``skipped`` with the reason."""
     from spark_pulse.agent import helper_install
 
-    cost = (
-        "no eBPF telemetry or privileged repairs on this node; pass force_helper "
-        "in the install request (or run `spark-pulse install-helper --force` on "
-        "the control node) to reinstall it regardless"
+    cost = "no eBPF telemetry or privileged repairs on this node"
+    force_hint = (
+        "; pass force_helper in the install request (or run `spark-pulse "
+        "install-helper --force` on the control node) to replace it regardless"
     )
 
-    def skipped(reason: str) -> None:
-        report.helper = {"status": "skipped", "reason": reason}
-        report.concede("helper", f"helper: skipped: {reason}", cost)
+    def skipped(reason: str, status: str = "skipped", extra: str = "") -> None:
+        report.helper = {"status": status, "reason": reason}
+        report.concede("helper", f"helper: {status}: {reason}", cost + extra)
 
-    binary_path = _helper_build(bundle, target, caps)
-    if binary_path is None:
-        skipped(
-            "this control plane ships no helper build for "
-            f"{caps.machine or 'this architecture'}"
-        )
-        return
-    if caps.uid == 0 or paths.scope == "system":
-        # A system unit has no `User=`: the agent *is* root, and the helper
-        # answers exactly one agent uid, so it would hand root to the agent.
-        skipped("the agent runs as root (system unit)")
-        return
-    group = (await session.run("id -gn", timeout=15)).stdout.strip() or caps.user
+    # Nothing in here may raise: the helper is a bonus on top of an agent that
+    # is already installed.
     try:
+        binary_path = _helper_build(bundle, target, caps)
+        if binary_path is None:
+            skipped(
+                "this control plane ships no helper build for "
+                f"{caps.machine or 'this architecture'}"
+            )
+            return
+        if caps.uid == 0 or paths.scope == "system":
+            # A system unit has no `User=`: the agent *is* root, and the helper
+            # answers exactly one agent uid, so it would hand root to the agent.
+            skipped("the agent runs as root (system unit)")
+            return
+        group = (await session.run("id -gn", timeout=15)).stdout.strip() or caps.user
         plan = helper_install.plan_install(
             binary_path.read_bytes(),
             user=caps.user,
@@ -1106,23 +1109,26 @@ async def _install_helper(
             home=caps.home or f"/home/{caps.user}",
             version=helper_install.shipped_version(binary_path),
         )
-    except (HelperUnitError, OSError) as exc:
-        skipped(str(exc))
+        outcome = await helper_install.install_over_session(
+            session,
+            runner,
+            plan,
+            staging=paths.staging,
+            force=force_helper,
+        )
+    except Exception as exc:  # incl. HelperUnitError, OSError, a dead transport
+        skipped(str(exc) or type(exc).__name__, "failed")
         return
-    outcome = await helper_install.install_over_session(
-        session,
-        runner,
-        plan,
-        staging=paths.staging,
-        force=force_helper,
-    )
     report.helper = outcome
     if outcome["status"] in ("skipped", "failed"):
         report.concede(
-            "helper", f"helper: {outcome['status']}: {outcome['reason']}", cost
+            "helper",
+            f"helper: {outcome['status']}: {outcome['reason']}",
+            cost + (force_hint if outcome.get("refused") == "downgrade" else ""),
         )
     else:
-        report.note(f"helper: {outcome['status']} ({plan.sha12})")
+        suffix = f" ({outcome['note']})" if outcome.get("note") else ""
+        report.note(f"helper: {outcome['status']} ({plan.sha12}){suffix}")
 
 
 def _choose_scope(caps: NodeCapabilities, requested: str) -> tuple[str, str]:

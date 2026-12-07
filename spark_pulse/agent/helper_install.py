@@ -62,6 +62,7 @@ __all__ = [
     "STAGE_DIR",
     "Step",
     "UNIT_DIR",
+    "VERSION_PATH",
     "apply_command",
     "apply_locally",
     "assess",
@@ -76,6 +77,10 @@ __all__ = [
 ]
 
 CONFIG_PATH = "/etc/spark-pulse/helper.toml"
+#: The shipped version, written by the install (root, 0644) from the file the
+#: build left beside the helper: the downgrade check compares two *files*, and
+#: no helper binary is ever executed to learn a version.
+VERSION_PATH = "/etc/spark-pulse/helper.version"
 UNIT_DIR = "/etc/systemd/system"
 #: Owned by the agent user, mode 0700: where #302 stages a candidate helper.
 STAGE_DIR = "/var/lib/spark-pulse/helper-stage"
@@ -177,6 +182,22 @@ class HelperPlan:
                 ("install", "-m", "0644", *root, f"{stage}/helper.toml", CONFIG_PATH),
             ),
         ]
+        if "helper.version" in self.staged:
+            steps.append(
+                Step(
+                    "record the helper version",
+                    (
+                        "install",
+                        "-m",
+                        "0644",
+                        *root,
+                        f"{stage}/helper.version",
+                        VERSION_PATH,
+                    ),
+                )
+            )
+        else:  # an unknown shipped version must not leave a stale one behind
+            steps.append(Step("forget a recorded version", ("rm", "-f", VERSION_PATH)))
         for name in sorted(self.units):
             steps.append(
                 Step(
@@ -232,18 +253,41 @@ class HelperPlan:
     ) -> "tuple[list[Step], HelperUnsafe | None]":
         """The one place that decides what follows the safety check, for both
         executors: ``(activate_steps, None)`` when it passes, else
-        ``([deactivate_step], HelperUnsafe)`` — the caller runs the steps (a
+        ``(deactivate_steps, HelperUnsafe)`` — the caller runs each step (a
         failed deactivation is best effort) and raises the error if any."""
         problems = unsafe_paths(self, stats, agent_gids)
         if problems:
-            return [self.deactivate_step()], HelperUnsafe("; ".join(problems[:3]))
+            return self.deactivate_steps(), HelperUnsafe(
+                "; ".join(problems[:3])
+                + "; the files were left in place, with the helper disabled"
+            )
         return self.activate_steps(), None
 
-    def deactivate_step(self) -> Step:
-        return Step(
-            "leave the helper sockets disabled",
-            ("systemctl", "disable", "--now", *self.sockets),
-        )
+    def deactivate_steps(self) -> list[Step]:
+        """Stop the sockets and the services they activated, so a helper that
+        was already running does not carry on over unsafe files."""
+        return [
+            Step(
+                "leave the helper sockets disabled",
+                ("systemctl", "disable", "--now", *self.sockets),
+            ),
+            Step("stop the helper services", ("systemctl", "stop", *self.services)),
+        ]
+
+    def stale_binaries(self, names: list[str], previous_link: str) -> list[str]:
+        """Versioned helper binaries to remove after a successful install:
+        every ``spark-pulse-helper-<sha12>`` but the current one and the one
+        the link pointed at before (the last known-good). Pure."""
+        directory = str(PurePosixPath(bootstrap.HELPER_BINARY).parent)
+        keep = {PurePosixPath(self.versioned_path).name, previous_link}
+        return [
+            f"{directory}/{n}"
+            for n in sorted(names)
+            if _VERSIONED.fullmatch(n) and n not in keep
+        ]
+
+    def prune_step(self, paths: list[str]) -> Step:
+        return Step("remove superseded helper binaries", ("rm", "-f", "--", *paths))
 
     def root_commands(self) -> list[str]:
         """One representative command per distinct *shape* (program, flags and,
@@ -260,7 +304,8 @@ class HelperPlan:
             Step("clean", ("rm", "-rf", stage)),
             *self.install_steps(stage),
             *self.activate_steps(),
-            self.deactivate_step(),
+            *self.deactivate_steps(),
+            self.prune_step([f"{stage}/old"]),
         ]
         seen: dict[str, str] = {}
         for step in every:
@@ -276,6 +321,7 @@ class HelperPlan:
             bootstrap.HELPER_BINARY,
             self.versioned_path,
             CONFIG_PATH,
+            *([VERSION_PATH] if "helper.version" in self.staged else []),
             *(f"{UNIT_DIR}/{n}" for n in sorted(self.units)),
         ]
         found: dict[str, None] = dict.fromkeys(files)
@@ -303,6 +349,8 @@ def plan_install(
     sha = hashlib.sha256(binary).hexdigest()
     config = bootstrap.render_helper_config(uid)
     staged = {"spark-pulse-helper": binary, "helper.toml": config.encode()}
+    if version:
+        staged["helper.version"] = f"{version}\n".encode()
     staged.update({name: text.encode() for name, text in units.items()})
     return HelperPlan(
         user=user,
@@ -319,6 +367,7 @@ def plan_install(
 
 
 _VERSION = re.compile(r"(\d+(?:\.\d+)*)")
+_VERSIONED = re.compile(r"spark-pulse-helper-[0-9a-f]{12}")
 
 
 def parse_version(text: str) -> tuple[int, ...] | None:
@@ -339,22 +388,14 @@ def refuses_downgrade(installed_line: str, shipped: str) -> bool:
     return pad(have) > pad(want)
 
 
-def shipped_version(binary: Any, run: Callable[..., Any] | None = None) -> str:
-    """The version the shipped helper binary reports (``--version``), as a
-    dotted number, or ``""`` when it cannot be read (a Linux helper on a
-    developer's Mac): unknown, which skips the downgrade check and is never
-    replaced by a guess."""
-    run = run or subprocess.run
-    try:
-        done = run(
-            [str(binary), "--version"], capture_output=True, text=True, timeout=10
-        )
-        found = parse_version(done.stdout) if done.returncode == 0 else None
-        if found:
-            return ".".join(str(p) for p in found)
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return ""
+def shipped_version(binary: Any) -> str:
+    """The shipped helper's version, read from the ``.version`` file the build
+    wrote beside it (the baked ``SPARK_PULSE_VERSION``), as a dotted number, or
+    ``""`` when there is none: unknown, which skips the downgrade check and is
+    never replaced by a guess. No binary is executed to learn it."""
+    from spark_pulse.agent.bundle import helper_version_of
+
+    return helper_version_of(binary)
 
 
 # ── What is on a machine, and what to do about it ────────────────────────────
@@ -367,7 +408,8 @@ class Facts:
     link: str = ""
     config: str | None = None
     units: dict[str, str | None] = field(default_factory=dict)
-    version_line: str = ""
+    #: The text of ``/etc/spark-pulse/helper.version``; empty when unrecorded.
+    recorded_version: str = ""
     #: socket name -> (enabled, active)
     sockets: dict[str, tuple[bool, bool]] = field(default_factory=dict)
     stats: Stats = field(default_factory=dict)
@@ -378,6 +420,7 @@ class Facts:
 class Decision:
     action: str  # "unchanged" | "install"
     reasons: list[str]
+    notes: list[str] = field(default_factory=list)
 
 
 def unsafe_paths(
@@ -422,18 +465,31 @@ def assess(plan: HelperPlan, facts: Facts, *, force: bool = False) -> Decision:
     directory right and the safety check passing. Anything less is an
     ``install``, which repairs it.
     """
-    if not force and facts.link and refuses_downgrade(facts.version_line, plan.version):
+    if (
+        not force
+        and facts.link
+        and refuses_downgrade(facts.recorded_version, plan.version)
+    ):
         raise HelperDowngrade(
-            f"the installed helper ({facts.version_line.strip()}) is newer than "
+            f"the installed helper ({facts.recorded_version.strip()}) is newer than "
             f"{plan.version}; `spark-pulse install-helper --force` replaces it"
         )
+    notes: list[str] = []
+    if (
+        not force
+        and facts.link
+        and not (parse_version(facts.recorded_version) and parse_version(plan.version))
+    ):
+        notes.append("downgrade check skipped: no recorded version")
     if force:
         return Decision(
-            "install", ["--force: reinstalling with no checks of the old one"]
+            "install", ["--force: reinstalling with no checks of the old one"], notes
         )
     if not facts.link:
-        return Decision("install", ["the helper is not installed"])
+        return Decision("install", ["the helper is not installed"], notes)
     reasons: list[str] = []
+    if plan.version and facts.recorded_version.strip() != plan.version:
+        reasons.append(f"{VERSION_PATH} does not record {plan.version}")
     if facts.link != PurePosixPath(plan.versioned_path).name:
         reasons.append(f"the installed binary is not {plan.sha12}")
     if facts.config != plan.config:
@@ -449,7 +505,7 @@ def assess(plan: HelperPlan, facts: Facts, *, force: bool = False) -> Decision:
         if facts.sockets.get(name) != (True, True)
     ]
     reasons += unsafe_paths(plan, facts.stats, facts.agent_gids)
-    return Decision("install" if reasons else "unchanged", reasons)
+    return Decision("install" if reasons else "unchanged", reasons, notes)
 
 
 def _parse_stat(text: str) -> Stats:
@@ -511,9 +567,7 @@ async def _gather(session: Any, plan: HelperPlan) -> Facts:
     ).stdout.strip()
     facts.config = await _read(session, CONFIG_PATH)
     facts.units = {n: await _read(session, f"{UNIT_DIR}/{n}") for n in plan.units}
-    if facts.link:
-        have = await session.run(f"{shlex.quote(bootstrap.HELPER_BINARY)} --version")
-        facts.version_line = have.stdout if have.ok else ""
+    facts.recorded_version = (await _read(session, VERSION_PATH) or "").strip()
     for name in plan.sockets:
         enabled = await session.run(f"systemctl is-enabled {name}")
         active = await session.run(f"systemctl is-active {name}")
@@ -566,8 +620,10 @@ async def install_over_session(
         try:
             decision = assess(plan, facts, force=force)
         except HelperDowngrade as exc:
-            result["reason"] = str(exc)
+            result.update(reason=str(exc), refused="downgrade")
             return result
+        if decision.notes:
+            result["note"] = "; ".join(decision.notes)
         if decision.action == "unchanged":
             result.update(status="unchanged", reason="already installed and healthy")
             return result
@@ -621,13 +677,15 @@ async def install_over_session(
 
         steps, unsafe = plan.after_check(await _stats(session, plan), facts.agent_gids)
         if unsafe is not None:
-            try:
-                await root(steps[0])
-            except Exception:  # best effort: nothing was enabled by us yet
-                pass
+            for step in steps:
+                try:
+                    await root(step)
+                except Exception:  # best effort: nothing was enabled by us yet
+                    pass
             raise unsafe
         for step in steps:
             await root(step)
+        await _prune_session(session, root, plan, facts.link)
     except SudoDeclined as exc:
         written = ", ".join(result["steps"]) or "nothing"
         result.update(
@@ -642,6 +700,19 @@ async def install_over_session(
         await _cleanup(session, runner, plan, staging, root_stage)
     result.update(status="installed", reason="")
     return result
+
+
+async def _prune_session(session: Any, root: Any, plan: HelperPlan, previous: str):
+    """Remove superseded versioned binaries; never fails the install."""
+    try:
+        listing = await session.run(
+            f"ls -1 {shlex.quote(str(PurePosixPath(bootstrap.HELPER_BINARY).parent))}"
+        )
+        stale = plan.stale_binaries(listing.stdout.split(), previous)
+        if stale:
+            await root(plan.prune_step(stale))
+    except Exception:  # housekeeping, not the install
+        pass
 
 
 async def _cleanup(
@@ -718,8 +789,9 @@ def _agent_gids_local(user: str) -> frozenset[int]:
 
 
 def gather_locally(plan: HelperPlan, run: Callable[..., Any] | None = None) -> Facts:
-    """Read this machine's helper facts, unprivileged. A version that cannot be
-    read is unknown (never a refusal)."""
+    """Read this machine's helper facts, unprivileged. The installed version is
+    the recorded file's, never a helper's own ``--version``; an unrecorded one
+    is unknown (never a refusal). Every subprocess has a timeout."""
     run = run or subprocess.run
     facts = Facts(
         link=installed_link(),
@@ -728,17 +800,7 @@ def gather_locally(plan: HelperPlan, run: Callable[..., Any] | None = None) -> F
         stats={p: _stat_local(p) for p in plan.stat_targets()},
         agent_gids=_agent_gids_local(plan.user),
     )
-    if facts.link:
-        try:
-            have = run(
-                [bootstrap.HELPER_BINARY, "--version"],
-                capture_output=True,
-                text=True,
-                timeout=LOCAL_TIMEOUT,
-            )
-            facts.version_line = have.stdout if have.returncode == 0 else ""
-        except (OSError, subprocess.SubprocessError):
-            facts.version_line = ""  # unknown: skips the downgrade check
+    facts.recorded_version = (_read_local(VERSION_PATH) or "").strip()
     for name in plan.sockets:
         try:
             enabled = run(
@@ -788,6 +850,7 @@ def apply_locally(
     *,
     force: bool = False,
     run: Callable[..., Any] | None = None,
+    notes: list[str] | None = None,
 ) -> str:
     """Make the same decision as print mode, then do it under ``sudo``: a fresh
     private staging directory (:func:`stage_securely`), root's own directory
@@ -801,7 +864,10 @@ def apply_locally(
     """
     run = run or subprocess.run
     facts = gather_locally(plan, run)
-    if assess(plan, facts, force=force).action == "unchanged":
+    decision = assess(plan, facts, force=force)
+    if notes is not None:
+        notes.extend(decision.notes)
+    if decision.action == "unchanged":
         return "unchanged"
 
     def sudo(argv: tuple[str, ...] | list[str], *, capture: bool = False) -> str:
@@ -842,13 +908,21 @@ def apply_locally(
             {p: _stat_local(p) for p in plan.stat_targets()}, facts.agent_gids
         )
         if unsafe is not None:
-            try:
-                sudo(steps[0].argv)
-            except Exception:  # best effort: nothing was enabled by us yet
-                pass
+            for step in steps:
+                try:
+                    sudo(step.argv)
+                except Exception:  # best effort: nothing was enabled by us yet
+                    pass
             raise unsafe
         for step in steps:
             sudo(step.argv)
+        try:  # housekeeping, not the install
+            directory = os.path.dirname(bootstrap.HELPER_BINARY)
+            stale = plan.stale_binaries(os.listdir(directory), facts.link)
+            if stale:
+                sudo(plan.prune_step(stale).argv)
+        except Exception:
+            pass
     finally:
         shutil.rmtree(stage, ignore_errors=True)
         if root_stage:

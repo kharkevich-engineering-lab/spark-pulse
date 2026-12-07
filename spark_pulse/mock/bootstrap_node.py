@@ -277,9 +277,9 @@ class SimulatedNode(FaultInjectors):
         #: path -> the account a root ``install -o`` handed it to, so ``test -w``
         #: can tell the agent's staging directory from the root-owned rest (#250).
         self.owners: dict[str, str] = {}
-        #: What the installed helper's ``--version`` prints after its name; a
-        #: test sets it to put a newer helper on the node.
-        self.helper_version = "0.0.0"
+        #: How many times anything ran the installed helper binary. The install
+        #: reads versions from files and must leave this at zero (#250).
+        self.helper_executions = 0
 
         # ── The ConnectX fabric, as `netplan` and `nmcli` see it ──────────
         #: netdev → CIDR currently on the port, and its MTU.
@@ -845,10 +845,18 @@ class SimulatedSession:
         return RunResult(0, os.readlink(path) + "\n", "")
 
     async def _cmd_spark_pulse_helper(self, parts, stdin, as_root) -> RunResult:
-        """The installed helper, asked ``--version`` (#250)."""
-        if parts[1:] == ["--version"]:
-            return RunResult(0, f"spark-pulse-helper {self.node.helper_version}\n", "")
-        return RunResult(2, "", "usage: spark-pulse-helper --version")
+        """Running the helper at all is what the install must never do."""
+        self.node.helper_executions += 1
+        return RunResult(2, "", "spark-pulse-helper: not runnable here")
+
+    async def _cmd_ls(self, parts, stdin, as_root) -> RunResult:
+        names: list[str] = []
+        for target in (p for p in parts[1:] if not p.startswith("-")):
+            path = self.node.path(target, self.user.name)
+            if not path.is_dir():
+                return RunResult(2, "", f"ls: cannot access '{target}'")
+            names += sorted(child.name for child in path.iterdir())
+        return RunResult(0, "".join(f"{n}\n" for n in names), "")
 
     async def _cmd_docker(self, parts, stdin, as_root) -> RunResult:
         node, user = self.node, self.user

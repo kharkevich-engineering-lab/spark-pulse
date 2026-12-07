@@ -170,7 +170,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: spark-pulse-helper-${{ matrix.target }}
-          path: spark_pulse/agent/bin/spark-pulse-helper-${{ matrix.target }}
+          path: |
+            spark_pulse/agent/bin/spark-pulse-helper-${{ matrix.target }}
+            spark_pulse/agent/bin/spark-pulse-helper-${{ matrix.target }}.version
           if-no-files-found: error
 
   release:
@@ -216,7 +218,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x spark_pulse/agent/bin/spark-pulse-agent-*
-          chmod +x spark_pulse/agent/bin/spark-pulse-helper-* 2>/dev/null || true
+          chmod +x $(ls spark_pulse/agent/bin/spark-pulse-helper-* 2>/dev/null | grep -v "\.version$") 2>/dev/null || true
           # Which helpers arrived, said out loud: a missing one is not a
           # failure (the guard is #299/#300) but must not be silent.
           found=0

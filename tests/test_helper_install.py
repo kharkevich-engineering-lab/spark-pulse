@@ -7,10 +7,15 @@ binary is a few bytes: nothing here executes it.
 
 from __future__ import annotations
 
+import os
+from pathlib import Path, PurePosixPath
+from unittest.mock import Mock
+
 import pytest
 
 from spark_pulse.agent import bootstrap, helper_install
-from spark_pulse.mock.bootstrap_node import SudoPolicy
+from spark_pulse.agent.bootstrap import BootstrapError
+from spark_pulse.mock.bootstrap_node import SimulatedSession, SudoPolicy
 from tests.agent_bootstrap_fixtures import (
     SUDO_PASSWORD,
     USER,
@@ -31,6 +36,8 @@ UNITS = (
 def helper_build(tmp_path, monkeypatch):
     path = tmp_path / "spark-pulse-helper-built"
     path.write_bytes(BINARY)
+    # The version is a file the build left beside the binary, never an exec.
+    Path(f"{path}.version").write_text("2.9.1\n")
     monkeypatch.setattr(bootstrap, "helper_binary", lambda _target: path)
     return path
 
@@ -119,18 +126,130 @@ async def test_a_new_binary_replaces_the_old_and_restarts_the_services(
 
 
 async def test_a_newer_installed_helper_is_not_downgraded(
-    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build, monkeypatch
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build
 ):
-    monkeypatch.setattr(helper_install, "shipped_version", lambda _b, run=None: "2.9.1")
     node = sudoer(tmp_path)
     await install(agent_server, agent_fleet, node, agent_bundle)
     helper_build.write_bytes(b"older build")
-    node.helper_version = "999.0.0"
+    Path(f"{helper_build}.version").write_text("2.8.0\n")
     report = await install(agent_server, agent_fleet, node, agent_bundle)
 
     assert report.helper["status"] == "skipped"
     assert "newer" in report.helper["reason"]
     assert node.path(bootstrap.HELPER_BINARY, USER).resolve().read_bytes() == BINARY
+    hint = next(c for c in report.concessions if c.capability == "helper").cost
+    assert "force_helper" in hint
+
+
+async def test_no_helper_binary_is_ever_executed_to_learn_a_version(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build, monkeypatch
+):
+    ran = []
+    real = helper_install.subprocess.run
+    monkeypatch.setattr(
+        helper_install.subprocess,
+        "run",
+        lambda argv, *a, **k: ran.append(argv) or real(argv, *a, **k),
+    )
+    node = sudoer(tmp_path)
+    await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_build.write_bytes(BINARY + b" v2")
+    await install(agent_server, agent_fleet, node, agent_bundle)
+
+    assert ran == []
+    assert node.helper_executions == 0
+    assert not any(
+        "--version" in e["command"] and "spark-pulse-helper" in e["command"]
+        for e in node.commands
+    )
+    assert node.read("/etc/spark-pulse/helper.version").decode().strip() == "2.9.1"
+
+
+async def test_an_unrecorded_installed_version_proceeds_and_says_so(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build
+):
+    node = sudoer(tmp_path)
+    await install(agent_server, agent_fleet, node, agent_bundle)
+    node.path("/etc/spark-pulse/helper.version", USER).unlink()
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+
+    assert report.helper["status"] == "installed"
+    assert "downgrade check skipped: no recorded version" in "\n".join(report.steps)
+
+
+async def test_the_helper_install_never_raises_on_a_transport_error(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build, monkeypatch
+):
+    node = sudoer(tmp_path)
+    real = SimulatedSession.run
+
+    async def flaky(self, command, *a, **k):
+        if command.startswith("id -gn"):
+            raise ConnectionResetError("the session dropped")
+        return await real(self, command, *a, **k)
+
+    monkeypatch.setattr(SimulatedSession, "run", flaky)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+
+    assert report.helper["status"] == "failed"
+    assert "session dropped" in report.helper["reason"]
+    assert any(c.capability == "helper" for c in report.concessions)
+    hint = next(c for c in report.concessions if c.capability == "helper").cost
+    assert "force_helper" not in hint
+
+
+async def test_an_unknown_target_is_skipped_not_raised(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build, monkeypatch
+):
+    def boom(*_a, **_k):
+        raise BootstrapError("no agent build for this machine")
+
+    monkeypatch.setattr(bootstrap, "_helper_build", boom)
+    report = await install(
+        agent_server, agent_fleet, sudoer(tmp_path), agent_bundle, install_helper=False
+    )
+    assert not report.helper  # install_helper off: untouched
+    # Called directly, the guard turns the error into a failed outcome.
+    await bootstrap._install_helper(
+        None,
+        None,
+        Mock(uid=1000, machine="x"),
+        Mock(scope="user"),
+        report,
+        None,
+        "",
+        False,
+    )
+    assert report.helper["status"] == "failed"
+    assert "no agent build" in report.helper["reason"]
+
+
+async def test_superseded_binaries_are_pruned_keeping_current_and_previous(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build
+):
+    node = sudoer(tmp_path)
+    directory = node.path(str(PurePosixPath(bootstrap.HELPER_BINARY).parent), USER)
+    for blob in (b" v2", b" v3", b" v4"):
+        helper_build.write_bytes(BINARY + blob)
+        await install(agent_server, agent_fleet, node, agent_bundle)
+    left = sorted(n for n in os.listdir(directory) if n != "spark-pulse-helper")
+    assert len(left) == 2, left  # current + the previous link target
+    link = node.path(bootstrap.HELPER_BINARY, USER).readlink().name
+    assert link in left
+
+
+def test_stale_binaries_are_chosen_purely():
+    plan = plan_for()
+    keep = PurePosixPath(plan.versioned_path).name
+    names = [
+        keep,
+        "spark-pulse-helper",
+        "spark-pulse-helper-aaaaaaaaaaaa",
+        "spark-pulse-helper-bbbbbbbbbbbb",
+        "unrelated",
+    ]
+    stale = plan.stale_binaries(names, "spark-pulse-helper-aaaaaaaaaaaa")
+    assert [PurePosixPath(p).name for p in stale] == ["spark-pulse-helper-bbbbbbbbbbbb"]
 
 
 async def test_a_node_with_no_root_reports_skipped_and_still_onboards(
@@ -182,6 +301,14 @@ async def test_a_writable_helper_path_fails_the_post_check_not_the_onboarding(
     # Checked before enabling: no socket was ever enabled.
     assert not any("enable --now" in e["command"] for e in node.commands)
     assert not any(u.enabled for n, u in node.units.items() if "helper" in n)
+    # The services are stopped too, and the reason says what was left behind.
+    assert any(
+        "stop" in e["command"] and "spark-pulse-helper.service" in e["command"]
+        for e in node.commands
+    )
+    assert "left in place, with the helper disabled" in report.helper["reason"]
+    hint = next(c for c in report.concessions if c.capability == "helper").cost
+    assert "force_helper" not in hint
 
 
 async def test_a_replaceable_parent_directory_fails_the_check(
@@ -445,25 +572,21 @@ def test_stat_output_is_keyed_by_path_not_by_position():
 
 def test_versions_are_compared_padded():
     refuses = helper_install.refuses_downgrade
-    assert not refuses("spark-pulse-helper 2.9", "2.9.0")
-    assert not refuses("spark-pulse-helper 2.9.0", "2.9")
-    assert refuses("spark-pulse-helper 2.9.1", "2.9")
-    assert not refuses("spark-pulse-helper 2.9", "2.9.1")
+    assert not refuses("2.9", "2.9.0")
+    assert not refuses("2.9.0", "2.9")
+    assert refuses("2.9.1", "2.9")
+    assert not refuses("2.9", "2.9.1")
 
 
-def test_the_shipped_version_is_what_the_binary_reports(tmp_path):
-    from unittest.mock import Mock
-
+def test_the_shipped_version_is_read_from_the_file_beside_the_build(tmp_path):
     binary = tmp_path / "helper"
-    ran = Mock(return_value=Mock(returncode=0, stdout="spark-pulse-helper 7.1.2\n"))
-    assert helper_install.shipped_version(binary, ran) == "7.1.2"
-
-    def cannot_run(*_a, **_k):
-        raise OSError("exec format error")
-
-    # Unreadable is unknown (never the package version) and skips the check.
-    assert helper_install.shipped_version(binary, cannot_run) == ""
-    assert not helper_install.refuses_downgrade("spark-pulse-helper 9.9.9", "")
+    assert helper_install.shipped_version(binary) == ""  # no file: unknown
+    Path(f"{binary}.version").write_text("7.1.2\n")
+    assert helper_install.shipped_version(binary) == "7.1.2"
+    Path(f"{binary}.version").write_text("garbage")
+    assert helper_install.shipped_version(binary) == ""
+    assert not helper_install.refuses_downgrade("9.9.9", "")
+    assert not helper_install.refuses_downgrade("", "1.0")
 
 
 # ── The third review (#250) ──────────────────────────────────────────────────
@@ -489,7 +612,10 @@ def test_after_check_enables_when_safe_and_deactivates_when_not():
     bad = good_stats(plan, **{"/usr/local/lib": (0o777, 0, 0)})
     steps, unsafe = plan.after_check(bad, frozenset())
     assert isinstance(unsafe, helper_install.HelperUnsafe)
-    assert [s.argv[:2] for s in steps] == [("systemctl", "disable")]
+    assert [s.argv[:2] for s in steps] == [
+        ("systemctl", "disable"),
+        ("systemctl", "stop"),
+    ]
 
 
 def test_stage_securely_never_writes_through_a_planted_symlink(tmp_path, monkeypatch):

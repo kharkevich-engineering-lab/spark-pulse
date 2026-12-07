@@ -250,6 +250,8 @@ def install_helper(apply_, force, agent_user, binary):
         )
         for reason in decision.reasons[:8]:
             click.echo(f"  - {reason}")
+        for note in decision.notes:
+            click.echo(f"  ({note})")
         click.echo("Run:")
         click.echo(
             "  "
@@ -258,14 +260,17 @@ def install_helper(apply_, force, agent_user, binary):
             )
         )
         return
+    notes: list[str] = []
     try:
-        outcome = helper_install.apply_locally(plan, force=force)
+        outcome = helper_install.apply_locally(plan, force=force, notes=notes)
     except helper_install.HelperDowngrade as exc:
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
     except Exception as exc:  # a sudo or systemctl step that failed
         click.echo(f"Error: the install stopped: {exc}", err=True)
         sys.exit(1)
+    for note in notes:
+        click.echo(f"Note: {note}")
     click.echo(
         "The helper is already installed and current."
         if outcome == "unchanged"

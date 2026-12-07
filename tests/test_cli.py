@@ -678,9 +678,10 @@ class TestInstallHelper:
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
         binary = tmp_path / "helper"
         binary.write_bytes(b"fake helper")
+        (tmp_path / "helper.version").write_text("2.9.1\n")
         state = {
             "link": "",
-            "installed_line": "",
+            "recorded": "",
             "swap": False,
             "calls": [],
             "healthy": False,
@@ -690,7 +691,15 @@ class TestInstallHelper:
             "unsafe": None,
         }
         monkeypatch.setattr(helper_install, "installed_link", lambda: state["link"])
-        monkeypatch.setattr(helper_install, "_read_local", lambda path: None)
+        monkeypatch.setattr(
+            helper_install,
+            "_read_local",
+            lambda path: (
+                state["recorded"] or None
+                if path == helper_install.VERSION_PATH
+                else None
+            ),
+        )
         monkeypatch.setattr(
             helper_install, "_agent_gids_local", lambda user: frozenset({0})
         )
@@ -712,11 +721,11 @@ class TestInstallHelper:
                 raise helper_install.subprocess.TimeoutExpired(argv, 10)
             if argv[:3] == ["sudo", "install", "-m"] and argv[3] == "0600":
                 state["sources"][argv[-1].rsplit("/", 1)[1]] = argv[-2]
-            if argv[0] == str(binary):  # the shipped helper's own --version
-                out = "spark-pulse-helper 2.9.1\n"
-            elif argv[0] == bootstrap.HELPER_BINARY:
-                out = state["installed_line"]
-            elif argv[0] == "systemctl":
+            assert argv[0] not in (
+                str(binary),
+                bootstrap.HELPER_BINARY,
+            ), "a helper binary was executed"
+            if argv[0] == "systemctl":
                 out = ("enabled" if argv[1] == "is-enabled" else "active") + "\n"
             elif argv[0] == "sudo" and argv[1] == "mktemp":
                 out = "/var/lib/spark-pulse-stage.t00001\n"
@@ -782,9 +791,13 @@ class TestInstallHelper:
             helper_install,
             "_read_local",
             lambda path: (
-                plan.config
-                if path == helper_install.CONFIG_PATH
-                else plan.units.get(path.rsplit("/", 1)[1])
+                "2.9.1\n"
+                if path == helper_install.VERSION_PATH
+                else (
+                    plan.config
+                    if path == helper_install.CONFIG_PATH
+                    else plan.units.get(path.rsplit("/", 1)[1])
+                )
             ),
         )
         result = self.invoke(runner, env)
@@ -792,14 +805,14 @@ class TestInstallHelper:
         assert "Nothing to do" in result.output
 
     def test_print_mode_makes_the_same_downgrade_decision_as_apply(self, runner, env):
-        env.state.update(link="old", installed_line="spark-pulse-helper 999.0.0")
+        env.state.update(link="old", recorded="999.0.0")
         printed = self.invoke(runner, env)
         applied = self.invoke(runner, env, "--apply")
         assert printed.exit_code == applied.exit_code == 1
         assert "newer" in printed.stderr and "newer" in applied.stderr
 
     def test_force_is_in_the_command_print_mode_gives(self, runner, env):
-        env.state.update(link="old", installed_line="spark-pulse-helper 999.0.0")
+        env.state.update(link="old", recorded="999.0.0")
         result = self.invoke(runner, env, "--force")
         assert result.exit_code == 0, result.output
         assert "--force" in next(
@@ -832,25 +845,14 @@ class TestInstallHelper:
         assert "not the file the control plane sent" in result.stderr
         assert not any(c[:2] == ["systemctl", "enable"] for c in self.sudo_calls(env))
 
-    def test_an_unreadable_installed_version_is_unknown_not_a_refusal(
-        self, runner, env, monkeypatch
-    ):
-        from spark_pulse.agent import bootstrap, helper_install
-
-        env.state["link"] = "old"
-        real = helper_install.subprocess.run
-
-        def broken(argv, **kw):
-            if argv[0] == bootstrap.HELPER_BINARY:
-                raise OSError("exec format error")
-            return real(argv, **kw)
-
-        monkeypatch.setattr(helper_install.subprocess, "run", broken)
+    def test_an_unrecorded_installed_version_is_unknown_and_says_so(self, runner, env):
+        env.state["link"] = "old"  # installed, but no helper.version on record
         result = self.invoke(runner, env, "--apply")
         assert result.exit_code == 0, result.output
+        assert "downgrade check skipped: no recorded version" in result.output
 
     def test_force_replaces_it_with_no_version_or_signature_question(self, runner, env):
-        env.state.update(link="old", installed_line="spark-pulse-helper 999.0.0")
+        env.state.update(link="old", recorded="999.0.0")
         result = self.invoke(runner, env, "--apply", "--force")
         assert result.exit_code == 0, result.output
         calls = env.state["calls"]

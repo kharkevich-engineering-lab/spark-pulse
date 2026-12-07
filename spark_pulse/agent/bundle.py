@@ -41,6 +41,7 @@ import hashlib
 import io
 import json
 import logging
+import re
 import tarfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -212,6 +213,23 @@ def helper_binary(target: str) -> Path | None:
     return path if path.is_file() else None
 
 
+def helper_version_of(binary: Path | str) -> str:
+    """The version recorded beside a helper build, as a dotted number, or ``""``.
+
+    ``build-helper.sh`` writes ``spark-pulse-helper-<triple>.version`` (the
+    baked ``SPARK_PULSE_VERSION``) next to the binary. Read as a file: a helper
+    is never executed to learn its version, and a Linux build cannot be run on
+    a developer's Mac anyway.
+    """
+    path = Path(f"{binary}.version")
+    try:
+        text = path.read_text()
+    except OSError:
+        return ""
+    found = re.search(r"\d+(?:\.\d+)*", text)
+    return found.group(0) if found else ""
+
+
 def helper_digests() -> dict[str, str]:
     """SHA-256 of every helper binary this control plane ships, by target.
 
@@ -224,7 +242,7 @@ def helper_digests() -> dict[str, str]:
         directory = binary_dir()
         if directory.is_dir():
             for path in sorted(directory.glob("spark-pulse-helper-*")):
-                if path.is_file():
+                if path.is_file() and path.suffix != ".version":
                     found[path.name.removeprefix("spark-pulse-helper-")] = (
                         hashlib.sha256(path.read_bytes()).hexdigest()
                     )
@@ -385,6 +403,9 @@ def build_bundle(
                 recorded["helper_sha256"] = hashlib.sha256(helper_payload).hexdigest()
                 recorded["helper_size"] = len(helper_payload)
                 recorded["helper_protocol"] = HELPER_PROTOCOL_VERSION
+                shipped = helper_version_of(helper_source)
+                if shipped:
+                    recorded["helper_version"] = shipped
             _add_bytes(
                 tar,
                 "BUNDLE.json",
