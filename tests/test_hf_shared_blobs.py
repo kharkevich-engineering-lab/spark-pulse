@@ -5,9 +5,10 @@ The import-time tests run a fresh interpreter, because the switch is read when
 network test goes through the real download path against the real library.
 """
 
-import functools
 import importlib
 import os
+import re
+import shutil
 import subprocess
 import sys
 import time
@@ -15,8 +16,6 @@ import time
 import pytest
 
 models_tool = importlib.import_module("spark_pulse.tools.models")
-
-OLD_HUB = "huggingface_hub < 1.32 in this environment; upgrade it"
 
 
 def _run(code: str, **env_overrides: str) -> subprocess.CompletedProcess:
@@ -27,18 +26,6 @@ def _run(code: str, **env_overrides: str) -> subprocess.CompletedProcess:
     )
 
 
-def _hub_has_the_switch() -> bool:
-    out = _run(
-        "import huggingface_hub.constants as c; "
-        "print(hasattr(c, 'HF_HUB_DISABLE_SHARED_BLOBS'))"
-    )
-    return out.stdout.strip() == "True"
-
-
-needs_new_hub = pytest.mark.skipif(not _hub_has_the_switch(), reason=OLD_HUB)
-
-
-@needs_new_hub
 def test_the_switch_is_set_before_the_hub_is_imported():
     """Importing the package alone, with the variable unset, makes the hub read
     it as True: that is the ordering."""
@@ -49,7 +36,6 @@ def test_the_switch_is_set_before_the_hub_is_imported():
     assert out.returncode == 0 and out.stdout.strip() == "True", out.stderr
 
 
-@needs_new_hub
 @pytest.mark.parametrize(
     "value, constant, warns",
     [("0", "False", "True"), ("1", "True", "False")],
@@ -65,49 +51,37 @@ def test_an_operators_own_value_wins_and_is_warned_about(value, constant, warns)
     assert out.stdout.strip() == f"{constant} {warns}", out.stderr
 
 
-def _retry_once(func):
-    """A hub blip must not fail the build: one more try, then the real error."""
-
-    @functools.wraps(func)
-    def wrapper(*args, **kwargs):
-        try:
-            return func(*args, **kwargs)
-        except Exception:
-            time.sleep(5)
-            return func(*args, **kwargs)
-
-    return wrapper
+class _NetworkTrouble(Exception):
+    """The hub or the network, not the code under test."""
 
 
-@pytest.fixture
-def hub_home(tmp_path, monkeypatch):
-    home = tmp_path / "hf"
-    (home / "hub").mkdir(parents=True)
-    monkeypatch.setenv("HF_HOME", str(home))
-    return home / "hub"
-
-
-@pytest.mark.skipif(
-    os.environ.get("SPARK_PULSE_NETWORK_TESTS") != "1",
-    reason="needs the network; set SPARK_PULSE_NETWORK_TESTS=1",
+#: What a job's ``error`` says when the hub or the wire let it down: an
+#: ``HfHubHTTPError`` 429 or 5xx, or a connection failure from requests/httpx.
+_NETWORK_ERROR = re.compile(
+    r"\b(429|5\d\d)\b|connect|timed? ?out|temporary failure|name resolution"
+    r"|reset by peer|remote(ly)? ?(protocol|disconnected)|network is unreachable",
+    re.IGNORECASE,
 )
-@_retry_once
-def test_a_real_download_is_self_contained_and_counted_in_full(hub_home, tmp_path):
-    """Through the real download path and the real library: the sizes the hub
-    reports for the files are what land and what the job counts, and no link
-    resolves outside the repository directory."""
-    repo_id = "hf-internal-testing/tiny-random-gpt2"
-    patterns = ["config.json", "*.txt"]
-    source = {"name": "hf", "type": "hf_hub", "endpoint": "", "token_secret": ""}
 
-    plan = models_tool._plan_files(repo_id, source, None, patterns)
-    assert plan, "model_info(files_metadata=True) gave no sizes"
+REPO_ID = "hf-internal-testing/tiny-random-gpt2"
+PATTERNS = ["config.json", "*.txt"]
+SOURCE = {"name": "hf", "type": "hf_hub", "endpoint": "", "token_secret": ""}
+
+
+def _download_once(hub_home) -> None:
+    """One attempt. A network failure raises ``_NetworkTrouble``; anything
+    else that is wrong is an ``AssertionError`` and fails at once."""
+    plan = models_tool._plan_files(REPO_ID, SOURCE, None, PATTERNS)
+    if not plan:
+        # ``_plan_files`` answers [] for any failure of the listing, so an
+        # empty plan is the hub not answering.
+        raise _NetworkTrouble("model_info(files_metadata=True) gave no files")
     assert all(entry["size"] > 0 for entry in plan), plan
     expected = {entry["path"]: entry["size"] for entry in plan}
 
-    repo = hub_home / models_tool.repo_dir_name(repo_id)
+    repo = hub_home / models_tool.repo_dir_name(REPO_ID)
     models_tool.clear_finished_downloads()
-    job = models_tool.start_download(repo_id, allow_patterns=patterns)
+    job = models_tool.start_download(REPO_ID, allow_patterns=PATTERNS)
     deadline = time.monotonic() + 120
     done = None
     while time.monotonic() < deadline:
@@ -115,6 +89,12 @@ def test_a_real_download_is_self_contained_and_counted_in_full(hub_home, tmp_pat
         if done and done["status"] in ("completed", "failed", "cancelled"):
             break
         time.sleep(0.5)
+    if (
+        done
+        and done["status"] == "failed"
+        and _NETWORK_ERROR.search(str(done.get("error")))
+    ):
+        raise _NetworkTrouble(str(done["error"]))
     assert done and done["status"] == "completed", done
 
     snapshot = next((repo / "snapshots").iterdir())
@@ -127,3 +107,28 @@ def test_a_real_download_is_self_contained_and_counted_in_full(hub_home, tmp_pat
     for entry in repo.rglob("*"):
         if entry.is_symlink():
             assert entry.resolve().is_relative_to(root), entry
+
+
+@pytest.mark.skipif(
+    os.environ.get("SPARK_PULSE_NETWORK_TESTS") != "1",
+    reason="needs the network; set SPARK_PULSE_NETWORK_TESTS=1",
+)
+def test_a_real_download_is_self_contained_and_counted_in_full(tmp_path, monkeypatch):
+    """Through the real download path and the real library: the sizes the hub
+    reports are what land and what the job counts, and no link resolves outside
+    the repository directory. A hub blip is retried once on a clean cache and
+    then skipped; a wrong result fails immediately."""
+    home = tmp_path / "hf"
+    hub_home = home / "hub"
+    monkeypatch.setenv("HF_HOME", str(home))
+
+    for attempt in (1, 2):
+        shutil.rmtree(hub_home, ignore_errors=True)
+        hub_home.mkdir(parents=True)
+        try:
+            _download_once(hub_home)
+            return
+        except _NetworkTrouble as exc:
+            if attempt == 2:
+                pytest.skip(f"the hub did not answer twice: {exc}")
+            time.sleep(5)

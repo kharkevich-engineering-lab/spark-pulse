@@ -12,23 +12,20 @@ import os as _os
 # startup when it is not "1".  An existing cache keeps its links; nothing is
 # rewritten, and the transfer's --copy-unsafe-links and the link-following
 # deletion remain the safety net for what the store already holds.
+# Process-wide: every child process inherits it, and so does anything else in
+# this interpreter that uses the hub.
 _os.environ.setdefault("HF_HUB_DISABLE_SHARED_BLOBS", "1")
 
 
 def shared_blobs_warning() -> str | None:
-    """The startup warning when the shared blob store is switched back on.
-
-    Reads what ``huggingface_hub`` itself parsed, so the answer is the
-    library's, not a second parse of the variable.  A hub older than 1.32 has
-    no such store and nothing to warn about.
-    """
+    """The startup warning when the shared blob store is switched back on."""
     from huggingface_hub import constants
 
-    if getattr(constants, "HF_HUB_DISABLE_SHARED_BLOBS", True):
+    if constants.HF_HUB_DISABLE_SHARED_BLOBS:
         return None
     return (
-        "HF_HUB_DISABLE_SHARED_BLOBS is "
-        f"{_os.environ.get('HF_HUB_DISABLE_SHARED_BLOBS')!r} in the environment, "
-        "so model downloads may use huggingface_hub's shared blob store and a "
-        "model directory will not be self-contained"
+        "huggingface_hub reads HF_HUB_DISABLE_SHARED_BLOBS as false, so model "
+        "downloads may use its shared blob store and a model directory will not "
+        "be self-contained: either huggingface_hub was imported before "
+        "spark_pulse set the variable, or the operator set it falsy"
     )
