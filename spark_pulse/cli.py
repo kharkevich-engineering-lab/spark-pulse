@@ -203,6 +203,14 @@ def install_helper(apply_, force, agent_user, binary):
     except KeyError:
         click.echo(f"Error: there is no account named {name!r}.", err=True)
         sys.exit(1)
+    if account.pw_uid == 0 and agent_user != "root":
+        click.echo(
+            "Error: the agent would be root, and the helper trusts exactly one agent "
+            "uid. Run this as the account the agent runs as, or pass "
+            "--agent-user <name> (--agent-user root only if that is really so).",
+            err=True,
+        )
+        sys.exit(1)
     if binary is None:
         binary = helper_binary(target_for_machine(platform.machine()))
     if binary is None:

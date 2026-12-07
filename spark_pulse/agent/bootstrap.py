@@ -978,7 +978,9 @@ async def _install_over(
         needs = needs + [
             ("grant the agent passwordless nmcli for fabric config", "install -m 0440")
         ]
-    if install_helper:
+    # Only when there is a helper to install: a node that gets none must not be
+    # asked for a password it would not use.
+    if install_helper and _helper_build(bundle, target, caps) is not None:
         needs = needs + [
             (
                 "install the privileged helper's root services",
@@ -1036,6 +1038,18 @@ async def _install_over(
         report.privileged_calls = [asdict(call) for call in runner.calls]
 
 
+def _helper_build(
+    bundle: AgentBundle | None, target: str, caps: NodeCapabilities
+) -> Any:
+    """The helper binary this control plane ships for the node, or ``None``."""
+    agent_target = (
+        (bundle.target if bundle is not None else "")
+        or target
+        or target_for_machine(caps.machine)
+    )
+    return helper_binary(agent_target)
+
+
 async def _install_helper(
     session: NodeSession,
     runner: PrivilegedRunner,
@@ -1057,16 +1071,17 @@ async def _install_helper(
         report.helper = {"status": "skipped", "reason": reason}
         report.concede("helper", f"helper: skipped: {reason}", cost)
 
-    agent_target = (
-        (bundle.target if bundle is not None else "")
-        or target
-        or target_for_machine(caps.machine)
-    )
-    binary_path = helper_binary(agent_target)
+    binary_path = _helper_build(bundle, target, caps)
     if binary_path is None:
         skipped(
             "this control plane ships no helper build for "
             f"{caps.machine or 'this architecture'}"
+        )
+        return
+    if caps.uid == 0:
+        skipped(
+            "the agent here runs as root, and the helper answers exactly one "
+            "agent uid; it would hand root to anything that is the agent"
         )
         return
     group = (await session.run("id -gn", timeout=15)).stdout.strip() or caps.user

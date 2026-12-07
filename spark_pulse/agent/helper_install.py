@@ -8,14 +8,26 @@ thing it hands to the agent user is the staging directory the signed update
 (#302) will use.
 
 **One plan, two executors.** :func:`plan_install` is pure: from the binary, the
-agent user and the version it renders every file and every command. A peer runs
-it over the bootstrap SSH session through the installer's privilege runner
-(:func:`install_over_session`, called by ``bootstrap._install_over``); the
-control node is never reached over SSH, so ``spark-pulse install-helper`` prints
-the same commands as ``sudo`` lines and, with ``--apply``, runs them
-(:func:`render_script`, :func:`apply_locally`). The binary lands at
-``<HELPER_BINARY>-<sha12>`` and ``HELPER_BINARY`` (the path the units'
-``ExecStart=`` names) is a symlink to it, in a directory only root can write.
+agent user and the version it renders every file, its digest and every command.
+A peer runs it over the bootstrap SSH session through the installer's
+privilege runner (:func:`install_over_session`, called by
+``bootstrap._install_helper``); the control node is never reached over SSH, so
+``spark-pulse install-helper`` prints the same commands as a shell script and,
+with ``--apply``, runs them (:func:`render_script`, :func:`apply_locally`). The
+binary lands at ``<HELPER_BINARY>-<sha12>`` and ``HELPER_BINARY`` (the path the
+units' ``ExecStart=`` names) is a symlink to it, in a directory only root can
+write.
+
+**Root stages what root installs.** Files arrive in the operator's own
+directory, where the operator could swap one between upload and install. So
+root creates a fresh 0700 root:root directory, copies the files into it,
+verifies their sha256 *there* against the digests the control plane computed,
+and installs only from that directory. **Check before enabling**: the units are
+written, then :func:`unsafe_paths` is asked whether anything the helper
+executes or reads, or any directory above it, could be replaced by the agent
+user (or by group/other), and only then are the sockets enabled. Any change to
+the binary, ``helper.toml`` or a unit restarts the services and sockets (a new
+``agent_uid`` changes the socket's group and the config the helper reads).
 
 It never installs by itself: a stopped or absent helper is a finding (#303).
 """
@@ -38,6 +50,8 @@ __all__ = [
     "CONFIG_PATH",
     "HelperDowngrade",
     "HelperPlan",
+    "HelperStageMismatch",
+    "HelperUnsafe",
     "STAGE_DIR",
     "Step",
     "UNIT_DIR",
@@ -47,6 +61,7 @@ __all__ = [
     "plan_install",
     "refuses_downgrade",
     "render_script",
+    "unsafe_paths",
 ]
 
 CONFIG_PATH = "/etc/spark-pulse/helper.toml"
@@ -54,10 +69,21 @@ UNIT_DIR = "/etc/systemd/system"
 #: Owned by the agent user, mode 0700: where #302 stages a candidate helper.
 STAGE_DIR = "/var/lib/spark-pulse/helper-stage"
 STATE_DIR = "/var/lib/spark-pulse"
+#: Root's own staging directory is made fresh under this prefix (``mktemp -d``).
+ROOT_STAGE_TEMPLATE = "/var/lib/spark-pulse-stage.XXXXXX"
+COST = "no eBPF telemetry or privileged repairs on this node"
 
 
 class HelperDowngrade(BootstrapError):
     """The installed helper is newer than the one on offer; ``--force`` overrides."""
+
+
+class HelperUnsafe(BootstrapError):
+    """A path the root helper depends on is replaceable by the agent user."""
+
+
+class HelperStageMismatch(BootstrapError):
+    """A file in root's staging directory is not the file the plan describes."""
 
 
 @dataclass(frozen=True)
@@ -66,8 +92,6 @@ class Step:
 
     why: str
     argv: tuple[str, ...]
-    #: Only when the helper binary was replaced (a restart of a running unit).
-    only_if_replaced: bool = False
 
     @property
     def command(self) -> str:
@@ -77,7 +101,8 @@ class Step:
 @dataclass(frozen=True)
 class HelperPlan:
     """Everything an install writes. ``staged`` maps a staged file name to its
-    bytes; each ``install`` step reads ``<stage>/<name>``."""
+    bytes and ``digests`` to its sha256; each ``install`` step reads
+    ``<stage>/<name>`` from root's own staging directory."""
 
     user: str
     group: str
@@ -86,6 +111,7 @@ class HelperPlan:
     sha256: str
     versioned_path: str
     staged: dict[str, bytes]
+    digests: dict[str, str]
     #: unit name -> text, and the config text, for the idempotence comparison.
     units: dict[str, str]
     config: str
@@ -102,9 +128,9 @@ class HelperPlan:
     def services(self) -> list[str]:
         return sorted(n for n in self.units if n.endswith(".service"))
 
-    def steps(self, stage: str) -> list[Step]:
-        """The commands, in order, with sources under ``stage`` (the staging
-        directory the files in :attr:`staged` were put in)."""
+    def install_steps(self, stage: str) -> list[Step]:
+        """Everything up to (not including) enabling: sources under ``stage``,
+        which must be root's own directory."""
         root = ("-o", "root", "-g", "root")
         binary_dir = str(PurePosixPath(bootstrap.HELPER_BINARY).parent)
         config_dir = str(PurePosixPath(CONFIG_PATH).parent)
@@ -171,25 +197,50 @@ class HelperPlan:
                 ),
             ),
             Step("reload systemd", ("systemctl", "daemon-reload")),
+        ]
+        return steps
+
+    def activate_steps(self) -> list[Step]:
+        """Enable the sockets, then restart whatever is already running onto
+        the new binary, config and units (``try-restart`` starts nothing)."""
+        return [
             Step(
                 "enable and start the helper sockets",
                 ("systemctl", "enable", "--now", *self.sockets),
             ),
             Step(
-                "restart the helper onto the new binary",
-                ("systemctl", "try-restart", *self.services),
-                only_if_replaced=True,
+                "restart the helper onto what changed",
+                ("systemctl", "try-restart", *self.sockets, *self.services),
             ),
         ]
-        return steps
 
-    def root_owned_paths(self) -> list[str]:
-        return [
+    def deactivate_step(self) -> Step:
+        return Step(
+            "leave the helper sockets disabled",
+            ("systemctl", "disable", "--now", *self.sockets),
+        )
+
+    def checked_paths(self) -> list[str]:
+        """Every path whose replacement by the agent user would give it root:
+        the files, the directories they are in, and every parent up to ``/``."""
+        files = [
             bootstrap.HELPER_BINARY,
             self.versioned_path,
             CONFIG_PATH,
             *(f"{UNIT_DIR}/{n}" for n in sorted(self.units)),
         ]
+        found: dict[str, None] = dict.fromkeys(files)
+        for start in (
+            str(PurePosixPath(bootstrap.HELPER_BINARY).parent),
+            str(PurePosixPath(CONFIG_PATH).parent),
+            UNIT_DIR,
+            STATE_DIR,
+        ):
+            current = PurePosixPath(start)
+            found[str(current)] = None
+            for parent in current.parents:
+                found[str(parent)] = None
+        return list(found)
 
 
 def plan_install(
@@ -209,6 +260,7 @@ def plan_install(
         sha256=sha,
         versioned_path=f"{bootstrap.HELPER_BINARY}-{sha[:12]}",
         staged=staged,
+        digests={n: hashlib.sha256(d).hexdigest() for n, d in staged.items()},
         units=units,
         config=config,
     )
@@ -230,6 +282,67 @@ def refuses_downgrade(installed_line: str, shipped: str) -> bool:
     return bool(have and want and have > want)
 
 
+def unsafe_paths(
+    plan: HelperPlan, stats: dict[str, tuple[int, int] | None]
+) -> list[str]:
+    """Reasons the install is unsafe, from ``path -> (mode, uid)`` (``None``
+    for a path that could not be read). Pure.
+
+    Every checked path must be root's and not group- or other-writable, so the
+    agent user (whatever its groups) cannot replace it or anything above it;
+    the staging directory must be the agent's own at 0700.
+    """
+    problems: list[str] = []
+    for path in plan.checked_paths():
+        got = stats.get(path)
+        if got is None:
+            problems.append(f"{path} could not be inspected")
+            continue
+        mode, uid = got
+        if uid != 0:
+            problems.append(f"{path} is owned by uid {uid}, not root")
+        elif mode & 0o022:
+            problems.append(f"{path} is group- or other-writable (mode {mode:o})")
+    staged = stats.get(STAGE_DIR)
+    if staged is None or staged != (0o700, plan.uid):
+        problems.append(f"{STAGE_DIR} is not the agent's own at mode 0700")
+    return problems
+
+
+def _stat_targets(plan: HelperPlan) -> list[str]:
+    return [*plan.checked_paths(), STAGE_DIR]
+
+
+def _parse_stat(paths: list[str], text: str) -> dict[str, tuple[int, int] | None]:
+    """``stat -L -c '%a %u'`` output, one line per path in order."""
+    out: dict[str, tuple[int, int] | None] = {p: None for p in paths}
+    for path, line in zip(paths, text.splitlines()):
+        fields = line.split()
+        if len(fields) == 2 and all(f.isdigit() for f in fields):
+            out[path] = (int(fields[0], 8), int(fields[1]))
+    return out
+
+
+def _parse_sums(text: str) -> dict[str, str]:
+    """``sha256sum`` output as ``file name -> digest``."""
+    sums: dict[str, str] = {}
+    for line in text.splitlines():
+        digest, _, path = line.strip().partition("  ")
+        if digest and path:
+            sums[PurePosixPath(path).name] = digest
+    return sums
+
+
+def _check_sums(plan: HelperPlan, text: str) -> None:
+    got = _parse_sums(text)
+    for name, want in plan.digests.items():
+        if got.get(name) != want:
+            raise HelperStageMismatch(
+                f"{name} in root's staging directory is not the file the control "
+                "plane sent; nothing was installed"
+            )
+
+
 def _unchanged(
     plan: HelperPlan, link: str, config: str | None, units: dict[str, str | None]
 ) -> bool:
@@ -249,15 +362,15 @@ async def install_over_session(
     plan: HelperPlan,
     *,
     staging: str,
-    is_root_login: bool,
+    is_root_login: bool = False,
     force: bool = False,
 ) -> dict[str, Any]:
     """Run ``plan`` on a peer as root through ``runner``; report, never raise.
 
     Returns ``{"status": installed|unchanged|skipped|failed, "reason", "steps",
     "version", "sha256"}``. A node that cannot reach root is ``skipped`` with
-    why; an install that began and broke is ``failed``; neither stops the
-    onboarding that called it.
+    why; an install that began and broke (anything at all) is ``failed``;
+    neither stops the onboarding that called it.
     """
     from spark_pulse.agent.bootstrap_probe import SudoDeclined
 
@@ -268,53 +381,118 @@ async def install_over_session(
         "sha256": plan.sha256,
         "steps": [],
     }
-    probe = "install -m 0644 -o root -g root"
-    if not runner.can(probe):
-        result["reason"] = f"no root through systemd: {runner.why_not(probe)}"
-        return result
-
-    link = (
-        await session.run(f"readlink {shlex.quote(bootstrap.HELPER_BINARY)}")
-    ).stdout.strip()
-    config = await _read(session, CONFIG_PATH)
-    units = {n: await _read(session, f"{UNIT_DIR}/{n}") for n in plan.units}
-    if not force and _unchanged(plan, link, config, units):
-        result.update(status="unchanged", reason="already installed and current")
-        return result
-    if not force and link:
-        have = await session.run(f"{shlex.quote(bootstrap.HELPER_BINARY)} --version")
-        if have.ok and refuses_downgrade(have.stdout, plan.version):
-            result["reason"] = (
-                f"the installed helper ({have.stdout.strip()}) is newer than "
-                f"{plan.version}; `spark-pulse install-helper --force` replaces it"
-            )
+    root_stage = ""
+    try:
+        probe = "install -m 0644 -o root -g root"
+        if not runner.can(probe):
+            result["reason"] = f"no root through systemd: {runner.why_not(probe)}"
             return result
 
-    replaced = force or link != PurePosixPath(plan.versioned_path).name
-    try:
-        for name, data in plan.staged.items():
-            await session.upload(data, f"{staging}/{name}", mode=0o600)
-        for step in plan.steps(staging):
-            if step.only_if_replaced and not replaced:
-                continue
+        link = (
+            await session.run(f"readlink {shlex.quote(bootstrap.HELPER_BINARY)}")
+        ).stdout.strip()
+        config = await _read(session, CONFIG_PATH)
+        units = {n: await _read(session, f"{UNIT_DIR}/{n}") for n in plan.units}
+        if not force and _unchanged(plan, link, config, units):
+            result.update(status="unchanged", reason="already installed and current")
+            return result
+        if not force and link:
+            have = await session.run(
+                f"{shlex.quote(bootstrap.HELPER_BINARY)} --version"
+            )
+            if have.ok and refuses_downgrade(have.stdout, plan.version):
+                result["reason"] = (
+                    f"the installed helper ({have.stdout.strip()}) is newer than "
+                    f"{plan.version}; `spark-pulse install-helper --force` "
+                    "replaces it"
+                )
+                return result
+
+        async def root(step: Step) -> Any:
             done = await runner.run(step.command, why=step.why, timeout=120)
             if not done.ok:
                 raise BootstrapError(
                     f"{step.why}: {(done.stderr or done.stdout).strip()[:300]}"
                 )
             result["steps"].append(step.why)
-        await _post_check(session, plan, is_root_login=is_root_login)
+            return done
+
+        made = await root(
+            Step(
+                "create a root-only staging directory",
+                ("mktemp", "-d", ROOT_STAGE_TEMPLATE),
+            )
+        )
+        root_stage = made.stdout.strip()
+        if not root_stage.startswith("/"):
+            raise BootstrapError("mktemp did not name a staging directory")
+        for name, data in plan.staged.items():
+            await session.upload(data, f"{staging}/{name}", mode=0o600)
+            await root(
+                Step(
+                    f"copy {name} into root's staging directory",
+                    (
+                        "install",
+                        "-m",
+                        "0600",
+                        "-o",
+                        "root",
+                        "-g",
+                        "root",
+                        f"{staging}/{name}",
+                        f"{root_stage}/{name}",
+                    ),
+                )
+            )
+        sums = await root(
+            Step(
+                "verify the staged files",
+                ("sha256sum", *(f"{root_stage}/{n}" for n in plan.staged)),
+            )
+        )
+        _check_sums(plan, sums.stdout)
+
+        for step in plan.install_steps(root_stage):
+            await root(step)
+
+        targets = _stat_targets(plan)
+        seen = await session.run(
+            "stat -L -c '%a %u' -- " + " ".join(shlex.quote(p) for p in targets)
+        )
+        problems = unsafe_paths(plan, _parse_stat(targets, seen.stdout))
+        if problems:
+            try:
+                await root(plan.deactivate_step())
+            except Exception:  # best effort: nothing was enabled by us yet
+                pass
+            raise HelperUnsafe("; ".join(problems[:3]))
+
+        for step in plan.activate_steps():
+            await root(step)
     except SudoDeclined as exc:
         result.update(status="skipped", reason=f"root was declined: {exc.reason}")
         return result
-    except BootstrapError as exc:
-        result.update(status="failed", reason=str(exc))
+    except Exception as exc:  # an install that breaks never breaks onboarding
+        result.update(status="failed", reason=str(exc) or type(exc).__name__)
         return result
     finally:
-        for name in plan.staged:
-            await session.run(f"rm -f {shlex.quote(f'{staging}/{name}')}")
+        await _cleanup(session, runner, plan, staging, root_stage)
     result.update(status="installed", reason="")
     return result
+
+
+async def _cleanup(
+    session: Any, runner: Any, plan: HelperPlan, staging: str, root_stage: str
+) -> None:
+    try:
+        for name in plan.staged:
+            await session.run(f"rm -f {shlex.quote(f'{staging}/{name}')}")
+        if root_stage:
+            await runner.run(
+                f"rm -rf {shlex.quote(root_stage)}", why="remove root's staging"
+            )
+    except Exception:  # cleanup never changes the outcome
+        pass
 
 
 async def _read(session: Any, path: str) -> str | None:
@@ -322,31 +500,37 @@ async def _read(session: Any, path: str) -> str | None:
     return got.stdout if got.ok else None
 
 
-async def _post_check(session: Any, plan: HelperPlan, *, is_root_login: bool) -> None:
-    """What the operator's account must *not* be able to do, asserted."""
-    if not is_root_login:
-        for path in plan.root_owned_paths() + [str(PurePosixPath(CONFIG_PATH).parent)]:
-            writable = await session.run(f"test -w {shlex.quote(path)}")
-            if writable.ok:
-                raise BootstrapError(
-                    f"{path} is writable by {plan.user}; a root service must not "
-                    "execute what the agent's account can change"
-                )
-    mode = await session.run(f"stat -c %a {shlex.quote(STAGE_DIR)}")
-    if not mode.ok or mode.stdout.strip() != "700":
-        raise BootstrapError(f"{STAGE_DIR} is not mode 0700 after the install")
-
-
 # ── The control node: lines a human runs ─────────────────────────────────────
 
 
-def render_script(plan: HelperPlan, stage: str, *, replaced: bool = True) -> list[str]:
-    """The install as ``sudo`` lines, sources under ``stage``."""
-    return [
-        "sudo " + step.command
-        for step in plan.steps(stage)
-        if replaced or not step.only_if_replaced
-    ]
+def render_script(plan: HelperPlan, stage: str) -> list[str]:
+    """The install as shell lines: ``stage`` holds the staged files (the login
+    user's own directory), and root copies, verifies and installs from a
+    directory of its own, checks, and only then enables."""
+    marker = "@STAGE@"
+
+    def line(step: Step) -> str:
+        return "sudo " + step.command.replace(marker, '"$STAGE"')
+
+    lines = [f"STAGE=$(sudo mktemp -d {shlex.quote(ROOT_STAGE_TEMPLATE)})"]
+    for name in plan.staged:
+        lines.append(
+            "sudo install -m 0600 -o root -g root "
+            f"{shlex.quote(f'{stage}/{name}')} \"$STAGE/{name}\""
+        )
+    for name, digest in plan.digests.items():
+        lines.append(f'echo "{digest}  $STAGE/{name}" | sudo sha256sum -c -')
+    lines += [line(s) for s in plan.install_steps(marker)]
+    for path in plan.checked_paths():
+        quoted = shlex.quote(path)
+        lines.append(
+            f'[ "$(stat -L -c %u {quoted})" = 0 ] && '
+            f"[ $(( 0$(stat -L -c %a {quoted}) & 022 )) -eq 0 ] || "
+            f'{{ echo "unsafe: {path}"; exit 1; }}'
+        )
+    lines += [line(s) for s in plan.activate_steps()]
+    lines.append('sudo rm -rf "$STAGE"')
+    return lines
 
 
 def stage_files(plan: HelperPlan, stage: str) -> None:
@@ -374,6 +558,14 @@ def installed_link() -> str:
         return ""
 
 
+def _stat_local(path: str) -> tuple[int, int] | None:
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return info.st_mode & 0o7777, info.st_uid
+
+
 def apply_locally(
     plan: HelperPlan,
     stage: str,
@@ -381,31 +573,76 @@ def apply_locally(
     force: bool = False,
     run: Callable[..., Any] | None = None,
 ) -> str:
-    """Stage the files and run :func:`render_script` under ``sudo``.
+    """Stage the files, and run the same steps as :func:`install_over_session`
+    under ``sudo``: root's own staging directory, a digest check there, the
+    install, the safety check, and only then enabling.
 
     Returns ``installed`` or ``unchanged``. Refuses a downgrade unless
     ``force`` (:class:`HelperDowngrade`); ``force`` also reinstalls an
     identical helper, with no signature check of any kind (root-initiated:
-    the compromise-recovery path, #302 and #297).
+    the compromise-recovery path, #302 and #297). A version that cannot be
+    read is unknown, never a refusal.
     """
     run = run or subprocess.run
+
+    def sudo(argv: tuple[str, ...] | list[str], *, capture: bool = False) -> str:
+        done = run(
+            ["sudo", *argv],
+            check=True,
+            **({"capture_output": True, "text": True} if capture else {}),
+        )
+        return str(getattr(done, "stdout", "") or "") if capture else ""
+
     link = installed_link()
     units = {n: _read_local(f"{UNIT_DIR}/{n}") for n in plan.units}
     if not force and _unchanged(plan, link, _read_local(CONFIG_PATH), units):
         return "unchanged"
     if not force and link:
-        have = run(
-            [bootstrap.HELPER_BINARY, "--version"], capture_output=True, text=True
-        )
-        if have.returncode == 0 and refuses_downgrade(have.stdout, plan.version):
+        try:
+            have = run(
+                [bootstrap.HELPER_BINARY, "--version"], capture_output=True, text=True
+            )
+            line = have.stdout if have.returncode == 0 else ""
+        except OSError:
+            line = ""
+        if refuses_downgrade(line, plan.version):
             raise HelperDowngrade(
-                f"the installed helper ({have.stdout.strip()}) is newer than "
+                f"the installed helper ({line.strip()}) is newer than "
                 f"{plan.version}; pass --force to replace it"
             )
     stage_files(plan, stage)
-    replaced = force or link != PurePosixPath(plan.versioned_path).name
-    for step in plan.steps(stage):
-        if step.only_if_replaced and not replaced:
-            continue
-        run(["sudo", *step.argv], check=True)
+    root_stage = sudo(["mktemp", "-d", ROOT_STAGE_TEMPLATE], capture=True).strip()
+    if not root_stage.startswith("/"):
+        raise BootstrapError("mktemp did not name a staging directory")
+    try:
+        for name in plan.staged:
+            sudo(
+                [
+                    "install",
+                    "-m",
+                    "0600",
+                    "-o",
+                    "root",
+                    "-g",
+                    "root",
+                    os.path.join(stage, name),
+                    f"{root_stage}/{name}",
+                ]
+            )
+        sums = sudo(
+            ["sha256sum", *(f"{root_stage}/{n}" for n in plan.staged)], capture=True
+        )
+        _check_sums(plan, sums)
+        for step in plan.install_steps(root_stage):
+            sudo(step.argv)
+        problems = unsafe_paths(plan, {p: _stat_local(p) for p in _stat_targets(plan)})
+        if problems:
+            raise HelperUnsafe("; ".join(problems[:3]))
+        for step in plan.activate_steps():
+            sudo(step.argv)
+    finally:
+        try:
+            sudo(["rm", "-rf", root_stage])
+        except Exception:
+            pass
     return "installed"

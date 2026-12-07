@@ -775,11 +775,62 @@ class SimulatedSession:
         )
 
     async def _cmd_stat(self, parts, stdin, as_root) -> RunResult:
-        target = parts[-1]
-        path = self.node.path(target, self.user.name)
-        if not path.exists():
-            return RunResult(1, "", f"stat: cannot statx '{target}'")
-        return RunResult(0, f"{path.stat().st_mode & 0o777:o}\n", "")
+        """``stat [-L] [-c FORMAT] [--] PATH...``: ``%a`` and ``%u`` only; the
+        owner is root unless a root ``install -o`` handed the path to somebody."""
+        node = self.node
+        fmt = ""
+        targets: list[str] = []
+        args = iter(parts[1:])
+        for token in args:
+            if token == "-c":
+                fmt = next(args, "")
+            elif not token.startswith("-"):
+                targets.append(token)
+        lines: list[str] = []
+        for target in targets or [parts[-1]]:
+            path = node.path(target, self.user.name)
+            if not path.exists():
+                return RunResult(1, "".join(lines), f"stat: cannot statx '{target}'")
+            mode = f"{path.stat().st_mode & 0o7777:o}"
+            owner = node.owners.get(node.expand(target, self.user.name), "root")
+            uid = node.users[owner].uid if owner in node.users else 0
+            if "%u" in fmt or "%a" in fmt:
+                lines.append(fmt.replace("%a", mode).replace("%u", str(uid)) + "\n")
+            else:
+                lines.append(f"{path.stat().st_mode & 0o777:o}\n")
+        return RunResult(0, "".join(lines), "")
+
+    async def _cmd_mktemp(self, parts, stdin, as_root) -> RunResult:
+        """``mktemp -d TEMPLATE``: a fresh 0700 directory, refused to non-root
+        where the template's parent is not theirs."""
+        node, user = self.node, self.user
+        template = parts[-1]
+        expanded = node.expand(template, user.name)
+        if not _may_write(node, user, expanded, as_root):
+            return RunResult(
+                1,
+                "",
+                f"mktemp: failed to create directory via template '{template}': Permission denied",
+            )
+        node.temp_counter = getattr(node, "temp_counter", 0) + 1
+        made = template.replace("XXXXXX", f"t{node.temp_counter:05d}")
+        path = node.path(made, user.name)
+        path.mkdir(parents=True, exist_ok=False)
+        path.chmod(0o700)
+        return RunResult(0, made + "\n", "")
+
+    async def _cmd_sha256sum(self, parts, stdin, as_root) -> RunResult:
+        import hashlib
+
+        out: list[str] = []
+        for target in parts[1:]:
+            if target.startswith("-"):
+                continue
+            path = self.node.path(target, self.user.name)
+            if not path.is_file():
+                return RunResult(1, "".join(out), f"sha256sum: {target}: No such file")
+            out.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {target}\n")
+        return RunResult(0, "".join(out), "")
 
     async def _cmd_readlink(self, parts, stdin, as_root) -> RunResult:
         path = self.node.path(parts[-1], self.user.name)
@@ -1311,12 +1362,13 @@ class SimulatedSession:
                 unit_name, scope, as_root, restart=verb == "restart"
             )
         if verb in ("disable", "stop"):
-            unit = node.units.get(unit_name)
-            if unit is not None:
-                await _stop_unit(unit)
-                unit.active = False
-                if verb == "disable":
-                    unit.enabled = False
+            for name in args[1:] or [unit_name]:
+                unit = node.units.get(name)
+                if unit is not None:
+                    await _stop_unit(unit)
+                    unit.active = False
+                    if verb == "disable":
+                        unit.enabled = False
             return RunResult(0, "", "")
         if verb == "is-active":
             # `docker.service` is the OS's own unit, not one the installer
