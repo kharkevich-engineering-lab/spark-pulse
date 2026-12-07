@@ -90,7 +90,7 @@ PORTS_COMMAND = (
 COUNTERS_COMMAND = (
     f"for p in {IB_ROOT}/*/ports/*; do for f in "
     + " ".join(JUDGED_COUNTERS + REPORTED_COUNTERS)
-    + '; do v=$(cat "$p/$f" 2>/dev/null) && echo "$p/$f=$v"; done; done'
+    + '; do v=$(cat "$p/$f" 2>/dev/null) && echo "$p/$f=$v"; done; done; true'
 )
 
 #: The ConnectX firmware, through ``ethtool -i`` of the first RDMA netdev.
@@ -451,17 +451,22 @@ def evaluate_versions(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
 def evaluate_skew(
     readings: Mapping[str, Mapping[str, Sequence[Outcome]]],
 ) -> list[FleetFinding]:
-    versions = {
+    parsed = {
         node: parse_versions(checks["versions"])
         for node, checks in readings.items()
         if "versions" in checks
     }
+    # A node that could not be read has nothing to differ from: it is dropped
+    # before anything is counted or attached.
+    versions = {n: v for n, v in parsed.items() if any(v.values())}
     if len(versions) < 2:
         return []
     rows: list[str] = []
+    differing: list[str] = []
     for name in VERSION_FIELDS:
         values = {n: v[name] for n, v in versions.items() if v[name]}
         if len(set(values.values())) > 1:
+            differing.append(name)
             rows.append(
                 f"{name}: " + ", ".join(f"{n}={v}" for n, v in sorted(values.items()))
             )
@@ -469,7 +474,9 @@ def evaluate_skew(
         return []
     return [
         FleetFinding(
-            tuple(sorted(versions)),
+            tuple(
+                sorted(n for n in versions if any(versions[n][f] for f in differing))
+            ),
             Finding(
                 "fleet-skew",
                 "warn",
@@ -483,11 +490,51 @@ def evaluate_skew(
     ]
 
 
+def has_fabric(ctx: CheckContext) -> bool:
+    """Whether this node is a fabric node at all: the registry records one, or
+    its agent reports a RoCE link. Asked before any command is sent, so a node
+    with neither reports nothing even when it cannot be reached."""
+    record = ctx.fabric
+    if record is not None and (
+        record.ethernet_interface or record.infiniband_interfaces or record.addresses
+    ):
+        return True
+    return bool(getattr(ctx.facts, "roce_links", ()))
+
+
 FABRIC_CHECKS: tuple[Check, ...] = (
-    Check("fabric-ports", "fabric", "light", (PORTS_COMMAND,), evaluate_ports),
-    Check("fabric-mtu", "fabric", "light", (PORTS_COMMAND,), evaluate_mtu),
-    Check("fabric-errors", "fabric", "light", (COUNTERS_COMMAND,), evaluate_errors),
-    Check("fabric-registry", "fabric", "light", (PORTS_COMMAND,), evaluate_registry),
+    Check(
+        "fabric-ports",
+        "fabric",
+        "light",
+        (PORTS_COMMAND,),
+        evaluate_ports,
+        applies=has_fabric,
+    ),
+    Check(
+        "fabric-mtu",
+        "fabric",
+        "light",
+        (PORTS_COMMAND,),
+        evaluate_mtu,
+        applies=has_fabric,
+    ),
+    Check(
+        "fabric-errors",
+        "fabric",
+        "light",
+        (COUNTERS_COMMAND,),
+        evaluate_errors,
+        applies=has_fabric,
+    ),
+    Check(
+        "fabric-registry",
+        "fabric",
+        "light",
+        (PORTS_COMMAND,),
+        evaluate_registry,
+        applies=has_fabric,
+    ),
     Check(
         "fabric-peer",
         "fabric",

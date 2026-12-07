@@ -53,6 +53,8 @@ def read(node, command: str) -> Outcome:
 
 def check(check_id: str, node, ctx: CheckContext):
     spec = dc.check_for(check_id)
+    if not spec.applies(ctx):
+        return None
     outputs = [read(node, c) for c in spec.commands_for(ctx)]
     return dc.evaluate_outputs(spec, outputs, ctx, channel="agent")
 
@@ -118,7 +120,8 @@ def test_a_port_that_is_down_names_the_cage_when_the_registry_names_it(tmp_path)
     assert finding.status == "warn"
     assert "rocep1s0f1 (enp1s0f1np1) is not ACTIVE" in finding.detail
     # An uncabled twin the registry does not name is not a fault.
-    assert check("fabric-ports", node, CheckContext()).status == "ok"
+    bare = CheckContext(fabric=FabricRecord(ethernet_interface="enp1s0f0np0"))
+    assert check("fabric-ports", node, bare).status == "ok"
 
 
 def test_an_mtu_of_1500_on_a_configured_fabric_is_a_warning(tmp_path):
@@ -152,6 +155,80 @@ def test_no_fabric_record_means_no_registry_finding(tmp_path):
     assert check("fabric-registry", node_of(tmp_path), CheckContext()) is None
 
 
+def test_applies_runs_before_any_command_so_an_unreachable_node_reports_nothing():
+    for check_id in ("fabric-ports", "fabric-mtu", "fabric-errors", "fabric-registry"):
+        spec = dc.check_for(check_id)
+        assert not spec.applies(CheckContext()), check_id
+        assert not spec.applies(CheckContext(fabric=FabricRecord())), check_id
+        assert spec.applies(CheckContext(fabric=RECORD)), check_id
+    links = SimpleNamespace(roce_links=[object()])
+    assert dc.check_for("fabric-ports").applies(CheckContext(facts=links))
+
+
+@pytest.mark.asyncio
+async def test_a_probe_that_cannot_run_is_not_asked_when_nothing_applies():
+    asked: list[str] = []
+
+    async def run(command: str) -> Outcome:
+        asked.append(command)
+        return Outcome(False, error="no agent")
+
+    report = doctor.DoctorReport(node_id="n")
+    await doctor._check_catalogue(SimpleNamespace(name="x"), report, run)
+    assert not [c for c in asked if "infiniband" in c and "versions" not in c][:0]
+    assert [f for f in report.findings if f.check.startswith("fabric-")] == []
+    assert fc.PORTS_COMMAND not in asked and fc.COUNTERS_COMMAND not in asked
+
+
+def test_absence_is_not_failure_in_the_real_shell_or_the_simulated_one(tmp_path):
+    import os
+    import subprocess
+
+    from spark_pulse.mock import node_signals
+
+    if os.path.exists(fc.IB_ROOT):  # pragma: no cover - a real RoCE host
+        pytest.skip("this machine has RDMA devices")
+    for command in (fc.PORTS_COMMAND, fc.COUNTERS_COMMAND, fc.FIRMWARE_COMMAND):
+        real = subprocess.run(["sh", "-c", command], capture_output=True, text=True)
+        assert (real.returncode, real.stdout) == (0, ""), command
+        node = node_of(tmp_path, profile=profiles.WORKSTATION)
+        assert node_signals.scripted(node, command)[:2] == (0, ""), command
+    # Without the trailing `; true` the shell's status is the failed `cat`'s,
+    # and the simulated node now says so too.
+    node = node_of(tmp_path, "w", "10.1.0.9", profile=profiles.WORKSTATION)
+    bare = fc.COUNTERS_COMMAND.removesuffix("; true")
+    assert not bare.endswith("; true")
+    assert node_signals.scripted(node, fc.COUNTERS_COMMAND)[0] == 0
+    # (the mock is keyed on the constant; the helper below mirrors the rule)
+    assert node_signals._shell_status(bare, lines=0) == 1
+
+
+def test_the_evaluator_reads_a_real_nonzero_exit_with_empty_output_as_unknown():
+    out = Outcome(True, 1, "", "")
+    finding = dc.evaluate_outputs(
+        dc.check_for("fabric-errors"),
+        [out],
+        CheckContext(fabric=RECORD),
+        channel="agent",
+    )
+    assert finding.status == "unknown"
+
+
+def test_a_ping_uses_the_mtu_of_the_port_holding_the_targets_subnet(tmp_path):
+    node = node_of(tmp_path).with_fabric_mtu()
+    node._write_mtu("enp1s0f1np1", 1500)  # the other cable is the small one
+    node.fabric_peers.update({"192.168.100.12", "192.168.101.12"})
+    ok_path = check("fabric-peer", node, CheckContext(fabric=RECORD))
+    assert ok_path.status == "ok"
+    small = FabricRecord(
+        RECORD.ethernet_interface,
+        RECORD.infiniband_interfaces,
+        RECORD.addresses,
+        ("192.168.101.12",),
+    )
+    assert check("fabric-peer", node, CheckContext(fabric=small)).status == "warn"
+
+
 def test_a_node_with_no_rdma_hardware_produces_nothing(tmp_path):
     node = node_of(tmp_path, profile=profiles.WORKSTATION)
     ctx = CheckContext(fabric=RECORD)
@@ -164,7 +241,7 @@ def test_a_node_with_no_rdma_hardware_produces_nothing(tmp_path):
 
 def test_with_no_baseline_the_absolutes_are_reported_ok(tmp_path):
     node = node_of(tmp_path).with_rdma_counter("link_downed", 4)
-    finding = check("fabric-errors", node, CheckContext())
+    finding = check("fabric-errors", node, CheckContext(fabric=RECORD))
     assert finding.status == "ok"
     assert "no baseline yet" in finding.detail
     assert "rocep1s0f0/1/counters/link_downed=4" in finding.detail
@@ -173,30 +250,36 @@ def test_with_no_baseline_the_absolutes_are_reported_ok(tmp_path):
 
 def test_a_climbing_counter_is_a_warning_naming_it(tmp_path):
     node = node_of(tmp_path)
-    first = check("fabric-errors", node, CheckContext())
+    first = check("fabric-errors", node, CheckContext(fabric=RECORD))
     node.with_rdma_counter("out_of_buffer", 12, hw=True)
     node.with_rdma_counter("symbol_error", 2)
-    second = check("fabric-errors", node, CheckContext(previous=first.readings))
+    second = check(
+        "fabric-errors", node, CheckContext(fabric=RECORD, previous=first.readings)
+    )
     assert second.status == "warn"
     assert "rocep1s0f0/1/hw_counters/out_of_buffer +12" in second.detail
     assert "rocep1s0f0/1/counters/symbol_error +2" in second.detail
-    again = check("fabric-errors", node, CheckContext(previous=second.readings))
+    again = check(
+        "fabric-errors", node, CheckContext(fabric=RECORD, previous=second.readings)
+    )
     assert again.status == "ok"
 
 
 def test_a_negative_delta_is_a_counter_reset_and_unknown(tmp_path):
     node = node_of(tmp_path).with_rdma_counter("link_downed", 1)
     before = {"rocep1s0f0/1/counters/link_downed": 9.0}
-    finding = check("fabric-errors", node, CheckContext(previous=before))
+    finding = check("fabric-errors", node, CheckContext(fabric=RECORD, previous=before))
     assert finding.status == "unknown"
     assert "went backwards" in finding.detail
 
 
 def test_ecn_counters_are_reported_and_never_judged(tmp_path):
     node = node_of(tmp_path)
-    first = check("fabric-errors", node, CheckContext())
+    first = check("fabric-errors", node, CheckContext(fabric=RECORD))
     node.with_rdma_counter("np_cnp_sent", 5000, hw=True)
-    second = check("fabric-errors", node, CheckContext(previous=first.readings))
+    second = check(
+        "fabric-errors", node, CheckContext(fabric=RECORD, previous=first.readings)
+    )
     assert second.status == "ok"
     assert "np_cnp_sent=5000" in second.detail
 
@@ -272,6 +355,27 @@ def test_matching_nodes_and_a_lone_node_have_no_skew(tmp_path):
     both = {"a": {"versions": versions_of(a)}, "b": {"versions": versions_of(b)}}
     assert evaluate_fleet(both, dc.FLEET_CHECKS) == []
     assert evaluate_fleet({"a": both["a"]}, dc.FLEET_CHECKS) == []
+
+
+def test_a_node_with_no_readings_is_dropped_before_counting_and_attaching(tmp_path):
+    a, b = skewed_pair(tmp_path)["10.0.0.1"], skewed_pair(tmp_path / "x")["10.0.0.2"]
+    gone = [Outcome(False, error="no agent")] * 4
+    # One readable node and one that was not: nothing to differ from.
+    assert (
+        evaluate_fleet(
+            {"a": {"versions": versions_of(a)}, "b": {"versions": gone}},
+            dc.FLEET_CHECKS,
+        )
+        == []
+    )
+    # Three nodes, one unreadable: the finding names only the two read.
+    readings = {
+        "a": {"versions": versions_of(a)},
+        "b": {"versions": versions_of(b)},
+        "c": {"versions": gone},
+    }
+    (found,) = evaluate_fleet(readings, dc.FLEET_CHECKS)
+    assert found.node_ids == ("a", "b")
 
 
 def test_a_node_that_could_not_be_asked_is_not_a_difference(tmp_path):

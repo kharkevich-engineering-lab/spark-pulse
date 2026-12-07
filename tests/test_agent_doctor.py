@@ -963,6 +963,18 @@ async def test_the_control_node_is_diagnosed_by_the_same_function(
         wait=10.0,
     )
     try:
+        # The simulated registry records a fabric for the control node; this
+        # machine's real agent has no ConnectX card, so the record is made to
+        # say what the agent says.
+        from spark_pulse import tools
+
+        me = tools.node_registry.self_node()
+        tools.node_registry.update_node(
+            me.id,
+            ethernet_interface="",
+            infiniband_interfaces=(),
+            fabric_addresses=(),
+        )
         found = await diagnose(agent_server, local.node_id)
         assert found.channels == ["agent"]
         assert found.get("agent-connection").status == "ok"
@@ -983,9 +995,6 @@ async def test_the_control_node_is_diagnosed_by_the_same_function(
             f
             for f in found.problems
             if f.check not in (daemon, "gpu-access", "podman-socket", "subuid")
-            # The simulated registry records a fabric for the control node and
-            # the agent here is this machine's, which has no ConnectX card.
-            and f.category != "fabric"
         ]
         assert not others, others
     finally:
@@ -1044,3 +1053,72 @@ async def test_ssh_unreachable_degrades_to_the_agent_channel(
     assert identity.status == "unknown"
     assert "could not reach" in identity.detail
     assert "ssh" not in found.channels, "ssh was not actually established"
+
+
+# ── Agent-only checks never go to SSH (#269) ───────────────────────────────
+
+
+def _fabric_record():
+    from spark_pulse.agent.doctor_checks import FabricRecord
+
+    return FabricRecord(
+        "enp1s0f0np0", ("rocep1s0f0",), ("192.168.100.11",), ("192.168.100.12",)
+    )
+
+
+def _fabric_findings(report):
+    return [f for f in report.findings if f.check.startswith("fabric-")]
+
+
+async def test_an_old_agent_leaves_fabric_checks_unknown_once_and_never_over_ssh(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    from spark_pulse.agent import doctor as doctor_module
+    from spark_pulse.agent.doctor_checks import fabric as fc
+
+    monkeypatch.setattr(
+        doctor_module, "fabric_record_for", lambda *a, **k: _fabric_record()
+    )
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle, probes=False)
+    found = await diagnose(
+        agent_server, report.node_id, access=access(), connector=agent_fleet
+    )
+    for check in ("fabric-ports", "fabric-mtu", "fabric-errors", "fabric-registry"):
+        mine = [f for f in found.findings if f.check == check]
+        assert len(mine) == 1, check
+        assert (mine[0].status, mine[0].channel) == ("unknown", "agent")
+    assert len([f for f in found.findings if f.check == "versions"]) == 1
+    asked = [c["command"] for c in node.commands]
+    assert fc.PORTS_COMMAND not in asked and fc.COUNTERS_COMMAND not in asked
+
+
+async def test_a_node_with_no_fabric_record_reports_no_fabric_check_even_unreachable(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle, probes=False)
+    found = await diagnose(
+        agent_server, report.node_id, access=access(), connector=agent_fleet
+    )
+    assert _fabric_findings(found) == []
+
+
+async def test_with_the_agent_down_no_fabric_check_is_read_over_ssh(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    from spark_pulse.agent import doctor as doctor_module
+
+    monkeypatch.setattr(
+        doctor_module, "fabric_record_for", lambda *a, **k: _fabric_record()
+    )
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    node.kill_agent()
+    await wait_disconnected(agent_server, report.node_id)
+    found = await diagnose(
+        agent_server, report.node_id, access=access(), connector=agent_fleet
+    )
+    assert _fabric_findings(found) == []
+    assert [f for f in found.findings if f.check == "versions"] == []
+    assert len([f for f in found.findings if f.check == "disk"]) == 1

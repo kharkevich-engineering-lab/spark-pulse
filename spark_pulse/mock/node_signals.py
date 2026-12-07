@@ -455,7 +455,9 @@ def scripted(node: "SimulatedNode", command: str) -> Answer | None:
                 )
                 value = table.get(dev, {}).get(name, 0)
                 lines.append(f"{fc.IB_ROOT}/{dev}/ports/1/{leaf}={value}\n")
-        return _OK, "".join(lines), ""
+        # The shell's exit status is the last command's: with nothing to read
+        # the final `cat` failed, unless the loop ends in `; true`.
+        return _shell_status(command, lines=len(lines)), "".join(lines), ""
     if command == fc.FIRMWARE_COMMAND:
         for _dev, netdev in sorted(signals.ports.items()):
             info = _ethtool(signals, "-i", netdev)[1]
@@ -469,6 +471,30 @@ def scripted(node: "SimulatedNode", command: str) -> Answer | None:
     return None
 
 
+def _shell_status(command: str, *, lines: int) -> int:
+    """A ``for`` loop's status is its last command's: a final ``cat`` that read
+    nothing fails the whole loop unless it ends in ``; true``."""
+    return 1 if not lines and not command.endswith("; true") else _OK
+
+
+def _egress_mtu(node: "SimulatedNode", target: str) -> int | None:
+    """The MTU of the port whose /24 holds ``target``; with none, the smallest
+    fabric port's (the kernel would pick a route we do not model)."""
+    from ipaddress import IPv4Address, IPv4Interface
+
+    try:
+        address = IPv4Address(target)
+    except ValueError:
+        address = None
+    ports = node.signals.ports.values()
+    for netdev in ports:
+        cidr = node.addresses.get(netdev, "")
+        if address and cidr and address in IPv4Interface(cidr).network:
+            return net_mtu(node, netdev)
+    mtus = [net_mtu(node, n) for n in ports]
+    return min(mtus) if mtus else None
+
+
 def _ping(node: "SimulatedNode", args: list[str]) -> Answer | None:
     """``ping -c 1 -W 1 -M do -s N <addr>``, the MTU-clean form the peer check
     sends: refused when a local fabric port cannot carry ``N`` plus headers,
@@ -476,9 +502,9 @@ def _ping(node: "SimulatedNode", args: list[str]) -> Answer | None:
     if "-M" not in args or "do" not in args:
         return None  # the fabric apply's own ping is the session's
     size = int(args[args.index("-s") + 1]) if "-s" in args else 56
-    mtus = [net_mtu(node, n) for n in node.signals.ports.values()]
-    if mtus and min(mtus) < size + 28:
-        return 2, "", f"ping: local error: message too long, mtu={min(mtus)}\n"
+    mtu = _egress_mtu(node, args[-1])
+    if mtu is not None and mtu < size + 28:
+        return 2, "", f"ping: local error: message too long, mtu={mtu}\n"
     if args[-1] in node.fabric_peers:
         return _OK, "1 packets transmitted, 1 received, 0% packet loss\n", ""
     return 1, "", f"From {args[-1]}: Destination Host Unreachable\n"

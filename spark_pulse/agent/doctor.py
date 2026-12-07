@@ -314,7 +314,7 @@ async def diagnose(
             frozenset(unanswered)
             if connected
             else frozenset(c.id for c in CHECKS if "ssh" not in c.needs)
-        )
+        ) & SSH_READABLE
         await _check_host(server, session, caps, paths, report, fallback=fallback)
         # What only the agent can read stays unknown over SSH: nothing here
         # logs in to read a fabric counter.
@@ -433,19 +433,20 @@ def fabric_record_for(node_id: str, *, control_node: bool = False) -> Any:
         except ValueError:
             return None
 
-    ours = {net(a) for a in mine.fabric_addresses} - {None}
+    def bare(addresses: Any) -> tuple[str, ...]:
+        return tuple(a.partition("/")[0] for a in addresses)
+
+    addresses = bare(mine.fabric_addresses)
+    ours = {net(a) for a in addresses} - {None}
     peers = tuple(
         a
         for n in nodes
         if n.id != mine.id and n.state != "dead"
-        for a in n.fabric_addresses
+        for a in bare(n.fabric_addresses)
         if net(a) in ours
     )
     return FabricRecord(
-        mine.ethernet_interface,
-        tuple(mine.infiniband_interfaces),
-        tuple(a.partition("/")[0] for a in mine.fabric_addresses),
-        peers,
+        mine.ethernet_interface, tuple(mine.infiniband_interfaces), addresses, peers
     )
 
 
