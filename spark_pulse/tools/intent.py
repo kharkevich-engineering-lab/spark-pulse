@@ -517,7 +517,7 @@ def _apply_schedulable(
     """
     try:
         records = list(tools.node_registry.list_nodes())
-        schedulable = list(tools.node_registry.schedulable_nodes())
+        schedulable = tools.node_registry.schedulable_of(records)
     except Exception as exc:  # noqa: BLE001
         if not node_list:
             warnings.append(

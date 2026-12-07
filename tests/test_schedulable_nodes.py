@@ -235,6 +235,23 @@ class TestTheFit:
         assert [n.name for n in recipe_fit.fleet()] == ["this machine"]
 
 
+class TestTheControlRowCountsWhateverItsState:
+    def test_a_dead_state_control_row_and_one_peer_are_two_nodes(self):
+        control = next(n for n in mock_registry.list_nodes() if n.is_control_plane)
+        mock_registry.update_node(control.id, state="dead")
+        assert len(recipe_fit.fleet()) == 2
+
+
+class TestMarkingTheLastNode:
+    def test_the_last_schedulable_node_cannot_be_taken_out(self, client, control_only):
+        peers = [n for n in mock_registry.list_nodes() if not n.is_control_plane]
+        first = client.patch(f"/api/nodes/{peers[0].id}", json={"schedulable": False})
+        assert first.status_code == 200
+        last = client.patch(f"/api/nodes/{peers[1].id}", json={"schedulable": False})
+        assert last.status_code == 409
+        assert "only schedulable node" in last.json()["detail"]
+
+
 class TestTheClusterBlock:
     def test_an_unschedulable_control_node_is_not_counted(
         self, client, control_only, monkeypatch

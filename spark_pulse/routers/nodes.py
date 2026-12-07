@@ -236,7 +236,23 @@ def update_node(node_id: str, body: dict[str, Any] = Body(...)):
 
     ``id`` and ``is_control_plane`` are not among them: identity does not move,
     and which machine we are running on is not an editable opinion.
+    ``schedulable: false`` gates new placements only; a run already on the node
+    is left alone. It is refused (409) when it would leave no schedulable node.
     """
+    if body.get("schedulable") is False:
+        others = [
+            n
+            for n in tools.node_registry.schedulable_of(
+                tools.node_registry.list_nodes()
+            )
+            if n.id != node_id
+        ]
+        if not others and tools.node_registry.get_node(node_id) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="this is the only schedulable node; marking it not "
+                "schedulable would leave nowhere to place a run",
+            )
     try:
         node = tools.node_registry.update_node(node_id, **body)
     except KeyError as exc:

@@ -3848,8 +3848,14 @@ class TestRunIntent:
         def banned(name):
             return any(name == b or name.startswith(b + ".") for b in NOT_IN_AN_INTENT)
 
-        seen = {"spark_pulse.tools.node_choice"}
-        queue = [root / "node_choice.py"]
+        seen: set[str] = set()
+        queue = []
+        for name in imports_of(root / "intent.py"):
+            target = module_file(name)
+            if target is not None and name not in seen:
+                seen.add(name)
+                queue.append(target)
+        assert "spark_pulse.tools.node_choice" in seen
         leaks = []
         while queue:
             path = queue.pop()
@@ -3861,9 +3867,6 @@ class TestRunIntent:
                     seen.add(name)
                     queue.append(target)
         assert not leaks, f"modules intent.py reaches import execution: {leaks}"
-        assert "spark_pulse.tools.node_choice" in imports_of(root / "intent.py") or any(
-            n.endswith("node_choice") for n in imports_of(root / "intent.py")
-        )
 
     def test_a_plan_is_its_intent_realised(self, native, registry):
         """plan() is resolve_intent() then realise(), nothing more."""

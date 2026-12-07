@@ -23,6 +23,7 @@ from spark_pulse.tools.node_registry import (  # noqa: F401 — re-exported shap
     NodeRecord,
     mint_node_id,
     registry_path,
+    schedulable_of,
 )
 from spark_pulse.tools import node_registry as _real
 
@@ -40,6 +41,7 @@ __all__ = [
     "registry_path",
     "remove_node",
     "schedulable_nodes",
+    "schedulable_of",
     "reset",
     "self_node",
     "update_node",
@@ -147,7 +149,7 @@ def list_nodes() -> list[NodeRecord]:
 
 def schedulable_nodes() -> list[NodeRecord]:
     """Mock: the nodes a run may be placed on."""
-    return [n for n in list_nodes() if n.schedulable and n.state != "dead"]
+    return schedulable_of(list_nodes())
 
 
 def get_node(node_id: str) -> NodeRecord | None:

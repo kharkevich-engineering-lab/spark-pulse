@@ -571,13 +571,24 @@ def _check_schedulable(changes: dict[str, Any]) -> None:
         raise ValueError("schedulable must be true or false")
 
 
-def schedulable_nodes() -> list[NodeRecord]:
-    """The registered nodes a run may be placed on: schedulable, not ``dead``.
+def schedulable_of(records: Iterable[NodeRecord]) -> list[NodeRecord]:
+    """The records a run may be placed on. Pure: one snapshot, one rule.
 
-    A peer merely out of contact still counts, as everywhere else: availability
-    that flickers with a heartbeat is not availability.
+    A node is schedulable unless it is marked not so or is ``dead``; the
+    control row counts unless ``schedulable`` is false, its state not consulted,
+    because this process is running on it. Callers that already hold a listing
+    derive from it rather than reading the registry a second time.
     """
-    return [n for n in list_nodes() if n.schedulable and n.state != "dead"]
+    return [
+        n
+        for n in records
+        if n.schedulable and (n.is_control_plane or n.state != "dead")
+    ]
+
+
+def schedulable_nodes() -> list[NodeRecord]:
+    """The registered nodes a run may be placed on (:func:`schedulable_of`)."""
+    return schedulable_of(list_nodes())
 
 
 def update_node(node_id: str, **changes: Any) -> NodeRecord:

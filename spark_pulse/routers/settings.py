@@ -220,7 +220,7 @@ def _cluster_block() -> dict:
     """
     try:
         nodes = tools.node_registry.list_nodes()
-        live = tools.node_registry.schedulable_nodes()
+        live = tools.node_registry.schedulable_of(nodes)
     except Exception:
         # The report must not fail the page: a settings screen that 500s
         # because the registry is unreadable hides every other answer on it.
