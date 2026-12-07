@@ -488,6 +488,27 @@ class EnrollmentLedger:
             self._write(nodes=(entry,), tokens=(grant,))
         return node_id
 
+    def unredeem_token(self, secret: str, node_id: str) -> None:
+        """Undo a redemption whose certificate was never delivered.
+
+        The token is usable again and the pending row it created is gone. Only
+        for a failure on the control plane's side after :meth:`redeem_token`
+        and before the identity left it; a node that was handed a certificate
+        is enrolled and is never rolled back.
+        """
+        with self._lock:
+            grant = self._state.tokens.get(_hash(secret))
+            if grant is None or grant.node_id != node_id:
+                return
+            grant.used_at = 0
+            grant.node_id = ""
+            entry = self._state.nodes.get(node_id)
+            drop: tuple[str, ...] = ()
+            if entry is not None and entry.state == NodeState.PENDING.value:
+                self._state.nodes.pop(node_id, None)
+                drop = (node_id,)
+            self._write(tokens=(grant,), drop_nodes=drop)
+
     def revoke_token(self, secret: str) -> bool:
         """Invalidate a token whether or not it was ever redeemed.
 

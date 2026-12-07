@@ -865,3 +865,408 @@ async def test_a_damaged_term_disables_the_agent_layer_but_the_app_starts(
         body = client.get("/api/config").json()
     assert body["agent_layer"]["available"] is False
     assert "control.term" in body["agent_layer"]["error"]
+
+
+# ── Several control planes (#281) ───────────────────────────────────────────
+
+
+async def _standby(agent_server, tmp_path, leader_check):
+    """A second control plane on the same CA and ledger, answering as a standby."""
+    from spark_pulse.agent.hub import AgentHub
+    from spark_pulse.agent.server import ControlPlaneServer
+
+    server = ControlPlaneServer(
+        ca=agent_server.ca,
+        ledger=agent_server.ledger,
+        directory=tmp_path / "standby",
+        host="127.0.0.1",
+        session_port=0,
+        enrollment_port=0,
+        hub=AgentHub(cluster_id=agent_server.ca.cluster_id, epoch=3),
+        leader_check=leader_check,
+    )
+    await server.start()
+    return server
+
+
+async def test_the_welcome_carries_every_replicas_address(agent_server, join_agent):
+    agent_server.endpoints = lambda: ["a:8110", "b:8110"]
+    node = await join_agent("spark-a")
+    assert list(node.welcome.endpoints) == ["a:8110", "b:8110"]
+
+
+async def test_a_single_control_plane_sends_no_not_leader(agent_node):
+    assert agent_node.hints == []
+    assert list(agent_node.welcome.endpoints) == []
+
+
+async def test_a_standby_answers_the_session_with_not_leader_and_the_term(
+    agent_server, join_agent, tmp_path
+):
+    from spark_pulse.agent.leadership import NotLeaderInfo
+
+    node = await join_agent("spark-a", connect=False)
+    info = NotLeaderInfo(leader="", endpoints=("x:1",), term=7)
+    standby = await _standby(agent_server, tmp_path, lambda: info)
+    try:
+        node.endpoints = [standby.session_target()]
+        node.target = node.endpoints[0]
+        with pytest.raises(agent_stub.NotLeaderError) as caught:
+            await node.connect()
+        hint = caught.value.hint
+        assert hint.leader == ""
+        assert list(hint.endpoints) == ["x:1"]
+        assert hint.term == 7
+        assert standby.hub.liveness(node.node_id) is not Liveness.HEALTHY
+    finally:
+        await standby.stop(grace=0)
+
+
+async def test_a_node_dials_the_hinted_leader_after_a_standby(
+    agent_server, join_agent, tmp_path
+):
+    from spark_pulse.agent.leadership import NotLeaderInfo
+
+    node = await join_agent("spark-a", connect=False)
+    info = NotLeaderInfo(leader=agent_server.session_target(), term=3)
+    standby = await _standby(agent_server, tmp_path, lambda: info)
+    try:
+        node.endpoints = [standby.session_target()]
+        await node.connect()
+        # The leader was reached by the hint, and is listed only now.
+        assert node.last_good == agent_server.session_target()
+        assert agent_server.session_target() in node.endpoints
+        assert len(node.hints) == 1
+        assert agent_server.hub.liveness(node.node_id) is Liveness.HEALTHY
+    finally:
+        await standby.stop(grace=0)
+
+
+async def test_a_hint_older_than_the_term_the_node_holds_is_dropped(
+    agent_server, join_agent, tmp_path
+):
+    from spark_pulse.agent.leadership import NotLeaderInfo
+
+    node = await join_agent("spark-a", connect=False)
+    node.epoch = 9
+    info = NotLeaderInfo(leader=agent_server.session_target(), term=2)
+    standby = await _standby(agent_server, tmp_path, lambda: info)
+    try:
+        node.endpoints = [standby.session_target(), "127.0.0.1:1"]
+        with pytest.raises((agent_stub.NotLeaderError, grpc.aio.AioRpcError, OSError)):
+            await node.connect(timeout=2)
+        assert node.last_good is None
+        assert agent_server.session_target() not in node.endpoints
+    finally:
+        await standby.stop(grace=0)
+
+
+async def test_enroll_and_renew_against_a_standby_answer_not_leader(
+    agent_server, agent_node, tmp_path
+):
+    from spark_pulse.agent.leadership import (
+        ENDPOINTS_METADATA,
+        LEADER_METADATA,
+        NOT_LEADER_DETAIL,
+        TERM_METADATA,
+        NotLeaderInfo,
+    )
+
+    info = NotLeaderInfo(leader="leader:8110", endpoints=("a:1", "b:2"), term=4)
+    standby = await _standby(agent_server, tmp_path, lambda: info)
+    try:
+        # Enroll: no certificate, the bootstrap listener.
+        pair = ident.build_csr()
+        token = agent_server.mint_token("spark-new")
+        creds = grpc.ssl_channel_credentials(
+            root_certificates=agent_server.trust_bundle_pem
+        )
+        async with grpc.aio.secure_channel(
+            standby.enrollment_target(), creds
+        ) as channel:
+            with pytest.raises(grpc.aio.AioRpcError) as caught:
+                await pb_grpc.EnrollmentStub(channel).Enroll(
+                    pb.EnrollRequest(token=token, csr_pem=pair.csr_pem)
+                )
+        error = caught.value
+        assert error.code() is grpc.StatusCode.FAILED_PRECONDITION
+        assert error.details() == NOT_LEADER_DETAIL
+        trailers = dict(error.trailing_metadata())
+        assert trailers[LEADER_METADATA] == "leader:8110"
+        assert trailers[ENDPOINTS_METADATA] == "a:1,b:2"
+        assert trailers[TERM_METADATA] == "4"
+        # The token was not spent by the refusal.
+        assert agent_server.ledger.redeem_token(token)
+
+        # Renew: the authenticated listener.
+        identity = agent_node.identity
+        creds = grpc.ssl_channel_credentials(
+            root_certificates=identity.trust_bundle_pem,
+            private_key=identity.key_pem,
+            certificate_chain=identity.certificate_pem,
+        )
+        async with grpc.aio.secure_channel(standby.session_target(), creds) as channel:
+            with pytest.raises(grpc.aio.AioRpcError) as caught:
+                await pb_grpc.EnrollmentStub(channel).Renew(
+                    pb.RenewRequest(csr_pem=pair.csr_pem)
+                )
+        assert caught.value.details() == NOT_LEADER_DETAIL
+    finally:
+        await standby.stop(grace=0)
+
+
+async def test_a_standby_authenticates_the_hello_before_saying_not_leader(
+    agent_server, join_agent, tmp_path
+):
+    from spark_pulse.agent.leadership import NotLeaderInfo
+
+    node = await join_agent("spark-a", connect=False, claim_node_id="someone-else")
+    standby = await _standby(
+        agent_server, tmp_path, lambda: NotLeaderInfo(leader="x:1", term=1)
+    )
+    try:
+        node.endpoints = [standby.session_target()]
+        with pytest.raises(grpc.aio.AioRpcError) as caught:
+            await node.connect()
+        assert caught.value.code() is grpc.StatusCode.PERMISSION_DENIED
+        assert node.hints == []
+    finally:
+        await standby.stop(grace=0)
+
+
+async def test_a_standby_refuses_a_denied_node_instead_of_hinting(
+    agent_server, join_agent, tmp_path
+):
+    from spark_pulse.agent.leadership import NotLeaderInfo
+
+    node = await join_agent("spark-a", connect=False)
+    agent_server.ledger.deny(node.node_id, "test")
+    standby = await _standby(
+        agent_server, tmp_path, lambda: NotLeaderInfo(leader="x:1", term=1)
+    )
+    try:
+        node.endpoints = [standby.session_target()]
+        with pytest.raises(grpc.aio.AioRpcError) as caught:
+            await node.connect()
+        assert caught.value.code() is grpc.StatusCode.PERMISSION_DENIED
+    finally:
+        await standby.stop(grace=0)
+
+
+async def test_a_database_failure_recording_an_issuance_is_not_a_bad_csr(
+    agent_server, agent_node, monkeypatch
+):
+    from spark_pulse.agent import servicer
+
+    monkeypatch.setattr(servicer, "RECORD_BACKOFF", 0)
+
+    def broken(issued, node_id):
+        raise RuntimeError("database is down")
+
+    agent_server.ca.recorder = broken
+    identity = agent_node.identity
+    creds = grpc.ssl_channel_credentials(
+        root_certificates=identity.trust_bundle_pem,
+        private_key=identity.key_pem,
+        certificate_chain=identity.certificate_pem,
+    )
+    pair = ident.build_csr()
+    async with grpc.aio.secure_channel(agent_server.session_target(), creds) as channel:
+        with pytest.raises(grpc.aio.AioRpcError) as caught:
+            await pb_grpc.EnrollmentStub(channel).Renew(
+                pb.RenewRequest(csr_pem=pair.csr_pem)
+            )
+    assert caught.value.code() is grpc.StatusCode.UNAVAILABLE
+    assert "bad CSR" not in caught.value.details()
+
+    # Enrolment: the same refusal, and the node stays in the ledger.
+    node_id = "enrol-me"
+    token = agent_server.mint_token("spark-new", node_id=node_id)
+    creds = grpc.ssl_channel_credentials(
+        root_certificates=agent_server.trust_bundle_pem
+    )
+    async with grpc.aio.secure_channel(
+        agent_server.enrollment_target(), creds
+    ) as channel:
+        with pytest.raises(grpc.aio.AioRpcError) as caught:
+            await pb_grpc.EnrollmentStub(channel).Enroll(
+                pb.EnrollRequest(token=token, csr_pem=pair.csr_pem)
+            )
+    assert caught.value.code() is grpc.StatusCode.UNAVAILABLE
+    assert "bad CSR" not in caught.value.details()
+
+    # The token was not spent by the failure: the same one enrols once the
+    # database is back.
+    agent_server.ca.recorder = None
+    async with grpc.aio.secure_channel(
+        agent_server.enrollment_target(), creds
+    ) as channel:
+        issued = await pb_grpc.EnrollmentStub(channel).Enroll(
+            pb.EnrollRequest(token=token, csr_pem=pair.csr_pem)
+        )
+    assert issued.node_id == node_id
+    assert agent_server.ledger.get(node_id) is not None
+
+
+async def test_an_internal_failure_is_not_reported_as_a_bad_csr(
+    agent_server, agent_node, monkeypatch
+):
+    def broken(*args, **kwargs):
+        raise RuntimeError("the signer fell over")
+
+    monkeypatch.setattr(agent_server.ca, "issue_node_certificate", broken)
+    identity = agent_node.identity
+    creds = grpc.ssl_channel_credentials(
+        root_certificates=identity.trust_bundle_pem,
+        private_key=identity.key_pem,
+        certificate_chain=identity.certificate_pem,
+    )
+    pair = ident.build_csr()
+    async with grpc.aio.secure_channel(agent_server.session_target(), creds) as channel:
+        with pytest.raises(grpc.aio.AioRpcError) as caught:
+            await pb_grpc.EnrollmentStub(channel).Renew(
+                pb.RenewRequest(csr_pem=pair.csr_pem)
+            )
+        assert caught.value.code() is grpc.StatusCode.UNAVAILABLE
+        assert "bad CSR" not in caught.value.details()
+
+
+async def test_an_unparseable_csr_is_a_bad_csr(agent_server, agent_node):
+    identity = agent_node.identity
+    creds = grpc.ssl_channel_credentials(
+        root_certificates=identity.trust_bundle_pem,
+        private_key=identity.key_pem,
+        certificate_chain=identity.certificate_pem,
+    )
+    async with grpc.aio.secure_channel(agent_server.session_target(), creds) as channel:
+        with pytest.raises(grpc.aio.AioRpcError) as caught:
+            await pb_grpc.EnrollmentStub(channel).Renew(
+                pb.RenewRequest(csr_pem=b"not a csr")
+            )
+    assert caught.value.code() is grpc.StatusCode.INVALID_ARGUMENT
+    assert "bad CSR" in caught.value.details()
+
+
+async def test_a_csr_with_an_unsupported_key_is_invalid_not_internal(
+    agent_server, agent_node, monkeypatch
+):
+    from cryptography.exceptions import UnsupportedAlgorithm
+
+    def unsupported(*args, **kwargs):
+        raise UnsupportedAlgorithm("no such key type")
+
+    monkeypatch.setattr(agent_server.ca, "issue_node_certificate", unsupported)
+    identity = agent_node.identity
+    creds = grpc.ssl_channel_credentials(
+        root_certificates=identity.trust_bundle_pem,
+        private_key=identity.key_pem,
+        certificate_chain=identity.certificate_pem,
+    )
+    pair = ident.build_csr()
+    async with grpc.aio.secure_channel(agent_server.session_target(), creds) as channel:
+        with pytest.raises(grpc.aio.AioRpcError) as caught:
+            await pb_grpc.EnrollmentStub(channel).Renew(
+                pb.RenewRequest(csr_pem=pair.csr_pem)
+            )
+    assert caught.value.code() is grpc.StatusCode.INVALID_ARGUMENT
+
+
+async def test_recording_does_not_sleep_after_the_last_attempt(monkeypatch):
+    from spark_pulse.agent import servicer
+
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    class Ca:
+        def record(self, issued, node_id):
+            raise RuntimeError("down")
+
+    class Context:
+        def set_trailing_metadata(self, metadata):
+            pass
+
+        async def abort(self, code, details):
+            raise grpc.RpcError()
+
+    monkeypatch.setattr(servicer.asyncio, "sleep", fake_sleep)
+    instance = servicer.EnrollmentServicer.__new__(servicer.EnrollmentServicer)
+    instance.ca = Ca()
+    with pytest.raises(grpc.RpcError):
+        await instance._record(None, "n", Context())
+    assert len(sleeps) == servicer.RECORD_ATTEMPTS - 1
+
+
+async def test_a_ca_failure_on_enrol_refunds_the_token_with_unavailable(
+    agent_server, monkeypatch
+):
+    real = agent_server.ca.issue_node_certificate
+    calls = {"n": 0}
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("the signer fell over")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(agent_server.ca, "issue_node_certificate", flaky)
+    pair = ident.build_csr()
+    node_id = "refund-me"
+    token = agent_server.mint_token("spark-new", node_id=node_id)
+    creds = grpc.ssl_channel_credentials(
+        root_certificates=agent_server.trust_bundle_pem
+    )
+    async with grpc.aio.secure_channel(
+        agent_server.enrollment_target(), creds
+    ) as channel:
+        stub = pb_grpc.EnrollmentStub(channel)
+        with pytest.raises(grpc.aio.AioRpcError) as caught:
+            await stub.Enroll(pb.EnrollRequest(token=token, csr_pem=pair.csr_pem))
+        assert caught.value.code() is grpc.StatusCode.UNAVAILABLE
+        issued = await stub.Enroll(pb.EnrollRequest(token=token, csr_pem=pair.csr_pem))
+    assert issued.node_id == node_id
+
+
+async def test_a_refunded_failure_is_marked_in_the_trailing_metadata(
+    agent_server, monkeypatch
+):
+    from spark_pulse.agent.leadership import REFUNDED_METADATA
+
+    monkeypatch.setattr(
+        agent_server.ca,
+        "issue_node_certificate",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("signer down")),
+    )
+    token = agent_server.mint_token("spark-new")
+    creds = grpc.ssl_channel_credentials(
+        root_certificates=agent_server.trust_bundle_pem
+    )
+    async with grpc.aio.secure_channel(
+        agent_server.enrollment_target(), creds
+    ) as channel:
+        with pytest.raises(grpc.aio.AioRpcError) as caught:
+            await pb_grpc.EnrollmentStub(channel).Enroll(
+                pb.EnrollRequest(token=token, csr_pem=ident.build_csr().csr_pem)
+            )
+    assert caught.value.code() is grpc.StatusCode.UNAVAILABLE
+    assert dict(caught.value.trailing_metadata())[REFUNDED_METADATA] == "1"
+
+
+async def test_a_lease_that_cannot_answer_is_unavailable_not_a_verdict(
+    agent_server, join_agent, tmp_path
+):
+    node = await join_agent("spark-a", connect=False)
+
+    def broken():
+        raise RuntimeError("the lease row is unreadable")
+
+    standby = await _standby(agent_server, tmp_path, broken)
+    try:
+        node.endpoints = [standby.session_target()]
+        with pytest.raises(grpc.aio.AioRpcError) as caught:
+            await node.connect()
+        assert caught.value.code() is grpc.StatusCode.UNAVAILABLE
+        assert "leadership unknown" in caught.value.details()
+    finally:
+        await standby.stop(grace=0)

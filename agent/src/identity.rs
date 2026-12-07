@@ -183,6 +183,12 @@ pub struct IdentityMeta {
     pub not_before: f64,
     #[serde(default)]
     pub not_after: f64,
+    /// Every control-plane agent address (`host:port`) this node may dial,
+    /// migrated from the single `--control` target and grown only from an
+    /// mTLS-verified `Welcome` (#281). Empty in an identity written before
+    /// the field.
+    #[serde(default)]
+    pub control_endpoints: Vec<String>,
 }
 
 /// What an agent does with the cluster id a `Welcome` carries.

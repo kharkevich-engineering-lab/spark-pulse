@@ -269,6 +269,7 @@ _MODEL_MODULES = (
     "spark_pulse.tools.custom_recipes",
     "spark_pulse.tools.scheduled_deploys",
     "spark_pulse.agent.enrollment",
+    "spark_pulse.agent.ca_store",
 )
 
 

@@ -46,7 +46,9 @@ use spark_pulse_agent::{enroll, executor, identity, session};
     version = spark_pulse_agent::facts::AGENT_VERSION
 )]
 struct Args {
-    /// The control plane's session listener (mTLS).
+    /// The control plane's session listener (mTLS). A comma-separated list
+    /// names every control plane the agent may dial; it keeps the list in its
+    /// identity and learns more from the server.
     #[arg(
         long,
         value_name = "HOST:PORT",
@@ -54,7 +56,8 @@ struct Args {
     )]
     control: Option<String>,
 
-    /// The control plane's enrolment listener; required to enrol.
+    /// The control plane's enrolment listener; required to enrol. A
+    /// comma-separated list is tried in order, a standby being skipped.
     #[arg(long, value_name = "HOST:PORT", default_value = "")]
     enroll_target: String,
 
@@ -186,6 +189,15 @@ async fn run(args: Args) -> Result<()> {
         return Ok(());
     }
     let token = read_token(&args)?;
+    if let Some(control) = &args.control {
+        if spark_pulse_agent::endpoints::parse_list(control).is_empty() {
+            return Err(ConfigError(format!(
+                "--control {control:?} holds no usable host:port address \
+                 (a comma-separated list of host:port; an IPv6 host is bracketed)"
+            ))
+            .into());
+        }
+    }
 
     if args.rotate {
         if identity::AgentIdentity::load(&directory)?.is_some() {
@@ -233,6 +245,12 @@ async fn run(args: Args) -> Result<()> {
         (None, false) => {
             let target = if args.enroll_target.is_empty() {
                 bail!("--enroll-target is required to enrol")
+            } else if spark_pulse_agent::endpoints::parse_list(&args.enroll_target).is_empty() {
+                return Err(ConfigError(format!(
+                    "--enroll-target {:?} holds no usable host:port address",
+                    args.enroll_target
+                ))
+                .into());
             } else {
                 args.enroll_target.clone()
             };
