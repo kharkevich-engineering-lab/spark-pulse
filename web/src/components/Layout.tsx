@@ -358,7 +358,12 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               data-testid="agent-layer-banner"
               className="mb-4 flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-text"
             >
-              <span>{t("agentLayer.down", { error: config.agent_layer.error ?? "" })}</span>
+              <span>
+                {config.agent_layer.error
+                  ? t("agentLayer.down", { error: config.agent_layer.error })
+                  : t("agentLayer.downNoReason")}
+              </span>
+              <span>{t("agentLayer.step")}</span>
               <a className="underline" href={AGENT_LAYER_REPAIR_URL} target="_blank" rel="noreferrer">
                 {t("agentLayer.repair")}
               </a>

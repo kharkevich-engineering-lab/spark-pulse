@@ -88,6 +88,8 @@
   },
   "agentLayer": {
     "down": "The agent layer is down: {error}",
+    "downNoReason": "The agent layer is down.",
+    "step": "Repair the control.term row in the meta table, then restart.",
     "repair": "Repair steps"
   },
   "login": {

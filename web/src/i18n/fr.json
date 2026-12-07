@@ -88,6 +88,8 @@
   },
   "agentLayer": {
     "down": "La couche agent est arrêtée : {error}",
+    "downNoReason": "La couche agent est arrêtée.",
+    "step": "Réparez la ligne control.term de la table meta, puis redémarrez.",
     "repair": "Étapes de réparation"
   },
   "login": {

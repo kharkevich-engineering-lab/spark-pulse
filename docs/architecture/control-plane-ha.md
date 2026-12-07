@@ -211,10 +211,15 @@ k3s documents these as two ideas. The server idiom `--node-taint CriticalAddonsO
 - **#290** (docs): the PostgreSQL requirement and synchronous replication, SQLite never on shared storage, upgrade order (standbys first, leader last, the API additive across a minor version, because a standby serves its own UI), the balancer health check, cluster key backup, the database as the single point of failure, and this matrix. It also replaces the "no leader election" fencing text in [the agent page](agent.md) and in [the cluster agent plan](../cluster-agent-plan.md).
 - **#291** (tests): PgBouncer in transaction mode against the lease, a lease rollback, an agent restart beside a zombie, a login split across replicas.
 
+## Repairing a damaged term
+
+When the stored `control.term` is not a non-negative integer, the control plane still starts with the agent layer disabled: every node goes quiet, the shell shows a banner with the reason, and `GET /api/config` reports `agent_layer: {available: false, error}`. A damaged value is never read as zero, because a reset would hand out terms the agents have already seen. Repair in this order:
+
+1. **Repair the control plane's term first.** Stop the control plane and back up the control database (copy `~/.config/spark-pulse/spark-pulse.db`, or `pg_dump` for PostgreSQL). Read the `meta` row with key `control.term`, then set its `value` to a non-negative integer at or above the highest epoch any agent has seen *(unverified: where an agent's mark can be read on a node)*; `0` is safe only when no agent has ever held a term. Start the control plane again.
+2. **Only if an agent then refuses the control plane's epoch**, run `spark-pulse-agent --reset-epoch` on that node. It leaves the marker that lets the running agent lower its mark; do not run it on every node first.
+
+Both steps are exercised by unit tests on the control plane and the agent, not yet end to end on a cluster *(unverified)*.
+
 ## Unverified claims
 
 Each is marked *(unverified)* where it is made and is to be checked by the issue that depends on it: WAL's shared-memory requirement (database section); orphaned advisory-lock sessions and TCP keepalive (the advisory-lock section); psycopg3 prepared statements behind PgBouncer (#291); browser handling of a 307 on POST (standbys); LiteFS' Consul dependency; curl public-key pinning (#282); and the Teleport row, taken from a search summary. The k3s taint idiom and the Kubernetes taints page were not fetched and say so where they are cited.
-
-## Repairing a damaged term
-
-When the stored `control.term` is unreadable the control plane still starts, with the agent layer disabled. The shell shows a banner with the reason and `GET /api/config` reports `agent_layer: {available: false, error}`. Repair the `control.term` row in the `meta` table (or run `spark-pulse-agent --reset-epoch` on the nodes) and restart the control plane.

@@ -55,6 +55,15 @@ describe("agent layer banner", () => {
     );
   });
 
+  it("drops the reason clause when the error is empty or null", () => {
+    config = withAuth({ agent_layer: { available: false, error: null } });
+    renderLayout();
+    const banner = screen.getByTestId("agent-layer-banner");
+    expect(banner).toHaveTextContent("The agent layer is down.");
+    expect(banner).not.toHaveTextContent("down:");
+    expect(banner).toHaveTextContent("control.term row");
+  });
+
   it("says nothing when it is available or the field is absent", () => {
     config = withAuth({ agent_layer: { available: true, error: null } });
     const { unmount } = renderLayout();
