@@ -391,9 +391,7 @@ def collect(services: Any | None = None) -> dict[str, Any]:
         return {"nodes": [control]}
 
     def _one(record: Any) -> dict[str, Any]:
-        if getattr(record, "is_control_plane", False) and (
-            not config.control_agent_enabled
-        ):
+        if tools.node_registry.is_inert_control(record):
             # A control row left by an earlier run: shown, not asked.
             block = _empty_block(
                 error="this control plane runs no agent of its own (control-only)"

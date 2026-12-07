@@ -988,7 +988,15 @@ export default function SettingsPage() {
               {environment.image_registry?.available === false && (
                 <Fact
                   label={t("settings.imageRegistry")}
-                  hint={<Brief text={environment.image_registry.reason ?? ""} />}
+                  hint={
+                    <Brief
+                      text={
+                        environment.image_registry.reason === "control_only"
+                          ? t("settings.registryControlOnly")
+                          : (environment.image_registry.reason ?? "")
+                      }
+                    />
+                  }
                   value={<Code>{t("common.disabled")}</Code>}
                 />
               )}

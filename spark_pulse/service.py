@@ -83,6 +83,71 @@ def _get_service_dir(scope: ServiceScope = "system") -> Path:
     return Path("/var/lib/spark-pulse")
 
 
+def _settings_path(user: str | None) -> Path:
+    """``settings.json`` in the service user's home, else this user's."""
+    home = Path.home()
+    if user:
+        try:
+            import pwd
+
+            home = Path(pwd.getpwnam(user).pw_dir)
+        except (ImportError, KeyError):
+            pass
+    return home / ".config" / "spark-pulse" / "settings.json"
+
+
+def read_control_only(user: str | None) -> bool:
+    """Whether the service user's settings.json says ``control_plane.agent: off``."""
+    import json
+
+    try:
+        data = json.loads(_settings_path(user).read_text())
+    except (OSError, ValueError):
+        return False
+    block = data.get("control_plane") if isinstance(data, dict) else None
+    agent = block.get("agent") if isinstance(block, dict) else None
+    return agent is False or str(agent).strip().lower() == "off"
+
+
+def persist_control_only(user: str | None, on: bool) -> None:
+    """Write (or clear) ``control_plane.agent`` in the service user's settings.json.
+
+    Owned by the service user, 0600, because the service reads it as them.
+    """
+    import json
+
+    path = _settings_path(user)
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    block = (
+        data.get("control_plane") if isinstance(data.get("control_plane"), dict) else {}
+    )
+    if on:
+        block["agent"] = "off"
+        data["control_plane"] = block
+    else:
+        block.pop("agent", None)
+        if block:
+            data["control_plane"] = block
+        else:
+            data.pop("control_plane", None)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2))
+    path.chmod(0o600)
+    if user:
+        try:
+            import pwd
+
+            entry = pwd.getpwnam(user)
+            os.chown(path, entry.pw_uid, entry.pw_gid)
+        except (ImportError, KeyError, PermissionError):
+            pass
+
+
 def _get_env_file(scope: ServiceScope = "system") -> Path:
     """Get the environment file path by scope."""
     if scope == "user":

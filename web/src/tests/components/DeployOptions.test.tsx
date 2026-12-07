@@ -1147,6 +1147,17 @@ describe("DeployOptions node selection", () => {
     expect(screen.getByTestId("deploy-occupancy")).toHaveTextContent("occupies 2 nodes");
   });
 
+  it("never offers a stale control row in a control-only deployment", async () => {
+    vi.mocked(fetchSettings).mockResolvedValue({ environment: { control_agent: "off" } } as never);
+    // /api/nodes reports the stale row as not schedulable.
+    vi.mocked(fetchNodes).mockResolvedValue([{ ...CONTROL_NODE, schedulable: false }, PEER_NODE]);
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    expect(screen.queryByLabelText(/spark-01/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/spark-02/)).toBeChecked();
+  });
+
   it("says so when no node takes runs", async () => {
     vi.mocked(fetchNodes).mockResolvedValue([{ ...CONTROL_NODE, schedulable: false }]);
     render(<ControlledDeployOptions recipe={V1_RECIPE} />);

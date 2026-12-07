@@ -23,7 +23,6 @@ from fastapi import APIRouter, Body, HTTPException
 
 from spark_pulse import tools
 from spark_pulse.agent import runtime as agent_runtime
-from spark_pulse.config import config
 
 logger = logging.getLogger(__name__)
 
@@ -42,9 +41,8 @@ WIRED_MANAGEMENT = "enP7s7"
 
 def _node_fabrics(runtime: Any | None) -> list[Any]:
     nodes = tools.node_registry.list_nodes()
-    if not config.control_agent_enabled:
-        # Control-only: a control row left by an earlier run is no node here.
-        nodes = [n for n in nodes if not n.is_control_plane]
+    # Control-only: a control row left by an earlier run is no node here.
+    nodes = [n for n in nodes if not tools.node_registry.is_inert_control(n)]
     fabrics = []
     for node in nodes:
         facts = _facts_for(runtime, node) if runtime is not None else None

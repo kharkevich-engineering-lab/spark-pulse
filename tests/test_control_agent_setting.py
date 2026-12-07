@@ -201,7 +201,9 @@ class TestOff:
             "facts_for",
             lambda node_id: SimpleNamespace(platform=by_id.get(node_id, "")),
         )
-        assert {n.platform for n in recipe_fit.platforms_of([])} == {
+        # The planner's default: the lowest-id peers the recipe needs.
+        assert {n.platform for n in recipe_fit.platforms_of([])} == {"linux/arm64"}
+        assert {n.platform for n in recipe_fit.platforms_of([], 2)} == {
             "linux/arm64",
             "linux/amd64",
         }
@@ -253,7 +255,7 @@ class TestControlOnlyDetails:
             pass
         assert seen and seen[0][0] == ""
 
-    def test_the_install_address_prefers_the_certificates_non_loopback_ip(
+    def test_the_install_address_is_the_one_discovery_reports_and_is_logged(
         self, off, monkeypatch, caplog
     ):
         from types import SimpleNamespace
@@ -268,8 +270,8 @@ class TestControlOnlyDetails:
             nodes_router.tools.discovery, "detect_local_ip", lambda: "192.168.9.9"
         )
         with caplog.at_level("INFO", logger=nodes_router.__name__):
-            assert nodes_router._control_address() == "10.1.2.3"
-        assert "advertised names" in caplog.text
+            assert nodes_router._control_address() == "192.168.9.9"
+        assert "discovery reports" in caplog.text
 
     def test_with_only_loopback_names_discovery_answers(self, off, monkeypatch):
         from types import SimpleNamespace
@@ -301,7 +303,7 @@ class TestControlOnlyDetails:
 
 
 class TestControlOnlyThirdReview:
-    def test_a_bridge_listed_first_loses_to_the_route_address(self, off, monkeypatch):
+    def test_the_route_address_wins_and_bridges_are_skipped(self, off, monkeypatch):
         from types import SimpleNamespace
 
         from spark_pulse.routers import nodes as nodes_router
@@ -311,13 +313,20 @@ class TestControlOnlyThirdReview:
         )
         monkeypatch.setattr(agent_runtime, "current", lambda: runtime)
         monkeypatch.setattr(
-            nodes_router.tools.discovery, "detect_local_ip", lambda: "10.1.2.3"
-        )
-        assert nodes_router._control_address() == "10.1.2.3"
-        monkeypatch.setattr(
             nodes_router.tools.discovery, "detect_local_ip", lambda: "10.9.9.9"
         )
-        assert nodes_router._control_address() == "172.17.0.1"
+        assert nodes_router._control_address() == "10.9.9.9"
+        # With nothing from discovery the certificate's names are used, minus
+        # the docker bridge listed ahead of the LAN address.
+        monkeypatch.setattr(
+            nodes_router.tools.discovery, "detect_local_ip", lambda: None
+        )
+        assert nodes_router._control_address() == "10.1.2.3"
+        iface = SimpleNamespace(name="br-abc", ip="10.1.2.3")
+        monkeypatch.setattr(
+            nodes_router.tools.discovery, "detect_network_interfaces", lambda: [iface]
+        )
+        assert nodes_router._control_address() == ""
 
     def test_an_ipv6_address_is_never_handed_out(self, off, monkeypatch):
         from types import SimpleNamespace
@@ -385,7 +394,8 @@ class TestControlOnlyThirdReview:
             assert "control-only" in response.json()["detail"]
         env = off_client.get("/api/settings").json()["environment"]
         assert env["image_registry"]["available"] is False
-        assert "control-only" in env["image_registry"]["reason"]
+        assert env["image_registry"]["reason"] == "control_only"
+        assert status["reason_code"] == "control_only"
 
     def test_a_deploy_never_pulls_through_a_registry(self, off):
         from spark_pulse.tools.backends.docker import images
@@ -393,7 +403,7 @@ class TestControlOnlyThirdReview:
         ref = "ghcr.io/a/b@sha256:" + "0" * 64
         assert images._relayed_source("10.0.0.11", ref) is None
 
-    @pytest.mark.parametrize("value", ["disabled", "none", "Control-Only"])
+    @pytest.mark.parametrize("value", ["disabled", "Control-Only"])
     def test_more_spellings_of_off(self, monkeypatch, value):
         monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", value)
         assert config.control_agent == "off"
@@ -405,19 +415,75 @@ class TestControlOnlyThirdReview:
         monkeypatch.setitem(config._data, "control_plane", {"agent": "auto"})
         assert config.control_agent == "auto"
 
-    def test_install_control_only_persists_and_a_plain_reinstall_keeps_it(
+    def test_install_control_only_persists_after_success_and_a_plain_reinstall_keeps_it(
         self, monkeypatch, tmp_path
     ):
         from unittest.mock import patch
 
-        from spark_pulse import config as config_module
+        from spark_pulse import service
 
-        monkeypatch.setattr(config_module, "_SETTINGS_PATH", tmp_path / "settings.json")
-        monkeypatch.setitem(config._data, "control_plane", {"agent": "auto"})
+        settings = tmp_path / "settings.json"
+        monkeypatch.setattr(service, "_settings_path", lambda user: settings)
+        with patch.object(cli, "install_systemd", side_effect=PermissionError):
+            CliRunner().invoke(cli.main, ["install", "--control-only"])
+        assert not settings.exists(), "a failed install leaves nothing behind"
         with patch.object(cli, "install_systemd") as install:
             CliRunner().invoke(cli.main, ["install", "--control-only"])
             assert install.call_args.kwargs["control_only"] is True
-            assert "off" in (tmp_path / "settings.json").read_text()
+            assert "off" in settings.read_text()
             install.reset_mock()
             CliRunner().invoke(cli.main, ["install"])
             assert install.call_args.kwargs["control_only"] is True
+            install.reset_mock()
+            CliRunner().invoke(cli.main, ["install", "--with-agent"])
+            assert install.call_args.kwargs["control_only"] is False
+            assert "control_plane" not in settings.read_text()
+            install.reset_mock()
+            CliRunner().invoke(cli.main, ["install"])
+            assert install.call_args.kwargs["control_only"] is False
+
+    def test_a_blank_or_missing_agent_is_auto(self, monkeypatch):
+        for block in ({"agent": None}, {"agent": " "}, {}):
+            monkeypatch.setitem(config._data, "control_plane", block)
+            assert config.control_agent == "auto"
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "none")
+        assert config.control_agent == "auto"
+
+    def test_the_stale_row_is_reported_inert(self, off_client, monkeypatch):
+        from spark_pulse import tools
+
+        stale = real_registry.add_node(name="old", is_control_plane=True)
+        assert tools.node_registry.is_inert_control(stale)
+        peers = list(mock_registry.list_nodes())
+        monkeypatch.setattr(tools.node_registry, "list_nodes", lambda: [stale, *peers])
+        rows = off_client.get("/api/nodes").json()
+        row = next(r for r in rows if r["id"] == stale.id)
+        assert row["schedulable"] is False
+        assert row["agent"]["connected"] is False
+
+    def test_discovery_filters_this_machine_even_with_a_stale_row(
+        self, off_client, monkeypatch
+    ):
+        from spark_pulse import tools
+        from spark_pulse.tools.discovery import DiscoveredPeer
+
+        stale = real_registry.add_node(name="old", is_control_plane=True)
+        peers = list(mock_registry.list_nodes())
+        monkeypatch.setattr(tools.node_registry, "list_nodes", lambda: [stale, *peers])
+        mine = DiscoveredPeer(address="10.7.7.7", port=8100, service="s", hostname="me")
+        monkeypatch.setattr(tools.discovery, "browse_peers", lambda timeout=3.0: [mine])
+        monkeypatch.setattr(tools.node_service, "is_local_address", lambda a: True)
+        assert off_client.get("/api/nodes/discover").json()["peers"] == []
+
+    def test_the_lookup_error_names_control_only_only_when_it_is(self, monkeypatch):
+        from spark_pulse.agent.runtime import ControlPlaneRuntime
+        from spark_pulse.tools.node_service import control_node
+
+        runtime = ControlPlaneRuntime.__new__(ControlPlaneRuntime)
+        runtime.local = None
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+        with pytest.raises(LookupError, match="control-only"):
+            runtime.service_for(control_node())
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "auto")
+        with pytest.raises(LookupError, match="no enrolled agent"):
+            runtime.service_for(control_node())

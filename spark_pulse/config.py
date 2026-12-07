@@ -206,7 +206,7 @@ class _Config:
         up, no local agent runs and no control row is created, so the machine
         needs no GPU, Docker or NVIDIA stack and every node is an agent-only
         peer. Env ``SPARK_PULSE_CONTROL_AGENT`` overrides settings.json
-        (``control_plane.agent``). ``off``/``false``/``0``/``no``/``disabled``/``none``/
+        (``control_plane.agent``). ``off``/``false``/``0``/``no``/``disabled``/
         ``control-only`` (and the boolean false) read as ``off``, an empty value as
         unset; ``auto``/``on``/``true``/``yes`` as ``auto``; anything
         else logs a warning and reads as ``auto``.
@@ -214,14 +214,15 @@ class _Config:
         """
         raw: Any = os.environ.get("SPARK_PULSE_CONTROL_AGENT")
         if raw is None or not raw.strip():  # empty is unset
-            raw = None
             block = self._data.get("control_plane")
-            raw = block.get("agent", "auto") if isinstance(block, dict) else "auto"
+            raw = block.get("agent") if isinstance(block, dict) else None
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            return "auto"  # a missing or blank key is the default
         # YAML 1.1 reads a bare `off` as the boolean false, so a bool is a bool.
         if isinstance(raw, bool):
             return "auto" if raw else "off"
         value = str(raw).strip().lower()
-        if value in ("off", "false", "0", "no", "disabled", "none", "control-only"):
+        if value in ("off", "false", "0", "no", "disabled", "control-only"):
             return "off"
         if value in ("auto", "on", "true", "yes"):
             return "auto"

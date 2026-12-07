@@ -215,9 +215,7 @@ def get_cache_status(services: Any | None = None) -> dict[str, Any]:
         return {"nodes": [block]}
 
     def _one(record: Any) -> dict[str, Any]:
-        if getattr(record, "is_control_plane", False) and (
-            not config.control_agent_enabled
-        ):
+        if tools.node_registry.is_inert_control(record):
             # A control row left by an earlier run: shown, not asked.
             return _labelled(
                 record,

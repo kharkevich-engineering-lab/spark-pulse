@@ -61,6 +61,12 @@ def _node_payload(node: Any) -> dict[str, Any]:
     all — which is the difference between "add one" and "it is down".
     """
     data = node.to_dict()
+    if tools.node_registry.is_inert_control(node):
+        # Control-only with a control row left by an earlier run: it is neither
+        # schedulable nor connected, so no page needs a case for it.
+        data["schedulable"] = False
+        data["agent"] = {"enrolled": False, "connected": False}
+        return data
     # Whether the node reaches the Hub and the registries, as its agent last
     # reported; ``unknown`` throughout for an older agent or one never asked.
     data["outbound"] = tools.outbound.reach_payload(
@@ -163,9 +169,9 @@ def discover(timeout: float = Query(3.0, ge=0.1, le=15.0)):
     nodes = tools.node_registry.list_nodes()
     known = {node.address for node in nodes}
     peers = tools.discovery.browse_peers(timeout=timeout)
-    if not any(n.is_control_plane for n in nodes):
-        # No control row (control-only): this machine's own announcement is
-        # not a node to add, and nothing else in the registry names it.
+    if not config.control_agent_enabled:
+        # Control-only: this machine's own announcement is not a node to add,
+        # whatever a stale control row from an earlier run says.
         peers = [
             peer
             for peer in peers
@@ -456,30 +462,48 @@ def _choose_control_address() -> tuple[str, str]:
         address = str(getattr(control, "address", "") or "")
         if address:
             return address, "the control node's registry entry"
-    # Candidates are the certificate's non-loopback, non-link-local IPv4
-    # names, in the order the certificate lists them. The address the route to
-    # the LAN uses (what discovery reports) wins when the certificate covers it:
-    # a docker bridge can be listed first and is no address a node can dial.
-    runtime = agent_runtime.current()
-    covered: list[str] = []
-    for name in getattr(getattr(runtime, "server", None), "names", ()) or ():
-        try:
-            ip = ipaddress.ip_address(str(name))
-        except ValueError:
-            continue
-        if ip.version == 4 and not ip.is_loopback and not ip.is_link_local:
-            covered.append(str(ip))
+    # The address the route to the LAN uses is what a node can dial, so it
+    # wins. The certificate's names are only the fallback when discovery has
+    # nothing, and docker bridges among them are no address a node can reach.
     try:
         detected = str(tools.discovery.detect_local_ip() or "")
     except Exception:  # noqa: BLE001 — no address is a 400 for the caller
         detected = ""
     if ":" in detected:  # an IPv6 literal is no address to hand a node as-is
         detected = ""
-    if detected in covered:
-        return detected, "the address discovery reports, which the certificate covers"
-    if covered:
-        return covered[0], "the listener certificate's advertised names"
-    return detected, "the address discovery reports"
+    if detected:
+        return detected, "the address discovery reports"
+    bridges = _bridge_addresses()
+    runtime = agent_runtime.current()
+    for name in getattr(getattr(runtime, "server", None), "names", ()) or ():
+        try:
+            ip = ipaddress.ip_address(str(name))
+        except ValueError:
+            continue
+        if (
+            ip.version == 4
+            and not ip.is_loopback
+            and not ip.is_link_local
+            and str(ip) not in bridges
+            and ip not in _DOCKER_BRIDGE_NET
+        ):
+            return str(ip), "the listener certificate's advertised names"
+    return "", "no address found"
+
+
+_DOCKER_BRIDGE_NET = ipaddress.ip_network("172.17.0.0/16")
+
+
+def _bridge_addresses() -> set[str]:
+    """Addresses on docker0, br-* and veth interfaces: the containers' side."""
+    try:
+        return {
+            str(i.ip)
+            for i in tools.discovery.detect_network_interfaces()
+            if i.ip and str(i.name).startswith(("docker", "br-", "veth"))
+        }
+    except Exception:  # noqa: BLE001 — a courtesy filter, never a failure
+        return set()
 
 
 @router.post("/{node_id}/update")
@@ -551,7 +575,7 @@ async def diagnose_node(node_id: str):
         raise HTTPException(
             status_code=503, detail="the agent transport is not running"
         )
-    if node.is_control_plane and not runtime.control_node_id:
+    if tools.node_registry.is_inert_control(node):
         raise HTTPException(
             status_code=409,
             detail=(

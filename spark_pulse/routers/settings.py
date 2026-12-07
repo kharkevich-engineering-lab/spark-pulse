@@ -193,7 +193,7 @@ def _image_registry() -> dict:
 
         reason = registry.unavailable_reason()
         if reason:
-            return {"available": False, "reason": reason}
+            return {"available": False, "reason": "control_only"}
         resolved = registry.load_settings()
     except Exception:  # pragma: no cover - the report must not fail the page
         return {}

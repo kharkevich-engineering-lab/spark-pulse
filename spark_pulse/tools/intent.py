@@ -253,7 +253,7 @@ def resolve_intent(
         engine_name,
         resolved_variant,
         registry.get(engine_name, resolved_variant).arch,
-        recipe_fit.platforms_of(node_list),
+        recipe_fit.platforms_of(node_list, recipe_fit.nodes_needed(recipe)),
     )
     if refusal:
         raise NativeRuntimeError(f"recipe '{recipe_id}' cannot run here: {refusal}")

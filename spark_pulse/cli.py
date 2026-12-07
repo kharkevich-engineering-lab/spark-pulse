@@ -11,6 +11,8 @@ import click
 from spark_pulse.service import (
     SERVICE_NAME,
     install_systemd,
+    persist_control_only,
+    read_control_only,
     uninstall_systemd,
     start_server,
     stop_server,
@@ -125,11 +127,17 @@ def start(host, port, workers, env_file, control_only, dry_run):
     is_flag=True,
     help=(
         "Control-only service: SPARK_PULSE_CONTROL_AGENT=off in the unit and its "
-        "env file, and no dependency on Docker. Also persisted as "
-        "control_plane.agent in settings.json, so a plain reinstall keeps it"
+        "env file, and no dependency on Docker. Once installed it is persisted as "
+        "control_plane.agent in the service user's settings.json, so a plain "
+        "reinstall keeps it"
     ),
 )
-def install(host, port, service_user, use_user, no_start, control_only):
+@click.option(
+    "--with-agent",
+    is_flag=True,
+    help="Undo --control-only: run an agent for this machine again",
+)
+def install(host, port, service_user, use_user, no_start, control_only, with_agent):
     """Install and enable the systemd service."""
     # A non-loopback bind with auth off will refuse to start at runtime; warn
     # at install time so the operator learns it now rather than from a service
@@ -144,9 +152,12 @@ def install(host, port, service_user, use_user, no_start, control_only):
             err=True,
         )
     scope = "user" if use_user else "system"
-    if control_only:
-        config.update(control_plane={"agent": "off"})
-    elif not config.control_agent_enabled:
+    if control_only and with_agent:
+        click.echo(
+            "Error: --control-only and --with-agent contradict each other.", err=True
+        )
+        sys.exit(2)
+    if not control_only and not with_agent and read_control_only(service_user):
         control_only = True
         click.echo("Keeping the control-only setting (control_plane.agent: off).")
     try:
@@ -159,6 +170,10 @@ def install(host, port, service_user, use_user, no_start, control_only):
             control_only=control_only,
         )
         click.echo(f"Installed systemd service '{SERVICE_NAME}'.")
+        # Persisted only now that the install worked, so a failed one leaves no
+        # setting behind; `--with-agent` clears it.
+        if control_only or with_agent:
+            persist_control_only(service_user, control_only)
         if no_start:
             click.echo(
                 "Service installed but not started. Run 'spark-pulse start-service' to start."

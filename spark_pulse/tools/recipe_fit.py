@@ -261,7 +261,7 @@ def fleet(with_memory: bool = False) -> list[FleetNode] | None:
     return out
 
 
-def platforms_of(addresses: list[str]) -> list[FleetNode]:
+def platforms_of(addresses: list[str], needed: int = 1) -> list[FleetNode]:
     """The nodes a plan targets, with their platforms; none named is this one.
 
     An empty list is a solo run on the machine this process runs on, the
@@ -280,7 +280,11 @@ def platforms_of(addresses: list[str]) -> list[FleetNode]:
         from spark_pulse.config import config
 
         if not config.control_agent_enabled:
-            return nodes  # nothing runs on this machine
+            # Nothing runs on this machine: the planner's own default, the
+            # lowest-id schedulable peers the recipe needs.
+            from spark_pulse.tools import node_choice
+
+            return node_choice.default_nodes(nodes, needed)
         control = next((n for n in records if n.is_control_plane), None)
         if control is None:
             return [n for n in nodes if n.id == "control"]

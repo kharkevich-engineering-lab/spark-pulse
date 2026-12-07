@@ -541,6 +541,7 @@ def status(
             "mode": settings.mode,
             "default_mode": DEFAULT_MODE,
             "available": False,
+            "reason_code": "control_only",
             "running": False,
             "container_running": False,
             "published": [],

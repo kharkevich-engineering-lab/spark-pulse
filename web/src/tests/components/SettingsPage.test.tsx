@@ -839,11 +839,11 @@ describe("SettingsPage environment tab", () => {
 
   it("says why the image registry is unavailable in a control-only deployment", async () => {
     const base = structuredClone(SETTINGS);
-    base.environment!.image_registry = { available: false, reason: "control-only: nodes pull images from upstream" };
+    base.environment!.image_registry = { available: false, reason: "control_only" };
     vi.mocked(fetchSettings).mockResolvedValue(base);
     renderPage();
     await openTab(/environment/i);
-    expect(await screen.findByText(/nodes pull images from upstream/)).toBeInTheDocument();
+    expect(await screen.findByText(/Control-only: this control plane runs no Docker/)).toBeInTheDocument();
   });
 
   /** Everything on this tab is exactly what a browser must not be able to

@@ -123,8 +123,10 @@ class ControlPlaneRuntime:
         own docker daemon for a node we cannot reach is the exact bug
         ``docs/transport-reexamined.md`` §5.1 recorded thirteen instances of.
         """
+        from spark_pulse.config import config
+
         node_id = self.node_id_for(node)
-        if not node_id and node.is_self:
+        if not node_id and node.is_self and not config.control_agent_enabled:
             raise LookupError(
                 "this control plane runs no agent of its own (control-only), "
                 "so this machine cannot be asked anything"

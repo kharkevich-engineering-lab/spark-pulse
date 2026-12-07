@@ -571,6 +571,20 @@ def _check_schedulable(changes: dict[str, Any]) -> None:
         raise ValueError("schedulable must be true or false")
 
 
+def is_inert_control(node: Any) -> bool:
+    """A control row with no agent behind it: this deployment is control-only.
+
+    The one predicate every site asks (#279). Such a row, left by an earlier
+    ``auto`` run, is kept but is no node: nothing is asked of it, nothing is
+    placed on it and it is reported as neither schedulable nor connected.
+    """
+    from spark_pulse.config import config
+
+    return bool(getattr(node, "is_control_plane", False)) and not (
+        config.control_agent_enabled
+    )
+
+
 def schedulable_of(records: Iterable[NodeRecord]) -> list[NodeRecord]:
     """The records a run may be placed on. Pure: one snapshot, one rule.
 
@@ -581,14 +595,12 @@ def schedulable_of(records: Iterable[NodeRecord]) -> list[NodeRecord]:
     runs on this machine. Callers that already hold a listing derive from it
     rather than reading the registry a second time.
     """
-    from spark_pulse.config import config
-
-    runs_here = config.control_agent_enabled
     return [
         n
         for n in records
         if n.schedulable
-        and (n.state != "dead" if not n.is_control_plane else runs_here)
+        and not is_inert_control(n)
+        and (n.is_control_plane or n.state != "dead")
     ]
 
 

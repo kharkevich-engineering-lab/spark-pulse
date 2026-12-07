@@ -785,6 +785,7 @@
     "webuiPort": "Port de l'interface web",
     "webuiPortEnv": "Contrôlé par la variable d'environnement WEBUI_PORT.",
     "workerThreads": "Fils de travail",
+    "registryControlOnly": "Sans agent local : ce plan de contrôle n'exécute pas Docker et ne tient donc aucun registre d'images. Les nœuds tirent les images depuis la source.",
     "controlAgent": "Agent du plan de contrôle",
     "controlAgentHelp": "auto lance un agent pour cette machine ; off est un déploiement sans nœud propre. Défini dans settings.json ou SPARK_PULSE_CONTROL_AGENT.",
     "workerThreadsHelp": "Le travail bloquant est déporté ici plutôt qu'exécuté sur la boucle d'événements.",
