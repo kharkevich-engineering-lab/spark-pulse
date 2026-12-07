@@ -178,12 +178,11 @@ ROOT="$AGENT_HOME/.local/share/spark-pulse/agent"
 IDENTITY="$AGENT_HOME/.local/share/spark-pulse/agent-identity"
 UNIT_DIR="$AGENT_HOME/.config/systemd/user"
 
-mkdir -p "$ROOT/$RELEASE/bin" "$UNIT_DIR"
-cp "$WORK/unpacked/bin/spark-pulse-agent" "$ROOT/$RELEASE/bin/spark-pulse-agent"
-chmod 0755 "$ROOT/$RELEASE/bin/spark-pulse-agent"
-"$ROOT/$RELEASE/bin/spark-pulse-agent" --help >/dev/null 2>&1 || die "the agent does not run on this machine ($MACHINE)"
-ln -sfn "$RELEASE" "$ROOT/current"
-AGENT="$ROOT/current/bin/spark-pulse-agent"
+# The bundle's agent, run from where it was unpacked: nothing is installed or
+# repointed until the identity question below is settled and enrolment worked.
+NEW_AGENT="$WORK/unpacked/bin/spark-pulse-agent"
+chmod 0755 "$NEW_AGENT"
+"$NEW_AGENT" --help >/dev/null 2>&1 || die "the agent does not run on this machine ($MACHINE)"
 
 # The token: from the environment into a 0600 file, then out of the
 # environment. The agent reads the file; nothing puts it in an argument.
@@ -191,22 +190,42 @@ umask 077
 printf '%s\n' "$SPARK_PULSE_JOIN_TOKEN" >"$WORK/token"
 unset SPARK_PULSE_JOIN_TOKEN
 
-# A node that is already enrolled (an earlier run got this far and a later step
-# failed) is not enrolled again: the token is spent, the identity is kept, and
-# the rest of the install is finished.
+# A node that already holds an identity (an earlier run got this far and a later
+# step failed, or the node was denied or removed since) is asked about it
+# before anything is skipped: only an identity this control plane accepts, or
+# is waiting on, is kept. One it denied or does not know is moved aside and the
+# new token enrols the node again.
+ENROLLED=0
 if [ -f "$IDENTITY/identity.json" ] && [ -f "$IDENTITY/node.crt" ] && [ -f "$IDENTITY/node.key" ] && [ -f "$IDENTITY/ca.pem" ]; then
-    say "this node is already enrolled; finishing the install"
     HELD_PIN=$(sed -n 's/.*"trust_bundle_pin": *"\([^"]*\)".*/\1/p' "$IDENTITY/identity.json" | head -n 1)
     if [ -n "$HELD_PIN" ] && [ "$HELD_PIN" != "$PIN" ]; then
         die "this node is enrolled to another control plane; remove $IDENTITY to join this one"
     fi
+    STANDING=$("$NEW_AGENT" --check-identity --control "$CONTROL" --dir "$IDENTITY" 2>"$WORK/standing.err") || STANDING=error
+    case "$STANDING" in
+        accepted|awaiting)
+            say "this node is already enrolled here ($STANDING); finishing the install"
+            ENROLLED=1
+            ;;
+        unknown|denied)
+            BACKUP="$IDENTITY.$(date +%Y%m%d%H%M%S).bak"
+            mv "$IDENTITY" "$BACKUP" || die "could not move the old identity aside"
+            say "the control plane no longer accepts this node's identity ($STANDING); moved it to $BACKUP and enrolling again"
+            ;;
+        *)
+            die "could not ask the control plane whether this node's identity is still good ($STANDING $(tr '\n' ' ' <"$WORK/standing.err")); run the same command again once it is reachable"
+            ;;
+    esac
+fi
+
+if [ "$ENROLLED" -eq 1 ]; then
     NODE_ID=$(sed -n 's/.*"node_id": *"\([^"]*\)".*/\1/p' "$IDENTITY/identity.json" | head -n 1)
     NODE_ID=${NODE_ID:-existing}
 else
     mkdir -p "$IDENTITY"
     chmod 0700 "$IDENTITY"
     say "enrolling with $ENROLL"
-    if ! NODE_ID=$("$AGENT" --enroll-only \
+    if ! NODE_ID=$("$NEW_AGENT" --enroll-only \
         --control "$CONTROL" \
         --enroll-target "$ENROLL" \
         --token-file "$WORK/token" \
@@ -215,6 +234,12 @@ else
         die "the agent could not enrol (its error is above); nothing was started"
     fi
 fi
+
+# Enrolled: now the agent is installed and made current.
+mkdir -p "$ROOT/$RELEASE/bin" "$UNIT_DIR"
+cp "$NEW_AGENT" "$ROOT/$RELEASE/bin/spark-pulse-agent"
+chmod 0755 "$ROOT/$RELEASE/bin/spark-pulse-agent"
+ln -sfn "$RELEASE" "$ROOT/current"
 
 sed \
     -e "s|@AGENT_USER@|$AGENT_USER|g" \
@@ -284,6 +309,13 @@ export XDG_RUNTIME_DIR
 if command -v loginctl >/dev/null 2>&1; then
     loginctl enable-linger "$AGENT_USER" 2>/dev/null || say "could not enable lingering; the agent will stop when you log out"
 fi
+# Lingering starts the user's systemd instance; give its bus a moment.
+WAITED=0
+while [ ! -S "$XDG_RUNTIME_DIR/bus" ] && [ "$WAITED" -lt "${SPARK_PULSE_JOIN_BUS_WAIT:-30}" ]; do
+    sleep 1
+    WAITED=$((WAITED + 1))
+done
+[ -S "$XDG_RUNTIME_DIR/bus" ] || die "your user systemd session is not up yet ($XDG_RUNTIME_DIR/bus); this node is enrolled, so run the same command again to finish the install"
 systemctl --user daemon-reload
 systemctl --user enable "$UNIT" >/dev/null 2>&1 || die "could not enable $UNIT"
 systemctl --user restart "$UNIT" || die "could not start $UNIT"

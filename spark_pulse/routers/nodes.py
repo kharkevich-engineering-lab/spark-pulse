@@ -304,17 +304,24 @@ def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
             ),
         )
     bundles = agent_join.bundle_hashes()
-    warning = None
     if not bundles:
-        warning = (
-            "this control plane packages no agent binary, so the command "
-            "carries no bundle hash"
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "this control plane packages no agent binary, so a joining node "
+                "would have nothing to install; install a release build"
+            ),
         )
-    elif host.lower() not in server.names:
-        warning = (
-            f"the listener certificate does not cover {host}; the node will "
-            "refuse it. Restart the control plane, or run the command with an "
-            "address it lists"
+    if host.lower() not in server.names:
+        # Refused, not warned: the node verifies the name it dials and would
+        # fail the handshake with the token already minted.
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"the listener certificate does not cover {host} (it covers "
+                f"{', '.join(server.names)}); restart the control plane so it "
+                "is issued for this address"
+            ),
         )
     secret = server.mint_token(name, ttl=ttl, preapproved=preapproved, join=True)
     try:
@@ -356,7 +363,7 @@ def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
         "preapproved": preapproved,
         "command": command,
         "bundles": bundles,
-        "warning": warning,
+        "warning": None,
     }
 
 
@@ -921,7 +928,13 @@ def _doctor_access(node: Any) -> Any | None:
     return NodeAccess(host=node.address, username=node.ssh_user)
 
 
-def _awaiting_or_error(node_id: str):
+def _awaiting_or_error(node_id: str, *, repair: bool = False):
+    """The runtime and node of one awaiting approval.
+
+    With ``repair`` a half-finished admit also passes: the ledger already
+    accepts it but its row still says awaiting (the second step of an earlier
+    admit never landed), which the caller finishes.
+    """
     runtime = agent_runtime.current()
     if runtime is None:
         raise HTTPException(
@@ -931,7 +944,10 @@ def _awaiting_or_error(node_id: str):
     entry = runtime.server.ledger.get(node_id)
     if node is None or entry is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
-    if entry.state != "awaiting_approval":
+    half_admitted = (
+        repair and entry.state == "accepted" and node.state == "awaiting_approval"
+    )
+    if entry.state != "awaiting_approval" and not half_admitted:
         raise HTTPException(
             status_code=409,
             detail=f"{node.label} is {entry.state}, not awaiting approval",
@@ -947,12 +963,20 @@ def admit_node(node_id: str):
     connects once admitted. Not an MCP tool: it is the human approval the
     token flow exists to require.
     """
-    runtime, _node = _awaiting_or_error(node_id)
-    try:
-        runtime.server.ledger.admit(node_id)
-    except (KeyError, ValueError) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    runtime, node = _awaiting_or_error(node_id, repair=True)
+    # The row first, then the ledger, and the row back if the ledger refuses:
+    # a node the ledger accepts while its row still says awaiting is never left
+    # by a failure here (and one left so by a crash is finished by a retry).
     updated = tools.node_registry.update_node(node_id, state="unknown")
+    if runtime.server.ledger.get(node_id).state == "awaiting_approval":
+        try:
+            runtime.server.ledger.admit(node_id)
+        except (KeyError, ValueError) as exc:
+            tools.node_registry.update_node(node_id, state=node.state)
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except Exception:
+            tools.node_registry.update_node(node_id, state=node.state)
+            raise
     return _node_payload(updated)
 
 

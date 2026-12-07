@@ -39,7 +39,18 @@ def clean_registry():
 
 
 @pytest.fixture
-async def running(agent_server):
+async def running(agent_server, monkeypatch):
+    from spark_pulse.agent.server import ControlPlaneServer
+
+    monkeypatch.setattr(
+        join, "bundle_hashes", lambda: {"aarch64-unknown-linux-musl": "ab" * 32}
+    )
+    real_names = ControlPlaneServer.names
+    monkeypatch.setattr(
+        ControlPlaneServer,
+        "names",
+        property(lambda self: [*real_names.fget(self), "10.9.8.7", "fd00::5"]),
+    )
     mock_registry.update_node(CONTROL_ID, address="10.9.8.7")
     runtime = ControlPlaneRuntime(agent_server, asyncio.get_running_loop())
     with agent_runtime.use(runtime):
@@ -523,3 +534,76 @@ async def test_a_failed_record_takes_back_the_row(agent_server, running, monkeyp
     with pytest.raises(grpc.aio.AioRpcError):
         await enroll_raw(agent_server, token)
     assert registered_ids() == []
+
+
+# ── Review three: admit consistency and mint refusals ────────────────────────
+
+
+async def awaiting_node(agent_server, tmp_path):
+    identity = await join_node(agent_server, tmp_path, join_token(agent_server))
+    return identity.node_id
+
+
+async def test_a_failure_between_the_two_admit_steps_is_undone_and_retried(
+    client, running, agent_server, tmp_path, monkeypatch
+):
+    node_id = await awaiting_node(agent_server, tmp_path)
+    real = agent_server.ledger.admit
+    calls = []
+
+    def flaky(node):
+        calls.append(node)
+        if len(calls) == 1:
+            raise RuntimeError("database is locked")
+        return real(node)
+
+    monkeypatch.setattr(agent_server.ledger, "admit", flaky)
+    with pytest.raises(RuntimeError):
+        await client.post(f"/api/nodes/{node_id}/admit")
+    # The row went back to awaiting, the ledger never moved: still decidable.
+    assert mock_registry.get_node(node_id).state == "awaiting_approval"
+    assert agent_server.ledger.get(node_id).state == NodeState.AWAITING_APPROVAL.value
+    again = await client.post(f"/api/nodes/{node_id}/admit")
+    assert again.status_code == 200, again.text
+    assert mock_registry.get_node(node_id).state != "awaiting_approval"
+    assert agent_server.ledger.get(node_id).state == NodeState.ACCEPTED.value
+
+
+async def test_a_half_admitted_node_is_finished_by_a_retry(
+    client, running, agent_server, tmp_path
+):
+    node_id = await awaiting_node(agent_server, tmp_path)
+    # The ledger step landed and the row step did not (a crash in between).
+    agent_server.ledger.admit(node_id)
+    assert mock_registry.get_node(node_id).state == "awaiting_approval"
+    response = await client.post(f"/api/nodes/{node_id}/admit")
+    assert response.status_code == 200, response.text
+    assert mock_registry.get_node(node_id).state != "awaiting_approval"
+
+
+async def test_an_already_admitted_node_is_still_a_conflict(
+    client, running, agent_server, tmp_path
+):
+    node_id = await awaiting_node(agent_server, tmp_path)
+    assert (await client.post(f"/api/nodes/{node_id}/admit")).status_code == 200
+    assert (await client.post(f"/api/nodes/{node_id}/admit")).status_code == 409
+
+
+async def test_minting_is_refused_when_no_agent_is_packaged(
+    client, running, monkeypatch
+):
+    monkeypatch.setattr(join, "bundle_hashes", lambda: {})
+    response = await mint(client)
+    assert response.status_code == 503
+    assert "agent binary" in response.json()["detail"]
+    assert running.server.ledger.live_tokens() == 0
+
+
+async def test_minting_is_refused_for_a_host_the_certificate_does_not_cover(
+    client, running
+):
+    mock_registry.update_node(CONTROL_ID, address="203.0.113.77")
+    response = await mint(client)
+    assert response.status_code == 400
+    assert "certificate" in response.json()["detail"]
+    assert running.server.ledger.live_tokens() == 0

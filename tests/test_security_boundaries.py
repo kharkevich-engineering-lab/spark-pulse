@@ -321,12 +321,20 @@ def test_only_the_installer_and_the_bundle_are_public_under_agent(monkeypatch):
             assert guarded.post(path, json={}).status_code == 401, path
 
 
-def test_a_minted_token_is_in_the_one_response_and_nowhere_else_on_the_web_port():
+def test_a_minted_token_is_in_the_one_response_and_nowhere_else_on_the_web_port(
+    monkeypatch,
+):
     """The token is returned once, to the operator who minted it. It is in no
     URL, no header and no other body the web port serves."""
     import asyncio
     import tempfile
     from pathlib import Path
+
+    from spark_pulse.agent import join as agent_join
+
+    monkeypatch.setattr(
+        agent_join, "bundle_hashes", lambda: {"aarch64-unknown-linux-musl": "ab" * 32}
+    )
 
     import httpx
 
@@ -346,6 +354,7 @@ def test_a_minted_token_is_in_the_one_response_and_nowhere_else_on_the_web_port(
             host="127.0.0.1",
             session_port=0,
             enrollment_port=0,
+            ip_addresses=["10.9.8.7"],
             hub=AgentHub(cluster_id=ca.cluster_id, epoch=1),
         )
         await server.start()

@@ -106,6 +106,12 @@ struct Args {
     #[arg(long)]
     enroll_only: bool,
 
+    /// Ask the control plane where the identity on disk stands and print one
+    /// word: accepted, awaiting, unknown, denied or unreachable. What the join
+    /// installer asks before it reuses an identity (it needs --control).
+    #[arg(long)]
+    check_identity: bool,
+
     /// Log at DEBUG rather than INFO.
     #[arg(long)]
     verbose: bool,
@@ -133,7 +139,7 @@ fn main() -> ExitCode {
                 .unwrap_or_else(|_| if args.verbose { "debug" } else { "info" }.into()),
         )
         .with_target(false);
-    if args.enroll_only {
+    if args.enroll_only || args.check_identity {
         // stdout is the node id the installer reads; logs must not mix into it.
         builder.with_writer(std::io::stderr).init();
     } else {
@@ -196,6 +202,35 @@ fn read_token(args: &Args) -> Result<String> {
     Ok(args.token.trim().to_string())
 }
 
+/// `--check-identity`: print where the identity in `directory` stands.
+async fn check_identity(args: &Args, directory: &std::path::Path) -> Result<()> {
+    let Some(control) = args.control.clone() else {
+        return Err(ConfigError("--control is required to check an identity".into()).into());
+    };
+    let Some(identity) = identity::AgentIdentity::load(directory)? else {
+        println!("none");
+        return Ok(());
+    };
+    let mut targets = spark_pulse_agent::endpoints::parse_list(&control);
+    for held in &identity.meta.control_endpoints {
+        if !targets.contains(held) {
+            targets.push(held.clone());
+        }
+    }
+    let executor = Arc::new(
+        executor::Executor::connect()
+            .await
+            .with_epoch_dir(directory)?,
+    );
+    let agent = session::Agent::new(identity, control, executor);
+    let standing = agent.standing(&targets).await;
+    if let session::Standing::Denied(reason) | session::Standing::Unreachable(reason) = &standing {
+        eprintln!("{reason}");
+    }
+    println!("{}", standing.word());
+    Ok(())
+}
+
 async fn run(args: Args) -> Result<()> {
     let directory = args
         .dir
@@ -205,6 +240,9 @@ async fn run(args: Args) -> Result<()> {
         identity::reset_epoch(&directory).context("removing the epoch file")?;
         println!("epoch reset in {}", directory.display());
         return Ok(());
+    }
+    if args.check_identity {
+        return check_identity(&args, &directory).await;
     }
     let token = read_token(&args)?;
     if let Some(control) = &args.control {

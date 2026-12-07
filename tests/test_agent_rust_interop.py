@@ -1665,3 +1665,38 @@ async def test_a_pin_that_disagrees_with_the_token_is_a_configuration_error(
     )
     assert result.returncode == 2
     assert agent_server.ledger.live_tokens() == 1
+
+
+async def test_the_agent_says_where_its_identity_stands(
+    rust_agent, agent_server, tmp_path
+):
+    """``--check-identity``: awaiting, accepted, denied, unknown, each as one word
+    (what the join installer asks before it keeps or replaces an identity)."""
+    from spark_pulse.agent import join
+
+    secret = agent_server.mint_token("lab", join=True)
+    token = join.format_token(agent_server.trust_bundle_pin, secret)
+    result = await enroll_with_rust(rust_agent, agent_server, tmp_path, token=token)
+    assert result.returncode == 0, result.stderr
+    node_id = result.stdout.strip()
+    directory = tmp_path / "identity"
+
+    async def standing() -> str:
+        probe = await run_agent(
+            rust_agent,
+            "--check-identity",
+            "--control",
+            agent_server.session_target(),
+            "--dir",
+            str(directory),
+        )
+        assert probe.returncode == 0, probe.stderr
+        return probe.stdout.strip()
+
+    assert await standing() == "awaiting"
+    agent_server.ledger.admit(node_id)
+    assert await standing() == "accepted"
+    agent_server.ledger.deny(node_id, "no longer wanted")
+    assert await standing() == "denied"
+    agent_server.ledger.remove(node_id)
+    assert await standing() == "unknown"

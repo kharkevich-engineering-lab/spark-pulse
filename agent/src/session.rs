@@ -117,6 +117,52 @@ fn refusal(status: &tonic::Status) -> anyhow::Error {
     )
 }
 
+/// Where an identity stands on a control plane, as its session answer says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// Welcomed (or named a leader): the ledger accepts it.
+    Accepted,
+    /// Enrolled, not yet admitted by an operator.
+    Awaiting,
+    /// The control plane has no record of it (removed).
+    Unknown,
+    /// Refused, with the reason (denied).
+    Denied(String),
+    /// Could not be asked; not a verdict.
+    Unreachable(String),
+}
+
+impl Standing {
+    /// The one word the installer reads.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Standing::Accepted => "accepted",
+            Standing::Awaiting => "awaiting",
+            Standing::Unknown => "unknown",
+            Standing::Denied(_) => "denied",
+            Standing::Unreachable(_) => "unreachable",
+        }
+    }
+
+    fn of_status(status: &tonic::Status) -> Self {
+        if is_epoch_refusal(status) {
+            // The identity was authorized; only the term is behind.
+            return Standing::Accepted;
+        }
+        if status.code() == tonic::Code::PermissionDenied {
+            let message = status.message();
+            if message.contains("awaiting approval") {
+                return Standing::Awaiting;
+            }
+            if message.contains("not enrolled") {
+                return Standing::Unknown;
+            }
+            return Standing::Denied(message.to_string());
+        }
+        Standing::Unreachable(status.to_string())
+    }
+}
+
 /// Outbound queue depth. Deep enough that a burst of pull-progress events
 /// never blocks the executor, shallow enough that a stalled stream is noticed
 /// rather than buffered indefinitely.
@@ -200,6 +246,51 @@ impl Agent {
 
     pub fn node_id(&self) -> &str {
         &self.node_id
+    }
+
+    /// Ask the control plane where this identity stands, with one Hello and
+    /// the first answer (the installer's question when a node that already
+    /// holds an identity is given a new join command). Dials each target in
+    /// order; only a target that could not be asked moves on to the next.
+    pub async fn standing(&self, targets: &[String]) -> Standing {
+        let mut last = Standing::Unreachable("no control address was given".into());
+        for target in targets {
+            match self.standing_at(target).await {
+                Standing::Unreachable(why) => last = Standing::Unreachable(why),
+                answered => return answered,
+            }
+        }
+        last
+    }
+
+    async fn standing_at(&self, target: &str) -> Standing {
+        let channel = match self.connect(target).await {
+            Ok(channel) => channel,
+            Err(error) => return Standing::Unreachable(format!("{error:#}")),
+        };
+        let (outbox, rx) = mpsc::channel::<AgentMessage>(2);
+        let hello = AgentMessage {
+            body: Some(AgentBody::Hello(Hello {
+                node_id: self.node_id.clone(),
+                agent_version: crate::facts::AGENT_VERSION.to_string(),
+                facts: Some(self.executor.collect_facts().await),
+                known_epoch: self.executor.epoch(),
+            })),
+        };
+        if outbox.send(hello).await.is_err() {
+            return Standing::Unreachable("could not queue the Hello".into());
+        }
+        let mut client = NodeSessionClient::new(channel);
+        let mut inbound = match client.session(ReceiverStream::new(rx)).await {
+            Ok(response) => response.into_inner(),
+            Err(status) => return Standing::of_status(&status),
+        };
+        match tokio::time::timeout(Duration::from_secs(15), inbound.message()).await {
+            Ok(Ok(Some(_))) => Standing::Accepted,
+            Ok(Ok(None)) => Standing::Unreachable("the control plane closed the stream".into()),
+            Ok(Err(status)) => Standing::of_status(&status),
+            Err(_) => Standing::Unreachable("the control plane did not answer".into()),
+        }
     }
 
     /// Dial, hold, redial. Returns only when `stop` is signalled.

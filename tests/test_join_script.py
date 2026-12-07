@@ -18,7 +18,9 @@ import os
 import platform
 import shutil
 import stat
+import socket
 import subprocess
+import tempfile
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -43,6 +45,7 @@ TOKEN = join.format_token(PIN, SECRET)
 #: Stands in for the agent: answers --help, and records what it was given.
 FAKE_AGENT = """#!/bin/sh
 if [ "$1" = "--help" ]; then exit 0; fi
+if [ "$1" = "--check-identity" ]; then echo "${CHECK_STANDING:-accepted}"; exit 0; fi
 : "${AGENT_RECORD:?}"
 printf '%s\\n' "$@" > "$AGENT_RECORD/args"
 DIR=
@@ -159,13 +162,19 @@ def sandbox(tmp_path, target):
         "PATH": f"{shims}{os.pathsep}{os.environ['PATH']}",
         "AGENT_RECORD": str(record),
     }
-    env.pop("XDG_RUNTIME_DIR", None)
+    # The user's systemd bus, which the script waits for after lingering.
+    # (A short path: a unix socket's name is limited to about 100 bytes.)
+    runtime = Path(tempfile.mkdtemp(prefix="sp", dir="/tmp"))
+    bus = socket.socket(socket.AF_UNIX)
+    bus.bind(str(runtime / "bus"))
+    env["XDG_RUNTIME_DIR"] = str(runtime)
     return {
         "home": home,
         "record": record,
         "calls": calls,
         "bundle": bundle,
         "env": env,
+        "bus": bus,
         "tmp": tmp_path,
     }
 
@@ -447,3 +456,86 @@ def test_an_identity_for_another_control_plane_is_not_reused(sandbox, target):
     assert second.returncode != 0
     assert "another control plane" in second.stderr
     assert str(identity.parent) in second.stderr
+
+
+@pytest.mark.parametrize("standing", ["denied", "unknown"])
+def test_a_node_the_control_plane_no_longer_accepts_enrols_again(
+    sandbox, target, standing
+):
+    """Deny (or remove) then rejoin with a new command: the held identity is
+    moved aside as ``.bak`` and the new token enrols the node."""
+    server = serve(sandbox, target)
+    try:
+        command = command_for(server, sandbox["bundle"], target)
+        first = run(command, sandbox)
+        assert first.returncode == 0, first.stdout + first.stderr
+        (sandbox["record"] / "args").unlink()
+        refused = {**sandbox, "env": {**sandbox["env"], "CHECK_STANDING": standing}}
+        second = run(command, refused)
+    finally:
+        server.close()
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert (sandbox["record"] / "args").exists(), "the node must enrol again"
+    backups = list(sandbox["home"].rglob("agent-identity.*.bak"))
+    assert len(backups) == 1
+
+
+@pytest.mark.parametrize("standing", ["accepted", "awaiting"])
+def test_an_identity_that_is_accepted_or_awaiting_is_kept(sandbox, target, standing):
+    server = serve(sandbox, target)
+    try:
+        command = command_for(server, sandbox["bundle"], target)
+        assert run(command, sandbox).returncode == 0
+        (sandbox["record"] / "args").unlink()
+        kept = {**sandbox, "env": {**sandbox["env"], "CHECK_STANDING": standing}}
+        second = run(command, kept)
+    finally:
+        server.close()
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert not (sandbox["record"] / "args").exists()
+    assert not list(sandbox["home"].rglob("*.bak"))
+
+
+def test_a_control_plane_that_cannot_be_asked_leaves_everything_alone(sandbox, target):
+    server = serve(sandbox, target)
+    try:
+        command = command_for(server, sandbox["bundle"], target)
+        assert run(command, sandbox).returncode == 0
+        (sandbox["record"] / "args").unlink()
+        quiet = {**sandbox, "env": {**sandbox["env"], "CHECK_STANDING": "unreachable"}}
+        second = run(command, quiet)
+    finally:
+        server.close()
+    assert second.returncode != 0
+    assert "run the same command again" in second.stderr
+    assert not list(sandbox["home"].rglob("*.bak"))
+    assert not (sandbox["record"] / "args").exists()
+
+
+def test_nothing_is_installed_or_repointed_before_enrolment_works(sandbox, target):
+    """A pin mismatch (or a failed enrolment) leaves ``current`` untouched."""
+    server = serve(sandbox, target)
+    try:
+        command = command_for(server, sandbox["bundle"], target)
+        assert run(command, sandbox).returncode == 0
+        current = next(sandbox["home"].rglob("current"))
+        before = os.readlink(current)
+        identity = next(sandbox["home"].rglob("identity.json"))
+        identity.write_text('{"node_id": "abc", "trust_bundle_pin": "other"}')
+        second = run(command, sandbox)
+    finally:
+        server.close()
+    assert second.returncode != 0
+    assert os.readlink(current) == before
+
+
+def test_a_user_session_that_never_comes_up_says_to_run_it_again(sandbox, target):
+    server = serve(sandbox, target)
+    try:
+        (Path(sandbox["env"]["XDG_RUNTIME_DIR"]) / "bus").unlink()
+        short = {**sandbox, "env": {**sandbox["env"], "SPARK_PULSE_JOIN_BUS_WAIT": "1"}}
+        result = run(command_for(server, sandbox["bundle"], target), short)
+    finally:
+        server.close()
+    assert result.returncode != 0
+    assert "run the same command again" in result.stderr
