@@ -981,6 +981,9 @@ def test_cluster_adopt_ca_imports_once(runner, tmp_path, monkeypatch):
     monkeypatch.setattr(cluster, "ha_mode", lambda: True)
     ident.CertificateAuthority.load_or_create(tmp_path / "agent" / "ca")
     args = ["cluster", "adopt-ca", "--directory", str(tmp_path / "agent")]
+    from spark_pulse import app
+
+    monkeypatch.setattr(app, "agent_state_dir", lambda: tmp_path / "agent")
     first = runner.invoke(main, args)
     assert first.exit_code == 0, first.output
     assert "Adopted" in first.output
@@ -1027,3 +1030,19 @@ def test_cluster_adopt_ca_refuses_outside_ha_mode_and_names_the_database(
 
     with db.session_scope() as session:
         assert session.query(ca_store.CaRow).count() == 0
+
+
+def test_cluster_adopt_ca_defaults_to_the_control_planes_own_directory(
+    runner, tmp_path, monkeypatch
+):
+    from spark_pulse import app, cluster
+    from spark_pulse.agent import identity as ident
+
+    key = cluster.generate_key_file(tmp_path / "cluster.key")
+    monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(key))
+    monkeypatch.setattr(cluster, "ha_mode", lambda: True)
+    monkeypatch.setattr(app, "agent_state_dir", lambda: tmp_path / "own")
+    ident.CertificateAuthority.load_or_create(tmp_path / "own" / "ca")
+    result = runner.invoke(main, ["cluster", "adopt-ca"])
+    assert result.exit_code == 0, result.output
+    assert "Adopted" in result.output

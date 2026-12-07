@@ -51,6 +51,7 @@ __all__ = [
     "DbStore",
     "AdoptRefused",
     "UnadoptedCaError",
+    "CaMissingError",
     "store_for",
     "adopt_file_ca",
     "ADOPTED_KEY",
@@ -91,6 +92,10 @@ class IssuedCertificateRow(db.Base):
 
 class AdoptRefused(RuntimeError):
     """The file CA cannot be adopted into this database."""
+
+
+class CaMissingError(RuntimeError):
+    """The CA was adopted into this database and its row has since vanished."""
 
 
 class UnadoptedCaError(RuntimeError):
@@ -160,6 +165,12 @@ class DbStore:
                 row = session.get(CaRow, _CA_ROW)
                 if row is not None:
                     return self._open(row)
+            if db.is_done(ADOPTED_KEY):
+                raise CaMissingError(
+                    "this database records that the cluster CA was adopted, but "
+                    "the cluster_ca row is gone. Minting another CA would orphan "
+                    "every enrolled node: restore the row from a backup."
+                )
             if (
                 self.directory is not None
                 and _file_ca_present(self.directory)
@@ -205,6 +216,8 @@ class DbStore:
         )
         sealed = cluster.seal(_PURPOSE, meta.encode(), serial.encode(), key=self.key)
         with db.session_scope() as session:
+            if session.get(IssuedCertificateRow, serial) is not None:
+                return  # recorded already: a retry after a lost answer
             session.execute(
                 delete(IssuedCertificateRow).where(
                     IssuedCertificateRow.not_after

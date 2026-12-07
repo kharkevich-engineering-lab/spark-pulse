@@ -19,8 +19,8 @@
 //! learned part.
 //!
 //! **Order.** A hinted leader (while a hint is pending), then the last
-//! address that welcomed us, then the list in order, which ends with the
-//! operator's targets. The book is a plain value
+//! address that welcomed us, then the operator's targets, then the learned
+//! ones. Only the learned ones are written to the identity. The book is a plain value
 //! with no I/O so the order and the trust rules are unit-tested.
 
 /// The most learned addresses the list will hold. A server that sends more is
@@ -75,7 +75,7 @@ pub struct Hint {
 
 #[derive(Debug, Clone, Default)]
 pub struct EndpointBook {
-    /// What is persisted: the learned addresses, then the operator's.
+    /// Every endpoint, operator's first. Not persisted.
     list: Vec<String>,
     learned: Vec<String>,
     /// The operator's own `--control`, never dropped.
@@ -96,8 +96,8 @@ pub struct EndpointBook {
 pub const PROMPT_HINTS: u32 = 2;
 
 impl EndpointBook {
-    /// `stored` is what the identity holds; `original` what `--control` said.
-    /// Stored addresses the operator did not name are the learned ones.
+    /// `stored` is the learned list the identity holds; `original` is what
+    /// `--control` says now. A stored address the operator names is theirs.
     pub fn new(stored: &[String], original: Vec<String>) -> Self {
         let mut book = Self {
             original,
@@ -125,16 +125,23 @@ impl EndpointBook {
 
     fn rebuild(&mut self) {
         self.list = self
-            .learned
+            .original
             .iter()
-            .chain(self.original.iter())
+            .chain(self.learned.iter())
             .cloned()
             .collect();
     }
 
-    /// The persisted list.
+    /// Every endpoint known: the operator's targets, then the learned ones.
     pub fn list(&self) -> &[String] {
         &self.list
+    }
+
+    /// What is persisted: only the learned part. The operator's targets come
+    /// from `--control` at each start, so a changed `--control` is the
+    /// authoritative seed and an old address is not kept alive by the file.
+    pub fn learned(&self) -> &[String] {
+        &self.learned
     }
 
     pub fn last_good(&self) -> Option<&str> {
@@ -280,8 +287,8 @@ mod tests {
     #[test]
     fn the_order_is_hint_then_last_good_then_list_with_the_original_last() {
         let mut book = EndpointBook::new(&s(&["a:1", "b:1"]), s(&["o:1"]));
-        assert_eq!(book.order(), s(&["a:1", "b:1", "o:1"]));
-        assert_eq!(book.attempt(), "a:1");
+        assert_eq!(book.order(), s(&["o:1", "a:1", "b:1"]));
+        assert_eq!(book.attempt(), "o:1");
 
         book.welcomed("b:1", &[]);
         assert_eq!(book.order()[0], "b:1");
@@ -293,7 +300,7 @@ mod tests {
         assert!(book.not_leader(&hint, "a:1", 0));
         let order = book.order();
         assert_eq!(&order[..2], s(&["h:1", "b:1"]).as_slice());
-        assert_eq!(order.last().unwrap(), "o:1");
+        assert!(order.contains(&"o:1".to_string()));
     }
 
     #[test]
@@ -304,7 +311,7 @@ mod tests {
             seen.push(book.attempt());
             book.failed();
         }
-        assert_eq!(seen, s(&["a:1", "b:1", "o:1", "a:1"]));
+        assert_eq!(seen, s(&["o:1", "a:1", "b:1", "o:1"]));
     }
 
     #[test]
@@ -314,7 +321,8 @@ mod tests {
         let seeded = EndpointBook::new(&[], s(&["x:1"]));
         assert_eq!(seeded.list(), s(&["x:1"]).as_slice());
         let stored = EndpointBook::new(&s(&["old:1", "x:1"]), s(&["x:1"]));
-        assert_eq!(stored.list(), s(&["old:1", "x:1"]).as_slice());
+        assert_eq!(stored.list(), s(&["x:1", "old:1"]).as_slice());
+        assert_eq!(stored.learned(), s(&["old:1"]).as_slice());
     }
 
     #[test]
@@ -335,7 +343,8 @@ mod tests {
 
         // Only a Welcome from it does.
         assert!(book.welcomed("l:1", &s(&["a:1", "z:1"])));
-        assert_eq!(book.list(), s(&["l:1", "z:1", "a:1"]).as_slice());
+        assert_eq!(book.list(), s(&["a:1", "l:1", "z:1"]).as_slice());
+        assert_eq!(book.learned(), s(&["l:1", "z:1"]).as_slice());
         assert_eq!(book.last_good(), Some("l:1"));
     }
 
@@ -365,16 +374,17 @@ mod tests {
     fn a_welcome_replaces_the_learned_part_and_never_the_operators() {
         let mut book = EndpointBook::new(&s(&["gone:1", "b:1"]), s(&["op:1"]));
         assert!(book.welcomed("b:1", &s(&["c:1"])));
-        assert_eq!(book.list(), s(&["b:1", "c:1", "op:1"]).as_slice());
+        assert_eq!(book.list(), s(&["op:1", "b:1", "c:1"]).as_slice());
         // A Welcome that advertises nothing keeps what was learned.
         assert!(!book.welcomed("c:1", &[]));
-        assert_eq!(book.list(), s(&["b:1", "c:1", "op:1"]).as_slice());
+        assert_eq!(book.learned(), s(&["b:1", "c:1"]).as_slice());
         // ...and adds its sender.
         assert!(book.welcomed("d:1", &[]));
-        assert_eq!(book.list(), s(&["b:1", "c:1", "d:1", "op:1"]).as_slice());
+        assert_eq!(book.learned(), s(&["b:1", "c:1", "d:1"]).as_slice());
         // One that lists replicas replaces the learned part.
         assert!(book.welcomed("d:1", &s(&["e:1"])));
-        assert_eq!(book.list(), s(&["d:1", "e:1", "op:1"]).as_slice());
+        assert_eq!(book.learned(), s(&["d:1", "e:1"]).as_slice());
+        assert_eq!(book.list(), s(&["op:1", "d:1", "e:1"]).as_slice());
     }
 
     #[test]
@@ -387,6 +397,19 @@ mod tests {
         assert!(book.list().contains(&"op:2".to_string()));
         assert!(!book.list().iter().any(|e| e.contains(' ')));
         assert!(!book.welcomed("a:1", &many));
+    }
+
+    #[test]
+    fn a_changed_control_is_the_seed_and_the_old_address_is_not_dialled_first() {
+        // The identity learned nothing (the operator's A was never persisted).
+        let moved = EndpointBook::new(&[], s(&["b:1"]));
+        assert_eq!(moved.attempt(), "b:1");
+        assert_eq!(moved.order(), s(&["b:1"]));
+        // A address the Welcome advertised stays learned, but after the
+        // operator's own target.
+        let kept = EndpointBook::new(&s(&["a:1"]), s(&["b:1"]));
+        assert_eq!(kept.attempt(), "b:1");
+        assert_eq!(kept.order(), s(&["b:1", "a:1"]));
     }
 
     #[test]

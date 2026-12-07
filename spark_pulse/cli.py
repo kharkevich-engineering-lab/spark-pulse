@@ -770,9 +770,10 @@ def cluster_adopt_ca(directory):
     """Import this machine's file CA into the shared database, once."""
     from spark_pulse import cluster as cluster_mod
     from spark_pulse.agent import ca_store
-    from spark_pulse.agent.store import default_identity_dir
+    from spark_pulse.app import agent_state_dir
 
-    base = directory or default_identity_dir()
+    # The control plane's own directory, which is where its CA lives.
+    base = directory or agent_state_dir()
     try:
         cluster_mod.cluster_key()
         if not cluster_mod.ha_mode():

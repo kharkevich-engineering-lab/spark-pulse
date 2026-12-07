@@ -219,7 +219,8 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
             logger.exception("could not issue a certificate for %s", node_id)
             self.ledger.unredeem_token(request.token, node_id)
             await context.abort(
-                grpc.StatusCode.INTERNAL, f"could not issue the certificate: {exc}"
+                grpc.StatusCode.UNAVAILABLE,
+                f"could not issue the certificate ({exc}); retry",
             )
             raise AssertionError("unreachable")  # pragma: no cover
         # A failure to record leaves the token usable: nothing was delivered.
@@ -261,7 +262,8 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
         except Exception as exc:  # noqa: BLE001 — ours, not the CSR's
             logger.exception("could not renew the certificate for %s", node_id)
             await context.abort(
-                grpc.StatusCode.INTERNAL, f"could not issue the certificate: {exc}"
+                grpc.StatusCode.UNAVAILABLE,
+                f"could not issue the certificate ({exc}); retry",
             )
             raise AssertionError("unreachable")  # pragma: no cover
         await self._record(issued, node_id, context)

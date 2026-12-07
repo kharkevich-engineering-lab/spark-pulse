@@ -49,6 +49,10 @@ pub struct Enrolment<'a> {
 enum Attempt {
     /// Try the next target: unreachable, or a standby control plane.
     Skip(anyhow::Error),
+    /// The control plane failed after redeeming the token and refunded it
+    /// (`UNAVAILABLE` from a call that connected): ask this target again once,
+    /// then move on, the token being usable at the next one too.
+    Refunded(anyhow::Error),
     /// The call may have reached the control plane and been acted on (a
     /// deadline, a cancellation, an unknown error): the same target is asked
     /// once more, and then the transport error is the answer.
@@ -57,11 +61,20 @@ enum Attempt {
     Refused(anyhow::Error),
 }
 
+/// A retry was refused after a first attempt failed at the transport: the
+/// first error is the one that explains it ("already used" is the retry's own
+/// doing), so it leads and the refusal follows.
+fn after_retry_refusal(first: anyhow::Error, refusal: anyhow::Error) -> anyhow::Error {
+    anyhow::anyhow!("{first:#}; a retry was then refused: {refusal:#}")
+}
+
 /// What a failed enrolment call means for the next step.
 #[derive(Debug, PartialEq, Eq)]
 enum Verdict {
-    /// Not the leader, or not there: the next target may take the token.
+    /// Not the leader: the next target may take the token.
     NextTarget,
+    /// The server failed and refunded the token: again here once, then on.
+    Refunded,
     /// It may have been redeemed and issued: ask this target again, once.
     SameTarget,
     /// The control plane said no.
@@ -70,8 +83,10 @@ enum Verdict {
 
 fn classify(status: &tonic::Status) -> Verdict {
     use tonic::Code::{Cancelled, DeadlineExceeded, Unavailable, Unknown};
-    if is_not_leader(status) || status.code() == Unavailable {
+    if is_not_leader(status) {
         Verdict::NextTarget
+    } else if status.code() == Unavailable {
+        Verdict::Refunded
     } else if matches!(status.code(), DeadlineExceeded | Cancelled | Unknown) {
         Verdict::SameTarget
     } else {
@@ -131,6 +146,14 @@ async fn enroll_at(
                         status.message()
                     ));
                 }
+                Verdict::Refunded => {
+                    return Attempt::Refunded(anyhow::anyhow!(
+                        "{target} could not issue the certificate and refunded the \
+                         token ({}: {})",
+                        status.code(),
+                        status.message()
+                    ));
+                }
                 Verdict::SameTarget => {
                     return Attempt::Uncertain(anyhow::anyhow!(
                         "enrolment at {target} ended without an answer ({}: {})",
@@ -182,31 +205,47 @@ pub async fn enroll(request: Enrolment<'_>) -> Result<AgentIdentity> {
     let mut last: Option<anyhow::Error> = None;
     let mut issued = None;
     'targets: for target in &targets {
-        let mut retried = false;
+        // The first transport-level failure on this target, kept: a retry that
+        // then answers "already used" must not hide what actually went wrong.
+        let mut first: Option<anyhow::Error> = None;
         loop {
             match enroll_at(target, &request, &pair.csr_pem).await {
                 Ok(identity) => {
                     issued = Some(identity);
                     break 'targets;
                 }
-                // A standby, or an address that does not answer: the token is
-                // unspent, so the next endpoint may take it.
+                // A standby: the token is unspent, so the next endpoint may
+                // take it.
                 Err(Attempt::Skip(error)) => {
                     tracing::warn!(target = %target, "{error:#}");
                     last = Some(error);
                     break;
                 }
-                // The call may have been acted on: ask again once. The control
-                // plane un-redeems on its own failures, so the token is
-                // usable again if it was not delivered. Then stop, naming it.
-                Err(Attempt::Uncertain(error)) => {
-                    if retried {
-                        return Err(error);
+                // Refunded: once more here, then the next target.
+                Err(Attempt::Refunded(error)) => {
+                    if first.is_some() {
+                        tracing::warn!(target = %target, "{error:#}");
+                        last = first.take();
+                        break;
                     }
                     tracing::warn!(target = %target, "{error:#}; asking once more");
-                    retried = true;
+                    first = Some(error);
                 }
-                Err(Attempt::Refused(error)) => return Err(error),
+                // May have been acted on: once more, then stop with the first
+                // error named.
+                Err(Attempt::Uncertain(error)) => {
+                    if let Some(first) = first {
+                        return Err(first);
+                    }
+                    tracing::warn!(target = %target, "{error:#}; asking once more");
+                    first = Some(error);
+                }
+                Err(Attempt::Refused(error)) => {
+                    return Err(match first {
+                        Some(first) => after_retry_refusal(first, error),
+                        None => error,
+                    });
+                }
             }
         }
     }
@@ -273,13 +312,27 @@ mod tests {
     use tonic::Status;
 
     #[test]
-    fn only_a_missing_or_standby_control_plane_moves_to_the_next_target() {
-        for status in [
-            Status::unavailable("down"),
-            Status::failed_precondition("not the leader"),
-        ] {
-            assert_eq!(classify(&status), Verdict::NextTarget, "{status:?}");
-        }
+    fn only_a_standby_moves_straight_to_the_next_target() {
+        let status = Status::failed_precondition("not the leader");
+        assert_eq!(classify(&status), Verdict::NextTarget);
+    }
+
+    #[test]
+    fn a_refunded_failure_is_unavailable_and_asked_again_here_first() {
+        assert_eq!(classify(&Status::unavailable("retry")), Verdict::Refunded);
+        // INTERNAL is not a refund: it is final.
+        assert_eq!(classify(&Status::internal("x")), Verdict::Final);
+    }
+
+    #[test]
+    fn the_first_error_leads_when_a_retry_is_refused() {
+        let error = after_retry_refusal(
+            anyhow::anyhow!("deadline exceeded at a:1"),
+            anyhow::anyhow!("enrolment was refused: token was already used"),
+        );
+        let text = format!("{error:#}");
+        assert!(text.starts_with("deadline exceeded at a:1"), "{text}");
+        assert!(text.contains("already used"), "{text}");
     }
 
     #[test]

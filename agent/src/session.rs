@@ -496,13 +496,14 @@ impl Agent {
 
     /// A `Welcome` came over mTLS from `target`: it is the leader, so it is
     /// the last good endpoint, and it and the endpoints it lists join the
-    /// list — the only way an address is ever persisted besides `--control`.
-    /// Written only when the list differs from what the identity holds.
+    /// list. Only the learned part is persisted (the operator's targets come
+    /// from `--control` at each start), and only when it differs from what the
+    /// identity holds.
     async fn take_endpoints(&self, target: &str, advertised: &[String]) {
         let list = {
             let mut book = lock(&self.endpoints);
             book.welcomed(target, advertised);
-            book.list().to_vec()
+            book.learned().to_vec()
         };
         {
             let mut identity = lock(&self.identity);
@@ -990,22 +991,25 @@ mod tests {
             Vec::<String>::new()
         );
 
-        // A Welcome from the hinted address lists it, with what it advertised.
+        // A Welcome from the hinted address learns it, with what it
+        // advertised; the operator's own a and b are not written.
         agent.take_endpoints("leader:1", &["c:1".to_string()]).await;
         let on_disk = AgentIdentity::load(&dir).unwrap().unwrap();
-        assert_eq!(
-            on_disk.meta.control_endpoints,
-            vec!["leader:1", "c:1", "a:1", "b:1"]
-        );
+        assert_eq!(on_disk.meta.control_endpoints, vec!["leader:1", "c:1"]);
 
-        // A restart naming one target keeps the whole list, last good first
-        // being a matter of the new process's first Welcome.
+        // A restart naming one target: it first, then what was learned.
         let executor = Arc::new(Executor::connect().await);
-        let again = Agent::new(on_disk, "a:1".into(), executor);
+        let again = Agent::new(on_disk.clone(), "a:1".into(), executor);
         assert_eq!(
             lock(&again.endpoints).order(),
-            vec!["leader:1", "c:1", "b:1", "a:1"]
+            vec!["a:1", "leader:1", "c:1"]
         );
+
+        // --control moved to z: it is dialled first and a is gone.
+        let executor = Arc::new(Executor::connect().await);
+        let moved = Agent::new(on_disk, "z:1".into(), executor);
+        assert_eq!(lock(&moved.endpoints).attempt(), "z:1");
+        assert!(!lock(&moved.endpoints).order().contains(&"a:1".to_string()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

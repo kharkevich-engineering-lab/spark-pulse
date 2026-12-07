@@ -954,6 +954,10 @@ def test_the_file_ca_is_adopted_once_and_not_again_after_a_row_is_deleted(
         session.delete(session.get(ca_store.CaRow, "ca"))
     assert ca_store.adopt_file_ca(tmp_path / "agent" / "ca") is False
     assert _rows(ca_store.CaRow) == 0
+    # A vanished row is not a reason to mint a CA that orphans every node.
+    with pytest.raises(ca_store.CaMissingError):
+        ca_store.DbStore(tmp_path / "agent" / "ca").load_or_create()
+    assert _rows(ca_store.CaRow) == 0
 
 
 def test_adopting_refuses_over_a_different_ca(tmp_path, cluster_key):
@@ -1021,3 +1025,13 @@ def test_forcing_a_new_key_replaces_it_atomically_and_leaves_no_temp(tmp_path):
     assert path.read_text() != before
     assert path.stat().st_mode & 0o777 == 0o600
     assert os.listdir(tmp_path) == ["k"]
+
+
+def test_recording_an_issuance_twice_is_a_success(cluster_key):
+    from spark_pulse.agent import ca_store
+
+    ca = ca_store.DbStore().load_or_create()
+    issued = ca.issue_node_certificate(ident.build_csr().csr_pem, "node-1")
+    ca.record(issued, "node-1")
+    ca.record(issued, "node-1")
+    assert _rows(ca_store.IssuedCertificateRow) == 1

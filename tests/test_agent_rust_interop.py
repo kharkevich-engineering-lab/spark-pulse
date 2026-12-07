@@ -1447,7 +1447,7 @@ async def _run_listed(rust_agent, control: str, directory):
     )
 
 
-async def test_an_agent_skips_a_dead_endpoint_and_keeps_the_list(
+async def test_an_agent_skips_a_dead_endpoint_and_persists_only_what_it_learned(
     rust_agent, agent_server, tmp_path
 ):
     enrolled = await enroll_with_rust(rust_agent, agent_server, tmp_path)
@@ -1455,21 +1455,25 @@ async def test_an_agent_skips_a_dead_endpoint_and_keeps_the_list(
     node_id = enrolled.stdout.strip()
     directory = tmp_path / "identity"
     live = agent_server.session_target()
+    agent_server.endpoints = lambda: ["127.0.0.1:2"]
 
     process = await _run_listed(rust_agent, f"127.0.0.1:1,{live}", directory)
     try:
         assert await _wait_for(lambda: agent_server.hub.is_connected(node_id))
-        # Persisted once a Welcome from it succeeded, in the identity file.
-        assert live in await _endpoints_on_disk(directory, live)
+        # What the Welcome advertised is learned and written; the operator's
+        # own two targets are not.
+        learned = await _endpoints_on_disk(directory, "127.0.0.1:2")
+        assert learned == ["127.0.0.1:2"]
     finally:
         process.terminate()
         await process.wait()
 
-    # The list survives a restart that names only the live one.
+    # --control moves to the live one alone: the dead name is gone, and the
+    # learned list survives the restart.
     process = await _run_listed(rust_agent, live, directory)
     try:
         assert await _wait_for(lambda: agent_server.hub.is_connected(node_id))
-        assert live in await _endpoints_on_disk(directory, live)
+        assert await _endpoints_on_disk(directory, "127.0.0.1:2") == ["127.0.0.1:2"]
     finally:
         process.terminate()
         await process.wait()

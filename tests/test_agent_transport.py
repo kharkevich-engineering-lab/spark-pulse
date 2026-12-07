@@ -1127,7 +1127,7 @@ async def test_an_internal_failure_is_not_reported_as_a_bad_csr(
             await pb_grpc.EnrollmentStub(channel).Renew(
                 pb.RenewRequest(csr_pem=pair.csr_pem)
             )
-        assert caught.value.code() is grpc.StatusCode.INTERNAL
+        assert caught.value.code() is grpc.StatusCode.UNAVAILABLE
         assert "bad CSR" not in caught.value.details()
 
 
@@ -1193,3 +1193,33 @@ async def test_recording_does_not_sleep_after_the_last_attempt(monkeypatch):
     with pytest.raises(grpc.RpcError):
         await instance._record(None, "n", Context())
     assert len(sleeps) == servicer.RECORD_ATTEMPTS - 1
+
+
+async def test_a_ca_failure_on_enrol_refunds_the_token_with_unavailable(
+    agent_server, monkeypatch
+):
+    real = agent_server.ca.issue_node_certificate
+    calls = {"n": 0}
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("the signer fell over")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(agent_server.ca, "issue_node_certificate", flaky)
+    pair = ident.build_csr()
+    node_id = "refund-me"
+    token = agent_server.mint_token("spark-new", node_id=node_id)
+    creds = grpc.ssl_channel_credentials(
+        root_certificates=agent_server.trust_bundle_pem
+    )
+    async with grpc.aio.secure_channel(
+        agent_server.enrollment_target(), creds
+    ) as channel:
+        stub = pb_grpc.EnrollmentStub(channel)
+        with pytest.raises(grpc.aio.AioRpcError) as caught:
+            await stub.Enroll(pb.EnrollRequest(token=token, csr_pem=pair.csr_pem))
+        assert caught.value.code() is grpc.StatusCode.UNAVAILABLE
+        issued = await stub.Enroll(pb.EnrollRequest(token=token, csr_pem=pair.csr_pem))
+    assert issued.node_id == node_id
