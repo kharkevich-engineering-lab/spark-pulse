@@ -962,13 +962,20 @@ async def test_the_control_node_is_diagnosed_by_the_same_function(
         host="127.0.0.1",
         wait=10.0,
     )
+    from spark_pulse import tools
+
+    me = before = None
     try:
         # The simulated registry records a fabric for the control node; this
         # machine's real agent has no ConnectX card, so the record is made to
-        # say what the agent says.
-        from spark_pulse import tools
-
+        # say what the agent says (and put back afterwards).
         me = tools.node_registry.self_node()
+        assert me is not None, "the simulated registry has no control-plane node"
+        before = {
+            "ethernet_interface": me.ethernet_interface,
+            "infiniband_interfaces": me.infiniband_interfaces,
+            "fabric_addresses": me.fabric_addresses,
+        }
         tools.node_registry.update_node(
             me.id,
             ethernet_interface="",
@@ -1002,6 +1009,8 @@ async def test_the_control_node_is_diagnosed_by_the_same_function(
         ]
         assert not others, others
     finally:
+        if me is not None:
+            tools.node_registry.update_node(me.id, **before)
         await local.stop()
 
 
@@ -1139,22 +1148,6 @@ async def test_with_the_agent_down_no_fabric_check_is_read_over_ssh(
     assert fc.PORTS_COMMAND not in [c["command"] for c in node.commands]
 
 
-async def test_a_registry_failure_means_no_fabric_checks_not_no_diagnosis(
-    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
-):
-    from spark_pulse.agent import doctor as doctor_module
-
-    def broken(*a, **k):
-        raise RuntimeError("the registry is locked")
-
-    monkeypatch.setattr(doctor_module, "fabric_record_for", broken)
-    node = make_node(tmp_path)
-    report = await install(agent_server, agent_fleet, node, agent_bundle)
-    found = await diagnose(agent_server, report.node_id)
-    assert _fabric_findings(found) == []
-    assert found.get("disk").status == "ok"
-
-
 async def _unknown_once(found):
     for check in ("fabric-ports", "fabric-mtu", "fabric-errors", "fabric-registry"):
         mine = [f for f in found.findings if f.check == check]
@@ -1205,3 +1198,31 @@ async def test_a_not_applicable_check_is_not_unknown_on_any_exit(
         agent_server, report.node_id, access=access(), connector=agent_fleet
     )
     assert _fabric_findings(failed) == []
+
+
+async def test_a_registry_failure_makes_the_fabric_checks_unknown_not_absent(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    from spark_pulse.agent import doctor as doctor_module
+
+    def broken(*a, **k):
+        raise RuntimeError("the registry is locked")
+
+    monkeypatch.setattr(doctor_module, "fabric_record_for", broken)
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    found = await diagnose(agent_server, report.node_id)
+    mine = _fabric_findings(found)
+    assert {f.check for f in mine} == {
+        "fabric-ports",
+        "fabric-mtu",
+        "fabric-errors",
+        "fabric-registry",
+        "fabric-peer",
+    }
+    for finding in mine:
+        assert finding.status == "unknown"
+        assert (
+            "could not read the fabric record: the registry is locked" in finding.detail
+        )
+    assert len(mine) == len({f.check for f in mine})

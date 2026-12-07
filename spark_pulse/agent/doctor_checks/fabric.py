@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from ipaddress import IPv4Interface
+from ipaddress import AddressValueError, IPv4Address, IPv4Interface
 from typing import Mapping, Sequence
 
 from spark_pulse.agent.doctor_checks.model import (
@@ -119,6 +119,9 @@ RUNTIME_COMMAND = "docker version --format '{{.Server.Version}}'"
 MAX_PEERS = 4
 
 
+_PING = "ping -c 3 -W 2 -w 6 -M do -s 8972 {}"
+
+
 def peer_ping_command(address: str) -> str:
     """Three MTU-clean pings: 8972 payload bytes plus headers is a 9000 frame,
     and ``-M do`` forbids fragmenting it, so a path that cannot carry it fails.
@@ -128,7 +131,8 @@ def peer_ping_command(address: str) -> str:
     fault and reads as unknown. ``-w 6`` is the whole command's deadline, and
     at most :data:`MAX_PEERS` addresses are asked, so the check costs at most
     ``MAX_PEERS * 6`` seconds however many peers the registry lists."""
-    return f"ping -c 3 -W 2 -w 6 -M do -s 8972 {address}"
+    IPv4Address(address)  # raises ValueError: nothing else reaches a shell line
+    return _PING.format(address)
 
 
 # -- Parsing ---------------------------------------------------------------
@@ -235,7 +239,8 @@ def evaluate_ports(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | N
     rows = parse_ports(out.stdout)
     if not rows:
         return None
-    named = set(ctx.fabric.infiniband_interfaces) if ctx.fabric else set()
+    record = ctx.fabric
+    named = set(record.infiniband_interfaces) if record else set()
     problems: list[str] = []
     told: set[tuple[str, str]] = set()
     up = 0
@@ -254,7 +259,12 @@ def evaluate_ports(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | N
                     f"{_label(row)} is up at {row.rate.split(' (')[0]}, "
                     f"expected {EXPECTED_RATE_GBPS:.0f} Gb/sec"
                 )
-        elif (row.device in named or row.operstate == "up") and (
+        elif (
+            row.device in named
+            or row.operstate == "up"
+            or (record and row.netdev and row.netdev == record.ethernet_interface)
+            or (record and set(row.addresses) & set(record.addresses))
+        ) and (
             key,
             "state",
         ) not in told:
@@ -266,6 +276,10 @@ def evaluate_ports(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | N
                 f"{_label(row)} is not ACTIVE ({state}): check the cable in "
                 f"that cage"
             )
+    if not problems and up == 0 and record is not None:
+        problems.append(
+            "no RoCE port is ACTIVE, and a fabric is recorded for this node"
+        )
     if problems:
         return Finding(
             "fabric-ports",
@@ -400,12 +414,15 @@ def evaluate_errors(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | 
     if not before:
         nonzero = {k: v for k, v in judged.items() if v}
         if not nonzero:
-            return finding("ok", "no baseline yet; every error counter reads zero")
+            return finding(
+                "ok",
+                "no baseline yet; every error counter reads zero (a climb cannot be detected until the sweep stores readings, #271)",
+            )
         # Lifetime totals say nothing about whether they are still climbing,
         # so this is neither a fault nor a clean bill.
         return finding(
             "unknown",
-            "no baseline yet, so no delta to judge; non-zero since boot: "
+            "no baseline yet, so a climb cannot be detected until the sweep stores readings (#271); non-zero since boot: "
             + ", ".join(f"{k}={v:.0f}" for k, v in sorted(nonzero.items())),
         )
     rising: list[str] = []
@@ -439,7 +456,16 @@ def evaluate_errors(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | 
 
 
 def _peers_of(ctx: CheckContext) -> tuple[str, ...]:
-    return tuple(ctx.fabric.peer_addresses[:MAX_PEERS]) if ctx.fabric else ()
+    if not ctx.fabric:
+        return ()
+    valid = []
+    for address in ctx.fabric.peer_addresses:
+        try:
+            IPv4Address(address)
+        except AddressValueError:
+            continue  # a registry entry that is not an address is not pinged
+        valid.append(address)
+    return tuple(valid[:MAX_PEERS])
 
 
 def _peer_commands(ctx: CheckContext) -> tuple[str, ...]:
@@ -597,7 +623,7 @@ FABRIC_CHECKS: tuple[Check, ...] = (
         "fabric-peer",
         "fabric",
         "full",
-        (peer_ping_command("PEER_ADDRESS"),),
+        (_PING.format("PEER_ADDRESS"),),
         evaluate_peer,
         applies=lambda ctx: bool(ctx.fabric and ctx.fabric.peer_addresses),
         expand=_peer_commands,

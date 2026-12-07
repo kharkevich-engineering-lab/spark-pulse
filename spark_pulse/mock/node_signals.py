@@ -31,7 +31,7 @@ adding a branch to :func:`answer`):
   written by ``netplan apply``; an unconfigured port is 1500)
 * the doctor's batched fabric probes (``scripted``: one shell loop over every
   device and port, matched whole against ``doctor_checks.fabric``'s constants);
-  ``ping -c 1 -W 1 -M do -s N <addr>`` (refused when a port's MTU is below N+28)
+  ``ping -c 3 -W 2 -w 6 -M do -s N <addr>`` (refused when a port's MTU is below N+28)
 * ``ls /sys/class/infiniband``; ``cat /sys/class/infiniband/<dev>/ports/1/state``
   (also ``phys_state``, ``rate``, ``counters/<name>``, ``hw_counters/<name>``)
 * ``timedatectl show [-p NTPSynchronized] [--value]``
@@ -496,7 +496,7 @@ def _egress_mtu(node: "SimulatedNode", target: str) -> int | None:
 
 
 def _ping(node: "SimulatedNode", args: list[str]) -> Answer | None:
-    """``ping -c 1 -W 1 -M do -s N <addr>``, the MTU-clean form the peer check
+    """``ping -c 3 -W 2 -w 6 -M do -s N <addr>``, the MTU-clean form the peer check
     sends: refused when a local fabric port cannot carry ``N`` plus headers,
     otherwise answered by whether the address is a peer of this node."""
     if "-M" not in args or "do" not in args:

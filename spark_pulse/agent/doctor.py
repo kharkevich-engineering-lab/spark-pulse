@@ -258,16 +258,23 @@ async def diagnose(
         probe = _agent_probe(server, node_id)
         await _check_runtime(server, node_id, entry, report, probe)
         connection = server.hub.get(node_id)
+        fabric, fabric_error = await _fabric_record(node_id, entry)
         unanswered = await _check_catalogue(
             entry,
             report,
             probe,
             facts=connection.facts if connection is not None else None,
-            fabric=await _fabric_record(node_id, entry),
+            fabric=fabric,
+            skip_fabric=bool(fabric_error),
         )
     else:
         # Not connected: nothing but the agent can read these, SSH included.
-        unanswered = _agent_did_not_answer(entry, await _fabric_record(node_id, entry))
+        fabric, fabric_error = await _fabric_record(node_id, entry)
+        unanswered = _agent_did_not_answer(
+            entry, fabric, skip_fabric=bool(fabric_error)
+        )
+    if fabric_error:
+        unanswered.update(_fabric_unreadable(fabric_error))
     _check_certificate(entry, report)
 
     if access is None:
@@ -446,24 +453,45 @@ def fabric_record_for(node_id: str, *, control_node: bool = False) -> Any:
     )
 
 
-async def _fabric_record(node_id: str, entry: Any) -> Any:
-    """The registry's fabric record, read off the event loop (it is a database
-    read). A failure is logged and reads as no record: the fabric checks then
-    do not apply, rather than the whole diagnosis failing."""
+async def _fabric_record(node_id: str, entry: Any) -> tuple[Any, str]:
+    """``(record, error)``: the registry's fabric record, read off the event
+    loop (it is a database read). A failure is logged and returned as text:
+    the fabric checks then say ``unknown`` with it, rather than vanishing or
+    ending the whole diagnosis."""
     try:
-        return await asyncio.to_thread(
+        record = await asyncio.to_thread(
             fabric_record_for,
             node_id,
             control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME,
         )
-    except Exception:  # noqa: BLE001 - a registry fault must not end the doctor
+        return record, ""
+    except Exception as exc:  # noqa: BLE001 - a registry fault must not end the doctor
         logger.warning(
             "doctor: could not read the fabric record of %s", node_id, exc_info=True
         )
-        return None
+        return None, str(exc)[:160] or type(exc).__name__
 
 
-def _agent_did_not_answer(entry: Any, fabric: Any) -> dict[str, Finding]:
+def _fabric_unreadable(error: str) -> dict[str, Finding]:
+    """Every fabric check as ``unknown`` because the registry could not be read."""
+    from spark_pulse.agent.doctor_checks import CHECKS
+
+    return {
+        c.id: Finding(
+            c.id,
+            "unknown",
+            f"could not read the fabric record: {error}",
+            category=c.category,
+            tier=c.tier,
+        )
+        for c in CHECKS
+        if c.category == "fabric"
+    }
+
+
+def _agent_did_not_answer(
+    entry: Any, fabric: Any, *, skip_fabric: bool = False
+) -> dict[str, Finding]:
     """Every applicable agent-only check as ``unknown``, for a node whose agent
     is not connected: nothing else can read it, SSH included."""
 
@@ -482,7 +510,9 @@ def _agent_did_not_answer(entry: Any, fabric: Any) -> dict[str, Finding]:
             tier=c.tier,
         )
         for c in CHECKS
-        if c.agent_only and c.applies(ctx)
+        if c.agent_only
+        and c.applies(ctx)
+        and not (skip_fabric and c.category == "fabric")
     }
 
 
@@ -493,6 +523,7 @@ async def _check_catalogue(
     *,
     facts: Any = None,
     fabric: Any = None,
+    skip_fabric: bool = False,
 ) -> dict[str, Finding]:
     """Every catalogued check that needs only the agent, read through it.
 
@@ -521,6 +552,8 @@ async def _check_catalogue(
     for check in CHECKS:
         if "ssh" in check.needs or not check.applies(base):
             continue
+        if skip_fabric and check.category == "fabric":
+            continue  # reported unknown by the caller: no record to judge by
         outputs = (
             []
             if check.privilege == "helper-read"

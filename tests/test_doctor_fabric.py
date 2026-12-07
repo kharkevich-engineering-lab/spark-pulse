@@ -298,6 +298,7 @@ def test_an_empty_previous_reading_is_no_baseline(tmp_path):
     node = node_of(tmp_path).with_rdma_counter("link_downed", 2)
     finding = check("fabric-errors", node, CheckContext(fabric=RECORD, previous={}))
     assert finding.status == "unknown" and "no baseline yet" in finding.detail
+    assert "#271" in finding.detail
 
 
 def test_the_ssh_readable_set_is_every_check_that_is_not_agent_only():
@@ -369,7 +370,33 @@ def test_the_peers_asked_are_capped_so_the_check_has_a_time_bound():
         len(dc.check_for("fabric-peer").commands_for(CheckContext(fabric=many)))
         == fc.MAX_PEERS
     )
-    assert "-w 6" in fc.peer_ping_command("x")
+    assert "-w 6" in fc.peer_ping_command("192.168.100.12")
+
+
+def test_the_ping_builder_refuses_anything_that_is_not_an_ipv4_address():
+    for bad in ("x", "1.2.3.4; reboot", "$(id)", "", "fe80::1", "1.2.3"):
+        with pytest.raises(ValueError):
+            fc.peer_ping_command(bad)
+    junk = FabricRecord("e", ("d",), ("192.168.100.11",), ("$(id)", "192.168.100.12"))
+    assert dc.check_for("fabric-peer").commands_for(CheckContext(fabric=junk)) == (
+        fc.peer_ping_command("192.168.100.12"),
+    )
+
+
+def test_a_down_port_is_found_by_netdev_or_address_or_by_nothing_being_up(tmp_path):
+    node = node_of(tmp_path).with_fabric_mtu()
+    for dev in node.signals.ports:
+        node.with_port_down(dev)
+    # By netdev, not by device name: the registry names a different device.
+    by_netdev = FabricRecord("enp1s0f0np0", ("rocepX",), (), ())
+    found = check("fabric-ports", node, CheckContext(fabric=by_netdev))
+    assert found.status == "warn" and "enp1s0f0np0" in found.detail
+    by_address = FabricRecord("", ("rocepX",), ("192.168.101.11",), ())
+    found = check("fabric-ports", node, CheckContext(fabric=by_address))
+    assert "enp1s0f1np1" in found.detail
+    nothing_up = FabricRecord("", ("rocepX",), (), ())
+    found = check("fabric-ports", node, CheckContext(fabric=nothing_up))
+    assert found.status == "warn" and "no RoCE port is ACTIVE" in found.detail
 
 
 def test_a_link_local_address_first_does_not_hide_the_recorded_one(tmp_path):
