@@ -106,7 +106,12 @@ def mutations(node, since: int = 0) -> list[str]:
     return found
 
 
-async def install(agent_server, agent_fleet, node, agent_bundle, **kwargs):
+async def install(
+    agent_server, agent_fleet, node, agent_bundle, *, probes=True, **kwargs
+):
+    """Install the agent; by default one that answers ``RunHostProbe``, the way
+    a real agent does. ``probes=False`` is an agent that refuses it."""
+    node.answers_probes = probes
     return await do_install(agent_server, agent_fleet, node, agent_bundle, **kwargs)
 
 
@@ -749,7 +754,7 @@ async def test_an_agent_that_cannot_run_the_probe_is_unknown_not_clean(
 ):
     """The default stub refuses the probe, and unknown is not idle."""
     node = make_node(tmp_path)
-    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    report = await install(agent_server, agent_fleet, node, agent_bundle, probes=False)
 
     found = await diagnose(agent_server, report.node_id)
     caches = found.get(ENGINE_CACHE_CHECK)
@@ -790,8 +795,50 @@ async def test_without_ssh_only_the_control_plane_and_agent_checks_run(
     found = await diagnose(agent_server, report.node_id)
     assert found.channels == ["agent"]
     assert found.get("agent-connection").status == "ok"
-    assert found.get("linger").status == "unknown"
+    # No SSH was offered and nothing here needed it: the host reads went
+    # through the agent. Only the genuinely SSH-only checks are unknown.
+    for check in ("unit", "linger", "docker-socket", "disk", "clock"):
+        moved = found.get(check)
+        assert moved.status == "ok", (check, moved)
+        assert moved.channel == "agent"
+        assert moved.category and moved.tier == "light"
+    for check in ("identity", "reachability"):
+        assert found.get(check).status == "unknown"
+        assert found.get(check).channel == "ssh"
     assert found.healthy  # unknown is not a fault
+
+
+async def test_an_agent_that_fails_the_host_reads_is_unknown_with_the_reason(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    """Unknown is not zero: no answer is never ``ok``."""
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle, probes=False)
+    found = await diagnose(agent_server, report.node_id)
+    for check in ("unit", "linger", "docker-socket", "disk", "clock"):
+        finding = found.get(check)
+        assert finding.status == "unknown", check
+        assert "could not run the check" in finding.detail
+        assert finding.channel == "agent"
+
+
+async def test_the_to_dict_keeps_its_keys_and_gains_category_and_tier(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    data = (await diagnose(agent_server, report.node_id)).to_dict()
+    row = next(f for f in data["findings"] if f["check"] == "disk")
+    assert {
+        "check",
+        "status",
+        "detail",
+        "channel",
+        "verdict",
+        "remedy",
+        "tuning",
+    } <= set(row)
+    assert (row["category"], row["tier"]) == ("host", "light")
 
 
 async def test_the_control_node_is_diagnosed_by_the_same_function(
@@ -812,7 +859,8 @@ async def test_the_control_node_is_diagnosed_by_the_same_function(
         assert found.get("membership").status == "ok"
         # The runtime is whatever this machine runs — Docker on CI, rootless
         # Podman on a desktop — and the run backend checked it through the
-        # agent. Its health is the host's, not this test's (#168).
+        # agent. Its health is the host's, not this test's (#168) — and so is
+        # how full its disk is, or whether its user may use the Docker socket.
         daemon = {
             "docker": "docker-daemon",
             "podman": "podman-daemon",
@@ -823,7 +871,15 @@ async def test_the_control_node_is_diagnosed_by_the_same_function(
         others = [
             f
             for f in found.problems
-            if f.check not in (daemon, "gpu-access", "podman-socket", "subuid")
+            if f.check
+            not in (
+                daemon,
+                "gpu-access",
+                "podman-socket",
+                "subuid",
+                "disk",
+                "docker-socket",
+            )
         ]
         assert not others, others
     finally:
@@ -876,7 +932,9 @@ async def test_ssh_unreachable_degrades_to_the_agent_channel(
         connector=agent_fleet,
     )
     assert found.get("membership").status == "ok", "the agent channel answered"
-    unit = found.get("unit")
-    assert unit.status == "unknown"
-    assert "could not reach" in unit.detail
+    # The host reads the agent answers did not need the login.
+    assert found.get("unit").status == "ok"
+    identity = found.get("identity")
+    assert identity.status == "unknown"
+    assert "could not reach" in identity.detail
     assert "ssh" not in found.channels, "ssh was not actually established"

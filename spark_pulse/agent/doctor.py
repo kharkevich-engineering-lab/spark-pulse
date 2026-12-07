@@ -71,7 +71,23 @@ from spark_pulse.agent.bootstrap_transport import (
     NodeSession,
     Prompt,
 )
+from spark_pulse.agent.doctor_checks import (
+    BUILDKIT_INVALID_DATABASE_REMEDY,
+    CLOCK_SKEW_SECONDS,
+    FIXABLE,
+    LOW_DISK_BYTES,
+    NEEDS_DECISION,
+    NEEDS_HUMAN,
+    NOTHING_TO_DO,
+    SSH_ONLY,
+    Check,
+    CheckContext,
+    Finding,
+    FleetFinding,
+    Outcome,
+)
 from spark_pulse.agent.hub import Liveness
+from spark_pulse.agent.local import CONTROL_NODE_NAME
 from spark_pulse.agent.server import ControlPlaneServer
 from spark_pulse.version import __version__
 
@@ -88,23 +104,8 @@ __all__ = [
     "treat",
 ]
 
-#: What the doctor calls a finding it can act on, and what it calls one it
-#: cannot. The third value is a real category, not a euphemism for the second.
-FIXABLE = "fixable-here"
-NEEDS_DECISION = "needs-a-decision"
-NEEDS_HUMAN = "needs-a-human-on-that-machine"
-NOTHING_TO_DO = "nothing-to-do"
-
 #: A certificate inside this window is reported before it becomes an outage.
 CERT_WARNING_SECONDS = 7 * 24 * 3600
-
-#: Beyond this, a certificate a node was issued may be rejected by the node
-#: itself. Certificates are backdated five minutes precisely so a small skew is
-#: harmless; this is the point at which it stops being small.
-CLOCK_SKEW_SECONDS = 120.0
-
-#: Below this on the identity filesystem, an image pull will fail.
-LOW_DISK_BYTES = 5 * 1024 * 1024 * 1024
 
 #: Asked of the node's own python, so the answer is the node's view of the
 #: control plane rather than ours of the node.
@@ -120,14 +121,6 @@ REACHABILITY_PROBE = (
 #: ever says the socket is unreachable, never why.
 _BUILDKIT_INVALID_DATABASE = re.compile(
     r"initializing buildkit.{0,200}invalid database", re.IGNORECASE | re.DOTALL
-)
-
-#: Moving the corrupt database aside is the fix journalctl points to for this
-#: signature: buildkit rebuilds it from nothing on the next start, at the cost
-#: of the build cache alone — nothing a running deployment holds.
-BUILDKIT_INVALID_DATABASE_REMEDY = (
-    "move /var/lib/docker/buildkit aside and restart docker "
-    "(only build cache is lost)"
 )
 
 #: The engine caches on a node, and who owns what is in them.
@@ -156,29 +149,6 @@ CACHE_PROBE_TIMEOUT = 60
 #: about is always a system service, never the user-scoped unit `paths`
 #: describes for the agent itself.
 _DOCKER_UNIT = "docker"
-
-
-@dataclass(frozen=True)
-class Finding:
-    """One thing the doctor looked at."""
-
-    check: str
-    status: str  # ok | warn | broken | unknown
-    detail: str
-    #: Which channel established this. ``agent``, ``ssh``, or ``control-plane``.
-    channel: str = "control-plane"
-    verdict: str = NOTHING_TO_DO
-    remedy: str = ""
-    #: Set only on a node clean-up (``tuning-*``): what it reads as on this
-    #: node and the commands that apply and undo it. The page offers Apply and
-    #: Restore from this, and the generic repair never acts on a finding that
-    #: carries it — a clean-up is changed when it is named, never as a side
-    #: effect of fixing something else.
-    tuning: dict[str, Any] | None = None
-
-    @property
-    def ok(self) -> bool:
-        return self.status == "ok"
 
 
 @dataclass(frozen=True)
@@ -288,6 +258,7 @@ async def diagnose(
         report.channels.append("agent")
         _check_agent_facts(server, node_id, report)
         await _check_runtime(server, node_id, entry, report)
+        await _check_catalogue(server, node_id, entry, report)
     _check_certificate(entry, report)
 
     if access is None:
@@ -323,7 +294,7 @@ async def diagnose(
         caps = await probe_node(session, username=access.username)
         report.capabilities = caps.to_dict()
         paths = await detect_installation(session, caps) or paths_for("user", caps)
-        await _check_host(server, session, caps, paths, report)
+        await _check_host(server, session, caps, paths, report, moved=connected)
         await _check_tunings(
             _ssh_probe(session),
             tunings,
@@ -337,7 +308,14 @@ async def diagnose(
 
 
 def _ssh_checks(report: DoctorReport) -> tuple[str, ...]:
-    """The checks only SSH can answer. The docker socket is Docker's own."""
+    """The checks only SSH can answer.
+
+    With the agent connected the catalogue read the rest through it
+    (:func:`_check_catalogue`), so only the identity files and the node's own
+    view of the control plane need a login. Without it, all of them do.
+    """
+    if "agent" in report.channels:
+        return SSH_ONLY
     checks = (
         "unit",
         "linger",
@@ -347,9 +325,102 @@ def _ssh_checks(report: DoctorReport) -> tuple[str, ...]:
         "disk",
         "clock",
     )
-    if report.runtime == "podman":
-        return tuple(c for c in checks if c != "docker-socket")
     return checks
+
+
+def _agent_probe(server: ControlPlaneServer, node_id: str) -> Any:
+    """``RunHostProbe`` as an :class:`Outcome`-returning callable.
+
+    One transport failure ends the asking: an agent that stops answering must
+    cost one timeout, not one per command, and every later command carries the
+    same reason (unknown, never a made-up answer).
+    """
+    from spark_pulse.agent.operations import NodeOperations
+
+    ops = NodeOperations(server.hub, node_id, timeout=RUNTIME_PROBE_TIMEOUT)
+    unreachable: list[str] = []
+
+    async def run(command: str) -> Outcome:
+        if unreachable:
+            return Outcome(reachable=False, error=unreachable[0])
+        try:
+            result = await ops.run_host_probe(
+                command, timeout_seconds=RUNTIME_PROBE_TIMEOUT
+            )
+        except Exception as exc:  # noqa: BLE001 — every transport failure alike
+            unreachable.append(
+                "the node's agent could not run the check: "
+                f"{str(exc)[:160] or type(exc).__name__}"
+            )
+            return Outcome(reachable=False, error=unreachable[0])
+        return Outcome(
+            reachable=True,
+            returncode=int(getattr(result, "exit_code", 1)),
+            stdout=str(getattr(result, "stdout", "") or ""),
+            stderr=str(getattr(result, "stderr", "") or ""),
+        )
+
+    return run
+
+
+async def run_check(check: Check, run: Any, ctx: CheckContext, *, channel: str):
+    """One catalogued check over any ``run(command) -> Outcome`` transport."""
+    from spark_pulse.agent.doctor_checks import evaluate_outputs
+
+    outputs = [await run(command) for command in check.commands]
+    return evaluate_outputs(check, outputs, ctx, channel=channel)
+
+
+async def _check_catalogue(
+    server: ControlPlaneServer, node_id: str, entry: Any, report: DoctorReport
+) -> None:
+    """Every catalogued check that needs only the agent, read through it."""
+    from spark_pulse.agent.doctor_checks import CHECKS
+
+    connection = server.hub.get(node_id)
+    ctx = CheckContext(
+        facts=connection.facts if connection is not None else None,
+        now=time.time(),
+        runtime=report.runtime,
+        control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME,
+    )
+    run = _agent_probe(server, node_id)
+    for check in CHECKS:
+        if "agent" in check.needs and "ssh" not in check.needs and check.applies(ctx):
+            report.add(await run_check(check, run, ctx, channel="agent"))
+
+
+async def fleet_findings(
+    server: ControlPlaneServer, node_ids: Sequence[str] | None = None
+) -> list[FleetFinding]:
+    """The fleet checks over every accepted node (the ledger has no *dead* state; a node that cannot
+    be asked is left out below).
+
+    Each node's light-tier outputs are gathered through its own agent; a node
+    that cannot be asked is simply absent from the readings (unknown is not
+    a value a comparison may use).
+    """
+    from spark_pulse.agent.doctor_checks import CHECKS, FLEET_CHECKS, evaluate_fleet
+    from spark_pulse.agent.enrollment import NodeState
+
+    if not FLEET_CHECKS:
+        return []
+    ids = (
+        list(node_ids)
+        if node_ids is not None
+        else [e.node_id for e in server.ledger.nodes() if e.state == NodeState.ACCEPTED]
+    )
+    readings: dict[str, dict[str, list[Outcome]]] = {}
+    for node_id in ids:
+        if not server.hub.is_connected(node_id):
+            continue
+        run = _agent_probe(server, node_id)
+        got: dict[str, list[Outcome]] = {}
+        for check in CHECKS:
+            if check.tier == "light" and "ssh" not in check.needs:
+                got[check.id] = [await run(c) for c in check.commands]
+        readings[node_id] = got
+    return evaluate_fleet(readings)
 
 
 def _check_connection(
@@ -431,24 +502,8 @@ def _check_agent_facts(
 RUNTIME_PROBE_TIMEOUT = 15
 
 
-@dataclass(frozen=True)
-class _ProbeOutcome:
-    """A command's result in the shape the runtime checks read."""
-
-    reachable: bool
-    returncode: int = 1
-    stdout: str = ""
-    stderr: str = ""
-    error: str = ""
-
-    @property
-    def ok(self) -> bool:
-        return self.reachable and self.returncode == 0
-
-    @property
-    def message(self) -> str:
-        text = (self.stderr or self.stdout or self.error or "").strip()
-        return text.splitlines()[0][:200] if text else ""
+#: A command's result in the shape the runtime checks read.
+_ProbeOutcome = Outcome
 
 
 async def _check_runtime(
@@ -567,8 +622,27 @@ async def _check_host(
     caps: NodeCapabilities,
     paths: InstallPaths,
     report: DoctorReport,
+    *,
+    moved: bool = False,
 ) -> None:
-    """The checks that need to be on the machine. All read-only."""
+    """The checks that need to be on the machine. All read-only.
+
+    ``moved`` is true when the agent is connected: the unit, linger, docker
+    socket, disk and clock are then read through it (the catalogue, see
+    :func:`_check_catalogue`) and only the genuinely SSH-only ones run here.
+    """
+    if not moved:
+        await _check_host_unit_docker(session, caps, paths, report)
+    await _check_host_rest(server, session, caps, paths, report, moved=moved)
+
+
+async def _check_host_unit_docker(
+    session: NodeSession,
+    caps: NodeCapabilities,
+    paths: InstallPaths,
+    report: DoctorReport,
+) -> None:
+    """The unit, lingering and the Docker socket over SSH: the agent is down."""
     unit = await session.run(
         f"{paths.systemctl} is-active {paths.unit_name}", timeout=20
     )
@@ -685,8 +759,39 @@ async def _check_host(
             )
         )
 
-    await _check_identity(server, session, paths, report)
 
+async def _check_host_rest(
+    server: ControlPlaneServer,
+    session: NodeSession,
+    caps: NodeCapabilities,
+    paths: InstallPaths,
+    report: DoctorReport,
+    *,
+    moved: bool,
+) -> None:
+    """Identity, reachability and the caches (and disk and clock when the agent
+    is down) — everything after the unit and the Docker socket."""
+    await _check_identity(server, session, paths, report)
+    await _check_reachability(server, session, paths, report)
+    if not moved:
+        await _check_host_disk_clock(session, paths, report)
+
+    await _check_engine_caches(
+        _ssh_probe(session),
+        caps.user,
+        report,
+        channel="ssh",
+        repairable=_has_sudo_path(caps),
+    )
+
+
+async def _check_reachability(
+    server: ControlPlaneServer,
+    session: NodeSession,
+    paths: InstallPaths,
+    report: DoctorReport,
+) -> None:
+    """Whether the node can open the session port, asked of the node itself."""
     target = await _control_target(session, paths)
     host, _, port = target.rpartition(":")
     reach = await session.run(
@@ -712,6 +817,11 @@ async def _check_host(
             )
         )
 
+
+async def _check_host_disk_clock(
+    session: NodeSession, paths: InstallPaths, report: DoctorReport
+) -> None:
+    """Disk and clock over SSH: what the agent channel answers when it is up."""
     disk = await session.run(f"df -Pk {shlex.quote(paths.identity_dir)}", timeout=20)
     free = _free_bytes(disk.stdout)
     if free is None:
@@ -753,14 +863,6 @@ async def _check_host(
             report.add(Finding("clock", "ok", f"within {int(abs(skew))}s", "ssh"))
     else:
         report.add(Finding("clock", "unknown", "date did not answer", "ssh"))
-
-    await _check_engine_caches(
-        _ssh_probe(session),
-        caps.user,
-        report,
-        channel="ssh",
-        repairable=_has_sudo_path(caps),
-    )
 
 
 async def _check_identity(

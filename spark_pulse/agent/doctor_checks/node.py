@@ -1,0 +1,254 @@
+"""The checks every node answers through its own agent.
+
+Each is what ``doctor._check_host`` used to do over SSH — the same commands,
+the same verdicts, the same words — split into the question and the reading of
+the answer. Which scope the agent's unit lives in is not known without a login,
+so the unit and linger checks ask both and read the one that is active.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Sequence
+
+from spark_pulse.agent.doctor_checks.model import (
+    CLOCK_SKEW_SECONDS,
+    FIXABLE,
+    LOW_DISK_BYTES,
+    NEEDS_HUMAN,
+    Check,
+    CheckContext,
+    Finding,
+    Outcome,
+)
+
+#: The agent's own unit (``bootstrap.UNIT_NAME``, restated: this package is pure).
+UNIT = "spark-pulse-agent.service"
+
+_BUILDKIT_INVALID_DATABASE = re.compile(
+    r"initializing buildkit.{0,200}invalid database", re.IGNORECASE | re.DOTALL
+)
+
+#: Moving the corrupt database aside is the fix journalctl points to for this
+#: signature: buildkit rebuilds it from nothing on the next start, at the cost
+#: of the build cache alone — nothing a running deployment holds.
+BUILDKIT_INVALID_DATABASE_REMEDY = (
+    "move /var/lib/docker/buildkit aside and restart docker "
+    "(only build cache is lost)"
+)
+
+
+def _first(text: str) -> str:
+    lines = text.strip().splitlines()
+    return lines[0].strip() if lines else ""
+
+
+def _scope_of(outputs: Sequence[Outcome]) -> str:
+    """``user`` or ``system`` by which manager says the unit is active, else
+    the one that knows the unit at all, else ``user`` (the default install)."""
+    if _first(outputs[0].stdout) == "active":
+        return "user"
+    if _first(outputs[2].stdout) == "active":
+        return "system"
+    if outputs[3].ok and not outputs[1].ok:
+        return "system"
+    return "user"
+
+
+def evaluate_unit(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
+    scope = _scope_of(outputs)
+    offset = 0 if scope == "user" else 2
+    active_out, enabled_out = outputs[offset], outputs[offset + 1]
+    if _first(active_out.stdout) == "active" and enabled_out.ok:
+        return Finding("unit", "ok", f"{UNIT} is active and enabled")
+    systemctl = "systemctl --user" if scope == "user" else "systemctl"
+    return Finding(
+        "unit",
+        "broken",
+        f"{UNIT} is {_first(active_out.stdout) or 'not installed'} and "
+        f"{_first(enabled_out.stdout) or 'not enabled'}",
+        verdict=FIXABLE,
+        remedy=f"{systemctl} enable --now {UNIT}",
+    )
+
+
+def evaluate_linger(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
+    user_unit, system_unit, who, linger = outputs
+    if _first(system_unit.stdout) == "active" and _first(user_unit.stdout) != "active":
+        return Finding("linger", "ok", "a system unit does not depend on lingering")
+    user = _first(who.stdout) or "the agent's user"
+    state = linger.stdout.strip().partition("=")[2].strip()
+    if linger.ok and state == "yes":
+        return Finding("linger", "ok", f"lingering is on for {user}")
+    return Finding(
+        "linger",
+        "broken" if linger.ok and state == "no" else "unknown",
+        f"lingering is off for {user}, so the agent stops when "
+        "they log out and does not start at boot — the fault that "
+        "reads as 'it works until I close my laptop'",
+        verdict=FIXABLE,
+        remedy=f"loginctl enable-linger {user}",
+    )
+
+
+def evaluate_docker_socket(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
+    version, state, journal, who, groups = outputs
+    user = _first(who.stdout) or "the agent's user"
+    if version.ok and version.stdout.strip():
+        return Finding(
+            "docker-socket",
+            "ok",
+            f"reachable as {user} (docker {_first(version.stdout)})",
+        )
+    problem = (version.stderr or version.stdout).strip()
+    if "cannot connect to the docker daemon" in problem.lower():
+        unit_state = _first(state.stdout) or _first(state.stderr) or "unknown"
+        detail = (
+            "the Docker daemon is not answering on this node: "
+            f"{problem[:160]}; systemctl reports docker.service is {unit_state}"
+        )
+        tail = (journal.stdout or "").strip()
+        last_line = next(
+            (line for line in reversed(tail.splitlines()) if line.strip()), ""
+        )
+        if journal.ok and last_line:
+            detail += f"; journalctl's last line: {last_line.strip()[:200]}"
+        else:
+            tail = ""
+            note = (journal.stderr or journal.stdout or "").strip()
+            if "permission" in note.lower() or "denied" in note.lower():
+                detail += f"; could not read the docker journal: {note[:160]}"
+            elif note:
+                detail += f"; journalctl reported: {note[:160]}"
+            else:
+                detail += "; journalctl -u docker returned nothing"
+        if _BUILDKIT_INVALID_DATABASE.search(tail):
+            return Finding(
+                "docker-socket",
+                "broken",
+                detail,
+                verdict=FIXABLE,
+                remedy=BUILDKIT_INVALID_DATABASE_REMEDY,
+            )
+        return Finding(
+            "docker-socket",
+            "broken",
+            detail,
+            verdict=NEEDS_HUMAN,
+            remedy="the daemon itself is down; restarting it from here would "
+            "kill whatever it is still running",
+        )
+    in_group = "docker" in groups.stdout.split()
+    return Finding(
+        "docker-socket",
+        "broken",
+        f"{user} cannot reach the Docker socket: {problem[:160]}"
+        + ("" if in_group else f"; {user} is not in the docker group"),
+        verdict=FIXABLE,
+        remedy=f"usermod -aG docker {user}, then restart this user's "
+        "systemd manager — a group added now is not in the current login",
+    )
+
+
+def free_bytes(df_output: str) -> int | None:
+    """``df -Pk``'s available column, in bytes. POSIX output is one line."""
+    lines = [line for line in df_output.splitlines() if line.strip()]
+    if len(lines) < 2:
+        return None
+    fields = lines[-1].split()
+    try:
+        return int(fields[3]) * 1024
+    except (IndexError, ValueError):
+        return None
+
+
+def evaluate_disk(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
+    free = free_bytes(outputs[0].stdout)
+    if free is None:
+        return Finding("disk", "unknown", "df did not answer")
+    if free < LOW_DISK_BYTES:
+        return Finding(
+            "disk",
+            "warn",
+            f"{free // (1024 ** 3)} GiB free where the agent lives; an image "
+            "pull will fail long before the agent notices",
+            verdict=NEEDS_HUMAN,
+            remedy="free space on that machine; the doctor does not delete "
+            "anybody's data",
+        )
+    return Finding("disk", "ok", f"{free // (1024 ** 3)} GiB free")
+
+
+def evaluate_clock(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
+    out = outputs[0]
+    if not (out.ok and out.stdout.strip().isdigit()):
+        return Finding("clock", "unknown", "date did not answer")
+    skew = float(out.stdout.strip()) - ctx.now
+    if abs(skew) > CLOCK_SKEW_SECONDS:
+        return Finding(
+            "clock",
+            "broken",
+            f"the node's clock is {int(skew)}s from the control plane's. "
+            "Certificates are backdated five minutes for exactly this "
+            "reason, and this is past that",
+            verdict=NEEDS_HUMAN,
+            remedy="fix time sync on that machine; setting another "
+            "machine's clock is not a repair",
+        )
+    return Finding("clock", "ok", f"within {int(abs(skew))}s")
+
+
+NODE_CHECKS: tuple[Check, ...] = (
+    Check(
+        "unit",
+        "agent",
+        "light",
+        (
+            f"systemctl --user is-active {UNIT}",
+            f"systemctl --user is-enabled {UNIT}",
+            f"systemctl is-active {UNIT}",
+            f"systemctl is-enabled {UNIT}",
+        ),
+        evaluate_unit,
+        applies=lambda ctx: not ctx.control_node,
+    ),
+    Check(
+        "linger",
+        "agent",
+        "light",
+        (
+            f"systemctl --user is-active {UNIT}",
+            f"systemctl is-active {UNIT}",
+            "id -un",
+            'loginctl show-user "$(id -un)" -p Linger',
+        ),
+        evaluate_linger,
+        applies=lambda ctx: not ctx.control_node,
+    ),
+    Check(
+        "docker-socket",
+        "runtime",
+        "light",
+        (
+            "docker version --format '{{.Server.Version}}'",
+            "systemctl is-active docker",
+            "journalctl -u docker --no-pager -n 20",
+            "id -un",
+            "id -nG",
+        ),
+        evaluate_docker_socket,
+        applies=lambda ctx: ctx.runtime != "podman",
+    ),
+    Check(
+        "disk",
+        "host",
+        "light",
+        (
+            'df -Pk "$HOME/.local/share/spark-pulse/agent-identity" 2>/dev/null '
+            "|| df -Pk /var/lib/spark-pulse/agent 2>/dev/null "
+            '|| df -Pk "$HOME"',
+        ),
+        evaluate_disk,
+    ),
+    Check("clock", "host", "light", ("date +%s",), evaluate_clock),
+)

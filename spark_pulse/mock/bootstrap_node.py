@@ -236,6 +236,10 @@ class SimulatedNode:
         #: verifiable rather than asserted.
         self.foreign_owned: dict[str, int] = dict(foreign_owned or {})
         self.agent_runner = agent_runner or InProcessAgentRunner()
+        #: Whether this node's agent answers ``RunHostProbe`` (through
+        #: :func:`host_probe_handler`). Off by default: a stub that refuses is
+        #: how a test makes an agent that cannot run a check.
+        self.answers_probes = False
         self.units: dict[str, UnitState] = {}
 
         # ── What DGX OS runs besides the agent (the doctor's clean-ups) ───
@@ -1481,6 +1485,9 @@ def _probe_answer(node: "SimulatedNode", user: str, command: str) -> tuple[int, 
         return 0, f"{node.docker_version}|/var/lib/docker|io.containerd.runc.v2 runc\n"
     if command == runtime_checks.TOOLKIT_COMMAND:
         return 0, "hook\nctk\n"
+    catalogued = _catalogue_probe_answer(node, user, command)
+    if catalogued is not None:
+        return catalogued
     head = command.split("|", 1)[0].replace("2>/dev/null", "").strip()
     try:
         parts = shlex.split(head)
@@ -1495,6 +1502,72 @@ def _probe_answer(node: "SimulatedNode", user: str, command: str) -> tuple[int, 
     if not node.path(directory, user).is_dir():
         return 0, "0\n"
     return 0, f"{_foreign_under(node, user, directory)}\n"
+
+
+def _catalogue_probe_answer(
+    node: "SimulatedNode", user: str, command: str
+) -> tuple[int, str] | None:
+    """The doctor catalogue's host reads (``spark_pulse.agent.doctor_checks``),
+    answered from the same node model the SSH commands read, so the two
+    channels cannot disagree. ``None`` is "not one of these"."""
+    import time as _time
+
+    if command == "id -un":
+        return 0, user + "\n"
+    if command == "id -nG":
+        account = node.users.get(user)
+        return 0, " ".join(account.groups if account else ()) + "\n"
+    parts = command.split()
+    if parts[:1] == ["systemctl"] and parts[-2:-1] in (["is-active"], ["is-enabled"]):
+        scope = "user" if "--user" in parts else "system"
+        verb, name = parts[-2], parts[-1]
+        if scope == "user" and not node.user_manager:
+            return 1, ""
+        if scope == "system" and not node.system_manager:
+            return 1, ""
+        if name == "docker" and verb == "is-active":
+            return (0, "active\n") if node.docker_running else (3, "failed\n")
+        unit = node.units.get(name)
+        if unit is None or unit.scope != scope:
+            return (3, "inactive\n") if verb == "is-active" else (1, "disabled\n")
+        if verb == "is-active":
+            return (0, "active\n") if unit.active else (3, "inactive\n")
+        return (0, "enabled\n") if unit.enabled else (1, "disabled\n")
+    if command.startswith("loginctl show-user"):
+        if not node.loginctl:
+            return 127, ""
+        return 0, f"Linger={'yes' if node.linger.get(user) else 'no'}\n"
+    if command.startswith("docker version"):
+        if not node.docker_running:
+            return 1, (
+                "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. "
+                "Is the docker daemon running?\n"
+            )
+        if user not in node.docker_socket_users:
+            return 1, (
+                "permission denied while trying to connect to the Docker daemon "
+                "socket at unix:///var/run/docker.sock\n"
+            )
+        return 0, node.docker_version + "\n"
+    if command.startswith("journalctl -u docker"):
+        if node.docker_journal_denied:
+            return 1, "No journal files were opened due to insufficient permissions.\n"
+        if node.docker_running:
+            return 0, "-- No entries --\n"
+        tail = node.docker_journal_tail or (
+            'dockerd[987]: time="…" level=error msg="failed to start daemon: '
+            'error initializing graphdriver: driver not supported"'
+        )
+        return 0, tail.rstrip("\n") + "\n"
+    if command.startswith("df -Pk"):
+        blocks = node.free_bytes // 1024
+        return 0, (
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+            f"/dev/nvme0n1p2 {blocks * 2} {blocks} {blocks} 50% /\n"
+        )
+    if command == "date +%s":
+        return 0, f"{int(_time.time() + node.clock_skew)}\n"
+    return None
 
 
 def _tuning_probe_answer(
@@ -1725,7 +1798,15 @@ class SimulatedAgentRunner:
                 2, "", f"This node has no identity at {directory}, so it must enroll."
             )
         try:
-            stub = agent_node.AgentStub(identity, args["control"])
+            stub = agent_node.AgentStub(
+                identity,
+                args["control"],
+                **(
+                    {"handler": host_probe_handler(node, next(iter(node.users), ""))}
+                    if node.answers_probes
+                    else {}
+                ),
+            )
             await stub.connect()
         except Exception as exc:
             return RunResult(1, "", f"the agent could not connect: {exc}")
