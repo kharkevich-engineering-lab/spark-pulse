@@ -81,6 +81,12 @@ class NodeProfile:
     watermark_boost: int | None = None
     #: ``/proc/cmdline``; DGX OS boots with ``splash``.
     cmdline: str = "BOOT_IMAGE=/boot/vmlinuz root=/dev/nvme0n1p2 ro quiet splash"
+    #: The kernel and GPU stack the node reports, for the doctor's Spark-only
+    #: checks: DGX OS's kernel with a CMA pool, or a stock Ubuntu one with none.
+    kernel_release: str = "6.17.0-1021-nvidia"
+    cma_total_kb: int = 1_048_576
+    driver_version: str = "580.95.05"
+    ctk_version: str = "1.18.0"
     #: ``/proc/pressure/memory`` as ``(some, full)`` lines of
     #: ``(avg10, avg60, avg300, total_us)``, and the ``/proc/vmstat`` counters
     #: the pressure sampler reads. ``None`` pressure is a kernel booted with
@@ -221,6 +227,11 @@ WORKSTATION = NodeProfile(
         "nvidia.com/gpu=all",
     ),
     store_root="/home/ark/.local/share/containers/storage",
+    # Ubuntu 24.04 on x86: the stock kernel, no CMA pool, an older driver.
+    kernel_release="6.8.0-45-generic",
+    cma_total_kb=0,
+    driver_version="550.120",
+    ctk_version="1.16.1",
     # A Podman node runs no Docker daemon; the field is Docker's own version.
     extra_facts={"docker_version": ""},
     # An Ubuntu desktop, not DGX OS: the same desktop and print services, the

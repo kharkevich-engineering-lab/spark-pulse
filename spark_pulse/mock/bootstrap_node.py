@@ -41,6 +41,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from spark_pulse.mock import node_signals
+from spark_pulse.mock.node_signals import FaultInjectors, NodeSignals
 from spark_pulse.agent.bootstrap_transport import (
     AuthFailed,
     BootstrapError,
@@ -59,6 +61,7 @@ __all__ = [
     "SimulatedSession",
     "SimulatedUser",
     "SudoPolicy",
+    "skewed_pair",
     "SystemUnit",
     "UnitState",
     "spark_like_node",
@@ -129,7 +132,7 @@ class SystemUnit:
     memory_bytes: int | None = None
 
 
-class SimulatedNode:
+class SimulatedNode(FaultInjectors):
     """One machine: a filesystem, logins, systemd, docker and a sudo policy."""
 
     def kill_agent(self) -> None:
@@ -244,6 +247,9 @@ class SimulatedNode:
         #: account's (a group added after it started). ``None``: the same.
         self.agent_groups: tuple[str, ...] | None = None
         self.units: dict[str, UnitState] = {}
+        #: Kernel, memory, journal, GPU, fabric, clock, swap and NVMe answers;
+        #: see :mod:`spark_pulse.mock.node_signals` for the injectors.
+        self.signals = NodeSignals.for_profile(profile)
 
         # ── What DGX OS runs besides the agent (the doctor's clean-ups) ───
         self.system_units: dict[str, SystemUnit] = {}
@@ -374,6 +380,24 @@ def spark_like_node(
         linger={user: True},
         profile=profile,
     )
+
+
+def skewed_pair(
+    root: Path,
+    *,
+    hosts: tuple[str, str] = ("10.0.0.1", "10.0.0.2"),
+    user: str = "alex",
+) -> "SimulatedFleet":
+    """Two Sparks that differ, for the fleet-skew check: the second runs a
+    newer kernel, another driver and toolkit, a different NVMe firmware and a
+    Docker storage driver of its own. Everything else is the healthy default."""
+    fleet = SimulatedFleet()
+    fleet.add(spark_like_node(hosts[0], root / "a", user=user))
+    second = fleet.add(spark_like_node(hosts[1], root / "b", user=user))
+    second.with_kernel("7.0.0-1019-nvidia").with_driver("590.10.01")
+    second.with_toolkit("1.19.0").with_docker_storage("overlay2")
+    second.with_nvme(firmware_rev="5B2QJXD7")
+    return fleet
 
 
 # ── The fleet, which is the Connector ───────────────────────────────────────
@@ -594,6 +618,9 @@ class SimulatedSession:
             return await self._sudo(parts[1:], stdin)
 
         verb = parts[0]
+        signalled = node_signals.answer(self.node, parts, privileged=as_root)
+        if signalled is not None:
+            return RunResult(*signalled)
         handler = getattr(self, f"_cmd_{Path(verb).name.replace('-', '_')}", None)
         if handler is None:
             if verb.endswith("/spark-pulse-agent") or "spark-pulse-agent" in verb:
@@ -1491,6 +1518,9 @@ def _probe_answer(node: "SimulatedNode", user: str, command: str) -> tuple[int, 
     catalogued = _catalogue_probe_answer(node, user, command)
     if catalogued is not None:
         return catalogued
+    signalled = _signal_probe_answer(node, command)
+    if signalled is not None:
+        return signalled
     head = command.split("|", 1)[0].replace("2>/dev/null", "").strip()
     try:
         parts = shlex.split(head)
@@ -1574,6 +1604,21 @@ def _catalogue_probe_answer(
     if command == "date +%s":
         return 0, f"{int(_time.time() + node.clock_skew)}\n"
     return None
+
+
+def _signal_probe_answer(node: "SimulatedNode", command: str) -> tuple[int, str] | None:
+    """The health reads of :mod:`spark_pulse.mock.node_signals` over the agent
+    channel. The agent runs unprivileged, so a kernel journal the login user
+    cannot read is refused here exactly as it is over SSH."""
+    try:
+        parts = shlex.split(command.replace("2>/dev/null", ""))
+    except ValueError:
+        return None
+    result = node_signals.answer(node, parts, privileged=False)
+    if result is None:
+        return None
+    code, stdout, stderr = result
+    return code, stdout or stderr
 
 
 def _tuning_probe_answer(

@@ -1,0 +1,472 @@
+"""What a simulated node answers about its own health, and how to break it.
+
+The doctor's later checks (#267-#270) read a kernel release, ``/proc/meminfo``,
+the kernel journal, ``nvidia-smi``, ethtool counters, RDMA port state, the clock,
+swap, the Docker storage driver and the NVMe drive. CI covers a check only when
+the simulated node can be put in that state, so the state lives here, once,
+and each check's pull request names an injector instead of building a fixture.
+
+:class:`NodeSignals` is the state, defaulting to a healthy DGX Spark;
+:func:`answer` turns one command (already split into argv) into what the node
+would print. :class:`~spark_pulse.mock.bootstrap_node.SimulatedNode` calls it
+on both channels, so the SSH shell and ``RunHostProbe`` cannot disagree.
+Simulation swaps the transport, never the logic: nothing here knows what a
+check concludes.
+
+Command shapes answered (a check picks one of these; extending the table is
+adding a branch to :func:`answer`):
+
+* ``uname -r``; ``uptime`` / ``uptime -s`` / ``uptime -p``; ``cat /proc/uptime``
+* ``cat /proc/meminfo`` (with ``CmaTotal``/``CmaFree``), ``/proc/swaps``,
+  ``/proc/vmstat``; ``cat /proc/cmdline`` (the node's file, extras included)
+* ``journalctl -k ...`` (the kernel ring; refused when unreadable)
+* ``nvidia-smi --query-gpu=driver_version,persistence_mode ...`` (any subset,
+  in the order asked); ``nvidia-ctk --version``; ``nvidia-ctk cdi list``
+* ``ethtool -i <dev>``, ``ethtool -S <dev>``; ``cat /sys/class/net/<dev>/mtu``
+* ``ls /sys/class/infiniband``; ``cat /sys/class/infiniband/<dev>/ports/1/state``
+  (also ``phys_state``, ``rate``, ``counters/<name>``, ``hw_counters/<name>``)
+* ``timedatectl show [-p NTPSynchronized] [--value]``
+* ``docker info --format '{{.Driver}} {{.DockerRootDir}}'``
+* ``ls /sys/class/nvme``; ``cat /sys/class/nvme/<n>/{model,firmware_rev,state}``;
+  ``cat /sys/class/nvme/<n>/hwmon*/temp1_{input,crit,alarm}``
+
+Injectors (each changes the answers it names and nothing else, and returns the
+node so they chain): ``with_kernel``, ``with_cmdline``, ``with_cma_signature``,
+``with_xid``, ``with_journal_line``, ``with_journal_unreadable``,
+``with_driver``, ``with_persistence``, ``with_toolkit``, ``with_cdi``,
+``with_clock_unsynced``, ``with_port_down``, ``with_link_rate``,
+``with_mtu_mismatch``, ``with_link_errors``, ``with_rdma_counter``,
+``with_swap``, ``with_swap_activity``, ``with_docker_storage``, ``with_nvme``,
+``with_nvme_hot``, ``with_nvme_failing``, ``with_uptime``. ``skewed_pair``
+builds a :class:`SimulatedFleet` of two peers that differ, for the fleet-skew
+check.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # pragma: no cover
+    from spark_pulse.mock.bootstrap_node import SimulatedNode
+
+KIB = 1024
+
+#: The ConnectX ports of a Spark: RDMA device -> netdev.
+DEFAULT_PORTS: dict[str, str] = {
+    "rocep1s0f0": "enp1s0f0np0",
+    "rocep1s0f1": "enp1s0f1np1",
+}
+
+DEFAULT_CMDLINE = "BOOT_IMAGE=/boot/vmlinuz root=/dev/nvme0n1p2 ro quiet splash"
+
+
+@dataclass
+class NvmeState:
+    model: str = "Samsung SSD 990 PRO 4TB"
+    firmware_rev: str = "4B2QJXD7"
+    state: str = "live"
+    temp_c: float = 41.0
+    crit_c: float = 85.0
+    alarm: int = 0
+
+
+@dataclass
+class NodeSignals:
+    """Settable state, healthy DGX Spark by default."""
+
+    kernel_release: str = "6.17.0-1021-nvidia"
+    uptime_seconds: int = 3 * 86400 + 4 * 3600
+    mem_total_kb: int = 126_900_000
+    mem_available_kb: int = 122_000_000
+    cma_total_kb: int = 1_048_576
+    cma_free_kb: int = 1_048_576
+    #: ``(name, size_kb, used_kb)`` per swap area; none on a healthy Spark.
+    swaps: list[tuple[str, int, int]] = field(default_factory=list)
+    pswpin: int = 0
+    pswpout: int = 0
+    journal: list[str] = field(default_factory=list)
+    journal_readable: bool = True
+    driver_version: str = "580.95.05"
+    persistence: bool = True
+    ctk_version: str = "1.18.0"
+    cdi_specs: list[str] = field(default_factory=lambda: ["nvidia.com/gpu=all"])
+    ntp_synchronized: bool = True
+    docker_driver: str = "overlayfs"
+    docker_root: str = "/var/lib/docker"
+    ports: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_PORTS))
+    #: RDMA device -> ``sysfs`` state line (``4: ACTIVE``) and rate.
+    port_state: dict[str, str] = field(default_factory=dict)
+    port_rate: dict[str, str] = field(default_factory=dict)
+    ib_counters: dict[str, dict[str, int]] = field(default_factory=dict)
+    ib_hw_counters: dict[str, dict[str, int]] = field(default_factory=dict)
+    ethtool_stats: dict[str, dict[str, int]] = field(default_factory=dict)
+    ethtool_driver: dict[str, dict[str, str]] = field(default_factory=dict)
+    nvme: dict[str, NvmeState] = field(default_factory=lambda: {"nvme0": NvmeState()})
+
+    @classmethod
+    def for_profile(cls, profile: object | None) -> "NodeSignals":
+        """Healthy defaults for this kind of machine (a Spark when ``None``)."""
+        signals = cls()
+        if profile is None:
+            return signals
+        signals.kernel_release = getattr(profile, "kernel_release", "")
+        signals.cma_total_kb = getattr(profile, "cma_total_kb", 0)
+        signals.cma_free_kb = signals.cma_total_kb
+        signals.driver_version = getattr(profile, "driver_version", "")
+        signals.ctk_version = getattr(profile, "ctk_version", "")
+        total = getattr(profile, "memory_total_bytes", 0)
+        if total:
+            signals.mem_total_kb = total // KIB
+            signals.mem_available_kb = (
+                getattr(profile, "memory_available_bytes", 0) // KIB
+            )
+        return signals
+
+    # -- Reading ---------------------------------------------------------
+
+    def meminfo(self) -> str:
+        swap_total = sum(size for _, size, _ in self.swaps)
+        swap_used = sum(used for _, _, used in self.swaps)
+        rows = {
+            "MemTotal": self.mem_total_kb,
+            "MemFree": self.mem_available_kb // 2,
+            "MemAvailable": self.mem_available_kb,
+            "SwapTotal": swap_total,
+            "SwapFree": swap_total - swap_used,
+            "CmaTotal": self.cma_total_kb,
+            "CmaFree": self.cma_free_kb,
+        }
+        return "".join(f"{k + ':':<16}{v:>10} kB\n" for k, v in rows.items())
+
+    def proc_swaps(self) -> str:
+        head = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+        return head + "".join(
+            f"{name}\t\t\t\tpartition\t{size}\t{used}\t-2\n"
+            for name, size, used in self.swaps
+        )
+
+    def vmstat(self) -> str:
+        return (
+            "nr_free_pages 31000000\n"
+            f"pswpin {self.pswpin}\n"
+            f"pswpout {self.pswpout}\n"
+            "oom_kill 0\n"
+        )
+
+    def journal_text(self) -> str:
+        return "".join(
+            f"[{12345 + i}.000000] {line}\n" for i, line in enumerate(self.journal)
+        )
+
+    def timedatectl(self) -> dict[str, str]:
+        return {
+            "Timezone": "Etc/UTC",
+            "NTP": "yes",
+            "NTPSynchronized": "yes" if self.ntp_synchronized else "no",
+        }
+
+    def uptime_line(self) -> str:
+        days, rest = divmod(self.uptime_seconds, 86400)
+        hours, rest = divmod(rest, 3600)
+        return (
+            f" 10:00:00 up {days} days, {hours}:{rest // 60:02d},  1 user,  "
+            "load average: 0.10, 0.08, 0.05"
+        )
+
+
+# -- The answer table ------------------------------------------------------
+
+_IB = re.compile(r"^/sys/class/infiniband/([^/]+)/ports/1/(.+)$")
+_NVME = re.compile(r"^/sys/class/nvme/(nvme\d+)/(?:hwmon\d*/)?(.+)$")
+_NET_MTU = re.compile(r"^/sys/class/net/([^/]+)/mtu$")
+_OK = 0
+Answer = tuple[int, str, str]
+
+
+def answer(
+    node: "SimulatedNode", parts: list[str], *, privileged: bool = False
+) -> Answer | None:
+    """``(exit code, stdout, stderr)`` for one command, or ``None`` when this
+    table is not what answers it."""
+    signals: NodeSignals = node.signals
+    if not parts:
+        return None
+    verb, args = parts[0], parts[1:]
+    if verb == "uname" and args == ["-r"]:
+        return _OK, signals.kernel_release + "\n", ""
+    if verb == "uptime":
+        if args == ["-s"]:
+            return _OK, "2026-12-04 06:00:00\n", ""
+        if args == ["-p"]:
+            return _OK, f"up {signals.uptime_seconds // 86400} days\n", ""
+        return _OK, signals.uptime_line() + "\n", ""
+    if verb == "journalctl" and "-k" in args:
+        if not signals.journal_readable and not privileged:
+            return (
+                1,
+                "",
+                "No journal files were opened due to insufficient permissions.\n",
+            )
+        return _OK, signals.journal_text() or "-- No entries --\n", ""
+    if verb == "timedatectl" and args[:1] == ["show"]:
+        return _OK, _timedatectl(signals, args[1:]), ""
+    if verb == "nvidia-smi":
+        return _nvidia_smi(signals, args)
+    if verb == "nvidia-ctk":
+        if args == ["--version"]:
+            version = signals.ctk_version
+            return _OK, f"NVIDIA Container Toolkit CLI version {version}\n", ""
+        if args[:2] == ["cdi", "list"]:
+            body = "".join(f"{spec}\n" for spec in signals.cdi_specs)
+            return _OK, f"INFO Found {len(signals.cdi_specs)} CDI devices\n{body}", ""
+        return None
+    if verb == "docker" and args == [
+        "info",
+        "--format",
+        "{{.Driver}} {{.DockerRootDir}}",
+    ]:
+        if not node.docker_running:
+            return 1, "", "Cannot connect to the Docker daemon\n"
+        return _OK, f"{signals.docker_driver} {signals.docker_root}\n", ""
+    if verb == "ethtool" and len(args) == 2 and args[0] in ("-i", "-S"):
+        return _ethtool(signals, args[0], args[1])
+    if verb == "ls" and args == ["/sys/class/infiniband"]:
+        return _OK, "".join(f"{dev}\n" for dev in sorted(signals.ports)), ""
+    if verb == "ls" and args == ["/sys/class/nvme"]:
+        return _OK, "".join(f"{name}\n" for name in sorted(signals.nvme)), ""
+    if verb == "cat" and len(args) == 1:
+        return _cat(node, signals, args[0])
+    return None
+
+
+def _timedatectl(signals: NodeSignals, args: list[str]) -> str:
+    values = signals.timedatectl()
+    wanted = [
+        args[i + 1] for i, a in enumerate(args) if a == "-p" and i + 1 < len(args)
+    ]
+    keys = [k for k in values if not wanted or k in wanted]
+    if "--value" in args:
+        return "".join(f"{values[k]}\n" for k in keys)
+    return "".join(f"{k}={values[k]}\n" for k in keys)
+
+
+def _nvidia_smi(signals: NodeSignals, args: list[str]) -> Answer | None:
+    query = next((a.split("=", 1)[1] for a in args if a.startswith("--query-gpu=")), "")
+    fields = [f for f in query.split(",") if f]
+    known = {
+        "driver_version": signals.driver_version,
+        "persistence_mode": "Enabled" if signals.persistence else "Disabled",
+    }
+    if not fields or any(f not in known for f in fields):
+        return None
+    return _OK, ", ".join(known[f] for f in fields) + "\n", ""
+
+
+def _ethtool(signals: NodeSignals, flag: str, dev: str) -> Answer:
+    if dev not in signals.ports.values():
+        return 71, "", f"Cannot get driver information: No such device ({dev})\n"
+    if flag == "-i":
+        info = {
+            "driver": "mlx5_core",
+            "version": "6.17.0-1021-nvidia",
+            "firmware-version": "28.45.1020 (NVD0000000033)",
+            "bus-info": "0000:01:00.0",
+        } | signals.ethtool_driver.get(dev, {})
+        return _OK, "".join(f"{k}: {v}\n" for k, v in info.items()), ""
+    stats = {"rx_packets": 1_000_000, "tx_packets": 1_000_000, "rx_crc_errors_phy": 0}
+    stats |= signals.ethtool_stats.get(dev, {})
+    body = "".join(f"     {k}: {v}\n" for k, v in stats.items())
+    return _OK, "NIC statistics:\n" + body, ""
+
+
+def _cat(node: "SimulatedNode", signals: NodeSignals, target: str) -> Answer | None:
+    static = {
+        "/proc/meminfo": signals.meminfo,
+        "/proc/swaps": signals.proc_swaps,
+        "/proc/vmstat": signals.vmstat,
+        "/proc/uptime": lambda: (
+            f"{signals.uptime_seconds}.00 {signals.uptime_seconds}.00\n"
+        ),
+    }
+    if target in static:
+        return _OK, static[target](), ""
+    if m := _NET_MTU.match(target):
+        if m.group(1) not in signals.ports.values():
+            return None
+        return _OK, f"{node.mtus.get(m.group(1), 9000)}\n", ""
+    if m := _IB.match(target):
+        return _infiniband(signals, m.group(1), m.group(2))
+    if m := _NVME.match(target):
+        return _nvme(signals, m.group(1), m.group(2))
+    return None
+
+
+def _infiniband(signals: NodeSignals, dev: str, leaf: str) -> Answer | None:
+    if dev not in signals.ports:
+        return 1, "", f"cat: /sys/class/infiniband/{dev}: No such file or directory\n"
+    if leaf == "state":
+        return _OK, signals.port_state.get(dev, "4: ACTIVE") + "\n", ""
+    if leaf == "phys_state":
+        down = signals.port_state.get(dev, "4").startswith(("1", "2"))
+        return _OK, ("3: Disabled\n" if down else "5: LinkUp\n"), ""
+    if leaf == "rate":
+        return _OK, signals.port_rate.get(dev, "200 Gb/sec (2X NDR)") + "\n", ""
+    for folder, table in (
+        ("counters", signals.ib_counters),
+        ("hw_counters", signals.ib_hw_counters),
+    ):
+        if leaf.startswith(folder + "/"):
+            name = leaf.split("/", 1)[1]
+            return _OK, f"{table.get(dev, {}).get(name, 0)}\n", ""
+    return None
+
+
+def _nvme(signals: NodeSignals, name: str, leaf: str) -> Answer | None:
+    drive = signals.nvme.get(name)
+    if drive is None:
+        return 1, "", f"cat: /sys/class/nvme/{name}: No such file or directory\n"
+    table = {
+        "model": f"{drive.model}\n",
+        "firmware_rev": f"{drive.firmware_rev}\n",
+        "state": f"{drive.state}\n",
+        "temp1_input": f"{int(drive.temp_c * 1000)}\n",
+        "temp1_crit": f"{int(drive.crit_c * 1000)}\n",
+        "temp1_alarm": f"{drive.alarm}\n",
+    }
+    return (_OK, table[leaf], "") if leaf in table else None
+
+
+# -- The injectors ---------------------------------------------------------
+
+
+class FaultInjectors:
+    """Mixed into :class:`SimulatedNode`: one method per fault, named for it.
+
+    Every injector changes the answers it names and returns the node.
+    """
+
+    signals: NodeSignals
+    mtus: dict[str, int]
+
+    def _port(self, dev: str | None) -> str:
+        """An RDMA device by name, defaulting to the first port."""
+        return dev or next(iter(self.signals.ports))
+
+    def _netdev(self, dev: str | None) -> str:
+        ports = self.signals.ports
+        return ports.get(self._port(dev), dev or "")
+
+    def with_kernel(self, release: str):
+        self.signals.kernel_release = release
+        return self
+
+    def with_cmdline(self, extra: str):
+        """Append to ``/proc/cmdline`` (``kho=off``, ``psi=0``, ...)."""
+        node: "SimulatedNode" = self  # type: ignore[assignment]
+        path = node.path("/proc/cmdline", "root")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        current = path.read_text().strip() if path.exists() else DEFAULT_CMDLINE
+        path.write_text(f"{current} {extra}\n")
+        return self
+
+    def with_cma_signature(self):
+        """The kernel 7.0 CMA exhaustion: free CMA gone, the allocator
+        complaining in the kernel journal."""
+        self.signals.cma_free_kb = 0
+        self.signals.journal += [
+            "cma: cma_alloc: reserved: alloc failed, req-size: 512 pages, ret: -12",
+            "mlx5_core 0000:01:00.0: mlx5_cmd_check:841:(pid 4242): "
+            "REG_MR failed, status bad resource (0x5)",
+        ]
+        return self
+
+    def with_xid(self, code: int, count: int = 1):
+        self.signals.journal += [
+            f"NVRM: Xid (PCI:0000:0f:00): {code}, pid={4000 + i}, name=python, "
+            "channel 0x00000001"
+            for i in range(count)
+        ]
+        return self
+
+    def with_journal_line(self, line: str):
+        self.signals.journal.append(line)
+        return self
+
+    def with_journal_unreadable(self):
+        self.signals.journal_readable = False
+        return self
+
+    def with_driver(self, version: str):
+        self.signals.driver_version = version
+        return self
+
+    def with_persistence(self, enabled: bool):
+        self.signals.persistence = enabled
+        return self
+
+    def with_toolkit(self, version: str):
+        self.signals.ctk_version = version
+        return self
+
+    def with_cdi(self, specs: list[str]):
+        self.signals.cdi_specs = list(specs)
+        return self
+
+    def with_clock_unsynced(self):
+        self.signals.ntp_synchronized = False
+        return self
+
+    def with_port_down(self, dev: str | None = None):
+        self.signals.port_state[self._port(dev)] = "1: DOWN"
+        return self
+
+    def with_link_rate(self, rate: str, dev: str | None = None):
+        self.signals.port_rate[self._port(dev)] = rate
+        return self
+
+    def with_mtu_mismatch(self, mtu: int = 1500, dev: str | None = None):
+        self.mtus[self._netdev(dev)] = mtu
+        return self
+
+    def with_link_errors(self, counter: str, count: int, dev: str | None = None):
+        """An ethtool statistic (``rx_crc_errors_phy``) at ``count``."""
+        self.signals.ethtool_stats.setdefault(self._netdev(dev), {})[counter] = count
+        return self
+
+    def with_rdma_counter(
+        self, name: str, count: int, dev: str | None = None, *, hw: bool = False
+    ):
+        """A ``counters/`` entry, or a ``hw_counters/`` one with ``hw=True``."""
+        table = self.signals.ib_hw_counters if hw else self.signals.ib_counters
+        table.setdefault(self._port(dev), {})[name] = count
+        return self
+
+    def with_swap(self, size_kb: int, used_kb: int, name: str = "/swap.img"):
+        self.signals.swaps.append((name, size_kb, used_kb))
+        return self
+
+    def with_swap_activity(self, pswpin: int, pswpout: int):
+        self.signals.pswpin, self.signals.pswpout = pswpin, pswpout
+        return self
+
+    def with_docker_storage(self, driver: str, root: str = "/var/lib/docker"):
+        self.signals.docker_driver, self.signals.docker_root = driver, root
+        return self
+
+    def with_nvme(self, name: str = "nvme0", **fields):
+        drive = self.signals.nvme.setdefault(name, NvmeState())
+        for key, value in fields.items():
+            setattr(drive, key, value)
+        return self
+
+    def with_nvme_hot(self, temp_c: float = 78.0, name: str = "nvme0"):
+        return self.with_nvme(name, temp_c=temp_c)
+
+    def with_nvme_failing(self, name: str = "nvme0"):
+        return self.with_nvme(name, state="dead", alarm=1)
+
+    def with_uptime(self, seconds: int):
+        self.signals.uptime_seconds = seconds
+        return self
