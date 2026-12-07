@@ -515,3 +515,62 @@ async def test_a_node_that_reconnects_replaces_its_own_connection(
         assert (await ops(agent_server, again).get_facts()).hostname == "stub-node"
     finally:
         await again.close()
+
+
+# ── Fencing, as the stub mirrors the agent's rules ──────────────────────────
+
+
+async def test_a_node_that_knows_a_newer_epoch_is_refused_before_it_attaches(
+    agent_server, join_agent
+):
+    higher = agent_server.hub.epoch + 1
+    node = await join_agent("fenced", known_epoch=higher, connect=False)
+    with pytest.raises(grpc.aio.AioRpcError) as refused:
+        await node.connect()
+    assert refused.value.code() == grpc.StatusCode.FAILED_PRECONDITION
+    assert "spark-pulse-agent --reset-epoch" in refused.value.details()
+    assert not agent_server.hub.is_connected(node.node_id)
+    assert node.node_id in agent_server.hub.epoch_refusals
+    assert node.epoch == higher
+
+    # Redialling after a refusal keeps the mark; a control plane that has caught
+    # up is welcomed and raises it.
+    agent_server.hub.epoch = higher + 1
+    await node.connect()
+    assert node.epoch == higher + 1
+    assert agent_server.hub.is_connected(node.node_id)
+    # Attaching clears the node from the refused set.
+    assert node.node_id not in agent_server.hub.epoch_refusals
+
+
+async def test_epoch_zero_is_refused_once_an_epoch_is_known(agent_server, join_agent):
+    node = await join_agent("zero")
+    assert node.epoch == agent_server.hub.epoch
+    result = await agent_server.hub.call(
+        node.node_id,
+        pb.Command(command_id="zero-1", epoch=0, get_facts=pb.GetFacts()),
+        timeout=10,
+    )
+    assert result.WhichOneof("outcome") == "failure"
+    assert result.failure.type == "StaleEpochError"
+
+
+async def test_a_hub_epoch_below_one_is_refused():
+    from spark_pulse.agent.hub import AgentHub
+
+    with pytest.raises(ValueError):
+        AgentHub(epoch=0)
+
+
+async def test_a_cancel_carries_the_epoch_and_a_stale_one_is_ignored(
+    agent_server, agent_node
+):
+    hub = agent_server.hub
+    hub.cancel_command(agent_node.node_id, "current")
+    hub._connections[agent_node.node_id].cancel_command("stale", hub.epoch - 1)
+    for _ in range(100):
+        if agent_node.cancels:
+            break
+        await asyncio.sleep(0.05)
+    await asyncio.sleep(0.2)
+    assert agent_node.cancels == ["current"]

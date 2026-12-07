@@ -179,6 +179,172 @@ pub fn default_identity_dir() -> PathBuf {
         .join("agent")
 }
 
+const EPOCH_FILE: &str = "epoch";
+const EPOCH_LOCK: &str = "epoch.lock";
+/// Written by `--reset-epoch`: the explicit permission for a running agent to
+/// lower its in-memory mark. Without it a vanished epoch file is damage, not a
+/// reset, and the agent puts its mark back.
+const EPOCH_RESET: &str = "epoch.reset";
+
+/// The epoch file exists and does not hold a number. A configuration error an
+/// operator has to fix by hand, unlike an I/O error, which may pass.
+#[derive(Debug)]
+pub struct EpochFileCorrupt(pub String);
+
+impl std::fmt::Display for EpochFileCorrupt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for EpochFileCorrupt {}
+
+/// The highest controller epoch this node has seen: 0 when there is no file,
+/// an error when there is one that cannot be read or parsed. Failing closed
+/// matters: treating a damaged file as 0 would quietly re-admit a stale
+/// controller, which is exactly what the file exists to prevent.
+pub fn load_epoch(directory: &Path) -> Result<u64> {
+    let path = directory.join(EPOCH_FILE);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => {
+            return Err(e).with_context(|| {
+                format!(
+                    "reading {}; fix its permissions, or run `spark-pulse-agent --reset-epoch` \
+                     (or delete it) to accept that this node has seen no epoch",
+                    path.display()
+                )
+            })
+        }
+    };
+    text.trim().parse().map_err(|_| {
+        anyhow::Error::new(EpochFileCorrupt(format!(
+            "{} does not hold an epoch number; run `spark-pulse-agent --reset-epoch` \
+             (or delete it) to accept that this node has seen no epoch",
+            path.display()
+        )))
+    })
+}
+
+/// `--reset-epoch`: leave the marker that lets a running agent lower its mark,
+/// then remove the epoch file. Under the lock, marker first, so there is no
+/// moment at which the file is gone and the marker is not.
+pub fn reset_epoch(directory: &Path) -> Result<()> {
+    fs::create_dir_all(directory)?;
+    let lock = open_lock(directory).context("opening the epoch lock")?;
+    lock_exclusive(&lock)?;
+    write_private(&directory.join(EPOCH_RESET), b"")?;
+    remove_epoch_files(directory)?;
+    sync_dir(directory)
+}
+
+/// Consume the reset marker, saying whether there was one. Callers hold the
+/// executor's write lock; the marker is only ever removed here.
+pub fn take_reset_marker(directory: &Path) -> bool {
+    fs::remove_file(directory.join(EPOCH_RESET)).is_ok()
+}
+
+/// Record the high-water mark: staged 0600, made durable, renamed into place.
+///
+/// Held under an exclusive lock on `epoch.lock` across read-check-rename, and
+/// a value that is not above the stored one is never written, so overlapping
+/// processes (a self-update restarting the unit) cannot lower each other's
+/// mark. The only sanctioned way a mark goes down is `--reset-epoch`.
+pub fn store_epoch(directory: &Path, epoch: u64) -> Result<()> {
+    fs::create_dir_all(directory)?;
+    let lock = open_lock(directory).context("opening the epoch lock")?;
+    lock_exclusive(&lock)?;
+    if epoch <= load_epoch(directory)? {
+        return Ok(());
+    }
+    // A name of its own as well, so a crashed writer's staging file is never
+    // mistaken for this one.
+    let staging = directory.join(format!(
+        "{EPOCH_FILE}.tmp.{}.{:08x}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    let written = write_private(&staging, epoch.to_string().as_bytes()).and_then(|()| {
+        fs::rename(&staging, directory.join(EPOCH_FILE)).context("replacing the epoch file")
+    });
+    if written.is_err() {
+        let _ = fs::remove_file(&staging);
+    }
+    written?;
+    sync_dir(directory)
+    // The lock is released when `lock` is dropped.
+}
+
+/// `epoch.lock`, created 0600.
+fn open_lock(directory: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(directory.join(EPOCH_LOCK))
+}
+
+#[cfg(unix)]
+fn lock_exclusive(file: &fs::File) -> Result<()> {
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: `flock` on a descriptor we own; it touches no memory.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(std::io::Error::last_os_error()).context("locking the epoch file");
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn lock_exclusive(_file: &fs::File) -> Result<()> {
+    Ok(())
+}
+
+/// Forget the high-water mark: a new identity starts it again.
+pub fn clear_epoch(directory: &Path) -> Result<()> {
+    // Under the lock, so it cannot land between a writer's check and rename;
+    // a directory that does not exist has nothing to clear. The empty lock
+    // file is left where it is: unlinking a lock others may hold gives two
+    // processes two different locks.
+    let lock = match open_lock(directory) {
+        Ok(lock) => lock,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).context("opening the epoch lock"),
+    };
+    lock_exclusive(&lock)?;
+    remove_epoch_files(directory)?;
+    match fs::remove_file(directory.join(EPOCH_RESET)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).context("removing the reset marker"),
+    }
+}
+
+/// The epoch file and any staging file a writer left behind.
+fn remove_epoch_files(directory: &Path) -> Result<()> {
+    let mut names = vec![EPOCH_FILE.to_string()];
+    if let Ok(entries) = fs::read_dir(directory) {
+        let prefix = format!("{EPOCH_FILE}.tmp.");
+        names.extend(
+            entries
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with(&prefix)),
+        );
+    }
+    for name in names {
+        match fs::remove_file(directory.join(&name)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("removing {name}")),
+        }
+    }
+    Ok(())
+}
+
 struct Paths {
     key: PathBuf,
     cert: PathBuf,
@@ -355,6 +521,11 @@ impl AgentIdentity {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
             }
+        }
+        // The identity is gone first; the epoch is only the mark of the old
+        // one, so failing to clear it is logged rather than undoing that.
+        if let Err(error) = clear_epoch(directory) {
+            tracing::warn!("clearing the stored epoch: {error:#}");
         }
         Ok(())
     }

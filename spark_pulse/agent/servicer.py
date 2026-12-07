@@ -223,10 +223,27 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
             await context.abort(grpc.StatusCode.PERMISSION_DENIED, verdict.reason)
             return
 
+        if hello.known_epoch > self.hub.epoch:
+            # The node has already obeyed a newer control plane than this one:
+            # this one was superseded, or restored from an older state. Refuse
+            # before anything attaches, so there is no flapping and nothing is
+            # queued for a node that would refuse it all.
+            message = (
+                f"this control plane's epoch {self.hub.epoch} is older than "
+                f"the node's {hello.known_epoch}; it was superseded or restored "
+                "from an older state; run `spark-pulse-agent --reset-epoch` on the node, "
+                "which reconnects on its next attempt"
+            )
+            if certified not in self.hub.epoch_refusals:
+                self.hub.epoch_refusals.add(certified)
+                logger.warning("refusing agent %s: %s", certified, message)
+            await context.abort(grpc.StatusCode.FAILED_PRECONDITION, message)
+            return
         connection = AgentConnection(
             certified, agent_version=hello.agent_version, facts=hello.facts
         )
         self.hub.attach(connection)
+        self.hub.epoch_refusals.discard(certified)
         logger.info("agent %s connected", certified)
         reader = asyncio.create_task(
             self._read(request_iterator, connection),

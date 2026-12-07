@@ -14,7 +14,9 @@
 //! the highest this agent has seen is refused *here* — by the process that
 //! owns the Docker daemon — so a command issued by a control plane that has
 //! since been replaced cannot act even if it is still in flight somewhere.
-//! There is no leader election to be on the wrong side of.
+//! There is no leader election to be on the wrong side of. Epoch 0 is "no
+//! epoch" and is refused as well once a mark exists; the mark itself is kept
+//! on disk and only `--reset-epoch` lowers it.
 
 pub mod bounded;
 pub mod cache;
@@ -52,6 +54,11 @@ use crate::proto::{
 /// Python does not know becomes a generic `NodeOperationError`, which is
 /// correct but less useful — so they are the Python names.
 pub const STALE_EPOCH: &str = "StaleEpochError";
+
+/// The epoch could not be written down. Not staleness: the command may be
+/// perfectly current, it is refused because acting on a mark that cannot be
+/// remembered would let a restart forget it.
+pub const EPOCH_PERSIST: &str = "EpochPersistError";
 
 /// A failure with the *name of the exception* the control plane should see.
 ///
@@ -159,7 +166,11 @@ pub struct Executor {
     /// The unix socket the daemon answered on, when it is one: where
     /// Podman's own API is reached for a create (#167).
     socket: Option<std::path::PathBuf>,
-    epoch: AtomicU64,
+    epoch: Arc<AtomicU64>,
+    /// Where the high-water mark is kept so a restart does not forget it, and
+    /// the lock that keeps two writers from landing out of order.
+    epoch_dir: Option<std::path::PathBuf>,
+    epoch_write: Arc<std::sync::Mutex<()>>,
 }
 
 impl Executor {
@@ -175,8 +186,26 @@ impl Executor {
         Self {
             docker: daemon.docker,
             socket: daemon.socket,
-            epoch: AtomicU64::new(0),
+            epoch: Arc::new(AtomicU64::new(0)),
+            epoch_dir: None,
+            epoch_write: Arc::new(std::sync::Mutex::new(())),
         }
+    }
+
+    /// Keep the epoch high-water mark in `directory` (the identity's), and
+    /// start from whatever it already holds. Without this a restarted agent
+    /// forgets which control plane replaced the last one, and a stale
+    /// controller's commands are accepted again.
+    ///
+    /// Fails closed: a file that exists but cannot be read or parsed is an
+    /// error, never 0.
+    pub fn with_epoch_dir(mut self, directory: &std::path::Path) -> anyhow::Result<Self> {
+        let stored = crate::identity::load_epoch(directory)?;
+        // A reset done while the agent was stopped is already in the file.
+        crate::identity::take_reset_marker(directory);
+        self.epoch = Arc::new(AtomicU64::new(stored));
+        self.epoch_dir = Some(directory.to_path_buf());
+        Ok(self)
     }
 
     /// How a container is created on this node: through Podman's own API
@@ -201,9 +230,109 @@ impl Executor {
         self.epoch.load(Ordering::SeqCst)
     }
 
+    /// Where the high-water mark is kept, when it is.
+    pub fn epoch_dir(&self) -> Option<&std::path::Path> {
+        self.epoch_dir.as_deref()
+    }
+
+    /// Re-read the epoch file before a dial. This is the one sanctioned way
+    /// the in-memory mark goes down: `--reset-epoch` removes the file and
+    /// leaves an `epoch.reset` marker, and only with that marker does the next
+    /// attempt lower the mark. A missing file without it is damage: the mark is
+    /// kept and written back. A file that cannot be read leaves the mark alone.
+    pub async fn reload_epoch(&self) {
+        let Some(directory) = self.epoch_dir.clone() else {
+            return;
+        };
+        let mark = Arc::clone(&self.epoch);
+        let lock = Arc::clone(&self.epoch_write);
+        let reread = tokio::task::spawn_blocking(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let reset = crate::identity::take_reset_marker(&directory);
+            let stored = match crate::identity::load_epoch(&directory) {
+                Ok(stored) => stored,
+                Err(error) => {
+                    tracing::warn!("re-reading the stored epoch: {error:#}");
+                    return;
+                }
+            };
+            let held = mark.load(Ordering::SeqCst);
+            if reset {
+                mark.store(stored, Ordering::SeqCst);
+                tracing::warn!(
+                    "--reset-epoch: the epoch mark is now {stored} (was {held} in memory)"
+                );
+            } else if stored < held {
+                // Raised by another process we take over; lowered or removed by
+                // nobody who said so. Keep what was obeyed, and put it back.
+                tracing::error!(
+                    "the epoch file says {stored} but {held} was obeyed and no reset was \
+                     asked for; keeping {held} and writing it back"
+                );
+                if let Err(error) = crate::identity::store_epoch(&directory, held) {
+                    tracing::error!("writing the epoch back: {error:#}");
+                }
+            } else {
+                mark.fetch_max(stored, Ordering::SeqCst);
+            }
+        })
+        .await;
+        if let Err(error) = reread {
+            tracing::warn!("re-reading the stored epoch did not finish: {error}");
+        }
+    }
+
     /// Record a controller epoch, keeping the highest.
-    pub fn note_epoch(&self, epoch: u64) {
-        self.epoch.fetch_max(epoch, Ordering::SeqCst);
+    ///
+    /// Persist, then publish: the file is written first and the in-memory
+    /// mark raised only once it is durable, so a mark that was acted on is a
+    /// mark that survives a restart. The write is an fsync, so it runs on the
+    /// blocking pool rather than on an async worker.
+    pub async fn note_epoch(&self, epoch: u64) -> Result<(), String> {
+        if epoch <= self.epoch() {
+            return Ok(());
+        }
+        let mark = Arc::clone(&self.epoch);
+        let lock = Arc::clone(&self.epoch_write);
+        let directory = self.epoch_dir.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if epoch <= mark.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            if let Some(directory) = directory {
+                crate::identity::store_epoch(&directory, epoch)
+                    .map_err(|error| format!("{error:#}"))?;
+            }
+            mark.fetch_max(epoch, Ordering::SeqCst);
+            Ok(())
+        })
+        .await;
+        match outcome {
+            Ok(result) => result,
+            Err(error) => Err(format!("the epoch write did not finish: {error}")),
+        }
+    }
+
+    /// Whether a command epoch is older than the one on record. Epoch 0 is
+    /// "no epoch", which only a node that has seen none accepts.
+    pub fn is_stale(&self, epoch: u64) -> bool {
+        epoch < self.epoch()
+    }
+
+    /// A `Welcome` from a control plane older than one already seen ends the
+    /// session; the high-water mark is kept.
+    pub async fn accept_welcome(&self, epoch: u64) -> Result<(), String> {
+        if self.is_stale(epoch) {
+            return Err(format!(
+                "{STALE_EPOCH}: welcome epoch {epoch} is older than {}; a newer \
+                 control plane has taken over",
+                self.epoch()
+            ));
+        }
+        self.note_epoch(epoch).await.map_err(|error| {
+            format!("{EPOCH_PERSIST}: cannot persist welcome epoch {epoch}: {error}")
+        })
     }
 
     /// What the daemon on the agent's socket is: its version, and which
@@ -279,7 +408,7 @@ impl Executor {
         let Some(op) = command.op else {
             return failure(id, "ValueError", "command carries no op");
         };
-        if command.epoch != 0 && command.epoch < self.epoch() {
+        if self.is_stale(command.epoch) {
             return failure(
                 id,
                 STALE_EPOCH,
@@ -291,7 +420,15 @@ impl Executor {
                 ),
             );
         }
-        self.note_epoch(command.epoch);
+        if let Err(error) = self.note_epoch(command.epoch).await {
+            // Acting on an epoch that cannot be remembered would let a restart
+            // forget it, so the command is refused instead.
+            return failure(
+                id,
+                EPOCH_PERSIST,
+                format!("cannot persist command epoch {}: {error}", command.epoch),
+            );
+        }
         self.dispatch(id, op, context).await
     }
 

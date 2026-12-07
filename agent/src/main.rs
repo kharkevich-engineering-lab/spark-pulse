@@ -47,8 +47,12 @@ use spark_pulse_agent::{enroll, executor, identity, session};
 )]
 struct Args {
     /// The control plane's session listener (mTLS).
-    #[arg(long, value_name = "HOST:PORT")]
-    control: String,
+    #[arg(
+        long,
+        value_name = "HOST:PORT",
+        required_unless_present_any = ["reset_epoch", "enroll_only"]
+    )]
+    control: Option<String>,
 
     /// The control plane's enrolment listener; required to enrol.
     #[arg(long, value_name = "HOST:PORT", default_value = "")]
@@ -84,6 +88,12 @@ struct Args {
     #[arg(long)]
     rotate: bool,
 
+    /// Forget the highest control-plane epoch this node has seen, leaving the
+    /// identity alone, and exit. The recovery when a control plane was
+    /// restored from an older state and the node refuses it.
+    #[arg(long)]
+    reset_epoch: bool,
+
     /// Enrol, write the identity out, and exit without running. What an
     /// installer does: the token is spent while the installer is still
     /// watching, and the unit it then starts carries no token at all.
@@ -94,6 +104,20 @@ struct Args {
     #[arg(long)]
     verbose: bool,
 }
+
+/// Something an operator has to fix by hand, which a restart cannot. Exits 2,
+/// the status the unit's `RestartPreventExitStatus` names, so systemd does not
+/// loop on it.
+#[derive(Debug)]
+struct ConfigError(String);
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ConfigError {}
 
 fn main() -> ExitCode {
     let args = Args::parse();
@@ -129,6 +153,9 @@ fn main() -> ExitCode {
             // failed install wants "the trust bundle does not match the pin"
             // and the call that produced it, not just the innermost io error.
             eprintln!("spark-pulse-agent: {error:#}");
+            if error.downcast_ref::<ConfigError>().is_some() {
+                return ExitCode::from(2);
+            }
             ExitCode::FAILURE
         }
     }
@@ -153,6 +180,11 @@ async fn run(args: Args) -> Result<()> {
         .dir
         .clone()
         .unwrap_or_else(identity::default_identity_dir);
+    if args.reset_epoch {
+        identity::reset_epoch(&directory).context("removing the epoch file")?;
+        println!("epoch reset in {}", directory.display());
+        return Ok(());
+    }
     let token = read_token(&args)?;
 
     if args.rotate {
@@ -164,6 +196,14 @@ async fn run(args: Args) -> Result<()> {
             );
         }
         identity::AgentIdentity::destroy(&directory)?;
+        // `destroy` only logs a failure to clear the epoch; here it is said
+        // out loud, and without a token nothing else will enrol over it.
+        if let Err(error) = identity::clear_epoch(&directory) {
+            tracing::error!("--rotate could not remove the epoch file: {error:#}");
+            if token.is_empty() {
+                bail!("--rotate could not remove the epoch file: {error:#}");
+            }
+        }
     }
 
     let existing = identity::AgentIdentity::load(&directory)?;
@@ -222,9 +262,27 @@ async fn run(args: Args) -> Result<()> {
         return Ok(());
     }
 
-    let executor = Arc::new(executor::Executor::connect().await);
-    let agent = session::Agent::new(identity, args.control.clone(), executor);
-    tracing::info!(node = %agent.node_id(), control = %args.control, "agent starting");
+    // `required_unless_present_any` makes this unreachable without --control;
+    // it is `Option` only because --reset-epoch and --enroll-only need none.
+    let Some(control) = args.control.clone() else {
+        return Err(ConfigError("--control is required to run the agent".into()).into());
+    };
+    let executor = Arc::new(
+        executor::Executor::connect()
+            .await
+            .with_epoch_dir(&directory)
+            .map_err(|error| {
+                // Exit 2 only for a file that is there and does not parse; an
+                // I/O error may pass, so systemd is allowed to retry it.
+                if error.downcast_ref::<identity::EpochFileCorrupt>().is_some() {
+                    anyhow::Error::new(ConfigError(format!("{error:#}")))
+                } else {
+                    error
+                }
+            })?,
+    );
+    let agent = session::Agent::new(identity, control.clone(), executor);
+    tracing::info!(node = %agent.node_id(), control = %control, "agent starting");
 
     // SIGTERM is what systemd sends on `stop` and on a restart during an
     // upgrade, so it is handled rather than left to kill the process: an agent
