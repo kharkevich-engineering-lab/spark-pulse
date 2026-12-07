@@ -423,6 +423,25 @@
     "unreadable": "The node's agent did not answer.",
     "volatileCaption": "Read from the node's /proc and held in the control plane's memory only. Restarting Spark Pulse loses this window."
   },
+  "nodeEvents": {
+    "heading": "Events",
+    "reading": "Reading the node's events…",
+    "none": "No events reported.",
+    "notReachable": "Not reachable",
+    "storedBefore": "These were stored before the node stopped answering.",
+    "time": "Time",
+    "kind": "Kind",
+    "where": "Container",
+    "detail": "Detail",
+    "gap": "Events were missed here.",
+    "gap_overflow": "Events were missed here: the ring filled before they were read.",
+    "gap_source_restart": "Events were missed here: the helper restarted and its ring was lost.",
+    "gap_agent_restart": "Events may have been missed here: the node's agent restarted.",
+    "older": "Show older",
+    "storeFailed": "The node answered but its events could not be stored. They are asked for again on the next poll.",
+    "notRead": "This node's events have not been read yet.",
+    "agentOld": "This node's agent is too old to report host events; update it."
+  },
   "customFiles": {
     "files": "Files",
     "noFiles": "No files",

@@ -37,6 +37,83 @@ logger = logging.getLogger(__name__)
 
 GIB = 1024**3
 
+#: Which path did the writes (``MemoryCompaction.via``, #259).
+VIA_HELPER = "helper"
+VIA_SUDO = "sudo"
+VIA_NONE = "none"
+#: The helper took the request and never answered: the write may have happened.
+VIA_UNKNOWN = "unknown"
+
+#: What an operator does when neither path is there. The helper is the way
+#: forward; the sudo drop-in is what older installs have (kept until #301).
+NO_PATH_REMEDY = (
+    "neither the privileged helper nor the sudo rule is available on this "
+    "node; the node's doctor has a helper finding and installs it"
+)
+
+
+def via_of(result: Any) -> str:
+    """The path a compaction answer names. An agent older than the field says
+    nothing, and could only ever have used sudo."""
+    said = getattr(result, "via", "")
+    if said:
+        return said
+    # Empty is an agent older than the field, which could only have used sudo,
+    # and only when something was written; a new agent never sends it empty.
+    written = getattr(result, "dropped_caches", False) or getattr(
+        result, "compacted", False
+    )
+    return VIA_SUDO if written else VIA_NONE
+
+
+#: How a path reads in a sentence.
+_PATH_WORDS = {
+    VIA_HELPER: "the helper",
+    VIA_SUDO: "the sudo rule",
+    VIA_NONE: "no path",
+    VIA_UNKNOWN: "an unconfirmed path",
+}
+
+
+def path_name(result: Any) -> str:
+    return _PATH_WORDS.get(via_of(result), via_of(result))
+
+
+def what_was_done(result: Any, compact_asked: bool) -> str:
+    """What the answer says happened, from what it says was written.
+
+    Built from ``dropped_caches`` and ``compacted`` and never from what was
+    asked: a launch that asked for both and got one says one.
+    """
+    done = []
+    if _dropped(result):
+        done.append("dropped the page cache")
+    if compact_asked and getattr(result, "compacted", False):
+        done.append("compacted")
+    return " and ".join(done)
+
+
+def _dropped(result: Any) -> bool:
+    """Whether the answer says the page cache was dropped. One default for
+    every reader: an answer that does not say it did not."""
+    return bool(getattr(result, "dropped_caches", False))
+
+
+def could_not_drop_caches(result: Any) -> str | None:
+    """Why the page cache was not dropped, in a clause; ``None`` when it was.
+
+    The memory gate's event says this when it asked for the cache to be
+    dropped and it was not, so a launch that proceeds without the drop says so.
+    """
+    if _dropped(result):
+        return None
+    if via_of(result) == VIA_UNKNOWN:
+        return "the helper did not answer in time, so the page cache may or may not have been dropped"
+    detail = (getattr(result, "detail", "") or "").strip()
+    if "sudo rule missing" in detail:
+        return f"could not drop the page cache: {NO_PATH_REMEDY}"
+    return "could not drop the page cache" + (f" ({detail})" if detail else "")
+
 
 def _gib(value: int) -> str:
     return f"{value / GIB:.1f} GiB"
@@ -66,6 +143,7 @@ def describe(label: str, result: Any) -> tuple[str, dict[str, Any]]:
         "compacted": bool(result.compacted),
         "dropped_caches": bool(result.dropped_caches),
         "detail": result.detail,
+        "via": via_of(result),
     }
     if before:
         meta["before_contiguous_bytes"] = before["contiguous_bytes"]
@@ -77,8 +155,7 @@ def describe(label: str, result: Any) -> tuple[str, dict[str, Any]]:
     detail = (result.detail or "").strip()
     if "sudo rule missing" in detail:
         return (
-            f"{label}: memory was not compacted; the agent's sudoers rule is "
-            "missing, reinstall the agent",
+            f"{label}: memory was not compacted; {NO_PATH_REMEDY}",
             meta,
         )
     if "no new privileges" in detail or "is owned by uid 65534" in detail:
@@ -91,16 +168,24 @@ def describe(label: str, result: Any) -> tuple[str, dict[str, Any]]:
             "`spark-pulse install` (`--user` for a user service)",
             meta,
         )
+    if via_of(result) == VIA_UNKNOWN:
+        return (
+            f"{label}: memory compaction was not confirmed; the helper did not "
+            "answer in time and the write may have happened",
+            meta,
+        )
     if not result.compacted:
         suffix = f" ({detail})" if detail else ""
         return f"{label}: memory was not compacted{suffix}", meta
+    via = f" (via {path_name(result)})"
     if before and after:
         return (
             f"{label}: {_gib(before['contiguous_bytes'])} → "
-            f"{_gib(after['contiguous_bytes'])} free in blocks of 2 MiB or more",
+            f"{_gib(after['contiguous_bytes'])} free in blocks of 2 MiB or more"
+            f"{via}",
             meta,
         )
-    return f"{label}: memory compacted", meta
+    return f"{label}: memory compacted{via}", meta
 
 
 def compact_nodes(

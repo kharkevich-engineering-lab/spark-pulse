@@ -423,6 +423,25 @@
     "unreadable": "L'agent du nœud n'a pas répondu.",
     "volatileCaption": "Lu dans le /proc du nœud et gardé uniquement en mémoire du plan de contrôle. Redémarrer Spark Pulse perd cette fenêtre."
   },
+  "nodeEvents": {
+    "heading": "Événements",
+    "reading": "Lecture des événements du nœud…",
+    "none": "Aucun événement signalé.",
+    "notReachable": "Injoignable",
+    "storedBefore": "Ceux-ci ont été enregistrés avant que le nœud cesse de répondre.",
+    "time": "Heure",
+    "kind": "Type",
+    "where": "Conteneur",
+    "detail": "Détail",
+    "gap": "Des événements ont été manqués ici.",
+    "gap_overflow": "Des événements ont été manqués ici : l'anneau s'est rempli avant leur lecture.",
+    "gap_source_restart": "Des événements ont été manqués ici : l'assistant a redémarré et son anneau a été perdu.",
+    "gap_agent_restart": "Des événements ont peut-être été manqués ici : l'agent du nœud a redémarré.",
+    "older": "Afficher les plus anciens",
+    "storeFailed": "Le nœud a répondu mais ses événements n'ont pas pu être enregistrés. Ils sont redemandés à la prochaine interrogation.",
+    "notRead": "Les événements de ce nœud n'ont pas encore été lus.",
+    "agentOld": "L'agent de ce nœud est trop ancien pour signaler les événements de l'hôte ; mettez-le à jour."
+  },
   "customFiles": {
     "files": "Fichiers",
     "noFiles": "Aucun fichier",

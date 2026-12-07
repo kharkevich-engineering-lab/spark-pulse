@@ -133,7 +133,7 @@ class Failure(_message.Message):
     def __init__(self, kind: _Optional[_Union[FailureKind, str]] = ..., detail: _Optional[str] = ...) -> None: ...
 
 class HostEvent(_message.Message):
-    __slots__ = ("time_unix_ms", "source", "kind", "severity", "pid", "comm", "container_id", "cgroup_id", "detail")
+    __slots__ = ("time_unix_ms", "source", "kind", "severity", "pid", "comm", "container_id", "cgroup_id", "detail", "seq")
     class DetailEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -150,6 +150,7 @@ class HostEvent(_message.Message):
     CONTAINER_ID_FIELD_NUMBER: _ClassVar[int]
     CGROUP_ID_FIELD_NUMBER: _ClassVar[int]
     DETAIL_FIELD_NUMBER: _ClassVar[int]
+    SEQ_FIELD_NUMBER: _ClassVar[int]
     time_unix_ms: int
     source: str
     kind: str
@@ -159,7 +160,8 @@ class HostEvent(_message.Message):
     container_id: str
     cgroup_id: int
     detail: _containers.ScalarMap[str, str]
-    def __init__(self, time_unix_ms: _Optional[int] = ..., source: _Optional[str] = ..., kind: _Optional[str] = ..., severity: _Optional[int] = ..., pid: _Optional[int] = ..., comm: _Optional[str] = ..., container_id: _Optional[str] = ..., cgroup_id: _Optional[int] = ..., detail: _Optional[_Mapping[str, str]] = ...) -> None: ...
+    seq: int
+    def __init__(self, time_unix_ms: _Optional[int] = ..., source: _Optional[str] = ..., kind: _Optional[str] = ..., severity: _Optional[int] = ..., pid: _Optional[int] = ..., comm: _Optional[str] = ..., container_id: _Optional[str] = ..., cgroup_id: _Optional[int] = ..., detail: _Optional[_Mapping[str, str]] = ..., seq: _Optional[int] = ...) -> None: ...
 
 class PollEvents(_message.Message):
     __slots__ = ("after_cursor", "max")

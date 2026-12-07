@@ -40,7 +40,7 @@ from typing import Any, Callable
 
 from spark_pulse import tools
 from spark_pulse.tools import memory_budget, placement
-from spark_pulse.tools.backends.docker import state
+from spark_pulse.tools.backends.docker import compaction, state
 from spark_pulse.tools.events import EventType
 
 logger = logging.getLogger(__name__)
@@ -205,8 +205,14 @@ def wait_for_room(
                 dropped = True
                 busy = bool(tenants)
                 try:
-                    services(address).compact_memory(True, not busy)
-                    what = "dropped the page cache" + ("" if busy else " and compacted")
+                    result = services(address).compact_memory(True, not busy)
+                    why = compaction.could_not_drop_caches(result)
+                    done = compaction.what_was_done(result, not busy)
+                    what = why or (
+                        f"{done} (via {compaction.path_name(result)})"
+                        if done
+                        else "could not tell what was written"
+                    )
                 except Exception as exc:  # noqa: BLE001 — best effort
                     logger.debug("drop caches on %s failed: %s", label, exc)
                     what = "could not drop the page cache"

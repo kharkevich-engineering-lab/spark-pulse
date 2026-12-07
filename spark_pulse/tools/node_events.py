@@ -1,0 +1,1085 @@
+"""Node events: a durable timeline of what the host reported (#254).
+
+Counters (:mod:`host_signals`) say that something happened; an incident needs
+to know what, when and to which process. One pipe carries GPU Xid errors, OOM
+kills, reclaim stalls and RDMA registration failures, with a container where
+one exists, and this module is its control-plane end: the cursor, the store,
+the sampler and the read.
+
+The agent is the other half. Its ring (``agent/src/executor/host_events.rs``)
+stamps **one ``seq`` and one ``boot_epoch`` on every event, whatever its
+source**, so this side holds one cursor per node and neither a helper restart
+nor a sensor restart can move it. The protocol is request/response, so the
+control plane polls with that cursor.
+
+Load-bearing rules:
+
+* **Stored once, by the source's identity.** Every event carries its source's
+  own name, epoch and position (the helper's epoch and its own position, for
+  the helper) end to end. The agent's ``seq`` restarts with the agent; the
+  source's identity does not, so an agent restart that reads the helper's ring
+  again stores nothing twice. What was seen is remembered as a **high-water
+  mark** per ``(node, origin, origin_epoch)`` (:class:`NodeEventMark`), not
+  inferred from the rows, because retention deletes rows and a deleted row
+  must not let its event back in. A source that gives no position (an older
+  helper) is matched on ``(origin, kind, time, pid)`` after an agent restart. The cursor is written in the same transaction as the
+  rows it covers, so polling twice, or a restart between a poll and the next,
+  repeats nothing and drops nothing. A write that fails advances nothing: the
+  next poll asks for the same events again.
+* **An epoch change is not an error.** The cursor names the epoch it was taken
+  under; the agent answers a cursor from another epoch from its oldest event.
+* **A gap is a row, and it has a reason.** A source that lost events (the
+  helper restarted, or its ring wrapped past the agent's position) says so as
+  an **event of its own** in the agent's ring: it has its own ``seq``, is
+  delivered and acknowledged like any other, so a gap-only answer moves the
+  cursor, a failed store reads it again, and two losses are two rows. This side
+  adds the two the agent cannot see itself: the agent's own ring dropping
+  events before they were read, and the agent moving to a new ``boot_epoch``
+  while this side held a position in the old one. A row's ``detail.reason`` is
+  ``overflow``, ``source_restart`` or ``agent_restart``; the page says events
+  were missed rather than hiding it.
+* **Unreachable is not empty.** A node that cannot be asked stores nothing,
+  and the read says ``reachable: false`` with the reason, so the page can say
+  "not reachable" instead of "no events".
+* **Recording never fails the poll,** and retention is the deployment event
+  log's: at most :data:`MAX_PER_NODE` rows per node, nothing older than
+  :data:`RETENTION_DAYS`, both applied on write.
+
+Doctor history (#272) is a separate table; the node page merges the two lists
+when it wants one timeline.
+
+Real-only, like :mod:`event_log`: a table and a thread that reaches every node
+through the agent switch, the same code in both modes.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, wait
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy import (
+    BigInteger,
+    Float,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    delete,
+    func,
+    select,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from spark_pulse import tools
+from spark_pulse.db import Base, session_scope
+from spark_pulse.tools import host_signals
+
+logger = logging.getLogger(__name__)
+
+#: Rows kept per node, oldest dropped first.
+MAX_PER_NODE = 1000
+
+#: How long a row is kept, whatever the count.
+RETENTION_DAYS = 30
+
+#: Sweep cadence, per process (the deployment log's reasoning applies).
+AGE_SWEEP_INTERVAL = 300.0
+
+DEFAULT_LIMIT = 200
+MAX_LIMIT = 1000
+
+#: The cadence of host signals (#253): the same loop interval.
+POLL_INTERVAL_SECONDS = host_signals.SAMPLE_INTERVAL_SECONDS
+
+#: Pages one poll drains, so a flood cannot hold a tick for ever.
+MAX_PAGES = 5
+PAGE = 200
+
+#: An agent that does not know the op is asked again once a minute.
+OLD_AGENT_BACKOFF_SECONDS = 60.0
+
+#: The kind of the row that says events were missed.
+GAP_KIND = "gap"
+
+#: Why a gap row exists (``detail.reason``).
+REASON_OVERFLOW = "overflow"
+REASON_SOURCE_RESTART = "source_restart"
+REASON_AGENT_RESTART = "agent_restart"
+
+REASON_UNREACHABLE = "unreachable"
+REASON_AGENT_OLD = "agent_old"
+REASON_NO_POLL = "no_poll"
+REASON_STORE_FAILED = "store_failed"
+
+#: Nodes removed while a poll of them may be in flight: a write for one is
+#: dropped, so a removed node's timeline is not resurrected by a late answer.
+#: A node seen in the registry again is let back in.
+#: Node id -> the forget generation that removed it. ``_write_lock`` makes the
+#: check-and-write of :func:`record` and the delete of :func:`forget` one
+#: step each, so neither can interleave with the other.
+_forgotten: dict[str, int] = {}
+_forget_generation = 0
+_write_lock = threading.RLock()
+
+_sweep_lock = threading.Lock()
+_last_sweep = 0.0
+
+
+def _now() -> float:
+    """The clock, as a module hook so a test moves it without touching ``time``."""
+    return time.time()
+
+
+class NodeEventRow(Base):
+    """One event the node reported, or a marker that some were missed.
+
+    ``id`` is the arrival order, which is the timeline and what the read pages
+    by: two events in the same millisecond have no ties. An event is unique on
+    its **source's** identity ``(node_id, origin, origin_epoch, origin_seq)``,
+    which an agent restart does not change. A gap the agent recorded carries
+    the identity of the loss (origin ``helper:gap``, the position it happened
+    at); one this side records has none (``NULL``s do not collide).
+    ``boot_epoch`` and ``seq`` are the agent's own position, kept for reading.
+    ``run_id`` is a cache of the container's run, filled only once it is known:
+    empty means "not resolved", never "no run" (the read resolves it).
+    """
+
+    __tablename__ = "node_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "node_id",
+            "origin",
+            "origin_epoch",
+            "origin_seq",
+            name="uq_node_events_origin",
+        ),
+        Index("ix_node_events_node_id_id", "node_id", "id"),
+        # SQLite would otherwise reuse the id of the newest deleted row, and a
+        # reader holding a ``before_id`` cursor or a list keyed by id would
+        # see a new event as an old one.
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
+    # No index of its own: ``ix_node_events_node_id_id`` leads with it.
+    node_id: Mapped[str] = mapped_column(String(128))
+    boot_epoch: Mapped[int] = mapped_column(BigInteger, default=0)
+    seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    #: The source the agent read it from (``helper``) and that source's own
+    #: epoch and position.
+    origin: Mapped[str] = mapped_column(String(32), default="")
+    origin_epoch: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    origin_seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    #: ``gpu.xid`` and the like: a short stable string, never a sentence.
+    kind: Mapped[str] = mapped_column(String(64), default="", index=True)
+    #: A label (``sensor`` or ``helper``); never part of a key.
+    source: Mapped[str] = mapped_column(String(32), default="")
+    severity: Mapped[int] = mapped_column(Integer, default=0)
+    pid: Mapped[int] = mapped_column(Integer, default=0)
+    comm: Mapped[str] = mapped_column(String(64), default="")
+    container_id: Mapped[str] = mapped_column(String(128), default="")
+    #: The run that container belongs to, when this control plane started it.
+    run_id: Mapped[str] = mapped_column(String(128), default="")
+    cgroup_id: Mapped[int] = mapped_column(BigInteger, default=0)
+    #: ``HostEvent.detail`` as JSON.
+    detail: Mapped[str] = mapped_column(Text, default="{}")
+    #: The event's own time, epoch milliseconds (what the page renders).
+    time_unix_ms: Mapped[int] = mapped_column(BigInteger, default=0)
+    #: When this control plane stored it, epoch seconds (what retention reads).
+    recorded_at: Mapped[float] = mapped_column(Float, default=0.0, index=True)
+
+
+class ContainerRunRow(Base):
+    """Which run a container was created for, written when it is created.
+
+    The docker lifecycle learns each rank's container id at create; this keeps
+    it, so an event about a container that has since been removed (an
+    OOM-killed engine, a finished run) still links to its run. The live
+    container listing is only a fallback for containers made before this
+    existed or by something else. Keyed by the 12-character id the events and
+    ``docker ps`` use.
+    """
+
+    __tablename__ = "container_runs"
+
+    container_id: Mapped[str] = mapped_column(String(12), primary_key=True)
+    deployment_id: Mapped[str] = mapped_column(String(128), index=True)
+    recorded_at: Mapped[float] = mapped_column(Float, default=0.0, index=True)
+
+
+def note_container(container_id: str, deployment_id: str) -> None:
+    """Remember that this container belongs to this run. Never raises: a note
+    that cannot be written must not fail a deploy."""
+    short = (container_id or "")[:12]
+    if not short or not deployment_id:
+        return
+    try:
+        with session_scope() as db:
+            row = db.get(ContainerRunRow, short)
+            if row is None:
+                db.add(
+                    ContainerRunRow(
+                        container_id=short,
+                        deployment_id=deployment_id,
+                        recorded_at=_now(),
+                    )
+                )
+            else:
+                row.deployment_id = deployment_id
+                row.recorded_at = _now()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("could not note the run of container %s: %s", short, exc)
+
+
+def runs_of(container_ids: Any) -> dict[str, str]:
+    """Run id by 12-character container id, for the ones this control plane
+    created. Empty on any failure."""
+    wanted = {c[:12] for c in container_ids if c}
+    if not wanted:
+        return {}
+    try:
+        with session_scope() as db:
+            rows = db.execute(
+                select(ContainerRunRow).where(ContainerRunRow.container_id.in_(wanted))
+            ).scalars()
+            return {r.container_id: r.deployment_id for r in rows}
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("could not read container runs: %s", exc)
+        return {}
+
+
+class NodeEventCursor(Base):
+    """Where each node's ring was last read to."""
+
+    __tablename__ = "node_event_cursors"
+
+    node_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    boot_epoch: Mapped[int] = mapped_column(BigInteger, default=0)
+    seq: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
+class NodeEventMark(Base):
+    """The highest source position stored for one source of one node.
+
+    Kept apart from the rows so that trimming the timeline never reopens the
+    door to an event already seen: an agent restart that reads the helper's
+    ring again is skipped at or below this, whether or not its row survives.
+    """
+
+    __tablename__ = "node_event_marks"
+
+    node_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    origin: Mapped[str] = mapped_column(String(32), primary_key=True)
+    origin_epoch: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    max_seq: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
+#: Source epochs remembered per node and origin; older ones are dropped.
+MARK_EPOCHS_KEPT = 8
+
+
+def cursor_of(node_id: str) -> tuple[int, int]:
+    """``(boot_epoch, seq)`` this node was last read to; ``(0, 0)`` for none."""
+    try:
+        with session_scope() as db:
+            row = db.get(NodeEventCursor, node_id)
+            return (int(row.boot_epoch), int(row.seq)) if row else (0, 0)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("could not read the event cursor of %s: %s", node_id, exc)
+        return (0, 0)
+
+
+def _row_of(node_id: str, stamped: Any, run_id: str, now: float) -> NodeEventRow:
+    event = stamped.event
+    return NodeEventRow(
+        node_id=node_id,
+        seq=int(stamped.seq),
+        origin=stamped.source[:32],
+        origin_epoch=int(stamped.source_epoch) if stamped.source_seq else None,
+        origin_seq=int(stamped.source_seq) or None,
+        kind=event.kind[:64],
+        source=event.source[:32],
+        severity=int(event.severity),
+        pid=int(event.pid),
+        comm=event.comm[:64],
+        container_id=event.container_id[:128],
+        run_id=run_id,
+        cgroup_id=int(event.cgroup_id),
+        detail=json.dumps(dict(event.detail), sort_keys=True),
+        time_unix_ms=int(event.time_unix_ms),
+        recorded_at=now,
+    )
+
+
+def _gap_row(node_id: str, boot_epoch: int, reason: str, now: float) -> NodeEventRow:
+    return NodeEventRow(
+        node_id=node_id,
+        boot_epoch=boot_epoch,
+        seq=None,
+        kind=GAP_KIND,
+        source="agent",
+        detail=json.dumps({"reason": reason}),
+        time_unix_ms=int(now * 1000),
+        recorded_at=now,
+    )
+
+
+#: What :func:`record` returns for an answer dropped because its node was
+#: removed: neither rows written nor a failed store.
+FORGOTTEN = -2
+
+
+def record(node_id: str, answer: Any, owners: dict[str, str] | None = None) -> int:
+    """Store one ``HostEvents`` answer and move the cursor. Returns the number
+    of rows written, or ``-1`` when the write failed (and nothing moved).
+
+    Never raises: a timeline that cannot be written must not become a poll that
+    cannot be made. ``owners`` maps a container id (any prefix length up to 12)
+    to the run that container belongs to.
+    """
+    owners = owners or {}
+    now = _now()
+    with _write_lock:
+        if node_id in _forgotten:
+            return FORGOTTEN  # removed while this answer was on its way
+        written = _store(node_id, answer, owners, now)
+    if written < 0:
+        return -1
+    try:
+        trim(node_id)
+        sweep_if_due()
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("could not apply node event retention for %s: %s", node_id, exc)
+    return written
+
+
+def _store(node_id: str, answer: Any, owners: dict[str, str], now: float) -> int:
+    try:
+        with session_scope() as db:
+            cursor = db.get(NodeEventCursor, node_id)
+            held_epoch = int(cursor.boot_epoch) if cursor else 0
+            held_seq = int(cursor.seq) if cursor else 0
+            written = 0
+            # An answer from another epoch is a new ring: its seqs start over.
+            same_epoch = held_epoch == int(answer.boot_epoch)
+            # Moving to a new agent epoch from one this side held (whatever the
+            # position, a cursor of 0 included: the old ring may have held
+            # events that were never read).
+            restarted = held_epoch != 0 and not same_epoch
+            # The agent's own ring dropping events, or the agent itself having
+            # restarted: the two losses only this side can see. A source's own
+            # loss arrives as an event.
+            if restarted or answer.gap:
+                reason = REASON_AGENT_RESTART if restarted else REASON_OVERFLOW
+                db.add(_gap_row(node_id, int(answer.boot_epoch), reason, now))
+                written += 1
+            cutoff_ms = int((now - RETENTION_DAYS * 86400) * 1000)
+            # What was seen before this answer, per source and epoch; an event
+            # is skipped against this snapshot, and the marks move after it.
+            seen_before: dict[tuple[str, int], int] = {}
+            advanced: dict[tuple[str, int], int] = {}
+            for stamped in answer.events:
+                if same_epoch and stamped.seq <= held_seq:
+                    continue  # already stored
+                key = (stamped.source, int(stamped.source_epoch))
+                if stamped.source_seq:
+                    if key not in seen_before:
+                        mark = db.get(NodeEventMark, (node_id, *key))
+                        seen_before[key] = int(mark.max_seq) if mark else 0
+                    if int(stamped.source_seq) <= seen_before[key]:
+                        continue  # the same event, read again from its source
+                    advanced[key] = max(advanced.get(key, 0), int(stamped.source_seq))
+                elif (
+                    not same_epoch
+                    and db.execute(
+                        select(NodeEventRow.id).where(
+                            NodeEventRow.node_id == node_id,
+                            NodeEventRow.origin == stamped.source,
+                            NodeEventRow.kind == stamped.event.kind,
+                            NodeEventRow.time_unix_ms
+                            == int(stamped.event.time_unix_ms),
+                            NodeEventRow.pid == int(stamped.event.pid),
+                        )
+                    ).first()
+                ):
+                    continue  # a source with no positions, read again
+                if 0 < stamped.event.time_unix_ms < cutoff_ms:
+                    continue  # older than anything kept
+                # Stored only when found: an empty answer is "not resolved yet".
+                row = _row_of(
+                    node_id,
+                    stamped,
+                    owners.get(stamped.event.container_id[:12], ""),
+                    now,
+                )
+                row.boot_epoch = int(answer.boot_epoch)
+                db.add(row)
+                written += 1
+            for (origin, epoch), top in advanced.items():
+                mark = db.get(NodeEventMark, (node_id, origin, epoch))
+                if mark is None:
+                    db.add(
+                        NodeEventMark(
+                            node_id=node_id,
+                            origin=origin,
+                            origin_epoch=epoch,
+                            max_seq=top,
+                        )
+                    )
+                else:
+                    mark.max_seq = max(int(mark.max_seq), top)
+            db.flush()
+            _prune_marks(db, node_id, {origin for origin, _ in advanced})
+            if cursor is None:
+                cursor = NodeEventCursor(node_id=node_id)
+                db.add(cursor)
+            cursor.boot_epoch = int(answer.boot_epoch)
+            cursor.seq = int(answer.next_seq)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("could not record node events for %s: %s", node_id, exc)
+        return -1
+    return written
+
+
+def _prune_marks(db: Any, node_id: str, origins: set[str]) -> None:
+    """Keep the :data:`MARK_EPOCHS_KEPT` newest source epochs of each origin."""
+    for origin in origins:
+        epochs = (
+            db.execute(
+                select(NodeEventMark.origin_epoch)
+                .where(
+                    NodeEventMark.node_id == node_id,
+                    NodeEventMark.origin == origin,
+                )
+                .order_by(NodeEventMark.origin_epoch.desc())
+            )
+            .scalars()
+            .all()
+        )
+        for old in epochs[MARK_EPOCHS_KEPT:]:
+            db.execute(
+                delete(NodeEventMark).where(
+                    NodeEventMark.node_id == node_id,
+                    NodeEventMark.origin == origin,
+                    NodeEventMark.origin_epoch == old,
+                )
+            )
+
+
+def trim(node_id: str) -> int:
+    """Drop this node's oldest rows beyond :data:`MAX_PER_NODE`."""
+    with session_scope() as db:
+        held = (
+            db.execute(
+                select(func.count())
+                .select_from(NodeEventRow)
+                .where(NodeEventRow.node_id == node_id)
+            ).scalar()
+            or 0
+        )
+        excess = held - MAX_PER_NODE
+        if excess <= 0:
+            return 0
+        doomed = (
+            db.execute(
+                select(NodeEventRow.id)
+                .where(NodeEventRow.node_id == node_id)
+                .order_by(NodeEventRow.id.asc())
+                .limit(excess)
+            )
+            .scalars()
+            .all()
+        )
+        db.execute(delete(NodeEventRow).where(NodeEventRow.id.in_(doomed)))
+        return len(doomed)
+
+
+def sweep(now: float | None = None) -> int:
+    """Drop every row older than :data:`RETENTION_DAYS`."""
+    cutoff = (_now() if now is None else now) - RETENTION_DAYS * 86400
+    with session_scope() as db:
+        doomed = (
+            db.execute(select(NodeEventRow.id).where(NodeEventRow.recorded_at < cutoff))
+            .scalars()
+            .all()
+        )
+        db.execute(delete(ContainerRunRow).where(ContainerRunRow.recorded_at < cutoff))
+        if not doomed:
+            return 0
+        db.execute(delete(NodeEventRow).where(NodeEventRow.id.in_(doomed)))
+        return len(doomed)
+
+
+def sweep_if_due(now: float | None = None) -> int:
+    global _last_sweep
+    moment = _now() if now is None else now
+    with _sweep_lock:
+        if _last_sweep and moment - _last_sweep < AGE_SWEEP_INTERVAL:
+            return 0
+        _last_sweep = moment
+    return sweep(moment)
+
+
+def forget(node_id: str) -> int:
+    """Drop a node's timeline and cursor, for when the node itself is removed."""
+    global _forget_generation
+    with _write_lock:
+        _forget_generation += 1
+        _forgotten[node_id] = _forget_generation
+        with session_scope() as db:
+            result = db.execute(
+                delete(NodeEventRow).where(NodeEventRow.node_id == node_id)
+            )
+            db.execute(
+                delete(NodeEventCursor).where(NodeEventCursor.node_id == node_id)
+            )
+            db.execute(delete(NodeEventMark).where(NodeEventMark.node_id == node_id))
+            removed = int(result.rowcount or 0)
+    with _attr_lock:
+        for key in [k for k in list(_negative) if k[0] == node_id]:
+            _negative.pop(key, None)
+        _hung.pop(node_id, None)
+    with _sampler_lock:
+        sampler = _sampler
+    if sampler is not None:
+        sampler.forget(node_id)
+    return removed
+
+
+def _usable_ms(time_unix_ms: int, recorded_at: float) -> int:
+    """The event's own time when it is a real one, else when it was stored.
+
+    A source that stamped nothing (0) or something no calendar holds must not
+    become a read that fails: the arrival time is the honest fallback.
+    """
+    ms = int(time_unix_ms or 0)
+    if 0 < ms < 253_402_300_799_000:  # before year 9999
+        return ms
+    return int(float(recorded_at or 0) * 1000)
+
+
+def _iso(ms: int) -> str:
+    try:
+        return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat()
+    except (OverflowError, OSError, ValueError):
+        return datetime.fromtimestamp(0, tz=timezone.utc).isoformat()
+
+
+def frame_of(row: NodeEventRow) -> dict[str, Any]:
+    try:
+        detail = json.loads(row.detail or "{}")
+    except ValueError:
+        detail = {}
+    when_ms = _usable_ms(row.time_unix_ms, row.recorded_at)
+    return {
+        "id": row.id,
+        "node_id": row.node_id,
+        "boot_epoch": row.boot_epoch,
+        "seq": row.seq,
+        "kind": row.kind,
+        "source": row.source,
+        "severity": row.severity,
+        "pid": row.pid,
+        "comm": row.comm,
+        "container_id": row.container_id,
+        "run_id": row.run_id,
+        "detail": detail if isinstance(detail, dict) else {},
+        "time_unix_ms": when_ms,
+        "timestamp": _iso(when_ms),
+        "gap": row.kind == GAP_KIND,
+    }
+
+
+#: The longest the read waits for a node to say which containers are ours.
+ATTRIBUTION_TIMEOUT_SECONDS = 2.0
+
+#: A node that did not answer in time is not asked again for this long, so a
+#: node that hangs costs one timeout, not one per read, and cannot hold the
+#: pool.
+HUNG_NODE_BACKOFF_SECONDS = 30.0
+
+#: A container a *successful* listing did not claim is not asked about again
+#: for this long.
+NEGATIVE_TTL_SECONDS = 600.0
+
+#: Negative entries kept; expired ones are pruned first, then the oldest.
+NEGATIVE_MAX = 4096
+
+#: One lock for both tables: the read runs on request threads and ``forget``
+#: on another. Iteration is always over a copy.
+_attr_lock = threading.Lock()
+_negative: dict[tuple[str, str], float] = {}
+_hung: dict[str, float] = {}
+_attribution_pool = ThreadPoolExecutor(
+    max_workers=4, thread_name_prefix="node-events-attribute"
+)
+
+
+def _remember_unclaimed(node_id: str, container: str, now: float) -> None:
+    with _attr_lock:
+        _negative[(node_id, container)] = now + NEGATIVE_TTL_SECONDS
+        if len(_negative) > NEGATIVE_MAX:
+            for key in [k for k, until in list(_negative.items()) if until <= now]:
+                _negative.pop(key, None)
+            while len(_negative) > NEGATIVE_MAX:
+                _negative.pop(min(list(_negative), key=_negative.get), None)
+
+
+def _ask_owners(owners_of: Any, node_id: str, now: float) -> dict[str, str] | None:
+    """``owners_of()`` within :data:`ATTRIBUTION_TIMEOUT_SECONDS`.
+
+    ``None`` is "not known": the call raised, returned ``None``, timed out, or
+    the node is inside its hung backoff. Only a dict is a listing, and only a
+    listing may say a container is unclaimed. The read is an HTTP request: a
+    node that does not answer costs it seconds at most, once per backoff.
+    """
+    with _attr_lock:
+        if _hung.get(node_id, 0.0) > now:
+            return None
+    future = _attribution_pool.submit(owners_of)
+    try:
+        listing = future.result(timeout=ATTRIBUTION_TIMEOUT_SECONDS)
+    except Exception as exc:  # noqa: BLE001 — a timeout, or anything the node said
+        future.cancel()
+        with _attr_lock:
+            _hung[node_id] = now + HUNG_NODE_BACKOFF_SECONDS
+        logger.debug("node events: could not attribute containers: %s", exc)
+        return None
+    return listing if isinstance(listing, dict) else None
+
+
+def _attribute(
+    frames: list[dict[str, Any]], owners_of: Any, node_id: str = ""
+) -> dict[int, str]:
+    """Run id by row id for the frames whose container has not been resolved.
+
+    Resolved when read: first from the note made when the container was created
+    (so a removed container still links), then, as a fallback, from the node's
+    live listing. Called with no session open, because the listing asks the
+    node. An answer is kept on the row, in a scope of its own; one that could
+    not be found stays empty and is asked again. A *failed* listing is not an
+    answer: only a successful one says a container is unclaimed.
+    """
+    now = _now()
+    pending = [f for f in frames if f["container_id"] and not f["run_id"]]
+    if not pending:
+        return {}
+    known = runs_of(f["container_id"] for f in pending)
+    found = {
+        f["id"]: known[f["container_id"][:12]]
+        for f in pending
+        if known.get(f["container_id"][:12])
+    }
+    with _attr_lock:
+        unclaimed = dict(_negative)
+    rest = [
+        f
+        for f in pending
+        if f["id"] not in found
+        and unclaimed.get((node_id, f["container_id"][:12]), 0.0) <= now
+    ]
+    if rest and owners_of is not None:
+        owners = _ask_owners(owners_of, node_id, now)
+        if owners is not None:
+            for f in rest:
+                cid = f["container_id"][:12]
+                if owners.get(cid):
+                    found[f["id"]] = owners[cid]
+                else:
+                    _remember_unclaimed(node_id, cid, now)
+    if found:
+        try:
+            with session_scope() as db:
+                for row_id, run_id in found.items():
+                    row = db.get(NodeEventRow, row_id)
+                    if row is not None:
+                        row.run_id = run_id
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("node events: could not keep attributions: %s", exc)
+    return found
+
+
+def history(
+    node_id: str,
+    limit: int = DEFAULT_LIMIT,
+    before_id: int | None = None,
+    kind: str | None = None,
+    owners_of: Any = None,
+) -> dict[str, Any]:
+    """One node's stored events, newest first, with how many are held.
+
+    Paged by row id, which is the arrival order and has no ties: ``before_id``
+    returns only rows with a smaller id, and ``next_before_id`` is the value to
+    send for the next page (``None`` when this was the last). ``kind`` narrows
+    to one kind; gap markers are always in an unfiltered read and left out of a
+    filtered one. ``owners_of`` returns container id -> run id for the node and
+    is called only when a row names a container that is not resolved yet.
+    """
+    capped = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
+    with session_scope() as db:
+        base = select(NodeEventRow).where(NodeEventRow.node_id == node_id)
+        counted = (
+            select(func.count())
+            .select_from(NodeEventRow)
+            .where(NodeEventRow.node_id == node_id)
+        )
+        if kind:
+            base = base.where(NodeEventRow.kind == kind)
+            counted = counted.where(NodeEventRow.kind == kind)
+        total = db.execute(counted).scalar() or 0
+        oldest = db.execute(
+            select(func.min(NodeEventRow.id)).where(
+                NodeEventRow.node_id == node_id,
+                *([NodeEventRow.kind == kind] if kind else []),
+            )
+        ).scalar()
+        if before_id is not None:
+            base = base.where(NodeEventRow.id < int(before_id))
+        rows = (
+            db.execute(base.order_by(NodeEventRow.id.desc()).limit(capped + 1))
+            .scalars()
+            .all()
+        )
+        more = len(rows) > capped
+        rows = rows[:capped]
+        frames = [frame_of(r) for r in rows]
+        next_before = rows[-1].id if more and rows else None
+    # The read is finished and its session closed: asking the node (which can
+    # take seconds) must not hold a connection.
+    try:
+        resolved = _attribute(frames, owners_of, node_id)
+    except Exception as exc:  # noqa: BLE001 — a label never fails the read
+        logger.debug("node events: attribution failed: %s", exc)
+        resolved = {}
+    for frame in frames:
+        frame["run_id"] = frame["run_id"] or resolved.get(frame["id"], "")
+    return {
+        "node_id": node_id,
+        "events": frames,
+        "total": int(total),
+        #: The oldest id still held: a reader keeping a list drops what
+        #: is older, because retention removed it.
+        "oldest_id": int(oldest) if oldest is not None else None,
+        "limit": capped,
+        "next_before_id": next_before,
+    }
+
+
+# ── The poller ───────────────────────────────────────────────────────────────
+
+
+def leader_gate() -> bool:
+    """Whether this process should poll nodes now.
+
+    The seam for the leader lease (#284): under HA only the leader runs the
+    loop. Until that merges every replica is the only one, so this is always
+    true. When ``leadership.register_loop`` exists, the sampler registers with
+    it instead of starting its own thread and this function goes.
+    """
+    return True
+
+
+class EventSampler:
+    """One thread polling every registered node's event ring on a timer."""
+
+    def __init__(self, interval: float = POLL_INTERVAL_SECONDS) -> None:
+        self._interval = interval
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._pool: ThreadPoolExecutor | None = None
+        self._pool_size = 0
+        self._inflight: set[str] = set()
+        self._backoff: dict[str, float] = {}
+        #: node id -> ``None`` (answered) or ``(reason, detail)``.
+        self._status: dict[str, tuple[str, str] | None] = {}
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self) -> None:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop.clear()
+            self._thread = threading.Thread(
+                target=self._loop, name="node-events", daemon=True
+            )
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        with self._lock:
+            thread, self._thread = self._thread, None
+        if thread is not None:
+            thread.join(timeout=5)
+        with self._lock:
+            pool, self._pool = self._pool, None
+            self._pool_size = 0
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            began = time.monotonic()
+            try:
+                if leader_gate():
+                    self.poll_once()
+            except Exception as exc:  # noqa: BLE001 — one bad sweep is not the last
+                logger.warning("Node events sweep failed: %s", exc)
+            self._stop.wait(max(0.0, self._interval - (time.monotonic() - began)))
+
+    def poll_once(self, services: Any | None = None) -> None:
+        """Ask every registered node at once; forget the ones that are gone."""
+        if self._stop.is_set():
+            return
+        # The generation is read before the registry: a node removed after this
+        # point stays forgotten even though this listing still holds it.
+        with _write_lock:
+            generation = _forget_generation
+        records = tools.node_stats._registry_nodes()
+        resolve = tools.node_stats._services(services)
+        keep: set[str] = set()
+        started: list[Any] = []
+        now = _now()
+        pool = self._pool_for(len(records))
+        for record in records:
+            try:
+                node_id = str(getattr(record, "id", "") or "")
+                if not node_id:
+                    continue
+                keep.add(node_id)
+                with _write_lock:
+                    # Registered at a point after it was removed: a re-added
+                    # node polls again.
+                    if _forgotten.get(node_id, 0) <= generation:
+                        _forgotten.pop(node_id, None)
+                    elif node_id in _forgotten:
+                        continue
+                with self._lock:
+                    if node_id in self._inflight or self._backoff.get(node_id, 0) > now:
+                        continue
+                # Resolved before the node is marked in flight: a record that
+                # cannot be resolved must not leave the node excluded for ever.
+                node = tools.node_stats._node_for(record)
+                with self._lock:
+                    if node_id in self._inflight:
+                        continue
+                    self._inflight.add(node_id)
+                try:
+                    started.append(pool.submit(self._ask, node_id, node, resolve))
+                except Exception:
+                    with self._lock:
+                        self._inflight.discard(node_id)
+                    raise
+            except Exception as exc:  # noqa: BLE001 — one bad record, not the sweep
+                logger.warning("node events: skipping a node record: %s", exc)
+        wait(started, timeout=host_signals.CALL_TIMEOUT_SECONDS)
+        with self._lock:
+            inflight = set(self._inflight)
+        with _write_lock:
+            # A removed node's guard is only needed while a poll of it could
+            # still be in flight; one absent from the registry and idle is done.
+            for gone in [
+                n for n in list(_forgotten) if n not in keep and n not in inflight
+            ]:
+                _forgotten.pop(gone, None)
+        with self._lock:
+            for gone in [k for k in self._status if k not in keep]:
+                del self._status[gone]
+            for gone in [k for k in self._backoff if k not in keep]:
+                del self._backoff[gone]
+
+    def _pool_for(self, nodes: int) -> ThreadPoolExecutor:
+        wanted = max(1, min(host_signals.MAX_PARALLEL_NODES, nodes))
+        with self._lock:
+            if self._pool is None or wanted > self._pool_size:
+                if self._pool is not None:
+                    self._pool.shutdown(wait=False)
+                self._pool = ThreadPoolExecutor(
+                    max_workers=wanted, thread_name_prefix="node-events"
+                )
+                self._pool_size = wanted
+            return self._pool
+
+    def _ask(self, node_id: str, node: Any, resolve: Any) -> None:
+        try:
+            self.poll_node(node_id, node, resolve)
+        except Exception as exc:  # noqa: BLE001 — never lose the thread to one node
+            logger.debug("node events: %s failed: %s", node_id, exc)
+        finally:
+            with self._lock:
+                self._inflight.discard(node_id)
+
+    def poll_node(self, node_id: str, node: Any, resolve: Any) -> int:
+        """Read what the node's ring holds past the stored cursor and store it.
+
+        Returns the rows written. A node that cannot be asked stores nothing
+        and records why; the cursor is not touched.
+        """
+        total = 0
+        for _ in range(MAX_PAGES):
+            epoch, seq = cursor_of(node_id)
+            try:
+                service = resolve(node)
+                answer = service.get_host_events(seq, PAGE, epoch)
+            except Exception as exc:  # noqa: BLE001 — unknown is not empty
+                self._set_status(node_id, _status_of(exc))
+                if "carries no op" in str(exc):
+                    with self._lock:
+                        self._backoff[node_id] = _now() + OLD_AGENT_BACKOFF_SECONDS
+                return total
+            owners = _owners_for(service, answer)
+            written = record(node_id, answer, owners)
+            if written == FORGOTTEN:
+                return total  # the node is gone: nothing to say about it
+            if written < 0:
+                # Answered, but the store would not take it: nothing moved, so
+                # the same events are asked for again next time. Said out
+                # loud: an empty list here would read as "nothing happened".
+                self._set_status(node_id, (REASON_STORE_FAILED, STORE_FAILED_DETAIL))
+                return total
+            total += written
+            self._set_status(node_id, None)
+            with self._lock:
+                self._backoff.pop(node_id, None)
+            if len(answer.events) < PAGE:
+                break
+        return total
+
+    def forget(self, node_id: str) -> None:
+        """Drop what this sampler remembers about a node that was removed."""
+        with self._lock:
+            self._status.pop(node_id, None)
+            self._backoff.pop(node_id, None)
+
+    def _set_status(self, node_id: str, status: tuple[str, str] | None) -> None:
+        with self._lock:
+            self._status[node_id] = status
+
+    def status(self, node_id: str) -> dict[str, Any]:
+        """Whether the node's ring has been read, and why not when it has not."""
+        with self._lock:
+            known = node_id in self._status
+            status = self._status.get(node_id)
+        if not known:
+            return {"reachable": None, "reason": REASON_NO_POLL, "detail": None}
+        if status is None:
+            return {"reachable": True, "reason": None, "detail": None}
+        # A reason is a code the page words in the operator's language; the
+        # only free text is what an unreachable node's error said.
+        return {
+            "reachable": status[0] != REASON_UNREACHABLE,
+            "reason": status[0],
+            "detail": (status[1] or None) if status[0] == REASON_UNREACHABLE else None,
+        }
+
+
+STORE_FAILED_DETAIL = (
+    "The node answered but its events could not be stored; they are asked "
+    "for again on the next poll."
+)
+
+
+def _status_of(exc: BaseException) -> tuple[str, str]:
+    text = str(exc)
+    if "carries no op" in text:
+        return (
+            REASON_AGENT_OLD,
+            "This node's agent is too old to report host events; update it.",
+        )
+    return (REASON_UNREACHABLE, text[:200])
+
+
+def live_owners(service: Any) -> dict[str, str]:
+    """Container id (12 characters) -> run id from the node's managed
+    containers. **Raises when the listing fails**: an empty dict is a listing
+    that found nothing, which is a different thing from not knowing."""
+    out: dict[str, str] = {}
+    for container in service.list_managed_containers() or []:
+        labels = getattr(container, "labels", {}) or {}
+        run = str(labels.get(tools.node_stats.DEPLOYMENT_LABEL, ""))
+        if run:
+            out[str(getattr(container, "id", ""))[:12]] = run
+    return out
+
+
+def _owners_for(service: Any, answer: Any) -> dict[str, str]:
+    """Container id -> run id at ingest, for events that name a container.
+
+    The notes made at create first, then the live listing; a listing that
+    fails gives nothing, and nothing is stored for what it could not say."""
+    named = {e.event.container_id[:12] for e in answer.events if e.event.container_id}
+    if not named:
+        return {}
+    found = runs_of(named)
+    if named - set(found):
+        try:
+            for cid, run in live_owners(service).items():
+                found.setdefault(cid, run)
+        except Exception as exc:  # noqa: BLE001 — attribution is a nicety
+            logger.debug("node events: could not attribute containers: %s", exc)
+    return found
+
+
+# ── Module singleton ─────────────────────────────────────────────────────────
+
+_sampler: EventSampler | None = None
+_sampler_lock = threading.Lock()
+
+
+def get_sampler() -> EventSampler:
+    global _sampler
+    with _sampler_lock:
+        if _sampler is None:
+            _sampler = EventSampler()
+        return _sampler
+
+
+def start_sampler() -> EventSampler:
+    sampler = get_sampler()
+    sampler.start()
+    return sampler
+
+
+def stop_sampler() -> None:
+    global _sampler
+    with _sampler_lock:
+        sampler, _sampler = _sampler, None
+    if sampler is not None:
+        sampler.stop()
+
+
+def snapshot(
+    node_id: str,
+    limit: int = DEFAULT_LIMIT,
+    before_id: int | None = None,
+    kind: str | None = None,
+    node: Any = None,
+) -> dict[str, Any]:
+    """What the API says about one node: its stored events and whether it can
+    be asked right now. ``node`` (its registry record) lets the read resolve
+    which run a container belonged to."""
+
+    def owners_of() -> dict[str, str]:
+        service = tools.node_stats._services()(tools.node_stats._node_for(node))
+        return live_owners(service)
+
+    status = get_sampler().status(node_id)
+    # A node known to be unreachable is not asked anything for the sake of a
+    # label: its stored events read as they are.
+    ask = node is not None and status["reason"] != REASON_UNREACHABLE
+    answer = history(node_id, limit, before_id, kind, owners_of if ask else None)
+    answer.update(status)
+    return answer
