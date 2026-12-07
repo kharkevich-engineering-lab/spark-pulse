@@ -642,7 +642,7 @@ async def _check_helper(
             reason=helper.reason,
             current=current,
             shipped_version=shipped,
-            installable=_shipped_helper_path(platform) is not None,
+            installable=_helper_installable(platform),
         )
     except Exception as exc:  # noqa: BLE001 - a bug here must not end the doctor
         logger.exception("doctor: reading the helper failed for %s", node_id)
@@ -667,11 +667,17 @@ def helper_standing(platform: str) -> tuple[Any, str]:
 
 
 def _shipped_helper_path(platform: str) -> Any:
-    """The helper build this control plane ships for ``platform``, or ``None``."""
-    # Only an unreported platform falls back to this machine's: a platform no
-    # release ships has no build.
-    target = bundle.target_for_platform(platform) if platform else bundle.host_target()
+    """The helper build this control plane ships for ``platform``, or ``None``:
+    no build for that platform, or the platform is not known (this machine's
+    architecture says nothing about a peer's)."""
+    target = bundle.target_for_platform(platform) if platform else ""
     return bundle.helper_binary(target) if target else None
+
+
+def _helper_installable(platform: str) -> bool:
+    """Whether an install is possible. A platform that is not reported is not
+    known to lack a build, so the install itself decides."""
+    return True if not platform else _shipped_helper_path(platform) is not None
 
 
 def _shipped_helper_version(platform: str) -> str:
@@ -1766,6 +1772,7 @@ async def treat(
         return report
 
     skipped = ""
+    helper_status = ""
     session = await open_node_session(server, access, connector=connector)
     runner: PrivilegedRunner | None = None
     try:
@@ -1774,7 +1781,10 @@ async def treat(
         runner = PrivilegedRunner(session, caps, prompt=sudo_password_prompt)
         needs_elevation = (
             bool(changes)
-            or install_helper
+            or (
+                install_helper
+                and any(f.check in HELPER_IDS and f.install for f in report.findings)
+            )
             or any(
                 f.check in ("linger", "docker-socket", ENGINE_CACHE_CHECK)
                 for f in actionable
@@ -1793,7 +1803,7 @@ async def treat(
         for finding, direction in changes:
             await _change_tuning(runner, finding, direction, report)
         if install_helper:
-            skipped = await _install_helper_on_request(
+            helper_status, skipped = await _install_helper_on_request(
                 session, runner, caps, paths, report
             )
     finally:
@@ -1805,7 +1815,7 @@ async def treat(
         fresh = await diagnose(
             server, node_id, access=access, connector=connector, tunings=named
         )
-        if install_helper:
+        if helper_status == "installed":
             # A unit the install started takes a moment to answer: look again
             # before judging it, and say what the install did and what the
             # re-check found as two things.
@@ -1850,17 +1860,18 @@ async def _install_helper_on_request(
     caps: NodeCapabilities,
     paths: InstallPaths,
     report: DoctorReport,
-) -> str:
+) -> tuple[str, str]:
     """Run the helper install, once for both units, because the request named
-    it. Returns the reason when the install was ``skipped`` (the node cannot
-    take it), so those findings can be handed to a person with that reason."""
+    it. Returns ``(status, skipped_reason)``: the install's status (empty when
+    none ran) and, when it was ``skipped`` (the node cannot take it), the
+    reason, so those findings can be handed to a person."""
     if not any(f.check in HELPER_IDS and f.install for f in report.findings):
         reason = next(
             (f.remedy for f in report.findings if f.check in HELPER_IDS and f.remedy),
             "no helper install is offered for this node",
         )
         report.repairs.append(Repair("helper", "none", False, reason))
-        return ""
+        return "", ""
     from spark_pulse.agent.bootstrap import InstallReport, _install_helper
 
     install = InstallReport(host=report.host, username=caps.user)
@@ -1879,8 +1890,8 @@ async def _install_helper_on_request(
         )
     )
     if status == "skipped":
-        return reason or "the install was skipped"
-    return ""
+        return status, reason or "the install was skipped"
+    return status, ""
 
 
 async def _repair(

@@ -259,6 +259,9 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   const [sudoPassword, setSudoPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
 
+  // One action at a time: each of them diagnoses again when it is done.
+  const busy = repairing || installing || changing !== null;
+
   const diagnose = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -277,6 +280,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   }, [diagnose]);
 
   const repair = async () => {
+    if (busy) return;
     setRepairing(true);
     setError(null);
     try {
@@ -292,6 +296,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   /** Install the privileged helper. The repair above never does: it runs only
    *  when this is asked for by name, as a clean-up does. */
   const installHelper = async () => {
+    if (busy) return;
     setInstalling(true);
     setError(null);
     try {
@@ -306,6 +311,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
 
   /** Apply or restore one clean-up. Naming it is the only way one changes. */
   const change = async (id: string, direction: "apply" | "restore") => {
+    if (busy) return;
     setChanging(id);
     setError(null);
     try {
@@ -355,7 +361,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
 
           <Findings report={report} />
 
-          {tunings.length > 0 && <TuningSection findings={tunings} busy={changing} onChange={change} />}
+          {tunings.length > 0 && <TuningSection findings={tunings} busy={changing ?? (repairing || installing ? "" : null)} onChange={change} />}
 
           {report.repairs.length > 0 && (
             <div data-testid="doctor-repairs">
@@ -385,7 +391,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
                     autoComplete="off"
                     value={sudoPassword}
                     onChange={(e) => setSudoPassword(e.target.value)}
-                    disabled={repairing || installing || changing !== null}
+                    disabled={busy}
                   />
                 )}
               </Field>
@@ -395,6 +401,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
                 variant="primary"
                 icon={Wrench}
                 loading={repairing}
+                disabled={busy}
                 onClick={repair}
                 className="w-full min-[520px]:w-auto"
               >
@@ -406,6 +413,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
                   size="sm"
                   icon={Wrench}
                   loading={installing}
+                  disabled={busy}
                   onClick={installHelper}
                   className="w-full min-[520px]:w-auto"
                 >

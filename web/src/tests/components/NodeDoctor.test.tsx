@@ -393,4 +393,27 @@ describe("NodeDoctor", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("no root");
     });
   });
+
+  it("allows one action at a time: while one is in flight the others are shut", async () => {
+    const user = userEvent.setup();
+    const helperFinding: DoctorFinding = {
+      check: "helper-serve", status: "warn", detail: "stopped", channel: "agent",
+      verdict: "fixable-here", remedy: "install", install: true,
+    };
+    vi.mocked(fetchNodeDoctor).mockResolvedValue(
+      report({ findings: [helperFinding, ...report().findings.filter((f) => f.check === "docker-socket")] }),
+    );
+    let finish: (r: DoctorReport) => void = () => {};
+    vi.mocked(treatNode).mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    render(<NodeDoctor node={node()} onChanged={() => {}} />);
+    await screen.findByTestId("doctor-findings");
+
+    await user.click(screen.getByRole("button", { name: "Install the helper" }));
+    expect(screen.getByRole("button", { name: /Repair|Repairing/ })).toBeDisabled();
+    expect(screen.getByLabelText("sudo password")).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: /Repair|Repairing/ }));
+    expect(treatNode).toHaveBeenCalledTimes(1);
+    finish(report());
+    await waitFor(() => expect(screen.getByLabelText("sudo password")).not.toBeDisabled());
+  });
 });

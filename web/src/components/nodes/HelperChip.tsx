@@ -90,7 +90,10 @@ export default function HelperChip({ node, helper, error }: HelperChipProps) {
     return error ? <ErrorLine>{t("helper.failed", { error })}</ErrorLine> : <Spinner size="sm" label={t("common.loading")} />;
   }
 
-  const missing = helper.units.filter((u) => u.state !== "RUNNING" && u.state !== "UNKNOWN");
+  // Not there, or there and out of date: either is put right by an install.
+  const missing = helper.units.filter(
+    (u) => (u.state !== "RUNNING" && u.state !== "UNKNOWN") || (u.state === "RUNNING" && u.currency === "out_of_date"),
+  );
   return (
     <div data-testid={`node-helper-${node.id}`} className="space-y-2 text-[12.5px]">
       <ErrorLine>{error ? t("helper.failed", { error }) : null}</ErrorLine>

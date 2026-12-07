@@ -116,6 +116,15 @@ describe("HelperChip", () => {
     expect(within(line("actions")).getByText(/Newer than the helper/)).toBeInTheDocument();
   });
 
+  it("offers the install for an out of date helper too, the command on the control node", () => {
+    const stale = { units: [unit("SERVE", "RUNNING", { currency: "out_of_date" }), unit("ACTIONS", "RUNNING")], reason: "" };
+    const { unmount } = show({ node: CONTROL, helper: stale });
+    expect(screen.getByText(INSTALL_COMMAND)).toBeInTheDocument();
+    unmount();
+    show({ helper: stale });
+    expect(screen.getByText(/whether it can be installed over SSH/)).toBeInTheDocument();
+  });
+
   it("keeps the last reading on screen beside an error, and shows the error alone only without one", () => {
     const { unmount } = show({ helper: helper("RUNNING", "STOPPED"), error: "boom" });
     expect(screen.getByText(/Could not read the helper: boom/)).toBeInTheDocument();

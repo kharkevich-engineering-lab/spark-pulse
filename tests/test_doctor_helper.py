@@ -213,10 +213,36 @@ def test_a_digest_is_judged_against_the_packaged_one_for_the_nodes_platform(
     assert not bundle.is_helper_current(digest, "linux/arm64")
 
 
-def test_a_platform_no_release_ships_has_no_helper_build(monkeypatch):
-    monkeypatch.setattr(bundle, "helper_binary", lambda target: Path("/built"))
-    assert doctor._shipped_helper_path("") is not None  # unreported: this machine's
+def test_a_platform_is_judged_by_its_own_builds_never_the_control_planes(monkeypatch):
+    # The control plane ships an arm64 helper only.
+    monkeypatch.setattr(
+        bundle,
+        "helper_binary",
+        lambda target: Path("/built") if target.startswith("aarch64") else None,
+    )
+    assert doctor._shipped_helper_path("linux/arm64") is not None
+    assert doctor._shipped_helper_path("linux/amd64") is None
+    assert not doctor._helper_installable("linux/amd64")
     assert doctor._shipped_helper_path("linux/riscv64") is None
+    # A platform nobody reported is unknown: not a build, not "no build", and
+    # no version to compare against.
+    assert doctor._shipped_helper_path("") is None
+    assert doctor._helper_installable("")
+    assert doctor._shipped_helper_version("") == ""
+
+
+def test_versions_are_compared_with_the_installs_own_padded_rule():
+    unit = replace(read().unit("SERVE"), version="1.30.0")
+    # 1.30.0 and 1.30 are the same release: only the digest differs.
+    assert helper_currency(unit, lambda u: False, "1.30") == "out_of_date"
+    assert (
+        helper_currency(replace(unit, version="1.30.1"), lambda u: False, "1.30")
+        == "newer"
+    )
+    assert (
+        helper_currency(replace(unit, version="1.29.9"), lambda u: False, "1.30")
+        == "out_of_date"
+    )
 
 
 def test_the_install_is_withdrawn_with_the_reason_where_it_cannot_run():
@@ -468,12 +494,22 @@ async def test_the_recheck_waits_for_a_unit_that_is_slow_to_answer(
 
 
 @pytest.mark.asyncio
-async def test_an_install_that_changes_nothing_that_matters_is_reported_as_such(
-    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    "status, reason",
+    [("unchanged", "already installed and healthy"), ("failed", "no root")],
+)
+async def test_an_install_that_did_not_install_is_not_retried_or_rechecked(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch, status, reason
 ):
     node_id = await _node(agent_server, agent_fleet, agent_bundle, tmp_path)
     _helper_says(monkeypatch, serve="STOPPED", actions="RUNNING")
-    _install_says(monkeypatch, "unchanged", "already installed and healthy")
+    _install_says(monkeypatch, status, reason)
+    waits: list[float] = []
+
+    async def sleeping(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(doctor, "_sleep", sleeping)
     treated = await treat(
         agent_server,
         node_id,
@@ -483,12 +519,45 @@ async def test_an_install_that_changes_nothing_that_matters_is_reported_as_such(
     )
     (done,) = [r for r in treated.repairs if r.check == "helper"]
     assert not done.applied
-    (check,) = [
-        r
-        for r in treated.repairs
-        if (r.check, r.action) == ("helper-serve", "re-check")
-    ]
-    assert not check.applied  # still stopped after every look
+    assert waits == []
+    assert not [r for r in treated.repairs if r.action == "re-check"]
+
+
+@pytest.mark.asyncio
+async def test_sudo_is_asked_for_a_helper_request_only_where_an_install_is_offered(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    node_id = await _node(agent_server, agent_fleet, agent_bundle, tmp_path)
+    asked: list[str] = []
+
+    async def prompt(question):
+        asked.append(question)
+        return "pw"
+
+    _install_says(monkeypatch, "installed")
+    _helper_says(monkeypatch, serve="RUNNING", actions="RUNNING")
+    await treat(
+        agent_server,
+        node_id,
+        access=access(),
+        connector=agent_fleet,
+        sudo_password_prompt=prompt,
+        install_helper=True,
+        reverify=False,
+    )
+    assert asked == []  # nothing offered, nothing to elevate
+
+    _helper_says(monkeypatch, serve="STOPPED", actions="RUNNING")
+    await treat(
+        agent_server,
+        node_id,
+        access=access(),
+        connector=agent_fleet,
+        sudo_password_prompt=prompt,
+        install_helper=True,
+        reverify=False,
+    )
+    assert len(asked) == 1
 
 
 @pytest.mark.asyncio

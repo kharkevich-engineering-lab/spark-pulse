@@ -231,7 +231,6 @@ def unreadable(exc: BaseException) -> HelperReport:
     if isinstance(exc, (AgentError, OSError, TimeoutError)):
         # The transport's own failures: the node could not be asked.
         return _unknown(f"the node could not be asked: {exc}")
-    logger.error("reading the helper status failed unexpectedly", exc_info=exc)
     raise exc
 
 
@@ -258,7 +257,12 @@ def status(node: Any, services: Any | None = None) -> HelperReport:
     try:
         answer = _service(node, services).get_helper_status()
     except Exception as exc:
-        return unreadable(exc)
+        try:
+            return unreadable(exc)
+        except Exception:
+            # A bug, not an unreachable node: say so loudly and let it surface.
+            logger.error("reading the helper status failed unexpectedly", exc_info=exc)
+            raise
     return report_of(answer)
 
 

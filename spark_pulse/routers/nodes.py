@@ -336,8 +336,9 @@ def get_node_helper(node_id: str) -> dict[str, Any]:
     current, shipped = node_doctor.helper_standing(
         str(getattr(facts, "platform", "") or "")
     )
-    for unit, raw in zip(report.units, data["units"]):
-        raw["currency"] = helper_currency(unit, current, shipped)
+    named = {u.unit: u for u in report.units}
+    for raw in data["units"]:
+        raw["currency"] = helper_currency(named[raw["unit"]], current, shipped)
     return data
 
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, Callable, Iterable
 
+from spark_pulse.agent.helper_install import refuses_downgrade
 from spark_pulse.agent.doctor_checks.model import (
     FIXABLE,
     NEEDS_HUMAN,
@@ -67,15 +68,6 @@ def _remedy(control_node: bool, ssh: bool, installable: bool = True) -> tuple[st
     return NEEDS_HUMAN, f"on the node, {JOIN_REMEDY}"
 
 
-def _newer(running: str, shipped: str) -> bool:
-    """Whether the running helper is a newer release than the shipped one, so
-    an install would be refused as a downgrade."""
-    from spark_pulse.agent.helper_install import parse_version
-
-    have, want = parse_version(running), parse_version(shipped)
-    return have is not None and want is not None and have > want
-
-
 def currency(
     unit: Any,
     current: Callable[[Any], bool] | None,
@@ -91,7 +83,9 @@ def currency(
         return "unreported"
     if current(unit):
         return "current"
-    return "newer" if _newer(unit.version, shipped_version) else "out_of_date"
+    return (
+        "newer" if refuses_downgrade(unit.version, shipped_version) else "out_of_date"
+    )
 
 
 def evaluate_helper(
