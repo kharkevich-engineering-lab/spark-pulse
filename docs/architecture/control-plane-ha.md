@@ -1,5 +1,7 @@
 # Control-plane topologies and HA
 
+For what an agent and a replica say to each other, see [How nodes and the control plane talk](communication.md).
+
 Status: decision record, accepted for epic #274 (spike #275). Date: 2026-12-06.
 
 This page records the choices that every later issue of the epic builds on, each with its reason and the alternatives rejected. It is a decision record, not a guide: how to deploy HA is written up under #290 once it exists. Where an external claim is made it cites a page fetched while the record was written; claims that could not be confirmed are marked *(unverified)* and are to be checked by the issue that depends on them. Code references are to the checkout at the time of writing.

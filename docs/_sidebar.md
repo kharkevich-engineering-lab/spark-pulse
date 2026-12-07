@@ -13,6 +13,7 @@
 - **How it works**
   - [Architecture](/architecture/overview.md)
   - [The node agent](/architecture/agent.md)
+  - [How nodes and the control plane talk](/architecture/communication.md)
   - [Reconciliation](/architecture/reconciliation.md)
   - [Engines and the registry](/architecture/engines.md)
   - [State and persistence](/architecture/persistence.md)
