@@ -137,15 +137,6 @@ def _register_leader_loops() -> None:
             lambda: tools.agent_update.stop_updater(),
         )
     register(
-        "scheduled-deploys",
-        lambda: tools.models.add_finish_listener(
-            tools.scheduled_deploys.on_download_finished
-        ),
-        lambda: tools.models.remove_finish_listener(
-            tools.scheduled_deploys.on_download_finished
-        ),
-    )
-    register(
         "engine-metrics",
         lambda: tools.engine_metrics.start_sampler(),
         lambda: tools.engine_metrics.stop_sampler(),
@@ -222,6 +213,8 @@ async def _acquire_before_runtime(
                         "database. Not starting; upgrade this replica"
                     )
                 continue
+            if stored is None or stored >= required:
+                return  # readable: a stale failure of ours does not hold it back
             if lease.prepare_error:
                 if lease.prepare_error != announced_error:
                     announced_error = lease.prepare_error
@@ -230,8 +223,6 @@ async def _acquire_before_runtime(
                         "the runtime does not start until it succeeds"
                     )
                 continue
-            if stored is None or stored >= required:
-                return
             if not announced:
                 announced = True
                 print(
@@ -359,6 +350,9 @@ async def lifespan(app: FastAPI):
     # registry, the mDNS announcement and the runtime. In HA that is
     # `_acquire_before_runtime` below; outside HA it is taken here, so a second
     # process on one database is refused before it has touched the registry.
+    # Installed on every replica, leader or not: a download can finish on a
+    # standby, and the hook itself answers only on the leader.
+    tools.models.add_finish_listener(tools.scheduled_deploys.on_download_finished)
     lease = _build_leadership(app)
     app.state.leadership = lease
     leadership.install(lease)
@@ -551,6 +545,7 @@ async def lifespan(app: FastAPI):
     except Exception as e:  # pragma: no cover — shutdown is best effort
         print(f"Warning: could not release the leader lease: {e}")
     leadership.uninstall(lease)
+    tools.models.remove_finish_listener(tools.scheduled_deploys.on_download_finished)
     stop_background_updater()
     try:
         tools.agent_update.stop_updater()

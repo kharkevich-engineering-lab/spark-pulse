@@ -10,12 +10,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
 from spark_pulse import tools
+from spark_pulse.agent.leadership import WriteContended
 from spark_pulse.tools.docker import (
     AGENT_USER,
 )
@@ -547,14 +549,28 @@ def _update_record(deployment_id: str, **fields: Any) -> dict[str, Any] | None:
     back a deployment the API thread deleted in the meantime — and the caller
     saw a successful delete followed by the record reappearing.
     """
-    with tools.deployment_records.transaction():
-        records = _load_records()
-        for record in records:
-            if record.get("id") == deployment_id:
-                record.update(fields)
-                _save_records(records)
-                return record
-        return None
+    for attempt in range(WRITE_ATTEMPTS):
+        try:
+            with tools.deployment_records.transaction():
+                records = _load_records()
+                for record in records:
+                    if record.get("id") == deployment_id:
+                        record.update(fields)
+                        _save_records(records)
+                        return record
+                return None
+        except WriteContended:
+            # The lease row was busy (its renewal has priority): a short,
+            # bounded retry of this one write, then the caller's own error path.
+            if attempt == WRITE_ATTEMPTS - 1:
+                raise
+            time.sleep(WRITE_RETRY_SECONDS * (attempt + 1))
+    return None  # pragma: no cover - the loop returns or raises
+
+
+#: Tries at one record write that met a busy lease row, and the base backoff.
+WRITE_ATTEMPTS = 3
+WRITE_RETRY_SECONDS = 0.2
 
 
 #: What an error says when the code that wrote it did not. Nothing should

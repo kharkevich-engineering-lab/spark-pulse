@@ -17,6 +17,8 @@ from typing import Callable, Sequence
 
 __all__ = [
     "LeadershipError",
+    "NotLeader",
+    "WriteContended",
     "NotLeaderInfo",
     "LeaderCheck",
     "EndpointsSource",
@@ -34,6 +36,15 @@ class LeadershipError(RuntimeError):
     is not the leader) and ``WriteContended`` (the lease row was busy). A
     background writer re-raises it out of a broad ``except`` rather than
     carrying on as though its write had landed."""
+
+
+class NotLeader(LeadershipError):
+    """This process does not hold the lease, so it may not write a run record."""
+
+
+class WriteContended(LeadershipError):
+    """A fenced write could not get the lease row's share lock in time. Only
+    that write fails (and may be retried); it says nothing about leadership."""
 
 
 @dataclass(frozen=True)

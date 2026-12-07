@@ -95,7 +95,7 @@ from spark_pulse.tools.readiness import (
     _models_answering,
     probe_ready,
 )
-from spark_pulse.agent.leadership import LeadershipError
+from spark_pulse.agent.leadership import NotLeader
 from spark_pulse.tools.runtime_errors import NativeRuntimeError
 
 logger = logging.getLogger(__name__)
@@ -1014,7 +1014,7 @@ def _launch_rank(
     """
     try:
         _deploy_script(docker, rank_plan)
-    except (NativeRuntimeError, LeadershipError):
+    except (NativeRuntimeError, NotLeader):
         raise
     except Exception as exc:
         raise NativeRuntimeError(
@@ -1096,7 +1096,7 @@ def start(
         _reap_earlier_generations(services, plan_obj)
     except NativeRuntimeError as exc:
         return _fail(str(exc))
-    except LeadershipError:
+    except NotLeader:
         raise  # a deposed leader stops here; it does not write an error over a record it lost
     except Exception as exc:
         # Resolving a node's service can fail outright — it is not registered,
@@ -1124,7 +1124,7 @@ def start(
         }
     except NativeRuntimeError as exc:
         return _fail(str(exc))
-    except LeadershipError:
+    except NotLeader:
         raise
     except Exception as exc:
         # Everything else the pull phase can raise — a node that is not
@@ -1339,7 +1339,7 @@ def create_deployment(
         dep_id = plan_obj.deployment_id
         try:
             _wait_ready(services, plan_obj, config.deploy_ready_timeout_seconds)
-        except LeadershipError as exc:
+        except NotLeader as exc:
             # Not the leader any more: whoever is owns this record now.
             logger.warning("the watcher of %s stops: %s", dep_id, exc)
             return
@@ -1378,7 +1378,7 @@ def create_deployment(
                 started = start(
                     plan_obj, services=services, wait=False, initial_status="pulling"
                 )
-            except LeadershipError as exc:
+            except NotLeader as exc:
                 logger.warning("the background start of %s stops: %s", dep_id, exc)
                 return
             except BaseException as exc:  # noqa: BLE001 — the record outlives us

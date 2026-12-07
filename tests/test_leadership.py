@@ -1233,3 +1233,99 @@ def test_two_concurrent_raises_with_one_floor_apply_once():
     assert results == [6, 6]
     assert hub.epoch == 6
     assert hub._term_raisers == {"n1"}
+
+
+# ── Review round 9 ───────────────────────────────────────────────────────────
+
+
+def test_retries_after_a_rollback_run_check_write_once(held_lease, monkeypatch):
+    calls: list[int] = []
+    real = held_lease.check_write
+    monkeypatch.setattr(
+        held_lease, "check_write", lambda session: calls.append(1) or real(session)
+    )
+    with db.session_scope() as session:
+        leadership.fence(session)
+        session.rollback()
+        leadership.fence(session)
+        leadership.fence(session)
+        session.commit()
+    assert calls == [1]
+
+
+def test_the_fence_registers_one_listener_per_session(held_lease):
+    from sqlalchemy import event
+
+    with db.session_scope() as session:
+        for _ in range(3):
+            leadership.fence(session)
+            session.rollback()
+        assert event.contains(session, "before_commit", leadership._check_before_commit)
+        assert len(session.dispatch.before_commit) == 1
+
+
+def test_a_stale_prepare_error_is_cleared_when_another_holder_is_seen():
+    a = lease("a:1:aa")
+    b = lease("b:2:bb", prepare=lambda t: (_ for _ in ()).throw(RuntimeError("no")))
+    b.tick()
+    assert b.prepare_error
+    a.tick()
+    b._retry_at = 0.0
+    b.tick()
+    assert not b.prepare_error
+
+
+def test_a_watcher_survives_one_busy_lease_row(monkeypatch):
+    from spark_pulse.agent.leadership import WriteContended
+    from spark_pulse.tools.backends.docker import state
+
+    calls: list[int] = []
+    real_load = state._load_records
+
+    def busy_once():
+        calls.append(1)
+        if len(calls) == 1:
+            raise WriteContended("busy")
+        return real_load()
+
+    monkeypatch.setattr(state, "_load_records", busy_once)
+    monkeypatch.setattr(state, "WRITE_RETRY_SECONDS", 0.0)
+    assert state._update_record("nope", status="running") is None
+    assert len(calls) == 2
+
+
+def test_a_record_write_gives_up_after_its_bounded_retries(monkeypatch):
+    from spark_pulse.agent.leadership import WriteContended
+    from spark_pulse.tools.backends.docker import state
+
+    def busy():
+        raise WriteContended("busy")
+
+    monkeypatch.setattr(state, "_load_records", busy)
+    monkeypatch.setattr(state, "WRITE_RETRY_SECONDS", 0.0)
+    with pytest.raises(WriteContended):
+        state._update_record("nope", status="running")
+
+
+def test_the_reconciler_does_not_mark_unknown_on_a_busy_lease_row(monkeypatch):
+    from spark_pulse import tools
+    from spark_pulse.agent.leadership import WriteContended
+    from spark_pulse.tools import reconciler
+
+    marks: list[str] = []
+    monkeypatch.setattr(reconciler, "mark", lambda *a, **k: marks.append(a[1]))
+
+    def busy(*_a, **_k):
+        raise WriteContended("busy")
+
+    monkeypatch.setattr(tools.deploy_dispatch, "list_deployments", busy)
+    monkeypatch.setattr(tools.deploy_dispatch, "stop_deployment", busy)
+    monkeypatch.setattr(tools.deploy_dispatch, "delete_deployment", busy)
+    r = reconciler.Reconciler()
+    with pytest.raises(WriteContended):
+        r._settle("d", {"status": "running"})
+    with pytest.raises(WriteContended):
+        r._finish_stop("d")
+    with pytest.raises(WriteContended):
+        r._finish_delete("d")
+    assert marks == []

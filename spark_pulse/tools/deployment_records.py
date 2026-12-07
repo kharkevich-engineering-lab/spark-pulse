@@ -189,8 +189,23 @@ def _may_import() -> bool:
     table as it is, so a pending import never turns into a refused write."""
     from spark_pulse.tools import leadership
 
+    from spark_pulse import cluster
+
     lease = leadership.current()
-    return lease is None or not lease.ha or lease.holds()
+    if lease is not None:
+        return not lease.ha or lease.holds()
+    # No lease installed yet (start-up reads the state file before it exists):
+    # in HA that is not a leader, so nothing imports until one holds the lease.
+    return not cluster.ha_mode()
+
+
+def _may_write() -> bool:
+    """Whether this process may repair a record on a read path: a standby
+    only reports what it read."""
+    from spark_pulse.tools import leadership
+
+    lease = leadership.current()
+    return lease is None or not lease.ha or lease.is_leader()
 
 
 def _migrate_from_json() -> None:
@@ -263,7 +278,7 @@ def load() -> list[dict[str, Any]]:
             # every deployment another thread created since this load began —
             # on the read path, which callers reasonably assume writes nothing
             # they did not ask for.
-            if record.get("id"):
+            if record.get("id") and _may_write():
                 update(str(record["id"]), launch_command=record["launch_command"])
     return data
 

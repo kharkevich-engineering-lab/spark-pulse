@@ -15,7 +15,6 @@ from spark_pulse.tools.leadership import ControlLease
 
 LOOPS = {
     "oci-updater",
-    "scheduled-deploys",
     "engine-metrics",
     "footprints",
     "host-signals",
@@ -355,38 +354,68 @@ def test_simulation_shares_one_database_between_processes(counted, monkeypatch):
         assert counted["start:reconciler"] == 1
 
 
-def test_a_failed_prepare_never_starts_the_runtime(ha, monkeypatch):
+def test_a_failed_prepare_on_an_old_schema_never_starts_the_runtime(ha, monkeypatch):
     import asyncio
 
     from spark_pulse import app as app_module
 
-    monkeypatch.setattr(db, "schema_status", lambda: (2, 2))
-    ok = {"v": False}
-
-    def prepare(term):
-        if not ok["v"]:
-            raise RuntimeError("migrate failed")
-
+    monkeypatch.setattr(db, "schema_status", lambda: (1, 2))
     lease = leadership.Leadership(
-        holder="a:1:aa", ha=True, background_gain=False, prepare=prepare
+        holder="a:1:aa",
+        ha=True,
+        background_gain=False,
+        prepare=lambda t: (_ for _ in ()).throw(RuntimeError("migrate failed")),
     )
 
     async def run():
         task = asyncio.create_task(app_module._acquire_before_runtime(lease))
         await asyncio.sleep(1.5)
         waiting = not task.done()
-        ok["v"] = True
-        lease._retry_at = 0.0
-        lease.runtime_started()  # the inline gain waits for the runtime
-        await asyncio.to_thread(lease.tick)
+        monkeypatch.setattr(db, "schema_status", lambda: (2, 2))
         await asyncio.wait_for(task, 10)
         return waiting
 
     try:
-        assert asyncio.run(run())  # kept waiting although the schema is current
-        assert lease.wait_prepared(0)
+        assert asyncio.run(run())  # kept waiting: the schema is still old
+        assert "migrate failed" in lease.prepare_error
     finally:
         lease.stop()
+
+
+def test_a_standbys_stale_prepare_failure_does_not_block_it(ha, monkeypatch):
+    """B's prepare fails, A migrates and holds: B's runtime starts."""
+    import asyncio
+
+    from spark_pulse import app as app_module
+
+    monkeypatch.setattr(db, "schema_status", lambda: (1, 2))
+    b = leadership.Leadership(
+        holder="b:2:bb",
+        ha=True,
+        background_gain=False,
+        prepare=lambda t: (_ for _ in ()).throw(RuntimeError("migrate failed")),
+    )
+    a = leadership.Leadership(holder="a:1:aa", ha=True, background_gain=False)
+
+    async def run():
+        task = asyncio.create_task(app_module._acquire_before_runtime(b))
+        await asyncio.sleep(1.2)
+        assert not task.done()
+        assert b.prepare_error
+        # B released its failed win; A takes the lease and migrates.
+        await asyncio.to_thread(a.tick)
+        monkeypatch.setattr(db, "schema_status", lambda: (2, 2))
+        b._retry_at = 0.0
+        await asyncio.to_thread(b.tick)  # observes A holding: the failure is stale
+        await asyncio.wait_for(task, 10)
+
+    try:
+        asyncio.run(run())
+        assert not b.prepare_error
+        assert not b.holds()
+    finally:
+        a.stop()
+        b.stop()
 
 
 def test_a_binary_older_than_the_database_never_starts_the_runtime(ha, monkeypatch):
@@ -605,3 +634,56 @@ def test_a_replica_waiting_on_a_newer_schema_exits_promptly_on_shutdown(
         other.stop()
     assert waiting
     assert took < 3.0
+
+
+def test_a_standby_cannot_queue_a_scheduled_deploy(ha):
+    holder = leadership.Leadership(
+        holder="leader:1:aa", url="https://a.example", ha=True, background_gain=False
+    )
+    holder.tick()
+    with TestClient(create_app()) as client:
+        response = client.post(
+            "/api/scheduled-deploys",
+            json={"recipe_id": "x"},
+        )
+    assert response.status_code == 503
+    assert "leader" in response.text.lower()
+
+
+def test_the_finish_hook_is_installed_everywhere_and_answers_only_the_leader(
+    ha, monkeypatch
+):
+    from spark_pulse.mock import models
+    from spark_pulse.tools import scheduled_deploys
+
+    holder = leadership.Leadership(
+        holder="leader:1:aa", url="https://a.example", ha=True, background_gain=False
+    )
+    holder.tick()
+    seen: list[str] = []
+    monkeypatch.setattr(scheduled_deploys, "for_model", lambda m: seen.append(m) or [])
+    with TestClient(create_app()):
+        hooks = models.add_finish_listener.__globals__["_finish_hooks"]
+        assert scheduled_deploys.on_download_finished in hooks
+        scheduled_deploys.on_download_finished({"model": "m", "status": "completed"})
+    assert seen == []  # a standby leaves it to reconcile()
+
+
+def test_a_standby_get_with_an_unredacted_record_does_not_refuse(ha):
+    from spark_pulse.tools import deployment_records
+
+    deployment_records.upsert(
+        {
+            "id": "r1",
+            "status": "stopped",
+            "runtime": "native",
+            "launch_command": "docker run -e HF_TOKEN=hf_abcdef123456 img",
+        }
+    )
+    holder = leadership.Leadership(
+        holder="leader:1:aa", url="https://a.example", ha=True, background_gain=False
+    )
+    holder.tick()
+    with TestClient(create_app()) as client:
+        response = client.get("/api/deployments")
+    assert response.status_code == 200

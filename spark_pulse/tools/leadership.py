@@ -76,7 +76,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from spark_pulse import cluster, db
-from spark_pulse.agent.leadership import LeadershipError, NotLeaderInfo
+from spark_pulse.agent.leadership import (
+    LeadershipError,
+    NotLeader,
+    NotLeaderInfo,
+    WriteContended,
+)
 from spark_pulse.db import Base
 
 logger = logging.getLogger(__name__)
@@ -116,17 +121,8 @@ GAIN_RETRY_SECONDS = 30.0
 _EPOCH_JULIAN = 2440587.5
 
 
-class NotLeader(LeadershipError):
-    """This process does not hold the lease, so it may not write a run record."""
-
-
 #: How long a fenced writer waits for the share lock on the lease row.
 WRITER_LOCK_TIMEOUT_MS = 1000
-
-
-class WriteContended(LeadershipError):
-    """A fenced write could not get the lease row's share lock in time. Only
-    that write fails (and may be retried); it says nothing about leadership."""
 
 
 class LeaseUnreadable(RuntimeError):
@@ -578,6 +574,10 @@ class Leadership:
     def _observe(self, attempt: _Attempt) -> None:
         if attempt.holder:
             self._observed = attempt
+            if attempt.holder != self.holder and self._prepare_error:
+                # Someone else holds the lease (and may have migrated): this
+                # replica's own earlier failure no longer says anything.
+                self._prepare_error = ""
 
     # ── The cycle ────────────────────────────────────────────────────────
 
@@ -1181,16 +1181,23 @@ def fence(session: Session) -> None:
     if session.info.get(_FENCED):
         return
     session.info[_FENCED] = True
-    event.listen(session, "before_commit", lambda s: lease.check_write(s), once=True)
-
     if not session.info.get(_REARMED):
+        # Once per session, for good: a rolled-back transaction leaves nothing
+        # registered to stack up behind the retry.
         session.info[_REARMED] = True
+        event.listen(session, "before_commit", _check_before_commit)
+        event.listen(session, "after_transaction_end", _fence_ended)
 
-        def ended(_session, transaction):
-            if transaction.parent is None:  # the root, not a savepoint
-                _session.info.pop(_FENCED, None)
 
-        event.listen(session, "after_transaction_end", ended)
+def _check_before_commit(session: Session) -> None:
+    lease = _current
+    if lease is not None and session.info.get(_FENCED):
+        lease.check_write(session)
+
+
+def _fence_ended(session: Session, transaction) -> None:
+    if transaction.parent is None:  # the root, not a savepoint
+        session.info.pop(_FENCED, None)
 
 
 _REARMED = "spark_pulse.lease_fence_rearm"

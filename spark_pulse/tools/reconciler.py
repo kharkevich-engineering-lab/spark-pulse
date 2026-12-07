@@ -175,10 +175,11 @@ class Reconciler:
         while not self._stop.is_set():
             try:
                 self.sweep()
-            except leadership.WriteContended as exc:
-                # A write yielded to the lease's renewal: not a failure, the
-                # next sweep does it again.
-                logger.debug("a sweep met a busy lease row: %s", exc)
+            except leadership.LeadershipError as exc:
+                # A write yielded to the lease's renewal, or this process is no
+                # longer the leader: not a failure, the next sweep (or the lease
+                # stopping this loop) settles it.
+                logger.debug("a sweep was refused by the lease: %s", exc)
             except Exception as exc:  # pragma: no cover — the loop must not die
                 logger.warning("Reconciliation sweep failed: %s", exc)
             self._wake.wait(self._interval)
@@ -221,6 +222,8 @@ class Reconciler:
         """
         try:
             result = tools.deploy_dispatch.stop_deployment(deployment_id)
+        except leadership.LeadershipError:
+            raise  # not a node that would not answer: the lease, handled by the loop
         except Exception as exc:  # noqa: BLE001 — a node that would not answer
             logger.debug("stop of %s did not complete: %s", deployment_id, exc)
             return mark(
@@ -257,6 +260,8 @@ class Reconciler:
         """
         try:
             gone = tools.deploy_dispatch.delete_deployment(deployment_id)
+        except leadership.LeadershipError:
+            raise
         except Exception as exc:  # noqa: BLE001 — a node that would not answer
             logger.debug("delete of %s did not complete: %s", deployment_id, exc)
             return mark(deployment_id, SYNC_DELETING, f"waiting on a node: {exc}")
@@ -299,6 +304,8 @@ class Reconciler:
 
         try:
             tools.deploy_dispatch.list_deployments()
+        except leadership.LeadershipError:
+            raise
         except Exception as exc:  # noqa: BLE001 — an unreachable node
             logger.debug("could not settle %s: %s", deployment_id, exc)
             return mark(
