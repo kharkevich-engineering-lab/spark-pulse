@@ -133,7 +133,10 @@ for index in 0 1; do
 done
 for index in 0 1; do
   other=$((1 - index))
-  sudo systemctl restart "${SOCKET_UNITS[$index]}"
+  # A socket unit cannot start while its service runs ("already active,
+  # refusing"), so restarting the pair is stop both, start the socket.
+  sudo systemctl stop "${SOCKET_UNITS[$index]}" "${UNITS[$index]}"
+  sudo systemctl start "${SOCKET_UNITS[$index]}"
   if ! { [ -S "${SOCKETS[$other]}" ] && "$INSTALLED" hello "${SOCKETS[$other]}" >/dev/null; }; then
     echo "FAIL restarting ${SOCKET_UNITS[$index]} took ${SOCKET_UNITS[$other]}'s socket with it"
     failures=$((failures + 1))
