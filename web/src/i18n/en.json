@@ -406,6 +406,17 @@
     "volatileCaption": "Read from the engine's own /metrics endpoint and held in the control plane's memory only. Restarting Spark Pulse loses this window; nothing here is written to disk.",
     "noPercentiles": "Latency percentiles are not shown: both engines publish histograms and no pre-computed percentile, so an honest p95 needs Prometheus querying this same endpoint."
   },
+  "pressure": {
+    "heading": "Pressure",
+    "someAvg10": "Memory stall, some (10 s)",
+    "fullAvg10": "Memory stall, full (10 s)",
+    "reclaimStalls": "Reclaim stalls per minute",
+    "reading": "Reading the node's memory pressure…",
+    "noneYet": "No pressure samples yet.",
+    "unavailable": "Memory pressure unavailable",
+    "unreadable": "The node's agent did not answer.",
+    "volatileCaption": "Read from the node's /proc and held in the control plane's memory only. Restarting Spark Pulse loses this window."
+  },
   "customFiles": {
     "files": "Files",
     "noFiles": "No files",

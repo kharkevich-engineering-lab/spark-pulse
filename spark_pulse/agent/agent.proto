@@ -375,7 +375,15 @@ message GetFacts {}
 // temperature, free memory, the processes holding it. The monitoring page
 // asks every node the same question, and asking the machine the control
 // plane happens to run on is not a different operation.
-message GetNodeStats {}
+message GetNodeStats {
+  // Which sections to read: `gpus` (the GPUs and their processes), `memory`,
+  // `buddy`, `disks`, `load` and `proc_pressure` (PSI and the vmstat
+  // counters). Empty means what the call always returned, which does not
+  // include `proc_pressure`: that is read, and its failures reported, only
+  // when named. A sampler that wants only the cheap /proc files names them
+  // and the agent starts no process for it.
+  repeated string include = 1;
+}
 
 // The files of one HuggingFace snapshot, as they are on this node.
 //
@@ -570,6 +578,28 @@ message NodeStats {
   // The shape of the free memory, from /proc/buddyinfo. Absent when the node
   // could not read it, which `unavailable` then says.
   BuddyInfo buddy = 8;
+  // /proc/pressure/memory. Absent when the node has no PSI (`psi=0`, an old
+  // kernel), which `unavailable` then says.
+  PressureStat pressure = 9;
+  // A fixed allowlist of /proc/vmstat counters (allocstall_*, compact_stall,
+  // compact_fail, oom_kill, pgmajfault, pswpin, pswpout), cumulative since
+  // boot. A counter the kernel does not have is simply not in the map.
+  map<string, uint64> vm_counters = 10;
+}
+
+// Memory pressure stall information: the share of time tasks were stalled on
+// memory (`some`) and the share when every task was (`full`).
+message PressureStat {
+  PsiLine some = 1;
+  PsiLine full = 2;
+}
+
+message PsiLine {
+  double avg10 = 1;
+  double avg60 = 2;
+  double avg300 = 3;
+  // Cumulative stall time in microseconds.
+  uint64 total_us = 4;
 }
 
 // How the kernel's free memory is cut up: `free_blocks[order]` is how many

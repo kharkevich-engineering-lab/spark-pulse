@@ -12,18 +12,19 @@ import { Children, useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { RefreshCw, Server, Stethoscope } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { fetchFabric, fetchNodeDiagnostics, fetchNodes } from "@/lib/api";
+import { fetchFabric, fetchNodeDiagnostics, fetchNodeSignals, fetchNodes } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { useNodeStats } from "@/hooks/useNodeStats";
 import { useGpuHistory } from "@/hooks/useGpuHistory";
 import { isLiveRun, useDeployments } from "@/hooks/useDeployments";
 import { memoryLayout, runColors } from "@/lib/memoryLayout";
 import { cn } from "@/lib/utils";
-import type { ClusterNode, FabricResponse, NodeFinding, NodeStats } from "@/lib/types";
+import type { ClusterNode, FabricResponse, NodeFinding, NodeSignalsWindow, NodeStats } from "@/lib/types";
 import { Button, DetailHeader, EmptyState, ErrorLine, NodeState as NodeStateBadge, Section, Spinner, Skeleton } from "@/ui";
 import { FindingLine, NodeActions, STATE_CONDITION, interfaceSummary, useNodeActions } from "@/components/NodeRegistry";
 import { NodeCharts, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
 import { NodeFabricPorts } from "@/components/FabricCard";
+import NodePressure, { mergeSignals } from "@/components/nodes/NodePressure";
 import NodeDoctor from "@/components/NodeDoctor";
 
 /** Two things side by side at a wide width, or the one that is there across
@@ -58,6 +59,60 @@ export default function NodeDetailPage() {
   const [fabricError, setFabricError] = useState<string | null>(null);
   // The doctor is asked when somebody asks: it logs into the machine.
   const [checksRun, setChecksRun] = useState(0);
+
+  // The node's memory pressure, polled while the page is open. A missed poll
+  // keeps the last window.
+  const [signals, setSignals] = useState<NodeSignalsWindow | null>(null);
+  const [signalsLoading, setSignalsLoading] = useState(true);
+  const [signalsError, setSignalsError] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    let held: NodeSignalsWindow | null = null;
+    setSignals(null);
+    setSignalsLoading(true);
+    setSignalsError(null);
+    // The window once, then only what is newer than the last reading held.
+    const load = (): Promise<void> => {
+      const last = held && held.series.length ? held.series[held.series.length - 1].t : undefined;
+      const incremental = held !== null && last !== undefined;
+      return fetchNodeSignals(id, 3600, incremental ? last : undefined)
+        .then((w) => {
+          if (!alive) return;
+          if (!w || w.node_id !== id) {
+            held = null;
+          } else if (incremental && held) {
+            const merged = mergeSignals(held, w);
+            if (merged === null) {
+              held = null;
+              return load();
+            }
+            held = merged;
+          } else {
+            held = w;
+          }
+          setSignals(held);
+          setSignalsLoading(false);
+          setSignalsError(null);
+        })
+        .catch((e: unknown) => {
+          if (!alive) return;
+          setSignalsLoading(false);
+          setSignalsError(e instanceof Error ? e.message : String(e));
+        });
+    };
+    load();
+    // A hidden tab asks for nothing; it catches up when it is shown again.
+    const tick = () => {
+      if (!document.hidden) void load();
+    };
+    const timer = setInterval(tick, 10_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [id]);
 
   const node = nodes?.find((n) => n.id === id);
   const live: NodeStats | undefined = stats.nodes.find((s) => s.id === id);
@@ -140,6 +195,11 @@ export default function NodeDetailPage() {
         <NodeStatStrip node={node} interfaces={interfaceSummary(node)} stats={live} layout={layout} loading={stats.loading} />
 
         {live && <NodeCharts stats={live} history={history} />}
+
+        <Section title={t("pressure.heading")}>
+          <ErrorLine>{signalsError}</ErrorLine>
+          <NodePressure window={signals} loading={signalsLoading} />
+        </Section>
 
         {live && reachable && (
           <Row wide>

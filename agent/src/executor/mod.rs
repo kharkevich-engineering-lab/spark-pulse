@@ -523,8 +523,8 @@ impl Executor {
                     // Hardware and disk are readable without a daemon, and a
                     // node whose Docker is down is exactly when an operator
                     // wants to see its GPU and its free space.
-                    Op::GetNodeStats(_) => {
-                        let stats = blocking!(stats::collect());
+                    Op::GetNodeStats(req) => {
+                        let stats = blocking!(stats::collect(&req.include));
                         return ok!(Outcome::Stats(stats));
                     }
                     Op::ListSnapshot(req) => {
@@ -578,8 +578,8 @@ impl Executor {
             // daemon *is*
             // present, which is the wrong gate for them — see the `docker`
             // binding, which lets `GetFacts` through for exactly this reason.
-            Op::GetNodeStats(_) => {
-                let stats = blocking!(stats::collect());
+            Op::GetNodeStats(req) => {
+                let stats = blocking!(stats::collect(&req.include));
                 ok!(Outcome::Stats(stats))
             }
             Op::ListSnapshot(req) => {

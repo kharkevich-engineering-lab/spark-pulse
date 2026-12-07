@@ -279,6 +279,13 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"Warning: could not start the footprint sampler: {e}")
 
+    # Host pressure (PSI and the reclaim counters) from every node's agent,
+    # every five seconds into an hour of memory.
+    try:
+        tools.host_signals.start_sampler()
+    except Exception as e:
+        print(f"Warning: could not start the host signals sampler: {e}")
+
     # The reconciler, which is what makes a delete answer immediately: the
     # request records the intent, this thread converges the nodes. Started
     # after the recovery pass above so its first sweep sees a settled store.
@@ -308,6 +315,7 @@ async def lifespan(app: FastAPI):
     try:
         tools.engine_metrics.stop_sampler()
         tools.footprints.stop_sampler()
+        tools.host_signals.stop_sampler()
         tools.reconciler.stop_reconciler()
     except Exception as e:  # pragma: no cover — shutdown is best effort
         print(f"Warning: could not stop a background thread: {e}")

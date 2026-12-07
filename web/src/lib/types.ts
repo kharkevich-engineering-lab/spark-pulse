@@ -230,6 +230,41 @@ export interface EngineMetricsWindow {
   samples: EngineMetricSample[];
 }
 
+export interface NodeSignalSample {
+  t: number;
+  psi_some_avg10: number | null;
+  psi_some_avg60: number | null;
+  psi_full_avg10: number | null;
+  psi_full_avg60: number | null;
+  reclaim_stalls_per_minute: number | null;
+  compact_stalls_per_minute: number | null;
+  compact_fails_per_minute: number | null;
+  oom_kills_per_minute: number | null;
+  major_faults_per_second: number | null;
+  swap_in_per_second: number | null;
+  swap_out_per_second: number | null;
+  oom_kills_total: number | null;
+  /** A counter went backwards (a reboot): the rates across it are null. */
+  counter_reset: boolean;
+  /** More than three intervals since the previous reading: no rates across it. */
+  gap: boolean;
+}
+
+/** A node's memory-pressure window, in the engine metrics' triple shape. */
+export interface NodeSignalsWindow {
+  node_id: string;
+  available: boolean;
+  reason: string | null;
+  detail: string | null;
+  sample_interval_seconds: number;
+  window_seconds: number;
+  /** Always true: in memory, emptied by a control plane restart. */
+  volatile: boolean;
+  /** Epoch seconds when this window began; it moves when the control plane restarts. */
+  started_at: number;
+  series: NodeSignalSample[];
+}
+
 export interface GPUStats {
   index: number;
   gpu: string;
