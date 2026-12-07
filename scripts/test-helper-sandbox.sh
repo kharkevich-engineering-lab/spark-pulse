@@ -55,6 +55,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Whatever fails, say what systemd and the helper logged.
+diagnose() {
+  echo "--- systemd status and journal ---" >&2
+  sudo systemctl status --no-pager "${SOCKET_UNITS[@]}" "${UNITS[@]}" >&2 || true
+  sudo journalctl --no-pager -n 100 -u 'spark-pulse-*' >&2 || true
+}
+set -E
+trap diagnose ERR
+
 failures=0
 
 echo "== dry-run of every registered action under its unit's sandbox"
