@@ -81,6 +81,21 @@ class NodeProfile:
     watermark_boost: int | None = None
     #: ``/proc/cmdline``; DGX OS boots with ``splash``.
     cmdline: str = "BOOT_IMAGE=/boot/vmlinuz root=/dev/nvme0n1p2 ro quiet splash"
+    #: The kernel and GPU stack the node reports, for the doctor's Spark-only
+    #: checks: DGX OS's kernel with a CMA pool, or a stock Ubuntu one with none.
+    kernel_release: str = "6.17.0-1021-nvidia"
+    cma_total_kb: int = 1_048_576
+    driver_version: str = "580.95.05"
+    ctk_version: str = "1.18.0"
+    #: ConnectX ports (RDMA device, netdev), the NVMe drive and swap. A Spark has
+    #: two ports, a 4 TB Samsung and no swap; a desktop has none of the ports.
+    rdma_ports: tuple[tuple[str, str], ...] = (
+        ("rocep1s0f0", "enp1s0f0np0"),
+        ("rocep1s0f1", "enp1s0f1np1"),
+    )
+    nvme_model: str = "Samsung SSD 990 PRO 4TB"
+    nvme_firmware: str = "4B2QJXD7"
+    swap_kb: int = 0
     #: ``/proc/pressure/memory`` as ``(some, full)`` lines of
     #: ``(avg10, avg60, avg300, total_us)``, and the ``/proc/vmstat`` counters
     #: the pressure sampler reads. ``None`` pressure is a kernel booted with
@@ -221,6 +236,15 @@ WORKSTATION = NodeProfile(
         "nvidia.com/gpu=all",
     ),
     store_root="/home/ark/.local/share/containers/storage",
+    # Ubuntu 24.04 on x86: the stock kernel, no CMA pool, an older driver.
+    kernel_release="6.8.0-45-generic",
+    cma_total_kb=0,
+    driver_version="550.120",
+    ctk_version="1.16.1",
+    rdma_ports=(),
+    nvme_model="WDC WDS100T2B0C",
+    nvme_firmware="211070WD",
+    swap_kb=8_388_608,
     # A Podman node runs no Docker daemon; the field is Docker's own version.
     extra_facts={"docker_version": ""},
     # An Ubuntu desktop, not DGX OS: the same desktop and print services, the
