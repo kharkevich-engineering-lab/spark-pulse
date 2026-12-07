@@ -87,7 +87,7 @@ test("lists the nodes the backend holds, with interfaces, role and state", async
   expect(control, "a control-plane node should exist").toBeTruthy();
   await expect(
     registry.getByRole("row", { name: control!.name }),
-  ).toContainText("Control plane");
+  ).toContainText("control + gpu");
 
   // Three states, shown as three states — never a bare spinner.
   const peer = nodes.find((n) => !n.is_control_plane);

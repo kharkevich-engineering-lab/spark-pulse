@@ -657,7 +657,9 @@
     "shm": "shm {gb} Go",
     "notForThisFleet": "aucune image pour la plateforme de cette flotte",
     "recipeDefaultEngine": "{engine} (par défaut de la recette)",
-    "recipeDefault": "Valeur par défaut de la recette"
+    "recipeDefault": "Valeur par défaut de la recette",
+    "noSchedulable": "Aucun nœud n'accepte de nouveaux runs. Activez d'abord Planifiable sur la page d'un nœud.",
+    "notSchedulableHidden": "Non affichés : non planifiables ({names})."
   },
   "newRecipe": {
     "validationFailed": "Échec de la validation",
@@ -1401,7 +1403,11 @@
     "reachCheckedAt": "Vérifié à {time}",
     "reachFailed": "Vérification impossible : {error}",
     "reachViaProxy": "via un proxy",
-    "reachCertNotTrusted": "certificat non approuvé"
+    "reachCertNotTrusted": "certificat non approuvé",
+    "colRole": "Rôle",
+    "schedulable": "Planifiable",
+    "schedulableHelp": "Activé, de nouveaux runs peuvent être placés sur ce nœud. Les runs déjà présents ne bougent pas.",
+    "schedulableFailed": "Impossible de modifier ce nœud : {error}"
   },
   "memorySettings": {
     "tab": "Mémoire",
@@ -1475,5 +1481,11 @@
       "confirmSnapd": "Ces snaps ne sont plus mis à jour, et les services qu'ils lancent s'arrêtent : {snaps}. Rétablir relance snapd.",
       "confirmSnapdNone": "Aucun snap n'est installé. Rétablir relance snapd."
     }
+  },
+  "nodeRole": {
+    "gpu": "gpu",
+    "controlOnly": "plan de contrôle seul",
+    "controlGpu": "plan de contrôle + gpu",
+    "unschedulable": "non planifiable"
   }
 }

@@ -46,6 +46,7 @@ import {
   killGpuProcess,
   probeNodeOutbound,
   removeNode,
+  updateNode,
   updateNodeAgent,
 } from "@/lib/api";
 
@@ -401,5 +402,51 @@ describe("NodeDetailPage", () => {
     expect(screen.queryByRole("button", { name: "Forget" })).toBeNull();
     expect(screen.getByRole("button", { name: "Edit node" })).toBeInTheDocument();
     expect(screen.getByTestId("node-detail-control")).toHaveTextContent("Control plane");
+  });
+
+  describe("scheduling", () => {
+    it("shows the role and a switch that is on for a schedulable node", async () => {
+      renderAt("/cluster/peer");
+      await screen.findByTestId("node-detail-peer");
+      expect(screen.getByTestId("node-role-peer")).toHaveTextContent("gpu");
+      const toggle = screen.getByRole("switch", { name: "Schedulable" });
+      expect(toggle).toHaveAttribute("aria-checked", "true");
+    });
+
+    it("reads control-only when the control node is switched off", async () => {
+      vi.mocked(fetchNodes).mockResolvedValue([{ ...CONTROL, schedulable: false }, PEER]);
+      renderAt("/cluster/control");
+      await screen.findByTestId("node-detail-control");
+      expect(screen.getByTestId("node-role-control")).toHaveTextContent("control-only");
+      expect(screen.getByRole("switch", { name: "Schedulable" })).toHaveAttribute("aria-checked", "false");
+    });
+
+    it("patches schedulable and refetches", async () => {
+      vi.mocked(updateNode).mockResolvedValue({ ...PEER, schedulable: false });
+      renderAt("/cluster/peer");
+      await screen.findByTestId("node-detail-peer");
+      const calls = vi.mocked(fetchNodes).mock.calls.length;
+      await userEvent.click(screen.getByRole("switch", { name: "Schedulable" }));
+      await waitFor(() => expect(updateNode).toHaveBeenCalledWith("peer", { schedulable: false }));
+      await waitFor(() => expect(vi.mocked(fetchNodes).mock.calls.length).toBeGreaterThan(calls));
+    });
+
+    it("shows the server's reason when it refuses", async () => {
+      vi.mocked(updateNode).mockRejectedValue(new Error("this is the only schedulable node"));
+      renderAt("/cluster/peer");
+      await screen.findByTestId("node-detail-peer");
+      await userEvent.click(screen.getByRole("switch", { name: "Schedulable" }));
+      expect(await screen.findByText(/only schedulable node/)).toBeInTheDocument();
+    });
+
+    it("reads a non-schedulable peer as such, and a bare error as text", async () => {
+      vi.mocked(fetchNodes).mockResolvedValue([CONTROL, { ...PEER, schedulable: false }]);
+      vi.mocked(updateNode).mockRejectedValue("boom");
+      renderAt("/cluster/peer");
+      await screen.findByTestId("node-detail-peer");
+      expect(screen.getByTestId("node-role-peer")).toHaveTextContent("not schedulable");
+      await userEvent.click(screen.getByRole("switch", { name: "Schedulable" }));
+      expect(await screen.findByText(/boom/)).toBeInTheDocument();
+    });
   });
 });

@@ -12,7 +12,8 @@ import { Children, useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Globe, RefreshCw, Server, Stethoscope } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { fetchFabric, fetchNodeDiagnostics, fetchNodeSignals, fetchNodes, probeNodeOutbound } from "@/lib/api";
+import { fetchFabric, fetchNodeDiagnostics, fetchNodeSignals, fetchNodes, probeNodeOutbound, updateNode } from "@/lib/api";
+import { isSchedulable } from "@/lib/nodeRole";
 import { useQuery } from "@/hooks/useQuery";
 import { useNodeStats } from "@/hooks/useNodeStats";
 import { useGpuHistory } from "@/hooks/useGpuHistory";
@@ -20,12 +21,13 @@ import { isLiveRun, useDeployments } from "@/hooks/useDeployments";
 import { memoryLayout, runColors } from "@/lib/memoryLayout";
 import { cn } from "@/lib/utils";
 import type { ClusterNode, FabricResponse, NodeFinding, NodeOutbound, NodeSignalsWindow, NodeStats } from "@/lib/types";
-import { Button, DetailHeader, EmptyState, ErrorLine, NodeState as NodeStateBadge, Section, Spinner, Skeleton } from "@/ui";
+import { Button, DetailHeader, EmptyState, ErrorLine, NodeState as NodeStateBadge, Section, Spinner, Skeleton, Toggle } from "@/ui";
 import { FindingLine, NodeActions, STATE_CONDITION, interfaceSummary, useNodeActions } from "@/components/NodeRegistry";
 import { NodeCharts, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
 import { NodeFabricPorts } from "@/components/FabricCard";
 import NodePressure, { mergeSignals } from "@/components/nodes/NodePressure";
 import NodeDoctor from "@/components/NodeDoctor";
+import NodeRole from "@/components/nodes/NodeRole";
 
 /** Two things side by side at a wide width, or the one that is there across
  *  all of it — never a half-width section beside a hole. */
@@ -124,6 +126,35 @@ function NodeReach({ node }: { node: ClusterNode }) {
           </>
         )}
         <ErrorLine>{error ? t("nodesPage.reachFailed", { error }) : null}</ErrorLine>
+      </div>
+    </Section>
+  );
+}
+
+/** Whether new runs may be placed here. One switch, applied at once; the
+ *  server's refusal (the last schedulable node cannot be switched off) is
+ *  shown as it came. */
+function NodeScheduling({ node, onChanged }: { node: ClusterNode; onChanged: () => void }) {
+  const { t } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const on = isSchedulable(node);
+  const change = (next: boolean) => {
+    setBusy(true);
+    setError(null);
+    updateNode(node.id, { schedulable: next })
+      .then(onChanged)
+      .catch((e) => setError(t("nodesPage.schedulableFailed", { error: e instanceof Error ? e.message : String(e) })))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <Section
+      title={t("nodesPage.schedulable")}
+      actions={<Toggle on={on} onChange={change} label={t("nodesPage.schedulable")} disabled={busy} />}
+    >
+      <div data-testid={`node-scheduling-${node.id}`} className="space-y-1 text-[12.5px]">
+        <p className="text-muted">{t("nodesPage.schedulableHelp")}</p>
+        <ErrorLine>{error}</ErrorLine>
       </div>
     </Section>
   );
@@ -267,7 +298,8 @@ export default function NodeDetailPage() {
           <span>
             <span className="font-mono">{node.address || "—"}</span> ·{" "}
             {node.is_control_plane ? t("nodes.controlPlane") : t("nodes.peer")}
-            {node.agent?.version && ` · ${t("nodes.agentVersion", { version: node.agent.version })}`}
+            {node.agent?.version && ` · ${t("nodes.agentVersion", { version: node.agent.version })}`}{" "}
+            <NodeRole node={node} />
           </span>
         }
         actions={<NodeActions node={node} {...actions.actionsFor(node)} />}
@@ -316,6 +348,8 @@ export default function NodeDetailPage() {
             )}
           </Section>
         </Row>
+
+        <NodeScheduling node={node} onChanged={reload} />
 
         <NodeReach key={node.id} node={node} />
 

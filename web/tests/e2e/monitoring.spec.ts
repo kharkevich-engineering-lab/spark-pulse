@@ -47,7 +47,7 @@ test("asks every node, and says which one runs the control plane", async ({ page
   const table = page.getByTestId("node-registry");
   await expect(table.getByRole("row", { name: "spark-01" })).toBeVisible();
   await expect(table.getByRole("row", { name: "spark-02" })).toBeVisible();
-  await expect(table.getByText("Control plane", { exact: true })).toHaveCount(1);
+  await expect(table.getByText("control + gpu", { exact: true })).toHaveCount(1);
   await expect(table.getByText("10.0.0.11", { exact: true })).toBeVisible();
 
   // Each answers for its own hardware, through its own agent.

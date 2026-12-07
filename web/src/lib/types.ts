@@ -1311,6 +1311,9 @@ export interface ClusterNode {
   name: string;
   address: string;
   is_control_plane: boolean;
+  /** Whether new runs may be placed on it. Absent from a control plane older
+   * than the field, which means true. */
+  schedulable?: boolean;
   ssh_user: string;
   ssh_key_path: string;
   ethernet_interface: string;
