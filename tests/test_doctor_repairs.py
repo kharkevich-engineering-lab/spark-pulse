@@ -455,7 +455,7 @@ def test_the_docker_group_is_the_only_group_added_to(tmp_path):
 def test_each_action_is_declared_on_the_actions_unit_with_its_capabilities():
     chown = declaration("ChownEngineCaches")
     assert chown.unit == "ACTIONS"
-    assert set(chown.capabilities) == {"CAP_CHOWN", "CAP_FOWNER"}
+    assert set(chown.capabilities) == {"CAP_CHOWN", "CAP_FOWNER", "CAP_DAC_READ_SEARCH"}
     assert chown.write_paths == ("~/.cache",)
     assert not chown.disruptive
     assert declaration("EnableLinger").write_paths == ("/var/lib/systemd/linger",)

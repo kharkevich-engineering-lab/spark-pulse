@@ -129,7 +129,7 @@ def test_capabilities_are_exactly_the_union_the_hosted_actions_declare():
     # probes, #255-#257); actions holds exactly the cache repair's two (#265).
     assert directives(units()[SERVE], "CapabilityBoundingSet") == [""]
     assert directives(units()[ACTIONS], "CapabilityBoundingSet") == [
-        "CAP_CHOWN CAP_FOWNER"
+        "CAP_CHOWN CAP_DAC_READ_SEARCH CAP_FOWNER"
     ]
 
 

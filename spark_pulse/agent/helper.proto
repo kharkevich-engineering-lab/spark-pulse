@@ -201,7 +201,7 @@ message ChownEngineCaches {
   option (action) = {
     capability: "action.chown_engine_caches"
     unit: ACTIONS
-    capabilities: ["CAP_CHOWN", "CAP_FOWNER"]
+    capabilities: ["CAP_CHOWN", "CAP_FOWNER", "CAP_DAC_READ_SEARCH"]
     write_paths: ["~/.cache"]
     disruptive: false
   };

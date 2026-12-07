@@ -124,7 +124,7 @@ fn the_repair_declarations_match_what_the_doctor_relies_on() {
     assert!(!spec("EnableLinger").disruptive);
     assert_eq!(
         spec("ChownEngineCaches").capabilities,
-        &["CAP_CHOWN", "CAP_FOWNER"]
+        &["CAP_CHOWN", "CAP_FOWNER", "CAP_DAC_READ_SEARCH"]
     );
 }
 
