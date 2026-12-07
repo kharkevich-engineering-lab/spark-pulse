@@ -86,11 +86,17 @@ def what_was_done(result: Any, compact_asked: bool) -> str:
     asked: a launch that asked for both and got one says one.
     """
     done = []
-    if getattr(result, "dropped_caches", False):
+    if _dropped(result):
         done.append("dropped the page cache")
     if compact_asked and getattr(result, "compacted", False):
         done.append("compacted")
     return " and ".join(done)
+
+
+def _dropped(result: Any) -> bool:
+    """Whether the answer says the page cache was dropped. One default for
+    every reader: an answer that does not say it did not."""
+    return bool(getattr(result, "dropped_caches", False))
 
 
 def could_not_drop_caches(result: Any) -> str | None:
@@ -99,7 +105,7 @@ def could_not_drop_caches(result: Any) -> str | None:
     The memory gate's event says this when it asked for the cache to be
     dropped and it was not, so a launch that proceeds without the drop says so.
     """
-    if getattr(result, "dropped_caches", True):
+    if _dropped(result):
         return None
     if via_of(result) == VIA_UNKNOWN:
         return "the helper did not answer in time, so the page cache may or may not have been dropped"

@@ -781,7 +781,7 @@ def test_an_event_time_no_calendar_holds_falls_back_to_when_it_was_stored(ms):
 def test_a_late_answer_for_a_removed_node_is_dropped():
     node_events.record("n1", _answer([(1, "a")], 1))
     node_events.forget("n1")
-    assert node_events.record("n1", _answer([(2, "b")], 2)) == 0
+    assert node_events.record("n1", _answer([(2, "b")], 2)) == node_events.FORGOTTEN
     assert node_events.history("n1")["total"] == 0
     assert node_events.cursor_of("n1") == (0, 0)
 
@@ -901,7 +901,7 @@ def test_a_node_removed_during_a_sweep_stays_removed():
     node_events.forget("n1")
     assert node_events._forgotten["n1"] == node_events._forget_generation
     # A late answer, and a registry listing read before the removal, change nothing.
-    assert node_events.record("n1", _answer([(2, "b")], 2)) == 0
+    assert node_events.record("n1", _answer([(2, "b")], 2)) == node_events.FORGOTTEN
     assert node_events.history("n1")["total"] == 0
 
 
@@ -1027,3 +1027,51 @@ def test_a_node_that_hung_is_not_asked_again_until_its_backoff_ends(monkeypatch)
     node_events.history("n1", owners_of=hangs)
     release.set()
     assert calls["n"] == 1, "the second read did not wait on the same node again"
+
+
+# ── Seventh review ───────────────────────────────────────────────────────────
+
+
+def test_an_agent_restart_is_a_gap_even_from_a_cursor_of_zero():
+    node_events.record("n1", _answer([], 0, epoch=7))
+    assert node_events.cursor_of("n1") == (7, 0)
+    node_events.record("n1", _answer([(1, "a")], 1, epoch=8))
+    assert [g["detail"]["reason"] for g in _gaps()] == ["agent_restart"]
+
+
+def test_a_dropped_answer_for_a_removed_node_leaves_its_status_alone():
+    sampler = node_events.EventSampler()
+    node_events.forget("n1")
+    sampler._set_status("n1", None)
+
+    class Service:
+        def get_host_events(self, *_a):
+            return _answer([(1, "a")], 1)
+
+    assert sampler.poll_node("n1", object(), lambda _n: Service()) == 0
+    assert sampler.status("n1")["reachable"] is True, "not store_failed"
+    assert node_events.history("n1")["total"] == 0
+
+
+def test_a_removed_node_absent_from_the_registry_and_idle_is_pruned(monkeypatch):
+    sampler = node_events.EventSampler()
+    node_events.forget("ghost")
+    assert "ghost" in node_events._forgotten
+    sampler.poll_once()
+    assert "ghost" not in node_events._forgotten
+
+
+def test_the_table_has_no_redundant_node_index():
+    table = node_events.NodeEventRow.__table__
+    assert not table.c.node_id.index
+    assert any([c.name for c in ix.columns][:1] == ["node_id"] for ix in table.indexes)
+
+
+def test_an_attribution_that_blows_up_never_fails_the_read(monkeypatch):
+    _oom_row()
+
+    def boom(*_a, **_k):
+        raise RuntimeError("anything")
+
+    monkeypatch.setattr(node_events, "_attribute", boom)
+    assert node_events.history("n1")["events"][0]["kind"] == "mem.oom_kill"

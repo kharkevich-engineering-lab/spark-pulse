@@ -514,3 +514,9 @@ def test_the_gate_sentence_says_what_was_written_and_through_what():
     assert compaction.what_was_done(both, False) == "dropped the page cache"
     assert compaction.path_name(one_of_two) == "the sudo rule"
     assert compaction.path_name(both) == "the helper"
+
+
+def test_one_default_for_an_answer_that_does_not_say_the_cache_was_dropped():
+    silent = SimpleNamespace(via="sudo", detail="")
+    assert compaction.could_not_drop_caches(silent) is not None
+    assert compaction.what_was_done(silent, True) == ""

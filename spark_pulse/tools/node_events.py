@@ -171,7 +171,8 @@ class NodeEventRow(Base):
         primary_key=True,
         autoincrement=True,
     )
-    node_id: Mapped[str] = mapped_column(String(128), index=True)
+    # No index of its own: ``ix_node_events_node_id_id`` leads with it.
+    node_id: Mapped[str] = mapped_column(String(128))
     boot_epoch: Mapped[int] = mapped_column(BigInteger, default=0)
     seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     #: The source the agent read it from (``helper``) and that source's own
@@ -333,6 +334,11 @@ def _gap_row(node_id: str, boot_epoch: int, reason: str, now: float) -> NodeEven
     )
 
 
+#: What :func:`record` returns for an answer dropped because its node was
+#: removed: neither rows written nor a failed store.
+FORGOTTEN = -2
+
+
 def record(node_id: str, answer: Any, owners: dict[str, str] | None = None) -> int:
     """Store one ``HostEvents`` answer and move the cursor. Returns the number
     of rows written, or ``-1`` when the write failed (and nothing moved).
@@ -345,7 +351,7 @@ def record(node_id: str, answer: Any, owners: dict[str, str] | None = None) -> i
     now = _now()
     with _write_lock:
         if node_id in _forgotten:
-            return 0  # the node was removed while this answer was on its way
+            return FORGOTTEN  # removed while this answer was on its way
         written = _store(node_id, answer, owners, now)
     if written < 0:
         return -1
@@ -366,9 +372,10 @@ def _store(node_id: str, answer: Any, owners: dict[str, str], now: float) -> int
             written = 0
             # An answer from another epoch is a new ring: its seqs start over.
             same_epoch = held_epoch == int(answer.boot_epoch)
-            # Moving to a new agent epoch while holding a position in the old
-            # one: whatever the old ring held past it may never have been read.
-            restarted = held_epoch != 0 and held_seq != 0 and not same_epoch
+            # Moving to a new agent epoch from one this side held (whatever the
+            # position, a cursor of 0 included: the old ring may have held
+            # events that were never read).
+            restarted = held_epoch != 0 and not same_epoch
             # The agent's own ring dropping events, or the agent itself having
             # restarted: the two losses only this side can see. A source's own
             # loss arrives as an event.
@@ -538,9 +545,10 @@ def forget(node_id: str) -> int:
             )
             db.execute(delete(NodeEventMark).where(NodeEventMark.node_id == node_id))
             removed = int(result.rowcount or 0)
-    for key in [k for k in _negative if k[0] == node_id]:
-        _negative.pop(key, None)
-    _hung.pop(node_id, None)
+    with _attr_lock:
+        for key in [k for k in list(_negative) if k[0] == node_id]:
+            _negative.pop(key, None)
+        _hung.pop(node_id, None)
     with _sampler_lock:
         sampler = _sampler
     if sampler is not None:
@@ -607,6 +615,9 @@ NEGATIVE_TTL_SECONDS = 600.0
 #: Negative entries kept; expired ones are pruned first, then the oldest.
 NEGATIVE_MAX = 4096
 
+#: One lock for both tables: the read runs on request threads and ``forget``
+#: on another. Iteration is always over a copy.
+_attr_lock = threading.Lock()
 _negative: dict[tuple[str, str], float] = {}
 _hung: dict[str, float] = {}
 _attribution_pool = ThreadPoolExecutor(
@@ -615,12 +626,13 @@ _attribution_pool = ThreadPoolExecutor(
 
 
 def _remember_unclaimed(node_id: str, container: str, now: float) -> None:
-    _negative[(node_id, container)] = now + NEGATIVE_TTL_SECONDS
-    if len(_negative) > NEGATIVE_MAX:
-        for key in [k for k, until in _negative.items() if until <= now]:
-            del _negative[key]
-        while len(_negative) > NEGATIVE_MAX:
-            del _negative[min(_negative, key=_negative.get)]
+    with _attr_lock:
+        _negative[(node_id, container)] = now + NEGATIVE_TTL_SECONDS
+        if len(_negative) > NEGATIVE_MAX:
+            for key in [k for k, until in list(_negative.items()) if until <= now]:
+                _negative.pop(key, None)
+            while len(_negative) > NEGATIVE_MAX:
+                _negative.pop(min(list(_negative), key=_negative.get), None)
 
 
 def _ask_owners(owners_of: Any, node_id: str, now: float) -> dict[str, str] | None:
@@ -631,14 +643,16 @@ def _ask_owners(owners_of: Any, node_id: str, now: float) -> dict[str, str] | No
     listing may say a container is unclaimed. The read is an HTTP request: a
     node that does not answer costs it seconds at most, once per backoff.
     """
-    if _hung.get(node_id, 0.0) > now:
-        return None
+    with _attr_lock:
+        if _hung.get(node_id, 0.0) > now:
+            return None
     future = _attribution_pool.submit(owners_of)
     try:
         listing = future.result(timeout=ATTRIBUTION_TIMEOUT_SECONDS)
     except Exception as exc:  # noqa: BLE001 — a timeout, or anything the node said
         future.cancel()
-        _hung[node_id] = now + HUNG_NODE_BACKOFF_SECONDS
+        with _attr_lock:
+            _hung[node_id] = now + HUNG_NODE_BACKOFF_SECONDS
         logger.debug("node events: could not attribute containers: %s", exc)
         return None
     return listing if isinstance(listing, dict) else None
@@ -666,11 +680,13 @@ def _attribute(
         for f in pending
         if known.get(f["container_id"][:12])
     }
+    with _attr_lock:
+        unclaimed = dict(_negative)
     rest = [
         f
         for f in pending
         if f["id"] not in found
-        and _negative.get((node_id, f["container_id"][:12]), 0.0) <= now
+        and unclaimed.get((node_id, f["container_id"][:12]), 0.0) <= now
     ]
     if rest and owners_of is not None:
         owners = _ask_owners(owners_of, node_id, now)
@@ -740,7 +756,11 @@ def history(
         next_before = rows[-1].id if more and rows else None
     # The read is finished and its session closed: asking the node (which can
     # take seconds) must not hold a connection.
-    resolved = _attribute(frames, owners_of, node_id)
+    try:
+        resolved = _attribute(frames, owners_of, node_id)
+    except Exception as exc:  # noqa: BLE001 — a label never fails the read
+        logger.debug("node events: attribution failed: %s", exc)
+        resolved = {}
     for frame in frames:
         frame["run_id"] = frame["run_id"] or resolved.get(frame["id"], "")
     return {
@@ -867,6 +887,15 @@ class EventSampler:
                 logger.warning("node events: skipping a node record: %s", exc)
         wait(started, timeout=host_signals.CALL_TIMEOUT_SECONDS)
         with self._lock:
+            inflight = set(self._inflight)
+        with _write_lock:
+            # A removed node's guard is only needed while a poll of it could
+            # still be in flight; one absent from the registry and idle is done.
+            for gone in [
+                n for n in list(_forgotten) if n not in keep and n not in inflight
+            ]:
+                _forgotten.pop(gone, None)
+        with self._lock:
             for gone in [k for k in self._status if k not in keep]:
                 del self._status[gone]
             for gone in [k for k in self._backoff if k not in keep]:
@@ -913,6 +942,8 @@ class EventSampler:
                 return total
             owners = _owners_for(service, answer)
             written = record(node_id, answer, owners)
+            if written == FORGOTTEN:
+                return total  # the node is gone: nothing to say about it
             if written < 0:
                 # Answered, but the store would not take it: nothing moved, so
                 # the same events are asked for again next time. Said out
