@@ -35,6 +35,8 @@ __all__ = [
     "OFFLINE",
     "SPARK",
     "WORKSTATION",
+    "FLEETS",
+    "fleet_name",
     "profile_for",
     "reset",
     "use",
@@ -293,3 +295,23 @@ def profile_for(address: str) -> NodeProfile:
         return _chosen[address]
     default = os.environ.get("SPARK_PULSE_SIM_PROFILE", "").strip().lower()
     return PROFILES.get(default, SPARK)
+
+
+#: Which machines a simulated registry holds, as opposed to what each is.
+#: ``default`` is the two seeded Sparks; ``control-only`` is a dedicated
+#: control node (a row marked ``schedulable: false``) beside two GPU peers
+#: (#277), the fleet the scheduling tests and the HA work run over. Each row is
+#: (name, address, is_control_plane, schedulable).
+FLEETS: dict[str, tuple[tuple[str, str, bool, bool], ...]] = {
+    "control-only": (
+        ("control-01", "192.168.1.100", True, False),
+        ("spark-02", "10.0.0.11", False, True),
+        ("spark-03", "10.0.0.12", False, True),
+    ),
+}
+
+
+def fleet_name() -> str:
+    """The fleet ``SPARK_PULSE_SIM_FLEET`` selects, read on each ask."""
+    name = os.environ.get("SPARK_PULSE_SIM_FLEET", "").strip().lower()
+    return name if name in FLEETS else ""

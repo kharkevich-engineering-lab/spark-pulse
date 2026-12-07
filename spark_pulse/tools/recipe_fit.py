@@ -156,6 +156,8 @@ def fit(
     nodes it needs.
     """
     needed = nodes_needed(recipe)
+    if not fleet_nodes:
+        return Fit(WONT_RUN, "no schedulable node")
     if len(fleet_nodes) < needed:
         return Fit(
             WONT_RUN,
@@ -216,23 +218,26 @@ def fit(
 # ── The fleet and the engines, as they are now ──────────────────────────────
 
 
-def fleet(with_memory: bool = False) -> list[FleetNode]:
+def fleet(with_memory: bool = False) -> list[FleetNode] | None:
     """The nodes a run could use, with each one's reported platform.
 
-    Every registered node not marked ``dead`` — the rule the Settings cluster
-    block uses, so the Recipes page and the cluster switch agree on how many
-    nodes there are. The platform comes from the agent's last heartbeat; a
-    node with no connection, or an agent older than the field, is unknown.
+    Every registered node that is schedulable and not marked ``dead`` — the
+    rule the Settings cluster block uses, so the Recipes page and the cluster
+    switch agree on how many nodes there are. The platform comes from the
+    agent's last heartbeat; a node with no connection, or an agent older than
+    the field, is unknown. ``None`` is a registry that could not be read —
+    not the same as ``[]``, a fleet with no schedulable node.
     """
     from spark_pulse import tools
 
     try:
-        nodes = [n for n in tools.node_registry.list_nodes() if n.state != "dead"]
+        registered = list(tools.node_registry.list_nodes())
+        schedulable = tools.node_registry.schedulable_of(registered)
     except Exception:  # noqa: BLE001 — a listing must not fail on the registry
-        logger.debug("node registry unreadable; fitting against no nodes")
-        return []
+        logger.debug("node registry unreadable; the fleet is unknown")
+        return None
     out: list[FleetNode] = []
-    for node in nodes:
+    for node in schedulable:
         facts = tools.node_facts.facts_for(node.id)
         platform = str(getattr(facts, "platform", "") or "") if facts else ""
         out.append(
@@ -247,7 +252,7 @@ def fleet(with_memory: bool = False) -> list[FleetNode]:
                 ),
             )
         )
-    if not any(n for n in nodes if n.is_control_plane):
+    if not any(n.is_control_plane for n in registered):
         # The machine this runs on is always one node, whether or not the
         # registry has caught up with saying so (settings counts it the same).
         out.append(FleetNode("control", "this machine", ""))
@@ -258,27 +263,25 @@ def platforms_of(addresses: list[str]) -> list[FleetNode]:
     """The nodes a plan targets, with their platforms; none named is this one.
 
     An empty list is a solo run on the machine this process runs on, the
-    same reading the topology gives it.
+    same reading the topology gives it. The planner never leaves it empty
+    when the control node is not schedulable, but if it were, every
+    schedulable node is returned so the platform check is never skipped.
     """
-    nodes = fleet()
-    if not addresses:
-        from spark_pulse import tools
-
-        try:
-            control = next(
-                (n for n in tools.node_registry.list_nodes() if n.is_control_plane),
-                None,
-            )
-        except Exception:  # noqa: BLE001
-            control = None
-        wanted = control.id if control is not None else "control"
-        return [n for n in nodes if n.id == wanted]
     from spark_pulse import tools
 
+    nodes = fleet() or []
     try:
-        by_address = {n.address: n.id for n in tools.node_registry.list_nodes()}
+        records = list(tools.node_registry.list_nodes())
     except Exception:  # noqa: BLE001
         return []
+    if not addresses:
+        control = next((n for n in records if n.is_control_plane), None)
+        if control is None:
+            return [n for n in nodes if n.id == "control"]
+        if not control.schedulable:
+            return nodes
+        return [n for n in nodes if n.id == control.id]
+    by_address = {n.address: n.id for n in records}
     ids = {by_address.get(a) for a in addresses}
     return [n for n in nodes if n.id in ids]
 
@@ -327,6 +330,9 @@ def annotate(recipes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     # caller (the plan's platform check, the pre-flight's image sizing) asks
     # about the nodes a run targets — a solo run must not reach a peer.
     nodes = fleet(with_memory=True)
+    if nodes is None:
+        unknown = Fit(UNKNOWN, "the node registry could not be read").to_dict()
+        return [{**r, "fit": unknown} for r in recipes]
     specs = variants()
     return [
         {**r, "fit": fit(r, nodes, specs, recipe_need(r)).to_dict()} for r in recipes

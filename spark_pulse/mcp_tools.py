@@ -1420,7 +1420,9 @@ TOOLS: list[Tool] = [
     Tool(
         "update_node",
         "Change a node",
-        "Change a node's editable fields (name, address, ssh_user, interfaces…)",
+        "Change a node's editable fields (name, address, ssh_user, interfaces, "
+        "schedulable: false keeps new runs off it, existing runs are untouched; "
+        "refused when it would leave no schedulable node)",
         "PATCH",
         "/nodes/{node_id}",
         properties={"node_id": NODE_ID, "changes": _o("Fields to change")},

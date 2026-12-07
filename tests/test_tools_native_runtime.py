@@ -3821,6 +3821,53 @@ class TestRunIntent:
         )
         assert not leaked, f"tools/intent.py imports execution modules: {leaked}"
 
+    def test_nothing_intent_reaches_by_import_executes_either(self):
+        """The same rule, transitively, over the ``spark_pulse.tools`` modules
+        ``intent.py`` imports (``node_choice`` is one of them, #277)."""
+        import ast
+
+        root = Path(__file__).parent.parent / "spark_pulse" / "tools"
+
+        def imports_of(path):
+            found = set()
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.ImportFrom) and node.module:
+                    found.add(node.module)
+                    found.update(f"{node.module}.{a.name}" for a in node.names)
+                elif isinstance(node, ast.Import):
+                    found.update(a.name for a in node.names)
+            return found
+
+        def module_file(name):
+            parts = name.split(".")
+            if parts[:2] != ["spark_pulse", "tools"] or len(parts) != 3:
+                return None
+            path = root / f"{parts[2]}.py"
+            return path if path.exists() else None
+
+        def banned(name):
+            return any(name == b or name.startswith(b + ".") for b in NOT_IN_AN_INTENT)
+
+        seen: set[str] = set()
+        queue = []
+        for name in imports_of(root / "intent.py"):
+            target = module_file(name)
+            if target is not None and name not in seen:
+                seen.add(name)
+                queue.append(target)
+        assert "spark_pulse.tools.node_choice" in seen
+        leaks = []
+        while queue:
+            path = queue.pop()
+            for name in imports_of(path):
+                if banned(name):
+                    leaks.append((path.name, name))
+                target = module_file(name)
+                if target is not None and name not in seen:
+                    seen.add(name)
+                    queue.append(target)
+        assert not leaks, f"modules intent.py reaches import execution: {leaks}"
+
     def test_a_plan_is_its_intent_realised(self, native, registry):
         """plan() is resolve_intent() then realise(), nothing more."""
         from spark_pulse.tools.intent import resolve_intent
