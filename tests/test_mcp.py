@@ -587,8 +587,19 @@ class TestLegacy:
 
 
 class TestTransport:
-    def test_a_browser_navigating_here_gets_the_app(self, client):
-        """`/mcp` was a page once; the SPA redirects it to Settings → MCP."""
+    def test_a_browser_navigating_here_gets_the_app(
+        self, client, monkeypatch, tmp_path
+    ):
+        """`/mcp` was a page once; the SPA redirects it to Settings → MCP.
+
+        The UI is stood up here: it is build output the Python job never
+        builds."""
+        from spark_pulse import app as app_module
+
+        index = tmp_path / "index.html"
+        index.write_text("<!doctype html><title>Spark Pulse</title>")
+        monkeypatch.setattr(app_module, "_UI_DIR", tmp_path)
+        monkeypatch.setattr(app_module, "_INDEX_FILE", index)
         response = client.get(ENDPOINT, headers={"Accept": "text/html,*/*"})
         assert response.status_code == 200
         assert "text/html" in response.headers["content-type"]
