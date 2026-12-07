@@ -102,22 +102,50 @@ export const FUN_FACT_TOPICS = [
   "ancientRome",
 ] as const;
 
-/** A copy-and-run chat completion against the endpoint, asked in the page's
- *  language. Pure but for the topic, which `pick` chooses (random by default). */
+/** The kinds of run the copy button has a request for. A kind outside this
+ *  list (video, speech, one this build has never heard of) gets no button
+ *  rather than a chat completion its endpoint would answer 404 to. */
+export type CurlKind = "chat" | "embedding" | "image";
+
+/** Which example a run's `serves` gets; absent is chat, as everywhere. */
+export function curlKind(serves?: string | null): CurlKind | null {
+  if (servesChat(serves)) return "chat";
+  return serves === "embedding" || serves === "image" ? serves : null;
+}
+
+/** A copy-and-run request against the endpoint, asked in the page's language:
+ *  a chat completion, an embedding of the same question, or one picture
+ *  written to `image.png`. Pure but for the topic, which `pick` chooses
+ *  (random by default). */
 export function curlExample(
   url: string,
   model: string,
   t: Translator["t"],
   pick: (n: number) => number = (n) => Math.floor(Math.random() * n),
+  kind: CurlKind = "chat",
 ): string {
   const id = FUN_FACT_TOPICS[pick(FUN_FACT_TOPICS.length)];
-  const question = t("runs.funFact.prompt", { topic: t(`runs.funFact.topics.${id}`) });
-  const body = JSON.stringify({
+  const topic = t(`runs.funFact.topics.${id}`);
+  const question = t("runs.funFact.prompt", { topic });
+  const post = (path: string, body: unknown) =>
+    `curl -s ${url}/${path} -H 'Content-Type: application/json' -d ${shellQuote(JSON.stringify(body))}`;
+  if (kind === "embedding") return post("embeddings", { model, input: question });
+  if (kind === "image") {
+    const body = {
+      model,
+      prompt: t("runs.imagePrompt", { topic }),
+      size: "1024x1024",
+      response_format: "b64_json",
+    };
+    // The answer is the picture as base64 inside JSON, which is no use on a
+    // terminal, so the example ends by writing the file.
+    return `${post("images/generations", body)} | jq -r '.data[0].b64_json' | base64 -d > image.png`;
+  }
+  return post("chat/completions", {
     model,
     messages: [{ role: "user", content: question }],
     max_tokens: 200,
   });
-  return `curl -s ${url}/chat/completions -H 'Content-Type: application/json' -d ${shellQuote(body)}`;
 }
 
 /** `text` as one single-quoted shell word. A `'` inside closes the quote, so
@@ -142,16 +170,26 @@ function useCopy() {
   return { state, copy };
 }
 
-/** A curl that asks the run for a fun fact, copied in one click. */
-export function CurlExample({ url, model }: { url: string; model: string }) {
+/** Label and tooltip of the copy button, per kind of run. */
+const CURL_LABELS: Record<CurlKind, [label: string, title: string]> = {
+  chat: ["runs.copyCurl", "runs.copyCurlTitle"],
+  embedding: ["runs.copyCurlEmbedding", "runs.copyCurlEmbeddingTitle"],
+  image: ["runs.copyCurlImage", "runs.copyCurlImageTitle"],
+};
+
+/** A curl that asks the run for what it serves, copied in one click. */
+export function CurlExample({ url, model, serves }: { url: string; model: string; serves?: string | null }) {
   const t = useT();
   const { state, copy } = useCopy();
+  const kind = curlKind(serves);
+  if (!kind) return null;
+  const [label, title] = CURL_LABELS[kind];
   return (
     <button
       type="button"
-      onClick={() => void copy(curlExample(url, model, t))}
-      aria-label={t("runs.copyCurl")}
-      title={t("runs.copyCurlTitle")}
+      onClick={() => void copy(curlExample(url, model, t, undefined, kind))}
+      aria-label={t(label)}
+      title={t(title)}
       data-testid="run-curl"
       className={cn(
         "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[13px] transition-colors",
@@ -334,7 +372,7 @@ export default function RunRow({
             return url && live ? (
               <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                 <Endpoint url={url} />
-                <CurlExample url={url} model={run.served_model || run.model || ""} />
+                <CurlExample url={url} model={run.served_model || run.model || ""} serves={run.serves} />
               </div>
             ) : null;
           })()}

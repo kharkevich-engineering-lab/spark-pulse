@@ -299,13 +299,13 @@ WORKSTATION = NodeProfile(
 #: (#295). It reports facts, because its agent was asked and said so.
 OFFLINE = replace(SPARK, name="offline", reports_facts=True, online=False)
 
-#: A Spark whose helper is installed and answering on both units (#249). It
+#: A Spark whose helper is installed and answering on every unit (#249). It
 #: reports facts because that is how its agent says the helper is there.
 SPARK_WITH_HELPER = replace(
     SPARK,
     name="spark-with-helper",
     reports_facts=True,
-    helper_units={"SERVE": "RUNNING", "ACTIONS": "RUNNING"},
+    helper_units={"SERVE": "RUNNING", "ACTIONS": "RUNNING", "CACHES": "RUNNING"},
 )
 
 PROFILES = {

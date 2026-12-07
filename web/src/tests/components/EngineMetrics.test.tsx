@@ -129,6 +129,38 @@ describe("the live gauges", () => {
     expect(screen.getByText("KV cache").parentElement).toHaveTextContent("42.0%");
   });
 
+  /** An image engine counts requests, not tokens: no KV cache, nothing to
+   *  preempt, and a count of what it finished in their place. */
+  it("fits an image run: finished requests, and no cells it could never fill", () => {
+    const image = sample({
+      kv_fraction: null,
+      prompt_tokens_total: null,
+      generation_tokens_total: null,
+      preemptions_total: null,
+      prompt_tokens_per_second: null,
+      generation_tokens_per_second: null,
+      preemptions_per_second: null,
+      completed_total: 7,
+    });
+    const w = window({ samples: [image, { ...image, t: T0 + 5, completed_total: 8 }] });
+    render(<EngineMetricsPanel window={w} />);
+
+    expect(screen.getByText("Finished").parentElement).toHaveTextContent("8");
+    expect(screen.getByText("Running").parentElement).toHaveTextContent("2");
+    expect(screen.queryByText("KV cache")).toBeNull();
+    expect(screen.queryByText("Preemptions")).toBeNull();
+    // The charts follow what was published: requests and queue, no tokens.
+    expect(engineSeries(w, T).map((s) => s.label)).toEqual(["Requests running", "Queue depth"]);
+  });
+
+  it("keeps every cell for an engine that counts tokens, and adds none", () => {
+    render(<EngineMetricsPanel window={window()} />);
+
+    expect(screen.getByText("KV cache")).toBeInTheDocument();
+    expect(screen.getByText("Preemptions")).toBeInTheDocument();
+    expect(screen.queryByText("Finished")).toBeNull();
+  });
+
   it("shows an em dash rather than a zero for a number the engine did not give", () => {
     render(
       <EngineMetricsPanel

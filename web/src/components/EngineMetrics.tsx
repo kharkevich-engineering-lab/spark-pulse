@@ -96,6 +96,12 @@ export function engineSeries(window: EngineMetricsWindow, t: Translator["t"]): H
 /** The newest value of each gauge — the "is it struggling right now" row. */
 function LiveGauges({ latest }: { latest: EngineMetricSample }) {
   const { t } = useI18n();
+  // An engine that counts requests rather than tokens — an image server — has
+  // no KV cache and nothing to preempt. Two cells that could only ever read
+  // "—" are left out for it, and what it does publish takes their place.
+  const finished = latest.completed_total ?? null;
+  const countsTokens =
+    finished === null || latest.prompt_tokens_total !== null || latest.generation_tokens_total !== null;
   const cells: { label: string; value: string; title: string }[] = [
     {
       label: t("engineMetrics.running"),
@@ -107,6 +113,23 @@ function LiveGauges({ latest }: { latest: EngineMetricSample }) {
       value: latest.waiting === null ? "—" : String(latest.waiting),
       title: t("engineMetrics.queuedHint"),
     },
+    ...(finished === null
+      ? []
+      : [
+          {
+            label: t("engineMetrics.finished"),
+            value: String(finished),
+            title: t("engineMetrics.finishedHint"),
+          },
+        ]),
+    ...(countsTokens ? tokenCells(latest, t) : []),
+  ];
+  return <GaugeGrid cells={cells} />;
+}
+
+/** The two cells only an engine with a KV cache can fill. */
+function tokenCells(latest: EngineMetricSample, t: Translator["t"]) {
+  return [
     {
       label: t("engineMetrics.kvCache"),
       value:
@@ -122,6 +145,9 @@ function LiveGauges({ latest }: { latest: EngineMetricSample }) {
       title: t("engineMetrics.preemptionsHint"),
     },
   ];
+}
+
+function GaugeGrid({ cells }: { cells: { label: string; value: string; title: string }[] }) {
   return (
     <div
       className="grid gap-2 text-sm"

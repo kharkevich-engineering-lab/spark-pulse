@@ -36,6 +36,7 @@ pub const RUNTIME_DIR_ENV: &str = "SPARK_PULSE_HELPER_RUNTIME_DIR";
 pub fn default_runtime_dir(unit: Unit) -> PathBuf {
     match unit {
         Unit::Actions => PathBuf::from("/run/spark-pulse-actions"),
+        Unit::Caches => PathBuf::from("/run/spark-pulse-caches"),
         _ => PathBuf::from("/run/spark-pulse-helper"),
     }
 }
@@ -43,6 +44,7 @@ pub fn default_runtime_dir(unit: Unit) -> PathBuf {
 pub fn socket_name(unit: Unit) -> &'static str {
     match unit {
         Unit::Actions => "actions.sock",
+        Unit::Caches => "caches.sock",
         _ => "helper.sock",
     }
 }
@@ -186,6 +188,23 @@ pub fn reply_failure(id: u64, kind: FailureKind, detail: impl Into<String>) -> H
 }
 
 /// A counter that gives back its slot when dropped.
+/// Exit once the reply is out and no other action holds a slot: the units are
+/// socket-activated, so the next connection starts a fresh process in a fresh
+/// mount namespace. Waits for in-flight actions (up to a minute, so a stuck
+/// one cannot keep a stale process forever) rather than cutting them off.
+fn exit_when_idle(actions: Arc<AtomicUsize>) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        for _ in 0..600 {
+            if actions.load(Ordering::SeqCst) == 0 {
+                std::process::exit(0);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::process::exit(0);
+    });
+}
+
 struct Slot(Arc<AtomicUsize>);
 
 impl Slot {
@@ -495,13 +514,22 @@ impl Server {
         // Not a bare copy: a later action with a heap field must still compile.
         #[allow(clippy::clone_on_copy)]
         let action = action.clone();
-        let env = self.env.clone();
+        let mut env = self.env.clone();
+        env.cancelled = Default::default();
+        env.restart = Default::default();
+        let cancelled = env.cancelled.clone();
+        let restart = env.restart.clone();
+        let counter = actions.clone();
         std::thread::spawn(move || {
             let _slot = slot; // held until the action ends, even past its timeout
             let Registered { invoke, .. } = registered;
             let _ = tx.send(invoke(&action, &env));
         });
-        match rx.recv_timeout(timeout) {
+        let received = rx.recv_timeout(timeout);
+        if restart.load(std::sync::atomic::Ordering::SeqCst) {
+            exit_when_idle(counter);
+        }
+        match received {
             Ok(Some(Ok(outcome))) => HelperReply {
                 id,
                 outcome: Some(outcome),
@@ -511,11 +539,14 @@ impl Server {
                 outcome: Some(Outcome::Failure(failure)),
             },
             Ok(None) => reply_failure(id, FailureKind::Unsupported, "no handler"),
-            Err(_) => reply_failure(
-                id,
-                FailureKind::Failed,
-                "the action timed out; its outcome is unknown and it may still complete",
-            ),
+            Err(_) => {
+                cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+                reply_failure(
+                    id,
+                    FailureKind::Failed,
+                    "the action timed out; its outcome is unknown and it may still complete",
+                )
+            }
         }
     }
 

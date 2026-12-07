@@ -438,9 +438,10 @@ def test_the_helper_option_installs_what_install_helper_installs(sandbox, target
     assert "install -m 0755 -o root -g root" in commands
     assert "spark-pulse-helper-" in commands
     assert (
-        "systemctl enable --now spark-pulse-actions.socket spark-pulse-helper.socket"
-        in commands
-    )
+        "systemctl enable --now spark-pulse-actions.socket "
+        "spark-pulse-caches.socket spark-pulse-helper.socket"
+    ) in commands
+    assert "/etc/systemd/system/spark-pulse-caches.service" in commands
     files = Path(str(log) + ".files").read_text()
     assert f"agent_uid = {os.getuid()}" in files
     assert "SPARKPULSE_AGENT" not in files and "4294967294" not in files

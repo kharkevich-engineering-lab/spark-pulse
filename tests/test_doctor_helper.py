@@ -51,6 +51,8 @@ def read(profile=profiles.SPARK_WITH_HELPER, **units):
     profiles.use(ADDRESS, profile)
     svc = MockDockerService()
     svc.address = ADDRESS
+    if "actions" in units:
+        units.setdefault("caches", units["actions"])
     for unit, state in units.items():
         svc.set_helper_unit(unit.upper(), state)
     return helper.status(object(), lambda node: svc)
@@ -195,7 +197,11 @@ def test_currency_says_how_a_unit_stands_against_the_shipped_helper():
 
 def test_unknown_findings_name_both_units():
     found = unknown_helper_findings("nope")
-    assert [f.check for f in found] == ["helper-serve", "helper-actions"]
+    assert [f.check for f in found] == [
+        "helper-serve",
+        "helper-actions",
+        "helper-caches",
+    ]
     assert {f.status for f in found} == {"unknown"}
 
 
@@ -291,6 +297,8 @@ def _helper_says(monkeypatch, profile=profiles.SPARK_WITH_HELPER, **units):
         profiles.use(ADDRESS, profile)
         svc = MockDockerService()
         svc.address = ADDRESS
+        if "actions" in units:
+            units.setdefault("caches", units["actions"])
         for unit, state in units.items():
             svc.set_helper_unit(unit.upper(), state)
         return svc.get_helper_status()
@@ -332,7 +340,7 @@ async def test_the_doctor_reports_each_unit_and_never_installed_is_not_a_fault(
     found = await diagnose(
         agent_server, node_id, access=access(), connector=agent_fleet
     )
-    for check in ("helper-serve", "helper-actions"):
+    for check in ("helper-serve", "helper-actions", "helper-caches"):
         assert found.get(check).status == "ok"
         assert found.get(check).install
     assert found.healthy
@@ -402,7 +410,7 @@ async def test_a_failure_reading_the_helper_never_ends_the_doctor(
     found = await diagnose(
         agent_server, node_id, access=access(), connector=agent_fleet
     )
-    for check in ("helper-serve", "helper-actions"):
+    for check in ("helper-serve", "helper-actions", "helper-caches"):
         assert found.get(check).status == "unknown"
         assert "could not be read" in found.get(check).detail
     assert found.get("membership").status == "ok"
@@ -411,7 +419,7 @@ async def test_a_failure_reading_the_helper_never_ends_the_doctor(
 @pytest.mark.asyncio
 async def test_a_node_whose_agent_is_not_connected_reads_both_unknown(agent_server):
     found = await diagnose(agent_server, "00000000-0000-4000-8000-000000000000")
-    for check in ("helper-serve", "helper-actions"):
+    for check in ("helper-serve", "helper-actions", "helper-caches"):
         assert found.get(check).status == "unknown"
         assert found.get(check).detail == "the agent did not answer"
 
@@ -483,7 +491,11 @@ async def test_naming_the_helper_installs_it_once_for_both_units_and_rechecks(
     assert (done.action, done.applied) == ("install the helper", True)
     # The install and the re-check are two things.
     rechecks = {r.check: r for r in treated.repairs if r.action == "re-check"}
-    assert set(rechecks) == {"helper-serve", "helper-actions"}
+    assert set(rechecks) == {
+        "helper-serve",
+        "helper-actions",
+        "helper-caches",
+    }
     assert all(r.applied for r in rechecks.values())
 
 

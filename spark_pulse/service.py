@@ -288,8 +288,18 @@ def install_systemd(
     start: bool = True,
     scope: ServiceScope = "system",
     control_only: bool = False,
-) -> None:
-    """Install the systemd service unit file and environment file."""
+) -> list[str]:
+    """Install the systemd service unit file and environment file.
+
+    A system-scope install also writes the control node's agent the same three
+    sudoers drop-ins (fabric, memory, node clean-ups) a peer's install writes
+    (:func:`spark_pulse.agent.bootstrap.write_agent_dropins`), validated with
+    ``visudo`` before they are moved into place. A user-scope install has no
+    root to write them, and says which features that costs; a control-only
+    install runs no agent here, so it writes none. Returns what the operator
+    should be told: one line per drop-in not installed, or per feature a
+    user-scope install cannot offer.
+    """
     if user is None:
         user = default_service_user()
 
@@ -335,12 +345,38 @@ def install_systemd(
     _run_cmd(_systemctl_cmd(["daemon-reload"], scope=scope))
     _run_cmd(_systemctl_cmd(["enable", SERVICE_NAME], scope=scope))
 
+    notes = [] if control_only else _agent_privilege_notes(user, scope)
+
     if start:
         _run_cmd(_systemctl_cmd(["start", SERVICE_NAME], scope=scope))
+    return notes
 
 
-def uninstall_systemd(scope: ServiceScope = "system") -> None:
-    """Remove the systemd service unit and env file."""
+def _agent_privilege_notes(user: str, scope: ServiceScope) -> list[str]:
+    """Write the agent's sudoers drop-ins (system scope) or say what a user
+    scope cannot do, as lines for the operator."""
+    from spark_pulse.agent import bootstrap
+
+    if scope == "user":
+        features = ", ".join(d.feature for d in bootstrap.SUDOERS_DROPINS)
+        return [
+            "A user-scope install cannot write /etc/sudoers.d, so this machine's "
+            f"agent cannot do these without a password: {features}. "
+            "Run 'sudo spark-pulse install' for a system install to enable them."
+        ]
+    features = {d.name: d.feature for d in bootstrap.SUDOERS_DROPINS}
+    return [
+        f"Not installed: {result.path} ({result.reason}); this machine's agent "
+        f"cannot {features[result.name]} until it is."
+        for result in bootstrap.write_agent_dropins(user)
+        if not result.written
+    ]
+
+
+def uninstall_systemd(scope: ServiceScope = "system") -> list[str]:
+    """Remove the systemd service unit and env file, and (system scope) the
+    sudoers drop-ins this install recorded writing. Returns a note for each
+    drop-in that could not be removed or was left because it is not ours."""
     service_file = _get_unit_dir(scope) / SERVICE_NAME
     env_file = _get_env_file(scope)
 
@@ -351,6 +387,16 @@ def uninstall_systemd(scope: ServiceScope = "system") -> None:
     for f in (service_file, env_file):
         if f.exists():
             f.unlink()
+
+    if scope == "system":
+        from spark_pulse.agent import bootstrap
+
+        return [
+            f"Left {r.path}: {r.reason}"
+            for r in bootstrap.remove_agent_dropins()
+            if not r.written
+        ]
+    return []
 
 
 def start_server(scope: ServiceScope = "system") -> None:

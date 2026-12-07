@@ -399,6 +399,8 @@
     "queuedHint": "Requêtes acceptées mais pas encore lancées. Une file profonde est le signe le plus clair que le modèle est saturé.",
     "kvCache": "Cache KV",
     "kvCacheHint": "Le remplissage du cache KV. Près de 100 %, le moteur commence à préempter.",
+    "finished": "Terminées",
+    "finishedHint": "Requêtes terminées depuis le dernier démarrage du moteur, quelle qu'en soit l'issue, sa propre mise en chauffe comprise. Un cumul, pas un débit.",
     "preemptions": "Préemptions",
     "preemptionsHint": "Requêtes évincées puis relancées depuis le dernier démarrage du moteur. Cumulé, pas un débit.",
     "sampleCount": {
@@ -1128,6 +1130,11 @@
     "endpointCopyFailed": "Copie impossible — sélectionnez-le",
     "copyCurl": "Copier un curl qui demande une anecdote à cette exécution",
     "copyCurlTitle": "Copier un curl prêt à lancer : une complétion qui demande une anecdote",
+    "copyCurlEmbedding": "Copier un curl qui demande un plongement à cette exécution",
+    "copyCurlEmbeddingTitle": "Copier un curl prêt à lancer : une requête de plongement pour une courte question",
+    "copyCurlImage": "Copier un curl qui demande une image à cette exécution",
+    "copyCurlImageTitle": "Copier un curl prêt à lancer : une génération d'image, enregistrée dans image.png (nécessite jq)",
+    "imagePrompt": "Une illustration de carte postale sur {topic}",
     "curlCopied": "curl copié",
     "funFact": {
       "prompt": "Donne-moi une anecdote surprenante sur {topic}, en deux phrases. Réponds en français.",
@@ -1567,7 +1574,8 @@
     "title": "Assistant privilégié",
     "unit": {
       "serve": "Serve · lectures et événements",
-      "actions": "Actions · changements root"
+      "actions": "Actions · changements root",
+      "caches": "Caches · propriété des caches"
     },
     "state": {
       "running": "En marche",
@@ -1579,7 +1587,8 @@
     },
     "loses": {
       "serve": "Sans lui, ce nœud renonce aux événements eBPF et aux lectures privilégiées derrière les contrôles de mémoire et de noyau.",
-      "actions": "Sans lui, ce nœud renonce à la compaction mémoire par l'assistant et aux réparations root."
+      "actions": "Sans lui, ce nœud renonce à la compaction mémoire par l'assistant et aux réparations root.",
+      "caches": "Sans lui, ce nœud ne peut pas rendre les caches des moteurs à l'opérateur par l'assistant."
     },
     "installHere": "Lancez ceci sur le nœud de contrôle pour l'installer.",
     "installJoined": "Relancez la commande join du nœud avec --helper pour l'installer.",

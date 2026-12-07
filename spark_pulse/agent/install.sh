@@ -309,7 +309,23 @@ if [ "$HELPER" -eq 1 ]; then
     HELPER_DIR=/usr/local/lib/spark-pulse
     versioned="spark-pulse-helper-$(printf '%s' "$HELPER_SHA" | cut -c1-12)"
     mkdir "$WORK/helper"
-    for name in helper.toml spark-pulse-actions.service spark-pulse-actions.socket spark-pulse-helper.service spark-pulse-helper.socket; do
+    # Every unit the bundle carries (the helper's, the actions' and the caches'
+    # today), not a list written here: a unit added to the bundle is installed.
+    [ -f "$WORK/unpacked/helper/helper.toml.in" ] || die "the agent bundle is missing helper/helper.toml.in"
+    HELPER_UNIT_FILES=""
+    HELPER_SOCKETS=""
+    HELPER_SERVICES=""
+    for template in "$WORK"/unpacked/helper/*.service.in "$WORK"/unpacked/helper/*.socket.in; do
+        [ -f "$template" ] || continue
+        unit=$(basename "$template" .in)
+        HELPER_UNIT_FILES="$HELPER_UNIT_FILES $unit"
+        case "$unit" in
+            *.socket) HELPER_SOCKETS="$HELPER_SOCKETS $unit" ;;
+            *.service) HELPER_SERVICES="$HELPER_SERVICES $unit" ;;
+        esac
+    done
+    [ -n "$HELPER_SOCKETS" ] || die "the agent bundle carries no helper units"
+    for name in helper.toml $HELPER_UNIT_FILES; do
         [ -f "$WORK/unpacked/helper/$name.in" ] || die "the agent bundle is missing helper/$name.in"
         sed \
             -e "s|4294967294|$AGENT_UID|g" \
@@ -328,14 +344,16 @@ if [ "$HELPER" -eq 1 ]; then
     if [ -f "$WORK/helper/helper.version" ]; then
         sudo install -m 0644 -o root -g root "$WORK/helper/helper.version" /etc/spark-pulse/helper.version
     fi
-    for unit in spark-pulse-actions.service spark-pulse-actions.socket spark-pulse-helper.service spark-pulse-helper.socket; do
+    for unit in $HELPER_UNIT_FILES; do
         sudo install -m 0644 -o root -g root "$WORK/helper/$unit" "/etc/systemd/system/$unit"
     done
     sudo install -d -m 0755 -o root -g root /var/lib/spark-pulse
     sudo install -d -m 0700 -o "$AGENT_USER" -g "$AGENT_GROUP" /var/lib/spark-pulse/helper-stage
     sudo systemctl daemon-reload
-    sudo systemctl enable --now spark-pulse-actions.socket spark-pulse-helper.socket
-    sudo systemctl try-restart spark-pulse-actions.socket spark-pulse-helper.socket spark-pulse-actions.service spark-pulse-helper.service
+    # shellcheck disable=SC2086 # the lists are unit names, split on purpose
+    sudo systemctl enable --now $HELPER_SOCKETS
+    # shellcheck disable=SC2086
+    sudo systemctl try-restart $HELPER_SOCKETS $HELPER_SERVICES
     say "installed the privileged helper"
 fi
 

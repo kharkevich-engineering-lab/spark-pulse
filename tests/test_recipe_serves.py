@@ -3,7 +3,9 @@
 ``serves`` is one field read in five places — the parser, the listing, the
 vLLM renderer, every other engine's ``supports`` and the benchmark router —
 and each test here pins one of them. The plan and the record carrying it are
-in ``test_tools_native_runtime.py::TestServes``, beside the fixtures they need.
+in ``test_tools_native_runtime.py::TestServes``, beside the fixtures they need,
+and a spec's own claim (``capabilities.serves``) is in
+``test_engines_open_registry.py``, beside the engines that have no class.
 """
 
 from __future__ import annotations
@@ -129,6 +131,36 @@ class TestPayload:
         assert support["vllm"]["supported"] is True
         assert support["sglang"]["supported"] is False
         assert "serves embedding" in support["sglang"]["reason"]
+
+    def test_the_engine_table_offers_an_image_recipe_where_a_spec_claims_it(self):
+        """No class claims image; simulation's vllm-omni spec does."""
+        payload = recipe_sources.to_payload(
+            parse_recipe(
+                {
+                    **V2_DOC,
+                    "serves": "image",
+                    "engines": {"vllm-omni": {}, "vllm": {}},
+                }
+            ),
+            "custom-picture",
+            "picture",
+        )
+        support = {e["engine"]: e for e in payload["engine_support"]}
+        assert support["vllm-omni"]["supported"] is True
+        assert support["vllm"]["supported"] is False
+        assert support["vllm"]["reason"] == (
+            "recipe serves image, and vllm here serves only chat, embedding"
+        )
+
+    def test_an_engine_whose_spec_claims_image_refuses_a_chat_recipe(self):
+        payload = recipe_sources.to_payload(
+            parse_recipe({**V2_DOC, "engines": {"vllm-omni": {}}}), "custom-c", "c"
+        )
+        support = {e["engine"]: e for e in payload["engine_support"]}
+        assert support["vllm-omni"]["supported"] is False
+        assert support["vllm-omni"]["reason"] == (
+            "recipe serves chat, and vllm-omni here serves only image"
+        )
 
 
 # ── Engines ──────────────────────────────────────────────────────────────────
