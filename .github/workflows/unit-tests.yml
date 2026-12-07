@@ -386,6 +386,70 @@ jobs:
           path: spark_pulse/agent/bin/spark-pulse-agent-${{ matrix.target }}
           if-no-files-found: error
 
+  rust-helper:
+    name: Run node helper tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1  # the same version scripts/build-helper.sh pins
+          components: rustfmt, clippy
+      - name: Check formatting
+        run: cargo fmt --all --check
+        working-directory: helper
+      - name: Lint
+        run: cargo clippy --all-targets -- -D warnings
+        working-directory: helper
+      - name: Run Rust tests
+        run: cargo test
+        working-directory: helper
+
+  helper-release-build:
+    name: Build the node helper (${{ matrix.target }})
+    # Native per architecture, like the agent's job: the build, `--version`
+    # and the glibc 2.35 floor / NEEDED check all run here on every change,
+    # so a break surfaces before a release rather than at one.
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-unknown-linux-gnu
+            runs-on: ubuntu-24.04-arm
+          - target: x86_64-unknown-linux-gnu
+            runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runs-on }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Cache the helper build
+        uses: actions/cache@v4
+        with:
+          path: .helper-build-cache
+          key: helper-release-${{ matrix.target }}-${{ hashFiles('helper/Cargo.lock') }}
+          restore-keys: helper-release-${{ matrix.target }}-
+      - name: Build
+        run: TARGET=${{ matrix.target }} ./scripts/build-helper.sh
+      - name: Check what came out
+        run: |
+          set -euo pipefail
+          binary="spark_pulse/agent/bin/spark-pulse-helper-${{ matrix.target }}"
+          file "$binary"
+          file "$binary" | grep -q "dynamically linked"
+          "$binary" --version
+          ./scripts/check-helper-binary.sh "$binary"
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: spark-pulse-helper-${{ matrix.target }}
+          path: spark_pulse/agent/bin/spark-pulse-helper-${{ matrix.target }}
+          if-no-files-found: error
+
   pre-commit:
     name: Run pre-commit
     runs-on: ubuntu-latest

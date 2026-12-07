@@ -80,4 +80,5 @@ Not part of the installed CLI, but in the repository:
 ./scripts/check-agent-only.sh    # the "nothing runs locally" ratchet, and what is excused
 ./scripts/generate-proto.sh      # regenerate the agent protocol stubs
 ./scripts/build-agent.sh         # build the node agent binary
+./scripts/build-helper.sh        # build the glibc helper that ships beside it
 ```

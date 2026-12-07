@@ -124,6 +124,9 @@ spark_pulse = [
     # architecture would make it uninstallable on a control plane that is not
     # itself a Spark, which is backwards.
     "agent/bin/spark-pulse-agent-*",
+    # The glibc helper (#247), one file per gnu triple, built by
+    # scripts/build-helper.sh and carried the same way.
+    "agent/bin/spark-pulse-helper-*",
 ]
 
 # ── Formatting and linting ──────────────────────────────────────────────────

@@ -84,3 +84,16 @@ def test_the_fixture_exercises_every_branch():
 def test_the_rules_themselves(name: str, expected: str):
     """Stated directly, so the intent survives a regenerated fixture."""
     assert _classify_interface(name) == expected
+
+
+def test_node_facts_carry_the_staged_helper_and_default_to_absent():
+    """The two facts #247 adds: empty/false from an agent that predates them
+    or a node whose bundle carried no helper, and they survive the wire."""
+    from spark_pulse.agent import agent_pb2 as pb
+
+    assert pb.NodeFacts().helper_staged_sha256 == ""
+    assert pb.NodeFacts().helper_staged_runs is False
+    facts = pb.NodeFacts(helper_staged_sha256="ab" * 32, helper_staged_runs=True)
+    again = pb.NodeFacts.FromString(facts.SerializeToString())
+    assert again.helper_staged_sha256 == "ab" * 32
+    assert again.helper_staged_runs is True

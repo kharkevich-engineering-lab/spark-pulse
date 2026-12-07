@@ -54,3 +54,7 @@ agent/agent-aarch64*
 spark_pulse/agent/bin/
 .agent-build-cache/
 spark_pulse/data/*.db*
+
+# Helper build output
+helper/target/
+.helper-build-cache/

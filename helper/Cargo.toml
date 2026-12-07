@@ -1,0 +1,30 @@
+[package]
+name = "spark-pulse-helper"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "The spark-pulse node helper: a glibc binary beside the static agent, for what a static musl binary cannot load (NVML) and for the root services."
+license = "MIT"
+publish = false
+
+# Workspace-free on purpose, like `agent/`: its own lockfile, its own target.
+[workspace]
+
+[lib]
+name = "spark_pulse_helper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "spark-pulse-helper"
+path = "src/main.rs"
+
+# No dependencies yet. NVML is `dlopen`ed by later issues, never linked, and
+# `scripts/check-helper-binary.sh` fails the build on a NEEDED entry for it.
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

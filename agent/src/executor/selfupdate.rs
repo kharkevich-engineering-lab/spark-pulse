@@ -119,6 +119,24 @@ pub fn install(request: &InstallBundle) -> Result<BundleInstalled, OpError> {
         ));
     }
 
+    // The helper that came with the bundle, if any, is checked the same way but
+    // **advisory**, and off this path: a detached thread runs it with
+    // `--version` and logs, so a slow or wedged helper never delays the reply
+    // or fails the update. What it reports is read from the facts after the
+    // restart (`helper_staged_runs`). Nothing here starts or installs it.
+    let helper = target.join("bin").join(crate::facts::HELPER_NAME);
+    if helper.is_file() {
+        std::thread::spawn(move || {
+            if !crate::facts::helper_runs(&helper) {
+                tracing::warn!(
+                    path = %helper.display(),
+                    "the staged helper did not answer --version; the update is \
+                     unaffected, and it is reported as not running",
+                );
+            }
+        });
+    }
+
     // The version this install replaces, read before we repoint — kept
     // through the prune so a manual rollback still has a binary to point at.
     let previous = std::fs::read_link(root.join("current"))
@@ -439,6 +457,52 @@ mod tests {
         extract_bundle(&archive, &target).unwrap();
 
         assert!(target.join("bin/spark-pulse-agent").is_file());
+    }
+
+    #[test]
+    fn a_staged_helper_that_will_not_run_is_advisory() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let broken = dir.path().join("spark-pulse-helper");
+        std::fs::write(&broken, b"not an executable").unwrap();
+        std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Reported as "staged, does not run", never as an error.
+        let (sha, runs) = crate::facts::inspect_helper(&broken);
+        assert_eq!(sha.len(), 64);
+        assert!(!runs);
+
+        let working = dir.path().join("ok");
+        std::fs::write(&working, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&working, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(crate::facts::inspect_helper(&working).1);
+
+        assert_eq!(
+            crate::facts::inspect_helper(&dir.path().join("absent")),
+            (String::new(), false)
+        );
+    }
+
+    #[test]
+    fn the_helper_is_found_by_bundle_layout_and_by_wheel_name() {
+        use std::path::PathBuf;
+        let bundle = crate::facts::helper_candidates(&PathBuf::from(
+            "/opt/spark/1.2.3-abc/bin/spark-pulse-agent",
+        ));
+        assert_eq!(
+            bundle,
+            vec![PathBuf::from("/opt/spark/1.2.3-abc/bin/spark-pulse-helper")]
+        );
+        let wheel = crate::facts::helper_candidates(&PathBuf::from(
+            "/w/bin/spark-pulse-agent-aarch64-unknown-linux-musl",
+        ));
+        assert_eq!(
+            wheel,
+            vec![
+                PathBuf::from("/w/bin/spark-pulse-helper"),
+                PathBuf::from("/w/bin/spark-pulse-helper-aarch64-unknown-linux-gnu"),
+            ]
+        );
     }
 
     #[test]

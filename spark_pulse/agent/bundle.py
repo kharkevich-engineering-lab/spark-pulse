@@ -63,6 +63,12 @@ __all__ = [
     "host_binary",
     "host_target",
     "build_bundle",
+    "HELPER_PROTOCOL_VERSION",
+    "HELPER_TARGETS",
+    "helper_target_for_agent_target",
+    "helper_binary",
+    "helper_digests",
+    "is_helper_current",
 ]
 
 #: The platform every DGX Spark is. musl rather than gnu so the binary carries
@@ -80,6 +86,28 @@ TARGETS = {
 #: Other spellings of the same two architectures: ``arm64`` is what macOS and
 #: Debian call aarch64, and ``amd64`` is OCI's and Debian's x86_64.
 _MACHINE_ALIASES = {"arm64": "aarch64", "amd64": "x86_64"}
+
+
+#: The glibc helper's targets (#247), by the same architecture names. The
+#: helper is gnu rather than musl because NVML is ``dlopen``ed and a static
+#: musl binary has no dynamic loader.
+HELPER_TARGETS = {
+    "aarch64": "aarch64-unknown-linux-gnu",
+    "x86_64": "x86_64-unknown-linux-gnu",
+}
+
+#: The helper protocol version the manifest records. Mirrored by
+#: ``PROTOCOL_VERSION`` in ``helper/src/lib.rs``; bumped when the agent and
+#: helper stop being able to talk to each other (#248).
+HELPER_PROTOCOL_VERSION = 1
+
+
+def helper_target_for_agent_target(target: str) -> str:
+    """The helper's triple for an agent bundle target, empty for an
+    architecture the helper is not built for. Pure."""
+    arch, _, rest = target.partition("-")
+    # Linux only: a developer's `aarch64-apple-darwin` host target has no helper.
+    return HELPER_TARGETS.get(arch, "") if "-linux-" in f"-{rest}" else ""
 
 
 def target_for_machine(machine: str) -> str:
@@ -171,6 +199,64 @@ def is_current(digest: str, platform: str = "") -> bool:
     return digest in digests.values()
 
 
+def helper_binary(target: str) -> Path | None:
+    """The built helper for the *agent* ``target``'s architecture, or ``None``.
+
+    Not an error when absent: a release with no helper still builds, and the
+    bundle then carries the agent alone (signing and a release guard are #300).
+    """
+    helper_target = helper_target_for_agent_target(target)
+    if not helper_target:
+        return None
+    path = binary_dir() / f"spark-pulse-helper-{helper_target}"
+    return path if path.is_file() else None
+
+
+def helper_digests() -> dict[str, str]:
+    """SHA-256 of every helper binary this control plane ships, by target.
+
+    The helper's counterpart to :func:`packaged_digests`. Agent currency never
+    reads it: ``/api/nodes`` still decides that from the agent digest alone.
+    """
+    global _HELPER_DIGESTS
+    if _HELPER_DIGESTS is None:
+        found: dict[str, str] = {}
+        directory = binary_dir()
+        if directory.is_dir():
+            for path in sorted(directory.glob("spark-pulse-helper-*")):
+                if path.is_file():
+                    found[path.name.removeprefix("spark-pulse-helper-")] = (
+                        hashlib.sha256(path.read_bytes()).hexdigest()
+                    )
+        _HELPER_DIGESTS = found
+    return dict(_HELPER_DIGESTS)
+
+
+_HELPER_DIGESTS: dict[str, str] | None = None
+
+
+def is_helper_current(digest: str, platform: str = "") -> bool:
+    """Whether a node's staged helper digest is what this control plane ships.
+
+    With the platform known only that architecture's helper counts, and a
+    platform that maps to no helper target is never current; unknown (empty),
+    any shipped helper does. An empty digest is never current. Consumed by the
+    helper install and currency work (#250, #302); not wired to a route yet.
+    """
+    if not digest:
+        return False
+    digests = helper_digests()
+    if platform:
+        agent_target = target_for_platform(platform)
+        helper_target = (
+            helper_target_for_agent_target(agent_target) if agent_target else ""
+        )
+        if not helper_target:
+            return False
+        return digests.get(helper_target) == digest
+    return digest in digests.values()
+
+
 def agent_binary(target: str = DEFAULT_TARGET) -> Path:
     """The built agent for ``target``, or a refusal naming how to build it."""
     path = binary_dir() / f"spark-pulse-agent-{target}"
@@ -257,15 +343,25 @@ def build_bundle(
     target: str = DEFAULT_TARGET,
     binary: Path | None = None,
     cache_dir: Path | None = None,
+    helper: Path | None = None,
 ) -> AgentBundle:
     """Build (or reuse) the bundle for this control plane's version.
 
     ``cache_dir`` makes a second install of the same version free: the bundle
     is content-addressed, so a cached file is either exactly the bytes that
     would be built or it is not used.
+
+    ``helper`` is the glibc helper to pack as ``bin/spark-pulse-helper``;
+    omitted, the packaged one for the target's architecture is used when there
+    is one *and* ``binary`` is also omitted; otherwise the bundle is the agent
+    alone.
     """
     source = binary or agent_binary(target)
     payload = source.read_bytes()
+    # Auto-pick only for a packaged agent: a caller handing in its own agent
+    # binary (a test, a host build) is not asking for the packaged helper.
+    helper_source = helper or (helper_binary(target) if binary is None else None)
+    helper_payload = helper_source.read_bytes() if helper_source else None
 
     buffer = io.BytesIO()
     # Every member's mtime is zero *and* so is the gzip header's, which is the
@@ -278,19 +374,21 @@ def build_bundle(
     with gzip.GzipFile(fileobj=buffer, mode="wb", compresslevel=6, mtime=0) as raw:
         with tarfile.open(fileobj=raw, mode="w") as tar:
             _add_bytes(tar, "bin/spark-pulse-agent", payload, 0o755)
+            recorded: dict[str, object] = {
+                "version": __version__,
+                "target": target,
+                "binary_sha256": hashlib.sha256(payload).hexdigest(),
+                "binary_size": len(payload),
+            }
+            if helper_payload is not None:
+                _add_bytes(tar, "bin/spark-pulse-helper", helper_payload, 0o755)
+                recorded["helper_sha256"] = hashlib.sha256(helper_payload).hexdigest()
+                recorded["helper_size"] = len(helper_payload)
+                recorded["helper_protocol"] = HELPER_PROTOCOL_VERSION
             _add_bytes(
                 tar,
                 "BUNDLE.json",
-                json.dumps(
-                    {
-                        "version": __version__,
-                        "target": target,
-                        "binary_sha256": hashlib.sha256(payload).hexdigest(),
-                        "binary_size": len(payload),
-                    },
-                    indent=2,
-                    sort_keys=True,
-                ).encode(),
+                json.dumps(recorded, indent=2, sort_keys=True).encode(),
                 0o644,
             )
     data = buffer.getvalue()
