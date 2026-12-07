@@ -13,7 +13,10 @@ spark-pulse start [--host 127.0.0.1] [--port 8100] [--workers 1] [--env-file FIL
 Starts the web app. `--dry-run` prints the command it would run and exits.
 `--control-only` runs a control plane with no agent of its own — no GPU, Docker
 or NVIDIA stack needed on this machine, every GPU node an agent-only peer. It is
-the same as `SPARK_PULSE_CONTROL_AGENT=off`.
+the same as `SPARK_PULSE_CONTROL_AGENT=off`. The persistent route is
+`control_plane: {agent: off}` in `settings.json`, or `spark-pulse install
+--control-only`, which writes `Environment=SPARK_PULSE_CONTROL_AGENT=off` into
+the unit and drops its dependency on Docker.
 
 `--host` defaults to loopback. With `auth_enabled` off (the default) the API
 answers unauthenticated callers, so a non-loopback bind exposes every mutating
@@ -26,7 +29,7 @@ client id or client secret unset is likewise refused rather than served open.
 ## As a service
 
 ```bash
-spark-pulse install [--host …] [--port …] [--service-user …] [--user] [--no-start]
+spark-pulse install [--host …] [--port …] [--service-user …] [--user] [--no-start] [--control-only]
 spark-pulse status  [--user]
 spark-pulse start-service [--user]
 spark-pulse stop-service  [--user]

@@ -23,16 +23,15 @@ ServiceScope = Literal["system", "user"]
 _SYSTEM_SERVICE_TEMPLATE = """\
 [Unit]
 Description=Spark Pulse Web UI
-After=network.target docker.service
-Requires=docker.service
-
+After=network.target{docker_after}
+{docker_requires}
 [Service]
 Type=simple
 User={user}
 WorkingDirectory={work_dir}
 EnvironmentFile={env_file}
 Environment=SPARK_PULSE_BIND_HOST={host}
-ExecStart={python_exe} -m uvicorn spark_pulse.app:app --host {host} --port {port} --workers 1
+{control_env}ExecStart={python_exe} -m uvicorn spark_pulse.app:app --host {host} --port {port} --workers 1
 Restart=on-failure
 RestartSec=5
 StandardOutput=journal
@@ -48,14 +47,14 @@ WantedBy=multi-user.target
 _USER_SERVICE_TEMPLATE = """\
 [Unit]
 Description=Spark Pulse Web UI
-After=network.target docker.service
+After=network.target{docker_after}
 
 [Service]
 Type=simple
 WorkingDirectory={work_dir}
 EnvironmentFile={env_file}
 Environment=SPARK_PULSE_BIND_HOST={host}
-ExecStart={python_exe} -m uvicorn spark_pulse.app:app --host {host} --port {port} --workers 1
+{control_env}ExecStart={python_exe} -m uvicorn spark_pulse.app:app --host {host} --port {port} --workers 1
 Restart=on-failure
 RestartSec=5
 StandardOutput=journal
@@ -116,11 +115,21 @@ def _render_service_content(
     host: str,
     port: int,
     data_dir: Path,
+    control_only: bool = False,
 ) -> str:
-    """Render systemd unit content for system or user scope."""
+    """Render systemd unit content for system or user scope.
+
+    ``control_only`` writes ``SPARK_PULSE_CONTROL_AGENT=off`` into the unit and
+    drops the dependency on Docker, which that machine need not have.
+    """
     template = _USER_SERVICE_TEMPLATE if scope == "user" else _SYSTEM_SERVICE_TEMPLATE
     return template.format(
         user=user,
+        docker_after="" if control_only else " docker.service",
+        docker_requires="" if control_only else "Requires=docker.service\n",
+        control_env=(
+            "Environment=SPARK_PULSE_CONTROL_AGENT=off\n" if control_only else ""
+        ),
         work_dir=str(work_dir),
         python_exe=sys.executable,
         host=host,
@@ -136,6 +145,7 @@ def install_systemd(
     user: str | None = None,
     start: bool = True,
     scope: ServiceScope = "system",
+    control_only: bool = False,
 ) -> None:
     """Install the systemd service unit file and environment file."""
     if user is None:
@@ -168,6 +178,7 @@ def install_systemd(
         host=host,
         port=port,
         data_dir=data_dir,
+        control_only=control_only,
     )
     service_file = unit_dir / SERVICE_NAME
     service_file.write_text(service_content)

@@ -570,7 +570,11 @@ def _apply_schedulable(
         )
     chosen = node_choice.default_nodes(candidates, needed)
     names = ", ".join(n.label for n in chosen)
-    warnings.append(f"{what}; running on {names} (lowest id). Name nodes to choose.")
+    if config.control_agent_enabled:
+        warnings.append(
+            f"{what}; running on {names} (lowest id). Name nodes to choose."
+        )
+    # Control-only is the normal configuration, not a caveat: nothing to warn of.
     return [n.address for n in chosen]
 
 

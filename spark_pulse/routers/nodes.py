@@ -420,9 +420,21 @@ def _peer_or_404(node_id: str) -> Any:
 
 
 def _control_address() -> str:
-    """The address peers dial: the control plane's own registry entry."""
-    control = tools.node_registry.self_node()
-    return str(getattr(control, "address", "") or "")
+    """The address peers dial.
+
+    The control plane's own registry entry when it has an agent of its own.
+    With none (control-only) there is no such row, or a stale one, so it is the
+    address this machine advertises — the one its listener certificate carries.
+    """
+    if config.control_agent_enabled:
+        control = tools.node_registry.self_node()
+        address = str(getattr(control, "address", "") or "")
+        if address:
+            return address
+    try:
+        return str(tools.discovery.detect_local_ip() or "")
+    except Exception:  # noqa: BLE001 — no address is a 400 for the caller
+        return ""
 
 
 @router.post("/{node_id}/update")

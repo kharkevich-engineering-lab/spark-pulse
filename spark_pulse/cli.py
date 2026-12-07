@@ -59,9 +59,6 @@ def start(host, port, workers, env_file, control_only, dry_run):
     """Start the Spark Manager web server."""
     if env_file:
         load_env(env_file)
-    if control_only:
-        os.environ["SPARK_PULSE_CONTROL_AGENT"] = "off"
-
     # Tell the app factory which address uvicorn will bind: it cannot see
     # uvicorn's --host itself. `create_app` refuses a non-loopback bind while
     # auth is off. Check here too so the operator gets a clean message instead
@@ -76,8 +73,13 @@ def start(host, port, workers, env_file, control_only, dry_run):
     cmd = f"uvicorn spark_pulse.app:app --host {host} --port {port} --workers {workers}"
 
     if dry_run:
+        if control_only:
+            cmd = f"SPARK_PULSE_CONTROL_AGENT=off {cmd}"
         click.echo(f"Would run: {cmd}")
         return
+
+    if control_only:
+        os.environ["SPARK_PULSE_CONTROL_AGENT"] = "off"
 
     os.execvp(
         "uvicorn",
@@ -118,7 +120,15 @@ def start(host, port, workers, env_file, control_only, dry_run):
     "--user", "use_user", is_flag=True, help="Install a user-scoped systemd service"
 )
 @click.option("--no-start", is_flag=True, help="Install but don't start")
-def install(host, port, service_user, use_user, no_start):
+@click.option(
+    "--control-only",
+    is_flag=True,
+    help=(
+        "Control-only service: SPARK_PULSE_CONTROL_AGENT=off in the unit, and no "
+        "dependency on Docker"
+    ),
+)
+def install(host, port, service_user, use_user, no_start, control_only):
     """Install and enable the systemd service."""
     # A non-loopback bind with auth off will refuse to start at runtime; warn
     # at install time so the operator learns it now rather than from a service
@@ -135,7 +145,12 @@ def install(host, port, service_user, use_user, no_start):
     scope = "user" if use_user else "system"
     try:
         install_systemd(
-            host=host, port=port, user=service_user, start=not no_start, scope=scope
+            host=host,
+            port=port,
+            user=service_user,
+            start=not no_start,
+            scope=scope,
+            control_only=control_only,
         )
         click.echo(f"Installed systemd service '{SERVICE_NAME}'.")
         if no_start:

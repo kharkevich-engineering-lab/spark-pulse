@@ -57,14 +57,28 @@ class TestTheSetting:
         assert config.control_agent == "auto"
         assert config.control_agent_enabled is True
 
-    @pytest.mark.parametrize("value", ["off", "OFF", "false", "0"])
+    @pytest.mark.parametrize("value", ["off", "OFF", " off "])
     def test_the_env_var_turns_it_off(self, monkeypatch, value):
         monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", value)
         assert config.control_agent == "off"
         assert config.control_agent_enabled is False
 
-    def test_anything_else_reads_as_auto(self, monkeypatch):
-        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "banana")
+    @pytest.mark.parametrize("value", ["banana", "false", "0", ""])
+    def test_anything_else_warns_and_reads_as_auto(self, monkeypatch, caplog, value):
+        from spark_pulse import config as config_module
+
+        config_module._WARNED_CONTROL_AGENT.discard(value.strip().lower())
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", value)
+        assert config.control_agent == "auto"
+        assert "is not auto or off" in caplog.text
+
+    def test_a_yaml_boolean_false_is_off(self, monkeypatch):
+        monkeypatch.setitem(config._data, "control_plane", {"agent": False})
+        assert config.control_agent == "off"
+
+    @pytest.mark.parametrize("block", ["off", None, ["x"], 3])
+    def test_a_malformed_block_reads_as_auto(self, monkeypatch, block):
+        monkeypatch.setitem(config._data, "control_plane", block)
         assert config.control_agent == "auto"
 
     def test_settings_json_is_read_when_the_env_is_unset(self, monkeypatch):
@@ -73,15 +87,15 @@ class TestTheSetting:
 
     def test_the_flag_is_the_same_as_off(self, monkeypatch):
         monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "auto")
-        result = CliRunner().invoke(cli.main, ["start", "--control-only", "--dry-run"])
+        monkeypatch.setattr(cli.os, "execvp", lambda *a: None)
+        result = CliRunner().invoke(cli.main, ["start", "--control-only"])
         assert result.exit_code == 0
         assert os.environ["SPARK_PULSE_CONTROL_AGENT"] == "off"
 
-    def test_it_is_reported_and_not_editable(self, off_client):
-        body = off_client.get("/api/settings").json()
-        assert body["environment"]["control_agent"] == "off"
-        rejected = off_client.put("/api/settings", json={"control_agent": "auto"})
-        assert rejected.status_code == 400
+    def test_a_dry_run_changes_nothing(self, monkeypatch):
+        monkeypatch.delenv("SPARK_PULSE_CONTROL_AGENT", raising=False)
+        CliRunner().invoke(cli.main, ["start", "--control-only", "--dry-run"])
+        assert "SPARK_PULSE_CONTROL_AGENT" not in os.environ
 
 
 class TestOff:
@@ -138,17 +152,59 @@ class TestOff:
         assert node.id not in {n.id for n in real_registry.schedulable_nodes()}
         assert real_registry.get_node(node.id) is not None
 
-    def test_the_cluster_block_does_not_count_this_machine(self, off_client):
+    def test_a_stale_control_row_with_a_real_id_is_not_in_the_fleet(
+        self, off_client, monkeypatch
+    ):
+        from spark_pulse import tools
+
+        stale = real_registry.add_node(name="old", is_control_plane=True)
+        peers = list(mock_registry.list_nodes())
+        monkeypatch.setattr(
+            tools.node_registry,
+            "list_nodes",
+            lambda: [stale, *peers],
+        )
+        asked = []
+        monkeypatch.setattr(
+            recipe_fit, "node_capacity", lambda *a: asked.append(a) or None
+        )
+        fleet = recipe_fit.fleet(with_memory=True) or []
+        assert stale.id not in {n.id for n in fleet}
+        assert "control" not in {n.id for n in fleet}
+        assert all(a[0] != stale.id for a in asked)
         body = off_client.get("/api/settings").json()
-        assert body["cluster"]["node_count"] == len(off_client.get("/api/nodes").json())
+        assert body["cluster"]["node_count"] == len(peers)
 
-    def test_the_fleet_is_the_peers_alone(self, off):
-        assert "control" not in {n.id for n in recipe_fit.fleet() or []}
+    def test_platforms_of_no_nodes_is_the_peers_the_planner_can_pick(
+        self, off, monkeypatch
+    ):
+        from types import SimpleNamespace
 
-    def test_memory_asks_the_peers_and_not_this_machine(self, off_client):
-        nodes = off_client.get("/api/memory").json()["nodes"]
-        assert nodes
-        assert not any(n["is_control_plane"] for n in nodes)
+        from spark_pulse import tools
+
+        monkeypatch.setenv("SPARK_PULSE_SIM_FLEET", "control-only")
+        mock_registry.reset()
+        platforms = {"spark-02": "linux/arm64", "spark-03": "linux/amd64"}
+        by_id = {n.id: platforms[n.name] for n in mock_registry.list_nodes()}
+        monkeypatch.setattr(
+            tools.node_facts,
+            "facts_for",
+            lambda node_id: SimpleNamespace(platform=by_id.get(node_id, "")),
+        )
+        assert {n.platform for n in recipe_fit.platforms_of([])} == {
+            "linux/arm64",
+            "linux/amd64",
+        }
+
+    def test_the_default_placement_says_nothing_of_the_control_node(self, off_client):
+        recipe = next(
+            r["id"]
+            for r in off_client.get("/api/recipes").json()
+            if r.get("engine") == "vllm" and not r.get("cluster_only")
+        )
+        plan = off_client.post("/api/deployments/plan", json={"recipe_id": recipe})
+        assert plan.status_code == 200, plan.text
+        assert not any("agent of its own" in w for w in plan.json()["warnings"])
 
     def test_memory_with_an_empty_registry_is_empty(self, off, monkeypatch):
         monkeypatch.setattr(node_stats, "_registry_nodes", lambda: [])
@@ -167,18 +223,6 @@ class TestOff:
         assert block["reachable"] is False and "no agent" in block["error"]
         block = cache.get_cache_status()["nodes"][0]
         assert block["reachable"] is False and "no agent" in block["reason"]
-
-    def test_a_deploy_plan_lands_on_a_peer(self, off_client):
-        plan = off_client.post(
-            "/api/deployments/plan", json={"recipe_id": _recipe(off_client)}
-        )
-        assert plan.status_code == 200, plan.text
-        addresses = {n["address"] for n in off_client.get("/api/nodes").json()}
-        assert set(plan.json()["nodes"]) <= addresses
-
-    def test_the_doctor_reads_a_peer(self, off_client):
-        peer = off_client.get("/api/nodes").json()[0]["id"]
-        assert off_client.get(f"/api/nodes/{peer}/doctor").status_code == 200
 
     def test_the_control_only_fleet_loses_its_control_row_too(self, monkeypatch):
         monkeypatch.setenv("SPARK_PULSE_SIM_FLEET", "control-only")

@@ -198,3 +198,21 @@ class TestDiagnostics:
         finding = next(f for f in findings if f["code"] == "interface_no_link_local")
         assert "ib0" in finding["summary"]
         assert "netplan" in finding["remedy"]
+
+
+class TestControlOnly:
+    """`control_plane.agent: off`: a registry with no control row (#279)."""
+
+    @pytest.fixture(autouse=True)
+    def off(self, monkeypatch):
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+        mock_registry.reset()
+
+    def test_the_list_holds_peers_and_no_control_node(self, client):
+        nodes = client.get("/api/nodes").json()
+        assert nodes and not any(n["is_control_plane"] for n in nodes)
+
+    def test_the_doctor_reads_a_peer(self):
+        with TestClient(create_app()) as live:
+            peer = live.get("/api/nodes").json()[0]["id"]
+            assert live.get(f"/api/nodes/{peer}/doctor").status_code == 200

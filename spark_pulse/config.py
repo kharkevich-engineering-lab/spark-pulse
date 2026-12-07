@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import ipaddress
+import logging
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import yaml
 
+_WARNED_CONTROL_AGENT: set[str] = set()
 _CONFIG_PATH = Path(__file__).resolve().parent / "config.yaml"
 _SECRETS_PATH = Path.home() / ".config" / "spark-pulse" / "secrets.json"
 _SETTINGS_PATH = Path.home() / ".config" / "spark-pulse" / "settings.json"
@@ -206,14 +209,22 @@ class _Config:
         (``control_plane.agent``); anything but ``off`` reads as ``auto``.
         Reported by ``/api/settings``, never editable there.
         """
-        import os
-
-        raw = os.environ.get("SPARK_PULSE_CONTROL_AGENT")
+        raw: Any = os.environ.get("SPARK_PULSE_CONTROL_AGENT")
         if raw is None:
-            raw = (self._data.get("control_plane") or {}).get("agent", "auto")
-        return (
-            "off" if str(raw).strip().lower() in ("off", "false", "no", "0") else "auto"
-        )
+            block = self._data.get("control_plane")
+            raw = block.get("agent", "auto") if isinstance(block, dict) else "auto"
+        # YAML 1.1 reads a bare `off` as the boolean false, so that is `off`.
+        if raw is False:
+            return "off"
+        value = str(raw).strip().lower()
+        if value in ("auto", "off"):
+            return value
+        if raw is not True and value not in _WARNED_CONTROL_AGENT:
+            _WARNED_CONTROL_AGENT.add(value)
+            logging.getLogger(__name__).warning(
+                "control_plane.agent %r is not auto or off; using auto", raw
+            )
+        return "auto"
 
     @property
     def control_agent_enabled(self) -> bool:

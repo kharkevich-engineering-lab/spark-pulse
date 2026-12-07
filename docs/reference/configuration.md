@@ -98,7 +98,7 @@ image_registry:
 | `SPARK_PULSE_AUTH_ENABLED` | `auth_enabled` |
 | `SPARK_PULSE_MCP_ENABLED` | `mcp_enabled` |
 | `SPARK_PULSE_BENCHMARKING_ENABLED` | `benchmarking_enabled` |
-| `SPARK_PULSE_CONTROL_AGENT` | `control_plane.agent`: `auto` (default) runs an agent for this machine and registers a control node; `off` is control-only, with no local agent and no control node row. Reported by `/api/settings`, not editable there. |
+| `SPARK_PULSE_CONTROL_AGENT` | `control_plane.agent`: `auto` (default) runs an agent for this machine and registers a control node; `off` is control-only, with no local agent and no control node row. Also settable as `control_plane: {agent: off}` in `settings.json`. Reported by `/api/settings`, not editable there. |
 | `SIMULATION_MODE` | Runs everything against the simulated cluster. |
 
 ## What the API will and will not change
