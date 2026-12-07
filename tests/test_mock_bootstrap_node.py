@@ -194,3 +194,59 @@ def test_the_skewed_pair_differs_where_the_fleet_check_looks(tmp_path):
 def _cma(meminfo: str, key: str) -> int:
     row = next(line for line in meminfo.splitlines() if line.startswith(key + ":"))
     return int(row.split()[1])
+
+
+async def test_docker_info_over_ssh_obeys_the_socket_permission(tmp_path):
+    node = make(tmp_path)
+    node.docker_socket_users.clear()  # the login user is not in the docker group
+    refused = await over_ssh(node, READS["docker"])
+    assert refused.returncode == 1 and "permission denied" in refused.stderr
+    node.docker_socket_users.add(USER)
+    allowed = await over_ssh(node, READS["docker"])
+    assert (allowed.returncode, allowed.stdout) == (0, "overlayfs /var/lib/docker\n")
+
+
+async def test_one_docker_truth_across_both_channels_and_the_runtime_probe(tmp_path):
+    from spark_pulse.tools.backends import runtime_checks
+
+    node = make(tmp_path).with_docker_storage("vfs", "/data/docker")
+    ssh = await over_ssh(node, READS["docker"])
+    assert (ssh.returncode, ssh.stdout) == _probe_answer(node, USER, READS["docker"])
+    assert ssh.stdout == "vfs /data/docker\n"
+    runtime = _probe_answer(node, USER, runtime_checks.DOCKER_COMMAND)[1]
+    assert runtime.split("|")[1] == "/data/docker"
+
+
+def test_a_podman_profile_has_no_docker_info(tmp_path):
+    node = make(tmp_path, "ws", "10.1.0.9", profile=profiles.WORKSTATION)
+    code, _ = _probe_answer(node, USER, READS["docker"])
+    assert code == 127
+    assert node.signals.docker_root.endswith("containers/storage")
+
+
+async def test_uptime_is_one_fact_in_every_format(tmp_path):
+    node = make(tmp_path).with_uptime(60)
+    assert (await over_ssh(node, "uptime -s")).stdout == "2026-12-07 09:59:00\n"
+    assert (await over_ssh(node, "uptime -p")).stdout == "up 1 minute\n"
+    assert (await over_ssh(node, "cat /proc/uptime")).stdout.startswith("60.00")
+    assert " up 1 min," in (await over_ssh(node, "uptime")).stdout
+    long = make(tmp_path, "l", "10.1.0.3").with_uptime(3 * 86400 + 4 * 3600 + 120)
+    assert (await over_ssh(long, "uptime -p")).stdout == (
+        "up 3 days, 4 hours, 2 minutes\n"
+    )
+    assert _probe_answer(node, USER, "uptime --since")[0] == 127
+
+
+def test_the_probe_reads_only_the_first_pipeline_stage(tmp_path):
+    node = make(tmp_path).with_kernel("7.0.0")
+    assert _probe_answer(node, USER, "uname -r | cut -d. -f1") == (0, "7.0.0\n")
+
+
+def test_kernel_journal_formats(tmp_path):
+    node = make(tmp_path, host="10.1.0.4").with_journal_line("boom")
+    default = _probe_answer(node, USER, "journalctl -k --no-pager")[1]
+    assert default == f"Dec 07 10:00:00 {node.hostname} kernel: boom\n"
+    mono = _probe_answer(node, USER, "journalctl -k -o short-monotonic")[1]
+    assert mono.startswith("[12345.000000] ") and "kernel: boom" in mono
+    iso = _probe_answer(node, USER, "journalctl -k -o short-iso --since=-1h")[1]
+    assert iso.startswith("2026-12-07T10:00:00+0000 ")

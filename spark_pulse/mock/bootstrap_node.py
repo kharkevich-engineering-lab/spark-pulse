@@ -618,7 +618,9 @@ class SimulatedSession:
             return await self._sudo(parts[1:], stdin)
 
         verb = parts[0]
-        signalled = node_signals.answer(self.node, parts, privileged=as_root)
+        signalled = node_signals.answer(
+            self.node, parts, privileged=as_root, user=self.user.name
+        )
         if signalled is not None:
             return RunResult(*signalled)
         handler = getattr(self, f"_cmd_{Path(verb).name.replace('-', '_')}", None)
@@ -1512,13 +1514,14 @@ def _probe_answer(node: "SimulatedNode", user: str, command: str) -> tuple[int, 
     if command == runtime_checks.DOCKER_COMMAND:
         if not node.docker_running:
             return 1, "Cannot connect to the Docker daemon\n"
-        return 0, f"{node.docker_version}|/var/lib/docker|io.containerd.runc.v2 runc\n"
+        root = node.signals.docker_root
+        return 0, f"{node.docker_version}|{root}|io.containerd.runc.v2 runc\n"
     if command == runtime_checks.TOOLKIT_COMMAND:
         return 0, "hook\nctk\n"
     catalogued = _catalogue_probe_answer(node, user, command)
     if catalogued is not None:
         return catalogued
-    signalled = _signal_probe_answer(node, command)
+    signalled = _signal_probe_answer(node, user, command)
     if signalled is not None:
         return signalled
     head = command.split("|", 1)[0].replace("2>/dev/null", "").strip()
@@ -1606,15 +1609,18 @@ def _catalogue_probe_answer(
     return None
 
 
-def _signal_probe_answer(node: "SimulatedNode", command: str) -> tuple[int, str] | None:
+def _signal_probe_answer(
+    node: "SimulatedNode", user: str, command: str
+) -> tuple[int, str] | None:
     """The health reads of :mod:`spark_pulse.mock.node_signals` over the agent
     channel. The agent runs unprivileged, so a kernel journal the login user
     cannot read is refused here exactly as it is over SSH."""
     try:
-        parts = shlex.split(command.replace("2>/dev/null", ""))
+        head = command.split("|", 1)[0].replace("2>/dev/null", "")
+        parts = shlex.split(head)
     except ValueError:
         return None
-    result = node_signals.answer(node, parts, privileged=False)
+    result = node_signals.answer(node, parts, privileged=False, user=user)
     if result is None:
         return None
     code, stdout, stderr = result

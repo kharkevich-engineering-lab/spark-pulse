@@ -45,6 +45,7 @@ check.
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -52,6 +53,9 @@ if TYPE_CHECKING:  # pragma: no cover
     from spark_pulse.mock.bootstrap_node import SimulatedNode
 
 KIB = 1024
+
+#: The simulated node's clock, so uptime and boot time are one fact.
+NOW = datetime(2026, 12, 7, 10, 0, 0)
 
 #: The ConnectX ports of a Spark: RDMA device -> netdev.
 DEFAULT_PORTS: dict[str, str] = {
@@ -95,6 +99,8 @@ class NodeSignals:
     ntp_synchronized: bool = True
     docker_driver: str = "overlayfs"
     docker_root: str = "/var/lib/docker"
+    #: ``docker`` or ``podman``: a Podman node has no ``docker info``.
+    container_runtime: str = "docker"
     ports: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_PORTS))
     #: RDMA device -> ``sysfs`` state line (``4: ACTIVE``) and rate.
     port_state: dict[str, str] = field(default_factory=dict)
@@ -116,6 +122,10 @@ class NodeSignals:
         signals.cma_free_kb = signals.cma_total_kb
         signals.driver_version = getattr(profile, "driver_version", "")
         signals.ctk_version = getattr(profile, "ctk_version", "")
+        signals.container_runtime = getattr(profile, "container_runtime", "docker")
+        store = getattr(profile, "store_root", "")
+        if store:
+            signals.docker_root = store
         total = getattr(profile, "memory_total_bytes", 0)
         if total:
             signals.mem_total_kb = total // KIB
@@ -155,10 +165,19 @@ class NodeSignals:
             "oom_kill 0\n"
         )
 
-    def journal_text(self) -> str:
-        return "".join(
-            f"[{12345 + i}.000000] {line}\n" for i, line in enumerate(self.journal)
-        )
+    def journal_text(self, host: str = "spark", output: str = "short") -> str:
+        """The kernel ring in ``journalctl -o``'s formats: syslog-style by
+        default, ``short-monotonic`` and ``short-iso`` when asked."""
+        lines = []
+        for i, line in enumerate(self.journal):
+            if output == "short-monotonic":
+                stamp = f"[{12345 + i:>5}.000000]"
+            elif output == "short-iso":
+                stamp = f"2026-12-07T10:00:{i % 60:02d}+0000"
+            else:
+                stamp = f"Dec 07 10:00:{i % 60:02d}"
+            lines.append(f"{stamp} {host} kernel: {line}\n")
+        return "".join(lines)
 
     def timedatectl(self) -> dict[str, str]:
         return {
@@ -169,11 +188,26 @@ class NodeSignals:
 
     def uptime_line(self) -> str:
         days, rest = divmod(self.uptime_seconds, 86400)
-        hours, rest = divmod(rest, 3600)
+        hours, minutes = divmod(rest // 60, 60)
+        up = f"{days} days, " if days else ""
+        span = f"{hours}:{minutes:02d}" if (days or hours) else f"{minutes} min"
         return (
-            f" 10:00:00 up {days} days, {hours}:{rest // 60:02d},  1 user,  "
+            f" {NOW:%H:%M:%S} up {up}{span},  1 user,  "
             "load average: 0.10, 0.08, 0.05"
         )
+
+    def boot_time(self) -> str:
+        return f"{NOW - timedelta(seconds=self.uptime_seconds):%Y-%m-%d %H:%M:%S}"
+
+    def uptime_pretty(self) -> str:
+        days, rest = divmod(self.uptime_seconds, 86400)
+        hours, minutes = divmod(rest // 60, 60)
+        parts = [
+            f"{n} {unit}{'' if n == 1 else 's'}"
+            for n, unit in ((days, "day"), (hours, "hour"), (minutes, "minute"))
+            if n
+        ]
+        return "up " + (", ".join(parts) or "0 minutes")
 
 
 # -- The answer table ------------------------------------------------------
@@ -182,11 +216,16 @@ _IB = re.compile(r"^/sys/class/infiniband/([^/]+)/ports/1/(.+)$")
 _NVME = re.compile(r"^/sys/class/nvme/(nvme\d+)/(?:hwmon\d*/)?(.+)$")
 _NET_MTU = re.compile(r"^/sys/class/net/([^/]+)/mtu$")
 _OK = 0
+DOCKER_STORAGE_FORMAT = "{{.Driver}} {{.DockerRootDir}}"
 Answer = tuple[int, str, str]
 
 
 def answer(
-    node: "SimulatedNode", parts: list[str], *, privileged: bool = False
+    node: "SimulatedNode",
+    parts: list[str],
+    *,
+    privileged: bool = False,
+    user: str = "",
 ) -> Answer | None:
     """``(exit code, stdout, stderr)`` for one command, or ``None`` when this
     table is not what answers it."""
@@ -196,11 +235,11 @@ def answer(
     verb, args = parts[0], parts[1:]
     if verb == "uname" and args == ["-r"]:
         return _OK, signals.kernel_release + "\n", ""
-    if verb == "uptime":
+    if verb == "uptime" and args in ([], ["-s"], ["-p"]):
         if args == ["-s"]:
-            return _OK, "2026-12-04 06:00:00\n", ""
+            return _OK, signals.boot_time() + "\n", ""
         if args == ["-p"]:
-            return _OK, f"up {signals.uptime_seconds // 86400} days\n", ""
+            return _OK, signals.uptime_pretty() + "\n", ""
         return _OK, signals.uptime_line() + "\n", ""
     if verb == "journalctl" and "-k" in args:
         if not signals.journal_readable and not privileged:
@@ -209,7 +248,8 @@ def answer(
                 "",
                 "No journal files were opened due to insufficient permissions.\n",
             )
-        return _OK, signals.journal_text() or "-- No entries --\n", ""
+        text = signals.journal_text(node.hostname, _output_format(args))
+        return _OK, text or "-- No entries --\n", ""
     if verb == "timedatectl" and args[:1] == ["show"]:
         return _OK, _timedatectl(signals, args[1:]), ""
     if verb == "nvidia-smi":
@@ -222,13 +262,18 @@ def answer(
             body = "".join(f"{spec}\n" for spec in signals.cdi_specs)
             return _OK, f"INFO Found {len(signals.cdi_specs)} CDI devices\n{body}", ""
         return None
-    if verb == "docker" and args == [
-        "info",
-        "--format",
-        "{{.Driver}} {{.DockerRootDir}}",
-    ]:
+    if verb == "docker" and args == ["info", "--format", DOCKER_STORAGE_FORMAT]:
+        if signals.container_runtime != "docker":
+            return 127, "", "docker: command not found\n"
         if not node.docker_running:
             return 1, "", "Cannot connect to the Docker daemon\n"
+        if not privileged and user and user not in node.docker_socket_users:
+            return (
+                1,
+                "",
+                "permission denied while trying to connect to the Docker daemon "
+                "socket at unix:///var/run/docker.sock\n",
+            )
         return _OK, f"{signals.docker_driver} {signals.docker_root}\n", ""
     if verb == "ethtool" and len(args) == 2 and args[0] in ("-i", "-S"):
         return _ethtool(signals, args[0], args[1])
@@ -239,6 +284,15 @@ def answer(
     if verb == "cat" and len(args) == 1:
         return _cat(node, signals, args[0])
     return None
+
+
+def _output_format(args: list[str]) -> str:
+    for i, arg in enumerate(args):
+        if arg == "-o" and i + 1 < len(args):
+            return args[i + 1]
+        if arg.startswith(("--output=", "-o=")):
+            return arg.split("=", 1)[1]
+    return "short"
 
 
 def _timedatectl(signals: NodeSignals, args: list[str]) -> str:
