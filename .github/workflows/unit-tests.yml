@@ -31,7 +31,7 @@ jobs:
           key: agent-${{ runner.os }}-${{ hashFiles('agent/Cargo.lock') }}
           restore-keys: agent-${{ runner.os }}-
       - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
       # The agent, for *this* machine. The control node runs one of its own,
       # and the bundle and installer suites build a bundle around it — nothing
       # in them executes the payload, so a host binary is the honest article
@@ -103,6 +103,10 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: "3.13"
+      # tests/test_helper_unit.py builds the helper to compare its registry with
+      # the Python one, and its build script needs protoc.
+      - name: Install protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
@@ -321,7 +325,7 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('agent/Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
       - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
       - name: Check formatting
         run: cargo fmt --all --check
         working-directory: agent

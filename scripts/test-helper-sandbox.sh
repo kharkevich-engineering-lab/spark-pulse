@@ -100,7 +100,11 @@ for name, text in render_helper_units(user, uid, home, group=group).items():
                    stdout=subprocess.DEVNULL, check=True)
 PY
 sudo systemctl daemon-reload
-sudo systemctl start "${SOCKET_UNITS[@]}"
+if ! sudo systemctl start "${SOCKET_UNITS[@]}"; then
+  sudo systemctl status --no-pager "${SOCKET_UNITS[@]}" "${UNITS[@]}" || true
+  sudo journalctl --no-pager -n 80 -u 'spark-pulse-*' || true
+  exit 1
+fi
 
 wait_for_socket() {
   for _ in $(seq 1 50); do
