@@ -10,7 +10,7 @@ recipe carries a vLLM `command` template and therefore pins itself to vLLM.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n, type Translator } from "@/lib/i18n";
-import { fetchEngines, fetchModels, fetchNodes, planDeployment, runPreflight } from "@/lib/api";
+import { fetchEngines, fetchModels, fetchNodes, fetchSettings, planDeployment, runPreflight } from "@/lib/api";
 import { KubernetesPreview } from "@/components/KubernetesPreview";
 import type {
   ClusterNode,
@@ -513,6 +513,17 @@ export default function DeployOptions({
       .catch(() => setNodes([]));
   }, [open]);
 
+  // Control-only is what the settings say, not what the node list lacks: a
+  // list with no control row is also a registry that has not caught up.
+  const [controlOnlyKnown, setControlOnly] = useState<boolean | null>(null);
+  const controlOnly = controlOnlyKnown === true;
+  useEffect(() => {
+    Promise.resolve()
+      .then(() => fetchSettings())
+      .then((s) => setControlOnly(s?.environment?.control_agent === "off"))
+      .catch(() => setControlOnly(false));
+  }, [open]);
+
   const declared = useMemo(() => recipeParallelism(recipe), [recipe]);
 
   // A registry of one (or zero, before the control node has registered
@@ -524,8 +535,8 @@ export default function DeployOptions({
   const controlRecord = useMemo(() => nodes.find((n) => n.is_control_plane), [nodes]);
   const controlNode = controlRecord && isSchedulable(controlRecord) ? controlRecord : undefined;
   // No control node leading is the same case whether its row is switched off or
-  // absent altogether (control-only): the world size is the nodes picked.
-  const controlExcluded = nodes.length > 0 && !controlNode;
+  // the deployment is control-only: the world size is the nodes picked.
+  const controlExcluded = nodes.length > 0 && !controlNode && (!!controlRecord || controlOnly);
   const otherNodes = useMemo(() => nodes.filter((n) => !n.is_control_plane && isSchedulable(n)), [nodes]);
   const hiddenNodes = useMemo(() => nodes.filter((n) => !isSchedulable(n)), [nodes]);
 
@@ -558,7 +569,7 @@ export default function DeployOptions({
         gpu_memory_utilization: undefined,
       };
     }
-    if (nodes.length > 0 && nodesSeededFor.current !== recipe.id) {
+    if (nodes.length > 0 && controlOnlyKnown !== null && nodesSeededFor.current !== recipe.id) {
       nodesSeededFor.current = recipe.id;
       if (controlExcluded) {
         const chosen = defaultWithoutControl(nodes, declared);
@@ -583,7 +594,7 @@ export default function DeployOptions({
     }
     // A node named earlier that is no longer offered (switched off, forgotten)
     // is dropped, and the form is brought back to something the server accepts.
-    if (nodes.length > 0) {
+    if (nodes.length > 0 && controlOnlyKnown !== null) {
       const allowed = new Set([...(controlNode ? [controlNode.address] : []), ...otherNodes.map((n) => n.address)]);
       const held = (next ?? value).nodes;
       if (held && held.some((a) => !allowed.has(a))) {
@@ -609,7 +620,7 @@ export default function DeployOptions({
     // Deliberately only `recipe.id` and the registry: `value` and `onChange`
     // are read fresh from the render that changed it, and re-running on every
     // value change would undo the operator's own edits on the next keystroke.
-  }, [recipe.id, nodes]);
+  }, [recipe.id, nodes, controlOnlyKnown]);
 
   /** What the form is currently asking for, whether or not the parent kept it. */
   const shape: Parallelism = {

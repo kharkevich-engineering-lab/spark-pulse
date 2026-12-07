@@ -964,7 +964,10 @@ class TestControlOnlyFlag:
         assert "SPARK_PULSE_CONTROL_AGENT=off uvicorn" in result.output
 
     def test_install_passes_it_to_the_unit(self, runner):
-        with patch.object(cli, "install_systemd") as install:
+        with (
+            patch.object(cli, "install_systemd") as install,
+            patch.object(cli.config, "update"),
+        ):
             result = runner.invoke(main, ["install", "--control-only"])
         assert result.exit_code == 0
         assert install.call_args.kwargs["control_only"] is True

@@ -60,6 +60,7 @@ from spark_pulse.tools.registry import (  # noqa: F401 — shared machinery
     split_ref,
     start as _real_start,
     status as _real_status,
+    unavailable_reason as unavailable_reason,
     stop as _real_stop,
     upstream_credentials as upstream_credentials,
 )
@@ -404,6 +405,7 @@ __all__ = [
     "seed_tag",
     "start",
     "status",
+    "unavailable_reason",
     "stop",
     "upstream_credentials",
 ]

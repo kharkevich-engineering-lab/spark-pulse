@@ -124,6 +124,11 @@ class ControlPlaneRuntime:
         ``docs/transport-reexamined.md`` §5.1 recorded thirteen instances of.
         """
         node_id = self.node_id_for(node)
+        if not node_id and node.is_self:
+            raise LookupError(
+                "this control plane runs no agent of its own (control-only), "
+                "so this machine cannot be asked anything"
+            )
         if not node_id:
             raise LookupError(
                 f"{node.label} has no enrolled agent, so there is no way to "

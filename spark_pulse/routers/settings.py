@@ -191,6 +191,9 @@ def _image_registry() -> dict:
     try:
         from spark_pulse.tools import registry
 
+        reason = registry.unavailable_reason()
+        if reason:
+            return {"available": False, "reason": reason}
         resolved = registry.load_settings()
     except Exception:  # pragma: no cover - the report must not fail the page
         return {}

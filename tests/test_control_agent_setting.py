@@ -63,7 +63,7 @@ class TestTheSetting:
         assert config.control_agent == "off"
         assert config.control_agent_enabled is False
 
-    @pytest.mark.parametrize("value", ["banana", "maybe", ""])
+    @pytest.mark.parametrize("value", ["banana", "maybe"])
     def test_anything_else_warns_and_reads_as_auto(self, monkeypatch, caplog, value):
         from spark_pulse import config as config_module
 
@@ -298,3 +298,126 @@ class TestControlOnlyDetails:
         assert "SPARK_PULSE_CONTROL_AGENT=off" in env.read_text()
         service.install_systemd(scope="user", start=False)
         assert "CONTROL_AGENT" not in env.read_text()
+
+
+class TestControlOnlyThirdReview:
+    def test_a_bridge_listed_first_loses_to_the_route_address(self, off, monkeypatch):
+        from types import SimpleNamespace
+
+        from spark_pulse.routers import nodes as nodes_router
+
+        runtime = SimpleNamespace(
+            server=SimpleNamespace(names=["127.0.0.1", "172.17.0.1", "10.1.2.3"])
+        )
+        monkeypatch.setattr(agent_runtime, "current", lambda: runtime)
+        monkeypatch.setattr(
+            nodes_router.tools.discovery, "detect_local_ip", lambda: "10.1.2.3"
+        )
+        assert nodes_router._control_address() == "10.1.2.3"
+        monkeypatch.setattr(
+            nodes_router.tools.discovery, "detect_local_ip", lambda: "10.9.9.9"
+        )
+        assert nodes_router._control_address() == "172.17.0.1"
+
+    def test_an_ipv6_address_is_never_handed_out(self, off, monkeypatch):
+        from types import SimpleNamespace
+
+        from spark_pulse.routers import nodes as nodes_router
+
+        runtime = SimpleNamespace(server=SimpleNamespace(names=["::1", "fd00::5"]))
+        monkeypatch.setattr(agent_runtime, "current", lambda: runtime)
+        monkeypatch.setattr(
+            nodes_router.tools.discovery, "detect_local_ip", lambda: "fd00::5"
+        )
+        assert nodes_router._control_address() == ""
+
+    def test_discovery_drops_this_machines_own_announcement(
+        self, off_client, monkeypatch
+    ):
+        from spark_pulse import tools
+        from spark_pulse.tools.discovery import DiscoveredPeer
+
+        mine = DiscoveredPeer(address="10.7.7.7", port=8100, service="s", hostname="me")
+        other = DiscoveredPeer(address="10.8.8.8", port=8100, service="s", hostname="o")
+        monkeypatch.setattr(
+            tools.discovery, "browse_peers", lambda timeout=3.0: [mine, other]
+        )
+        monkeypatch.setattr(
+            tools.node_service, "is_local_address", lambda a: a == "10.7.7.7"
+        )
+        peers = off_client.get("/api/nodes/discover").json()["peers"]
+        assert [p["address"] for p in peers] == ["10.8.8.8"]
+
+    def test_fabric_leaves_a_stale_control_row_out(self, off_client, monkeypatch):
+        from spark_pulse import tools
+        from spark_pulse.routers import fabric
+
+        stale = real_registry.add_node(name="old", is_control_plane=True)
+        peers = list(mock_registry.list_nodes())
+        monkeypatch.setattr(tools.node_registry, "list_nodes", lambda: [stale, *peers])
+        fabrics = fabric._node_fabrics(None)
+        assert stale.id not in {f.node_id for f in fabrics}
+        assert len(fabrics) == len(peers)
+
+    def test_the_doctor_on_a_stale_control_row_is_refused_not_asked(
+        self, off_client, monkeypatch
+    ):
+        from spark_pulse import tools
+
+        stale = real_registry.add_node(name="old", is_control_plane=True)
+        monkeypatch.setattr(tools.node_registry, "get_node", lambda i: stale)
+        response = off_client.get(f"/api/nodes/{stale.id}/doctor")
+        assert response.status_code == 409
+        assert "not connected" in response.json()["detail"]
+
+    def test_the_registry_is_unavailable_with_the_reason(self, off_client):
+        status = off_client.get("/api/images/registry").json()
+        assert status["available"] is False
+        assert "nodes pull images from upstream" in status["error"]
+        for path, body in (
+            ("/api/images/registry/start", {}),
+            ("/api/images/registry/stop", {}),
+            ("/api/images/registry/seed", {"ref": "x/y:1"}),
+            ("/api/images/sync", {"ref": "x/y:1", "nodes": ["10.0.0.11"]}),
+        ):
+            response = off_client.post(path, json=body)
+            assert response.status_code == 409, path
+            assert "control-only" in response.json()["detail"]
+        env = off_client.get("/api/settings").json()["environment"]
+        assert env["image_registry"]["available"] is False
+        assert "control-only" in env["image_registry"]["reason"]
+
+    def test_a_deploy_never_pulls_through_a_registry(self, off):
+        from spark_pulse.tools.backends.docker import images
+
+        ref = "ghcr.io/a/b@sha256:" + "0" * 64
+        assert images._relayed_source("10.0.0.11", ref) is None
+
+    @pytest.mark.parametrize("value", ["disabled", "none", "Control-Only"])
+    def test_more_spellings_of_off(self, monkeypatch, value):
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", value)
+        assert config.control_agent == "off"
+
+    def test_an_empty_env_var_is_unset(self, monkeypatch):
+        monkeypatch.setitem(config._data, "control_plane", {"agent": "off"})
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "  ")
+        assert config.control_agent == "off"
+        monkeypatch.setitem(config._data, "control_plane", {"agent": "auto"})
+        assert config.control_agent == "auto"
+
+    def test_install_control_only_persists_and_a_plain_reinstall_keeps_it(
+        self, monkeypatch, tmp_path
+    ):
+        from unittest.mock import patch
+
+        from spark_pulse import config as config_module
+
+        monkeypatch.setattr(config_module, "_SETTINGS_PATH", tmp_path / "settings.json")
+        monkeypatch.setitem(config._data, "control_plane", {"agent": "auto"})
+        with patch.object(cli, "install_systemd") as install:
+            CliRunner().invoke(cli.main, ["install", "--control-only"])
+            assert install.call_args.kwargs["control_only"] is True
+            assert "off" in (tmp_path / "settings.json").read_text()
+            install.reset_mock()
+            CliRunner().invoke(cli.main, ["install"])
+            assert install.call_args.kwargs["control_only"] is True

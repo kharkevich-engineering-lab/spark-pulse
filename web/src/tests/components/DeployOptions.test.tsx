@@ -36,12 +36,13 @@ vi.mock("@/lib/api", () => ({
   fetchEngines: vi.fn(),
   fetchModels: vi.fn(),
   fetchNodes: vi.fn(),
+  fetchSettings: vi.fn(),
   planDeployment: vi.fn(),
   planKubernetes: vi.fn(),
   runPreflight: vi.fn(),
 }));
 
-import { fetchEngines, fetchModels, fetchNodes, planDeployment, runPreflight } from "@/lib/api";
+import { fetchEngines, fetchModels, fetchNodes, fetchSettings, planDeployment, runPreflight } from "@/lib/api";
 
 const node = (name: string, address: string, extra: Partial<ClusterNode> = {}): ClusterNode => ({
   id: `node-${address}`,
@@ -1114,7 +1115,19 @@ describe("DeployOptions node selection", () => {
     );
   });
 
+  it("keeps the old reading for a missing control row when the deployment is not control-only", async () => {
+    vi.mocked(fetchSettings).mockResolvedValue({ environment: { control_agent: "auto" } } as never);
+    vi.mocked(fetchNodes).mockResolvedValue([PEER_NODE, PEER_NODE_2]);
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    // This machine counts as a node, so a solo run is one node and no peer is ticked.
+    expect(screen.getByLabelText(/spark-02/)).not.toBeChecked();
+    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node, ranks 0-0");
+  });
+
   it("counts only the peers when there is no control node at all", async () => {
+    vi.mocked(fetchSettings).mockResolvedValue({ environment: { control_agent: "off" } } as never);
     vi.mocked(fetchNodes).mockResolvedValue([PEER_NODE]);
     const { unmount } = render(<ControlledDeployOptions recipe={V1_RECIPE} />);
     await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));

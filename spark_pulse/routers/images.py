@@ -65,9 +65,16 @@ def registry_status():
     return tools.registry.status()
 
 
+def _refuse_when_control_only() -> None:
+    reason = tools.registry.unavailable_reason()
+    if reason:
+        raise HTTPException(status_code=409, detail=reason)
+
+
 @router.post("/registry/start")
 def registry_start():
     """Start the registry on the control node. Idempotent."""
+    _refuse_when_control_only()
     try:
         return tools.registry.start()
     except RuntimeError as exc:
@@ -77,6 +84,7 @@ def registry_start():
 @router.post("/registry/stop")
 def registry_stop():
     """Stop the registry on the control node. Idempotent."""
+    _refuse_when_control_only()
     try:
         return tools.registry.stop()
     except RuntimeError as exc:
@@ -86,6 +94,7 @@ def registry_stop():
 @router.post("/registry/seed")
 def registry_seed(req: dict):
     """Copy an image into the local registry, digest preserved and verified."""
+    _refuse_when_control_only()
     ref = str(req.get("ref") or "").strip()
     if not ref:
         raise HTTPException(status_code=400, detail="ref is required")
@@ -104,6 +113,7 @@ def registry_seed(req: dict):
 
 @router.post("/sync")
 def sync_image(req: dict):
+    _refuse_when_control_only()
     ref = str(req.get("ref") or "").strip()
     nodes = req.get("nodes")
     if not ref:

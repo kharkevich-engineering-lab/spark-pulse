@@ -837,6 +837,15 @@ describe("SettingsPage environment tab", () => {
     expect(screen.getByText("off")).toBeInTheDocument();
   });
 
+  it("says why the image registry is unavailable in a control-only deployment", async () => {
+    const base = structuredClone(SETTINGS);
+    base.environment!.image_registry = { available: false, reason: "control-only: nodes pull images from upstream" };
+    vi.mocked(fetchSettings).mockResolvedValue(base);
+    renderPage();
+    await openTab(/environment/i);
+    expect(await screen.findByText(/nodes pull images from upstream/)).toBeInTheDocument();
+  });
+
   /** Everything on this tab is exactly what a browser must not be able to
    *  change: turning authentication off from the settings page would make the
    *  settings page the way past every other check in the system. Save is on

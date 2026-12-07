@@ -125,8 +125,8 @@ def start(host, port, workers, env_file, control_only, dry_run):
     is_flag=True,
     help=(
         "Control-only service: SPARK_PULSE_CONTROL_AGENT=off in the unit and its "
-        "env file, and no dependency on Docker. Repeat it on every reinstall, or "
-        "persist it as control_plane.agent in settings.json"
+        "env file, and no dependency on Docker. Also persisted as "
+        "control_plane.agent in settings.json, so a plain reinstall keeps it"
     ),
 )
 def install(host, port, service_user, use_user, no_start, control_only):
@@ -144,6 +144,11 @@ def install(host, port, service_user, use_user, no_start, control_only):
             err=True,
         )
     scope = "user" if use_user else "system"
+    if control_only:
+        config.update(control_plane={"agent": "off"})
+    elif not config.control_agent_enabled:
+        control_only = True
+        click.echo("Keeping the control-only setting (control_plane.agent: off).")
     try:
         install_systemd(
             host=host,

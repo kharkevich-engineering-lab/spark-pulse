@@ -515,12 +515,40 @@ def _env_args(settings: RegistrySettings) -> list[str]:
     return env
 
 
+#: Why the registry and image sync are off in a control-only deployment.
+CONTROL_ONLY_REASON = (
+    "control-only: this control plane runs no Docker of its own, so it keeps no "
+    "image registry; nodes pull images from upstream"
+)
+
+
+def unavailable_reason() -> str:
+    """Why the registry cannot run here, or "" when it can (#279)."""
+    from spark_pulse.config import config
+
+    return "" if config.control_agent_enabled else CONTROL_ONLY_REASON
+
+
 def status(
     settings: RegistrySettings | None = None,
     runner: CommandRunner | None = None,
 ) -> dict[str, Any]:
     """What the registry is, where it listens, and whether it is up."""
     settings = settings or load_settings()
+    reason = unavailable_reason()
+    if reason:
+        return {
+            "mode": settings.mode,
+            "default_mode": DEFAULT_MODE,
+            "available": False,
+            "running": False,
+            "container_running": False,
+            "published": [],
+            "exists": False,
+            "nodes_need_credentials": False,
+            "credentials_on_control_node": False,
+            "error": reason,
+        }
     try:
         record = _inspect_container(settings, runner)
         error: str | None = None
@@ -979,6 +1007,7 @@ __all__ = [
     "RegistryError",
     "RegistrySettings",
     "SeedError",
+    "CONTROL_ONLY_REASON",
     "SKOPEO_CONTAINER",
     "SKOPEO_IMAGE",
     "cluster_address",
@@ -1001,5 +1030,6 @@ __all__ = [
     "status",
     "stop",
     "subprocess_runner",
+    "unavailable_reason",
     "upstream_credentials",
 ]

@@ -160,8 +160,20 @@ def discover(timeout: float = Query(3.0, ge=0.1, le=15.0)):
     ever run Spark Pulse. ``registered`` marks the peers already in the
     registry so the UI does not offer to add them twice.
     """
-    known = {node.address for node in tools.node_registry.list_nodes()}
+    nodes = tools.node_registry.list_nodes()
+    known = {node.address for node in nodes}
     peers = tools.discovery.browse_peers(timeout=timeout)
+    if not any(n.is_control_plane for n in nodes):
+        # No control row (control-only): this machine's own announcement is
+        # not a node to add, and nothing else in the registry names it.
+        peers = [
+            peer
+            for peer in peers
+            if not any(
+                tools.node_service.is_local_address(a)
+                for a in (getattr(peer, "addresses", ()) or [peer.address])
+            )
+        ]
     return {
         "mdns_available": tools.discovery.mdns_available(),
         "peers": [
@@ -444,18 +456,29 @@ def _choose_control_address() -> tuple[str, str]:
         address = str(getattr(control, "address", "") or "")
         if address:
             return address, "the control node's registry entry"
+    # Candidates are the certificate's non-loopback, non-link-local IPv4
+    # names, in the order the certificate lists them. The address the route to
+    # the LAN uses (what discovery reports) wins when the certificate covers it:
+    # a docker bridge can be listed first and is no address a node can dial.
     runtime = agent_runtime.current()
+    covered: list[str] = []
     for name in getattr(getattr(runtime, "server", None), "names", ()) or ():
         try:
             ip = ipaddress.ip_address(str(name))
         except ValueError:
             continue
-        if not ip.is_loopback and not ip.is_link_local:
-            return str(name), "the listener certificate's advertised names"
+        if ip.version == 4 and not ip.is_loopback and not ip.is_link_local:
+            covered.append(str(ip))
     try:
         detected = str(tools.discovery.detect_local_ip() or "")
     except Exception:  # noqa: BLE001 — no address is a 400 for the caller
         detected = ""
+    if ":" in detected:  # an IPv6 literal is no address to hand a node as-is
+        detected = ""
+    if detected in covered:
+        return detected, "the address discovery reports, which the certificate covers"
+    if covered:
+        return covered[0], "the listener certificate's advertised names"
     return detected, "the address discovery reports"
 
 
@@ -527,6 +550,14 @@ async def diagnose_node(node_id: str):
     if runtime is None:
         raise HTTPException(
             status_code=503, detail="the agent transport is not running"
+        )
+    if node.is_control_plane and not runtime.control_node_id:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "not connected: this control plane runs no agent of its own "
+                "(control-only), so there is nothing to diagnose on it"
+            ),
         )
     target = runtime.control_node_id if node.is_control_plane else node.id
     report = await node_doctor.diagnose(

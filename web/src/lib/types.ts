@@ -564,7 +564,7 @@ export interface EnvironmentReport {
   /** The control node's own image registry: how a worker node gets an engine
    *  image without every node pulling from the internet. Empty when it could
    *  not be resolved. */
-  image_registry?: { mode?: string; address?: string; port?: number; upstream?: string };
+  image_registry?: { available?: boolean; reason?: string; mode?: string; address?: string; port?: number; upstream?: string };
 }
 
 export interface BenchmarkResult {
