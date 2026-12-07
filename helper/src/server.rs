@@ -194,7 +194,7 @@ impl Drop for Slot {
 
 pub struct Server {
     listener: UnixListener,
-    socket_path: PathBuf,
+    socket_path: Option<PathBuf>,
     unit: Unit,
     agent_uid: u32,
     env: Env,
@@ -202,8 +202,77 @@ pub struct Server {
 }
 
 impl Server {
-    /// Bind the unit's socket in `dir`: mode 0660, root-owned (the process's
-    /// own user when not root), group the agent user's primary group.
+    /// Serve the socket systemd opened for this unit (`LISTEN_FDS`). This is
+    /// how both units run: the `.socket` unit owns the path, mode 0660, owner
+    /// root and the agent's group (`SocketMode=`/`SocketUser=`/`SocketGroup=`),
+    /// so the helper needs no `CAP_CHOWN` to give the agent access.
+    pub fn from_activation(unit: Unit, agent_uid: u32, env: Env) -> std::io::Result<Server> {
+        use std::os::unix::io::FromRawFd;
+        let pid_matches = std::env::var("LISTEN_PID")
+            .ok()
+            .and_then(|p| p.parse::<u32>().ok())
+            == Some(std::process::id());
+        let fds: i32 = std::env::var("LISTEN_FDS")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0);
+        if !pid_matches || fds != 1 {
+            return Err(std::io::Error::other(
+                "not socket-activated: expected LISTEN_PID to be this process and LISTEN_FDS=1",
+            ));
+        }
+        // Not inherited by anything this process starts.
+        std::env::remove_var("LISTEN_PID");
+        std::env::remove_var("LISTEN_FDS");
+        std::env::remove_var("LISTEN_FDNAMES");
+        const SD_LISTEN_FDS_START: i32 = 3;
+        // SAFETY: systemd passed this descriptor to this process alone.
+        let listener = unsafe { UnixListener::from_raw_fd(SD_LISTEN_FDS_START) };
+        let mut accepting: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        let rc = unsafe {
+            libc::getsockopt(
+                SD_LISTEN_FDS_START,
+                libc::SOL_SOCKET,
+                libc::SO_ACCEPTCONN,
+                &mut accepting as *mut _ as *mut libc::c_void,
+                &mut len,
+            )
+        };
+        if rc != 0 || accepting == 0 {
+            return Err(std::io::Error::other(
+                "descriptor 3 is not a listening unix socket",
+            ));
+        }
+        Ok(Self::from_listener(unit, listener, None, agent_uid, env))
+    }
+
+    fn from_listener(
+        unit: Unit,
+        listener: UnixListener,
+        socket_path: Option<PathBuf>,
+        agent_uid: u32,
+        env: Env,
+    ) -> Server {
+        let epoch = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        Server {
+            listener,
+            socket_path,
+            unit,
+            agent_uid,
+            env,
+            epoch,
+        }
+    }
+
+    /// Bind the unit's socket in `dir` itself, for tests and development:
+    /// mode 0660, group the agent user's primary group. Changing the group
+    /// needs root's ownership or `CAP_CHOWN`, which the units do not hold, so
+    /// outside socket activation this *refuses* (and removes the socket)
+    /// rather than serve with a group the agent is not in.
     pub fn bind(unit: Unit, dir: &Path, agent_uid: u32, env: Env) -> std::io::Result<Server> {
         let gid = primary_gid(agent_uid)?;
         Self::bind_with_group(unit, dir, agent_uid, gid, env)
@@ -238,26 +307,28 @@ impl Server {
         let c_path = std::ffi::CString::new(socket_path.as_os_str().as_encoded_bytes())
             .map_err(std::io::Error::other)?;
         // uid -1 leaves the owner as it is; the group is the agent user's.
-        if unsafe { libc::chown(c_path.as_ptr(), u32::MAX, gid) } != 0 {
-            return Err(std::io::Error::last_os_error());
+        let finished = if unsafe { libc::chown(c_path.as_ptr(), u32::MAX, gid) } != 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o660))
+        };
+        if let Err(e) = finished {
+            let _ = std::fs::remove_file(&socket_path);
+            return Err(e);
         }
-        std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o660))?;
-        let epoch = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        Ok(Server {
-            listener,
-            socket_path,
+        Ok(Self::from_listener(
             unit,
+            listener,
+            Some(socket_path),
             agent_uid,
             env,
-            epoch,
-        })
+        ))
     }
 
-    pub fn socket_path(&self) -> &Path {
-        &self.socket_path
+    /// The path this server bound itself; `None` under socket activation,
+    /// where systemd owns it.
+    pub fn socket_path(&self) -> Option<&Path> {
+        self.socket_path.as_deref()
     }
 
     /// Accept forever; one thread per connection, bounded.
@@ -420,7 +491,11 @@ impl Server {
                 outcome: Some(Outcome::Failure(failure)),
             },
             Ok(None) => reply_failure(id, FailureKind::Unsupported, "no handler"),
-            Err(_) => reply_failure(id, FailureKind::Failed, "the action timed out"),
+            Err(_) => reply_failure(
+                id,
+                FailureKind::Failed,
+                "the action timed out; its outcome is unknown and it may still complete",
+            ),
         }
     }
 
@@ -434,10 +509,10 @@ impl Server {
         {
             let status = match registry.iter().find(|r| r.name == spec.name) {
                 Some(r) => (r.available)(&self.env),
-                // Protocol plumbing is always there; an action the registry has
+                // Protocol plumbing says for itself; an action the registry has
                 // not been given yet is reported, not hidden.
-                None if ["Hello", "Ping", "PollEvents"].contains(&spec.name) => Ok(()),
-                None => Err("not implemented in this build".to_string()),
+                None => catalogue::plumbing_status(spec.name)
+                    .unwrap_or_else(|| Err("not implemented in this build".to_string())),
             };
             match status {
                 Ok(()) => capabilities.push(spec.capability.to_string()),

@@ -24,6 +24,27 @@ pub struct Spec {
 
 include!(concat!(env!("OUT_DIR"), "/registry_gen.rs"));
 
+/// The requests the protocol itself answers (no registry entry), and whether
+/// each can do its job here. `None` for anything else. One list, used by
+/// `Hello` and by the tests that tie the proto to the registry.
+pub fn plumbing_status(name: &str) -> Option<Result<(), String>> {
+    match name {
+        "Hello" | "Ping" => Some(Ok(())),
+        // Answered, but nothing feeds it until a probe registers (#255-#257).
+        "PollEvents" => Some(Err("no probes registered".to_string())),
+        _ => None,
+    }
+}
+
+/// The longest any registered action may run; clients wait at least this long.
+pub fn longest_timeout() -> Duration {
+    registry()
+        .iter()
+        .map(|r| r.timeout)
+        .max()
+        .unwrap_or(Duration::ZERO)
+}
+
 pub fn spec_named(name: &str) -> Option<&'static Spec> {
     SPECS.iter().find(|s| s.name == name)
 }
@@ -168,7 +189,17 @@ impl Action for WriteKernelKnobs {
             rep.drop_caches_written = true;
         }
         if req.compact_memory {
-            write_knob(env, COMPACT_MEMORY, "1")?;
+            if let Err(mut failure) = write_knob(env, COMPACT_MEMORY, "1") {
+                if rep.drop_caches_written {
+                    // The first write happened; the caller must not read this as
+                    // "nothing changed".
+                    failure.detail = format!(
+                        "drop_caches was already written; compact_memory failed: {}",
+                        failure.detail
+                    );
+                }
+                return Err(failure);
+            }
             rep.compact_memory_written = true;
         }
         Ok(rep)
@@ -249,7 +280,7 @@ mod tests {
             assert!(spec_named(name).is_some(), "{name} has no declaration");
         }
         for spec in SPECS {
-            let plumbing = ["Hello", "Ping", "PollEvents"].contains(&spec.name);
+            let plumbing = plumbing_status(spec.name).is_some();
             assert!(
                 plumbing || names.contains(&spec.name),
                 "{} unregistered",

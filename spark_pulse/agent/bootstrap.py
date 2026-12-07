@@ -541,9 +541,17 @@ def _helper_write_path(path: str, home: str) -> str:
 
 
 def render_helper_units(
-    user: str, uid: int, home: str, *, binary: str = HELPER_BINARY
+    user: str, uid: int, home: str, *, group: str, binary: str = HELPER_BINARY
 ) -> dict[str, str]:
-    """The helper's two systemd units, keyed by unit name (#248).
+    """The helper's two services and their two sockets, keyed by unit name (#248).
+
+    Each service is **socket-activated**: its ``.socket`` unit owns the path
+    (``SocketMode=0660``, ``SocketUser=root``, ``SocketGroup=<group>``, the
+    agent user's primary group) and hands the listening socket to the helper,
+    which therefore never needs ``CAP_CHOWN`` to give the agent access. The
+    socket unit removes the socket on stop; the service keeps its runtime
+    directory across a restart (``RuntimeDirectoryPreserve=yes``) so a restart
+    does not pull the socket out from under the socket unit.
 
     ``spark-pulse-helper.service`` runs ``serve`` (eBPF and read actions) and
     ``spark-pulse-actions.service`` runs ``actions`` (repairs and writes). Both
@@ -564,6 +572,8 @@ def render_helper_units(
 
     if not _POSIX_USERNAME.fullmatch(user):
         raise BootstrapError(f"{user!r} is not a username a helper unit can name")
+    if not _POSIX_USERNAME.fullmatch(group):
+        raise BootstrapError(f"{group!r} is not a group a socket unit can name")
     if not isinstance(uid, int) or isinstance(uid, bool) or uid < 0:
         raise BootstrapError(f"{uid!r} is not a uid")
     _single_line(home, "a home directory")
@@ -605,6 +615,7 @@ def render_helper_units(
             f"# {socket} lives in this unit's own runtime directory; see HELPER_UNITS.",
             f"RuntimeDirectory={runtime_dir}",
             "RuntimeDirectoryMode=0755",
+            "RuntimeDirectoryPreserve=yes",
         ]
         if unit == "SERVE":
             lines += [
@@ -625,14 +636,28 @@ def render_helper_units(
             lines += [f"ReadWritePaths=-{path}" for path in write_paths]
             # `actions` ends by exiting (#302), and must come back.
             lines += ["Restart=always"]
-        lines += [
-            "RestartSec=2",
-            "",
-            "[Install]",
-            "WantedBy=multi-user.target",
-            "",
-        ]
+        lines += ["RestartSec=2", ""]
         units[name] = "\n".join(lines)
+        socket_path = f"/run/{runtime_dir}/{socket}"
+        units[name.removesuffix(".service") + ".socket"] = "\n".join(
+            [
+                "[Unit]",
+                f"Description=spark-pulse privileged helper ({subcommand}) socket",
+                "Documentation=https://github.com/kharkevich-engineering-lab/spark-pulse",
+                "",
+                "[Socket]",
+                f"ListenStream={socket_path}",
+                "SocketMode=0660",
+                "SocketUser=root",
+                f"SocketGroup={group}",
+                "DirectoryMode=0755",
+                "RemoveOnStop=yes",
+                "",
+                "[Install]",
+                "WantedBy=sockets.target",
+                "",
+            ]
+        )
     return units
 
 
@@ -640,14 +665,16 @@ def render_helper_units(
 _NOT_SANDBOX = ("ExecStart=", "Restart=", "RestartSec=", "Type=")
 
 
-def helper_unit_properties(unit_name: str, home: str, user: str = "spark") -> list[str]:
+def helper_unit_properties(
+    unit_name: str, home: str, user: str = "spark", group: str = "spark"
+) -> list[str]:
     """A unit's sandboxing as ``KEY=VALUE`` lines for ``systemd-run -p``.
 
     ``scripts/test-helper-sandbox.sh`` runs each registered action's
     ``dry-run`` under exactly these, so an action that needs more than its unit
     grants fails in CI instead of on a node.
     """
-    text = render_helper_units(user, 0, home)[unit_name]
+    text = render_helper_units(user, 0, home, group=group)[unit_name]
     in_service = False
     properties = []
     for line in text.splitlines():

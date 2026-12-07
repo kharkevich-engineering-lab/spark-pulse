@@ -7,6 +7,16 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
+/// Slack on top of the slowest action's own timeout.
+const MARGIN: Duration = Duration::from_secs(5);
+
+/// How long a client waits for a reply: the slowest registered action's
+/// `TIMEOUT` plus a margin, so the server's timeout reply (not the client's
+/// own) is what a slow action produces.
+pub fn read_timeout() -> Duration {
+    crate::catalogue::longest_timeout() + MARGIN
+}
+
 /// Send one request and read the one reply. `Ok(None)` means the server closed
 /// the connection without answering.
 pub fn call(socket: &Path, request: &HelperRequest) -> std::io::Result<Option<HelperReply>> {
@@ -16,7 +26,7 @@ pub fn call(socket: &Path, request: &HelperRequest) -> std::io::Result<Option<He
 /// As [`call`] with a body the caller built, for the malformed cases.
 pub fn call_raw(socket: &Path, body: &[u8]) -> std::io::Result<Option<HelperReply>> {
     let mut stream = UnixStream::connect(socket)?;
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_read_timeout(Some(read_timeout()))?;
     stream.write_all(&(body.len() as u32).to_be_bytes())?;
     stream.write_all(body)?;
     read_reply(&mut stream)
@@ -25,7 +35,7 @@ pub fn call_raw(socket: &Path, body: &[u8]) -> std::io::Result<Option<HelperRepl
 /// Send a bare length prefix and nothing else (an oversize frame).
 pub fn call_length_only(socket: &Path, len: u32) -> std::io::Result<Option<HelperReply>> {
     let mut stream = UnixStream::connect(socket)?;
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_read_timeout(Some(read_timeout()))?;
     stream.write_all(&len.to_be_bytes())?;
     read_reply(&mut stream)
 }

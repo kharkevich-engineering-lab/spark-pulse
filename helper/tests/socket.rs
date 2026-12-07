@@ -38,7 +38,7 @@ fn start(unit: Unit, agent_uid: u32) -> Running {
         vm_dir: vm.path().to_path_buf(),
     };
     let server = Server::bind_with_group(unit, dir.path(), agent_uid, gid, env).unwrap();
-    let socket = server.socket_path().to_path_buf();
+    let socket = server.socket_path().unwrap().to_path_buf();
     std::thread::spawn(move || server.run());
     Running {
         socket,
@@ -77,7 +77,13 @@ fn serve_answers_hello_and_ping() {
             assert_eq!(h.unit, Unit::Serve as i32);
             assert_eq!(h.protocol_version, spark_pulse_helper::PROTOCOL_VERSION);
             assert_eq!(h.helper_version, spark_pulse_helper::VERSION);
-            assert!(h.capabilities.contains(&"events.poll".to_string()));
+            // Answered, but reported unavailable until a probe registers.
+            assert!(!h.capabilities.contains(&"events.poll".to_string()));
+            assert!(h
+                .unavailable
+                .iter()
+                .any(|u| u.capability == "events.poll" && u.reason == "no probes registered"));
+            assert!(h.capabilities.contains(&"protocol.ping".to_string()));
             assert!(!h
                 .capabilities
                 .contains(&"action.write_kernel_knobs".to_string()));
@@ -324,4 +330,70 @@ fn a_connection_from_a_forked_process_with_another_uid_is_closed() {
     let mut status = 0;
     unsafe { libc::waitpid(pid, &mut status, 0) };
     assert_eq!(status, 0);
+}
+
+#[test]
+fn a_failure_after_drop_caches_says_it_was_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let vm = tempfile::tempdir().unwrap();
+    std::fs::write(vm.path().join("drop_caches"), "").unwrap();
+    // A directory cannot be opened for writing: compact_memory fails.
+    std::fs::create_dir(vm.path().join("compact_memory")).unwrap();
+    let env = Env {
+        vm_dir: vm.path().to_path_buf(),
+    };
+    let gid = spark_pulse_helper::server::primary_gid(me()).unwrap();
+    let server = Server::bind_with_group(Unit::Actions, dir.path(), me(), gid, env).unwrap();
+    let socket = server.socket_path().unwrap().to_path_buf();
+    std::thread::spawn(move || server.run());
+    let reply = call(
+        &socket,
+        &request(Action::WriteKernelKnobs(WriteKernelKnobs {
+            drop_caches: 1,
+            compact_memory: true,
+        })),
+    )
+    .unwrap()
+    .unwrap();
+    match reply.outcome {
+        Some(Outcome::Failure(f)) => {
+            assert_eq!(f.kind, FailureKind::Failed as i32);
+            assert!(
+                f.detail.contains("drop_caches was already written"),
+                "{}",
+                f.detail
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        std::fs::read_to_string(vm.path().join("drop_caches")).unwrap(),
+        "1"
+    );
+}
+
+#[test]
+fn the_self_bind_refuses_a_group_it_cannot_give_and_leaves_no_socket() {
+    if me() == 0 {
+        return; // root can chown to any group
+    }
+    let dir = tempfile::tempdir().unwrap();
+    // gid 0 is not one of ours.
+    let result = Server::bind_with_group(Unit::Actions, dir.path(), me(), 0, Env::default());
+    assert!(result.is_err());
+    assert!(!dir.path().join("actions.sock").exists());
+}
+
+#[test]
+fn from_activation_refuses_when_not_activated() {
+    // LISTEN_PID is not this process.
+    let result = Server::from_activation(Unit::Serve, me(), Env::default());
+    assert!(result.is_err());
+}
+
+#[test]
+fn the_client_waits_longer_than_the_slowest_action() {
+    use spark_pulse_helper::{catalogue, client};
+    assert!(client::read_timeout() > catalogue::longest_timeout());
+    assert!(catalogue::longest_timeout() > std::time::Duration::ZERO);
 }

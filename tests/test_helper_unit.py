@@ -23,8 +23,13 @@ ACTIONS = "spark-pulse-actions.service"
 REPO = Path(__file__).resolve().parent.parent
 
 
+def all_units() -> dict[str, str]:
+    return render_helper_units("spark", 1000, HOME, group="spark")
+
+
 def units() -> dict[str, str]:
-    return render_helper_units("spark", 1000, HOME)
+    """The two services."""
+    return {k: v for k, v in all_units().items() if k.endswith(".service")}
 
 
 def directives(text: str, key: str) -> list[str]:
@@ -60,6 +65,38 @@ def test_each_unit_has_its_own_runtime_directory():
     assert serve == ["spark-pulse-helper"]
     assert actions == ["spark-pulse-actions"]
     assert serve != actions
+
+
+def test_each_service_is_socket_activated_by_its_own_socket_unit():
+    rendered = all_units()
+    assert sorted(rendered) == [
+        "spark-pulse-actions.service",
+        "spark-pulse-actions.socket",
+        "spark-pulse-helper.service",
+        "spark-pulse-helper.socket",
+    ]
+    for name, path in (
+        ("spark-pulse-helper.socket", "/run/spark-pulse-helper/helper.sock"),
+        ("spark-pulse-actions.socket", "/run/spark-pulse-actions/actions.sock"),
+    ):
+        text = rendered[name]
+        assert directives(text, "ListenStream") == [path]
+        assert directives(text, "SocketMode") == ["0660"]
+        assert directives(text, "SocketUser") == ["root"]
+        assert directives(text, "SocketGroup") == ["spark"]
+        assert directives(text, "RemoveOnStop") == ["yes"]
+    # The listen paths sit in the services' own, distinct runtime directories.
+    for service, socket in (
+        (SERVE, "spark-pulse-helper.socket"),
+        (ACTIONS, "spark-pulse-actions.socket"),
+    ):
+        runtime = directives(rendered[service], "RuntimeDirectory")[0]
+        assert directives(rendered[socket], "ListenStream")[0].startswith(
+            f"/run/{runtime}/"
+        )
+        assert directives(rendered[service], "RuntimeDirectoryPreserve") == ["yes"]
+    # Nothing here grants the ability to chown a socket.
+    assert "CAP_CHOWN" not in "".join(rendered.values())
 
 
 def test_restart_policies():
@@ -114,7 +151,7 @@ def test_a_home_write_path_is_rendered_against_the_home(monkeypatch):
     )
     real = helper_registry.actions()
     monkeypatch.setattr(helper_registry, "actions", lambda: real + [declaration])
-    text = render_helper_units("spark", 1000, HOME)[ACTIONS]
+    text = render_helper_units("spark", 1000, HOME, group="spark")[ACTIONS]
     assert "ReadWritePaths=-/home/spark/.cache/spark-pulse" in text.splitlines()
     assert directives(text, "ProtectHome") == ["read-only"]
     assert "CAP_CHOWN" in directives(text, "CapabilityBoundingSet")[0].split()
@@ -123,18 +160,20 @@ def test_a_home_write_path_is_rendered_against_the_home(monkeypatch):
 @pytest.mark.parametrize("value", ["a\nExecStartPre=/bin/evil", "a\r\nb", "a\x00b"])
 def test_newlines_in_interpolated_values_are_refused(value):
     with pytest.raises(BootstrapError):
-        render_helper_units("spark", 1000, "/" + value)
+        render_helper_units("spark", 1000, "/" + value, group="spark")
     with pytest.raises(BootstrapError):
-        render_helper_units("spark", 1000, HOME, binary="/bin/" + value)
+        render_helper_units("spark", 1000, HOME, group="spark", binary="/bin/" + value)
     with pytest.raises(BootstrapError):
-        render_helper_units(value, 1000, HOME)
+        render_helper_units(value, 1000, HOME, group="spark")
+    with pytest.raises(BootstrapError):
+        render_helper_units("spark", 1000, HOME, group=value)
 
 
 def test_a_relative_home_and_a_bad_uid_are_refused():
     with pytest.raises(BootstrapError):
-        render_helper_units("spark", 1000, "home/spark")
+        render_helper_units("spark", 1000, "home/spark", group="spark")
     with pytest.raises(BootstrapError):
-        render_helper_units("spark", -1, HOME)
+        render_helper_units("spark", -1, HOME, group="spark")
 
 
 def test_sandbox_properties_are_the_unit_without_its_run_directives():
@@ -181,8 +220,7 @@ def test_the_rust_registry_agrees_with_the_python_one():
         text=True,
         timeout=600,
     )
-    if result.returncode != 0:
-        pytest.skip(f"helper did not build here: {result.stderr[-200:]}")
+    assert result.returncode == 0, result.stderr[-2000:]
     rust = {row["name"]: row for row in json.loads(result.stdout)}
     python = {a.name: a for a in helper_registry.actions()}
     assert rust.keys() == python.keys()

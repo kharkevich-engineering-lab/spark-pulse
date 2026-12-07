@@ -10,9 +10,13 @@
 #      path its unit does not grant fails here, not on a node. The loop is over
 #      `spark-pulse-helper list-actions --json`, so an action added later is
 #      covered with no line of its own beyond implementing `dry_run`.
-#   2. The two real units start from their rendered text, and restarting one
-#      leaves the other's socket in place and answering: each has its own
-#      RuntimeDirectory, and systemd removes a unit's when it stops.
+#   2. The two real units start from their rendered text, socket-activated the
+#      way they run on a node: each `.socket` unit binds its path with
+#      SocketMode/SocketUser/SocketGroup, and the helper takes the descriptor,
+#      so this exercises the real bind (a chown the units could not make would
+#      fail here). Restarting one unit leaves the other's socket in place and
+#      answering, and a caller that can reach the socket but is not the agent's
+#      uid is refused by SO_PEERCRED.
 #
 # The runner is not DGX OS: polkit and D-Bus behaviour differ, so an action that
 # reaches D-Bus also needs one manual `dry-run` under the real units on a Spark.
@@ -26,8 +30,10 @@ export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
 AGENT_HOME="${AGENT_HOME:-$HOME}"
 AGENT_USER="$(id -un)"
 AGENT_UID="$(id -u)"
+AGENT_GROUP="$(id -gn)"
 INSTALLED=/usr/local/lib/spark-pulse/spark-pulse-helper
 UNITS=(spark-pulse-helper.service spark-pulse-actions.service)
+SOCKET_UNITS=(spark-pulse-helper.socket spark-pulse-actions.socket)
 SOCKETS=(/run/spark-pulse-helper/helper.sock /run/spark-pulse-actions/actions.sock)
 
 if [ -n "${HELPER_BINARY:-}" ]; then
@@ -41,8 +47,9 @@ fi
 sudo install -D -m 0755 "$BUILT" "$INSTALLED"
 
 cleanup() {
-  sudo systemctl stop "${UNITS[@]}" 2>/dev/null || true
-  for unit in "${UNITS[@]}"; do sudo rm -f "/etc/systemd/system/$unit"; done
+  sudo gpasswd -d nobody "$AGENT_GROUP" >/dev/null 2>&1 || true
+  sudo systemctl stop "${SOCKET_UNITS[@]}" "${UNITS[@]}" 2>/dev/null || true
+  for unit in "${UNITS[@]}" "${SOCKET_UNITS[@]}"; do sudo rm -f "/etc/systemd/system/$unit"; done
   sudo rm -f /etc/spark-pulse/helper.toml "$INSTALLED"
   sudo systemctl daemon-reload || true
 }
@@ -68,8 +75,8 @@ for entry in "${ACTIONS[@]}"; do
   mapfile -t PROPERTIES < <("$PYTHON" -c '
 import sys
 from spark_pulse.agent.bootstrap import helper_unit_properties
-print("\n".join(helper_unit_properties(sys.argv[1], sys.argv[2], sys.argv[3])))
-' "$unit" "$AGENT_HOME" "$AGENT_USER")
+print("\n".join(helper_unit_properties(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4])))
+' "$unit" "$AGENT_HOME" "$AGENT_USER" "$AGENT_GROUP")
   args=()
   for property in "${PROPERTIES[@]}"; do args+=(-p "$property"); done
   if sudo systemd-run --wait --pipe --collect --quiet "${args[@]}" "$INSTALLED" dry-run "$name"; then
@@ -84,16 +91,16 @@ echo "== both units start, and restarting one leaves the other answering"
 sudo mkdir -p /etc/spark-pulse
 printf 'agent_uid = %s\n' "$AGENT_UID" | sudo tee /etc/spark-pulse/helper.toml >/dev/null
 sudo chmod 0644 /etc/spark-pulse/helper.toml
-"$PYTHON" - "$AGENT_USER" "$AGENT_UID" "$AGENT_HOME" <<'PY'
+"$PYTHON" - "$AGENT_USER" "$AGENT_UID" "$AGENT_HOME" "$AGENT_GROUP" <<'PY'
 import subprocess, sys
 from spark_pulse.agent.bootstrap import render_helper_units
-user, uid, home = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-for name, text in render_helper_units(user, uid, home).items():
+user, uid, home, group = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+for name, text in render_helper_units(user, uid, home, group=group).items():
     subprocess.run(["sudo", "tee", f"/etc/systemd/system/{name}"], input=text.encode(),
                    stdout=subprocess.DEVNULL, check=True)
 PY
 sudo systemctl daemon-reload
-sudo systemctl start "${UNITS[@]}"
+sudo systemctl start "${SOCKET_UNITS[@]}"
 
 wait_for_socket() {
   for _ in $(seq 1 50); do
@@ -103,25 +110,40 @@ wait_for_socket() {
   return 1
 }
 
+# The first connection activates each service.
 for index in 0 1; do
-  wait_for_socket "${SOCKETS[$index]}" || { echo "FAIL ${UNITS[$index]} did not answer Hello"; failures=$((failures + 1)); }
+  wait_for_socket "${SOCKETS[$index]}" || { echo "FAIL ${SOCKET_UNITS[$index]} did not answer Hello"; failures=$((failures + 1)); }
+  if [ "$(stat -c '%a %U %G' "${SOCKETS[$index]}")" != "660 root $AGENT_GROUP" ]; then
+    echo "FAIL ${SOCKETS[$index]} is $(stat -c '%a %U %G' "${SOCKETS[$index]}"), not 660 root $AGENT_GROUP"
+    failures=$((failures + 1))
+  fi
 done
 for index in 0 1; do
   other=$((1 - index))
+  sudo systemctl restart "${SOCKET_UNITS[$index]}"
+  if ! { [ -S "${SOCKETS[$other]}" ] && "$INSTALLED" hello "${SOCKETS[$other]}" >/dev/null; }; then
+    echo "FAIL restarting ${SOCKET_UNITS[$index]} took ${SOCKET_UNITS[$other]}'s socket with it"
+    failures=$((failures + 1))
+  fi
+  wait_for_socket "${SOCKETS[$index]}" || { echo "FAIL ${SOCKET_UNITS[$index]} did not come back"; failures=$((failures + 1)); }
   sudo systemctl restart "${UNITS[$index]}"
   if ! { [ -S "${SOCKETS[$other]}" ] && "$INSTALLED" hello "${SOCKETS[$other]}" >/dev/null; }; then
-    echo "FAIL restarting ${UNITS[$index]} took ${UNITS[$other]}'s socket with it"
+    echo "FAIL restarting ${UNITS[$index]} took ${SOCKET_UNITS[$other]}'s socket with it"
     failures=$((failures + 1))
   fi
   wait_for_socket "${SOCKETS[$index]}" || { echo "FAIL ${UNITS[$index]} did not come back"; failures=$((failures + 1)); }
-  echo "ok   restarted ${UNITS[$index]}; ${UNITS[$other]} kept answering"
+  echo "ok   restarted ${SOCKET_UNITS[$index]} and ${UNITS[$index]}; the other kept answering"
 done
 
-# A caller that is not the agent is closed with no reply.
-if sudo -u nobody "$INSTALLED" hello "${SOCKETS[0]}" >/dev/null 2>&1; then
-  echo "FAIL a foreign uid got an answer"
-  failures=$((failures + 1))
-fi
+# A uid that can reach the socket (it is put in the agent's group, so the mode
+# does not stop it) but is not the agent's: SO_PEERCRED must be what refuses it.
+sudo usermod -aG "$AGENT_GROUP" nobody
+output="$(sudo -u nobody "$INSTALLED" hello "${SOCKETS[0]}" 2>&1 || true)"
+case "$output" in
+  *"closed the connection"*) echo "ok   a foreign uid with socket access was closed without a reply" ;;
+  *) echo "FAIL a foreign uid was not refused by the peer check: $output"; failures=$((failures + 1)) ;;
+esac
+sudo gpasswd -d nobody "$AGENT_GROUP" >/dev/null
 
 if [ "$failures" -ne 0 ]; then
   echo "test-helper-sandbox: $failures failure(s)" >&2

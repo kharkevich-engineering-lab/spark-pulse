@@ -71,6 +71,27 @@ fn serve(unit: Unit) -> i32 {
             return 2;
         }
     };
+    // Under systemd the `.socket` unit owns the socket and hands it over.
+    if std::env::var_os("LISTEN_FDS").is_some() {
+        return match server::Server::from_activation(
+            unit,
+            config.agent_uid,
+            catalogue::Env::default(),
+        ) {
+            Ok(s) => {
+                eprintln!(
+                    "spark-pulse-helper: {} serving the activated socket",
+                    unit.as_str_name()
+                );
+                s.run();
+                0
+            }
+            Err(e) => {
+                eprintln!("spark-pulse-helper: {e}");
+                1
+            }
+        };
+    }
     let dir = match std::env::var_os(server::RUNTIME_DIR_ENV) {
         Some(d) if !d.is_empty() => std::path::PathBuf::from(d),
         _ => server::default_runtime_dir(unit),
@@ -80,7 +101,9 @@ fn serve(unit: Unit) -> i32 {
             eprintln!(
                 "spark-pulse-helper: {} listening on {}",
                 unit.as_str_name(),
-                s.socket_path().display()
+                s.socket_path()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default()
             );
             s.run();
             0
