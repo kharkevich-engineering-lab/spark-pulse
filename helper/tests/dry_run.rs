@@ -53,6 +53,7 @@ fn dry_run_fails_for_an_action_that_needs_a_capability_its_unit_lacks() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env {
         vm_dir: dir.path().to_path_buf(),
+        ..Env::default()
     };
     let registry = vec![registered::<UnderGranted>()];
     assert_eq!(
@@ -70,6 +71,7 @@ fn dry_run_passes_for_write_kernel_knobs_over_files_it_can_open() {
     }
     let env = Env {
         vm_dir: dir.path().to_path_buf(),
+        ..Env::default()
     };
     assert_eq!(
         spark_pulse_helper::dry_run("WriteKernelKnobs", &catalogue::registry(), &env),

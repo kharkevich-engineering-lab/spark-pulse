@@ -47,34 +47,38 @@ class ActionSpec(_message.Message):
     def __init__(self, capability: _Optional[str] = ..., unit: _Optional[_Union[Unit, str]] = ..., capabilities: _Optional[_Iterable[str]] = ..., write_paths: _Optional[_Iterable[str]] = ..., disruptive: _Optional[bool] = ...) -> None: ...
 
 class HelperRequest(_message.Message):
-    __slots__ = ("id", "hello", "ping", "poll_events", "write_kernel_knobs")
+    __slots__ = ("id", "hello", "ping", "poll_events", "write_kernel_knobs", "configure_fabric_port")
     ID_FIELD_NUMBER: _ClassVar[int]
     HELLO_FIELD_NUMBER: _ClassVar[int]
     PING_FIELD_NUMBER: _ClassVar[int]
     POLL_EVENTS_FIELD_NUMBER: _ClassVar[int]
     WRITE_KERNEL_KNOBS_FIELD_NUMBER: _ClassVar[int]
+    CONFIGURE_FABRIC_PORT_FIELD_NUMBER: _ClassVar[int]
     id: int
     hello: Hello
     ping: Ping
     poll_events: PollEvents
     write_kernel_knobs: WriteKernelKnobs
-    def __init__(self, id: _Optional[int] = ..., hello: _Optional[_Union[Hello, _Mapping]] = ..., ping: _Optional[_Union[Ping, _Mapping]] = ..., poll_events: _Optional[_Union[PollEvents, _Mapping]] = ..., write_kernel_knobs: _Optional[_Union[WriteKernelKnobs, _Mapping]] = ...) -> None: ...
+    configure_fabric_port: ConfigureFabricPort
+    def __init__(self, id: _Optional[int] = ..., hello: _Optional[_Union[Hello, _Mapping]] = ..., ping: _Optional[_Union[Ping, _Mapping]] = ..., poll_events: _Optional[_Union[PollEvents, _Mapping]] = ..., write_kernel_knobs: _Optional[_Union[WriteKernelKnobs, _Mapping]] = ..., configure_fabric_port: _Optional[_Union[ConfigureFabricPort, _Mapping]] = ...) -> None: ...
 
 class HelperReply(_message.Message):
-    __slots__ = ("id", "failure", "hello", "pong", "events", "knobs")
+    __slots__ = ("id", "failure", "hello", "pong", "events", "knobs", "fabric_port")
     ID_FIELD_NUMBER: _ClassVar[int]
     FAILURE_FIELD_NUMBER: _ClassVar[int]
     HELLO_FIELD_NUMBER: _ClassVar[int]
     PONG_FIELD_NUMBER: _ClassVar[int]
     EVENTS_FIELD_NUMBER: _ClassVar[int]
     KNOBS_FIELD_NUMBER: _ClassVar[int]
+    FABRIC_PORT_FIELD_NUMBER: _ClassVar[int]
     id: int
     failure: Failure
     hello: HelloReply
     pong: Pong
     events: HelperEvents
     knobs: KnobsWritten
-    def __init__(self, id: _Optional[int] = ..., failure: _Optional[_Union[Failure, _Mapping]] = ..., hello: _Optional[_Union[HelloReply, _Mapping]] = ..., pong: _Optional[_Union[Pong, _Mapping]] = ..., events: _Optional[_Union[HelperEvents, _Mapping]] = ..., knobs: _Optional[_Union[KnobsWritten, _Mapping]] = ...) -> None: ...
+    fabric_port: FabricPortConfigured
+    def __init__(self, id: _Optional[int] = ..., failure: _Optional[_Union[Failure, _Mapping]] = ..., hello: _Optional[_Union[HelloReply, _Mapping]] = ..., pong: _Optional[_Union[Pong, _Mapping]] = ..., events: _Optional[_Union[HelperEvents, _Mapping]] = ..., knobs: _Optional[_Union[KnobsWritten, _Mapping]] = ..., fabric_port: _Optional[_Union[FabricPortConfigured, _Mapping]] = ...) -> None: ...
 
 class Hello(_message.Message):
     __slots__ = ()
@@ -184,3 +188,21 @@ class KnobsWritten(_message.Message):
     drop_caches_written: bool
     compact_memory_written: bool
     def __init__(self, drop_caches_written: _Optional[bool] = ..., compact_memory_written: _Optional[bool] = ...) -> None: ...
+
+class ConfigureFabricPort(_message.Message):
+    __slots__ = ("netdev", "cidr", "mtu")
+    NETDEV_FIELD_NUMBER: _ClassVar[int]
+    CIDR_FIELD_NUMBER: _ClassVar[int]
+    MTU_FIELD_NUMBER: _ClassVar[int]
+    netdev: str
+    cidr: str
+    mtu: int
+    def __init__(self, netdev: _Optional[str] = ..., cidr: _Optional[str] = ..., mtu: _Optional[int] = ...) -> None: ...
+
+class FabricPortConfigured(_message.Message):
+    __slots__ = ("connection_name", "steps")
+    CONNECTION_NAME_FIELD_NUMBER: _ClassVar[int]
+    STEPS_FIELD_NUMBER: _ClassVar[int]
+    connection_name: str
+    steps: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, connection_name: _Optional[str] = ..., steps: _Optional[_Iterable[str]] = ...) -> None: ...

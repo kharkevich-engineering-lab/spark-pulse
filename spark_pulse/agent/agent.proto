@@ -838,6 +838,10 @@ message FabricResult {
   repeated FabricPing pings = 2;
   // What the agent did, in order, for the operator to read.
   repeated string steps = 3;
+  // How the privileged part ran (#306): `helper` (the actions unit) or `sudo`
+  // (`sudo -n nmcli`, the fallback while no helper is running). Empty from an
+  // agent that predates the field.
+  string via = 4;
 }
 
 message FabricPortState {

@@ -94,8 +94,14 @@ print("\n".join(helper_unit_properties(sys.argv[1], sys.argv[2], int(sys.argv[3]
 ' "$unit" "$AGENT_HOME" "$AGENT_UID" "$AGENT_GROUP")
   args=()
   for property in "${PROPERTIES[@]}"; do args+=(-p "$property"); done
-  if sudo systemd-run --wait --pipe --collect --quiet "${args[@]}" "$INSTALLED" dry-run "$name"; then
+  rc=0
+  sudo systemd-run --wait --pipe --collect --quiet "${args[@]}" "$INSTALLED" dry-run "$name" || rc=$?
+  if [ "$rc" = 0 ]; then
     echo "ok   $name ($unit)"
+  elif [ "$rc" = 3 ]; then
+    # This runner cannot run the action at all (no ConnectX, no NetworkManager),
+    # so its sandbox was not exercised: record one dry-run on a Spark instead.
+    echo "skip $name ($unit): not runnable on this host"
   else
     echo "FAIL $name: its dry run needs something $unit does not grant"
     failures=$((failures + 1))

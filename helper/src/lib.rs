@@ -202,6 +202,13 @@ pub fn dry_run(name: &str, registry: &[catalogue::Registered], env: &catalogue::
             println!("{name}: dry run ok");
             0
         }
+        // The host cannot run this action at all (no RDMA device, no
+        // NetworkManager): nothing about the sandbox was learned. Say so apart
+        // from a real failure; the harness skips it.
+        Err(e) if e.starts_with(catalogue::UNAVAILABLE_HERE) => {
+            eprintln!("{name}: dry run skipped: {e}");
+            3
+        }
         Err(e) => {
             eprintln!("{name}: dry run failed: {e}");
             1

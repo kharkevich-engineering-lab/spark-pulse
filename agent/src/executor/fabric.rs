@@ -21,9 +21,23 @@
 use std::process::Command;
 use std::time::Duration;
 
+use prost::Message;
+use spark_pulse_helper::proto as hp;
+
 use super::bounded;
+use super::helper;
 use super::OpError;
-use crate::proto::{ConfigureFabric, FabricPing, FabricPortState, FabricResult};
+use crate::proto::{
+    unit_status::State, ConfigureFabric, FabricPing, FabricPortState, FabricResult, InvokeHelper,
+    UnitStatus,
+};
+
+/// The helper capability that says the `actions` unit can configure a port.
+const HELPER_CAPABILITY: &str = "action.configure_fabric_port";
+
+/// `FabricResult.via` values.
+const VIA_HELPER: &str = "helper";
+const VIA_SUDO: &str = "sudo";
 
 /// The one privileged program the agent runs, matching the sudoers grant.
 const NMCLI: &str = "nmcli";
@@ -165,7 +179,96 @@ fn ping(netdev: &str, address: &str) -> bool {
 
 /// Apply the fabric config: one NetworkManager connection per port, the
 /// competing profiles on those ports quieted, then read back and ping.
-pub fn configure(request: &ConfigureFabric) -> Result<FabricResult, OpError> {
+///
+/// The privileged part goes through the helper's `actions` unit when it is
+/// RUNNING and offers the action (one `ConfigureFabricPort` per port), and
+/// through `sudo -n nmcli` otherwise (#306). The read-back and the pings are
+/// the agent's own either way, and `via` says which path ran. A helper that
+/// *refuses* is final: it is reported, never retried over sudo.
+pub fn configure(
+    request: &ConfigureFabric,
+    helper_paths: &helper::Paths,
+) -> Result<FabricResult, OpError> {
+    let via_helper = helper_offers_fabric(&helper::probe(helper_paths, hp::Unit::Actions));
+    let steps = if via_helper {
+        configure_through_helper(request, helper_paths)?
+    } else {
+        configure_through_sudo(request)?
+    };
+    read_back(
+        request,
+        steps,
+        if via_helper { VIA_HELPER } else { VIA_SUDO },
+    )
+}
+
+/// Is the `actions` unit RUNNING and offering the action? Anything else
+/// (absent, stopped, refused, unknown, or a helper without this action) keeps
+/// the sudo path, which is what runs on a node without a helper.
+fn helper_offers_fabric(actions: &UnitStatus) -> bool {
+    actions.state == State::Running as i32
+        && actions.capabilities.iter().any(|c| c == HELPER_CAPABILITY)
+}
+
+/// One `ConfigureFabricPort` per interface. The helper names the connection
+/// itself (`spark-pulse-<netdev>`): the control plane's `connection_name` is not
+/// sent, so it cannot be used to make the helper touch another profile.
+fn configure_through_helper(
+    request: &ConfigureFabric,
+    paths: &helper::Paths,
+) -> Result<Vec<String>, OpError> {
+    let mut steps = Vec::new();
+    for (index, interface) in request.interfaces.iter().enumerate() {
+        let envelope = hp::HelperRequest {
+            id: index as u64 + 1,
+            action: Some(hp::helper_request::Action::ConfigureFabricPort(
+                hp::ConfigureFabricPort {
+                    netdev: interface.netdev.clone(),
+                    cidr: interface.cidr.clone(),
+                    mtu: interface.mtu,
+                },
+            )),
+        };
+        let answer = helper::invoke(
+            paths,
+            &InvokeHelper {
+                unit: hp::Unit::Actions as i32,
+                request: envelope.encode_to_vec(),
+            },
+        )?;
+        let reply = hp::HelperReply::decode(answer.reply.as_slice()).map_err(|e| {
+            OpError::new(
+                "HelperProtocolError",
+                format!("the helper's reply does not decode: {e}"),
+            )
+        })?;
+        match reply.outcome {
+            Some(hp::helper_reply::Outcome::FabricPort(done)) => steps.extend(done.steps),
+            Some(hp::helper_reply::Outcome::Failure(failure)) => {
+                let kind = hp::FailureKind::try_from(failure.kind)
+                    .map(|k| k.as_str_name())
+                    .unwrap_or("FAILED");
+                // Nothing is retried over sudo: the helper understood and said no.
+                return Err(OpError::new(
+                    "HelperRefused",
+                    format!(
+                        "the helper refused {} ({kind}): {}",
+                        interface.netdev, failure.detail
+                    ),
+                ));
+            }
+            other => {
+                return Err(OpError::new(
+                    "HelperProtocolError",
+                    format!("the helper answered ConfigureFabricPort with {other:?}"),
+                ));
+            }
+        }
+    }
+    Ok(steps)
+}
+
+fn configure_through_sudo(request: &ConfigureFabric) -> Result<Vec<String>, OpError> {
     let mut steps: Vec<String> = Vec::new();
     let existing = connections();
     let ours: std::collections::BTreeSet<&str> = request
@@ -240,7 +343,15 @@ pub fn configure(request: &ConfigureFabric) -> Result<FabricResult, OpError> {
         sudo_nmcli(&["connection", "up", name])?;
         steps.push(format!("brought {name:?} up"));
     }
+    Ok(steps)
+}
 
+/// Read each port back and ping each peer over it.
+fn read_back(
+    request: &ConfigureFabric,
+    steps: Vec<String>,
+    via: &str,
+) -> Result<FabricResult, OpError> {
     let mut ports: Vec<FabricPortState> = Vec::new();
     for interface in &request.interfaces {
         let cidr = address_of(&interface.netdev);
@@ -268,12 +379,17 @@ pub fn configure(request: &ConfigureFabric) -> Result<FabricResult, OpError> {
         ports,
         pings,
         steps,
+        via: via.to_string(),
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_connections;
+    use super::*;
+    use crate::proto::FabricInterface;
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn a_connection_name_may_itself_contain_a_colon() {
@@ -298,5 +414,145 @@ mod tests {
                 ("unbound".to_string(), "".to_string()),
             ]
         );
+    }
+
+    fn interface(netdev: &str) -> FabricInterface {
+        FabricInterface {
+            netdev: netdev.to_string(),
+            // Whatever the caller says, the helper is not sent it.
+            connection_name: "somebody-elses-profile".to_string(),
+            cidr: "192.168.177.11/24".to_string(),
+            mtu: 9000,
+        }
+    }
+
+    /// A stand-in for the `actions` unit: answers a `Hello` with the fabric
+    /// capability and every `ConfigureFabricPort` with `answer`, keeping the
+    /// requests it was sent.
+    fn fake_actions(
+        socket: &std::path::Path,
+        answer: hp::helper_reply::Outcome,
+    ) -> Arc<Mutex<Vec<hp::ConfigureFabricPort>>> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let listener = UnixListener::bind(socket).unwrap();
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut len = [0u8; 4];
+                stream.read_exact(&mut len).unwrap();
+                let mut body = vec![0u8; u32::from_be_bytes(len) as usize];
+                stream.read_exact(&mut body).unwrap();
+                let request = hp::HelperRequest::decode(body.as_slice()).unwrap();
+                let outcome = match request.action {
+                    Some(hp::helper_request::Action::ConfigureFabricPort(port)) => {
+                        log.lock().unwrap().push(port);
+                        answer.clone()
+                    }
+                    _ => hp::helper_reply::Outcome::Hello(hp::HelloReply {
+                        protocol_version: spark_pulse_helper::PROTOCOL_VERSION,
+                        helper_version: "t".into(),
+                        binary_sha256: "t".into(),
+                        unit: hp::Unit::Actions as i32,
+                        capabilities: vec![HELPER_CAPABILITY.to_string()],
+                        unavailable: vec![],
+                    }),
+                };
+                let reply = hp::HelperReply {
+                    id: request.id,
+                    outcome: Some(outcome),
+                }
+                .encode_to_vec();
+                let _ = stream.write_all(&(reply.len() as u32).to_be_bytes());
+                let _ = stream.write_all(&reply);
+            }
+        });
+        seen
+    }
+
+    fn paths_in(dir: &std::path::Path) -> helper::Paths {
+        helper::Paths {
+            serve: dir.join("helper.sock"),
+            actions: dir.join("actions.sock"),
+            binary: dir.join("spark-pulse-helper"),
+        }
+    }
+
+    #[test]
+    fn a_running_actions_unit_that_offers_the_action_is_used_and_nothing_else_is() {
+        let status = |state: State, capabilities: Vec<String>| UnitStatus {
+            state: state as i32,
+            capabilities,
+            ..Default::default()
+        };
+        let offered = vec![HELPER_CAPABILITY.to_string()];
+        assert!(helper_offers_fabric(&status(
+            State::Running,
+            offered.clone()
+        )));
+        for state in [
+            State::Unknown,
+            State::Absent,
+            State::Stopped,
+            State::Incompatible,
+            State::Refused,
+        ] {
+            assert!(!helper_offers_fabric(&status(state, offered.clone())));
+        }
+        // Running, but an older helper that does not know the action.
+        assert!(!helper_offers_fabric(&status(
+            State::Running,
+            vec!["action.write_kernel_knobs".into()]
+        )));
+    }
+
+    #[test]
+    fn each_port_goes_to_the_helper_without_a_connection_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        let seen = fake_actions(
+            &paths.actions,
+            hp::helper_reply::Outcome::FabricPort(hp::FabricPortConfigured {
+                connection_name: "spark-pulse-x".into(),
+                steps: vec!["brought it up".into()],
+            }),
+        );
+        let request = ConfigureFabric {
+            interfaces: vec![interface("enp1s0f0np0"), interface("enp1s0f1np1")],
+            peers: vec![],
+        };
+        let steps = configure_through_helper(&request, &paths).unwrap();
+        assert_eq!(steps, vec!["brought it up", "brought it up"]);
+        let sent = seen.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].netdev, "enp1s0f0np0");
+        assert_eq!(sent[1].cidr, "192.168.177.11/24");
+        assert_eq!(sent[1].mtu, 9000);
+    }
+
+    #[test]
+    fn a_helper_refusal_is_reported_and_the_next_port_is_not_tried() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        let seen = fake_actions(
+            &paths.actions,
+            hp::helper_reply::Outcome::Failure(hp::Failure {
+                kind: hp::FailureKind::InvalidArgument as i32,
+                detail: "enp1s0f0np0 is not behind an RDMA device".into(),
+            }),
+        );
+        let request = ConfigureFabric {
+            interfaces: vec![interface("enp1s0f0np0"), interface("enp1s0f1np1")],
+            peers: vec![],
+        };
+        let error = configure_through_helper(&request, &paths).unwrap_err();
+        assert_eq!(error.kind, "HelperRefused");
+        assert!(
+            error.message.contains("INVALID_ARGUMENT"),
+            "{}",
+            error.message
+        );
+        assert!(error.message.contains("not behind an RDMA device"));
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 }

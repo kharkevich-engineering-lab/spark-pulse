@@ -257,6 +257,7 @@ async def _apply_through_agent(node_plan: Any, mode: str) -> dict[str, Any]:
         "applied": False,
         "verified": False,
         "steps": [],
+        "via": "",
         "errors": [],
         "readback": {},
         "pings": [],
@@ -326,6 +327,8 @@ async def _apply_through_agent(node_plan: Any, mode: str) -> dict[str, Any]:
         "applied": True,
         "verified": verified,
         "steps": list(result.steps),
+        # `helper` or `sudo`; empty from an agent older than the field.
+        "via": result.via,
         "errors": errors,
         "readback": ports,
         "pings": pings,

@@ -704,7 +704,8 @@ impl Executor {
                         return ok!(Outcome::Termination(termination));
                     }
                     Op::ConfigureFabric(req) => {
-                        let result = attempt!(blocking!(fabric::configure(&req)));
+                        let paths = self.helper.paths().clone();
+                        let result = attempt!(blocking!(fabric::configure(&req, &paths)));
                         return ok!(Outcome::Fabric(result));
                     }
                     Op::InstallBundle(req) => {
@@ -780,7 +781,8 @@ impl Executor {
                 ok!(Outcome::Termination(termination))
             }
             Op::ConfigureFabric(req) => {
-                let result = attempt!(blocking!(fabric::configure(&req)));
+                let paths = self.helper.paths().clone();
+                let result = attempt!(blocking!(fabric::configure(&req, &paths)));
                 ok!(Outcome::Fabric(result))
             }
             Op::InstallBundle(req) => {

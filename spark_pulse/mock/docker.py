@@ -816,14 +816,51 @@ class MockDockerService(DockerService):
         interfaces: list[tuple[str, str, str, int]],
         peers: list[tuple[str, str]],
     ) -> Any:
-        """Apply the fabric on a simulated node.
+        """Apply the fabric on a simulated node, as its agent would (#306).
 
-        There is no real nmcli here, so the ports are recorded as applied
-        exactly as asked and every peer answers — the flow is exercised end to
-        end without a network. A test that wants a failure overrides this.
+        With the ``actions`` unit RUNNING and offering the action, each port
+        goes to the simulated helper, one ``ConfigureFabricPort`` per interface
+        with no connection name, and ``via`` is ``helper``; a refusal raises
+        and is not retried over sudo. Without one the sudo path stands in: the
+        ports are recorded as applied exactly as asked and ``via`` is ``sudo``.
+        Either way every peer answers, so the flow is exercised end to end
+        without a network. A test that wants a failure overrides this.
         """
         from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.agent import helper_pb2
+        from spark_pulse.agent.errors import NodeOperationError
+        from spark_pulse.mock import helper_sim, profiles
 
+        steps = [f"configured {len(interfaces)} port(s) via nmcli (simulated)"]
+        via = "sudo"
+        offered = helper_sim.capabilities_for(
+            helper_pb2.ACTIONS, profiles.profile_for(self.address)
+        )
+        if (
+            self._helper_state("ACTIONS") == "RUNNING"
+            and "action.configure_fabric_port" in offered
+        ):
+            via = "helper"
+            steps = []
+            for netdev, _name, cidr, mtu in interfaces:
+                answer = self.invoke_helper(
+                    helper_pb2.ACTIONS,
+                    helper_pb2.HelperRequest(
+                        id=1,
+                        configure_fabric_port=helper_pb2.ConfigureFabricPort(
+                            netdev=netdev, cidr=cidr, mtu=int(mtu)
+                        ),
+                    ).SerializeToString(),
+                )
+                reply = helper_pb2.HelperReply.FromString(answer.reply)
+                if reply.WhichOneof("outcome") == "failure":
+                    kind = helper_pb2.FailureKind.Name(reply.failure.kind)
+                    raise NodeOperationError(
+                        self.address or "simulated",
+                        "HelperRefused",
+                        f"the helper refused {netdev} ({kind}): {reply.failure.detail}",
+                    )
+                steps.extend(reply.fabric_port.steps)
         self.fabric_applied = list(interfaces)
         return pb.FabricResult(
             ports=[
@@ -840,7 +877,8 @@ class MockDockerService(DockerService):
                 pb.FabricPing(netdev=netdev, address=addr, reachable=True)
                 for netdev, addr in peers
             ],
-            steps=[f"configured {len(interfaces)} port(s) via nmcli (simulated)"],
+            steps=steps,
+            via=via,
         )
 
     # ── The privileged helper (#249) ─────────────────────────────────────

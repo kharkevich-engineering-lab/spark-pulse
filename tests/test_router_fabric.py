@@ -423,3 +423,121 @@ class TestTheFabricAddressIsTrustedToo:
 
         assert body["reports"][0]["verified"] is True
         assert not known_hosts_path().exists()
+
+
+class TestHelperPath:
+    """The agent's ``ConfigureFabric`` goes through the helper's ``actions``
+    unit when it is RUNNING and through ``sudo nmcli`` otherwise (#306). The
+    simulated service answers as the agent would; the router reports which."""
+
+    @pytest.fixture(autouse=True)
+    def _profiles(self):
+        from spark_pulse.mock import helper_sim, profiles
+
+        profiles.reset()
+        helper_sim.reset()
+        yield
+        profiles.reset()
+        helper_sim.reset()
+
+    def serve(self, monkeypatch, profile, **units):
+        import importlib
+        from dataclasses import replace
+
+        from spark_pulse.mock import profiles
+        from spark_pulse.mock.docker import MockDockerService
+
+        node_service = importlib.import_module("spark_pulse.tools.node_service")
+        # The planner addresses all four ConnectX netdevs, so the machine has them.
+        if profile.rdma_ports:
+            profile = replace(
+                profile,
+                rdma_ports=profile.rdma_ports
+                + (
+                    ("roceP2p1s0f0", "enP2p1s0f0np0"),
+                    ("roceP2p1s0f1", "enP2p1s0f1np1"),
+                ),
+            )
+        profiles.use("10.9.8.7", profile)
+        service = MockDockerService()
+        service.address = "10.9.8.7"
+        for unit, state in units.items():
+            service.set_helper_unit(unit.upper(), state)
+        monkeypatch.setattr(node_service, "service_for", lambda node, **_: service)
+        return service
+
+    async def apply(self, client):
+        body = (await client.post("/api/fabric/apply", json={})).json()
+        return body["reports"][0]
+
+    async def test_a_node_with_a_running_actions_unit_uses_the_helper(
+        self, client, running, monkeypatch
+    ):
+        from spark_pulse.mock import profiles
+
+        connect(running, PEER_ID, facts())
+        service = self.serve(monkeypatch, profiles.SPARK_WITH_HELPER)
+        report = await self.apply(client)
+        assert report["via"] == "helper"
+        assert report["applied"] and report["verified"], report
+        # One request per port, to the actions unit.
+        assert service.helper_calls == [
+            ("ACTIONS", "configure_fabric_port"),
+            ("ACTIONS", "configure_fabric_port"),
+        ]
+        assert any("brought" in step for step in report["steps"])
+
+    async def test_a_node_without_a_helper_uses_sudo_and_is_verified_the_same(
+        self, client, running, monkeypatch
+    ):
+        from spark_pulse.mock import profiles
+
+        connect(running, PEER_ID, facts())
+        service = self.serve(monkeypatch, profiles.SPARK)
+        report = await self.apply(client)
+        assert report["via"] == "sudo"
+        assert report["applied"] and report["verified"], report
+        assert service.helper_calls == []
+
+    @pytest.mark.parametrize("state", ["STOPPED", "ABSENT", "REFUSED", "UNKNOWN"])
+    async def test_an_actions_unit_that_is_not_running_keeps_sudo(
+        self, client, running, monkeypatch, state
+    ):
+        from spark_pulse.mock import profiles
+
+        connect(running, PEER_ID, facts())
+        service = self.serve(monkeypatch, profiles.SPARK_WITH_HELPER, actions=state)
+        report = await self.apply(client)
+        assert report["via"] == "sudo" and report["verified"]
+        assert service.helper_calls == []
+
+    async def test_the_serve_unit_being_down_does_not_matter(
+        self, client, running, monkeypatch
+    ):
+        from spark_pulse.mock import profiles
+
+        connect(running, PEER_ID, facts())
+        self.serve(monkeypatch, profiles.SPARK_WITH_HELPER, serve="STOPPED")
+        assert (await self.apply(client))["via"] == "helper"
+
+    async def test_a_helper_refusal_is_reported_and_not_retried_over_sudo(
+        self, client, running, monkeypatch
+    ):
+        from dataclasses import replace
+
+        from spark_pulse.mock import profiles
+
+        connect(running, PEER_ID, facts())
+        # This machine has no ConnectX port the helper can find, whatever the
+        # control plane believes: the helper says no.
+        service = self.serve(
+            monkeypatch, replace(profiles.SPARK_WITH_HELPER, rdma_ports=())
+        )
+        report = await self.apply(client)
+        assert report["applied"] and not report["verified"]
+        assert report["via"] == ""
+        assert any("not behind an RDMA device" in e for e in report["errors"])
+        assert "pinned" not in report
+        # Only the one request: no second port tried, nothing done over sudo.
+        assert len(service.helper_calls) == 1
+        assert service.fabric_applied == []
