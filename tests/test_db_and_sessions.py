@@ -671,7 +671,7 @@ def test_a_lost_race_does_not_double_apply(tmp_path, monkeypatch):
         return 1 if len(reads) == 1 else real(conn)
 
     monkeypatch.setattr(db, "_stored_version", stale_first)
-    assert db._migrate(db.engine()) == 2
+    assert db._run_steps(db.engine()) == 2
     assert calls == []
 
 
@@ -691,7 +691,7 @@ def test_a_guarded_stamp_that_matches_nothing_rolls_the_step_back(
     monkeypatch.setattr(db, "MIGRATIONS", {2: step})
     with pytest.raises(RuntimeError, match="lost the race"):
         db.migrate()
-    assert len(calls) == db._MAX_ATTEMPTS
+    assert len(calls) == db._MAX_LOST_RACES
     assert db.schema_status()[0] == 1
 
 
@@ -721,3 +721,130 @@ def test_a_failed_start_resets_the_engine_so_the_next_call_checks_again(tmp_path
         with pytest.raises(db.SchemaTooNew):
             db.engine()
     assert db._engine is None
+
+
+def test_a_long_upgrade_is_not_a_lost_race(tmp_path, monkeypatch):
+    _unversion(tmp_path)
+    calls = []
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 7)
+    monkeypatch.setattr(
+        db, "MIGRATIONS", {v: (lambda c, v=v: calls.append(v)) for v in range(2, 8)}
+    )
+    assert db.schema_status() == (7, 7)
+    assert calls == [2, 3, 4, 5, 6, 7]
+
+
+def test_a_step_may_make_a_table_the_models_declare(tmp_path, monkeypatch):
+    _unversion(tmp_path)
+    table = db.Base.metadata.tables["blobs"]
+    with db.session_scope() as s:
+        s.connection().exec_driver_sql("DROP TABLE blobs")
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
+    monkeypatch.setattr(
+        db, "MIGRATIONS", {2: lambda c: table.create(c, checkfirst=True)}
+    )
+    db.configure(f"sqlite:///{tmp_path / 'v.db'}")
+    assert db.schema_status() == (2, 2)
+    from sqlalchemy import inspect
+
+    assert "blobs" in inspect(db.engine()).get_table_names()
+
+
+def test_a_newer_database_is_refused_before_any_ddl(tmp_path):
+    _version(tmp_path)
+    with db.session_scope() as s:
+        s.connection().exec_driver_sql("DROP TABLE blobs")
+        s.get(db.Meta, "schema_version").value = str(db.SCHEMA_VERSION + 1)
+    db.configure(f"sqlite:///{tmp_path / 'v.db'}")
+    with pytest.raises(db.SchemaTooNew):
+        db.engine()
+    import sqlite3
+
+    names = {
+        r[0]
+        for r in sqlite3.connect(tmp_path / "v.db").execute(
+            "SELECT name FROM sqlite_master"
+        )
+    }
+    assert "blobs" not in names
+
+
+def test_a_step_that_ends_its_own_transaction_does_not_hide_its_error(
+    tmp_path, monkeypatch
+):
+    _version(tmp_path)
+
+    def step(conn):
+        conn.exec_driver_sql("ROLLBACK")
+        raise ValueError("the original")
+
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
+    monkeypatch.setattr(db, "MIGRATIONS", {2: step})
+    with pytest.raises(ValueError, match="the original"):
+        db.migrate()
+
+
+@pytest.mark.parametrize("call", ["engine", "session_scope"])
+def test_a_step_that_calls_back_into_the_database_fails_clearly(
+    tmp_path, monkeypatch, call
+):
+    _version(tmp_path)
+
+    def step(conn):
+        if call == "engine":
+            db.engine()
+        else:
+            with db.session_scope():
+                pass
+
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
+    monkeypatch.setattr(db, "MIGRATIONS", {2: step})
+    with pytest.raises(db.MigrationReentered):
+        db.migrate()
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 1)
+    monkeypatch.setattr(db, "MIGRATIONS", {})
+    assert db.schema_status()[0] == 1  # nothing left locked or flagged
+
+
+def test_the_startup_lock_is_taken_and_released_on_postgresql():
+    from unittest.mock import MagicMock
+
+    engine = MagicMock()
+    engine.dialect.name = "postgresql"
+    conn = (
+        engine.connect.return_value.execution_options.return_value.__enter__.return_value
+    )
+    with db._startup_lock(engine):
+        assert "pg_advisory_lock" in str(conn.execute.call_args_list[0].args[0])
+    assert "pg_advisory_unlock" in str(conn.execute.call_args_list[-1].args[0])
+
+
+def test_steps_run_on_whichever_backend_is_configured():
+    """On the PostgreSQL job this is the real server, lock calls included."""
+    from sqlalchemy import inspect
+
+    stored, _required = db.schema_status()
+    calls = []
+
+    def step(conn):
+        calls.append(1)
+        conn.exec_driver_sql("CREATE TABLE IF NOT EXISTS zz_step_probe (id INTEGER)")
+
+    saved = (db.SCHEMA_VERSION, db.MIGRATIONS)
+    try:
+        with db.session_scope() as s:
+            s.get(db.Meta, "schema_version").value = "1"
+        db.SCHEMA_VERSION, db.MIGRATIONS = 2, {2: step}
+        assert db.migrate() == 2
+        assert db.migrate() == 2
+        assert calls == [1]
+    finally:
+        db.SCHEMA_VERSION, db.MIGRATIONS = saved
+        with db.engine().begin() as conn:
+            conn.exec_driver_sql("DROP TABLE IF EXISTS zz_step_probe")
+            conn.execute(
+                db.update(db.Meta)
+                .where(db.Meta.key == "schema_version")
+                .values(value=str(stored))
+            )
+    assert "zz_step_probe" not in inspect(db.engine()).get_table_names()

@@ -78,6 +78,7 @@ __all__ = [
     "engine",
     "MIGRATIONS",
     "SCHEMA_VERSION",
+    "MigrationReentered",
     "MigrationsInvalid",
     "SchemaTooNew",
     "SchemaVersionInvalid",
@@ -306,11 +307,11 @@ def _load_models() -> None:
 
 
 def _tables_present(engine: Engine) -> bool:
-    """True when any of our tables exists, i.e. the database is not brand new."""
+    """True when any application table (``meta`` aside) exists: not brand new."""
     from sqlalchemy import inspect as sa_inspect
 
     existing = set(sa_inspect(engine).get_table_names())
-    return any(name in existing for name in Base.metadata.tables)
+    return any(n in existing for n in Base.metadata.tables if n != "meta")
 
 
 def _create_schema(engine: Engine) -> None:
@@ -366,8 +367,15 @@ def _create_schema(engine: Engine) -> None:
 SCHEMA_VERSION = 1
 
 #: Additive steps keyed by the version each one produces: new tables, new
-#: nullable columns, never a drop or a rewrite across a minor release. A step
-#: takes the open connection and runs in the same transaction that stamps it.
+#: nullable columns, never a drop or a rewrite across a minor release.
+#:
+#: A step takes the open connection and runs in the same transaction that
+#: stamps it. Two rules: it must be **idempotent** (``checkfirst=True`` /
+#: ``IF NOT EXISTS`` for a table, because a step that makes a table the models
+#: also declare is followed by ``create_all``, and a replica may have made it
+#: already), and it may use **only the ``conn`` it is given** — never
+#: ``session_scope()`` or ``engine()``, which would wait on the lock the
+#: startup sequence holds. Re-entering raises :class:`MigrationReentered`.
 MIGRATIONS: dict[int, Callable[[Connection], None]] = {}
 
 _VERSION_KEY = "schema_version"
@@ -401,11 +409,28 @@ class MigrationsInvalid(RuntimeError):
     """The shipped ``MIGRATIONS`` table does not match ``SCHEMA_VERSION``."""
 
 
-#: Retries of a step that lost a race to another instance before giving up.
-_MAX_ATTEMPTS = 5
+class MigrationReentered(RuntimeError):
+    """A migration step called back into the database layer."""
 
-#: Constant key of the PostgreSQL advisory lock that serialises migration steps.
-_ADVISORY_LOCK_KEY = 0x53504D49  # "SPMI"
+
+#: Consecutive lost races (another instance moved the version under a step)
+#: tolerated before giving up. Successful steps do not count.
+_MAX_LOST_RACES = 5
+
+#: PostgreSQL advisory-lock keys: one held for the whole startup sequence, one
+#: per step transaction. Distinct, so a step inside startup cannot wait on it.
+_STARTUP_LOCK_KEY = 0x53504D49  # "SPMI"
+_STEP_LOCK_KEY = 0x53504D4A
+
+_state = threading.local()
+
+
+def _refuse_reentry() -> None:
+    if getattr(_state, "migrating", False):
+        raise MigrationReentered(
+            "a migration step called engine() or session_scope(); a step may "
+            "use only the connection it was given"
+        )
 
 
 class _LostRace(Exception):
@@ -431,6 +456,16 @@ def _stored_version(conn: Connection) -> int | None:
         raise SchemaVersionInvalid(str(row[0])) from None
 
 
+def _peek_version(engine: Engine) -> int | None:
+    """The stored version, or None when there is no ``meta`` table or no row yet."""
+    from sqlalchemy import inspect as sa_inspect
+
+    if "meta" not in sa_inspect(engine).get_table_names():
+        return None
+    with engine.connect() as conn:
+        return _stored_version(conn)
+
+
 def _first_stamp(engine: Engine, version: int) -> None:
     """Write the first version row; losing the insert to another instance is fine."""
     from sqlalchemy.exc import IntegrityError
@@ -440,7 +475,28 @@ def _first_stamp(engine: Engine, version: int) -> None:
             if _stored_version(conn) is None:
                 conn.execute(insert(Meta).values(key=_VERSION_KEY, value=str(version)))
     except IntegrityError:
-        pass  # another instance stamped first; the loop reads it again
+        pass  # another instance stamped first
+
+
+@contextmanager
+def _startup_lock(engine: Engine) -> Iterator[None]:
+    """On PostgreSQL, one session-level advisory lock around the whole startup.
+
+    Two replicas starting together are serialised, so a fresh database is
+    created and stamped by one of them and an upgrade runs once. SQLite is a
+    single process, serialised by ``_lock``.
+    """
+    if engine.dialect.name != "postgresql":
+        yield
+        return
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": _STARTUP_LOCK_KEY})
+        try:
+            yield
+        finally:
+            conn.execute(
+                text("SELECT pg_advisory_unlock(:k)"), {"k": _STARTUP_LOCK_KEY}
+            )
 
 
 @contextmanager
@@ -459,8 +515,7 @@ def _step_transaction(engine: Engine) -> Iterator[Connection]:
         with engine.connect() as conn, conn.begin():
             if conn.dialect.name == "postgresql":
                 conn.execute(
-                    text("SELECT pg_advisory_xact_lock(:k)"),
-                    {"k": _ADVISORY_LOCK_KEY},
+                    text("SELECT pg_advisory_xact_lock(:k)"), {"k": _STEP_LOCK_KEY}
                 )
             yield conn
         return
@@ -468,32 +523,34 @@ def _step_transaction(engine: Engine) -> Iterator[Connection]:
         conn.exec_driver_sql("BEGIN IMMEDIATE")
         try:
             yield conn
+            conn.exec_driver_sql("COMMIT")
         except BaseException:
-            conn.exec_driver_sql("ROLLBACK")
+            # Roll back, but never let a failing ROLLBACK replace the error
+            # that got us here.
+            raw = conn.connection.dbapi_connection
+            if getattr(raw, "in_transaction", True):
+                try:
+                    conn.exec_driver_sql("ROLLBACK")
+                except Exception:  # pragma: no cover
+                    logger.exception("rollback of a failed migration step failed")
             raise
-        conn.exec_driver_sql("COMMIT")
 
 
-def _migrate(engine: Engine, fresh: bool = False) -> int:
-    """Bring ``engine``'s database to :data:`SCHEMA_VERSION`; return the version it ends at.
-
-    With no stored version, ``fresh`` (the tables did not exist before this
-    start, so they were just created at the current shape) stamps the current
-    version. Otherwise it is a database from before versioning: baseline 1,
-    and every step above it runs. A newer database is refused.
+def _run_steps(engine: Engine) -> int:
+    """Apply the steps above the stored version, in order, once each.
 
     Each step runs in its own transaction with its stamp, which only lands if
     the stored version is still the one the step started from (a lost race
-    rolls the step back and re-reads), and which on PostgreSQL holds an
-    advisory lock so two replicas never run a step at once.
+    rolls the step back and re-reads). Only lost races count against
+    :data:`_MAX_LOST_RACES`; a long upgrade is not a failure.
     """
     _validate_migrations()
-    for _ in range(_MAX_ATTEMPTS):
-        with engine.begin() as conn:
+    lost = 0
+    while True:
+        with engine.connect() as conn:
             stored = _stored_version(conn)
         if stored is None:
-            _first_stamp(engine, SCHEMA_VERSION if fresh else 1)
-            continue
+            raise SchemaVersionInvalid("<missing>")
         if stored > SCHEMA_VERSION:
             raise SchemaTooNew(stored, SCHEMA_VERSION)
         if stored == SCHEMA_VERSION:
@@ -502,7 +559,11 @@ def _migrate(engine: Engine, fresh: bool = False) -> int:
             with _step_transaction(engine) as conn:
                 if _stored_version(conn) != stored:
                     raise _LostRace
-                MIGRATIONS[stored + 1](conn)
+                _state.migrating = True
+                try:
+                    MIGRATIONS[stored + 1](conn)
+                finally:
+                    _state.migrating = False
                 moved = conn.execute(
                     update(Meta)
                     .where(Meta.key == _VERSION_KEY, Meta.value == str(stored))
@@ -510,11 +571,39 @@ def _migrate(engine: Engine, fresh: bool = False) -> int:
                 )
                 if moved.rowcount == 0:
                     raise _LostRace
+            lost = 0
         except _LostRace:
-            continue
-    raise RuntimeError(
-        f"could not migrate the database: lost the race {_MAX_ATTEMPTS} times"
-    )
+            lost += 1
+            if lost >= _MAX_LOST_RACES:
+                raise RuntimeError(
+                    f"could not migrate the database: lost the race {lost} times"
+                ) from None
+
+
+def _startup(engine: Engine) -> None:
+    """The one startup sequence: check, create or migrate, then the safety net.
+
+    1. A newer or corrupt stored version is refused before any DDL.
+    2. A database with no application tables is new: create the schema and
+       stamp it current, together, under the startup lock.
+    3. An existing one is stamped 1 if it never was, then its steps run
+       *first*, and ``create_all`` last, as a net that creates nothing a step
+       already made.
+    """
+    _validate_migrations()
+    with _startup_lock(engine):
+        stored = _peek_version(engine)
+        if stored is not None and stored > SCHEMA_VERSION:
+            raise SchemaTooNew(stored, SCHEMA_VERSION)
+        if stored is None and not _tables_present(engine):
+            _create_schema(engine)
+            _first_stamp(engine, SCHEMA_VERSION)
+            return
+        if stored is None:
+            Meta.__table__.create(engine, checkfirst=True)
+            _first_stamp(engine, 1)
+        _run_steps(engine)
+        _create_schema(engine)
 
 
 def migrate() -> int:
@@ -523,7 +612,7 @@ def migrate() -> int:
     Idempotent. Returns the version the database ends at. Single-replica mode
     runs this when the engine is built; in HA the lease holder calls it.
     """
-    return _migrate(engine())
+    return _run_steps(engine())
 
 
 def schema_status() -> tuple[int | None, int]:
@@ -534,6 +623,7 @@ def schema_status() -> tuple[int | None, int]:
 
 def _session_factory() -> "sessionmaker[Session]":
     """The session factory, built if needed, read under the lock that builds it."""
+    _refuse_reentry()
     engine()
     with _lock:
         if _sessionmaker is None:  # pragma: no cover — configure() raced us
@@ -544,6 +634,7 @@ def _session_factory() -> "sessionmaker[Session]":
 def engine() -> Engine:
     """The process-wide engine, built on first use and reused after."""
     global _engine, _sessionmaker, _configured_url
+    _refuse_reentry()
     url = database_url()
     with _lock:
         if _engine is None or _configured_url != url:
@@ -554,9 +645,7 @@ def engine() -> Engine:
             _configured_url = url
             try:
                 _load_models()
-                fresh = not _tables_present(_engine)
-                _create_schema(_engine)
-                _migrate(_engine, fresh)
+                _startup(_engine)
             except BaseException:
                 # Do not leave a half-checked engine behind: the next call must
                 # check the schema again rather than trust it.
