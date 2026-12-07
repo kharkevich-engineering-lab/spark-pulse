@@ -699,6 +699,35 @@ class TestHelperUpdate:
         )
         assert au.helper_state_now(self.node()) == "pending"
 
+    async def test_every_named_refusal_is_final_except_the_transient_ones(
+        self, running, helper
+    ):
+        au, calls, state = helper
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        state["refuse"] = "malformed stage metadata: not UTF-8"
+        au.update_helper(self.node())
+        au.update_helper(self.node())
+        assert len(calls["invoked"]) == 1  # final
+        au.reset()
+        state["refuse"] = "staged file unreadable: spark-pulse-helper: busy"
+        au.update_helper(self.node())
+        au.update_helper(self.node())
+        assert len(calls["invoked"]) == 3  # transient: asked again
+
+    async def test_a_running_unit_with_no_digest_in_the_heartbeat_is_unknown(
+        self, running, helper
+    ):
+        from spark_pulse.agent import helper_pb2
+
+        au, calls, state = helper
+        connection = self.attach(running, state)
+        connection.facts.helper_units.extend(
+            pb.UnitStatus(unit=helper_pb2.Unit.Value(name), state=pb.UnitStatus.RUNNING)
+            for name in ("SERVE", "ACTIONS")
+        )
+        au._helper_state[PEER_ID] = "current"
+        assert au.helper_state_now(self.node()) == "current"  # recorded, not pending
+
     async def test_the_pass_always_records_an_outcome(
         self, running, helper, monkeypatch
     ):

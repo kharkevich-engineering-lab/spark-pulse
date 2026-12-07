@@ -176,6 +176,9 @@ def cmd_verify(args) -> int:
     except Refusal as refusal:
         print(f"refused ({refusal.reason}): {refusal}", file=sys.stderr)
         return 1
+    except (ValueError, OSError) as exc:
+        print(f"refused (unreadable input): {exc}", file=sys.stderr)
+        return 1
     print(
         f"accepted: serial={verified.serial} min_serial_ratchet={verified.min_serial_ratchet}"
     )

@@ -142,3 +142,29 @@ def test_roots_files_follow_the_shared_rule(case):
     else:
         with pytest.raises(ValueError):
             ht.parse_roots(case["text"])
+
+
+def test_verify_prints_a_refusal_for_unreadable_input(tmp_path, capsys):
+    roots = tmp_path / "roots.pub"
+    roots.write_text("not hex at all\n")
+    code = ht.main(
+        [
+            "verify",
+            "--roots",
+            str(roots),
+            "--binary",
+            str(roots),
+            "--sig",
+            str(roots),
+            "--cert",
+            str(roots),
+            "--target",
+            "t",
+            "--version",
+            "1",
+            "--protocol",
+            "1",
+        ]
+    )
+    assert code == 1
+    assert "refused" in capsys.readouterr().err

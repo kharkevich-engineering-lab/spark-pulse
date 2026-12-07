@@ -26,7 +26,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// are never read here: they are `include_str!`ed under `cfg(test)` only.
 fn trust_roots() -> Result<(), Box<dyn std::error::Error>> {
     let roots = std::path::Path::new("trust/roots.pub");
-    println!("cargo:rerun-if-changed=trust/roots.pub");
+    // The directory, so a roots file created later is noticed; the file
+    // itself only when it is there.
+    println!("cargo:rerun-if-changed=trust");
+    if roots.exists() {
+        println!("cargo:rerun-if-changed=trust/roots.pub");
+    }
     let text = if roots.exists() {
         std::fs::read_to_string(roots)?
     } else {

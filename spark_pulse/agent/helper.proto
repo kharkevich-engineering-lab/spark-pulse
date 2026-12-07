@@ -188,7 +188,9 @@ message KnobsWritten {
 // `min_serial` file, the bundle signature, target, protocol; then no rollback).
 // A refusal's `Failure.detail` starts with its named reason and leaves the
 // running helper untouched. On success both units restart onto the new binary:
-// `actions` exits after restarting `serve`, and `Restart=always` brings it back.
+// `actions` exits cleanly after restarting `serve`; the units are
+// `Restart=on-failure` with socket activation, so it comes back on the new
+// binary at the next connection to its socket.
 message UpdateHelper {
   option (action) = {
     capability: "action.update_helper"

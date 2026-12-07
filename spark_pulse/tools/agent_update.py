@@ -226,18 +226,19 @@ RECONNECT_WAIT_SECONDS = 60.0
 #: (a protocol change needs a reinstall); not asked again for that digest.
 _helper_final: dict[Key, str] = {}
 
-#: Refusals a retry cannot change: the staged release is wrong for this
-#: node, or the node's own state is not trustworthy.
-FINAL_REFUSALS = (
-    "lower version",
-    "revoked serial",
-    "wrong target",
-    "wrong root",
-    "bad signature",
-    "no trust roots",
-    # The staged bytes print another version than the signature covers: the
-    # same bytes do it again.
-    "staged helper does not run: `--version` answered",
+#: Failure kinds that name a verdict on the staged bytes or the request: the
+#: same input is refused the same way again, so every one of them (each named
+#: trust reason, unsupported, malformed stage metadata, ...) is final for the
+#: release unless it is listed as transient below. A `FAILED` (an I/O error
+#: while installing) is retried.
+FINAL_KINDS = ("REFUSED", "UNSUPPORTED", "INVALID_ARGUMENT")
+
+#: The known-transient refusals: the agent may still be writing the stage, or
+#: the operator may fix the node. Retried (the state directory with a back-off).
+TRANSIENT_REFUSALS = (
+    "nothing staged",
+    "staged file unreadable",
+    "untrusted state directory",
 )
 
 #: A refusal the node's operator can fix on the node (a state directory with
@@ -416,6 +417,14 @@ def _helper_state_now(node: Any) -> str | None:
     try:
         report = _HeartbeatUnits(units)
         if report.unit("ACTIONS").state == "UNKNOWN":
+            return recorded
+        # A running unit that reported no digest (an older agent, a cache not
+        # filled yet) is unknown, not stale.
+        if any(
+            report.unit(name).state == "RUNNING" and not report.unit(name).binary_sha256
+            for name in ("ACTIONS", "SERVE")
+            if name in report._by_name
+        ):
             return recorded
         verdict = _verdict_of(report, plan[1])
     except Exception:
@@ -612,13 +621,16 @@ def _update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
         if exc.detail.startswith("nothing staged"):
             return _helper_unavailable(node, f"could not stage: {exc.detail}")
         reason = f"refused: {exc.detail}"
+        final = exc.kind in FINAL_KINDS and not exc.detail.startswith(
+            TRANSIENT_REFUSALS
+        )
         if exc.detail.startswith("no trust roots"):
             # No root is compiled into this helper: nothing will ever verify.
             reason = "unsigned release"
         if exc.detail.startswith(BACKOFF_REFUSALS):
             with _lock:
                 _backoff[key] = _now() + BACKOFF_SECONDS
-        elif exc.detail.startswith(FINAL_REFUSALS):
+        elif final:
             # The same bytes are refused the same way again: final for this
             # release, like a protocol mismatch.
             with _lock:

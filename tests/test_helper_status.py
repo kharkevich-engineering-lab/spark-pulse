@@ -447,3 +447,24 @@ def test_the_catalogue_has_a_read_only_tool_for_the_route():
 
     tool = next(t for t in mcp_tools.TOOLS if t.name == "get_node_helper")
     assert tool.path == "/nodes/{node_id}/helper" and tool.read_only
+
+
+def test_the_invoke_timeout_outlasts_the_longest_action_plus_the_agents_margin():
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "helper" / "src"
+    longest = max(
+        int(n)
+        for n in re.findall(
+            r"const TIMEOUT: Duration = Duration::from_secs\((\d+)\)",
+            (root / "catalogue.rs").read_text(),
+        )
+    )
+    margin = int(
+        re.search(
+            r"const MARGIN: Duration = Duration::from_secs\((\d+)\)",
+            (root / "client.rs").read_text(),
+        ).group(1)
+    )
+    assert helper.INVOKE_TIMEOUT >= longest + margin + 20

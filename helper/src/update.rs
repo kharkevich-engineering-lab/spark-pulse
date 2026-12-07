@@ -631,8 +631,10 @@ fn prune(dir: &Path, keep: &str, previous: Option<&str>) {
     }
 }
 
-/// Restart `serve` through systemd, then exit so `actions` (which runs
-/// `Restart=always`) comes back on the new binary. Detached, after the reply.
+/// Restart `serve` through systemd, then exit cleanly. The units are
+/// `Restart=on-failure` with socket activation, so systemd does not restart a
+/// clean exit: `actions` comes back on the new binary at the next connection
+/// to its socket. Detached, after the reply.
 pub fn schedule_restart() {
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_millis(1000));
