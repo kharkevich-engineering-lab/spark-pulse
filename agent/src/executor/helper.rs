@@ -53,6 +53,19 @@ pub use spark_pulse_helper::INSTALLED_BINARY;
 /// The `CommandFailure.type` names: interop surface with
 /// `spark_pulse/tools/helper.py`.
 pub const UNAVAILABLE: &str = "HelperUnavailable";
+
+/// How an `invoke` error begins when the unit took the connection and closed it
+/// with no reply. That is the peer check refusing, but it is also what a helper
+/// that died mid-request looks like, so it is not proof the request was not read.
+const CLOSED_PREFIX: &str = "REFUSED: the helper closed the connection";
+
+/// Did this `invoke` error prove the request never reached the helper (the
+/// connect, or the write of the frame, failed)? Only then may a caller go and do
+/// the work another way: a timeout, a close with no reply or an undecodable
+/// answer all leave open that the helper acted.
+pub fn never_reached(error: &OpError) -> bool {
+    error.kind == UNAVAILABLE && !error.message.starts_with(CLOSED_PREFIX)
+}
 pub const TIMEOUT: &str = "HelperTimeout";
 pub const PROTOCOL: &str = "HelperProtocolError";
 

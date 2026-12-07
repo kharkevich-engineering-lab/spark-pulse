@@ -121,13 +121,57 @@ struct Profile {
     uuid: String,
     /// The device it is active on; empty when it is not active.
     device: String,
+    /// `connection.interface-name`: `Some("")` is bound to no interface, `None`
+    /// is a binding that could not be read.
+    interface: Option<String>,
 }
 
-/// Every NetworkManager connection profile. `-e no` keeps `nmcli` from
-/// backslash-escaping a colon in a name, and the name is taken as everything
-/// before the last two colons (a UUID and a device name hold none).
-fn connections() -> Vec<Profile> {
-    match nmcli(&[
+/// Parse `nmcli -t -e no -f NAME,UUID,DEVICE[,connection.interface-name]
+/// connection show`. With `-e no` nothing is escaped, so the name is everything
+/// before the last colons (a UUID, a device and an interface name hold none).
+fn parse_connections(listing: &str, with_interface: bool) -> Vec<Profile> {
+    let fields = if with_interface { 4 } else { 3 };
+    listing
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter_map(|line| {
+            let mut parts = line.rsplitn(fields, ':');
+            let interface = if with_interface {
+                Some(parts.next()?.to_string())
+            } else {
+                None
+            };
+            let device = parts.next()?;
+            let uuid = parts.next()?;
+            let name = parts.next()?;
+            Some(Profile {
+                name: name.to_string(),
+                uuid: uuid.to_string(),
+                device: device.to_string(),
+                interface,
+            })
+        })
+        .collect()
+}
+
+/// Every profile with where it is bound, and notes for what could not be read.
+/// One `nmcli` call asks for the interface-name beside the rest; should this
+/// `nmcli` refuse that field, the inactive profiles are asked one by one, and a
+/// lookup that fails leaves that profile's binding unknown (never "bound to
+/// nothing").
+fn read_profiles() -> (Vec<Profile>, Vec<String>) {
+    if let Ok(text) = nmcli(&[
+        "-t",
+        "-e",
+        "no",
+        "-f",
+        "NAME,UUID,DEVICE,connection.interface-name",
+        "connection",
+        "show",
+    ]) {
+        return (parse_connections(&text, true), Vec::new());
+    }
+    let Ok(listing) = nmcli(&[
         "-t",
         "-e",
         "no",
@@ -135,47 +179,41 @@ fn connections() -> Vec<Profile> {
         "NAME,UUID,DEVICE",
         "connection",
         "show",
-    ]) {
-        Ok(text) => parse_connections(&text),
-        Err(_) => Vec::new(),
+    ]) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut profiles = parse_connections(&listing, false);
+    let mut notes = Vec::new();
+    for profile in &mut profiles {
+        if !profile.device.is_empty() {
+            continue;
+        }
+        match nmcli(&[
+            "-g",
+            "connection.interface-name",
+            "connection",
+            "show",
+            "uuid",
+            &profile.uuid,
+        ]) {
+            Ok(text) => profile.interface = Some(text.trim().to_string()),
+            Err(why) => notes.push(format!(
+                "could not read which port the profile {:?} is bound to ({why}); left alone",
+                profile.name
+            )),
+        }
     }
+    (profiles, notes)
 }
 
-fn parse_connections(listing: &str) -> Vec<Profile> {
-    listing
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .filter_map(|line| {
-            let mut fields = line.rsplitn(3, ':');
-            let device = fields.next()?;
-            let uuid = fields.next()?;
-            let name = fields.next()?;
-            Some(Profile {
-                name: name.to_string(),
-                uuid: uuid.to_string(),
-                device: device.to_string(),
-            })
-        })
-        .collect()
-}
-
-/// The device a profile is bound to: where it is active, else the
-/// `connection.interface-name` it autoconnects on. An inactive profile with an
-/// autoconnect on our port still fights the one we add, so it counts.
-fn bound_device(profile: &Profile) -> String {
-    if !profile.device.is_empty() {
-        return profile.device.clone();
+/// The device a profile is bound to: where it is active, else the interface it
+/// autoconnects on; `None` when that is not known.
+fn bound_device(profile: &Profile) -> Option<&str> {
+    if profile.device.is_empty() {
+        profile.interface.as_deref()
+    } else {
+        Some(profile.device.as_str())
     }
-    nmcli(&[
-        "-g",
-        "connection.interface-name",
-        "connection",
-        "show",
-        "uuid",
-        &profile.uuid,
-    ])
-    .map(|text| text.trim().to_string())
-    .unwrap_or_default()
 }
 
 /// The IPv4 address currently on a device, `<ip>/<prefix>`, or empty.
@@ -226,12 +264,13 @@ fn ping(netdev: &str, address: &str) -> bool {
 /// the agent's own either way, and `via` says which path ran.
 ///
 /// * Every port is validated by the helper before any is changed.
-/// * A helper that could not be reached (the socket, a timeout, a crash)
-///   *before any port changed* falls back to sudo; a helper that *refuses* is
-///   final and never retried over sudo.
-/// * A failure after some port changed is not an error return: the result is
-///   read back as it now stands, names the ports already changed and carries
-///   the failure.
+/// * Only a request that provably never reached the helper (the connect
+///   failed), with nothing changed, falls back to sudo. A refusal in validation
+///   is final and never retried over sudo.
+/// * Any failure after validation (a refusal, a timeout, a lost reply, even on
+///   the first port) is not an error return: the port may be half-configured,
+///   so the result is read back as it now stands, `changed` names the ports
+///   done plus the one that failed, and `error` carries the failure.
 pub fn configure(
     request: &ConfigureFabric,
     helper_paths: &helper::Paths,
@@ -288,7 +327,11 @@ enum Call {
     Done(hp::FabricPortConfigured),
     /// The helper understood and said no.
     Refused(String),
-    /// The request did not get an answer, or the answer is not one.
+    /// The request provably never reached the helper (the connect failed).
+    NotReached(String),
+    /// The request may have reached the helper and no usable answer came back
+    /// (a timeout, a close with no reply, an answer that is not one): what it
+    /// was doing may have been done.
     Transport(String),
 }
 
@@ -317,6 +360,7 @@ fn call_helper(
         },
     ) {
         Ok(answer) => answer,
+        Err(e) if helper::never_reached(&e) => return Call::NotReached(e.message),
         Err(e) => return Call::Transport(e.message),
     };
     match hp::HelperReply::decode(answer.reply.as_slice()) {
@@ -344,45 +388,59 @@ fn call_helper(
 /// plane's `connection_name` is not sent, so it cannot be used to make the
 /// helper touch another profile.
 fn configure_through_helper(request: &ConfigureFabric, paths: &helper::Paths) -> HelperRun {
-    let refused = |message: String| HelperRun::Refused(OpError::new("HelperRefused", message));
+    // A validation call changes nothing, so whatever goes wrong with it, nothing
+    // has changed.
     for (index, interface) in request.interfaces.iter().enumerate() {
         match call_helper(paths, index as u64 + 1, interface, true) {
             Call::Done(_) => {}
-            Call::Refused(message) => return refused(message),
-            Call::Transport(why) => return HelperRun::Unavailable(why),
+            Call::Refused(message) => {
+                return HelperRun::Refused(OpError::new("HelperRefused", message))
+            }
+            Call::NotReached(why) | Call::Transport(why) => return HelperRun::Unavailable(why),
         }
     }
     let mut steps = Vec::new();
     let mut changed: Vec<String> = Vec::new();
     for (index, interface) in request.interfaces.iter().enumerate() {
         let id = (request.interfaces.len() + index) as u64 + 1;
-        match call_helper(paths, id, interface, false) {
+        let failure = match call_helper(paths, id, interface, false) {
             Call::Done(done) => {
                 steps.extend(done.steps);
                 changed.push(interface.netdev.clone());
+                continue;
             }
-            Call::Refused(message) if changed.is_empty() => return refused(message),
-            Call::Transport(why) if changed.is_empty() => return HelperRun::Unavailable(why),
-            Call::Refused(message) | Call::Transport(message) => {
-                let error = format!(
-                    "{message}; changed before it: {}; {} may be half-configured",
-                    changed.join(", "),
-                    interface.netdev
-                );
-                return HelperRun::Partial {
-                    steps,
-                    changed,
-                    error,
-                };
+            // Nothing reached the helper and nothing had changed: do it
+            // another way.
+            Call::NotReached(why) if changed.is_empty() => return HelperRun::Unavailable(why),
+            Call::NotReached(message) | Call::Refused(message) | Call::Transport(message) => {
+                message
             }
-        }
+        };
+        // Past validation any failure leaves this port possibly half done, even
+        // the first: the helper's own failure detail says what it did.
+        let error = format!(
+            "{failure}; ports changed before it: {}; {} may be half-configured",
+            if changed.is_empty() {
+                "none".to_string()
+            } else {
+                changed.join(", ")
+            },
+            interface.netdev
+        );
+        changed.push(interface.netdev.clone());
+        return HelperRun::Partial {
+            steps,
+            changed,
+            error,
+        };
     }
     HelperRun::Done(steps)
 }
 
 fn configure_through_sudo(request: &ConfigureFabric) -> Result<Vec<String>, OpError> {
     let mut steps: Vec<String> = Vec::new();
-    let existing = connections();
+    let (existing, notes) = read_profiles();
+    steps.extend(notes);
     let ours: std::collections::BTreeSet<&str> = request
         .interfaces
         .iter()
@@ -402,12 +460,24 @@ fn configure_through_sudo(request: &ConfigureFabric) -> Result<Vec<String>, OpEr
         {
             continue; // our own profile, handled below
         }
-        let device = bound_device(profile);
-        if !ours.contains(device.as_str()) {
+        let Some(device) = bound_device(profile) else {
+            continue; // its binding is unknown: left alone
+        };
+        if !ours.contains(device) {
             continue;
         }
-        if sudo_nmcli(&["connection", "modify", name, "connection.autoconnect", "no"]).is_ok() {
-            let _ = sudo_nmcli(&["connection", "down", name]);
+        let uuid = profile.uuid.as_str();
+        if sudo_nmcli(&[
+            "connection",
+            "modify",
+            "uuid",
+            uuid,
+            "connection.autoconnect",
+            "no",
+        ])
+        .is_ok()
+        {
+            let _ = sudo_nmcli(&["connection", "down", "uuid", uuid]);
             steps.push(format!("quieted the profile {name:?} on {device}"));
         }
     }
@@ -513,29 +583,53 @@ mod tests {
 
     #[test]
     fn a_connection_name_may_itself_contain_a_colon() {
-        // With `-e no` nothing is escaped, so the name is what precedes the
-        // last two fields.
-        let listing = "Wired connection 1:u1:enp1s0f1np1\nspark:pulse:u2:enP2p1s0f1np1\n\n";
-        let profile = |name: &str, uuid: &str, device: &str| Profile {
-            name: name.to_string(),
-            uuid: uuid.to_string(),
-            device: device.to_string(),
-        };
-        assert_eq!(
-            parse_connections(listing),
-            vec![
-                profile("Wired connection 1", "u1", "enp1s0f1np1"),
-                profile("spark:pulse", "u2", "enP2p1s0f1np1"),
-            ]
+        let parsed = parse_connections(
+            "Wired connection 1:u1:enp1s0f1np1:\nspark:pulse:u2::eth9\n",
+            true,
         );
+        assert_eq!(parsed[0].name, "Wired connection 1");
+        assert_eq!(parsed[0].interface.as_deref(), Some(""));
+        assert_eq!(parsed[1].name, "spark:pulse");
+        assert_eq!(parsed[1].uuid, "u2");
+        assert_eq!(parsed[1].device, "");
+        assert_eq!(parsed[1].interface.as_deref(), Some("eth9"));
+        let plain = parse_connections("lo:u0:lo\nunbound:u1:\n", false);
+        assert_eq!(plain.len(), 2);
+        assert_eq!(plain[1].device, "");
+        assert_eq!(plain[1].interface, None);
     }
 
     #[test]
-    fn a_profile_with_no_device_is_kept_with_an_empty_device() {
-        let parsed = parse_connections("lo:u0:lo\nunbound:u1:\n");
-        assert_eq!(parsed.len(), 2);
-        assert_eq!(parsed[1].name, "unbound");
-        assert_eq!(parsed[1].device, "");
+    fn an_unknown_binding_is_not_a_binding_to_nothing() {
+        let unknown = Profile {
+            name: "x".into(),
+            uuid: "u".into(),
+            device: String::new(),
+            interface: None,
+        };
+        assert_eq!(bound_device(&unknown), None);
+        let unbound = Profile {
+            interface: Some(String::new()),
+            ..unknown.clone()
+        };
+        assert_eq!(bound_device(&unbound), Some(""));
+        let active = Profile {
+            device: "enp1".into(),
+            ..unknown
+        };
+        assert_eq!(bound_device(&active), Some("enp1"));
+    }
+
+    #[test]
+    fn the_agent_waits_for_the_helper_longer_than_the_helper_may_take() {
+        let action = spark_pulse_helper::catalogue::registry()
+            .into_iter()
+            .find(|r| r.name == "ConfigureFabricPort")
+            .unwrap();
+        assert!(
+            spark_pulse_helper::client::read_timeout() > action.timeout,
+            "a reply the helper is about to send would be given up on"
+        );
     }
 
     fn interface(netdev: &str) -> FabricInterface {
@@ -736,7 +830,8 @@ mod tests {
                 changed,
                 error,
             } => {
-                assert_eq!(changed, vec!["enp1s0f0np0"]);
+                // The finished port and the one that failed.
+                assert_eq!(changed, vec!["enp1s0f0np0", "enp1s0f1np1"]);
                 assert_eq!(steps, vec!["brought it up"]);
                 assert!(error.contains("timed out"), "{error}");
                 assert!(error.contains("enp1s0f0np0"), "{error}");
@@ -751,7 +846,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_on_the_first_port_after_validation_is_final() {
+    fn a_refusal_on_the_first_port_after_validation_may_have_half_configured_it() {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths_in(dir.path());
         fake_actions(
@@ -760,19 +855,34 @@ mod tests {
                 if port.validate_only {
                     done(&[])
                 } else {
-                    refuse("nmcli: no")
+                    refuse("nmcli: no; done before it: quieted the profile \"old\"")
                 }
             }),
         );
-        assert!(matches!(
-            configure_through_helper(&two_ports(), &paths),
-            HelperRun::Refused(_)
-        ));
+        match configure_through_helper(&two_ports(), &paths) {
+            HelperRun::Partial { changed, error, .. } => {
+                // The port that failed counts as touched; the second never started.
+                assert_eq!(changed, vec!["enp1s0f0np0"]);
+                assert!(error.contains("quieted the profile"), "{error}");
+                assert!(
+                    error.contains("enp1s0f0np0 may be half-configured"),
+                    "{error}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
-    fn a_unit_that_cannot_be_spoken_to_before_any_change_falls_back() {
-        // Validation gets no reply: nothing changed.
+    fn a_unit_that_cannot_be_connected_to_falls_back_but_one_that_goes_quiet_does_not() {
+        // Nobody listens: the connect fails, the request never reached anything.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        assert!(matches!(
+            configure_through_helper(&two_ports(), &paths),
+            HelperRun::Unavailable(_)
+        ));
+        // Validation gets no reply: still nothing changed, so sudo is fine.
         let dir = tempfile::tempdir().unwrap();
         let paths = paths_in(dir.path());
         fake_actions(&paths.actions, Box::new(|_, _| None));
@@ -780,18 +890,21 @@ mod tests {
             configure_through_helper(&two_ports(), &paths),
             HelperRun::Unavailable(_)
         ));
-        // Validation passes and the first change gets no reply: still nothing
-        // known to have changed.
+        // Validation passes and the first change gets no reply: the helper may
+        // have acted, so no sudo.
         let dir = tempfile::tempdir().unwrap();
         let paths = paths_in(dir.path());
         fake_actions(
             &paths.actions,
             Box::new(|port, _| if port.validate_only { done(&[]) } else { None }),
         );
-        assert!(matches!(
-            configure_through_helper(&two_ports(), &paths),
-            HelperRun::Unavailable(_)
-        ));
+        match configure_through_helper(&two_ports(), &paths) {
+            HelperRun::Partial { changed, error, .. } => {
+                assert_eq!(changed, vec!["enp1s0f0np0"]);
+                assert!(error.contains("may be half-configured"), "{error}");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

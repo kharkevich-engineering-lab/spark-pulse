@@ -21,6 +21,7 @@ class FailureKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     REFUSED: _ClassVar[FailureKind]
     UNSUPPORTED: _ClassVar[FailureKind]
     FAILED: _ClassVar[FailureKind]
+    PARTIAL: _ClassVar[FailureKind]
 UNIT_UNSPECIFIED: Unit
 SERVE: Unit
 ACTIONS: Unit
@@ -29,6 +30,7 @@ INVALID_ARGUMENT: FailureKind
 REFUSED: FailureKind
 UNSUPPORTED: FailureKind
 FAILED: FailureKind
+PARTIAL: FailureKind
 ACTION_FIELD_NUMBER: _ClassVar[int]
 action: _descriptor.FieldDescriptor
 

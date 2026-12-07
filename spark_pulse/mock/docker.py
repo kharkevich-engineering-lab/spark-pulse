@@ -834,7 +834,8 @@ class MockDockerService(DockerService):
         steps = [f"configured {len(interfaces)} port(s) via nmcli (simulated)"]
         via = "sudo"
         error = ""
-        changed: list[str] = []
+        changed: list[str] = []  # touched: finished, plus the one that failed
+        applied = [netdev for netdev, _n, _c, _m in interfaces]
         offered = helper_sim.capabilities_for(
             helper_pb2.ACTIONS, profiles.profile_for(self.address)
         )
@@ -866,31 +867,52 @@ class MockDockerService(DockerService):
                     )
                 return reply.fabric_port
 
-            # Every port is checked before any is changed.
-            for netdev, _name, cidr, mtu in interfaces:
-                call(netdev, cidr, mtu, True)
+            def never_reached(exc: NodeOperationError) -> bool:
+                return exc.error_type == "HelperUnavailable"
+
             via = "helper"
-            steps = []
-            for netdev, _name, cidr, mtu in interfaces:
-                try:
-                    steps.extend(call(netdev, cidr, mtu, False).steps)
-                except NodeOperationError as exc:
-                    if not changed:
-                        raise
-                    error = (
-                        f"{exc.error_message}; changed before it: {', '.join(changed)}"
-                    )
-                    break
-                changed.append(netdev)
-        self.fabric_applied = list(interfaces)
+            try:
+                # Every port is checked before any is changed. A check changes
+                # nothing, so a helper that is not there is simply not used.
+                for netdev, _name, cidr, mtu in interfaces:
+                    call(netdev, cidr, mtu, True)
+            except NodeOperationError as exc:
+                if not never_reached(exc):
+                    raise
+                via = "sudo"
+            if via == "helper":
+                steps = []
+                applied = []
+                for netdev, _name, cidr, mtu in interfaces:
+                    try:
+                        steps.extend(call(netdev, cidr, mtu, False).steps)
+                    except NodeOperationError as exc:
+                        if never_reached(exc) and not changed:
+                            via = "sudo"
+                            steps = [
+                                f"configured {len(interfaces)} port(s) via nmcli (simulated)"
+                            ]
+                            applied = [i[0] for i in interfaces]
+                            break
+                        # Past validation: this port may be half-configured.
+                        error = (
+                            f"{exc.error_message}; ports changed before it: "
+                            f"{', '.join(changed) or 'none'}; {netdev} may be "
+                            "half-configured"
+                        )
+                        changed.append(netdev)
+                        break
+                    changed.append(netdev)
+                    applied.append(netdev)
+        self.fabric_applied = [i for i in interfaces if i[0] in applied]
         return pb.FabricResult(
             ports=[
                 pb.FabricPortState(
                     netdev=netdev,
-                    cidr=cidr,
-                    address_ok=True,
-                    mtu=int(mtu),
-                    mtu_ok=True,
+                    cidr=cidr if netdev in applied else "",
+                    address_ok=netdev in applied,
+                    mtu=int(mtu) if netdev in applied else 0,
+                    mtu_ok=netdev in applied,
                 )
                 for netdev, _name, cidr, mtu in interfaces
             ],

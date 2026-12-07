@@ -298,8 +298,10 @@ fn valid_netdev_name(name: &str) -> bool {
 }
 
 /// `a.b.c.d/p` with `p` from 8 to 30, and nothing else: an address written with
-/// leading zeros is refused rather than reinterpreted, and the prefix is one or
-/// two ASCII digits with no sign, no space and no leading zero.
+/// leading zeros is refused rather than reinterpreted, the prefix is one or two
+/// ASCII digits with no sign, no space and no leading zero, and the address is
+/// a host address on its subnet (not unspecified, loopback, multicast,
+/// link-local or broadcast, and not the subnet's own or broadcast address).
 fn valid_cidr(cidr: &str) -> Result<(), String> {
     let (address, prefix) = cidr
         .split_once('/')
@@ -317,9 +319,24 @@ fn valid_cidr(cidr: &str) -> Result<(), String> {
     if !plain {
         return Err(format!("{prefix:?} is not a prefix length"));
     }
-    let prefix: u8 = prefix.parse().map_err(|_| "bad prefix".to_string())?;
+    let prefix: u32 = prefix.parse().map_err(|_| "bad prefix".to_string())?;
     if !(8..=30).contains(&prefix) {
         return Err(format!("the prefix must be 8 to 30, not {prefix}"));
+    }
+    if parsed.is_unspecified()
+        || parsed.is_loopback()
+        || parsed.is_multicast()
+        || parsed.is_link_local()
+        || parsed.is_broadcast()
+    {
+        return Err(format!("{address} is not an address a port can be given"));
+    }
+    let host_mask = u32::MAX >> prefix;
+    let host = u32::from(parsed) & host_mask;
+    if host == 0 || host == host_mask {
+        return Err(format!(
+            "{address} is the network or broadcast address of /{prefix}, not a host"
+        ));
     }
     Ok(())
 }
@@ -435,31 +452,63 @@ pub struct Profile {
     pub uuid: String,
     /// The device it is active on; empty when it is not active.
     pub device: String,
+    /// `connection.interface-name`: `Some("")` is a profile bound to no
+    /// interface, `None` is one whose binding could not be read.
+    pub interface: Option<String>,
 }
 
-/// Parse `nmcli -t -e no -f NAME,UUID,DEVICE connection show`. With `-e no`
-/// nothing is escaped, so the name is everything before the last two colons
-/// (a UUID and a device name hold none).
-pub fn parse_connections(listing: &str) -> Vec<Profile> {
+/// Parse `nmcli -t -e no -f NAME,UUID,DEVICE[,connection.interface-name]
+/// connection show`. With `-e no` nothing is escaped, so the name is everything
+/// before the last `fields - 1` colons (a UUID, a device and an interface name
+/// hold none).
+pub fn parse_connections(listing: &str, with_interface: bool) -> Vec<Profile> {
+    let fields = if with_interface { 4 } else { 3 };
     listing
         .lines()
         .filter(|line| !line.trim().is_empty())
         .filter_map(|line| {
-            let mut fields = line.rsplitn(3, ':');
-            let device = fields.next()?;
-            let uuid = fields.next()?;
-            let name = fields.next()?;
+            let mut parts = line.rsplitn(fields, ':');
+            let interface = if with_interface {
+                Some(parts.next()?.to_string())
+            } else {
+                None
+            };
+            let device = parts.next()?;
+            let uuid = parts.next()?;
+            let name = parts.next()?;
             Some(Profile {
                 name: name.to_string(),
                 uuid: uuid.to_string(),
                 device: device.to_string(),
+                interface,
             })
         })
         .collect()
 }
 
-fn list_connections(env: &Env, budget: &Budget) -> Result<Vec<Profile>, String> {
-    nmcli(
+/// Every profile with where it is bound, and notes for what could not be read.
+/// One `nmcli` call asks for the interface-name beside the rest; should this
+/// `nmcli` refuse that field, the inactive profiles are asked one by one, and a
+/// lookup that fails leaves that profile's binding unknown (never "bound to
+/// nothing").
+fn read_profiles(env: &Env, budget: &Budget) -> Result<(Vec<Profile>, Vec<String>), String> {
+    let batched = nmcli(
+        env,
+        budget,
+        &[
+            "-t",
+            "-e",
+            "no",
+            "-f",
+            "NAME,UUID,DEVICE,connection.interface-name",
+            "connection",
+            "show",
+        ],
+    );
+    if let Ok(text) = batched {
+        return Ok((parse_connections(&text, true), Vec::new()));
+    }
+    let listing = nmcli(
         env,
         budget,
         &[
@@ -471,31 +520,47 @@ fn list_connections(env: &Env, budget: &Budget) -> Result<Vec<Profile>, String> 
             "connection",
             "show",
         ],
-    )
-    .map(|text| parse_connections(&text))
+    )?;
+    let mut profiles = parse_connections(&listing, false);
+    let mut notes = Vec::new();
+    for profile in &mut profiles {
+        if !profile.device.is_empty() {
+            continue;
+        }
+        match nmcli(
+            env,
+            budget,
+            &[
+                "-g",
+                "connection.interface-name",
+                "connection",
+                "show",
+                "uuid",
+                &profile.uuid,
+            ],
+        ) {
+            Ok(text) => profile.interface = Some(text.trim().to_string()),
+            Err(why) => notes.push(format!(
+                "could not read which port the profile {:?} is bound to ({why}); left alone",
+                profile.name
+            )),
+        }
+    }
+    Ok((profiles, notes))
 }
 
-/// The device a profile is bound to: where it is active, else the
-/// `connection.interface-name` it autoconnects on. An inactive profile that
-/// would autoconnect on our port counts as much as an active one.
-fn bound_device(env: &Env, budget: &Budget, profile: &Profile) -> String {
-    if !profile.device.is_empty() {
-        return profile.device.clone();
+/// The device a profile is bound to: where it is active, else the interface it
+/// autoconnects on. `None` when that is not known.
+fn bound_device(profile: &Profile) -> Option<&str> {
+    if profile.device.is_empty() {
+        profile.interface.as_deref()
+    } else {
+        Some(profile.device.as_str())
     }
-    nmcli(
-        env,
-        budget,
-        &[
-            "-g",
-            "connection.interface-name",
-            "connection",
-            "show",
-            "uuid",
-            &profile.uuid,
-        ],
-    )
-    .map(|text| text.trim().to_string())
-    .unwrap_or_default()
+}
+
+fn list_connections(env: &Env, budget: &Budget) -> Result<Vec<Profile>, String> {
+    read_profiles(env, budget).map(|(profiles, _)| profiles)
 }
 
 impl Action for ConfigureFabricPort {
@@ -556,30 +621,51 @@ impl Action for ConfigureFabricPort {
         let budget = Budget::new();
         let mtu = req.mtu.to_string();
         let mut steps = Vec::new();
-        let existing = list_connections(env, &budget).map_err(failed)?;
+        let (existing, notes) = read_profiles(env, &budget).map_err(failed)?;
+        steps.extend(notes);
+
+        // From the first command that can change anything, a failure leaves the
+        // port half-done: it is reported as `PARTIAL` with what was done.
+        let partial = |steps: &[String], why: String| {
+            Failure::new(
+                FailureKind::Partial,
+                format!(
+                    "{why}; done before it: {}",
+                    if steps.is_empty() {
+                        "nothing recorded".to_string()
+                    } else {
+                        steps.join(", ")
+                    }
+                ),
+            )
+        };
 
         // Quiet any other profile that would autoconnect on this port, so a
         // leftover DHCP profile does not fight the static one. A profile counts
         // by the device it is active on or, inactive, the interface it is bound
-        // to.
+        // to; one whose binding is unknown is left alone.
         for profile in &existing {
-            if profile.name == ours {
+            if profile.name == ours || bound_device(profile) != Some(req.netdev.as_str()) {
                 continue;
             }
-            let device = bound_device(env, &budget, profile);
-            if device != req.netdev {
-                continue;
-            }
+            let uuid = profile.uuid.as_str();
             let name = profile.name.as_str();
             if nmcli(
                 env,
                 &budget,
-                &["connection", "modify", name, "connection.autoconnect", "no"],
+                &[
+                    "connection",
+                    "modify",
+                    "uuid",
+                    uuid,
+                    "connection.autoconnect",
+                    "no",
+                ],
             )
             .is_ok()
             {
-                let _ = nmcli(env, &budget, &["connection", "down", name]);
-                steps.push(format!("quieted the profile {name:?} on {device}"));
+                let _ = nmcli(env, &budget, &["connection", "down", "uuid", uuid]);
+                steps.push(format!("quieted the profile {name:?} on {}", req.netdev));
             }
         }
 
@@ -598,7 +684,7 @@ impl Action for ConfigureFabricPort {
         if existing.iter().any(|p| p.name == ours) {
             let mut args = vec!["connection", "modify", ours.as_str()];
             args.extend(settings);
-            nmcli(env, &budget, &args).map_err(failed)?;
+            nmcli(env, &budget, &args).map_err(|e| partial(&steps, e))?;
             steps.push(format!("modified connection {ours:?}"));
         } else {
             let mut args = vec![
@@ -612,10 +698,11 @@ impl Action for ConfigureFabricPort {
                 req.netdev.as_str(),
             ];
             args.extend(settings);
-            nmcli(env, &budget, &args).map_err(failed)?;
+            nmcli(env, &budget, &args).map_err(|e| partial(&steps, e))?;
             steps.push(format!("added connection {ours:?} on {}", req.netdev));
         }
-        nmcli(env, &budget, &["connection", "up", ours.as_str()]).map_err(failed)?;
+        nmcli(env, &budget, &["connection", "up", ours.as_str()])
+            .map_err(|e| partial(&steps, e))?;
         steps.push(format!("brought {ours:?} up"));
         Ok(proto::FabricPortConfigured {
             connection_name: ours,
@@ -712,6 +799,17 @@ mod tests {
             "192.168.177.300/24",
             "192.168.177.011/24",
             "fe80::1/64",
+            "0.0.0.0/24",
+            "127.0.0.1/8",
+            "224.0.0.1/8",
+            "169.254.1.1/16",
+            "255.255.255.255/8",
+            "192.168.177.0/24",
+            "192.168.177.255/24",
+            "10.0.0.0/8",
+            "10.255.255.255/8",
+            "192.168.1.0/30",
+            "192.168.1.3/30",
             "192.168.177.11/ 24",
             "192.168.177.11/+24",
             "192.168.177.11/024",
@@ -771,11 +869,19 @@ mod tests {
 
     #[test]
     fn a_connection_name_may_itself_contain_a_colon() {
-        let parsed = parse_connections("Wired connection 1:u1:enp1s0f1np1\nspark:pulse:u2:\n\n");
+        let parsed = parse_connections(
+            "Wired connection 1:u1:enp1s0f1np1:\nspark:pulse:u2::eth9\n\n",
+            true,
+        );
         assert_eq!(parsed[0].name, "Wired connection 1");
+        assert_eq!(parsed[0].interface.as_deref(), Some(""));
         assert_eq!(parsed[1].name, "spark:pulse");
         assert_eq!(parsed[1].uuid, "u2");
         assert_eq!(parsed[1].device, "");
+        assert_eq!(parsed[1].interface.as_deref(), Some("eth9"));
+        let plain = parse_connections("a:b:u9:enp1\n", false);
+        assert_eq!(plain[0].name, "a:b");
+        assert_eq!(plain[0].interface, None);
     }
 
     #[cfg(unix)]
@@ -797,13 +903,11 @@ mod tests {
     fn run_drives_nmcli_with_helper_owned_arguments_and_quiets_inactive_profiles_too() {
         let (dir, mut env) = fake_ib(&[("rocep1s0f1", "enp1s0f1np1")]);
         // u1 is active on our port; u2 is inactive but bound to it by
-        // interface-name; u3 is inactive on another port; u4 is ours.
+        // interface-name; u3 is inactive on another port.
         let (script, log) = fake_nmcli(
             dir.path(),
             r#"case "$*" in
-  *NAME,UUID,DEVICE*) printf 'Wired connection 1:u1:enp1s0f1np1\nidle:with:colon:u2:\nelsewhere:u3:\n'; ;;
-  *interface-name*u2) echo enp1s0f1np1 ;;
-  *interface-name*) echo enp1s0f0np0 ;;
+  *NAME,UUID,DEVICE,connection.interface-name*) printf 'Wired connection 1:u1:enp1s0f1np1:\nidle:with:colon:u2::enp1s0f1np1\nelsewhere:u3::enp1s0f0np0\n'; ;;
 esac"#,
         );
         env.nmcli = script;
@@ -811,13 +915,90 @@ esac"#,
             .unwrap();
         assert_eq!(rep.connection_name, "spark-pulse-enp1s0f1np1");
         let argv = std::fs::read_to_string(&log).unwrap();
-        assert!(argv.contains("-t -e no -f NAME,UUID,DEVICE connection show"));
-        assert!(argv.contains("connection modify Wired connection 1 connection.autoconnect no"));
-        assert!(argv.contains("connection modify idle:with:colon connection.autoconnect no"));
-        assert!(!argv.contains("connection modify elsewhere"));
+        // One listing call for everything, and profiles are named by uuid.
+        assert_eq!(argv.matches("connection show").count(), 1, "{argv}");
+        assert!(argv.contains("connection modify uuid u1 connection.autoconnect no"));
+        assert!(argv.contains("connection down uuid u1"));
+        assert!(argv.contains("connection modify uuid u2 connection.autoconnect no"));
+        assert!(!argv.contains("uuid u3"));
         assert!(argv.contains("connection add type ethernet con-name spark-pulse-enp1s0f1np1 ifname enp1s0f1np1 ipv4.method manual ipv4.addresses 192.168.177.11/24 ipv6.method disabled 802-3-ethernet.mtu 9000"));
         assert!(argv.contains("connection up spark-pulse-enp1s0f1np1"));
         assert_eq!(rep.steps.len(), 4);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_nmcli_that_refuses_the_batched_field_is_asked_profile_by_profile() {
+        let (dir, mut env) = fake_ib(&[("rocep1s0f1", "enp1s0f1np1")]);
+        // The batched listing fails; u2's lookup works, u4's does not.
+        let (script, log) = fake_nmcli(
+            dir.path(),
+            r#"case "$*" in
+  *DEVICE,connection.interface-name*) echo "invalid field" >&2; exit 2 ;;
+  *NAME,UUID,DEVICE\ connection*) printf 'a:u1:enp1s0f1np1\nb:u2:\nc:u4:\n'; ;;
+  *interface-name*show\ uuid\ u2) echo enp1s0f1np1 ;;
+  *interface-name*show\ uuid\ u4) echo broken >&2; exit 1 ;;
+esac"#,
+        );
+        env.nmcli = script;
+        let rep = ConfigureFabricPort::run(&port("enp1s0f1np1", "192.168.177.11/24", 9000), &env)
+            .unwrap();
+        let argv = std::fs::read_to_string(&log).unwrap();
+        assert!(argv.contains("connection modify uuid u2 connection.autoconnect no"));
+        assert!(!argv.contains("modify uuid u4"));
+        let note = rep
+            .steps
+            .iter()
+            .find(|s| s.contains("could not read"))
+            .unwrap();
+        assert!(
+            note.contains("\"c\"") && note.contains("left alone"),
+            "{note}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failure_after_the_first_change_is_partial_and_says_what_was_done() {
+        let (dir, mut env) = fake_ib(&[("rocep1s0f1", "enp1s0f1np1")]);
+        // The profile is added, then bringing it up fails.
+        let (script, _log) = fake_nmcli(
+            dir.path(),
+            r#"case "$*" in
+  *connection.interface-name*) printf 'old:u1:enp1s0f1np1:\n'; ;;
+  *connection\ up*) echo "Error: activation failed" >&2; exit 1 ;;
+esac"#,
+        );
+        env.nmcli = script;
+        let failure =
+            ConfigureFabricPort::run(&port("enp1s0f1np1", "192.168.177.11/24", 9000), &env)
+                .err()
+                .unwrap();
+        assert_eq!(failure.kind, FailureKind::Partial as i32);
+        assert!(
+            failure.detail.contains("activation failed"),
+            "{}",
+            failure.detail
+        );
+        assert!(
+            failure.detail.contains("quieted the profile \"old\""),
+            "{}",
+            failure.detail
+        );
+        assert!(
+            failure.detail.contains("added connection"),
+            "{}",
+            failure.detail
+        );
+        // Nothing was changed before a listing that fails: that is plain FAILED.
+        let (dir2, mut env2) = fake_ib(&[("rocep1s0f1", "enp1s0f1np1")]);
+        let (script2, _) = fake_nmcli(dir2.path(), "exit 1");
+        env2.nmcli = script2;
+        let plain =
+            ConfigureFabricPort::run(&port("enp1s0f1np1", "192.168.177.11/24", 9000), &env2)
+                .err()
+                .unwrap();
+        assert_eq!(plain.kind, FailureKind::Failed as i32);
     }
 
     #[cfg(unix)]

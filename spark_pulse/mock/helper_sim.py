@@ -310,6 +310,19 @@ def _configure_fabric_port(request: Any, node: Any) -> Any:
         return refuse(f"{prefix!r} is not a prefix length")
     if not 8 <= int(prefix) <= 30:
         return refuse(f"the prefix must be 8 to 30, not {int(prefix)}")
+    if (
+        parsed.is_unspecified
+        or parsed.is_loopback
+        or parsed.is_multicast
+        or parsed.is_link_local
+        or parsed == ipaddress.IPv4Address("255.255.255.255")
+    ):
+        return refuse(f"{address} is not an address a port can be given")
+    host_mask = (1 << (32 - int(prefix))) - 1
+    if int(parsed) & host_mask in (0, host_mask):
+        return refuse(
+            f"{address} is the network or broadcast address of /{prefix}, not a host"
+        )
     if not 1500 <= request.mtu <= 9216:
         return refuse(f"the mtu must be 1500 to 9216, not {request.mtu}")
     # What the helper finds is the machine's own: the bound node's profile,

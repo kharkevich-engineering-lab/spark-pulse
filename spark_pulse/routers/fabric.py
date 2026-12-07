@@ -293,6 +293,10 @@ async def _apply_through_agent(node_plan: Any, mode: str) -> dict[str, Any]:
     except Exception as exc:  # the agent ran it and it failed — reachable, definite
         base["errors"] = [str(exc)]
         base["applied"] = True
+        # A helper that said no was the path taken (and it is never retried over
+        # sudo), whatever the agent's own result would have called it.
+        if getattr(exc, "error_type", "") == "HelperRefused":
+            base["via"] = "helper"
         return base
 
     ports = {
