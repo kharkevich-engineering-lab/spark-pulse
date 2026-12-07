@@ -479,3 +479,17 @@ def test_the_removable_pieces_are_still_here_until_the_fallback_goes():
 
     assert callable(bootstrap.render_memory_sudoers)
     assert callable(bootstrap._write_memory_sudoers)
+
+
+def test_a_helper_that_never_answered_is_unknown_not_a_failure_or_a_success():
+    result = _compaction(
+        "unknown",
+        dropped=False,
+        compacted=False,
+        detail="helper: no reply in 60s; the write may have happened",
+    )
+    message, meta = compaction.describe("spark-01", result)
+    assert meta["via"] == "unknown"
+    assert "not confirmed" in message and "may have happened" in message
+    assert "not compacted" not in message
+    assert "may or may not" in compaction.could_not_drop_caches(result)

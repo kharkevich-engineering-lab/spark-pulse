@@ -15,11 +15,14 @@ control plane polls with that cursor.
 Load-bearing rules:
 
 * **Stored once, by the source's identity.** Every event carries its source's
-  own name, epoch and position (the helper's epoch and cursor, for the helper)
-  end to end, and rows are unique on ``(node_id, origin, origin_epoch,
-  origin_seq)``. The agent's ``seq`` restarts with the agent; the source's
-  identity does not, so an agent restart that reads the helper's ring again
-  stores nothing twice. The cursor is written in the same transaction as the
+  own name, epoch and position (the helper's epoch and its own position, for
+  the helper) end to end. The agent's ``seq`` restarts with the agent; the
+  source's identity does not, so an agent restart that reads the helper's ring
+  again stores nothing twice. What was seen is remembered as a **high-water
+  mark** per ``(node, origin, origin_epoch)`` (:class:`NodeEventMark`), not
+  inferred from the rows, because retention deletes rows and a deleted row
+  must not let its event back in. A source that gives no position (an older
+  helper) is matched on ``(origin, kind, time, pid)`` after an agent restart. The cursor is written in the same transaction as the
   rows it covers, so polling twice, or a restart between a poll and the next,
   repeats nothing and drops nothing. A write that fails advances nothing: the
   next poll asks for the same events again.
@@ -187,6 +190,26 @@ class NodeEventCursor(Base):
     seq: Mapped[int] = mapped_column(BigInteger, default=0)
 
 
+class NodeEventMark(Base):
+    """The highest source position stored for one source of one node.
+
+    Kept apart from the rows so that trimming the timeline never reopens the
+    door to an event already seen: an agent restart that reads the helper's
+    ring again is skipped at or below this, whether or not its row survives.
+    """
+
+    __tablename__ = "node_event_marks"
+
+    node_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    origin: Mapped[str] = mapped_column(String(32), primary_key=True)
+    origin_epoch: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    max_seq: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
+#: Source epochs remembered per node and origin; older ones are dropped.
+MARK_EPOCHS_KEPT = 8
+
+
 def cursor_of(node_id: str) -> tuple[int, int]:
     """``(boot_epoch, seq)`` this node was last read to; ``(0, 0)`` for none."""
     try:
@@ -262,21 +285,35 @@ def record(node_id: str, answer: Any, owners: dict[str, str] | None = None) -> i
                 db.add(_gap_row(node_id, int(answer.boot_epoch), reason, now))
                 written += 1
             cutoff_ms = int((now - RETENTION_DAYS * 86400) * 1000)
+            # What was seen before this answer, per source and epoch; an event
+            # is skipped against this snapshot, and the marks move after it.
+            seen_before: dict[tuple[str, int], int] = {}
+            advanced: dict[tuple[str, int], int] = {}
             for stamped in answer.events:
                 if same_epoch and stamped.seq <= held_seq:
                     continue  # already stored
-                if (
-                    stamped.source_seq
+                key = (stamped.source, int(stamped.source_epoch))
+                if stamped.source_seq:
+                    if key not in seen_before:
+                        mark = db.get(NodeEventMark, (node_id, *key))
+                        seen_before[key] = int(mark.max_seq) if mark else 0
+                    if int(stamped.source_seq) <= seen_before[key]:
+                        continue  # the same event, read again from its source
+                    advanced[key] = max(advanced.get(key, 0), int(stamped.source_seq))
+                elif (
+                    not same_epoch
                     and db.execute(
                         select(NodeEventRow.id).where(
                             NodeEventRow.node_id == node_id,
                             NodeEventRow.origin == stamped.source,
-                            NodeEventRow.origin_epoch == int(stamped.source_epoch),
-                            NodeEventRow.origin_seq == int(stamped.source_seq),
+                            NodeEventRow.kind == stamped.event.kind,
+                            NodeEventRow.time_unix_ms
+                            == int(stamped.event.time_unix_ms),
+                            NodeEventRow.pid == int(stamped.event.pid),
                         )
                     ).first()
                 ):
-                    continue  # the same event, read again from its source
+                    continue  # a source with no positions, read again
                 if (
                     stamped.event.time_unix_ms
                     and stamped.event.time_unix_ms < cutoff_ms
@@ -292,6 +329,21 @@ def record(node_id: str, answer: Any, owners: dict[str, str] | None = None) -> i
                 row.boot_epoch = int(answer.boot_epoch)
                 db.add(row)
                 written += 1
+            for (origin, epoch), top in advanced.items():
+                mark = db.get(NodeEventMark, (node_id, origin, epoch))
+                if mark is None:
+                    db.add(
+                        NodeEventMark(
+                            node_id=node_id,
+                            origin=origin,
+                            origin_epoch=epoch,
+                            max_seq=top,
+                        )
+                    )
+                else:
+                    mark.max_seq = max(int(mark.max_seq), top)
+            db.flush()
+            _prune_marks(db, node_id, {origin for origin, _ in advanced})
             if cursor is None:
                 cursor = NodeEventCursor(node_id=node_id)
                 db.add(cursor)
@@ -307,6 +359,31 @@ def record(node_id: str, answer: Any, owners: dict[str, str] | None = None) -> i
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("could not apply node event retention for %s: %s", node_id, exc)
     return written
+
+
+def _prune_marks(db: Any, node_id: str, origins: set[str]) -> None:
+    """Keep the :data:`MARK_EPOCHS_KEPT` newest source epochs of each origin."""
+    for origin in origins:
+        epochs = (
+            db.execute(
+                select(NodeEventMark.origin_epoch)
+                .where(
+                    NodeEventMark.node_id == node_id,
+                    NodeEventMark.origin == origin,
+                )
+                .order_by(NodeEventMark.origin_epoch.desc())
+            )
+            .scalars()
+            .all()
+        )
+        for old in epochs[MARK_EPOCHS_KEPT:]:
+            db.execute(
+                delete(NodeEventMark).where(
+                    NodeEventMark.node_id == node_id,
+                    NodeEventMark.origin == origin,
+                    NodeEventMark.origin_epoch == old,
+                )
+            )
 
 
 def trim(node_id: str) -> int:
@@ -367,6 +444,7 @@ def forget(node_id: str) -> int:
     with session_scope() as db:
         result = db.execute(delete(NodeEventRow).where(NodeEventRow.node_id == node_id))
         db.execute(delete(NodeEventCursor).where(NodeEventCursor.node_id == node_id))
+        db.execute(delete(NodeEventMark).where(NodeEventMark.node_id == node_id))
         return int(result.rowcount or 0)
 
 
@@ -457,6 +535,12 @@ def history(
             base = base.where(NodeEventRow.kind == kind)
             counted = counted.where(NodeEventRow.kind == kind)
         total = db.execute(counted).scalar() or 0
+        oldest = db.execute(
+            select(func.min(NodeEventRow.id)).where(
+                NodeEventRow.node_id == node_id,
+                *([NodeEventRow.kind == kind] if kind else []),
+            )
+        ).scalar()
         if before_id is not None:
             base = base.where(NodeEventRow.id < int(before_id))
         rows = (
@@ -476,6 +560,9 @@ def history(
             "node_id": node_id,
             "events": frames,
             "total": int(total),
+            #: The oldest id still held: a reader keeping a list drops what
+            #: is older, because retention removed it.
+            "oldest_id": int(oldest) if oldest is not None else None,
             "limit": capped,
             "next_before_id": rows[-1].id if more and rows else None,
         }
@@ -565,8 +652,13 @@ class EventSampler:
                 with self._lock:
                     if node_id in self._inflight or self._backoff.get(node_id, 0) > now:
                         continue
-                    self._inflight.add(node_id)
+                # Resolved before the node is marked in flight: a record that
+                # cannot be resolved must not leave the node excluded for ever.
                 node = tools.node_stats._node_for(record)
+                with self._lock:
+                    if node_id in self._inflight:
+                        continue
+                    self._inflight.add(node_id)
                 try:
                     started.append(pool.submit(self._ask, node_id, node, resolve))
                 except Exception:

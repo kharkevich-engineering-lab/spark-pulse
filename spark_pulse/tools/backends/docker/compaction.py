@@ -41,6 +41,8 @@ GIB = 1024**3
 VIA_HELPER = "helper"
 VIA_SUDO = "sudo"
 VIA_NONE = "none"
+#: The helper took the request and never answered: the write may have happened.
+VIA_UNKNOWN = "unknown"
 
 #: What an operator does when neither path is there. The helper is the way
 #: forward; the sudo drop-in is what older installs have (kept until #301).
@@ -64,6 +66,8 @@ def could_not_drop_caches(result: Any) -> str | None:
     """
     if getattr(result, "dropped_caches", True):
         return None
+    if via_of(result) == VIA_UNKNOWN:
+        return "the helper did not answer in time, so the page cache may or may not have been dropped"
     detail = (getattr(result, "detail", "") or "").strip()
     if "sudo rule missing" in detail:
         return f"could not drop the page cache: {NO_PATH_REMEDY}"
@@ -121,6 +125,12 @@ def describe(label: str, result: Any) -> tuple[str, dict[str, Any]]:
             f"{label}: memory was not compacted; the spark-pulse service unit "
             "blocks sudo for the agent it runs; reinstall it with "
             "`spark-pulse install` (`--user` for a user service)",
+            meta,
+        )
+    if via_of(result) == VIA_UNKNOWN:
+        return (
+            f"{label}: memory compaction was not confirmed; the helper did not "
+            "answer in time and the write may have happened",
             meta,
         )
     if not result.compacted:

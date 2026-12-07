@@ -245,9 +245,17 @@ pub struct HelperSource {
     paths: Paths,
     cursor: u64,
     epoch: Option<u64>,
+    /// The last loss reported as `(epoch, position)`: a page that keeps saying
+    /// `gap` for the same loss is one record, not one per poll.
+    last_gap: Option<(u64, u64)>,
+    /// The last page said `gap`: a flag that stays up is one loss, reported on
+    /// its rising edge.
+    flag_up: bool,
 }
 
-/// Pages drained per poll, so a flood cannot hold one request for ever.
+/// Pages drained per poll, so a flood cannot hold one request for ever. A
+/// restart's re-read of the new ring from its start has an allowance of its
+/// own: it does not use these up.
 const MAX_PAGES: usize = 5;
 
 impl HelperSource {
@@ -256,7 +264,18 @@ impl HelperSource {
             paths,
             cursor: 0,
             epoch: None,
+            last_gap: None,
+            flag_up: false,
         }
+    }
+
+    /// A gap record for a loss at `position`, unless that loss was reported.
+    fn gap_once(&mut self, epoch: u64, position: u64, reason: &str) -> Option<Sourced> {
+        if self.last_gap == Some((epoch, position)) {
+            return None;
+        }
+        self.last_gap = Some((epoch, position));
+        Some(gap_record(epoch, position, reason))
     }
 
     /// One `PollEvents` to the `serve` unit; `None` when it cannot be reached
@@ -293,7 +312,10 @@ impl Source for HelperSource {
     fn poll(&mut self) -> Batch {
         let mut batch = Batch::default();
         let mut restarted = false;
-        for _ in 0..=MAX_PAGES {
+        let mut pages = 0;
+        // At most MAX_PAGES pages of events, plus the one extra ask a restart
+        // costs (the answer that revealed it is not a page of events).
+        while pages < MAX_PAGES {
             // Unreachable, absent or refused: nothing to report, and the
             // cursor stays where it was.
             let Some(page) = self.ask() else { break };
@@ -306,11 +328,12 @@ impl Source for HelperSource {
                 restarted = true;
                 batch
                     .events
-                    .push(gap_record(page.epoch, 1, REASON_SOURCE_RESTART));
+                    .extend(self.gap_once(page.epoch, 1, REASON_SOURCE_RESTART));
                 self.epoch = Some(page.epoch);
                 self.cursor = 0;
                 continue;
             }
+            pages += 1;
             self.epoch = Some(page.epoch);
             // Each event's position is the helper's own, never inferred from
             // the cursor: a ring that wrapped skips positions. A gap between
@@ -320,12 +343,13 @@ impl Source for HelperSource {
             let first = page.events.first().map(|e| e.seq).filter(|&s| s != 0);
             let wrapped = known == Some(page.epoch)
                 && first.is_some_and(|seq| seq > self.cursor.saturating_add(1));
-            if wrapped || (page.gap && known == Some(page.epoch)) {
-                batch.events.push(gap_record(
-                    page.epoch,
-                    first.unwrap_or(self.cursor + 1),
-                    REASON_OVERFLOW,
-                ));
+            let rising = page.gap && !self.flag_up;
+            self.flag_up = page.gap;
+            if wrapped || (rising && known == Some(page.epoch)) {
+                let position = first.unwrap_or(self.cursor + 1);
+                batch
+                    .events
+                    .extend(self.gap_once(page.epoch, position, REASON_OVERFLOW));
             }
             let full = page.events.len() as u32 >= DEFAULT_PAGE;
             let moved = page.next_cursor != self.cursor;
@@ -726,5 +750,56 @@ mod tests {
         assert_eq!(kinds_of(&second), vec!["gap", "c"]);
         assert_eq!(reason_of(&second.events[0]), "overflow");
         assert_eq!(second.events[0].source_seq, 43);
+    }
+
+    #[test]
+    fn a_persistent_gap_flag_at_the_same_position_is_one_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        let mut flagged = page_at(5, 12, &[(12, "x")]);
+        flagged.gap = true;
+        let again = || {
+            let mut p = page_at(5, 12, &[]);
+            p.gap = true;
+            p
+        };
+        serve(
+            &paths.serve,
+            vec![page_at(5, 1, &[(1, "a")]), flagged, again(), again()],
+        );
+        let hub = helper_hub(paths, 7);
+        let first = hub.poll(&ask(0, 7));
+        let second = hub.poll(&ask(first.next_seq, 7));
+        assert_eq!(kinds_of(&second), vec!["gap", "x"]);
+        let third = hub.poll(&ask(second.next_seq, 7));
+        assert!(
+            kinds_of(&third).is_empty(),
+            "the same loss is not reported twice"
+        );
+    }
+
+    #[test]
+    fn a_restart_does_not_use_up_the_allowance_of_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        let mut replies = vec![page(1, 1, &["a"]), page_at(2, 9, &[(9, "skipped")])];
+        // The new ring read from its start, every page full, until the cap.
+        let full = |n: u64| {
+            let events: Vec<(u64, String)> = (0..DEFAULT_PAGE as u64)
+                .map(|i| (n * 1000 + i + 1, "e".to_string()))
+                .collect();
+            let refs: Vec<(u64, &str)> = events.iter().map(|(s, k)| (*s, k.as_str())).collect();
+            page_at(2, n * 1000 + DEFAULT_PAGE as u64, &refs)
+        };
+        for n in 0..MAX_PAGES as u64 {
+            replies.push(full(n));
+        }
+        let seen = serve(&paths.serve, replies);
+        let hub = helper_hub(paths, 7);
+        hub.poll(&ask(0, 7));
+        hub.poll(&ask(1, 7));
+        // Two asks for the first poll's single page... then the restart's ask
+        // and MAX_PAGES pages of the new ring.
+        assert_eq!(seen.lock().unwrap().len(), 1 + 1 + MAX_PAGES);
     }
 }

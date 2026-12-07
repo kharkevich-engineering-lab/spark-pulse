@@ -37,6 +37,8 @@ const TEE: &str = "/usr/bin/tee";
 pub const VIA_HELPER: &str = "helper";
 pub const VIA_SUDO: &str = "sudo";
 pub const VIA_NONE: &str = "none";
+/// The helper took the request and never answered: it may have written.
+pub const VIA_UNKNOWN: &str = "unknown";
 
 /// Compaction walks every zone and can take seconds on a node holding 100 GiB.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -117,12 +119,26 @@ fn helper_running(paths: &Paths) -> bool {
 /// What the helper's `WriteKernelKnobs` came to.
 enum ViaHelper {
     Written(hp::KnobsWritten),
-    /// The unit answered and said no, or went quiet after taking the request.
-    /// Not a reason to try another path: the helper is the authority when it
-    /// is running, and a timeout means the write may have happened.
+    /// The unit answered and said no. Not a reason to try another path: the
+    /// helper is the authority when it is running.
     Said(String),
+    /// The unit took the request and went quiet: the write may have happened,
+    /// so nothing is claimed either way.
+    Silent(String),
     /// The unit could not be reached: nothing was done, so sudo may be tried.
     Unavailable,
+}
+
+impl ViaHelper {
+    /// A request that did not come back with a reply: written and unanswered
+    /// is unknown, not written and not failed; anything else never reached it.
+    fn from_error(error: &super::OpError) -> Self {
+        if error.kind == helper::TIMEOUT {
+            ViaHelper::Silent(format!("helper: {}", error.message))
+        } else {
+            ViaHelper::Unavailable
+        }
+    }
 }
 
 fn write_via_helper(paths: &Paths, drop_caches: u32, compact_memory: bool) -> ViaHelper {
@@ -142,10 +158,7 @@ fn write_via_helper(paths: &Paths, drop_caches: u32, compact_memory: bool) -> Vi
     };
     let answer = match helper::invoke(paths, &invoke) {
         Ok(answer) => answer,
-        Err(error) if error.kind == helper::TIMEOUT => {
-            return ViaHelper::Said(format!("helper: {}", error.message))
-        }
-        Err(_) => return ViaHelper::Unavailable,
+        Err(error) => return ViaHelper::from_error(&error),
     };
     match hp::HelperReply::decode(answer.reply.as_slice()) {
         Ok(hp::HelperReply {
@@ -220,6 +233,16 @@ fn compact_with(
                     // It answered no, or went quiet: nothing is known to have
                     // been written, and the detail says why.
                     via: VIA_NONE.to_string(),
+                };
+            }
+            ViaHelper::Silent(detail) => {
+                return MemoryCompaction {
+                    before,
+                    after: read_buddy(),
+                    dropped_caches: false,
+                    compacted: false,
+                    detail: format!("{detail}; the write may have happened"),
+                    via: VIA_UNKNOWN.to_string(),
                 };
             }
             // Raced to stopped between the Hello and the request.
@@ -521,5 +544,19 @@ mod tests {
         let (_dir, paths) = scratch();
         let result = compact_with(&asked(false, true), &paths, &|_, _| Write::Done);
         assert_eq!(result.via, "");
+    }
+
+    #[test]
+    fn a_helper_that_timed_out_may_have_written_and_is_neither_none_nor_false() {
+        let timed_out = super::super::OpError::new(helper::TIMEOUT, "no reply in 60s");
+        match ViaHelper::from_error(&timed_out) {
+            ViaHelper::Silent(detail) => assert!(detail.contains("no reply"), "{detail}"),
+            _ => panic!("a timeout is silence"),
+        }
+        let refused = super::super::OpError::new(helper::UNAVAILABLE, "ABSENT: no socket");
+        assert!(matches!(
+            ViaHelper::from_error(&refused),
+            ViaHelper::Unavailable
+        ));
     }
 }

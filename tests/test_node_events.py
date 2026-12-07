@@ -658,3 +658,89 @@ def test_a_failing_attribution_leaves_the_read_intact():
 
     shown = node_events.history("n1", owners_of=boom)
     assert shown["events"][0]["run_id"] == ""
+
+
+# ── Third review: in-flight, retention, positionless sources ─────────────────
+
+
+def test_a_node_whose_record_failed_to_resolve_is_polled_on_the_next_sweep(monkeypatch):
+    sampler = node_events.EventSampler()
+    records = tools.node_stats._registry_nodes()
+    node_id = records[0].id
+    real = tools.node_stats._node_for
+    calls = {"n": 0}
+
+    def flaky(record):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("cannot resolve")
+        return real(record)
+
+    monkeypatch.setattr(tools.node_stats, "_node_for", flaky)
+    sampler.poll_once()
+    assert node_id not in sampler._inflight, "a failed resolve leaves nothing in flight"
+    service = tools.node_service.NodeServices()(real(records[0]))
+    service.emit_host_event("gpu.xid")
+    sampler.poll_once()
+    assert node_events.history(node_id)["total"] == 1
+
+
+def _wrapped(epoch: int, positions=(4, 7, 9)):
+    answer = pb.HostEvents(next_seq=len(positions), boot_epoch=epoch)
+    for i, source_seq in enumerate(positions, start=1):
+        stamped = answer.events.add(
+            seq=i, source="helper", source_epoch=5, source_seq=source_seq
+        )
+        stamped.event.CopyFrom(
+            helper_pb2.HostEvent(
+                kind=f"k{source_seq}", source="helper", time_unix_ms=BASE_MS
+            )
+        )
+    return answer
+
+
+def test_trimming_does_not_let_a_re_read_event_back_in(monkeypatch):
+    monkeypatch.setattr(node_events, "MAX_PER_NODE", 2)
+    node_events.record("n1", _wrapped(7))
+    assert node_events.history("n1")["total"] == 2, "the oldest row was trimmed"
+    # An agent restart reads the helper's ring again, from the start.
+    node_events.record("n1", _wrapped(8))
+    kinds = sorted(
+        e["kind"] for e in node_events.history("n1")["events"] if not e["gap"]
+    )
+    assert "k4" not in kinds, "k4 was trimmed and stayed out"
+    assert kinds.count("k9") == 1 and kinds.count("k7") <= 1
+
+
+def test_marks_survive_a_forgotten_row_and_go_with_the_node():
+    node_events.record("n1", _wrapped(7))
+    with node_events.session_scope() as db:
+        db.query(node_events.NodeEventRow).delete()
+    assert node_events.record("n1", _wrapped(8)) == 1  # only the agent_restart gap
+    node_events.forget("n1")
+    assert node_events.record("n1", _wrapped(7)) == 3
+
+
+def test_a_source_without_positions_is_matched_on_content_after_a_restart():
+    def positionless(epoch):
+        answer = pb.HostEvents(next_seq=1, boot_epoch=epoch)
+        stamped = answer.events.add(seq=1, source="legacy")
+        stamped.event.CopyFrom(
+            helper_pb2.HostEvent(
+                kind="gpu.xid", source="legacy", time_unix_ms=BASE_MS, pid=42
+            )
+        )
+        return answer
+
+    node_events.record("n1", positionless(7))
+    node_events.record("n1", positionless(8))
+    real = [e for e in node_events.history("n1")["events"] if not e["gap"]]
+    assert len(real) == 1
+
+
+def test_the_read_says_the_oldest_id_still_held(monkeypatch):
+    monkeypatch.setattr(node_events, "MAX_PER_NODE", 2)
+    node_events.record("n1", _wrapped(7))
+    shown = node_events.history("n1")
+    assert shown["oldest_id"] == min(e["id"] for e in shown["events"])
+    assert node_events.history("none")["oldest_id"] is None

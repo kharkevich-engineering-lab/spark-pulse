@@ -294,6 +294,9 @@ export interface NodeEventsWindow {
   events: NodeEvent[];
   total: number;
   limit: number;
+  /** The oldest id the server still holds; a list kept by a reader drops
+   *  anything older, because retention removed it. */
+  oldest_id: number | null;
   /** Send as `before_id` for the next (older) page; `null` on the last. */
   next_before_id: number | null;
   /** `null` until the control plane has asked once. */

@@ -20,7 +20,11 @@ const COLUMNS = 4;
 
 /** The process and any extra detail, as one short line. */
 export function eventDetail(e: NodeEvent): string {
-  const who = e.comm ? `${e.comm}${e.pid ? ` (${e.pid})` : ""}` : e.pid ? String(e.pid) : "";
+  const who = e.comm
+    ? `${e.comm}${e.pid ? ` (${e.pid})` : ""}`
+    : e.pid
+      ? String(e.pid)
+      : "";
   const extra = Object.entries(e.detail ?? {})
     .map(([k, v]) => `${k}=${v}`)
     .join(" ");
@@ -31,7 +35,11 @@ export function eventDetail(e: NodeEvent): string {
  *  not know (an older or newer control plane). */
 export function gapText(e: NodeEvent, t: (key: string) => string): string {
   const reason = e.detail?.reason;
-  if (reason === "overflow" || reason === "source_restart" || reason === "agent_restart") {
+  if (
+    reason === "overflow" ||
+    reason === "source_restart" ||
+    reason === "agent_restart"
+  ) {
     return t(`nodeEvents.gap_${reason}`);
   }
   return t("nodeEvents.gap");
@@ -43,11 +51,24 @@ export function whenOf(e: NodeEvent): string {
 
 /** Merge rows into the held list by id, newest first. A row already held is
  *  replaced (its run may have been resolved since), never duplicated. */
-export function mergeEvents(held: NodeEvent[], incoming: NodeEvent[]): NodeEvent[] {
+export function mergeEvents(
+  held: NodeEvent[],
+  incoming: NodeEvent[],
+): NodeEvent[] {
   const byId = new Map<number, NodeEvent>();
   for (const e of held) byId.set(e.id, e);
   for (const e of incoming) byId.set(e.id, e);
   return [...byId.values()].sort((x, y) => y.id - x.id);
+}
+
+/** Drop rows older than the oldest id the server still holds: retention
+ *  removed them there, and a list that kept them would show what is gone.
+ *  `null` is a server holding none. */
+export function dropRetired(
+  rows: NodeEvent[],
+  oldestId: number | null,
+): NodeEvent[] {
+  return oldestId === null ? [] : rows.filter((e) => e.id >= oldestId);
 }
 
 /** Pages one poll follows to reach what it already holds, so a burst between
@@ -79,23 +100,34 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
       const newest = held.current.length ? held.current[0].id : 0;
       const first = !started.current;
       const catchUp = async () => {
-        let page = await fetchNodeEvents(nodeId, { limit: PAGE });
+        const newestPage = await fetchNodeEvents(nodeId, { limit: PAGE });
         if (!current()) return;
+        let page = newestPage;
         let rows = page.events;
         // A full page of rows newer than anything held means more arrived
         // than one page carries: follow the cursor down to what is held.
         let hops = 0;
         const gapBelow = () =>
-          page.next_before_id !== null && rows.length > 0 && rows[rows.length - 1].id > newest;
+          page.next_before_id !== null &&
+          rows.length > 0 &&
+          rows[rows.length - 1].id > newest;
         while (!first && gapBelow() && hops < CATCH_UP_PAGES) {
           hops += 1;
-          page = await fetchNodeEvents(nodeId, { limit: PAGE, before_id: page.next_before_id as number });
+          page = await fetchNodeEvents(nodeId, {
+            limit: PAGE,
+            before_id: page.next_before_id as number,
+          });
           if (!current()) return;
           rows = [...rows, ...page.events];
         }
-        held.current = mergeEvents(held.current, rows);
+        // The standing of the node is the newest page's, not the last page
+        // a catch-up reached; and what retention removed is dropped.
+        held.current = dropRetired(
+          mergeEvents(held.current, rows),
+          newestPage.oldest_id,
+        );
         setEvents(held.current);
-        setMeta(page);
+        setMeta(newestPage);
         if (first) {
           started.current = true;
           setCursor(page.next_before_id);
@@ -141,7 +173,9 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
       <>
         <ErrorLine>{error}</ErrorLine>
         {!error && (
-          <p className="text-[12.5px] text-muted">{loading ? t("nodeEvents.reading") : t("nodeEvents.none")}</p>
+          <p className="text-[12.5px] text-muted">
+            {loading ? t("nodeEvents.reading") : t("nodeEvents.none")}
+          </p>
         )}
       </>
     );
@@ -163,7 +197,8 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
         setCursor(w.next_before_id);
       })
       .catch((e: unknown) => {
-        if (generation.current === gen) setError(e instanceof Error ? e.message : String(e));
+        if (generation.current === gen)
+          setError(e instanceof Error ? e.message : String(e));
       })
       .finally(() => {
         if (generation.current === gen) setMore(false);
@@ -178,13 +213,18 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
           data-testid="node-events-unreachable"
           className="rounded-md border border-dashed border-border p-3 text-xs text-text-muted"
         >
-          <p className="font-medium text-text">{t("nodeEvents.notReachable")}</p>
+          <p className="font-medium text-text">
+            {t("nodeEvents.notReachable")}
+          </p>
           {win.detail && <p>{win.detail}</p>}
           {events.length > 0 && <p>{t("nodeEvents.storedBefore")}</p>}
         </div>
       )}
       {failed && (
-        <p data-testid="node-events-store-failed" className="text-[12.5px] text-danger">
+        <p
+          data-testid="node-events-store-failed"
+          className="text-[12.5px] text-danger"
+        >
           {t("nodeEvents.storeFailed")}
         </p>
       )}
@@ -207,7 +247,11 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
             )}
             {events.map((e) =>
               e.gap ? (
-                <Tr key={e.id} data-testid="node-event-gap" className="bg-warning/10">
+                <Tr
+                  key={e.id}
+                  data-testid="node-event-gap"
+                  className="bg-warning/10"
+                >
                   <Td muted className="whitespace-nowrap">
                     {whenOf(e)}
                   </Td>
@@ -225,7 +269,10 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
                   </Td>
                   <Td mono>
                     {e.run_id ? (
-                      <Link to={`/jobs/${encodeURIComponent(e.run_id)}`} className="hover:text-blue2">
+                      <Link
+                        to={`/jobs/${encodeURIComponent(e.run_id)}`}
+                        className="hover:text-blue2"
+                      >
                         {e.container_id.slice(0, 12) || e.run_id}
                       </Link>
                     ) : (
