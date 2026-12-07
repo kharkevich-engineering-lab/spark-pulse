@@ -60,6 +60,7 @@ from urllib.parse import urlparse
 from sqlalchemy import (
     BigInteger,
     Float,
+    Integer,
     String,
     case,
     cast,
@@ -86,6 +87,7 @@ __all__ = [
     "LeaseHeldElsewhere",
     "Leadership",
     "NotLeader",
+    "WriteContended",
     "current",
     "fence",
     "install",
@@ -172,6 +174,9 @@ class ControlLease(Base):
     url: Mapped[str] = mapped_column(String(512), default="")
     term: Mapped[int] = mapped_column(BigInteger, default=0)
     expires_at: Mapped[float] = mapped_column(Float, default=0.0)
+    #: The holder's agent session port, so a standby can name the leader's
+    #: agent address (its own port is not the leader's).
+    agent_port: Mapped[int] = mapped_column(Integer, default=0)
 
 
 _T = ControlLease.__table__
@@ -255,6 +260,7 @@ class _Attempt:
     term: int = 0
     holder: str = ""
     url: str = ""
+    agent_port: int = 0
 
 
 # ── The lease ────────────────────────────────────────────────────────────────
@@ -311,6 +317,7 @@ class Leadership:
         self._renewed_at = float("-inf")
         self._floor = 0
         self._observed = _Attempt(False)
+        self._agent_port = 0
         self._retry_at = float("-inf")
         self._logged_terms: set[int] = set()
         self._stop = threading.Event()
@@ -361,6 +368,32 @@ class Leadership:
 
     def role(self) -> str:
         return "leader" if self.is_leader() else "standby"
+
+    def holds(self) -> bool:
+        """Whether this process holds the lease row (not whether it is ready)."""
+        with self._lock:
+            return self._holds
+
+    def set_agent_port(self, port: int) -> None:
+        """Publish this process's agent session port with the lease row.
+
+        Known only once the agent server has bound, which in HA is after the
+        lease was taken: the row is updated now (best effort) and every later
+        renewal carries it, so a standby's ``NotLeader`` names the leader's
+        own port rather than the standby's.
+        """
+        self._agent_port = int(port)
+        if not self.holds():
+            return
+        try:
+            with db.session_scope() as session:
+                session.execute(
+                    update(_T)
+                    .where(_T.c.name == self.name, _T.c.holder == self.holder)
+                    .values(agent_port=self._agent_port)
+                )
+        except Exception as exc:  # the next renewal carries it
+            logger.debug("could not publish the agent port yet: %s", exc)
 
     def leader_hint(self) -> dict:
         """Who leads, as far as this process knows (never read from the database)."""
@@ -438,6 +471,7 @@ class Leadership:
                     )
                     .values(
                         url=self.url,
+                        agent_port=self._agent_port,
                         expires_at=now + self.ttl,
                         term=case(
                             (floor > _T.c.term, floor + 1),
@@ -452,6 +486,7 @@ class Leadership:
                         .values(
                             holder=self.holder,
                             url=self.url,
+                            agent_port=self._agent_port,
                             expires_at=now + self.ttl,
                             term=case((floor > _T.c.term, floor), else_=_T.c.term) + 1,
                         )
@@ -466,12 +501,13 @@ class Leadership:
                                     name=self.name,
                                     holder=self.holder,
                                     url=self.url,
+                                    agent_port=self._agent_port,
                                     term=self._floor + 1,
                                     expires_at=now + self.ttl,
                                 )
                             )
                 row = session.execute(
-                    select(_T.c.holder, _T.c.url, _T.c.term).where(
+                    select(_T.c.holder, _T.c.url, _T.c.term, _T.c.agent_port).where(
                         _T.c.name == self.name
                     )
                 ).first()
@@ -480,9 +516,10 @@ class Leadership:
             return self._read_only()
         if row is None:
             return _Attempt(False)
+        port = int(row.agent_port or 0)
         if row.holder == self.holder:
-            return _Attempt(True, int(row.term), row.holder, row.url)
-        return _Attempt(False, int(row.term), row.holder, row.url)
+            return _Attempt(True, int(row.term), row.holder, row.url, port)
+        return _Attempt(False, int(row.term), row.holder, row.url, port)
 
     def _attempt_retrying(self) -> _Attempt:
         """:meth:`_attempt`, retried at once when the database *answered* that
@@ -502,11 +539,19 @@ class Leadership:
     def _read_only(self) -> _Attempt:
         with db.session_scope() as session:
             row = session.execute(
-                select(_T.c.holder, _T.c.url, _T.c.term).where(_T.c.name == self.name)
+                select(_T.c.holder, _T.c.url, _T.c.term, _T.c.agent_port).where(
+                    _T.c.name == self.name
+                )
             ).first()
         if row is None:
             return _Attempt(False)
-        return _Attempt(row.holder == self.holder, int(row.term), row.holder, row.url)
+        return _Attempt(
+            row.holder == self.holder,
+            int(row.term),
+            row.holder,
+            row.url,
+            int(row.agent_port or 0),
+        )
 
     def _release_row(self) -> None:
         with db.session_scope() as session:
@@ -685,6 +730,8 @@ class Leadership:
                 return  # lost the lease between steps: do the rest for nobody
             try:
                 step()
+            except WriteContended as exc:
+                logger.debug("an on-acquire settle step met a busy lease row: %s", exc)
             except Exception as exc:
                 logger.warning("an on-acquire settle step failed: %s", exc)
         started: list[str] = []
@@ -819,6 +866,9 @@ class Leadership:
             self._thread.start()
 
     def _start_unleased(self) -> None:
+        """Run without a lease. Every loop runs here, whoever else is on this
+        database: a simulation process beside a dev server, on purpose. There
+        is no renew thread and no promotion; this is not a leader election."""
         with self._lock:
             self._holds = True
             self._term = 0
@@ -826,7 +876,20 @@ class Leadership:
             self._ready = True
             self._gain_generation += 1
             generation = self._gain_generation
-        self._settle_and_start(generation)
+        if self._runtime_started.is_set():
+            self._settle_and_start(generation)
+            return
+
+        def after_runtime() -> None:
+            while not self._runtime_started.wait(0.2):
+                if not self._current(generation):
+                    return
+            self._settle_and_start(generation)
+
+        self._gain_thread = threading.Thread(
+            target=after_runtime, name="unleased-start", daemon=True
+        )
+        self._gain_thread.start()
 
     def _tick_or_raise(self) -> None:
         self.tick()
@@ -982,7 +1045,9 @@ class Leadership:
             seen = self._observed
             port = session_port()
             host = urlparse(seen.url).hostname if seen.url else ""
-            leader = f"{host}:{port}" if host and port else ""
+            # The leader's own port, as it published it; unknown (0) names no
+            # leader rather than guessing this replica's port.
+            leader = f"{host}:{seen.agent_port}" if host and seen.agent_port else ""
             own = urlparse(self.url).hostname if self.url else ""
             endpoints = tuple(
                 dict.fromkeys(

@@ -273,6 +273,9 @@ class AgentHub:
         Raises ``TermFloorRefused`` for a floor above the cap or a node that
         already raised the term; the term is then unchanged.
         """
+        # The lock guards the epoch, never the database call: the lease's
+        # fenced writers can hold the hub's lock's counterpart (the lease row)
+        # while this waits on it. Read, release, ask, then apply monotonically.
         with self._term_lock:
             if floor <= self.epoch:
                 return self.epoch
@@ -281,12 +284,15 @@ class AgentHub:
                     f"node {node_id} has already raised this control plane's "
                     "term once since it started"
                 )
-            if self._term_source is not None:
-                # A refusal (a standby holds no term) leaves the epoch and the
-                # per-node raise record exactly as they were.
-                self.epoch = max(self.epoch, self._term_source(floor))
-            else:
-                self.epoch = control_state.next_term(floor, base=self.epoch)
+            base = self.epoch
+        # A refusal (a standby holds no term) leaves the epoch and the
+        # per-node raise record exactly as they were.
+        if self._term_source is not None:
+            new = self._term_source(floor)
+        else:
+            new = control_state.next_term(floor, base=base)
+        with self._term_lock:
+            self.epoch = max(self.epoch, new)
             if node_id:
                 self._term_raisers.add(node_id)
                 self.term_write_failures.discard(node_id)

@@ -190,7 +190,7 @@ def _may_import() -> bool:
     from spark_pulse.tools import leadership
 
     lease = leadership.current()
-    return lease is None or not lease.ha or lease._holds
+    return lease is None or not lease.ha or lease.holds()
 
 
 def _migrate_from_json() -> None:

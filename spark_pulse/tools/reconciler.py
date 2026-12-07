@@ -33,6 +33,7 @@ import threading
 from typing import Any, Callable
 
 from spark_pulse import tools
+from spark_pulse.tools import leadership
 from spark_pulse.tools.events import EventType
 
 logger = logging.getLogger(__name__)
@@ -174,6 +175,10 @@ class Reconciler:
         while not self._stop.is_set():
             try:
                 self.sweep()
+            except leadership.WriteContended as exc:
+                # A write yielded to the lease's renewal: not a failure, the
+                # next sweep does it again.
+                logger.debug("a sweep met a busy lease row: %s", exc)
             except Exception as exc:  # pragma: no cover — the loop must not die
                 logger.warning("Reconciliation sweep failed: %s", exc)
             self._wake.wait(self._interval)

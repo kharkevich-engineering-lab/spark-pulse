@@ -418,15 +418,33 @@ def test_an_earlier_incarnation_in_this_process_is_not_a_live_holder():
 
 def test_a_standby_names_the_leader_and_a_leader_names_nobody():
     a, b = lease("a:1:aa"), lease("b:2:bb", url="https://b.example")
+    a.set_agent_port(9001)  # the leader's own agent port, not the standby's
     a.tick()
     b.tick()
     check_b = b.leader_check(lambda: 7443)
     info = check_b()
     assert info is not None
-    assert info.leader == "a.example:7443"
+    assert info.leader == "a.example:9001"
     assert "b.example:7443" in info.endpoints
     assert info.term == 1
-    assert a.leader_check(lambda: 7443)() is None
+    assert a.leader_check(lambda: 9001)() is None
+
+
+def test_a_leader_whose_port_is_unknown_is_named_without_a_guess():
+    a, b = lease("a:1:aa"), lease("b:2:bb", url="https://b.example")
+    a.tick()
+    b.tick()
+    info = b.leader_check(lambda: 7443)()
+    assert info is not None and info.leader == ""
+
+
+def test_the_agent_port_is_published_after_the_lease_is_held():
+    a = lease("a:1:aa")
+    a.tick()
+    a.set_agent_port(9100)
+    assert row().agent_port == 9100
+    a.tick()  # renewals carry it
+    assert row().agent_port == 9100
 
 
 def test_an_unknown_leader_is_a_standby_with_no_hint():
@@ -1093,3 +1111,54 @@ def test_a_regain_does_not_run_settle_on_the_lease_thread():
 def test_the_default_gain_is_always_in_the_background():
     a = Leadership(holder="a:1:aa", ha=False)
     assert a._background_gain is True
+
+
+# ── Review round 7 ───────────────────────────────────────────────────────────
+
+
+def test_holds_is_public_and_tracks_the_lease():
+    a = lease("a:1:aa")
+    assert not a.holds()
+    a.tick()
+    assert a.holds()
+
+
+def test_write_contended_is_not_a_deposition(held_lease, monkeypatch):
+    """A busy lease row fails that write only; the lease is still held."""
+
+    def busy(session):
+        raise leadership.WriteContended("busy")
+
+    monkeypatch.setattr(held_lease, "check_write", busy)
+    with pytest.raises(leadership.WriteContended):
+        deployment_records.save([dict(RECORD)])
+    assert held_lease.holds()
+
+
+def test_the_hub_raises_the_term_without_holding_its_lock():
+    from spark_pulse.agent.hub import AgentHub
+
+    seen: dict = {}
+
+    def source(floor):
+        seen["locked"] = hub._term_lock.locked()
+        return floor + 1
+
+    hub = AgentHub(cluster_id="c", epoch=1, term_source=source)
+    assert hub.raise_term(5, "n1") == 6
+    assert seen["locked"] is False
+    assert hub.epoch == 6
+    hub.set_epoch(3)  # monotonic
+    assert hub.epoch == 6
+
+
+def test_a_refused_raise_leaves_the_hub_unchanged():
+    from spark_pulse.agent.hub import AgentHub
+
+    def refuse(floor):
+        raise NotLeader("standby")
+
+    hub = AgentHub(cluster_id="c", epoch=1, term_source=refuse)
+    with pytest.raises(NotLeader):
+        hub.raise_term(5, "n1")
+    assert hub.epoch == 1 and hub._term_raisers == set()

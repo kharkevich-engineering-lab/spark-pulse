@@ -155,12 +155,13 @@ def test_a_standby_sends_not_leader_with_a_hint(counted, ha):
     holder = leadership.Leadership(
         holder="leader:1:aa", url="https://a.example", ha=True, background_gain=False
     )
+    holder.set_agent_port(9001)
     holder.tick()
     with TestClient(create_app()) as client:
         runtime = client.app.state.control_plane
         info = runtime.server.leader_check()
         assert info is not None
-        assert info.leader.startswith("a.example:")
+        assert info.leader == "a.example:9001"
         assert info.term == 1
 
 
@@ -503,3 +504,69 @@ def test_a_second_process_is_refused_before_it_touches_the_registry(
         with TestClient(create_app()):
             pass
     assert touched == []
+
+
+def test_a_single_process_recovers_only_after_the_runtime_is_up(monkeypatch):
+    """The recovery pass asks nodes through the hub: the runtime comes first."""
+    from spark_pulse.agent import runtime as agent_runtime
+
+    seen: list[bool] = []
+
+    def recovery():
+        seen.append(agent_runtime.current() is not None)
+        return []
+
+    monkeypatch.setattr(tools.deploy_dispatch, "list_deployments", recovery)
+    monkeypatch.setattr(tools.scheduled_deploys, "reconcile", lambda: None)
+    with TestClient(create_app()):
+        lease = leadership.current()
+        lease.wait_prepared(5)
+        for _ in range(100):
+            if seen:
+                break
+            time.sleep(0.05)
+    assert seen and all(seen)
+
+
+def test_a_failed_ha_acquire_releases_and_uninstalls(ha, monkeypatch):
+    from spark_pulse import app as app_module
+
+    async def boom(lease):
+        raise RuntimeError("acquire failed")
+
+    monkeypatch.setattr(app_module, "_acquire_before_runtime", boom)
+    with pytest.raises(RuntimeError):
+        with TestClient(create_app()):
+            pass
+    assert leadership.current() is None
+
+
+def test_write_contended_maps_to_503_with_retry_after(ha):
+    import asyncio
+
+    with TestClient(create_app()) as client:
+        handler = client.app.exception_handlers[leadership.WriteContended]
+        response = asyncio.run(handler(None, leadership.WriteContended("busy")))
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "1"
+
+
+def test_the_reconciler_survives_a_busy_lease_row(monkeypatch):
+    reconciler = tools.reconciler.Reconciler(interval=0.05)
+    calls: list[int] = []
+
+    def sweep():
+        calls.append(1)
+        if len(calls) == 1:
+            raise leadership.WriteContended("busy")
+
+    monkeypatch.setattr(reconciler, "sweep", sweep)
+    reconciler.start()
+    try:
+        for _ in range(100):
+            if len(calls) >= 2:
+                break
+            time.sleep(0.05)
+    finally:
+        reconciler.stop()
+    assert len(calls) >= 2

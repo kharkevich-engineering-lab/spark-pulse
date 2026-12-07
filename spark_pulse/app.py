@@ -359,6 +359,9 @@ async def lifespan(app: FastAPI):
     leadership.install(lease)
     _register_leader_loops()
     if not lease.ha:
+        # Taken now, but no recovery, reconcile or loop until the runtime is up
+        # (runtime_started below): they ask nodes through the hub.
+        lease.hold_for_runtime()
         try:
             await asyncio.to_thread(
                 lease.start,
@@ -441,7 +444,15 @@ async def lifespan(app: FastAPI):
         # enrolment ledger and the CA. After an upgrade the winner migrates
         # first; a replica on an older schema waits without touching a store
         # the new code cannot yet read.
-        await _acquire_before_runtime(lease)
+        try:
+            await _acquire_before_runtime(lease)
+        except BaseException as e:
+            print(f"FATAL: {e}")
+            try:
+                await asyncio.to_thread(lease.stop)
+            finally:
+                leadership.uninstall(lease)
+            raise
     try:
         app.state.control_plane = await agent_runtime.start_runtime(
             leadership=lease,
@@ -623,6 +634,15 @@ def create_app() -> FastAPI:
     @app.exception_handler(leadership.NotLeader)
     async def not_leader_handler(request: Request, exc: leadership.NotLeader):
         return _not_leader_response(exc)
+
+    @app.exception_handler(leadership.WriteContended)
+    async def write_contended_handler(request: Request, exc: leadership.WriteContended):
+        # Contention on the lease row, not a verdict on leadership: retry.
+        return JSONResponse(
+            {"detail": str(exc)},
+            status_code=503,
+            headers={"Retry-After": "1"},
+        )
 
     # Health check
     @app.get("/health")

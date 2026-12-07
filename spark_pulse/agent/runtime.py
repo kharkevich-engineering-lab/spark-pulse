@@ -260,6 +260,8 @@ async def start_runtime(
     if leader_check is not None:
         holder["server"] = server
     await server.start()
+    if leadership is not None and leadership.ha:
+        leadership.set_agent_port(server.session_port)
     logger.info("listener certificate issued for %s", ", ".join(server.names))
     runtime = ControlPlaneRuntime(server, asyncio.get_running_loop())
     if install:

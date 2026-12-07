@@ -424,6 +424,21 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
                         raised,
                     )
             except (RuntimeError, SQLAlchemyError, TimeoutError) as exc:
+                from spark_pulse.tools.leadership import NotLeader
+
+                if isinstance(exc, NotLeader):
+                    # The lease moved while this agent was being served: tell
+                    # it who leads now, as a standby would.
+                    standby = await leader_info(self.leader_check, context)
+                    if standby is not None:
+                        yield pb.ControlMessage(
+                            not_leader=pb.NotLeader(
+                                leader=standby.leader,
+                                endpoints=list(standby.endpoints),
+                                term=standby.term,
+                            )
+                        )
+                        return
                 # The term could not be written down. Not a verdict on the
                 # node: say so once per node (a damaged term row is logged,
                 # throttled, where it is read) and let it retry.
