@@ -604,3 +604,103 @@ def test_a_failing_step_is_not_stamped(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         db.migrate()
     assert db.schema_status()[0] == stored
+
+
+def _unversion(tmp_path):
+    _version(tmp_path)
+    with db.session_scope() as s:
+        s.query(db.Meta).filter_by(key="schema_version").delete()
+    db.configure(f"sqlite:///{tmp_path / 'v.db'}")
+
+
+def test_an_unversioned_existing_schema_runs_pending_steps(tmp_path, monkeypatch):
+    _unversion(tmp_path)
+    calls = []
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
+    monkeypatch.setattr(db, "MIGRATIONS", {2: lambda c: calls.append(2)})
+    assert db.schema_status() == (2, 2)
+    assert calls == [2]
+
+
+def test_a_fresh_database_skips_steps_when_stamped_current(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
+    monkeypatch.setattr(db, "MIGRATIONS", {2: lambda c: calls.append(2)})
+    db.configure(f"sqlite:///{tmp_path / 'f.db'}")
+    assert db.schema_status() == (2, 2)
+    assert calls == []
+
+
+def test_a_corrupt_version_raises_a_clear_error(tmp_path):
+    _version(tmp_path)
+    with db.session_scope() as s:
+        s.get(db.Meta, "schema_version").value = "banana"
+    db.configure(f"sqlite:///{tmp_path / 'v.db'}")
+    with pytest.raises(db.SchemaVersionInvalid, match="banana"):
+        db.engine()
+
+
+def test_a_missing_step_is_refused(monkeypatch):
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 3)
+    monkeypatch.setattr(db, "MIGRATIONS", {3: lambda c: None})
+    with pytest.raises(db.MigrationsInvalid):
+        db._validate_migrations()
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
+    monkeypatch.setattr(db, "MIGRATIONS", {2: lambda c: None, 3: lambda c: None})
+    with pytest.raises(db.MigrationsInvalid):
+        db._validate_migrations()
+
+
+def test_the_shipped_migrations_are_valid():
+    db._validate_migrations()
+
+
+def test_a_lost_race_does_not_double_apply(tmp_path, monkeypatch):
+    _version(tmp_path)
+    calls = []
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
+    monkeypatch.setattr(db, "MIGRATIONS", {2: lambda c: calls.append(1)})
+    # another instance has already moved the database to 2
+    with db.session_scope() as s:
+        s.get(db.Meta, "schema_version").value = "2"
+    real = db._stored_version
+    reads = []
+
+    def stale_first(conn):
+        reads.append(1)
+        return 1 if len(reads) == 1 else real(conn)
+
+    monkeypatch.setattr(db, "_stored_version", stale_first)
+    assert db._migrate(db.engine()) == 2
+    assert calls == []
+
+
+def test_a_guarded_stamp_that_matches_nothing_rolls_the_step_back(
+    tmp_path, monkeypatch
+):
+    _version(tmp_path)
+    calls = []
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
+
+    def step(conn):
+        calls.append(1)
+        conn.execute(
+            db.update(db.Meta).where(db.Meta.key == "schema_version").values(value="7")
+        )
+
+    monkeypatch.setattr(db, "MIGRATIONS", {2: step})
+    with pytest.raises(RuntimeError, match="lost the race"):
+        db.migrate()
+    assert len(calls) == db._MAX_ATTEMPTS
+    assert db.schema_status()[0] == 1
+
+
+def test_a_failed_start_resets_the_engine_so_the_next_call_checks_again(tmp_path):
+    _version(tmp_path)
+    with db.session_scope() as s:
+        s.get(db.Meta, "schema_version").value = "99"
+    db.configure(f"sqlite:///{tmp_path / 'v.db'}")
+    for _ in range(2):
+        with pytest.raises(db.SchemaTooNew):
+            db.engine()
+    assert db._engine is None

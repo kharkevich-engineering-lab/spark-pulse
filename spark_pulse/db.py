@@ -55,7 +55,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from sqlalchemy import create_engine, event
-from sqlalchemy import insert, select, update
+from sqlalchemy import insert, select, text, update
 from sqlalchemy.engine import Connection, Engine, make_url
 from sqlalchemy import String, Text
 from sqlalchemy.orm import (
@@ -78,7 +78,9 @@ __all__ = [
     "engine",
     "MIGRATIONS",
     "SCHEMA_VERSION",
+    "MigrationsInvalid",
     "SchemaTooNew",
+    "SchemaVersionInvalid",
     "is_done",
     "mark_done",
     "mark_done_within",
@@ -210,12 +212,25 @@ def _configure_sqlite(engine: Engine) -> None:
             cursor.close()
 
 
+def _take_sqlite_transactions(engine: Engine) -> None:
+    @event.listens_for(engine, "connect")
+    def _autocommit_mode(dbapi_connection: Any, _record: Any) -> None:
+        dbapi_connection.isolation_level = None
+
+    @event.listens_for(engine, "begin")
+    def _begin(conn: Connection) -> None:
+        mode = conn.get_execution_options().get("sqlite_begin", "DEFERRED")
+        conn.exec_driver_sql(f"BEGIN {mode}")
+
+
 def _create_engine(url: str) -> Engine:
     if _is_memory(url):
         # One shared connection, or every session gets its own empty database.
-        return create_engine(
+        mem = create_engine(
             url, poolclass=StaticPool, connect_args={"check_same_thread": False}
         )
+        _take_sqlite_transactions(mem)
+        return mem
     if _is_sqlite(url):
         path = Path(make_url(url).database or "")
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -234,6 +249,7 @@ def _create_engine(url: str) -> Engine:
             pass
         created = create_engine(url, connect_args={"check_same_thread": False})
         _configure_sqlite(created)
+        _take_sqlite_transactions(created)
         with created.connect():
             pass
         for sidecar in (
@@ -301,6 +317,14 @@ def _load_models() -> None:
             raise
         if bound is not None:
             setattr(package, attribute, bound)
+
+
+def _tables_present(engine: Engine) -> bool:
+    """True when any of our tables exists, i.e. the database is not brand new."""
+    from sqlalchemy import inspect as sa_inspect
+
+    existing = set(sa_inspect(engine).get_table_names())
+    return any(name in existing for name in Base.metadata.tables)
 
 
 def _create_schema(engine: Engine) -> None:
@@ -376,6 +400,41 @@ class SchemaTooNew(RuntimeError):
         )
 
 
+class SchemaVersionInvalid(RuntimeError):
+    """``meta.schema_version`` holds something that is not an integer."""
+
+    def __init__(self, value: str) -> None:
+        self.value = value
+        super().__init__(
+            f"meta.schema_version holds {value!r}, which is not an integer; "
+            "the database is damaged or was written by something else"
+        )
+
+
+class MigrationsInvalid(RuntimeError):
+    """The shipped ``MIGRATIONS`` table does not match ``SCHEMA_VERSION``."""
+
+
+#: Retries of a step that lost a race to another instance before giving up.
+_MAX_ATTEMPTS = 5
+
+#: Constant key of the PostgreSQL advisory lock that serialises migration steps.
+_ADVISORY_LOCK_KEY = 0x53504D49  # "SPMI"
+
+
+class _LostRace(Exception):
+    """Another instance moved the stored version under this step."""
+
+
+def _validate_migrations() -> None:
+    expected = set(range(2, SCHEMA_VERSION + 1))
+    if set(MIGRATIONS) != expected:
+        raise MigrationsInvalid(
+            f"MIGRATIONS has versions {sorted(MIGRATIONS)} but SCHEMA_VERSION "
+            f"{SCHEMA_VERSION} needs exactly {sorted(expected)}"
+        )
+
+
 def _stored_version(conn: Connection) -> int | None:
     row = conn.execute(select(Meta.value).where(Meta.key == _VERSION_KEY)).first()
     if row is None:
@@ -383,45 +442,68 @@ def _stored_version(conn: Connection) -> int | None:
     try:
         return int(row[0])
     except (TypeError, ValueError):
-        return None
+        raise SchemaVersionInvalid(str(row[0])) from None
 
 
-def _stamp(conn: Connection, version: int, *, exists: bool) -> None:
-    if exists:
-        conn.execute(
-            update(Meta).where(Meta.key == _VERSION_KEY).values(value=str(version))
-        )
-    else:
-        conn.execute(insert(Meta).values(key=_VERSION_KEY, value=str(version)))
-
-
-def _migrate(engine: Engine) -> int:
-    """Bring ``engine``'s database to :data:`SCHEMA_VERSION`; return the version it ends at.
-
-    No stored version means a fresh database or one that predates versioning:
-    it is stamped current without touching a table. A newer one is refused.
-    Each step and its stamp commit together, so a step is applied once even if
-    two processes race: the loser's stamp collides or its re-read sees the
-    version already moved.
-    """
+def _first_stamp(engine: Engine, version: int) -> None:
+    """Write the first version row; losing the insert to another instance is fine."""
     from sqlalchemy.exc import IntegrityError
 
-    while True:
+    try:
+        with engine.begin() as conn:
+            if _stored_version(conn) is None:
+                conn.execute(insert(Meta).values(key=_VERSION_KEY, value=str(version)))
+    except IntegrityError:
+        pass  # another instance stamped first; the loop reads it again
+
+
+def _migrate(engine: Engine, fresh: bool = False) -> int:
+    """Bring ``engine``'s database to :data:`SCHEMA_VERSION`; return the version it ends at.
+
+    With no stored version, ``fresh`` (the tables did not exist before this
+    start, so they were just created at the current shape) stamps the current
+    version. Otherwise it is a database from before versioning: baseline 1,
+    and every step above it runs. A newer database is refused.
+
+    Each step runs in its own transaction with its stamp, which only lands if
+    the stored version is still the one the step started from (a lost race
+    rolls the step back and re-reads), and which on PostgreSQL holds an
+    advisory lock so two replicas never run a step at once.
+    """
+    _validate_migrations()
+    for _ in range(_MAX_ATTEMPTS):
+        with engine.begin() as conn:
+            stored = _stored_version(conn)
+        if stored is None:
+            _first_stamp(engine, SCHEMA_VERSION if fresh else 1)
+            continue
+        if stored > SCHEMA_VERSION:
+            raise SchemaTooNew(stored, SCHEMA_VERSION)
+        if stored == SCHEMA_VERSION:
+            return stored
         try:
-            with engine.begin() as conn:
-                stored = _stored_version(conn)
-                if stored is None:
-                    _stamp(conn, SCHEMA_VERSION, exists=False)
-                    return SCHEMA_VERSION
-                if stored > SCHEMA_VERSION:
-                    raise SchemaTooNew(stored, SCHEMA_VERSION)
-                if stored == SCHEMA_VERSION:
-                    return stored
-                nxt = min(v for v in MIGRATIONS if v > stored)
-                MIGRATIONS[nxt](conn)
-                _stamp(conn, nxt, exists=True)
-        except IntegrityError:
-            continue  # another instance stamped first; look again
+            with engine.connect().execution_options(sqlite_begin="IMMEDIATE") as conn:
+                with conn.begin():
+                    if conn.dialect.name == "postgresql":
+                        conn.execute(
+                            text("SELECT pg_advisory_xact_lock(:k)"),
+                            {"k": _ADVISORY_LOCK_KEY},
+                        )
+                    if _stored_version(conn) != stored:
+                        raise _LostRace
+                    MIGRATIONS[stored + 1](conn)
+                    moved = conn.execute(
+                        update(Meta)
+                        .where(Meta.key == _VERSION_KEY, Meta.value == str(stored))
+                        .values(value=str(stored + 1))
+                    )
+                    if moved.rowcount == 0:
+                        raise _LostRace
+        except _LostRace:
+            continue
+    raise RuntimeError(
+        f"could not migrate the database: lost the race {_MAX_ATTEMPTS} times"
+    )
 
 
 def migrate() -> int:
@@ -459,9 +541,17 @@ def engine() -> Engine:
             _engine = _create_engine(url)
             _sessionmaker = sessionmaker(bind=_engine, expire_on_commit=False)
             _configured_url = url
-            _load_models()
-            _create_schema(_engine)
-            _migrate(_engine)
+            try:
+                _load_models()
+                fresh = not _tables_present(_engine)
+                _create_schema(_engine)
+                _migrate(_engine, fresh)
+            except BaseException:
+                # Do not leave a half-checked engine behind: the next call must
+                # check the schema again rather than trust it.
+                _engine.dispose()
+                _engine = _sessionmaker = _configured_url = None
+                raise
         return _engine
 
 
