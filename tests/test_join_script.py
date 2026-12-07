@@ -75,11 +75,20 @@ class FakeControlPlane:
         self.bundle = bundle
         self.target = target
         self.seen: list[str] = []
+        #: How many bundle requests answer 429 (Retry-After: 1) first.
+        self.rationed = 0
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802
                 outer.seen.append(f"{self.requestline}\n{self.headers}")
+                if outer.rationed and self.path.startswith("/agent/bundle"):
+                    outer.rationed -= 1
+                    self.send_response(429)
+                    self.send_header("Retry-After", "1")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 parsed = urlsplit(self.path)
                 if parsed.path == "/agent/install.sh":
                     body = outer.script
@@ -712,3 +721,53 @@ def test_a_refused_enrolment_gives_the_old_identity_back(sandbox, target, standi
     assert second.returncode != 0
     assert (identity / "identity.json").read_text() == "the old identity"
     assert not list(sandbox["home"].rglob("*.bak")), "nothing is left moved aside"
+
+
+def test_a_rationed_bundle_download_is_retried_after_the_wait(sandbox, target):
+    server = serve(sandbox, target)
+    server.rationed = 2
+    try:
+        result = run(command_for(server, sandbox["bundle"], target), sandbox)
+    finally:
+        server.close()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "asked us to wait" in result.stdout + result.stderr
+
+
+def test_a_download_that_stays_rationed_gives_up_after_three_waits(sandbox, target):
+    server = serve(sandbox, target)
+    server.rationed = 99
+    try:
+        result = run(command_for(server, sandbox["bundle"], target), sandbox)
+    finally:
+        server.close()
+    assert result.returncode != 0
+    assert "rationing" in result.stderr
+    assert not (sandbox["record"] / "args").exists()
+
+
+def test_an_odd_group_name_is_refused(sandbox, target):
+    shim = sandbox["tmp"] / "shims" / "id"
+    shim.write_text(
+        '#!/bin/sh\ncase "$1" in -gn) echo "bad group";; *) exec /usr/bin/id "$@";; esac\n'
+    )
+    shim.chmod(0o755)
+    server = serve(sandbox, target)
+    try:
+        result = run(command_for(server, sandbox["bundle"], target), sandbox)
+    finally:
+        server.close()
+    assert result.returncode != 0
+    assert "group name" in result.stderr
+    assert not (sandbox["record"] / "args").exists()
+
+
+def test_the_already_enrolled_message_says_the_new_token_is_still_live(sandbox, target):
+    server = serve(sandbox, target)
+    try:
+        command = command_for(server, sandbox["bundle"], target)
+        assert run(command, sandbox).returncode == 0
+        second = run(command, sandbox)
+    finally:
+        server.close()
+    assert "still live" in second.stdout + second.stderr

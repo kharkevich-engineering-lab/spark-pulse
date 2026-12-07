@@ -764,21 +764,19 @@ async def test_minting_works_in_simulation_with_no_packaged_agent(
     assert response.json()["bundles"]
 
 
-async def test_the_command_carries_the_port_the_operator_reached(running):
+async def test_the_command_carries_the_scheme_host_and_port_the_operator_used(
+    running,
+):
     transport = httpx.ASGITransport(app=create_app())
-    async with httpx.AsyncClient(
-        transport=transport, base_url="http://10.9.8.7:9123"
-    ) as direct:
-        body = (await mint(direct)).json()
-    assert "http://10.9.8.7:9123/agent/install.sh" in body["command"]
-
-    async with httpx.AsyncClient(
-        transport=transport,
-        base_url="http://10.9.8.7",
-        headers={"x-forwarded-proto": "https", "x-forwarded-port": "8443"},
-    ) as proxied:
-        body = (await mint(proxied)).json()
-    assert "https://10.9.8.7:8443/agent/install.sh" in body["command"]
+    for base, expected in (
+        ("http://10.9.8.7:9123", "http://10.9.8.7:9123"),
+        ("https://10.9.8.7", "https://10.9.8.7:443"),
+        # Any name the listener certificate covers, not only the control address.
+        ("http://[fd00::5]:9123", "http://[fd00::5]:9123"),
+    ):
+        async with httpx.AsyncClient(transport=transport, base_url=base) as probe:
+            body = (await mint(probe)).json()
+        assert f"{expected}/agent/install.sh" in body["command"], base
 
 
 async def test_another_name_in_the_browser_falls_back_to_the_configured_port(
@@ -1071,3 +1069,45 @@ async def test_the_bundle_is_rationed_per_address_and_sized(client, monkeypatch)
     assert third.status_code == 429
     assert int(third.headers["retry-after"]) >= 1
     agent_public._recent.clear()
+
+
+async def test_forwarding_headers_alone_do_not_choose_the_url(running):
+    transport = httpx.ASGITransport(app=create_app())
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://10.9.8.7:9123",
+        headers={"x-forwarded-proto": "https", "x-forwarded-port": "8443"},
+    ) as client:
+        body = (await mint(client)).json()
+    assert "http://10.9.8.7:9123/agent/install.sh" in body["command"]
+
+
+async def test_only_served_bundles_count_against_the_rate_limit(client, monkeypatch):
+    from types import SimpleNamespace
+
+    from spark_pulse.agent import bundle as agent_bundle
+    from spark_pulse.routers import agent_public
+
+    agent_public._recent.clear()
+    monkeypatch.setattr(agent_public, "BUNDLE_LIMIT", 2)
+    monkeypatch.setattr(
+        join, "bundle_for", lambda target: SimpleNamespace(data=b"x", digest="d")
+    )
+    for _ in range(5):
+        assert (await client.get("/agent/bundle?platform=nope")).status_code == 400
+    target = sorted(agent_bundle.TARGETS.values())[0]
+    assert (await client.get(f"/agent/bundle?platform={target}")).status_code == 200
+    agent_public._recent.clear()
+
+
+async def test_a_failed_prepare_releases_the_listener(client, running, monkeypatch):
+    await running.server.stop_enrollment()
+
+    def broken(**_kwargs):
+        raise RuntimeError("no command today")
+
+    monkeypatch.setattr(join, "join_command", broken)
+    response = await mint(client)
+    assert response.status_code == 503
+    assert running.server.ledger.live_tokens() == 0
+    assert not running.server.enrollment_open

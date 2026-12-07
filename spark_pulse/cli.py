@@ -506,12 +506,24 @@ def node():
     help="Let the node in without waiting for you to admit it.",
 )
 @click.option(
+    "--sudoers/--no-sudoers",
+    "sudoers",
+    default=True,
+    show_default=True,
+    help="Install the doctor's sudoers drop-ins on the node (needs sudo there).",
+)
+@click.option(
+    "--helper",
+    is_flag=True,
+    help="Also install the privileged helper on the node (needs sudo there).",
+)
+@click.option(
     "--url",
     envvar="SPARK_PULSE_URL",
     default=None,
     help="The control plane, e.g. http://spark-01:8100 (default: this machine).",
 )
-def join_token(name, ttl, preapproved, url):
+def join_token(name, ttl, preapproved, sudoers, helper, url):
     """Mint a join token and print the command to run on the new node.
 
     The token is shown once. It is a credential: anyone holding it can enrol a
@@ -525,7 +537,13 @@ def join_token(name, ttl, preapproved, url):
     try:
         response = httpx.post(
             f"{base}/api/nodes/join-tokens",
-            json={"name": name, "ttl_seconds": ttl, "preapproved": preapproved},
+            json={
+                "name": name,
+                "ttl_seconds": ttl,
+                "preapproved": preapproved,
+                "sudoers": sudoers,
+                "helper": helper,
+            },
             timeout=30,
         )
     except httpx.HTTPError as exc:

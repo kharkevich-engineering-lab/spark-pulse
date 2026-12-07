@@ -1111,9 +1111,27 @@ class TestNodeJoinToken:
             "name": "lab-1",
             "ttl_seconds": 300,
             "preapproved": False,
+            "sudoers": True,
+            "helper": False,
         }
         assert payload["command"] in result.output
         assert "waits for you to admit" in result.output
+
+    def test_the_sudoers_and_helper_flags_are_sent(self, runner):
+        payload = {
+            "command": "x",
+            "expires_at": "2026-12-07T10:00:00+00:00",
+            "preapproved": False,
+            "warning": None,
+        }
+        with patch("httpx.post", return_value=self._response(200, payload)) as post:
+            result = runner.invoke(
+                main,
+                ["node", "join-token", "--name", "n", "--no-sudoers", "--helper"],
+            )
+        assert result.exit_code == 0, result.output
+        body = post.call_args.kwargs["json"]
+        assert (body["sudoers"], body["helper"]) == (False, True)
 
     def test_preapproved_is_said(self, runner):
         payload = {

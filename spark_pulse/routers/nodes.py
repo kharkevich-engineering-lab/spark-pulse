@@ -339,7 +339,7 @@ def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
             server.hold_enrollment(ttl), runtime.loop
         ).result(timeout=15)
         command = agent_join.join_command(
-            web_url=_web_url(request, host),
+            web_url=_web_url(request, host, list(server.names)),
             token=token,
             control=agent_join.host_port(host, server.session_port),
             enroll_targets=agent_join.host_port(host, server.enrollment_port),
@@ -350,6 +350,14 @@ def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
         )
     except Exception as exc:  # noqa: BLE001 - the token is useless without it
         server.revoke_token(secret)
+        try:
+            # The hold set before the failure would keep the listener open for
+            # the token's whole life: look again now that it is gone.
+            asyncio.run_coroutine_threadsafe(
+                server.release_if_idle(), runtime.loop
+            ).result(timeout=15)
+        except Exception:  # noqa: BLE001 - best effort, the failure is reported below
+            logger.exception("could not release the enrolment listener")
         logger.exception("could not prepare a join token")
         raise HTTPException(
             status_code=503, detail="the join command could not be prepared"
@@ -715,22 +723,23 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
-def _web_url(request: Request, host: str) -> str:
-    """Where a node fetches ``install.sh``: the control address, on the scheme
-    and port the operator reached this control plane by (forwarded headers
-    first), so a proxy or a non-default port lands in the command. When the
-    operator used some other name, only the configured port is known."""
+def _web_url(request: Request, host: str, names: list[str]) -> str:
+    """Where a node fetches ``install.sh``.
+
+    When the name the operator reached this control plane by is one the
+    listener certificate covers (so a node can dial it too), that name, scheme
+    and port as the request carried them: a proxy or a non-default port lands
+    in the command. Forwarding headers count only where the server is run to
+    trust them (it rewrites the request's scheme and host itself). Any other
+    name is the browser's own (``localhost``, a DNS alias nodes cannot see),
+    so the control address and the configured port stand in.
+    """
     reached = (request.url.hostname or "").lower()
-    if reached == host.lower():
-        scheme = (
-            request.headers.get("x-forwarded-proto", "").split(",")[0].strip()
-            or request.url.scheme
-        )
-        forwarded = request.headers.get("x-forwarded-port", "").split(",")[0].strip()
-        port = int(forwarded) if forwarded.isdigit() else request.url.port
+    if reached and reached in {n.lower() for n in names}:
+        scheme = request.url.scheme
         if scheme in ("http", "https"):
             default = 443 if scheme == "https" else 80
-            return f"{scheme}://{agent_join.host_port(host, port or default)}"
+            return f"{scheme}://{agent_join.host_port(reached, request.url.port or default)}"
     return f"http://{agent_join.host_port(host, config.webui_port)}"
 
 

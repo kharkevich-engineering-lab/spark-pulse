@@ -123,6 +123,9 @@ fi
 case "$AGENT_USER" in
     *[!A-Za-z0-9_.\$-]*) die "user name $AGENT_USER holds characters this installer will not write into a unit" ;;
 esac
+case "$AGENT_GROUP" in
+    "" | *[!A-Za-z0-9_.\$-]*) die "group name $AGENT_GROUP holds characters this installer will not write into a unit" ;;
+esac
 case "$AGENT_HOME" in
     /*) ;;
     *) die "HOME is not an absolute path" ;;
@@ -165,7 +168,24 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 say "fetching the $TARGET agent bundle"
-curl -fsS "$WEB/agent/bundle?platform=$TARGET" -o "$WORK/bundle.tar.gz" || die "could not download the agent bundle from $WEB"
+# A busy control plane answers 429 with a Retry-After: wait that long, three times.
+TRIES=0
+while :; do
+    CODE=$(curl -sS -o "$WORK/bundle.tar.gz" -D "$WORK/bundle.headers" -w '%{http_code}' "$WEB/agent/bundle?platform=$TARGET") || die "could not download the agent bundle from $WEB"
+    case "$CODE" in
+        200) break ;;
+        429)
+            TRIES=$((TRIES + 1))
+            [ "$TRIES" -le 3 ] || die "the control plane is rationing bundle downloads; try again in a minute"
+            WAIT=$(sed -n 's/^[Rr]etry-[Aa]fter: *\([0-9][0-9]*\).*/\1/p' "$WORK/bundle.headers" | head -n 1)
+            WAIT=${WAIT:-5}
+            [ "$WAIT" -le 60 ] || WAIT=60
+            say "the control plane asked us to wait ${WAIT}s before downloading the bundle"
+            sleep "$WAIT"
+            ;;
+        *) die "could not download the agent bundle from $WEB (HTTP $CODE)" ;;
+    esac
+done
 ACTUAL=$(sha256_of "$WORK/bundle.tar.gz")
 [ "$ACTUAL" = "$EXPECTED" ] || die "the agent bundle does not match the hash in your command (got $ACTUAL); nothing was unpacked or run"
 
@@ -233,7 +253,7 @@ if [ -f "$IDENTITY/identity.json" ] && [ -f "$IDENTITY/node.crt" ] && [ -f "$IDE
     STANDING=$("$NEW_AGENT" --check-identity --control "$CONTROL" --dir "$IDENTITY" 2>"$WORK/standing.err") || STANDING=error
     case "$STANDING" in
         accepted|awaiting)
-            say "this node is already enrolled here ($STANDING); finishing the install. The new token was not used."
+            say "this node is already enrolled here ($STANDING); finishing the install. The new token was not used and is still live until it expires: revoke it from Join a node if you do not need it."
             ENROLLED=1
             ;;
         unknown|denied|expired|none)

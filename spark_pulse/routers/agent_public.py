@@ -34,19 +34,24 @@ _recent: dict[str, list[float]] = {}
 _recent_lock = threading.Lock()
 
 
-def _admit(client: str, *, now: float | None = None) -> float:
-    """0 when ``client`` may fetch a bundle now, else seconds until it may."""
+def _wait_for(client: str, *, now: float | None = None) -> float:
+    """0 when ``client`` may fetch a bundle now, else seconds until it may.
+    Only a served bundle counts (:func:`_served`): a bad platform or a missing
+    binary costs the caller nothing."""
     now = time.monotonic() if now is None else now
     with _recent_lock:
         for key in [k for k, v in _recent.items() if not v or v[-1] < now - 60.0]:
             _recent.pop(key, None)
         stamps = [t for t in _recent.get(client, []) if t > now - BUNDLE_WINDOW_SECONDS]
-        if len(stamps) >= BUNDLE_LIMIT:
-            _recent[client] = stamps
-            return stamps[0] + BUNDLE_WINDOW_SECONDS - now
-        stamps.append(now)
         _recent[client] = stamps
+        if len(stamps) >= BUNDLE_LIMIT:
+            return stamps[0] + BUNDLE_WINDOW_SECONDS - now
         return 0.0
+
+
+def _served(client: str) -> None:
+    with _recent_lock:
+        _recent.setdefault(client, []).append(time.monotonic())
 
 
 @router.get("/install.sh")
@@ -68,7 +73,11 @@ def agent_bundle_for(
     request: Request, platform: str = Query(..., description="a bundle target")
 ):
     """The packaged agent bundle for one target, with its SHA-256 in a header."""
-    wait = _admit(request.client.host if request.client else "unknown")
+    # The address the server sees: behind a proxy that is the proxy's, unless
+    # the server is run to trust its forwarding headers (uvicorn's
+    # ``--proxy-headers`` and ``--forwarded-allow-ips``), which rewrite it.
+    client = request.client.host if request.client else "unknown"
+    wait = _wait_for(client)
     if wait:
         raise HTTPException(
             status_code=429,
@@ -88,6 +97,7 @@ def agent_bundle_for(
             status_code=404,
             detail=f"this control plane packages no agent for {platform}",
         ) from exc
+    _served(client)
     return Response(
         content=built.data,
         media_type="application/gzip",
