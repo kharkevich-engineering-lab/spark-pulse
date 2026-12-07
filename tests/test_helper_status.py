@@ -412,6 +412,7 @@ def test_the_route_reports_each_unit_for_each_profile(client):
         "capabilities",
         "unavailable",
         "detail",
+        "currency",
     }
 
     profiles.use(
@@ -447,3 +448,30 @@ def test_the_catalogue_has_a_read_only_tool_for_the_route():
 
     tool = next(t for t in mcp_tools.TOOLS if t.name == "get_node_helper")
     assert tool.path == "/nodes/{node_id}/helper" and tool.read_only
+
+
+def test_the_route_says_how_each_running_unit_stands_against_the_shipped_helper(
+    client, monkeypatch
+):
+    from spark_pulse.agent import bundle
+
+    node = first_node(client)
+    profiles.use(node["address"], profiles.SPARK_WITH_HELPER)
+    # Nothing packaged (a source checkout): nothing is judged.
+    units = client.get(f"/api/nodes/{node['id']}/helper").json()["units"]
+    assert {u["currency"] for u in units} == {""}
+
+    digests = {
+        t: "0" * 64 for t in ("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu")
+    }
+    monkeypatch.setattr(bundle, "helper_digests", lambda: digests)
+    # A build is shipped for this platform, at a version nothing runs ahead of.
+    monkeypatch.setattr(
+        bundle, "helper_binary", lambda target: __import__("pathlib").Path("/built")
+    )
+    monkeypatch.setattr(bundle, "helper_version_of", lambda path: "99.0.0")
+    units = client.get(f"/api/nodes/{node['id']}/helper").json()["units"]
+    assert {u["currency"] for u in units} == {"out_of_date"}
+    body = client.get(f"/api/nodes/{node['id']}/helper").json()
+    want = "spark-pulse install-helper" if node.get("is_control_plane") else ""
+    assert body["install_command"] == want

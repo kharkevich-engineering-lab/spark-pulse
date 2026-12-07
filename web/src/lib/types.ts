@@ -1377,6 +1377,8 @@ export interface DoctorFinding {
   remedy: string;
   /** Set only on a node clean-up (`tuning-*`). */
   tuning?: DoctorTuning | null;
+  /** Set only on a helper finding: a treat that names `helper` can install it here. */
+  install?: boolean;
 }
 
 /** What one node clean-up reads as on one node. */
@@ -1646,3 +1648,30 @@ export interface FabricApplyResponse {
   pinned?: Record<string, { ethernet_interface: string; infiniband_interfaces: string[]; fabric_addresses?: string[]; fabric_mode: string }>;
 }
 
+
+/** A helper unit's state, as the node's agent reports it. `UNKNOWN` is an
+ *  agent too old to ask, or a node that could not be asked: never absent. */
+export type HelperUnitState = "RUNNING" | "STOPPED" | "ABSENT" | "INCOMPATIBLE" | "REFUSED" | "UNKNOWN";
+
+export interface HelperUnit {
+  unit: "SERVE" | "ACTIONS";
+  state: HelperUnitState;
+  version: string;
+  binary_sha256: string;
+  protocol_version: number;
+  capabilities: string[];
+  unavailable: { capability: string; reason: string }[];
+  detail: string;
+  /** How a running unit stands against the helper this control plane ships:
+   *  `current`, `out_of_date`, `newer`, `unreported`, or empty. Absent from an older control plane. */
+  currency?: "current" | "out_of_date" | "newer" | "unreported" | "";
+}
+
+/** `GET /api/nodes/{id}/helper`: both units, each on its own. */
+export interface NodeHelper {
+  units: HelperUnit[];
+  /** Why the units read UNKNOWN, when they do. */
+  reason: string;
+  /** The command to run on the node itself (the control node only), else empty. */
+  install_command: string;
+}

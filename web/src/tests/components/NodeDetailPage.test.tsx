@@ -18,6 +18,7 @@ vi.mock("@/lib/api", () => ({
   fetchNodes: vi.fn(),
   fetchNodeDiagnostics: vi.fn(),
   fetchNodeSignals: vi.fn(() => Promise.reject(new Error("not asked"))),
+  fetchNodeHelper: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchFabric: vi.fn(),
   fetchMemory: vi.fn(),
   connectMetricsStream: vi.fn(),
@@ -42,6 +43,7 @@ import {
   fetchMemory,
   fetchNodeDiagnostics,
   fetchNodeDoctor,
+  fetchNodeHelper,
   fetchNodes,
   killGpuProcess,
   probeNodeOutbound,
@@ -150,6 +152,32 @@ describe("NodeDetailPage", () => {
     expect(screen.getByTestId("node-runtime-peer")).toHaveTextContent("podman 4.9.3 · rootless");
     // The stale agent's action is an update, as a labelled button here.
     expect(screen.getByRole("button", { name: "Update" })).toBeInTheDocument();
+  });
+
+  it("shows the helper's two units on the page", async () => {
+    const units = ["RUNNING", "STOPPED"].map((state, i) => ({
+      unit: i ? "ACTIONS" : "SERVE", state, version: "1.30.0", binary_sha256: "", protocol_version: 1,
+      capabilities: [], unavailable: [], detail: "",
+    }));
+    vi.mocked(fetchNodeHelper).mockResolvedValue({ units, reason: "" } as never);
+    renderAt("/cluster/peer");
+    const chip = await screen.findByTestId("node-helper-peer");
+    expect(within(chip).getByTestId("helper-unit-serve")).toHaveAttribute("data-state", "RUNNING");
+    expect(within(chip).getByTestId("helper-unit-actions")).toHaveAttribute("data-state", "STOPPED");
+  });
+
+  it("reads the helper again once the doctor has run", async () => {
+    const user = userEvent.setup();
+    const unit = (name: string, state: string) => ({
+      unit: name, state, version: "", binary_sha256: "", protocol_version: 1, capabilities: [], unavailable: [], detail: "",
+    });
+    vi.mocked(fetchNodeHelper)
+      .mockResolvedValueOnce({ units: [unit("SERVE", "ABSENT"), unit("ACTIONS", "ABSENT")], reason: "" } as never)
+      .mockResolvedValue({ units: [unit("SERVE", "RUNNING"), unit("ACTIONS", "RUNNING")], reason: "" } as never);
+    renderAt("/cluster/peer");
+    expect(await screen.findByTestId("helper-unit-serve")).toHaveAttribute("data-state", "ABSENT");
+    await user.click(screen.getByRole("button", { name: "Run checks" }));
+    await waitFor(() => expect(screen.getByTestId("helper-unit-serve")).toHaveAttribute("data-state", "RUNNING"));
   });
 
   it("shows the fabric at once, and asks the doctor only when checks are run", async () => {
