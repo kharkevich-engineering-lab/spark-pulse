@@ -216,6 +216,15 @@ message CachesChowned {
   repeated string missing = 2;
   // Entries whose owner was changed.
   uint64 entries_changed = 3;
+  // Directories the helper would not walk (a symlink in the path, a component
+  // that is not a plain directory), each with its reason. They are refused
+  // alone: the rest of the list is still done.
+  repeated CacheRefusal refused = 4;
+}
+
+message CacheRefusal {
+  string dir = 1;
+  string reason = 2;
 }
 
 // `loginctl enable-linger` for the agent's own user: a user unit survives the
@@ -246,7 +255,7 @@ message AddAgentUserToGroup {
   option (action) = {
     capability: "action.add_agent_user_to_group"
     unit: ACTIONS
-    write_paths: ["/etc/group"]
+    write_paths: ["/etc/group", "/etc/group-", "/etc/gshadow", "/etc/gshadow-"]
     disruptive: true
   };
   string group = 1;

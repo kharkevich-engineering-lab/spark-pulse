@@ -141,6 +141,9 @@ def test_read_write_paths_are_exactly_the_union_the_actions_declare():
         "~/.cache",
         "/var/lib/systemd/linger",
         "/etc/group",
+        "/etc/group-",
+        "/etc/gshadow",
+        "/etc/gshadow-",
     }
     got = {p.removeprefix("-") for p in directives(units()[ACTIONS], "ReadWritePaths")}
     assert got == {p.replace("~", HOME) for p in want}

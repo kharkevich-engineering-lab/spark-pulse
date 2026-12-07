@@ -2158,7 +2158,7 @@ async def _carry_out(
         return
     while True:
         if transport == doctor_repairs.HELPER:
-            repair = await _via_helper(server, node_id, finding, row, gate.step)
+            repair = await _via_helper(server, node_id, finding, row, gate)
             if repair is not None:
                 report.repairs.append(repair)
                 return
@@ -2200,13 +2200,14 @@ async def _via_helper(
     node_id: str,
     finding: Finding,
     row: doctor_repairs.RepairAction,
-    step: _SshStep | None,
+    gate: _SshGate,
 ) -> Repair | None:
     """The row's request to the node's helper. ``None`` says nothing was done
     and the next transport may be tried; anything else is the answer, and a
     refusal is one: the helper owns policy, so it is not retried over SSH."""
     check = finding.check
     ops = NodeOperations(server.hub, node_id)
+    step = gate.step
     facts = await _repair_facts(server, node_id, row, step)
     arguments = dict(row.build(facts)) if row.build else {}
     if row.id == "chown-engine-caches" and not facts.foreign_dirs:
@@ -2218,6 +2219,10 @@ async def _via_helper(
             via=doctor_repairs.HELPER,
         )
     if row.id == "enable-linger" and not facts.user:
+        return None
+    if row.id == "chown-engine-caches" and not arguments.get("dirs"):
+        # Everything foreign sits where the helper will not go: nothing to
+        # send, so the next transport (or the line) answers for all of it.
         return None
     request = getattr(helper_pb2, row.helper_action)(**arguments)
     shown = f"helper {row.helper_action}({', '.join(f'{k}={v!r}' for k, v in arguments.items())})"
@@ -2234,8 +2239,10 @@ async def _via_helper(
             via=doctor_repairs.HELPER,
         )
     except tools.helper.HelperRefused as exc:
-        if exc.kind == "UNSUPPORTED":
-            return None  # this helper does not do it: not a policy answer
+        if exc.kind not in ("REFUSED", "INVALID_ARGUMENT"):
+            # UNSUPPORTED (this helper lacks it) and FAILED (it tried and could
+            # not) are not policy answers: the next transport may still do it.
+            return None
         return Repair(
             check,
             shown,
@@ -2248,7 +2255,7 @@ async def _via_helper(
             "doctor: the helper repair for %s could not be sent: %s", check, exc
         )
         return None
-    detail = await _helper_detail(row, reply, facts, arguments, step)
+    detail = await _helper_detail(row, reply, facts, arguments, gate)
     return Repair(check, shown, True, detail, via=doctor_repairs.HELPER)
 
 
@@ -2277,7 +2284,7 @@ async def _helper_detail(
     reply: Any,
     facts: doctor_repairs.RepairFacts,
     arguments: dict[str, Any],
-    step: _SshStep | None,
+    gate: _SshGate,
 ) -> str:
     """What the helper's answer means, and what is still owed."""
     if row.id == "enable-linger":
@@ -2288,21 +2295,50 @@ async def _helper_detail(
             if reply.changed
             else "already in the docker group"
         )
-        return added + "; " + await _apply_group(step, facts)
+        return added + "; " + await _apply_group(gate.step, facts)
     if row.id == "chown-engine-caches":
         sent = set(arguments.get("dirs", ()))
-        left = [d for d in facts.foreign_dirs if d not in sent]
+        refused = {r.dir: r.reason for r in reply.refused}
+        # What the helper did not do: outside its rule, or refused by it (a
+        # link in the path). SSH with sudo gets it when there is a login, else
+        # it is a line for a person; a link is never followed on the way.
+        left = [d for d in facts.foreign_dirs if d not in sent or d in refused]
         detail = (
             f"the engine caches are the operator's again ({reply.entries_changed} "
             "entries); a deploy can write them"
         )
         if left:
-            detail += (
-                f". {', '.join(left)} is outside what the helper repairs: "
-                f"run sudo chown -R $USER {' '.join(left)}"
-            )
+            detail += ". " + await _finish_caches(gate, left, refused)
         return detail
     return "done"
+
+
+async def _finish_caches(
+    gate: _SshGate, left: list[str], refused: dict[str, str]
+) -> str:
+    """The cache directories the helper left: chowned over SSH when there is a
+    login that can, else named with the line to run."""
+    why = "; ".join(f"{d}: {refused[d]}" for d in left if d in refused)
+    line = f"run sudo chown -hR $USER {' '.join(left)}"
+    try:
+        step = await gate.open(elevate=True)
+    except (SudoDeclined, BootstrapError):
+        step = None
+    if step is not None:
+        action = (
+            f"chown -hR {shlex.quote(step.caps.user)}:{shlex.quote(step.caps.user)} "
+            + " ".join(_shell_path(d) for d in left)
+        )
+        try:
+            result = await step.runner.run(
+                action, why=f"give {', '.join(left)} back to {step.caps.user}"
+            )
+        except (SudoDeclined, BootstrapError):
+            result = None
+        if result is not None and result.ok:
+            return f"{', '.join(left)} given back over SSH"
+    suffix = f" ({why})" if why else ""
+    return f"{', '.join(left)} is outside what the helper repairs{suffix}: {line}"
 
 
 async def _apply_group(step: _SshStep | None, facts: doctor_repairs.RepairFacts) -> str:
@@ -2316,10 +2352,19 @@ async def _apply_group(step: _SshStep | None, facts: doctor_repairs.RepairFacts)
             f"it takes effect when the user manager restarts: run "
             f"sudo systemctl restart {unit}"
         )
-    restarted = await step.runner.run(
-        f"systemctl restart user@{step.caps.uid}.service",
-        why=f"apply the docker group to {step.caps.user}'s service manager",
-    )
+    unit = f"user@{step.caps.uid}.service"
+    try:
+        restarted = await step.runner.run(
+            f"systemctl restart {unit}",
+            why=f"apply the docker group to {step.caps.user}'s service manager",
+        )
+    except (SudoDeclined, BootstrapError):
+        # The group is already written: a declined or failed restart is a line
+        # for a person, never a lost helper repair.
+        return (
+            "it takes effect when the user manager restarts: run "
+            f"sudo systemctl restart {unit}"
+        )
     if restarted.ok:
         return "restarted the user manager, so the agent can run containers now"
     return (

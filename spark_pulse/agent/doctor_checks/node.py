@@ -258,10 +258,22 @@ def expected_sudoers_commands() -> dict[str, tuple[str, ...]]:
 def _listed_commands(text: str) -> set[str]:
     """Every command a ``sudo -l`` listing grants without a password."""
     listed: set[str] = set()
+    # sudo wraps a long command list onto indented continuation lines, usually
+    # after a comma: an entry starts at a "(runas)" and runs until the next.
+    entries: list[str] = []
     for line in text.splitlines():
-        if "NOPASSWD:" in line:
-            spec = line.split("NOPASSWD:", 1)[1]
-            listed |= {" ".join(c.split()) for c in spec.split(", ") if c.strip()}
+        if re.match(r"\s+\(.*\)\s", line) or not entries or not line.startswith(" "):
+            entries.append(line.strip())
+        else:
+            entries[-1] += " " + line.strip()
+    for entry in entries:
+        if "NOPASSWD:" in entry:
+            spec = entry.split("NOPASSWD:", 1)[1]
+            # Split on the comma between commands, so a trailing one (a wrap
+            # that ended a line on it) leaves no empty or comma-tailed entry.
+            listed |= {
+                " ".join(c.split()) for c in re.split(r",\s+|,$", spec) if c.strip()
+            }
     return listed
 
 

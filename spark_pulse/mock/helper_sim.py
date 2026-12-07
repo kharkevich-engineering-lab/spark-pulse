@@ -311,14 +311,18 @@ def _chown_engine_caches(request: Any, node: Any) -> Any:
     resolved = []
     for raw in dirs:
         walked = node.root
+        linked = ""
         for part in node.expand(raw, user.name).strip("/").split("/"):
             walked = walked / part
             if walked.is_symlink():
-                return _failure(
-                    helper_pb2.INVALID_ARGUMENT,
-                    f"{part!r} is a symlink: a link in the path is refused",
-                )
-        resolved.append((raw, walked))
+                linked = part
+                break
+        if linked:
+            done.refused.add(
+                dir=raw, reason=f"{linked!r} is a symlink or not a plain directory"
+            )
+        else:
+            resolved.append((raw, walked))
     for raw, walked in resolved:
         if not walked.exists():
             done.missing.append(raw)

@@ -630,6 +630,18 @@ def write_agent_dropins(
     runner = run or subprocess.run
     target = Path(directory)
     results: list[DropinResult] = []
+    root = os.geteuid() == 0
+    # Sudo reads this directory only when root owns what is in it; a file a
+    # user wrote there would be ignored (or, worse, trusted by a looser sudo).
+    if Path(directory) == Path(SUDOERS_DIR) and not root:
+        reason = (
+            "root owns /etc/sudoers.d: run `sudo spark-pulse install` so the "
+            "drop-ins are written as root"
+        )
+        return [
+            DropinResult(d.name, str(target / d.filename), False, reason)
+            for d in SUDOERS_DROPINS
+        ]
     for dropin in SUDOERS_DROPINS:
         final = target / dropin.filename
         stage = target / f".{dropin.filename}.new"
@@ -644,10 +656,15 @@ def write_agent_dropins(
                 raise OSError(
                     f"visudo rejected it: {(check.stderr or check.stdout or '').strip()[:200]}"
                 )
-            if os.geteuid() == 0:
+            if root:
                 os.chown(stage, 0, 0)
             os.replace(stage, final)
-        except (OSError, BootstrapError, FileNotFoundError) as exc:
+            if root:
+                landed = final.stat()
+                if landed.st_uid != 0 or landed.st_mode & 0o7777 != 0o440:
+                    final.unlink(missing_ok=True)
+                    raise OSError("the file did not land owned by root with mode 0440")
+        except Exception as exc:  # noqa: BLE001 - one drop-in never stops the others
             stage.unlink(missing_ok=True)
             results.append(DropinResult(dropin.name, str(final), False, str(exc)))
             continue

@@ -253,6 +253,9 @@ class SimulatedNode(FaultInjectors):
         #: The sudoers drop-ins the node holds, by name (``nmcli``, ``memory``,
         #: ``tuning``); ``None`` is all three.
         self.agent_dropins: set[str] | None = None
+        #: Wrap ``sudo -l``'s command list at this many columns, as sudo does
+        #: on a terminal or with a long list (0: one line).
+        self.sudo_list_width = 0
         self.units: dict[str, UnitState] = {}
         #: Kernel, memory, journal, GPU, fabric, clock, swap and NVMe answers;
         #: see :mod:`spark_pulse.mock.node_signals` for the injectors.
@@ -1843,10 +1846,23 @@ def _agent_sudo_listing(node: "SimulatedNode", user: str) -> tuple[int, str]:
     if not held:
         return 1, "sudo: a password is required\n"
     commands = [c for name in expected if name in held for c in expected[name]]
+    head = "    (root) NOPASSWD: "
+    if node.sudo_list_width:
+        # sudo breaks after a comma and indents the rest.
+        lines, current = [], head
+        for index, command in enumerate(commands):
+            piece = command + ("," if index < len(commands) - 1 else "")
+            if len(current) + len(piece) > node.sudo_list_width and current.strip():
+                lines.append(current.rstrip())
+                current = "        "
+            current += piece + " "
+        lines.append(current.rstrip())
+        body = "\n".join(lines) + "\n"
+    else:
+        body = head + ", ".join(commands) + "\n"
     return (
         0,
-        f"User {user} may run the following commands on {node.hostname}:\n"
-        "    (root) NOPASSWD: " + ", ".join(commands) + "\n",
+        f"User {user} may run the following commands on {node.hostname}:\n" + body,
     )
 
 

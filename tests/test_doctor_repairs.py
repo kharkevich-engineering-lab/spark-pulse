@@ -406,13 +406,15 @@ def test_the_helper_refuses_a_directory_reached_through_a_symlink(tmp_path):
     cache.mkdir(parents=True)
     (cache / "vllm").symlink_to(elsewhere)
     node.foreign_owned["~/.cache/vllm"] = 3
-    with pytest.raises(helper.HelperRefused) as raised:
-        helper.invoke(
-            object(),
-            helper_pb2.ChownEngineCaches(dirs=["~/.cache/vllm"]),
-            services=services,
-        )
-    assert "symlink" in raised.value.detail
+    # That entry alone is refused, with its reason; the reply still answers.
+    reply = helper.invoke(
+        object(),
+        helper_pb2.ChownEngineCaches(dirs=["~/.cache/vllm"]),
+        services=services,
+    )
+    assert [(r.dir, "symlink" in r.reason) for r in reply.refused] == [
+        ("~/.cache/vllm", True)
+    ]
     assert node.foreign_owned == {"~/.cache/vllm": 3}
 
 
@@ -460,7 +462,7 @@ def test_each_action_is_declared_on_the_actions_unit_with_its_capabilities():
     assert not chown.disruptive
     assert declaration("EnableLinger").write_paths == ("/var/lib/systemd/linger",)
     group = declaration("AddAgentUserToGroup")
-    assert group.write_paths == ("/etc/group",) and group.disruptive
+    assert group.write_paths[0] == "/etc/group" and group.disruptive
 
 
 # ── Treat, over a real agent and the simulated helper ───────────────────────
@@ -806,7 +808,7 @@ async def test_caches_the_helper_will_not_touch_are_named_with_their_line(
     repair = next(r for r in treated.repairs if r.check == ENGINE_CACHE_CHECK)
     assert repair.via == "helper" and repair.applied
     # ``~/.triton`` is outside ``~/.cache``: the helper's rule, so a line.
-    assert "sudo chown -R $USER ~/.triton" in repair.detail
+    assert "sudo chown -hR $USER ~/.triton" in repair.detail
     assert node.foreign_owned == {"~/.triton": 9}
     assert treated.get(ENGINE_CACHE_CHECK).status == "broken"
 
@@ -959,3 +961,258 @@ async def test_the_router_tells_treat_whether_sign_in_is_on(agent_server, monkey
             assert first.status_code == 200
     assert seen == [False]
     mock_registry.reset()
+
+
+# ── The review's findings (#344) ────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_declined_user_manager_restart_never_loses_the_helper_repair():
+    from spark_pulse.agent.bootstrap_probe import SudoDeclined
+
+    class Declining:
+        async def run(self, command, *, why=""):
+            raise SudoDeclined("restart", "no password was given")
+
+    step = SimpleNamespace(
+        paths=SimpleNamespace(scope="user"),
+        caps=SimpleNamespace(uid=1000, user=USER),
+        runner=Declining(),
+    )
+    detail = await doctor._apply_group(step, doctor_repairs.RepairFacts(user=USER))
+    assert "sudo systemctl restart user@1000.service" in detail
+
+    class Broken:
+        async def run(self, command, *, why=""):
+            from spark_pulse.agent.bootstrap import BootstrapError
+
+            raise BootstrapError("the session dropped")
+
+    step.runner = Broken()
+    assert "sudo systemctl restart user@1000.service" in await doctor._apply_group(
+        step, doctor_repairs.RepairFacts(user=USER)
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_group_repair_with_a_login_that_declines_sudo_stays_applied(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    """The finding's exact mix: the helper wrote the group, the login that
+    would restart the manager has no password to give."""
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    node.docker_socket_users.discard(USER)
+    node.users[USER].groups = ("adm", "sudo")
+    # The gate is open (an earlier step needed it) and the password is declined.
+    node.linger[USER] = False
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=access(),
+        connector=agent_fleet,
+        sudo_password_prompt=password_prompt(None),
+        auth_enabled=True,
+    )
+    repair = next(r for r in treated.repairs if r.check == "docker-socket")
+    assert repair.via == "helper" and repair.applied, repair.detail
+    assert "docker" in node.users[USER].groups
+    assert "sudo systemctl restart user@" in repair.detail
+
+
+@pytest.mark.asyncio
+async def test_caches_outside_dot_cache_skip_the_helper_for_the_next_transport(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    node.path("~/.triton", USER).mkdir(parents=True)
+    node.foreign_owned["~/.triton"] = 4
+    monkeypatch.setattr(doctor, "_engine_cache_dirs", lambda: ["~/.triton"])
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=access(),
+        connector=agent_fleet,
+        sudo_password_prompt=password_prompt(PASSWORD),
+    )
+    repair = next(r for r in treated.repairs if r.check == ENGINE_CACHE_CHECK)
+    assert repair.via == "ssh" and repair.applied, repair.detail
+    assert helper_fleet.service is None or helper_fleet.service.helper_calls == []
+    assert node.foreign_owned == {}
+
+
+@pytest.mark.asyncio
+async def test_a_symlinked_cache_is_refused_alone_and_the_rest_are_done(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    make_caches(node)
+    vllm = node.path("~/.cache/vllm", USER)
+    vllm.rmdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    vllm.symlink_to(elsewhere)
+    node.foreign_owned.update({"~/.cache/vllm": 3, "~/.cache/flashinfer": 2})
+
+    treated = await treat(agent_server, report.node_id, access=None)
+    repair = next(r for r in treated.repairs if r.check == ENGINE_CACHE_CHECK)
+    assert repair.via == "helper" and repair.applied, repair.detail
+    assert "symlink" in repair.detail
+    assert "sudo chown -hR $USER ~/.cache/vllm" in repair.detail
+    # The directory the helper could walk is done; the link is left for a person.
+    assert node.foreign_owned == {"~/.cache/vllm": 3}
+
+
+@pytest.mark.asyncio
+async def test_what_the_helper_refused_goes_to_ssh_when_there_is_a_login(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    make_caches(node)
+    vllm = node.path("~/.cache/vllm", USER)
+    vllm.rmdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    vllm.symlink_to(elsewhere)
+    node.foreign_owned.update({"~/.cache/vllm": 3})
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=access(),
+        connector=agent_fleet,
+        sudo_password_prompt=password_prompt(PASSWORD),
+    )
+    repair = next(r for r in treated.repairs if r.check == ENGINE_CACHE_CHECK)
+    assert repair.via == "helper" and repair.applied
+    assert "over SSH" in repair.detail
+
+
+@pytest.mark.asyncio
+async def test_a_helper_that_fails_falls_to_ssh_and_only_a_refusal_is_final(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    node.linger[USER] = False
+    monkeypatch.setitem(
+        helper_sim._HANDLERS,
+        "EnableLinger",
+        lambda request, _node: helper_pb2.Failure(
+            kind=helper_pb2.FAILED, detail="loginctl exploded"
+        ),
+    )
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=access(),
+        connector=agent_fleet,
+        sudo_password_prompt=password_prompt(PASSWORD),
+    )
+    repair = next(r for r in treated.repairs if r.check == "linger")
+    assert repair.via == "ssh" and repair.applied
+    assert node.linger[USER] is True
+
+
+@pytest.mark.parametrize("kind", ["REFUSED", "INVALID_ARGUMENT"])
+@pytest.mark.asyncio
+async def test_refused_and_invalid_are_the_only_final_answers(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch, kind
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    node.linger[USER] = False
+    monkeypatch.setitem(
+        helper_sim._HANDLERS,
+        "EnableLinger",
+        lambda request, _node: helper_pb2.Failure(
+            kind=getattr(helper_pb2, kind), detail="no"
+        ),
+    )
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=access(),
+        connector=agent_fleet,
+        sudo_password_prompt=password_prompt(PASSWORD),
+    )
+    repair = next(r for r in treated.repairs if r.check == "linger")
+    assert repair.via == "helper" and not repair.applied
+    assert node.linger[USER] is False
+
+
+def test_a_wrapped_sudo_listing_is_joined_before_it_is_read():
+    from spark_pulse.agent.doctor_checks.node import _listed_commands
+
+    text = (
+        "User alex may run the following commands on spark:\n"
+        "    (root) NOPASSWD: /usr/bin/nmcli connection add *,\n"
+        "        /usr/bin/nmcli connection modify *,\n"
+        "        /usr/bin/nmcli connection up *\n"
+        "    (root) NOPASSWD: /usr/bin/tee /proc/sys/vm/drop_caches\n"
+    )
+    assert _listed_commands(text) == {
+        "/usr/bin/nmcli connection add *",
+        "/usr/bin/nmcli connection modify *",
+        "/usr/bin/nmcli connection up *",
+        "/usr/bin/tee /proc/sys/vm/drop_caches",
+    }
+    assert _listed_commands("    (root) NOPASSWD: /bin/a,") == {"/bin/a"}
+
+
+@pytest.mark.asyncio
+async def test_a_wrapped_listing_from_the_node_still_reads_ok(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    node.sudo_list_width = 70
+    found = await doctor.diagnose(
+        agent_server, report.node_id, access=access(), connector=agent_fleet
+    )
+    assert found.get("agent-privilege").status == "ok"
+
+
+def test_a_drop_in_that_raises_does_not_stop_the_others(tmp_path):
+    from spark_pulse.agent import bootstrap
+
+    seen = []
+
+    def visudo(argv, **_kw):
+        seen.append(argv)
+        if len(seen) == 1:
+            raise RuntimeError("visudo vanished")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    results = bootstrap.write_agent_dropins("alex", directory=tmp_path, run=visudo)
+    assert [r.written for r in results] == [False, True, True]
+    assert "visudo vanished" in results[0].reason
+    assert not any(p.name.startswith(".") for p in tmp_path.iterdir())
+
+
+def test_the_real_sudoers_directory_is_refused_to_a_writer_that_is_not_root(
+    monkeypatch,
+):
+    import os
+
+    from spark_pulse.agent import bootstrap
+
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    ran = []
+    results = bootstrap.write_agent_dropins(
+        "alex",
+        directory=bootstrap.SUDOERS_DIR,
+        run=lambda *a, **k: ran.append(a),
+    )
+    assert not any(r.written for r in results) and len(results) == 3
+    assert "sudo spark-pulse install" in results[0].reason
+    assert ran == []

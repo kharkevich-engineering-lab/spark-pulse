@@ -321,15 +321,29 @@ impl Action for ChownEngineCaches {
 
     fn run(req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
         let agent = agent_of(env).map_err(failed)?;
-        // Every entry is judged before any is touched: one bad directory
-        // changes nothing, so a refusal never leaves a half-done list.
+        // A directory outside the rule refuses the whole list (the caller
+        // sent something it should never send); one the helper merely cannot
+        // walk is refused alone, below.
         for dir in &req.dirs {
-            open_root(&agent.home, &confine(dir).map_err(invalid)?).map_err(invalid)?;
+            confine(dir).map_err(invalid)?;
         }
         let mut rep = proto::CachesChowned::default();
         let mut errors = Vec::new();
         for dir in &req.dirs {
-            match walk_cache(agent, dir, true).map_err(invalid)? {
+            // A directory the helper will not walk (a link in its path, a
+            // component that is not a plain directory) is refused alone and
+            // the rest are still done; the caller routes it elsewhere.
+            let walked = match walk_cache(agent, dir, true) {
+                Ok(walked) => walked,
+                Err(reason) => {
+                    rep.refused.push(proto::CacheRefusal {
+                        dir: dir.clone(),
+                        reason,
+                    });
+                    continue;
+                }
+            };
+            match walked {
                 None => rep.missing.push(dir.clone()),
                 Some(stats) => {
                     if stats.entries > 0 {
@@ -515,6 +529,63 @@ pub fn with_member(text: &str, group: &str, user: &str) -> Result<(String, bool)
     }
 }
 
+/// A file beside `file` in its directory (`/etc/group` -> `/etc/gshadow`).
+fn sibling(file: &Path, name: &str) -> PathBuf {
+    file.with_file_name(name)
+}
+
+/// An exclusive advisory lock on `file` itself, waiting a few seconds for a
+/// holder. The unit may write these files but not create others in `/etc`, so
+/// the `.lock` file the shadow tools use is not available; this serialises
+/// everything that takes the same lock, and the backup bounds the rest.
+fn lock(file: &std::fs::File, what: &Path) -> Result<(), String> {
+    for _ in 0..50 {
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!("{} is locked by another process", what.display()))
+}
+
+/// Add `user` to `group` in a group-format file: under a lock, the previous
+/// contents kept beside it as `<name>-` (the backup the shadow tools keep), the
+/// new contents built in memory and written once and synced. In place, so mode
+/// and owner are the file's own. `Ok(false)`: already a member.
+fn add_member(path: &Path, group: &str, user: &str) -> Result<bool, String> {
+    use std::io::{Read, Seek, Write};
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    lock(&file, path)?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let (updated, changed) = with_member(&text, group, user)?;
+    if !changed {
+        return Ok(false);
+    }
+    let backup = sibling(
+        path,
+        &format!(
+            "{}-",
+            path.file_name().and_then(|n| n.to_str()).unwrap_or("group")
+        ),
+    );
+    if backup.exists() {
+        std::fs::write(&backup, text.as_bytes())
+            .map_err(|e| format!("cannot write the backup {}: {e}", backup.display()))?;
+    }
+    file.set_len(0)
+        .and_then(|()| file.seek(std::io::SeekFrom::Start(0)).map(|_| ()))
+        .and_then(|()| file.write_all(updated.as_bytes()))
+        .and_then(|()| file.sync_all())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(true)
+}
+
 pub struct AddAgentUserToGroup;
 
 impl Action for AddAgentUserToGroup {
@@ -544,25 +615,15 @@ impl Action for AddAgentUserToGroup {
     }
 
     fn run(req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
-        use std::io::Write;
         let agent = agent_of(env).map_err(failed)?;
         if !plausible_user(&agent.name) {
             return Err(invalid(format!("{:?} is not a user name", agent.name)));
         }
-        let text = std::fs::read_to_string(&env.group_file)
-            .map_err(|e| failed(format!("cannot read {}: {e}", env.group_file.display())))?;
-        let (updated, changed) = with_member(&text, &req.group, &agent.name).map_err(failed)?;
-        if changed {
-            // In place: the unit's write path is the file itself (a bind
-            // mount), which cannot be renamed over. Written whole, once.
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .open(&env.group_file)
-                .map_err(|e| failed(format!("cannot open {}: {e}", env.group_file.display())))?;
-            file.write_all(updated.as_bytes())
-                .and_then(|()| file.sync_all())
-                .map_err(|e| failed(format!("cannot write {}: {e}", env.group_file.display())))?;
+        let changed = add_member(&env.group_file, &req.group, &agent.name).map_err(failed)?;
+        // The shadow file lists the group's members too, when it lists the group.
+        let shadow = sibling(&env.group_file, "gshadow");
+        if shadow.exists() {
+            add_member(&shadow, &req.group, &agent.name).map_err(failed)?;
         }
         Ok(proto::GroupAdded { changed })
     }
@@ -580,10 +641,15 @@ impl Action for AddAgentUserToGroup {
         let text = std::fs::read_to_string(&env.group_file)
             .map_err(|e| format!("cannot read {}: {e}", env.group_file.display()))?;
         with_member(&text, &req.group, &agent.name)?;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&env.group_file)
-            .map_err(|e| format!("cannot open {} for writing: {e}", env.group_file.display()))?;
+        let shadow = sibling(&env.group_file, "gshadow");
+        for file in [env.group_file.clone(), shadow] {
+            if file.exists() {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&file)
+                    .map_err(|e| format!("cannot open {} for writing: {e}", file.display()))?;
+            }
+        }
         Ok(())
     }
 
@@ -696,15 +762,44 @@ mod tests {
         )
         .unwrap();
         let env = env_in(home.path());
-        let failure = ChownEngineCaches::run(&req(&["~/.cache/vllm"]), &env).unwrap_err();
-        assert_eq!(failure.kind, FailureKind::InvalidArgument as i32);
-        assert!(failure.detail.contains("symlink"), "{}", failure.detail);
+        // Refused alone: the entry is named with its reason, nothing fails.
+        let rep = ChownEngineCaches::run(&req(&["~/.cache/vllm"]), &env).unwrap();
+        assert_eq!(rep.refused.len(), 1);
+        assert_eq!(rep.refused[0].dir, "~/.cache/vllm");
+        assert!(
+            rep.refused[0].reason.contains("symlink"),
+            "{:?}",
+            rep.refused
+        );
+        assert!(rep.chowned.is_empty() && rep.entries_changed == 0);
         // And one higher up: `.cache` itself a link.
         let home2 = tempfile::tempdir().unwrap();
         symlink(elsewhere.path(), home2.path().join(".cache")).unwrap();
-        let failure =
-            ChownEngineCaches::run(&req(&["~/.cache/target"]), &env_in(home2.path())).unwrap_err();
-        assert_eq!(failure.kind, FailureKind::InvalidArgument as i32);
+        let rep =
+            ChownEngineCaches::run(&req(&["~/.cache/target"]), &env_in(home2.path())).unwrap();
+        assert_eq!(rep.refused.len(), 1);
+    }
+
+    #[test]
+    fn a_refused_directory_does_not_stop_the_others() {
+        let home = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path().join(".cache/triton")).unwrap();
+        fs::write(home.path().join(".cache/triton/f"), "x").unwrap();
+        symlink(elsewhere.path(), home.path().join(".cache/vllm")).unwrap();
+        let rep = ChownEngineCaches::run(
+            &req(&["~/.cache/vllm", "~/.cache/triton"]),
+            &env_in(home.path()),
+        );
+        // Not root: the kernel refuses the change, so the second is an error
+        // naming its own entries, not the link's; as root it is done.
+        match rep {
+            Ok(rep) => {
+                assert_eq!(rep.refused.len(), 1);
+                assert_eq!(rep.chowned, vec!["~/.cache/triton".to_string()]);
+            }
+            Err(failure) => assert!(failure.detail.contains("triton"), "{}", failure.detail),
+        }
     }
 
     #[test]
@@ -890,10 +985,25 @@ mod tests {
             fs::read_to_string(&file).unwrap(),
             "root:x:0:\ndocker:x:998:\n"
         );
+        let mode = fs::metadata(&file).unwrap().mode();
+        let shadow = dir.path().join("gshadow");
+        fs::write(&shadow, "root:*::\ndocker:!::\n").unwrap();
+        fs::write(dir.path().join("group-"), "").unwrap();
         assert!(AddAgentUserToGroup::run(&add, &env).unwrap().changed);
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
             "root:x:0:\ndocker:x:998:spark\n"
+        );
+        // The previous contents are kept, the mode is the file's own, and the
+        // shadow file lists the member too.
+        assert_eq!(
+            fs::read_to_string(dir.path().join("group-")).unwrap(),
+            "root:x:0:\ndocker:x:998:\n"
+        );
+        assert_eq!(fs::metadata(&file).unwrap().mode(), mode);
+        assert_eq!(
+            fs::read_to_string(&shadow).unwrap(),
+            "root:*::\ndocker:!::spark\n"
         );
         assert!(!AddAgentUserToGroup::run(&add, &env).unwrap().changed);
         fs::write(&file, "root:x:0:\n").unwrap();
