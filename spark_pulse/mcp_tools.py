@@ -1518,6 +1518,19 @@ TOOLS: list[Tool] = [
         read_only=True,
     ),
     Tool(
+        "get_node_helper",
+        "Read a node's privileged helper",
+        "The state of a node's two helper services, serve and actions, each "
+        "running, stopped, absent, incompatible, refused or unknown (an agent "
+        "too old to ask, or a node that could not be asked), with version, "
+        "capabilities and what each cannot offer here",
+        "GET",
+        "/nodes/{node_id}/helper",
+        properties={"node_id": NODE_ID},
+        required=("node_id",),
+        read_only=True,
+    ),
+    Tool(
         "probe_node_outbound",
         "Check a node's internet",
         "Check now whether a node reaches the Hugging Face Hub and the image "

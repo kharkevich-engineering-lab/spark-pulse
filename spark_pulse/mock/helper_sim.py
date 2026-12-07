@@ -1,0 +1,238 @@
+"""The one simulated privileged helper (#249).
+
+Simulation swaps only the transport, so the helper is simulated where the
+agent's relay would be: ``MockDockerService.invoke_helper`` and
+``get_helper_status`` answer from here. What a node's helper is — whether its
+two units are running, stopped, absent, incompatible or refusing — is its
+profile's ``helper_units`` (:mod:`spark_pulse.mock.profiles`), overridable per
+unit on one service for a test.
+
+What the helper *does* is a table of action handlers. Every later issue that
+registers a helper action registers its handler here, in one place, so every
+test shows the same helper::
+
+    @simulated_action("WriteKernelKnobs")
+    def _write_knobs(request, node):
+        ...
+
+``handler(request, node) -> reply``: ``request`` is the decoded request
+message; ``node`` is the :class:`~spark_pulse.mock.bootstrap_node.SimulatedNode`
+bound to the address with :func:`bind_node` (so a handler can change its files,
+units and users), ``None`` at profile level. The reply is the action's reply
+message, or a ``Failure``. A request the table does not know answers
+``UNSUPPORTED``, and one sent to the wrong unit answers ``UNSUPPORTED`` as the
+real helper does; one sent to a unit that is not running fails before it gets
+here, exactly as the real agent fails it.
+"""
+
+from __future__ import annotations
+
+import contextvars
+import hashlib
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from spark_pulse.agent import helper_pb2, helper_registry
+from spark_pulse.agent.bundle import HELPER_PROTOCOL_VERSION
+
+__all__ = [
+    "SimContext",
+    "bind_node",
+    "capabilities_for",
+    "current",
+    "dispatch",
+    "node_for",
+    "registered",
+    "reset",
+    "simulated_action",
+    "unit_facts",
+]
+
+Handler = Callable[[Any, Any], Any]
+
+_HANDLERS: dict[str, Handler] = {}
+
+#: Simulated nodes backing an address, so a handler can reach their files.
+_nodes: dict[str, Any] = {}
+
+
+@dataclass(frozen=True)
+class SimContext:
+    """Which unit and which profile the request in flight is addressed to."""
+
+    unit: int
+    profile: Any
+
+
+_context: contextvars.ContextVar[SimContext | None] = contextvars.ContextVar(
+    "helper_sim_context", default=None
+)
+
+
+def current() -> SimContext:
+    context = _context.get()
+    if context is None:
+        raise RuntimeError("no simulated helper request is being answered")
+    return context
+
+
+def simulated_action(name: str) -> Callable[[Handler], Handler]:
+    """Register the handler for the request message called ``name``."""
+
+    def register(handler: Handler) -> Handler:
+        _HANDLERS[name] = handler
+        return handler
+
+    return register
+
+
+def registered() -> list[str]:
+    """The request messages the simulated helper answers."""
+    return sorted(_HANDLERS)
+
+
+def bind_node(address: str, node: Any) -> None:
+    """Let handlers for ``address`` act on this simulated machine."""
+    _nodes[address] = node
+
+
+def node_for(address: str) -> Any | None:
+    return _nodes.get(address)
+
+
+def reset() -> None:
+    _nodes.clear()
+
+
+def capabilities_for(unit: int, profile: Any) -> list[str]:
+    """What a running helper on this unit reports: the profile's list, else
+    the capability of every action it hosts that has a handler."""
+    if profile.helper_capabilities is not None:
+        return list(profile.helper_capabilities)
+    name = helper_pb2.Unit.Name(unit)
+    return [
+        a.capability
+        for a in helper_registry.hosted_by(name)
+        if a.name in _HANDLERS or a.name in ("Hello", "Ping")
+    ]
+
+
+def unit_facts(profile: Any) -> list[Any]:
+    """The ``NodeFacts.helper_units`` a profile's agent would send: unit, state
+    and version only (an unnamed unit is ``UNKNOWN``)."""
+    from spark_pulse.agent import agent_pb2 as pb
+    from spark_pulse.version import __version__
+
+    units = []
+    for name in ("SERVE", "ACTIONS"):
+        state = profile.helper_units.get(name, "UNKNOWN")
+        units.append(
+            pb.UnitStatus(
+                unit=helper_pb2.Unit.Value(name),
+                state=pb.UnitStatus.State.Value(state),
+                version=__version__ if state in ("RUNNING", "INCOMPATIBLE") else "",
+            )
+        )
+    return units
+
+
+def binary_sha256() -> str:
+    from spark_pulse.version import __version__
+
+    return hashlib.sha256(f"spark-pulse-helper {__version__}".encode()).hexdigest()
+
+
+def dispatch(unit: int, request: bytes, profile: Any, node: Any | None) -> bytes:
+    """Answer one encoded ``HelperRequest`` as the helper in ``unit`` would.
+
+    Returns the encoded ``HelperReply``. A request the unit does not host or
+    the table does not know is an ``UNSUPPORTED`` failure, not an exception.
+    """
+    message = helper_pb2.HelperRequest.FromString(request)
+    reply = helper_pb2.HelperReply(id=message.id)
+    field = message.WhichOneof("action")
+    if field is None:
+        reply.failure.CopyFrom(
+            helper_pb2.Failure(
+                kind=helper_pb2.INVALID_ARGUMENT, detail="the request names no action"
+            )
+        )
+        return reply.SerializeToString()
+    declaration = next(a for a in helper_registry.actions() if a.field == field)
+    unit_name = helper_pb2.Unit.Name(unit)
+    if not declaration.hosted_by(unit_name):
+        reply.failure.CopyFrom(
+            helper_pb2.Failure(
+                kind=helper_pb2.UNSUPPORTED,
+                detail=f"{declaration.name} is not hosted by this unit",
+            )
+        )
+        return reply.SerializeToString()
+    handler = _HANDLERS.get(declaration.name)
+    if handler is None:
+        reply.failure.CopyFrom(
+            helper_pb2.Failure(
+                kind=helper_pb2.UNSUPPORTED,
+                detail=f"{declaration.name} is not simulated",
+            )
+        )
+        return reply.SerializeToString()
+    token = _context.set(SimContext(unit, profile))
+    try:
+        answer = handler(getattr(message, field), node)
+    finally:
+        _context.reset(token)
+    outcomes = helper_pb2.HelperReply.DESCRIPTOR.oneofs_by_name["outcome"].fields
+    for member in outcomes:
+        if member.message_type is answer.DESCRIPTOR:
+            getattr(reply, member.name).CopyFrom(answer)
+            break
+    else:  # pragma: no cover - a handler returning a message with no outcome
+        raise TypeError(f"{type(answer).__name__} is not a HelperReply outcome")
+    return reply.SerializeToString()
+
+
+# ── The handlers this issue registers ────────────────────────────────────────
+
+
+@simulated_action("Hello")
+def _hello(request: Any, node: Any) -> Any:
+    from spark_pulse.version import __version__
+
+    context = current()
+    return helper_pb2.HelloReply(
+        protocol_version=HELPER_PROTOCOL_VERSION,
+        helper_version=__version__,
+        binary_sha256=binary_sha256(),
+        unit=context.unit,
+        capabilities=capabilities_for(context.unit, context.profile),
+    )
+
+
+@simulated_action("Ping")
+def _ping(request: Any, node: Any) -> Any:
+    return helper_pb2.Pong()
+
+
+@simulated_action("PollEvents")
+def _poll_events(request: Any, node: Any) -> Any:
+    # No probes yet (#254, #255 extend this): nothing has happened.
+    return helper_pb2.HelperEvents(next_cursor=request.after_cursor, epoch=1)
+
+
+@simulated_action("WriteKernelKnobs")
+def _write_kernel_knobs(request: Any, node: Any) -> Any:
+    written = helper_pb2.KnobsWritten(
+        drop_caches_written=bool(request.drop_caches),
+        compact_memory_written=bool(request.compact_memory),
+    )
+    if node is not None:
+        for knob, value, done in (
+            ("drop_caches", str(request.drop_caches), written.drop_caches_written),
+            ("compact_memory", "1", written.compact_memory_written),
+        ):
+            if done:
+                path = node.path(f"/proc/sys/vm/{knob}", "root")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(value + "\n")
+    return written

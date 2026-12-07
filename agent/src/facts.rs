@@ -897,6 +897,8 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
         outbound: None,
         helper_staged_sha256,
         helper_staged_runs,
+        // Set by the executor, which owns the cached helper status (#249).
+        helper_units: Vec::new(),
     }
 }
 

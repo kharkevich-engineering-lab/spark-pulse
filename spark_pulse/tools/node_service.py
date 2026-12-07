@@ -521,6 +521,16 @@ class NodeService(Protocol):
         """Check whether the node reaches the Hub and these registries (#295)."""
         ...
 
+    def invoke_helper(
+        self, unit: int, request: bytes, timeout: float | None = None
+    ) -> Any:
+        """Relay an encoded helper request to ``unit`` on the node (#249)."""
+        ...
+
+    def get_helper_status(self) -> Any:
+        """A ``Hello`` to each of the node's helper units (#249)."""
+        ...
+
 
 #: The method names the three implementations must agree on.
 NODE_SERVICE_METHODS: tuple[str, ...] = (
@@ -565,6 +575,8 @@ NODE_MACHINE_METHODS: tuple[str, ...] = (
     "install_bundle",
     "run_host_probe",
     "probe_outbound",
+    "invoke_helper",
+    "get_helper_status",
 )
 
 

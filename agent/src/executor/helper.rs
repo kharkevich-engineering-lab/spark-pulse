@@ -1,0 +1,683 @@
+//! The agent's side of the privileged helper (#249).
+//!
+//! The agent is a **dumb relay**. The control plane names the unit; the agent
+//! connects to that unit's socket, sends the bytes it was given and returns the
+//! bytes that come back. It never looks inside a `HelperRequest`, so a new
+//! action is a proto and helper change with no agent release, and the authority
+//! to act is the helper's alone (it checks the peer's uid, every time).
+//!
+//! The framing, the generated messages and the read timeout are the helper
+//! crate's own (`spark_pulse_helper::client` and `::proto`), so the two cannot
+//! drift. The client semantics carry over exactly:
+//!
+//! * `Ok(None)` (the helper closed the connection without a reply) is a
+//!   refusal, because that is what the helper's peer check does.
+//! * A read that times out means **the outcome is unknown**: the request may
+//!   have been acted on. It is reported as `HelperTimeout`, never as an
+//!   unavailable unit.
+//! * The wait for a reply is `client::read_timeout()`: the registry's longest
+//!   action timeout plus a margin, so the helper's own timeout reply is what a
+//!   slow action produces.
+//!
+//! Blocking socket calls: every entry point here runs under `spawn_blocking`.
+
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use prost::Message;
+use spark_pulse_helper::proto as hp;
+use spark_pulse_helper::{client, server, PROTOCOL_VERSION};
+
+use crate::proto::{unit_status::State, HelperAnswer, HelperStatus, InvokeHelper, UnitStatus};
+
+use super::OpError;
+
+/// How long the agent waits to connect. A unix connect answers at once unless
+/// the unit's backlog is full, which is the unit being stuck.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long a `Hello` may take. It does no work, so this is generous.
+pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A cached status is reused for one heartbeat interval.
+pub const STATUS_TTL: Duration = Duration::from_secs(5);
+
+/// Where the installer (#250) puts the helper binary; its presence is what
+/// tells a stopped unit from one that was never installed.
+pub const INSTALLED_BINARY: &str = "/usr/local/lib/spark-pulse/spark-pulse-helper";
+
+/// The `CommandFailure.type` names: interop surface with
+/// `spark_pulse/tools/helper.py`.
+pub const UNAVAILABLE: &str = "HelperUnavailable";
+pub const TIMEOUT: &str = "HelperTimeout";
+pub const PROTOCOL: &str = "HelperProtocolError";
+
+/// Where each unit's socket is, and the installed binary. Tests point it at a
+/// scratch directory.
+#[derive(Debug, Clone)]
+pub struct Paths {
+    pub serve: PathBuf,
+    pub actions: PathBuf,
+    pub binary: PathBuf,
+}
+
+impl Default for Paths {
+    fn default() -> Self {
+        Self {
+            serve: server::default_runtime_dir(hp::Unit::Serve)
+                .join(server::socket_name(hp::Unit::Serve)),
+            actions: server::default_runtime_dir(hp::Unit::Actions)
+                .join(server::socket_name(hp::Unit::Actions)),
+            binary: PathBuf::from(INSTALLED_BINARY),
+        }
+    }
+}
+
+impl Paths {
+    /// The socket of a concrete unit; `None` for `UNIT_UNSPECIFIED`, which is
+    /// not a place a request can go.
+    pub fn socket(&self, unit: hp::Unit) -> Option<&Path> {
+        match unit {
+            hp::Unit::Serve => Some(&self.serve),
+            hp::Unit::Actions => Some(&self.actions),
+            hp::Unit::Unspecified => None,
+        }
+    }
+}
+
+/// Why a unit cannot be reached, as a state and a reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unreachable {
+    pub state: State,
+    pub detail: String,
+}
+
+/// Classify a failed connect, send or read against `socket`.
+///
+/// ENOENT is *absent* unless the helper binary is installed, in which case the
+/// unit is merely stopped; a refused connection is a socket nobody listens on;
+/// EACCES is the socket's group mode keeping this uid out.
+fn classify(error: &std::io::Error, socket: &Path, binary: &Path) -> Unreachable {
+    use State::*;
+    let (state, detail) = match error.kind() {
+        ErrorKind::NotFound => {
+            if binary.exists() {
+                (
+                    Stopped,
+                    format!(
+                        "{} does not exist; the helper is installed but its socket is not up",
+                        socket.display()
+                    ),
+                )
+            } else {
+                (
+                    Absent,
+                    format!(
+                        "{} does not exist and {} is not installed",
+                        socket.display(),
+                        binary.display()
+                    ),
+                )
+            }
+        }
+        ErrorKind::ConnectionRefused => (
+            Stopped,
+            format!("nothing is listening on {}", socket.display()),
+        ),
+        ErrorKind::PermissionDenied => (
+            Refused,
+            format!("{} is not open to this agent's user", socket.display()),
+        ),
+        ErrorKind::TimedOut | ErrorKind::WouldBlock => (
+            Stopped,
+            format!("{} did not answer in time", socket.display()),
+        ),
+        ErrorKind::InvalidData => (Incompatible, error.to_string()),
+        _ => (Unknown, format!("{}: {error}", socket.display())),
+    };
+    Unreachable { state, detail }
+}
+
+fn is_timeout(error: &std::io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock)
+}
+
+/// Run a blocking socket call with a bound on the connect as well: the std
+/// unix connect has no timeout of its own, and a full backlog blocks it. A call
+/// that overruns `CONNECT_TIMEOUT + read` is a timeout; the worker thread ends
+/// when its own read timeout does.
+fn bounded_call(socket: &Path, body: &[u8], read: Duration) -> std::io::Result<Option<Vec<u8>>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let socket = socket.to_path_buf();
+    let body = body.to_vec();
+    std::thread::spawn(move || {
+        let _ = tx.send(client::call_bytes(&socket, &body, read));
+    });
+    match rx.recv_timeout(CONNECT_TIMEOUT + read + Duration::from_millis(500)) {
+        Ok(result) => result,
+        Err(_) => Err(std::io::Error::new(
+            ErrorKind::TimedOut,
+            "the helper did not answer in time",
+        )),
+    }
+}
+
+fn hello_bytes() -> Vec<u8> {
+    hp::HelperRequest {
+        id: 1,
+        action: Some(hp::helper_request::Action::Hello(hp::Hello {})),
+    }
+    .encode_to_vec()
+}
+
+/// A `Hello` to one unit, classified.
+pub fn probe(paths: &Paths, unit: hp::Unit) -> UnitStatus {
+    let mut status = UnitStatus {
+        unit: unit as i32,
+        state: State::Unknown as i32,
+        ..Default::default()
+    };
+    let Some(socket) = paths.socket(unit) else {
+        status.detail = "no such unit".to_string();
+        return status;
+    };
+    let set = |status: &mut UnitStatus, state: State, detail: String| {
+        status.state = state as i32;
+        status.detail = detail;
+    };
+    let body = match bounded_call(socket, &hello_bytes(), HELLO_TIMEOUT) {
+        Ok(Some(body)) => body,
+        Ok(None) => {
+            set(
+                &mut status,
+                State::Refused,
+                "the helper closed the connection without a reply: this agent's user is not the one it serves".to_string(),
+            );
+            return status;
+        }
+        Err(e) => {
+            let why = classify(&e, socket, &paths.binary);
+            set(&mut status, why.state, why.detail);
+            return status;
+        }
+    };
+    let reply = match hp::HelperReply::decode(body.as_slice()) {
+        Ok(reply) => reply,
+        Err(e) => {
+            set(
+                &mut status,
+                State::Incompatible,
+                format!("the helper's reply does not decode: {e}"),
+            );
+            return status;
+        }
+    };
+    match reply.outcome {
+        Some(hp::helper_reply::Outcome::Hello(hello)) => {
+            status.version = hello.helper_version;
+            status.binary_sha256 = hello.binary_sha256;
+            status.protocol_version = hello.protocol_version;
+            status.capabilities = hello.capabilities;
+            status.unavailable = hello.unavailable;
+            if hello.protocol_version != PROTOCOL_VERSION {
+                let detail = format!(
+                    "the helper speaks protocol {}, this agent speaks {PROTOCOL_VERSION}",
+                    hello.protocol_version
+                );
+                set(&mut status, State::Incompatible, detail);
+            } else if hello.unit != unit as i32 {
+                let detail = format!(
+                    "the socket for {} answered as unit {}",
+                    unit.as_str_name(),
+                    hello.unit
+                );
+                set(&mut status, State::Incompatible, detail);
+            } else {
+                set(&mut status, State::Running, String::new());
+            }
+        }
+        Some(hp::helper_reply::Outcome::Failure(failure))
+            if failure.kind == hp::FailureKind::Refused as i32 =>
+        {
+            set(&mut status, State::Refused, failure.detail);
+        }
+        other => {
+            set(
+                &mut status,
+                State::Incompatible,
+                format!("the helper answered a Hello with {other:?}"),
+            );
+        }
+    }
+    status
+}
+
+/// Both units, each probed and classified on its own.
+pub fn status(paths: &Paths) -> HelperStatus {
+    HelperStatus {
+        units: [hp::Unit::Serve, hp::Unit::Actions]
+            .into_iter()
+            .map(|unit| probe(paths, unit))
+            .collect(),
+    }
+}
+
+/// Relay one encoded request to `req.unit`'s socket; the encoded reply back.
+pub fn invoke(paths: &Paths, req: &InvokeHelper) -> Result<HelperAnswer, OpError> {
+    let unit = hp::Unit::try_from(req.unit).unwrap_or(hp::Unit::Unspecified);
+    let Some(socket) = paths.socket(unit) else {
+        return Err(OpError::new(
+            "ValueError",
+            "invoke_helper names no unit: it is SERVE or ACTIONS",
+        ));
+    };
+    if req.request.len() > server::MAX_FRAME {
+        return Err(OpError::new(
+            "ValueError",
+            format!(
+                "a request of {} bytes is over the {} byte limit",
+                req.request.len(),
+                server::MAX_FRAME
+            ),
+        ));
+    }
+    let read = client::read_timeout();
+    match bounded_call(socket, &req.request, read) {
+        Ok(Some(reply)) => Ok(HelperAnswer { reply }),
+        Ok(None) => Err(OpError::new(
+            UNAVAILABLE,
+            "REFUSED: the helper closed the connection without a reply: this agent's user is not the one it serves",
+        )),
+        Err(e) if is_timeout(&e) => Err(OpError::new(
+            TIMEOUT,
+            format!(
+                "the {} unit did not answer within {}s; the request may have been carried out, so the outcome is unknown",
+                unit.as_str_name(),
+                read.as_secs()
+            ),
+        )),
+        Err(e) if e.kind() == ErrorKind::InvalidData => {
+            Err(OpError::new(PROTOCOL, format!("INCOMPATIBLE: {e}")))
+        }
+        Err(e) => {
+            let why = classify(&e, socket, &paths.binary);
+            Err(OpError::new(
+                UNAVAILABLE,
+                format!("{}: {}", why.state.as_str_name(), why.detail),
+            ))
+        }
+    }
+}
+
+/// The last status, refreshed in the background at most once per
+/// [`STATUS_TTL`], so a heartbeat reads a cache and never connects.
+#[derive(Clone)]
+pub struct Cache {
+    paths: Arc<Paths>,
+    last: Arc<Mutex<Option<(Instant, HelperStatus)>>>,
+    refreshing: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Cache {
+    pub fn new(paths: Paths) -> Self {
+        Self {
+            paths: Arc::new(paths),
+            last: Arc::new(Mutex::new(None)),
+            refreshing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    pub fn paths(&self) -> &Paths {
+        &self.paths
+    }
+
+    /// Store a status just taken (a `GetHelperStatus` answers from the wire and
+    /// leaves the cache fresh).
+    pub fn store(&self, status: &HelperStatus) {
+        *self.last.lock().unwrap() = Some((Instant::now(), status.clone()));
+    }
+
+    /// The cached units, reduced to what a heartbeat carries (unit, state,
+    /// version). Empty until the first refresh lands: unknown, never absent.
+    /// A stale cache starts one refresh and answers with what it has.
+    pub fn units_for_facts(&self) -> Vec<UnitStatus> {
+        let (fresh, units) = {
+            let last = self.last.lock().unwrap();
+            match last.as_ref() {
+                Some((at, status)) => (at.elapsed() < STATUS_TTL, status.units.clone()),
+                None => (false, Vec::new()),
+            }
+        };
+        if !fresh {
+            self.refresh_in_background();
+        }
+        units
+            .into_iter()
+            .map(|u| UnitStatus {
+                unit: u.unit,
+                state: u.state,
+                version: u.version,
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    fn refresh_in_background(&self) {
+        use std::sync::atomic::Ordering;
+        if self.refreshing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let cache = self.clone();
+        std::thread::spawn(move || {
+            let status = status(&cache.paths);
+            cache.store(&status);
+            cache.refreshing.store(false, Ordering::SeqCst);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+
+    /// What a scratch unit does with a connection.
+    #[derive(Clone)]
+    enum Behaviour {
+        /// Reply with this encoded frame body.
+        Reply(Vec<u8>),
+        /// Read the request and close without a reply.
+        Close,
+        /// Read the request, then never answer.
+        Silence,
+        /// Send a length prefix over the limit.
+        Oversize,
+    }
+
+    fn serve(listener: UnixListener, behaviour: Behaviour, requests: Arc<Mutex<Vec<Vec<u8>>>>) {
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut len = [0u8; 4];
+                if stream.read_exact(&mut len).is_err() {
+                    continue;
+                }
+                let mut body = vec![0u8; u32::from_be_bytes(len) as usize];
+                let _ = stream.read_exact(&mut body);
+                requests.lock().unwrap().push(body);
+                match &behaviour {
+                    Behaviour::Reply(reply) => {
+                        let _ = stream.write_all(&(reply.len() as u32).to_be_bytes());
+                        let _ = stream.write_all(reply);
+                    }
+                    Behaviour::Close => {}
+                    Behaviour::Silence => {
+                        std::thread::sleep(Duration::from_secs(30));
+                    }
+                    Behaviour::Oversize => {
+                        let _ = stream.write_all(&u32::MAX.to_be_bytes());
+                    }
+                }
+            }
+        });
+    }
+
+    fn hello_reply(unit: hp::Unit, protocol: u32) -> Vec<u8> {
+        hp::HelperReply {
+            id: 1,
+            outcome: Some(hp::helper_reply::Outcome::Hello(hp::HelloReply {
+                protocol_version: protocol,
+                helper_version: "1.2.3".into(),
+                binary_sha256: "abc".into(),
+                unit: unit as i32,
+                capabilities: vec!["protocol.hello".into()],
+                unavailable: vec![hp::Unavailable {
+                    capability: "x".into(),
+                    reason: "y".into(),
+                }],
+            })),
+        }
+        .encode_to_vec()
+    }
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        paths: Paths,
+        requests: Arc<Mutex<Vec<Vec<u8>>>>,
+    }
+
+    fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            serve: dir.path().join("helper.sock"),
+            actions: dir.path().join("actions.sock"),
+            binary: dir.path().join("spark-pulse-helper"),
+        };
+        Fixture {
+            _dir: dir,
+            paths,
+            requests: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    impl Fixture {
+        fn listen(&self, unit: hp::Unit, behaviour: Behaviour) {
+            let socket = self.paths.socket(unit).unwrap();
+            let listener = UnixListener::bind(socket).unwrap();
+            serve(listener, behaviour, self.requests.clone());
+        }
+    }
+
+    fn state_of(status: &UnitStatus) -> State {
+        State::try_from(status.state).unwrap()
+    }
+
+    fn invoke_of(unit: hp::Unit, request: Vec<u8>) -> InvokeHelper {
+        InvokeHelper {
+            unit: unit as i32,
+            request,
+        }
+    }
+
+    #[test]
+    fn a_unit_that_answers_a_hello_is_running_with_its_details() {
+        let f = fixture();
+        f.listen(
+            hp::Unit::Serve,
+            Behaviour::Reply(hello_reply(hp::Unit::Serve, PROTOCOL_VERSION)),
+        );
+        let status = probe(&f.paths, hp::Unit::Serve);
+        assert_eq!(state_of(&status), State::Running);
+        assert_eq!(status.version, "1.2.3");
+        assert_eq!(status.binary_sha256, "abc");
+        assert_eq!(status.capabilities, vec!["protocol.hello"]);
+        assert_eq!(status.unavailable.len(), 1);
+    }
+
+    #[test]
+    fn no_socket_and_no_binary_is_absent_and_with_a_binary_stopped() {
+        let f = fixture();
+        let absent = probe(&f.paths, hp::Unit::Actions);
+        assert_eq!(state_of(&absent), State::Absent);
+        std::fs::write(&f.paths.binary, b"#!/bin/sh\n").unwrap();
+        let stopped = probe(&f.paths, hp::Unit::Actions);
+        assert_eq!(state_of(&stopped), State::Stopped);
+        assert!(stopped.detail.contains("installed"), "{}", stopped.detail);
+    }
+
+    #[test]
+    fn a_socket_file_nobody_listens_on_is_stopped() {
+        let f = fixture();
+        // Bind and drop: the file stays, the listener is gone.
+        drop(UnixListener::bind(&f.paths.serve).unwrap());
+        assert_eq!(state_of(&probe(&f.paths, hp::Unit::Serve)), State::Stopped);
+    }
+
+    #[test]
+    fn a_protocol_mismatch_or_a_wrong_unit_is_incompatible() {
+        let f = fixture();
+        f.listen(
+            hp::Unit::Serve,
+            Behaviour::Reply(hello_reply(hp::Unit::Serve, PROTOCOL_VERSION + 1)),
+        );
+        let old = probe(&f.paths, hp::Unit::Serve);
+        assert_eq!(state_of(&old), State::Incompatible);
+        assert_eq!(old.protocol_version, PROTOCOL_VERSION + 1);
+        f.listen(
+            hp::Unit::Actions,
+            Behaviour::Reply(hello_reply(hp::Unit::Serve, PROTOCOL_VERSION)),
+        );
+        assert_eq!(
+            state_of(&probe(&f.paths, hp::Unit::Actions)),
+            State::Incompatible
+        );
+    }
+
+    #[test]
+    fn a_helper_that_hangs_up_has_refused_us() {
+        let f = fixture();
+        f.listen(hp::Unit::Serve, Behaviour::Close);
+        assert_eq!(state_of(&probe(&f.paths, hp::Unit::Serve)), State::Refused);
+        let error = invoke(&f.paths, &invoke_of(hp::Unit::Serve, hello_bytes())).unwrap_err();
+        assert_eq!(error.kind, UNAVAILABLE);
+        assert!(error.message.starts_with("REFUSED: "), "{}", error.message);
+    }
+
+    #[test]
+    fn a_socket_the_user_may_not_open_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root opens everything
+        }
+        let f = fixture();
+        let listener = UnixListener::bind(&f.paths.serve).unwrap();
+        std::fs::set_permissions(&f.paths.serve, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(state_of(&probe(&f.paths, hp::Unit::Serve)), State::Refused);
+        drop(listener);
+    }
+
+    #[test]
+    fn each_unit_is_reported_on_its_own() {
+        let f = fixture();
+        f.listen(
+            hp::Unit::Serve,
+            Behaviour::Reply(hello_reply(hp::Unit::Serve, PROTOCOL_VERSION)),
+        );
+        // `actions` has nothing: the two states differ and nothing merges them.
+        let both = status(&f.paths);
+        assert_eq!(both.units.len(), 2);
+        assert_eq!(both.units[0].unit, hp::Unit::Serve as i32);
+        assert_eq!(state_of(&both.units[0]), State::Running);
+        assert_eq!(both.units[1].unit, hp::Unit::Actions as i32);
+        assert_eq!(state_of(&both.units[1]), State::Absent);
+    }
+
+    #[test]
+    fn invoke_relays_the_bytes_and_returns_the_reply_untouched() {
+        let f = fixture();
+        let reply = hp::HelperReply {
+            id: 9,
+            outcome: Some(hp::helper_reply::Outcome::Pong(hp::Pong {})),
+        }
+        .encode_to_vec();
+        f.listen(hp::Unit::Actions, Behaviour::Reply(reply.clone()));
+        let request = hp::HelperRequest {
+            id: 9,
+            action: Some(hp::helper_request::Action::Ping(hp::Ping {})),
+        }
+        .encode_to_vec();
+        let answer = invoke(&f.paths, &invoke_of(hp::Unit::Actions, request.clone())).unwrap();
+        assert_eq!(answer.reply, reply);
+        assert_eq!(f.requests.lock().unwrap().as_slice(), &[request]);
+    }
+
+    #[test]
+    fn a_request_goes_to_the_unit_it_names_and_only_that_one() {
+        let f = fixture();
+        let pong = hp::HelperReply {
+            id: 1,
+            outcome: Some(hp::helper_reply::Outcome::Pong(hp::Pong {})),
+        }
+        .encode_to_vec();
+        f.listen(hp::Unit::Serve, Behaviour::Reply(pong));
+        // The actions socket does not exist: naming it must not fall back to serve.
+        let error = invoke(&f.paths, &invoke_of(hp::Unit::Actions, hello_bytes())).unwrap_err();
+        assert_eq!(error.kind, UNAVAILABLE);
+        assert!(error.message.starts_with("ABSENT: "), "{}", error.message);
+        assert!(f.requests.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_unspecified_unit_or_an_oversize_request_is_refused_before_any_connect() {
+        let f = fixture();
+        let none = invoke(
+            &f.paths,
+            &InvokeHelper {
+                unit: 0,
+                request: vec![],
+            },
+        )
+        .unwrap_err();
+        assert_eq!(none.kind, "ValueError");
+        let big = invoke_of(hp::Unit::Serve, vec![0; server::MAX_FRAME + 1]);
+        assert_eq!(invoke(&f.paths, &big).unwrap_err().kind, "ValueError");
+    }
+
+    #[test]
+    fn an_oversize_reply_is_a_protocol_error_not_an_allocation() {
+        let f = fixture();
+        f.listen(hp::Unit::Serve, Behaviour::Oversize);
+        let error = invoke(&f.paths, &invoke_of(hp::Unit::Serve, hello_bytes())).unwrap_err();
+        assert_eq!(error.kind, PROTOCOL);
+        assert!(
+            error.message.starts_with("INCOMPATIBLE: "),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn a_silent_helper_times_out_and_a_timeout_is_not_a_refusal() {
+        // The real wait is the registry's longest timeout plus a margin;
+        // exercise the same mapping through the lower layer with a short read.
+        let f = fixture();
+        f.listen(hp::Unit::Serve, Behaviour::Silence);
+        let socket = f.paths.socket(hp::Unit::Serve).unwrap();
+        let error = bounded_call(socket, &hello_bytes(), Duration::from_millis(200)).unwrap_err();
+        assert!(is_timeout(&error), "{error:?}");
+    }
+
+    #[test]
+    fn the_read_wait_comes_from_the_registry() {
+        assert!(client::read_timeout() > Duration::from_secs(5));
+    }
+
+    #[test]
+    fn the_facts_cache_starts_empty_then_carries_unit_state_and_version_only() {
+        let f = fixture();
+        f.listen(
+            hp::Unit::Serve,
+            Behaviour::Reply(hello_reply(hp::Unit::Serve, PROTOCOL_VERSION)),
+        );
+        let cache = Cache::new(f.paths.clone());
+        assert!(
+            cache.units_for_facts().is_empty(),
+            "unknown before the first refresh"
+        );
+        let mut units = Vec::new();
+        for _ in 0..100 {
+            units = cache.units_for_facts();
+            if !units.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(units.len(), 2);
+        assert_eq!(state_of(&units[0]), State::Running);
+        assert_eq!(units[0].version, "1.2.3");
+        assert!(units[0].capabilities.is_empty() && units[0].binary_sha256.is_empty());
+    }
+}

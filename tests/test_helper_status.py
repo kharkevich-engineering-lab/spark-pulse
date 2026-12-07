@@ -1,0 +1,342 @@
+"""The helper through the control plane (#249): status, relay and simulation.
+
+The agent half (a unix socket echo server per state, timeouts, oversize
+replies, the wrong unit) is tested in Rust, `agent/src/executor/helper.rs`.
+These tests hold the control plane's half to the same vocabulary:
+
+* each unit has its own state and nothing collapses the two;
+* an agent too old for the ops is UNKNOWN with that reason, never ABSENT;
+* the unit a request goes to is read from `helper_pb2`, not named by the caller;
+* with the helper absent nothing else changes and no error reaches a page.
+"""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from spark_pulse.agent import agent_pb2 as pb
+from spark_pulse.agent import helper_pb2
+from spark_pulse.agent.errors import NodeOperationError, NodeUnreachable
+from spark_pulse.app import create_app
+from spark_pulse.mock import helper_sim, profiles
+from spark_pulse.mock.bootstrap_node import SimulatedNode
+from spark_pulse.mock.docker import MockDockerService
+from spark_pulse.tools import helper
+
+ADDRESS = "10.9.8.7"
+
+
+@pytest.fixture(autouse=True)
+def _clean():
+    profiles.reset()
+    helper_sim.reset()
+    yield
+    profiles.reset()
+    helper_sim.reset()
+
+
+def service(profile=profiles.SPARK, **units) -> MockDockerService:
+    profiles.use(ADDRESS, profile)
+    svc = MockDockerService()
+    svc.address = ADDRESS
+    for unit, state in units.items():
+        svc.set_helper_unit(unit.upper(), state)
+    return svc
+
+
+def resolver(svc):
+    return lambda node: svc
+
+
+# ── status ──────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("state", pb.UnitStatus.State.keys())
+@pytest.mark.parametrize("unit", helper.UNITS)
+def test_each_unit_reports_each_state_on_its_own(unit, state):
+    other = "ACTIONS" if unit == "SERVE" else "SERVE"
+    # The other unit is held at RUNNING so the pair is never all-UNKNOWN (which
+    # is an old agent, tested below).
+    svc = service(**{unit: state, other: "RUNNING"})
+    report = helper.status(object(), resolver(svc))
+    assert report.unit(unit).state == state
+    assert report.unit(other).state == "RUNNING"
+    assert [u.unit for u in report.units] == ["SERVE", "ACTIONS"]
+
+
+def test_serve_running_and_actions_stopped_is_representable():
+    svc = service(serve="RUNNING", actions="STOPPED")
+    report = helper.status(object(), resolver(svc))
+    assert report.unit("SERVE").state == "RUNNING"
+    assert report.unit("ACTIONS").state == "STOPPED"
+    assert "nothing is listening" in report.unit("ACTIONS").detail
+    assert helper.available(object(), "SERVE", resolver(svc))
+    assert not helper.available(object(), "ACTIONS", resolver(svc))
+
+
+def test_a_running_unit_reports_version_digest_and_capabilities():
+    svc = service(profiles.SPARK_WITH_HELPER)
+    serve = helper.status(object(), resolver(svc)).unit("SERVE")
+    assert serve.state == "RUNNING"
+    assert serve.version and len(serve.binary_sha256) == 64
+    assert serve.protocol_version == 1
+    assert "events.poll" in serve.capabilities
+    assert "action.write_kernel_knobs" not in serve.capabilities
+    actions = helper.status(object(), resolver(svc)).unit("ACTIONS")
+    assert "action.write_kernel_knobs" in actions.capabilities
+
+
+def test_an_agent_older_than_the_ops_is_unknown_with_the_reason_never_absent():
+    svc = service()  # SPARK: both units UNKNOWN, as every profile was before
+    report = helper.status(object(), resolver(svc))
+    assert {u.state for u in report.units} == {"UNKNOWN"}
+    assert "command carries no op" in report.reason
+    assert "older" in report.reason
+    assert not any(u.state == "ABSENT" for u in report.units)
+
+
+def test_a_node_that_cannot_be_asked_is_unknown_not_absent():
+    def unreachable(node):
+        class Gone:
+            def get_helper_status(self):
+                raise NodeUnreachable("n1")
+
+        return Gone()
+
+    report = helper.status(object(), unreachable)
+    assert {u.state for u in report.units} == {"UNKNOWN"}
+    assert "could not be reached" in report.reason
+
+
+def test_the_workstation_profile_is_helper_absent_by_declaration():
+    # WORKSTATION keeps its old behaviour (an agent that reports no helper ops);
+    # a helper-absent node is one whose units say ABSENT.
+    absent = service(serve="ABSENT", actions="ABSENT")
+    report = helper.status(object(), resolver(absent))
+    assert {u.state for u in report.units} == {"ABSENT"}
+    assert report.reason == ""
+
+
+# ── facts ───────────────────────────────────────────────────────────────────
+
+
+def test_a_profile_reports_helper_units_in_its_facts_and_spark_reports_none():
+    facts = profiles.SPARK_WITH_HELPER.facts()
+    states = {helper_pb2.Unit.Name(u.unit): u.state for u in facts.helper_units}
+    assert states == {
+        "SERVE": pb.UnitStatus.RUNNING,
+        "ACTIONS": pb.UnitStatus.RUNNING,
+    }
+    assert all(u.version for u in facts.helper_units)
+    # Facts carry unit, state and version only.
+    assert all(not u.capabilities and not u.binary_sha256 for u in facts.helper_units)
+    assert list(profiles.WORKSTATION.facts().helper_units) == []
+
+
+# ── invoke ──────────────────────────────────────────────────────────────────
+
+
+def test_the_unit_comes_from_the_request_declaration():
+    assert helper.unit_of(helper_pb2.WriteKernelKnobs()) == "ACTIONS"
+    assert helper.unit_of(helper_pb2.PollEvents()) == "SERVE"
+    with pytest.raises(ValueError):
+        helper.unit_of(helper_pb2.Ping())
+
+
+def test_write_kernel_knobs_is_sent_to_actions_with_no_per_action_code():
+    svc = service(profiles.SPARK_WITH_HELPER)
+    reply = helper.invoke(
+        object(),
+        helper_pb2.WriteKernelKnobs(drop_caches=3, compact_memory=True),
+        services=resolver(svc),
+    )
+    assert isinstance(reply, helper_pb2.KnobsWritten)
+    assert reply.drop_caches_written and reply.compact_memory_written
+    assert svc.helper_calls == [("ACTIONS", "write_kernel_knobs")]
+
+
+def test_write_kernel_knobs_changes_the_simulated_nodes_files(tmp_path):
+    node = SimulatedNode(ADDRESS, tmp_path)
+    helper_sim.bind_node(ADDRESS, node)
+    svc = service(profiles.SPARK_WITH_HELPER)
+    helper.invoke(
+        object(),
+        helper_pb2.WriteKernelKnobs(drop_caches=2, compact_memory=True),
+        services=resolver(svc),
+    )
+    assert node.path("/proc/sys/vm/drop_caches", "root").read_text() == "2\n"
+    assert node.path("/proc/sys/vm/compact_memory", "root").read_text() == "1\n"
+
+
+def test_hello_and_ping_are_answered_by_either_unit():
+    svc = service(profiles.SPARK_WITH_HELPER)
+    for unit in helper.UNITS:
+        hello = helper.invoke(
+            object(), helper_pb2.Hello(), unit=unit, services=resolver(svc)
+        )
+        assert helper_pb2.Unit.Name(hello.unit) == unit
+        assert isinstance(
+            helper.invoke(
+                object(), helper_pb2.Ping(), unit=unit, services=resolver(svc)
+            ),
+            helper_pb2.Pong,
+        )
+
+
+def test_poll_events_answers_empty():
+    svc = service(profiles.SPARK_WITH_HELPER)
+    events = helper.invoke(
+        object(), helper_pb2.PollEvents(after_cursor=7, max=10), services=resolver(svc)
+    )
+    assert list(events.events) == [] and events.next_cursor == 7
+
+
+def test_a_request_the_table_does_not_know_is_unsupported(monkeypatch):
+    monkeypatch.delitem(helper_sim._HANDLERS, "PollEvents")
+    svc = service(profiles.SPARK_WITH_HELPER)
+    with pytest.raises(helper.HelperRefused) as caught:
+        helper.invoke(object(), helper_pb2.PollEvents(), services=resolver(svc))
+    assert caught.value.kind == "UNSUPPORTED"
+
+
+def test_an_action_sent_to_the_wrong_unit_is_refused_before_it_leaves():
+    svc = service(profiles.SPARK_WITH_HELPER)
+    with pytest.raises(ValueError):
+        helper.invoke(
+            object(),
+            helper_pb2.WriteKernelKnobs(),
+            unit="SERVE",
+            services=resolver(svc),
+        )
+
+
+@pytest.mark.parametrize("state", ["STOPPED", "ABSENT", "INCOMPATIBLE", "REFUSED"])
+def test_a_unit_that_is_not_running_fails_as_the_agent_does(state):
+    svc = service(profiles.SPARK_WITH_HELPER, actions=state)
+    with pytest.raises(helper.HelperUnavailable) as caught:
+        helper.invoke(
+            object(), helper_pb2.WriteKernelKnobs(drop_caches=1), services=resolver(svc)
+        )
+    assert caught.value.unit == "ACTIONS"
+    assert caught.value.state == state
+    assert caught.value.detail
+    assert svc.helper_calls == []
+    # The other unit is unaffected.
+    assert (
+        helper.invoke(object(), helper_pb2.PollEvents(), services=resolver(svc))
+        is not None
+    )
+
+
+def test_an_agent_too_old_to_relay_is_unknown_for_a_request_too():
+    svc = service()
+    with pytest.raises(helper.HelperUnavailable) as caught:
+        helper.invoke(object(), helper_pb2.PollEvents(), services=resolver(svc))
+    assert caught.value.state == "UNKNOWN"
+    assert "command carries no op" in caught.value.detail
+
+
+def test_a_timeout_is_an_unknown_outcome_not_an_unavailable_unit():
+    class Slow:
+        def invoke_helper(self, unit, request, timeout=None):
+            raise NodeOperationError(
+                "n1", "HelperTimeout", "no answer; outcome unknown"
+            )
+
+    with pytest.raises(helper.HelperOutcomeUnknown):
+        helper.invoke(
+            object(), helper_pb2.WriteKernelKnobs(), services=lambda node: Slow()
+        )
+
+
+def test_an_oversize_reply_is_incompatible_not_a_crash():
+    class Big:
+        def invoke_helper(self, unit, request, timeout=None):
+            raise NodeOperationError(
+                "n1", "HelperProtocolError", "INCOMPATIBLE: a reply of 9 bytes is over"
+            )
+
+    with pytest.raises(helper.HelperUnavailable) as caught:
+        helper.invoke(object(), helper_pb2.PollEvents(), services=lambda node: Big())
+    assert caught.value.state == "INCOMPATIBLE"
+
+
+def test_an_unreachable_node_is_not_a_statement_about_the_helper():
+    class Gone:
+        def invoke_helper(self, unit, request, timeout=None):
+            raise NodeUnreachable("n1")
+
+    with pytest.raises(NodeUnreachable):
+        helper.invoke(object(), helper_pb2.PollEvents(), services=lambda node: Gone())
+
+
+# ── the route and the tool ──────────────────────────────────────────────────
+
+
+@pytest.fixture
+def client():
+    with TestClient(create_app()) as client:
+        yield client
+
+
+def first_node(client) -> dict:
+    return client.get("/api/nodes").json()[0]
+
+
+def test_the_route_reports_each_unit_for_each_profile(client):
+    node = first_node(client)
+    # Default simulation: an agent that does not know the ops, nothing absent.
+    unknown = client.get(f"/api/nodes/{node['id']}/helper").json()
+    assert [u["unit"] for u in unknown["units"]] == ["SERVE", "ACTIONS"]
+    assert {u["state"] for u in unknown["units"]} == {"UNKNOWN"}
+    assert "command carries no op" in unknown["reason"]
+
+    profiles.use(node["address"], profiles.SPARK_WITH_HELPER)
+    running = client.get(f"/api/nodes/{node['id']}/helper").json()
+    assert {u["state"] for u in running["units"]} == {"RUNNING"}
+    assert running["reason"] == ""
+    assert set(running["units"][0]) == {
+        "unit",
+        "state",
+        "version",
+        "binary_sha256",
+        "protocol_version",
+        "capabilities",
+        "unavailable",
+        "detail",
+    }
+
+    profiles.use(
+        node["address"],
+        profiles.NodeProfile(
+            **{
+                **profiles.SPARK.__dict__,
+                "helper_units": {"SERVE": "RUNNING", "ACTIONS": "STOPPED"},
+            }
+        ),
+    )
+    mixed = {
+        u["unit"]: u["state"]
+        for u in client.get(f"/api/nodes/{node['id']}/helper").json()["units"]
+    }
+    assert mixed == {"SERVE": "RUNNING", "ACTIONS": "STOPPED"}
+
+
+def test_the_route_404s_an_unknown_node(client):
+    assert client.get("/api/nodes/nope/helper").status_code == 404
+
+
+def test_with_the_helper_absent_the_rest_of_the_node_page_is_unchanged(client):
+    node = first_node(client)
+    profiles.use(node["address"], profiles.SPARK)
+    assert client.get(f"/api/nodes/{node['id']}").status_code == 200
+    assert client.get("/api/memory").status_code == 200
+    assert client.get(f"/api/nodes/{node['id']}/helper").status_code == 200
+
+
+def test_the_catalogue_has_a_read_only_tool_for_the_route():
+    from spark_pulse import mcp_tools
+
+    tool = next(t for t in mcp_tools.TOOLS if t.name == "get_node_helper")
+    assert tool.path == "/nodes/{node_id}/helper" and tool.read_only

@@ -60,6 +60,11 @@ rustls-native-certs = "0.8"
 # agent's own ring, handed in as a preconfigured config.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 
+# The helper's library: its generated protocol types, its socket framing and its
+# action registry (the read timeout is derived from it), so the agent and the
+# helper share one definition of the wire rather than two.
+spark-pulse-helper = { path = "../helper" }
+
 [build-dependencies]
 tonic-prost-build = "0.14"
 

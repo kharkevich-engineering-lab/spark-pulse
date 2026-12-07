@@ -27,13 +27,14 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Mapping
 
 __all__ = [
     "NodeProfile",
     "PROFILES",
     "OFFLINE",
     "SPARK",
+    "SPARK_WITH_HELPER",
     "WORKSTATION",
     "FLEETS",
     "fleet_name",
@@ -121,6 +122,15 @@ class NodeProfile:
     extra_facts: dict[str, Any] = field(default_factory=dict)
     #: Whether the node reaches the internet: the Hub and the registries (#295).
     online: bool = True
+    #: The privileged helper's units on this node (#249): unit name (``SERVE``,
+    #: ``ACTIONS``) -> state (``RUNNING``, ``STOPPED``, ``ABSENT``,
+    #: ``INCOMPATIBLE``, ``REFUSED``, ``UNKNOWN``). A unit not named is
+    #: ``UNKNOWN``, and empty is both: an agent too old to have the helper ops,
+    #: which is what every profile was before and why none of them changes.
+    helper_units: Mapping[str, str] = field(default_factory=dict)
+    #: The capabilities a running helper reports. ``None`` is every action the
+    #: simulated helper has a handler for (``mock/helper_sim.py``).
+    helper_capabilities: tuple[str, ...] | None = None
 
     @property
     def discrete(self) -> bool:
@@ -134,6 +144,10 @@ class NodeProfile:
         from spark_pulse.mock import agent_node
 
         extra = dict(self.extra_facts)
+        if self.helper_units:
+            from spark_pulse.mock import helper_sim
+
+            extra.setdefault("helper_units", helper_sim.unit_facts(self))
         if not self.online:
             # An air-gapped node has been checked and found without the
             # internet; an online one has simply not been asked (unknown).
@@ -274,7 +288,19 @@ WORKSTATION = NodeProfile(
 #: (#295). It reports facts, because its agent was asked and said so.
 OFFLINE = replace(SPARK, name="offline", reports_facts=True, online=False)
 
-PROFILES = {profile.name: profile for profile in (SPARK, WORKSTATION, OFFLINE)}
+#: A Spark whose helper is installed and answering on both units (#249). It
+#: reports facts because that is how its agent says the helper is there.
+SPARK_WITH_HELPER = replace(
+    SPARK,
+    name="spark-with-helper",
+    reports_facts=True,
+    helper_units={"SERVE": "RUNNING", "ACTIONS": "RUNNING"},
+)
+
+PROFILES = {
+    profile.name: profile
+    for profile in (SPARK, SPARK_WITH_HELPER, WORKSTATION, OFFLINE)
+}
 
 #: Profiles chosen per node address, over the environment's default.
 _chosen: dict[str, NodeProfile] = {}
