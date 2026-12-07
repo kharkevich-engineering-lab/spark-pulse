@@ -13,7 +13,7 @@
 use crate::proto::{Failure, FailureKind};
 use crate::trust::{self, Reason};
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::FromRawFd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -162,6 +162,10 @@ fn write_private(path: &Path, bytes: &[u8], mode: u32) -> Result<(), Failure> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)
         .map_err(|e| failed(format!("cannot create {}: {e}", path.display())))?;
+    // The unit runs under UMask=0077, which `create` applies to `mode`: set
+    // the mode explicitly on the descriptor.
+    file.set_permissions(std::fs::Permissions::from_mode(mode))
+        .map_err(|e| failed(format!("cannot set the mode of {}: {e}", path.display())))?;
     file.write_all(bytes)
         .and_then(|_| file.sync_all())
         .map_err(|e| failed(format!("cannot write {}: {e}", path.display())))
@@ -248,6 +252,9 @@ pub struct Installed {
     pub version: String,
     pub serial: u64,
     pub min_serial: u64,
+    /// False when the staged binary is the one already installed: nothing was
+    /// written and nothing needs a restart.
+    pub changed: bool,
 }
 
 /// Everything but the restart. Refusals change nothing outside `work_dir`.
@@ -267,6 +274,17 @@ pub fn apply(env: &UpdateEnv) -> Result<Installed, Failure> {
     // SAFETY: `dir` is ours and not used again.
     unsafe { libc::close(dir) };
     let (binary, sig, cert, meta) = read?;
+
+    // Already the installed binary: success, and nothing to restart. (Reading
+    // the link follows it to the versioned file the units run.)
+    if std::fs::read(&env.link).is_ok_and(|installed| installed == binary) {
+        return Ok(Installed {
+            version: env.running_version.clone(),
+            serial: 0,
+            min_serial: read_min_serial(&env.min_serial_path)?,
+            changed: false,
+        });
+    }
 
     // The root-private copy: from here on the staged files are not read again.
     let _ = std::fs::remove_dir_all(&env.work_dir);
@@ -356,14 +374,9 @@ fn verify_and_install(
     let previous = std::fs::read_link(&env.link)
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
-    replace_file(&env.install_dir.join(&name), binary, 0o755)?;
-    let tmp = PathBuf::from(format!("{}.new", env.link.display()));
-    let _ = std::fs::remove_file(&tmp);
-    std::os::unix::fs::symlink(&name, &tmp)
-        .map_err(|e| failed(format!("cannot stage the link: {e}")))?;
-    std::fs::rename(&tmp, &env.link)
-        .map_err(|e| failed(format!("cannot repoint the link: {e}")))?;
-    replace_file(&env.version_file, format!("{version}\n").as_bytes(), 0o644)?;
+    // Order: the ratchet first (a failure after it can only make the next
+    // update stricter), then the binary, then the link, then the version file;
+    // a failure once the link has moved puts the link back.
     let raised = min_serial.max(verified.min_serial_ratchet);
     if raised != min_serial {
         replace_file(
@@ -372,12 +385,40 @@ fn verify_and_install(
             0o644,
         )?;
     }
+    replace_file(&env.install_dir.join(&name), binary, 0o755)?;
+    point_link(&env.link, &name)?;
+    if let Err(failure) = replace_file(&env.version_file, format!("{version}\n").as_bytes(), 0o644)
+    {
+        let rolled_back = match previous.as_deref() {
+            Some(old) => point_link(&env.link, old).is_ok(),
+            None => false,
+        };
+        return Err(failed(format!(
+            "{}; the link was {}",
+            failure.detail,
+            if rolled_back {
+                "rolled back"
+            } else {
+                "left on the new helper"
+            }
+        )));
+    }
     prune(&env.install_dir, &name, previous.as_deref());
     Ok(Installed {
         version,
         serial: verified.serial,
         min_serial: raised,
+        changed: true,
     })
+}
+
+/// Atomically make `link` point at `name`.
+fn point_link(link: &Path, name: &str) -> Result<(), Failure> {
+    let tmp = PathBuf::from(format!("{}.new", link.display()));
+    let _ = std::fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(name, &tmp)
+        .map_err(|e| failed(format!("cannot stage the link: {e}")))?;
+    std::fs::rename(&tmp, link).map_err(|e| failed(format!("cannot repoint the link: {e}")))
 }
 
 /// Remove versioned binaries but the new one and the one just replaced.
@@ -403,9 +444,21 @@ pub fn schedule_restart() {
         } else {
             "systemctl"
         };
-        let _ = std::process::Command::new(systemctl)
+        // Logged, not fatal: whatever `serve` does, exiting is what brings
+        // `actions` back on the new binary, and the control plane reads both
+        // units' digests to see whether `serve` followed.
+        match std::process::Command::new(systemctl)
             .args(["restart", "--no-block", "spark-pulse-helper.service"])
-            .status();
+            .status()
+        {
+            Ok(status) if status.success() => {
+                eprintln!("spark-pulse-helper: restart of spark-pulse-helper.service queued");
+            }
+            Ok(status) => eprintln!(
+                "spark-pulse-helper: `systemctl restart spark-pulse-helper.service` failed: {status}"
+            ),
+            Err(e) => eprintln!("spark-pulse-helper: cannot run systemctl: {e}"),
+        }
         std::thread::sleep(Duration::from_millis(300));
         std::process::exit(0);
     });

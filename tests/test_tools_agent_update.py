@@ -253,7 +253,9 @@ class TestArchitecture:
 
 
 class TestHelperUpdate:
-    """#302: the running helper decides, nothing unsigned is pushed."""
+    """#302: one model. The running helper's digest says whether it is stale,
+    the node's stage (a fact) says what it can install, the bundle is pushed at
+    most once per packaged digest and nothing unsigned is ever sent."""
 
     PACKAGED = "p" * 64
 
@@ -264,10 +266,24 @@ class TestHelperUpdate:
         from spark_pulse.agent.helper_pb2 import UpdateHelper
 
         au = real_agent_update()
-        au._helper_state.clear()
-        au._reported_unavailable.clear()
+        for table in (
+            au._helper_state,
+            au._reported_unavailable,
+            au._restaged,
+            au._helper_final,
+        ):
+            table.clear()
         calls = {"invoked": [], "pushed": []}
-        state = {"actions": "RUNNING", "running": "old", "signed": True}
+        state = {
+            "actions": "RUNNING",
+            "serve": "RUNNING",
+            "running": "old",
+            "serve_running": None,
+            "signed": True,
+            "restage": True,  # whether pushing the bundle fills the stage
+            "restarting": True,
+            "connection": None,
+        }
         monkeypatch.setattr(
             bundle,
             "helper_digests",
@@ -281,12 +297,16 @@ class TestHelperUpdate:
 
         class Report:
             def unit(self, name):
+                actions = name == "ACTIONS"
+                digest = state["running"]
+                if not actions and state["serve_running"] is not None:
+                    digest = state["serve_running"]
                 return type(
                     "U",
                     (),
                     {
-                        "state": state["actions"],
-                        "binary_sha256": state["running"],
+                        "state": state["actions" if actions else "serve"],
+                        "binary_sha256": digest,
                         "detail": "",
                     },
                 )()
@@ -300,68 +320,165 @@ class TestHelperUpdate:
             calls["invoked"].append(node.id)
             if state.get("refuse"):
                 raise tools.helper.HelperRefused("REFUSED", state["refuse"])
-            return object()
+            return type("R", (), {"restarting": state["restarting"]})()
 
         monkeypatch.setattr(tools.helper, "invoke", invoke)
-        monkeypatch.setattr(
-            au,
-            "update_node",
-            lambda node: calls["pushed"].append(node.id) or {"updated": True},
-        )
+
+        def update_node(node):
+            calls["pushed"].append(node.id)
+            if state["restage"] and state["connection"] is not None:
+                state["connection"].facts.helper_staged_sha256 = self.PACKAGED
+            return {"updated": True, "name": "peer"}
+
+        monkeypatch.setattr(au, "update_node", update_node)
         return au, calls, state
 
     def node(self):
         return next(n for n in mock_registry.list_nodes() if n.id == PEER_ID)
 
-    def attach(self, running, **facts):
-        running.hub.attach(AgentConnection(PEER_ID, facts=pb.NodeFacts(**facts)))
+    def attach(self, running, state=None, **facts):
+        connection = AgentConnection(PEER_ID, facts=pb.NodeFacts(**facts))
+        running.hub.attach(connection)
+        if state is not None:
+            state["connection"] = connection
+        return connection
 
-    async def test_a_stale_running_helper_with_a_current_stage_is_updated(
+    async def test_a_stale_helper_with_a_current_stage_is_updated(
         self, running, helper
     ):
-        au, calls, _ = helper
-        self.attach(running, helper_staged_sha256=self.PACKAGED)
+        au, calls, state = helper
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
         report = au.update_helper(self.node())
         assert calls["invoked"] == [PEER_ID] and calls["pushed"] == []
         assert report["state"] == "pending" and report["pushed"] is True
         assert au.helper_update_state(PEER_ID) == "pending"
 
-    async def test_a_stale_stage_pushes_the_bundle_again_first(self, running, helper):
-        au, calls, _ = helper
-        self.attach(running, helper_staged_sha256="old")
+    async def test_a_stale_stage_is_pushed_once_then_acted_on_from_fresh_facts(
+        self, running, helper
+    ):
+        au, calls, state = helper
+        self.attach(running, state, helper_staged_sha256="old")
         au.update_helper(self.node())
-        assert calls["pushed"] == [PEER_ID] and calls["invoked"] == []
+        # The push filled the stage; the facts were read again and the update
+        # asked for in the same call.
+        assert calls["pushed"] == [PEER_ID] and calls["invoked"] == [PEER_ID]
 
-    async def test_a_nothing_staged_refusal_pushes_the_bundle(self, running, helper):
+    async def test_a_stage_that_stays_wrong_is_reported_not_pushed_forever(
+        self, running, helper
+    ):
+        au, calls, state = helper
+        state["restage"] = False
+        self.attach(
+            running,
+            state,
+            helper_staged_sha256="",
+            helper_stage_reason="the stage directory /var/lib/x does not exist",
+        )
+        first = au.update_helper(self.node())
+        assert first["state"] == "pending" and calls["pushed"] == [PEER_ID]
+        for _ in range(3):
+            report = au.update_helper(self.node())
+        assert calls["pushed"] == [PEER_ID], "the bundle is pushed once per digest"
+        assert calls["invoked"] == []
+        assert report["state"] == (
+            "unavailable: could not stage: the stage directory /var/lib/x does not exist"
+        )
+
+    async def test_a_new_packaged_digest_may_be_pushed_again(self, running, helper):
+        au, calls, state = helper
+        state["restage"] = False
+        self.attach(running, state)
+        au.update_helper(self.node())
+        au._restaged.clear()  # a different packaged digest is a different key
+        au.update_helper(self.node())
+        assert calls["pushed"] == [PEER_ID, PEER_ID]
+
+    async def test_the_sweep_pushes_a_stale_agent_once_not_twice(
+        self, running, helper, monkeypatch
+    ):
+        au, calls, state = helper
+        state["restage"] = False
+        self.attach(running, state)
+        stale = [self.node()]
+        monkeypatch.setattr(au, "stale_peers", lambda: stale)
+        monkeypatch.setattr(au, "_connected_peers", lambda: [self.node()])
+        au.sweep_once()
+        # The agent loop pushed; the helper pass was told and did not push or
+        # ask the helper in the same sweep.
+        assert calls == {"pushed": [PEER_ID], "invoked": []}
+        assert au.helper_update_state(PEER_ID) == "pending"
+        # Next sweep: the agent is current now, the stage is still wrong, and
+        # that is reported rather than pushed again.
+        stale.clear()
+        au.sweep_once()
+        assert calls == {"pushed": [PEER_ID], "invoked": []}
+        assert au.helper_update_state(PEER_ID).startswith(
+            "unavailable: could not stage"
+        )
+
+    async def test_a_nothing_staged_refusal_is_reported(self, running, helper):
         au, calls, state = helper
         state["refuse"] = "nothing staged: spark-pulse-helper.sig is missing"
-        self.attach(running, helper_staged_sha256=self.PACKAGED)
-        report = au.update_helper(self.node())
-        assert calls["pushed"] == [PEER_ID] and report["state"] == "pending"
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        au.update_helper(self.node())
+        assert au.helper_update_state(PEER_ID).startswith(
+            "unavailable: could not stage: nothing staged"
+        )
+        assert calls["pushed"] == []
 
     async def test_a_helper_refusal_is_reported(self, running, helper):
         au, calls, state = helper
         state["refuse"] = "wrong root: not signed by a trusted root"
-        self.attach(running, helper_staged_sha256=self.PACKAGED)
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
         au.update_helper(self.node())
         assert au.helper_update_state(PEER_ID).startswith(
             "unavailable: refused: wrong root"
         )
 
-    async def test_a_running_helper_on_the_packaged_digest_is_current(
+    async def test_a_protocol_change_needs_a_reinstall_and_is_not_retried(
+        self, running, helper
+    ):
+        au, calls, state = helper
+        state["refuse"] = (
+            "protocol mismatch: the staged helper speaks protocol 2, this one 1"
+        )
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        for _ in range(3):
+            au.update_helper(self.node())
+        assert au.helper_update_state(PEER_ID) == (
+            "unavailable: needs a reinstall (protocol 1→2)"
+        )
+        assert calls["invoked"] == [PEER_ID], "final for this packaged digest"
+
+    async def test_current_requires_both_units_on_the_packaged_digest(
         self, running, helper
     ):
         au, calls, state = helper
         state["running"] = self.PACKAGED
-        self.attach(running)
-        assert au.update_helper(self.node())["state"] == "current"
+        state["serve_running"] = "old"
+        self.attach(running, state)
+        report = au.update_helper(self.node())
+        assert report["state"].startswith("unavailable: the serve unit still runs")
         assert calls == {"invoked": [], "pushed": []}
+        state["serve_running"] = self.PACKAGED
+        assert au.update_helper(self.node())["state"] == "current"
+
+    async def test_an_update_that_changed_nothing_says_what_the_units_run(
+        self, running, helper
+    ):
+        # Staged equals installed: the helper answers without restarting, and
+        # the serve unit is the one left behind.
+        au, calls, state = helper
+        state["restarting"] = False
+        state["serve_running"] = "old"
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        report = au.update_helper(self.node())
+        assert calls["invoked"] == [PEER_ID]
+        assert report["state"].startswith("unavailable: ")
 
     async def test_the_staged_digest_alone_never_says_current(self, running, helper):
-        # Staged equals packaged after every agent update; only the running
-        # helper's own digest says whether it is out of date.
-        au, calls, _ = helper
-        self.attach(running, helper_staged_sha256=self.PACKAGED)
+        au, calls, state = helper
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
         assert au.update_helper(self.node())["state"] != "current"
 
     @pytest.mark.parametrize("state_name", ["STOPPED", "ABSENT"])
@@ -370,7 +487,7 @@ class TestHelperUpdate:
     ):
         au, calls, state = helper
         state["actions"] = state_name
-        self.attach(running)
+        self.attach(running, state)
         report = au.update_helper(self.node())
         assert report["state"].startswith(
             f"unavailable: the actions unit is {state_name}"
@@ -382,7 +499,7 @@ class TestHelperUpdate:
     ):
         au, calls, state = helper
         state["signed"] = False
-        self.attach(running)
+        self.attach(running, state)
         with caplog.at_level("WARNING"):
             for _ in range(3):
                 report = au.update_helper(self.node())
@@ -393,7 +510,7 @@ class TestHelperUpdate:
     async def test_the_node_listing_reports_the_state(self, client, running, helper):
         au, _, state = helper
         state["signed"] = False
-        self.attach(running)
+        self.attach(running, state)
         au.update_helper(self.node())
         body = (await client.get("/api/nodes")).json()
         nodes = body["nodes"] if isinstance(body, dict) else body

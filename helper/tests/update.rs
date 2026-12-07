@@ -301,3 +301,69 @@ fn dry_run_writes_nothing_that_stays() {
     assert_eq!(std::fs::read_dir(&f.env.install_dir).unwrap().count(), 2);
     assert!(f.dir.path().exists());
 }
+
+#[test]
+fn a_staged_binary_equal_to_the_installed_one_succeeds_without_a_restart() {
+    let f = fixture(Offer::default());
+    // The installed helper already is the staged one.
+    std::fs::write(
+        f.env.install_dir.join("spark-pulse-helper-000000000000"),
+        script("9.9.9"),
+    )
+    .unwrap();
+    let done = update::apply(&f.env).unwrap();
+    assert!(!done.changed);
+    assert!(!f.env.version_file.exists());
+    assert!(!f.env.work_dir.exists());
+    // Through the action: restarting is false, so nothing is scheduled.
+    let env = Env {
+        update: UpdateEnv {
+            restart: true,
+            ..f.env.clone()
+        },
+        ..Env::default()
+    };
+    let reg = catalogue::registry();
+    let invoke = reg
+        .iter()
+        .find(|r| r.name == "UpdateHelper")
+        .unwrap()
+        .invoke;
+    let action = spark_pulse_helper::proto::helper_request::Action::UpdateHelper(
+        spark_pulse_helper::proto::UpdateHelper {},
+    );
+    match invoke(&action, &env).unwrap().unwrap() {
+        spark_pulse_helper::proto::helper_reply::Outcome::Updated(u) => assert!(!u.restarting),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn modes_hold_under_a_0077_umask() {
+    // The units run with UMask=0077; the installed binary must still be 0755
+    // and the state 0644, so the mode is set on the descriptor.
+    let f = fixture(Offer::default());
+    let before = unsafe { libc::umask(0o077) };
+    let result = update::apply(&f.env);
+    unsafe { libc::umask(before) };
+    result.unwrap();
+    let target = std::fs::read_link(&f.env.link).unwrap();
+    let mode = |p: &Path| p.metadata().unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&f.env.install_dir.join(target)), 0o755);
+    assert_eq!(mode(&f.env.version_file), 0o644);
+    assert_eq!(mode(&f.env.min_serial_path), 0o644);
+}
+
+#[test]
+fn a_failure_after_the_repoint_rolls_the_link_back() {
+    let mut f = fixture(Offer::default());
+    // The version file cannot be written: its directory does not exist.
+    f.env.version_file = f.dir.path().join("nowhere/helper.version");
+    let err = update::apply(&f.env).err().unwrap();
+    assert!(err.detail.contains("rolled back"), "{}", err.detail);
+    let link = std::fs::read_link(&f.env.link).unwrap();
+    assert_eq!(link.to_str().unwrap(), "spark-pulse-helper-000000000000");
+    // The ratchet was raised first and stays: it can only make the next
+    // update stricter.
+    assert_eq!(min_serial(&f), "4");
+}

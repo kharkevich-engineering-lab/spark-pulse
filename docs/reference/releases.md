@@ -30,3 +30,13 @@ only the root keys compiled into it: an update must carry a certificate signed
 by one of those roots and a bundle signature from the certificate's key
 (`helper/src/trust.rs`, `scripts/helper-trust.py`). Attestations are for a person
 checking a download; they are not part of that chain.
+
+## Updating the helper
+
+The helper updates itself from a signed bundle, pushed by the control plane
+after an agent update. A node reports one of `current`, `pending` or
+`unavailable: <reason>` as `helper_update` on `/api/nodes`. It is `current` only
+when both helper units run the shipped build. If a release changes the helper
+protocol, the old helper cannot be updated in place: the node reads
+`unavailable: needs a reinstall (protocol N→M)` and stays that way until
+`spark-pulse install-helper --force` is run on it (root, over SSH or sudo).

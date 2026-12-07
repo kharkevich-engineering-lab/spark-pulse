@@ -139,10 +139,16 @@ pub fn install(request: &InstallBundle) -> Result<BundleInstalled, OpError> {
 
     // A signed helper in the bundle is staged for the helper's own update
     // action (#302). Advisory like the check above: a missing or unwritable
-    // stage never fails the agent's update; the control plane sees the helper
-    // is still stale and says so.
-    if let Err(e) = stage_signed_helper(&target, Path::new(HELPER_STAGE_DIR)) {
-        tracing::warn!(error = %e, "the bundle's helper was not staged");
+    // stage never fails the agent's update; the control plane reads what the
+    // stage holds from the agent's facts and says why when it is not ready.
+    match stage_signed_helper(&target, Path::new(HELPER_STAGE_DIR)) {
+        Ok(()) => {}
+        Err(StageError::NoSignedHelper(why)) => {
+            tracing::info!(reason = %why, "this bundle carries no signed helper; nothing staged");
+        }
+        Err(StageError::Io(e)) => {
+            tracing::warn!(error = %e, "the bundle's helper could not be staged");
+        }
     }
 
     // The version this install replaces, read before we repoint — kept
@@ -202,7 +208,23 @@ pub fn install(request: &InstallBundle) -> Result<BundleInstalled, OpError> {
 /// Where the helper's `UpdateHelper` action reads from (#250 creates it, owned
 /// by the agent user, mode 0700). The agent writes here and nothing it writes
 /// is ever executed by root without the helper's own signature check (#299).
-pub const HELPER_STAGE_DIR: &str = "/var/lib/spark-pulse/helper-stage";
+pub use crate::facts::HELPER_STAGE_DIR;
+
+/// Why a bundle's helper was not staged: the expected case (an unsigned or
+/// helper-less bundle) apart from a real failure.
+#[derive(Debug)]
+pub enum StageError {
+    NoSignedHelper(String),
+    Io(String),
+}
+
+impl std::fmt::Display for StageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StageError::NoSignedHelper(s) | StageError::Io(s) => f.write_str(s),
+        }
+    }
+}
 
 /// The fixed names `UpdateHelper` opens (`helper/src/update.rs`).
 const STAGE_FILES: [(&str, &str); 3] = [
@@ -216,12 +238,19 @@ const STAGE_FILES: [(&str, &str); 3] = [
 /// three is not staged (an unsigned helper must never reach the action). Each
 /// file is written under a temporary name and renamed, and the `.meta` goes
 /// first (removed) and last (written), so a half-staged set is never complete.
-pub fn stage_signed_helper(bundle: &Path, stage: &Path) -> Result<(), String> {
+pub fn stage_signed_helper(bundle: &Path, stage: &Path) -> Result<(), StageError> {
+    use StageError::{Io, NoSignedHelper};
     for (from, _) in STAGE_FILES {
         if !bundle.join(from).is_file() {
-            return Err(format!("the bundle carries no {from}; nothing staged"));
+            // An older set must not stay valid beside a bundle that has none.
+            let _ = std::fs::remove_file(stage.join("spark-pulse-helper.meta"));
+            return Err(NoSignedHelper(format!("the bundle carries no {from}")));
         }
     }
+    stage_files(bundle, stage).map_err(Io)
+}
+
+fn stage_files(bundle: &Path, stage: &Path) -> Result<(), String> {
     let manifest: serde_json::Value = std::fs::read(bundle.join("BUNDLE.json"))
         .map_err(|e| format!("no BUNDLE.json: {e}"))
         .and_then(|b| serde_json::from_slice(&b).map_err(|e| format!("BUNDLE.json: {e}")))?;
@@ -611,6 +640,49 @@ mod tests {
         bundle_with_helper(&bundle, false);
         assert!(stage_signed_helper(&bundle, &stage).is_err());
         assert_eq!(std::fs::read_dir(&stage).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_bundle_with_no_signed_helper_invalidates_a_stale_stage() {
+        use super::StageError;
+        let dir = tempfile::tempdir().unwrap();
+        let (bundle, stage) = (dir.path().join("b"), dir.path().join("s"));
+        std::fs::create_dir(&stage).unwrap();
+        bundle_with_helper(&bundle, true);
+        stage_signed_helper(&bundle, &stage).unwrap();
+        let unsigned = dir.path().join("u");
+        bundle_with_helper(&unsigned, false);
+        // The expected case is not an I/O failure, and the old `.meta` goes.
+        assert!(matches!(
+            stage_signed_helper(&unsigned, &stage),
+            Err(StageError::NoSignedHelper(_))
+        ));
+        assert!(!stage.join("spark-pulse-helper.meta").exists());
+    }
+
+    #[test]
+    fn the_stage_facts_report_the_staged_binary_only_for_a_complete_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bundle, stage) = (dir.path().join("b"), dir.path().join("s"));
+        let exe = bundle.join("bin/spark-pulse-agent");
+        bundle_with_helper(&bundle, true);
+        // No stage directory: the reason names it, the digest is empty.
+        let (sha, _, why) = crate::facts::stage_state(&stage, &exe);
+        assert!(sha.is_empty() && why.contains("does not exist"), "{why}");
+        std::fs::create_dir(&stage).unwrap();
+        let (sha, _, why) = crate::facts::stage_state(&stage, &exe);
+        assert!(sha.is_empty() && why.contains("incomplete"), "{why}");
+        stage_signed_helper(&bundle, &stage).unwrap();
+        let (sha, _, why) = crate::facts::stage_state(&stage, &exe);
+        assert_eq!(sha.len(), 64);
+        assert!(why.is_empty());
+        // A bundle that carries no signed helper says so, not "stage broken".
+        let unsigned = dir.path().join("u");
+        bundle_with_helper(&unsigned, false);
+        std::fs::remove_file(stage.join("spark-pulse-helper.meta")).unwrap();
+        let (_, _, why) =
+            crate::facts::stage_state(&stage, &unsigned.join("bin/spark-pulse-agent"));
+        assert_eq!(why, "the bundle carries no signed helper");
     }
 
     #[test]

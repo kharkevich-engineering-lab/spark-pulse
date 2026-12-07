@@ -598,32 +598,72 @@ pub fn binary_sha256() -> String {
         .clone()
 }
 
-/// The helper the agent bundle delivered beside this executable, and whether
-/// it runs: `(sha256, runs)`, `("", false)` when none was staged.
+/// The helper in the stage directory, whether it runs, and why there is none:
+/// `(sha256, runs, reason)`.
 ///
-/// What the *bundle delivered*, not what runs as root; the running helper
+/// What `UpdateHelper` would install, not what runs as root; the running helper
 /// reports its own digest. Computed **once, off the heartbeat path**: the first
 /// call starts a background thread (reading the file and running `--version`
 /// can take seconds) and answers `("", false)`; the next heartbeat has the
 /// result. A self-update restarts the agent, which is when it is read again.
-pub fn helper_staged() -> (String, bool) {
-    static STAGED: OnceLock<(String, bool)> = OnceLock::new();
+pub fn helper_staged() -> (String, bool, String) {
+    static STAGED: OnceLock<(String, bool, String)> = OnceLock::new();
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
         std::thread::spawn(|| {
-            let found = std::env::current_exe()
-                .ok()
-                .and_then(|exe| {
-                    helper_candidates(&exe)
-                        .into_iter()
-                        .find(|candidate| candidate.is_file())
-                })
-                .map(|path| inspect_helper(&path))
-                .unwrap_or_default();
-            let _ = STAGED.set(found);
+            let exe = std::env::current_exe().unwrap_or_default();
+            let _ = STAGED.set(stage_state(Path::new(HELPER_STAGE_DIR), &exe));
         });
     });
     STAGED.get().cloned().unwrap_or_default()
+}
+
+/// Where `UpdateHelper` reads from (#250 creates it, owned by the agent user,
+/// mode 0700). The fixed names inside are `helper/src/update.rs`'s.
+pub const HELPER_STAGE_DIR: &str = "/var/lib/spark-pulse/helper-stage";
+
+/// What the stage directory holds: `(sha256, runs, reason)`. The digest is of
+/// the staged binary and is reported only for a complete set (binary,
+/// `.sig`, `.cert`, `.meta`); otherwise it is empty and `reason` says why.
+/// `exe` is the agent's own executable, whose bundle sibling tells "the bundle
+/// carries no signed helper" from "the stage is broken".
+pub fn stage_state(stage: &Path, exe: &Path) -> (String, bool, String) {
+    let names = [
+        HELPER_NAME.to_string(),
+        format!("{HELPER_NAME}.sig"),
+        format!("{HELPER_NAME}.cert"),
+        format!("{HELPER_NAME}.meta"),
+    ];
+    if !stage.is_dir() {
+        let reason = if bundle_has_signed_helper(exe) {
+            format!("the stage directory {} does not exist", stage.display())
+        } else {
+            "the bundle carries no signed helper".to_string()
+        };
+        return (String::new(), false, reason);
+    }
+    let missing: Vec<&str> = names
+        .iter()
+        .filter(|n| !stage.join(n).is_file())
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        let reason = if bundle_has_signed_helper(exe) {
+            format!("the stage is incomplete (missing {})", missing.join(", "))
+        } else {
+            "the bundle carries no signed helper".to_string()
+        };
+        return (String::new(), false, reason);
+    }
+    let (sha, runs) = inspect_helper(&stage.join(HELPER_NAME));
+    (sha, runs, String::new())
+}
+
+fn bundle_has_signed_helper(exe: &Path) -> bool {
+    exe.parent().is_some_and(|dir| {
+        dir.join(format!("{HELPER_NAME}.sig")).is_file()
+            && dir.join(format!("{HELPER_NAME}.cert")).is_file()
+    })
 }
 
 /// Where the helper may sit relative to the agent executable `exe`, in order:
@@ -868,7 +908,7 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
     let (interfaces, infiniband_interfaces) = interfaces();
     let cpus = cpu_count();
     let memory = memory_bytes();
-    let (helper_staged_sha256, helper_staged_runs) = helper_staged();
+    let (helper_staged_sha256, helper_staged_runs, helper_stage_reason) = helper_staged();
     NodeFacts {
         hostname: hostname(),
         boot_id: read_boot_id(),
@@ -897,6 +937,7 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
         outbound: None,
         helper_staged_sha256,
         helper_staged_runs,
+        helper_stage_reason,
         // Set by the executor, which owns the cached helper status (#249).
         helper_units: Vec::new(),
     }

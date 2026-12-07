@@ -13,6 +13,9 @@ import sys
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+)
 
 REPO = Path(__file__).resolve().parent.parent
 VECTORS = REPO / "helper" / "tests" / "vectors" / "trust.json"
@@ -110,3 +113,20 @@ def test_cli_issue_sign_verify_round_trip(tmp_path, capsys):
     assert "revoked" in capsys.readouterr().err
     binary.write_bytes(b"tampered")
     assert ht.main(verify) == 1
+
+
+def test_the_strict_checks_know_small_order_points():
+    identity = b"\x01" + bytes(31)
+    minus_one = (ht._P - 1).to_bytes(32, "little")
+    base = Ed25519PrivateKey.generate().public_key().public_bytes_raw()
+    assert ht._small_order(identity) and ht._small_order(minus_one)
+    # y = 0 is a point of order 4; a non-canonical y = p is the same point.
+    assert ht._small_order(bytes(32)) and ht._small_order(ht._P.to_bytes(32, "little"))
+    assert not ht._small_order(base)
+
+
+def test_a_non_strict_verifier_would_accept_what_the_vectors_refuse():
+    # The identity key with the trivial signature verifies for any message under
+    # a non-strict check; the strict `_check` must not.
+    identity = b"\x01" + bytes(31)
+    assert ht._check(identity, b"anything", identity + bytes(32)) is False

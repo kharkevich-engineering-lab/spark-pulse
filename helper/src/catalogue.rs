@@ -257,14 +257,15 @@ impl Action for UpdateHelper {
 
     fn run(_req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
         let done = crate::update::apply(&env.update)?;
-        if env.update.restart {
+        let restarting = env.update.restart && done.changed;
+        if restarting {
             crate::update::schedule_restart();
         }
         Ok(proto::HelperUpdated {
             version: done.version,
             serial: done.serial,
             min_serial: done.min_serial,
-            restarting: env.update.restart,
+            restarting,
         })
     }
 

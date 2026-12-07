@@ -131,9 +131,61 @@ def decode_cert(data: bytes):
         return None
 
 
+# Ed25519's field, group order and curve constant (RFC 8032), for the strict
+# checks `ed25519-dalek`'s `verify_strict` makes and OpenSSL does not.
+_P = 2**255 - 19
+_L = 2**252 + 27742317777372353535851937790883648493
+_D = -121665 * pow(121666, _P - 2, _P) % _P
+_SQRT_M1 = pow(2, (_P - 1) // 4, _P)
+
+
+def _decode_point(encoded: bytes):
+    """The affine point an encoding names, or ``None`` when it names none. A
+    non-canonical ``y`` is reduced, as dalek's decompression does."""
+    y = int.from_bytes(encoded, "little")
+    sign, y = y >> 255, (y & ((1 << 255) - 1)) % _P
+    x2 = (y * y - 1) * pow(_D * y * y + 1, _P - 2, _P) % _P
+    x = pow(x2, (_P + 3) // 8, _P)
+    if (x * x - x2) % _P:
+        x = x * _SQRT_M1 % _P
+    if (x * x - x2) % _P:
+        return None
+    if x & 1 != sign:
+        x = (_P - x) % _P
+    return x, y
+
+
+def _add(a, b):
+    (x1, y1), (x2, y2) = a, b
+    t = _D * x1 * x2 * y1 * y2 % _P
+    return (
+        (x1 * y2 + x2 * y1) * pow(1 + t, _P - 2, _P) % _P,
+        (y1 * y2 + x1 * x2) * pow(1 - t, _P - 2, _P) % _P,
+    )
+
+
+def _small_order(encoded: bytes) -> bool:
+    """Whether the encoding names a point of order dividing 8 (or no point at
+    all, which is refused the same way)."""
+    point = _decode_point(encoded)
+    if point is None:
+        return True
+    for _ in range(3):
+        point = _add(point, point)
+    return point == (0, 1)
+
+
 def _check(key: bytes, message: bytes, sig: bytes) -> bool:
-    # cryptography exposes no verify_strict; OpenSSL's Ed25519 refuses a
-    # non-canonical S and the shared vectors pin the cases that matter.
+    """``verify_strict``: refuse a non-canonical S (S >= L) and a small-order
+    public key or R, then verify. `cryptography` exposes no strict mode and
+    OpenSSL accepts a small-order key with a trivial signature, so the checks
+    are made here and the shared vectors hold both verifiers to them."""
+    if len(key) != 32 or len(sig) != 64:
+        return False
+    if int.from_bytes(sig[32:], "little") >= _L:
+        return False
+    if _small_order(key) or _small_order(sig[:32]):
+        return False
     try:
         Ed25519PublicKey.from_public_bytes(key).verify(sig, message)
     except (InvalidSignature, ValueError):
@@ -359,6 +411,7 @@ def build_vectors() -> tuple[str, dict]:
         return release.sign(bundle_message(t, v, p, d)).hex()
 
     good_cert = issue_cert(root_a, _public_bytes(release), 5, 4, issued)
+    identity = b"\x01" + bytes(31)  # y = 1: the neutral point, order 1
     flipped = bytearray(good_cert)
     flipped[len(CERT_TAG) + 3] ^= 1  # a serial byte, root signature untouched
     cases = [
@@ -403,6 +456,31 @@ def build_vectors() -> tuple[str, dict]:
             cert=issue_cert(
                 root_a, _public_bytes(release), 5, 4, issued, scope="something-else"
             ).hex(),
+        ),
+        case(
+            # The identity point as the release key, with the trivial signature
+            # (R = identity, S = 0) that a non-strict verifier accepts for any
+            # message.
+            "small-order-release-key",
+            "bad_signature",
+            cert=issue_cert(root_a, identity, 5, 4, issued).hex(),
+            sig=(identity + bytes(32)).hex(),
+        ),
+        case(
+            "non-canonical-s",
+            "bad_signature",
+            sig=(
+                lambda good: (
+                    good[:32]
+                    + (int.from_bytes(good[32:], "little") + _L).to_bytes(32, "little")
+                ).hex()
+            )(release.sign(bundle_message(target, version, protocol, digest))),
+        ),
+        case(
+            "small-order-root",
+            "untrusted_root",
+            roots=[identity.hex()],
+            cert=(lambda body: (body + identity + bytes(32)).hex())(good_cert[:-64]),
         ),
         case("truncated-certificate", "malformed_cert", cert=good_cert[:50].hex()),
         case(
