@@ -1094,4 +1094,54 @@ async def test_a_database_failure_recording_an_issuance_is_not_a_bad_csr(
             )
     assert caught.value.code() is grpc.StatusCode.UNAVAILABLE
     assert "bad CSR" not in caught.value.details()
+
+    # The token was not spent by the failure: the same one enrols once the
+    # database is back.
+    agent_server.ca.recorder = None
+    async with grpc.aio.secure_channel(
+        agent_server.enrollment_target(), creds
+    ) as channel:
+        issued = await pb_grpc.EnrollmentStub(channel).Enroll(
+            pb.EnrollRequest(token=token, csr_pem=pair.csr_pem)
+        )
+    assert issued.node_id == node_id
     assert agent_server.ledger.get(node_id) is not None
+
+
+async def test_an_internal_failure_is_not_reported_as_a_bad_csr(
+    agent_server, agent_node, monkeypatch
+):
+    def broken(*args, **kwargs):
+        raise RuntimeError("the signer fell over")
+
+    monkeypatch.setattr(agent_server.ca, "issue_node_certificate", broken)
+    identity = agent_node.identity
+    creds = grpc.ssl_channel_credentials(
+        root_certificates=identity.trust_bundle_pem,
+        private_key=identity.key_pem,
+        certificate_chain=identity.certificate_pem,
+    )
+    pair = ident.build_csr()
+    async with grpc.aio.secure_channel(agent_server.session_target(), creds) as channel:
+        with pytest.raises(grpc.aio.AioRpcError) as caught:
+            await pb_grpc.EnrollmentStub(channel).Renew(
+                pb.RenewRequest(csr_pem=pair.csr_pem)
+            )
+        assert caught.value.code() is grpc.StatusCode.INTERNAL
+        assert "bad CSR" not in caught.value.details()
+
+
+async def test_an_unparseable_csr_is_a_bad_csr(agent_server, agent_node):
+    identity = agent_node.identity
+    creds = grpc.ssl_channel_credentials(
+        root_certificates=identity.trust_bundle_pem,
+        private_key=identity.key_pem,
+        certificate_chain=identity.certificate_pem,
+    )
+    async with grpc.aio.secure_channel(agent_server.session_target(), creds) as channel:
+        with pytest.raises(grpc.aio.AioRpcError) as caught:
+            await pb_grpc.EnrollmentStub(channel).Renew(
+                pb.RenewRequest(csr_pem=b"not a csr")
+            )
+    assert caught.value.code() is grpc.StatusCode.INVALID_ARGUMENT
+    assert "bad CSR" in caught.value.details()

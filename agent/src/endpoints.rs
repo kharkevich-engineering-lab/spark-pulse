@@ -18,8 +18,9 @@
 //! replica that left the cluster stops being dialled. The cap applies to the
 //! learned part.
 //!
-//! **Order.** The last address that welcomed us, then a hinted leader, then
-//! the list in order, then the operator's targets. The book is a plain value
+//! **Order.** A hinted leader (while a hint is pending), then the last
+//! address that welcomed us, then the list in order, which ends with the
+//! operator's targets. The book is a plain value
 //! with no I/O so the order and the trust rules are unit-tested.
 
 /// The most learned addresses the list will hold. A server that sends more is
@@ -50,7 +51,16 @@ pub fn usable(address: &str) -> bool {
         return false;
     }
     match address.rsplit_once(':') {
-        Some((host, port)) => !host.is_empty() && port.parse::<u16>().is_ok_and(|p| p > 0),
+        Some((host, port)) => {
+            let port_ok = port.parse::<u16>().is_ok_and(|p| p > 0);
+            // A host with a colon in it is an IPv6 literal and must be
+            // bracketed, or `::1:8110` would dial the wrong thing.
+            let host_ok = match host.strip_prefix('[') {
+                Some(inner) => inner.strip_suffix(']').is_some_and(|v| !v.is_empty()),
+                None => !host.is_empty() && !host.contains(':') && !host.contains(']'),
+            };
+            port_ok && host_ok
+        }
         None => false,
     }
 }
@@ -128,10 +138,12 @@ impl EndpointBook {
     /// Every address in dial order, without repeats.
     pub fn order(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
+        // A pending hint goes first: it was just handed to us by a replica
+        // that knows better than the last session did.
         let candidates = self
-            .last_good
+            .hinted
             .iter()
-            .chain(self.hinted.iter())
+            .chain(self.last_good.iter())
             .chain(self.list.iter());
         for address in candidates {
             if !out.contains(address) {
@@ -241,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn the_order_is_last_good_then_hint_then_list_then_original() {
+    fn the_order_is_hint_then_last_good_then_list_with_the_original_last() {
         let mut book = EndpointBook::new(&s(&["a:1", "b:1"]), s(&["o:1"]));
         assert_eq!(book.order(), s(&["a:1", "b:1", "o:1"]));
         assert_eq!(book.attempt(), "a:1");
@@ -255,7 +267,7 @@ mod tests {
         };
         assert!(book.not_leader(&hint, "a:1", 0));
         let order = book.order();
-        assert_eq!(&order[..2], s(&["b:1", "h:1"]).as_slice());
+        assert_eq!(&order[..2], s(&["h:1", "b:1"]).as_slice());
         assert_eq!(order.last().unwrap(), "o:1");
     }
 
@@ -370,6 +382,43 @@ mod tests {
         };
         assert!(!book.not_leader(&only_self, "b:1", 0));
         assert_eq!(book.attempt(), "a:1", "two standbys alternate");
+    }
+
+    #[test]
+    fn a_pending_hint_is_dialled_before_a_dead_last_good() {
+        let mut book = EndpointBook::new(&[], s(&["a:1", "b:1"]));
+        book.welcomed("a:1", &[]);
+        book.failed(); // a was the leader; the session dropped
+        assert_eq!(book.attempt(), "a:1");
+        // a is down. b answers, as a standby, naming c.
+        book.failed();
+        assert_eq!(book.attempt(), "b:1");
+        let hint = Hint {
+            leader: "c:1".into(),
+            ..Default::default()
+        };
+        assert!(book.not_leader(&hint, "b:1", 0));
+        assert_eq!(book.attempt(), "c:1");
+    }
+
+    #[test]
+    fn a_clean_end_without_a_welcome_moves_on() {
+        let mut book = EndpointBook::new(&[], s(&["a:1", "b:1"]));
+        assert_eq!(book.attempt(), "a:1");
+        book.failed(); // what run_forever does for Ok(()) with no Welcome
+        assert_eq!(book.attempt(), "b:1");
+    }
+
+    #[test]
+    fn ipv6_hosts_must_be_bracketed() {
+        assert!(usable("[::1]:8110"));
+        assert!(usable("[fe80::1]:8110"));
+        assert!(!usable("::1:8110"));
+        assert!(!usable("fe80::1:8110"));
+        assert!(!usable("[::1:8110"));
+        assert!(!usable("[]:8110"));
+        assert!(!usable("a]:8110"));
+        assert!(usable("host.example:8110"));
     }
 
     #[test]

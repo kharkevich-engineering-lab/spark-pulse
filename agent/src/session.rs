@@ -216,6 +216,9 @@ impl Agent {
                 Ok(()) => {
                     tracing::info!("session ended cleanly");
                     delay = min;
+                    // One that was welcomed restarts from the last good
+                    // address; one that never was moves on to the next.
+                    lock(&self.endpoints).failed();
                 }
                 Err(error) => {
                     tracing::warn!(target = %target, "session ended: {error:#}");

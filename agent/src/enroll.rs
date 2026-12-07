@@ -96,9 +96,12 @@ async fn enroll_at(
         .await
         .map(|response| response.into_inner())
         .map_err(|status| {
-            if is_not_leader(&status) {
+            if is_not_leader(&status) || is_transient(&status) {
                 return Attempt::Skip(anyhow::anyhow!(
-                    "{target} is not the leader; trying the next enrolment target"
+                    "{target} did not enrol this node ({}: {}); trying the next \
+                     enrolment target",
+                    status.code(),
+                    status.message()
                 ));
             }
             // A refused token is the common case and its message is written for
@@ -109,6 +112,18 @@ async fn enroll_at(
                 status.message()
             ))
         })
+}
+
+/// An answer that says nothing about the token: the control plane was down,
+/// slow or went away mid-call. The token is unspent (or the call never
+/// completed), so the next target may take it. Anything else is the control
+/// plane saying no, and is final.
+fn is_transient(status: &tonic::Status) -> bool {
+    use tonic::Code::{Cancelled, DeadlineExceeded, Unavailable, Unknown};
+    matches!(
+        status.code(),
+        Unavailable | DeadlineExceeded | Cancelled | Unknown
+    )
 }
 
 /// A standby control plane's refusal (`FAILED_PRECONDITION`, "not the leader").
@@ -213,4 +228,36 @@ pub async fn enroll(request: Enrolment<'_>) -> Result<AgentIdentity> {
     };
     identity.save().context("writing the identity out")?;
     Ok(identity)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tonic::Status;
+
+    #[test]
+    fn a_control_plane_that_is_down_is_skipped_and_one_that_says_no_is_final() {
+        for status in [
+            Status::unavailable("down"),
+            Status::deadline_exceeded("slow"),
+            Status::cancelled("gone"),
+            Status::unknown("?"),
+            Status::failed_precondition("not the leader"),
+        ] {
+            assert!(
+                is_transient(&status) || is_not_leader(&status),
+                "{status:?} should try the next target"
+            );
+        }
+        for status in [
+            Status::permission_denied("token already used"),
+            Status::invalid_argument("bad CSR"),
+            Status::failed_precondition("this connection is already enrolled"),
+        ] {
+            assert!(
+                !is_transient(&status) && !is_not_leader(&status),
+                "{status:?} is final"
+            );
+        }
+    }
 }

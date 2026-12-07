@@ -146,7 +146,7 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
         )
 
     async def _record(
-        self, issued: ident.IssuedCertificate, node_id: str, context
+        self, issued: ident.IssuedCertificate, node_id: str, context, rollback=None
     ) -> None:
         """Record an issuance, off the loop, retried; a failure is its own error.
 
@@ -169,6 +169,8 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
                 )
                 await asyncio.sleep(RECORD_BACKOFF * (attempt + 1))
         logger.error("giving up recording the issuance for %s: %s", node_id, last)
+        if rollback is not None:
+            rollback()
         await context.abort(
             grpc.StatusCode.UNAVAILABLE,
             "the control plane could not record the certificate it issued; retry",
@@ -202,11 +204,24 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
             raise AssertionError("unreachable")  # pragma: no cover
         try:
             issued = self.ca.issue_node_certificate(request.csr_pem, node_id)
-        except Exception as exc:
+        except ValueError as exc:
             self.ledger.remove(node_id)
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"bad CSR: {exc}")
             raise AssertionError("unreachable")  # pragma: no cover
-        await self._record(issued, node_id, context)
+        except Exception as exc:  # noqa: BLE001 — ours, not the CSR's
+            logger.exception("could not issue a certificate for %s", node_id)
+            self.ledger.unredeem_token(request.token, node_id)
+            await context.abort(
+                grpc.StatusCode.INTERNAL, f"could not issue the certificate: {exc}"
+            )
+            raise AssertionError("unreachable")  # pragma: no cover
+        # A failure to record leaves the token usable: nothing was delivered.
+        await self._record(
+            issued,
+            node_id,
+            context,
+            rollback=lambda: self.ledger.unredeem_token(request.token, node_id),
+        )
         self.ledger.record_issue(
             node_id,
             public_key_fingerprint=ident.public_key_fingerprint(issued.certificate_pem),
@@ -233,8 +248,14 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
             raise AssertionError("unreachable")  # pragma: no cover
         try:
             issued = self.ca.issue_node_certificate(request.csr_pem, node_id)
-        except Exception as exc:  # noqa: BLE001 — a bad CSR, nothing else
+        except ValueError as exc:  # an unparseable or invalid CSR, nothing else
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"bad CSR: {exc}")
+            raise AssertionError("unreachable")  # pragma: no cover
+        except Exception as exc:  # noqa: BLE001 — ours, not the CSR's
+            logger.exception("could not renew the certificate for %s", node_id)
+            await context.abort(
+                grpc.StatusCode.INTERNAL, f"could not issue the certificate: {exc}"
+            )
             raise AssertionError("unreachable")  # pragma: no cover
         await self._record(issued, node_id, context)
         # The fingerprint is *replaced*, not compared: a renewal is exactly the
