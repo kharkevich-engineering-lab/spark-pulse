@@ -16,6 +16,7 @@
   - [Reconciliation](/architecture/reconciliation.md)
   - [Engines and the registry](/architecture/engines.md)
   - [State and persistence](/architecture/persistence.md)
+  - [Control-plane topologies and HA](/architecture/control-plane-ha.md)
 
 - **Reference**
   - [Configuration](/reference/configuration.md)
