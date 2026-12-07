@@ -1112,3 +1112,48 @@ async def test_a_damaged_epoch_file_stops_the_agent_and_names_the_remedy(
 
     assert result.returncode != 0
     assert "--reset-epoch" in result.stderr
+
+
+async def test_reset_epoch_reaches_a_running_agent(rust_agent, agent_server, tmp_path):
+    """Refused, then reset on disk while the agent runs: it attaches on its
+    next attempt, without a restart."""
+    agent = await start_agent(rust_agent, agent_server, tmp_path)
+    epoch = agent_server.hub.epoch
+    await agent.stop()
+    for _ in range(200):
+        if not agent_server.hub.is_connected(agent.node_id):
+            break
+        await asyncio.sleep(0.05)
+    directory = tmp_path / "identity"
+
+    agent_server.hub.epoch = epoch - 1
+    process = await asyncio.create_subprocess_exec(
+        str(rust_agent),
+        "--control",
+        agent_server.session_target(),
+        "--dir",
+        str(directory),
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(200):
+            if agent.node_id in agent_server.hub.epoch_refusals:
+                break
+            await asyncio.sleep(0.05)
+        assert agent.node_id in agent_server.hub.epoch_refusals
+        assert not agent_server.hub.is_connected(agent.node_id)
+
+        reset = await run_agent(rust_agent, "--reset-epoch", "--dir", str(directory))
+        assert reset.returncode == 0, reset.stderr
+
+        # The agent holds its slowest backoff after a refusal (up to ~22s).
+        for _ in range(900):  # 45s
+            if agent_server.hub.is_connected(agent.node_id):
+                break
+            await asyncio.sleep(0.05)
+        assert agent_server.hub.is_connected(agent.node_id)
+        assert agent.node_id not in agent_server.hub.epoch_refusals
+    finally:
+        process.terminate()
+        await process.wait()

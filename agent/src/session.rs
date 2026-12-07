@@ -59,9 +59,13 @@ impl std::fmt::Display for EpochRefused {
 
 impl std::error::Error for EpochRefused {}
 
+fn is_epoch_refusal(status: &tonic::Status) -> bool {
+    status.code() == tonic::Code::FailedPrecondition && status.message().contains("epoch")
+}
+
 /// A refusal from the control plane, typed when it is about the epoch.
 fn refusal(status: &tonic::Status) -> anyhow::Error {
-    if status.code() == tonic::Code::FailedPrecondition && status.message().contains("epoch") {
+    if is_epoch_refusal(status) {
         return EpochRefused(status.message().to_string()).into();
     }
     anyhow::anyhow!(
@@ -225,6 +229,10 @@ impl Agent {
         let channel = self.connect().await?;
         let (outbox, rx) = mpsc::channel::<AgentMessage>(OUTBOX_DEPTH);
 
+        // A `--reset-epoch` run against this agent's directory takes effect
+        // here, on the next attempt.
+        self.executor.reload_epoch().await;
+
         // Hello goes in before the stream is opened, so it is unavoidably the
         // first message on it — which is what the control plane requires, and
         // what lets it bind this connection to an identity before anything
@@ -282,9 +290,7 @@ impl Agent {
             };
             let message = match message {
                 Ok(message) => message,
-                Err(status) if status.code() == tonic::Code::FailedPrecondition => {
-                    return Err(refusal(&status))
-                }
+                Err(status) if is_epoch_refusal(&status) => return Err(refusal(&status)),
                 Err(status) => {
                     return Err(anyhow::Error::new(status))
                         .context("reading from the control plane")
@@ -305,10 +311,16 @@ impl Agent {
                             welcome.epoch,
                             stored
                         );
-                        if reason.starts_with(crate::executor::STALE_EPOCH) {
-                            return Err(EpochRefused(reason).into());
+                        if reason.starts_with(crate::executor::EPOCH_PERSIST) {
+                            // Not the control plane's fault: this node cannot
+                            // write down what it was told. Loud, and slow.
+                            tracing::error!(
+                                directory = ?self.executor.epoch_dir(),
+                                "{reason}"
+                            );
                         }
-                        anyhow::bail!(reason);
+                        // Either way retrying faster cannot help.
+                        return Err(EpochRefused(reason).into());
                     }
                     tracing::info!(
                         cluster = %welcome.cluster_id,

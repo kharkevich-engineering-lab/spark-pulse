@@ -210,10 +210,25 @@ pub fn load_epoch(directory: &Path) -> Result<u64> {
 }
 
 /// Record the high-water mark: staged 0600, made durable, renamed into place.
+///
+/// Held under an exclusive lock on `epoch.lock` across read-check-rename, and
+/// a value that is not above the stored one is never written, so overlapping
+/// processes (a self-update restarting the unit) cannot lower each other's
+/// mark. The only sanctioned way a mark goes down is `--reset-epoch`.
 pub fn store_epoch(directory: &Path, epoch: u64) -> Result<()> {
     fs::create_dir_all(directory)?;
-    // A name of its own, so two agent processes overlapping during a
-    // self-update cannot write or rename each other's staging file.
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(directory.join("epoch.lock"))
+        .context("opening the epoch lock")?;
+    lock_exclusive(&lock)?;
+    if epoch <= load_epoch(directory)? {
+        return Ok(());
+    }
+    // A name of its own as well, so a crashed writer's staging file is never
+    // mistaken for this one.
     let staging = directory.join(format!(
         "{EPOCH_FILE}.tmp.{}.{:08x}",
         std::process::id(),
@@ -227,6 +242,22 @@ pub fn store_epoch(directory: &Path, epoch: u64) -> Result<()> {
     }
     written?;
     sync_dir(directory)
+    // The lock is released when `lock` is dropped.
+}
+
+#[cfg(unix)]
+fn lock_exclusive(file: &fs::File) -> Result<()> {
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: `flock` on a descriptor we own; it touches no memory.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(std::io::Error::last_os_error()).context("locking the epoch file");
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn lock_exclusive(_file: &fs::File) -> Result<()> {
+    Ok(())
 }
 
 /// Forget the high-water mark: a new identity starts it again.

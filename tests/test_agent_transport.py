@@ -539,6 +539,8 @@ async def test_a_node_that_knows_a_newer_epoch_is_refused_before_it_attaches(
     await node.connect()
     assert node.epoch == higher + 1
     assert agent_server.hub.is_connected(node.node_id)
+    # Attaching clears the node from the refused set.
+    assert node.node_id not in agent_server.hub.epoch_refusals
 
 
 async def test_epoch_zero_is_refused_once_an_epoch_is_known(agent_server, join_agent):
@@ -551,3 +553,10 @@ async def test_epoch_zero_is_refused_once_an_epoch_is_known(agent_server, join_a
     )
     assert result.WhichOneof("outcome") == "failure"
     assert result.failure.type == "StaleEpochError"
+
+
+async def test_a_hub_epoch_below_one_is_refused():
+    from spark_pulse.agent.hub import AgentHub
+
+    with pytest.raises(ValueError):
+        AgentHub(epoch=0)

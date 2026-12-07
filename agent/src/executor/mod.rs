@@ -14,7 +14,9 @@
 //! the highest this agent has seen is refused *here* — by the process that
 //! owns the Docker daemon — so a command issued by a control plane that has
 //! since been replaced cannot act even if it is still in flight somewhere.
-//! There is no leader election to be on the wrong side of.
+//! There is no leader election to be on the wrong side of. Epoch 0 is "no
+//! epoch" and is refused as well once a mark exists; the mark itself is kept
+//! on disk and only `--reset-epoch` lowers it.
 
 pub mod bounded;
 pub mod cache;
@@ -224,6 +226,42 @@ impl Executor {
     /// The highest controller epoch seen.
     pub fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
+    }
+
+    /// Where the high-water mark is kept, when it is.
+    pub fn epoch_dir(&self) -> Option<&std::path::Path> {
+        self.epoch_dir.as_deref()
+    }
+
+    /// Re-read the epoch file before a dial. This is the one sanctioned way
+    /// the in-memory mark goes down: `--reset-epoch` removes the file from a
+    /// running agent's directory and the next attempt picks that up. A file
+    /// that cannot be read leaves the mark alone.
+    pub async fn reload_epoch(&self) {
+        let Some(directory) = self.epoch_dir.clone() else {
+            return;
+        };
+        let mark = Arc::clone(&self.epoch);
+        let lock = Arc::clone(&self.epoch_write);
+        let reread = tokio::task::spawn_blocking(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            match crate::identity::load_epoch(&directory) {
+                Ok(stored) => {
+                    let previous = mark.swap(stored, Ordering::SeqCst);
+                    if stored < previous {
+                        tracing::warn!(
+                            "the epoch file now says {stored}, below the {previous} held in \
+                             memory; taking the file's value"
+                        );
+                    }
+                }
+                Err(error) => tracing::warn!("re-reading the stored epoch: {error:#}"),
+            }
+        })
+        .await;
+        if let Err(error) = reread {
+            tracing::warn!("re-reading the stored epoch did not finish: {error}");
+        }
     }
 
     /// Record a controller epoch, keeping the highest.

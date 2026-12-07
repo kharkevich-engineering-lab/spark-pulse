@@ -221,6 +221,11 @@ class AgentHub:
         epoch: int = 1,
         default_timeout: float = DEFAULT_COMMAND_TIMEOUT,
     ):
+        if epoch < 1:
+            raise ValueError(
+                f"epoch must be at least 1, got {epoch}: 0 is refused by an agent "
+                "that has seen any epoch"
+            )
         self.cluster_id = cluster_id or str(uuid.uuid4())
         #: Bumped once per control-plane start, and carried on every command.
         #: An agent refuses anything older, so a command from a control plane

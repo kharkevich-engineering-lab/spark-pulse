@@ -138,6 +138,33 @@ fn clearing_takes_overlapping_staging_files_too() {
     store_epoch(dir.path(), 4).unwrap();
     std::fs::write(dir.path().join("epoch.tmp.123.deadbeef"), "9").unwrap();
     clear_epoch(dir.path()).unwrap();
-    let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+    let left: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name != "epoch.lock")
+        .collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_value_not_above_the_stored_one_is_never_written() {
+    let dir = tempfile::tempdir().unwrap();
+    store_epoch(dir.path(), 5).unwrap();
+    store_epoch(dir.path(), 3).unwrap();
+    store_epoch(dir.path(), 5).unwrap();
+    assert_eq!(load_epoch(dir.path()).unwrap(), 5);
+}
+
+#[tokio::test]
+async fn reloading_takes_the_files_value_even_when_lower() {
+    let dir = tempfile::tempdir().unwrap();
+    let executor = Executor::connect()
+        .await
+        .with_epoch_dir(dir.path())
+        .unwrap();
+    executor.note_epoch(4).await.unwrap();
+    clear_epoch(dir.path()).unwrap();
+    executor.reload_epoch().await;
+    assert_eq!(executor.epoch(), 0);
 }
