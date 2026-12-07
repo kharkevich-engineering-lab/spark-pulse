@@ -63,12 +63,14 @@ def test_the_binary_is_executable_where_it_lands(agent_bundle, tmp_path):
     assert binary.stat().st_mode & 0o111
 
 
-def test_the_digest_names_the_directory_and_the_bytes_are_reproducible(agent_bundle):
+def test_the_digest_names_the_directory_and_the_bytes_are_reproducible(
+    agent_bundle, stand_in_agent_binary
+):
     """Two builds of one version must not share a directory, and identical
     inputs must produce identical bytes — otherwise every install writes a new
     directory and the cache never hits."""
     first = agent_bundle
-    second = build_bundle(target=first.target, binary=host_binary())
+    second = build_bundle(target=first.target, binary=stand_in_agent_binary)
     assert first.data == second.data
     assert first.digest == second.digest
     assert first.name == f"{__version__}-{first.digest[:12]}"
@@ -117,9 +119,9 @@ def test_the_verify_command_is_what_the_installer_runs():
     assert VERIFY_COMMAND == "--help"
 
 
-def test_the_cache_returns_the_same_bytes_or_nothing(tmp_path, a_runnable_agent_binary):
+def test_the_cache_returns_the_same_bytes_or_nothing(tmp_path, stand_in_agent_binary):
     bundle = build_bundle(
-        target=host_target(), binary=host_binary(), cache_dir=tmp_path
+        target=host_target(), binary=stand_in_agent_binary, cache_dir=tmp_path
     )
     assert cached_bundle(tmp_path, bundle.name) == bundle.data
     assert cached_bundle(tmp_path, "spark-pulse-agent-0.0.0-nothere") is None

@@ -420,35 +420,42 @@ def a_runnable_agent_binary():
 
 
 @pytest.fixture(scope="session")
-def agent_bundle():
+def stand_in_agent_binary(tmp_path_factory):
+    """A few KB standing for *an* agent binary where a test needs one to move
+    and digest, not to run (#339).
+
+    The real binary is 55-65 MB, and the install path unpacks it into every
+    simulated node's home: a suite that did that per test wrote ~9 GB. The
+    stand-in is a fixed, executable script, so its sha256 is stable and the
+    bundle's digest, layout and permissions are asserted over real bytes. The
+    tests that must *execute* the agent take ``a_runnable_agent_binary``.
+    """
+    path = tmp_path_factory.mktemp("stand-in-agent") / "spark-pulse-agent"
+    path.write_bytes(b"#!/bin/sh\n# spark-pulse stand-in agent (tests)\nexit 0\n")
+    path.chmod(0o755)
+    return path
+
+
+@pytest.fixture(scope="session")
+def agent_bundle(stand_in_agent_binary):
     """The bundle the installer ships: one static binary.
 
-    Built for *this* machine's target, from this machine's binary, rather than
-    for the node's. Nothing here executes the payload — the bundle suite
-    asserts layout, digest and permissions, and the installer suite ships it to
-    a simulated node — so what a real cross-built binary would add is a
-    fifteen-minute emulated compile on every run. That the *default* target is
-    the node's platform is asserted separately, in
+    Built for *this* machine's target around a small stand-in binary
+    (``stand_in_agent_binary``) rather than the 55-65 MB real one: nothing here
+    executes the payload — the bundle suite asserts layout, digest and
+    permissions, and the installer suite ships it to a simulated node — and
+    the installer unpacks it into a node directory per test, so the real
+    binary made the suite write ~9 GB of temp (#339). That the *default* target
+    is the node's platform is asserted separately, in
     ``test_the_target_is_the_nodes_platform_not_the_control_planes``, and
     ``scripts/build-agent.sh`` is exercised by its own CI job.
 
     Session-scoped because it is content-addressed and therefore identical
-    every time. Skipped, loudly, when no binary has been built here: the
-    alternative is a suite that passes while the thing it ships does not exist.
+    every time.
     """
-    import pytest as _pytest
+    from spark_pulse.agent.bundle import build_bundle, host_target
 
-    from spark_pulse.agent.bundle import (
-        MissingAgentBinary,
-        build_bundle,
-        host_binary,
-        host_target,
-    )
-
-    try:
-        return build_bundle(target=host_target(), binary=host_binary())
-    except MissingAgentBinary as exc:
-        _pytest.skip(str(exc))
+    return build_bundle(target=host_target(), binary=stand_in_agent_binary)
 
 
 @pytest.fixture(autouse=True)
