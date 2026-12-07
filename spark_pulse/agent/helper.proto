@@ -61,6 +61,7 @@ message HelperRequest {
     PollEvents poll_events = 4;
     WriteKernelKnobs write_kernel_knobs = 5;
     UpdateHelper update_helper = 6;
+    ConfigureFabricPort configure_fabric_port = 7;
   }
 }
 
@@ -74,6 +75,7 @@ message HelperReply {
     HelperEvents events = 5;
     KnobsWritten knobs = 6;
     HelperUpdated updated = 7;
+    FabricPortConfigured fabric_port = 8;
   }
 }
 
@@ -117,6 +119,10 @@ enum FailureKind {
   REFUSED = 2;
   UNSUPPORTED = 3;
   FAILED = 4;
+  // The action changed something and then failed. The detail says what was
+  // done, so the caller can treat the target as half-configured rather than
+  // as untouched.
+  PARTIAL = 5;
 }
 
 message Failure {
@@ -184,6 +190,37 @@ message WriteKernelKnobs {
 message KnobsWritten {
   bool drop_caches_written = 1;
   bool compact_memory_written = 2;
+}
+
+// Give one ConnectX port its fabric address through NetworkManager (#306): quiet
+// any other profile on the device, add or modify the profile named
+// `spark-pulse-<netdev>`, bring it up. The caller names no connection and no
+// argv; the helper checks every field against its own knowledge: `netdev` must
+// be a netdev it finds behind an RDMA device (`/sys/class/infiniband/*`),
+// `cidr` an IPv4 address with a prefix of 8 to 30, `mtu` 1500 to 9216.
+// NetworkManager writes its own state, so there are no write paths, and over
+// D-Bus as root there is no Linux capability to ask for. Disruptive: it
+// changes network configuration and drops the link for a moment.
+message ConfigureFabricPort {
+  option (action) = {
+    capability: "action.configure_fabric_port"
+    unit: ACTIONS
+    disruptive: true
+  };
+  string netdev = 1;
+  // `<ip>/<prefix>`, e.g. `192.168.177.11/24`.
+  string cidr = 2;
+  uint32 mtu = 3;
+  // Check every field against the host and change nothing, so a caller with
+  // several ports can have all of them refused before any is touched.
+  bool validate_only = 4;
+}
+
+message FabricPortConfigured {
+  // The profile the helper named, `spark-pulse-<netdev>`.
+  string connection_name = 1;
+  // What it did, in order, for the operator to read.
+  repeated string steps = 2;
 }
 
 // Install the helper the agent staged in `/var/lib/spark-pulse/helper-stage/`

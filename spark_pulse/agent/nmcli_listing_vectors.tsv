@@ -1,0 +1,9 @@
+# nmcli -t -e no -f NAME,UUID,DEVICE connection show: one listing line, then the
+# name, uuid and device both parsers (helper/src/catalogue.rs and
+# agent/src/executor/fabric.rs) must read from it, tab-separated. <none> is an
+# empty device. Both crates read this file in their tests, so they cannot drift.
+Wired connection 1:11111111-1:enp1s0f1np1	Wired connection 1	11111111-1	enp1s0f1np1
+spark:pulse:22222222-2:	spark:pulse	22222222-2	<none>
+a:b:c:33333333-3:eth9	a:b:c	33333333-3	eth9
+lo:44444444-4:lo	lo	44444444-4	lo
+idle:55555555-5:	idle	55555555-5	<none>

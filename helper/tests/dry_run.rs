@@ -104,6 +104,23 @@ fn json_strings_are_escaped_for_control_and_non_ascii_characters() {
 }
 
 #[test]
+fn dry_run_flags_point_a_dry_run_at_stand_ins_and_nothing_else() {
+    let flags = |args: &[&str]| -> Vec<String> { args.iter().map(|a| a.to_string()).collect() };
+    let env = spark_pulse_helper::dry_run_env(&flags(&[
+        "--infiniband-dir",
+        "/x/ib",
+        "--nmcli",
+        "/x/nmcli",
+    ]))
+    .unwrap();
+    assert_eq!(env.infiniband_dir, std::path::PathBuf::from("/x/ib"));
+    assert_eq!(env.nmcli, std::path::PathBuf::from("/x/nmcli"));
+    assert_eq!(env.vm_dir, Env::default().vm_dir);
+    assert!(spark_pulse_helper::dry_run_env(&flags(&["--vm-dir", "/x"])).is_err());
+    assert!(spark_pulse_helper::dry_run_env(&flags(&["--nmcli"])).is_err());
+}
+
+#[test]
 fn dry_run_still_fails_for_an_unavailable_action_without_the_opt_out() {
     // WriteKernelKnobs needs its knobs; nothing in the directory, so it fails.
     let dir = tempfile::tempdir().unwrap();

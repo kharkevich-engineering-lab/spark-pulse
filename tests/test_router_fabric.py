@@ -423,3 +423,267 @@ class TestTheFabricAddressIsTrustedToo:
 
         assert body["reports"][0]["verified"] is True
         assert not known_hosts_path().exists()
+
+
+class TestHelperPath:
+    """The agent's ``ConfigureFabric`` goes through the helper's ``actions``
+    unit when it is RUNNING and through ``sudo nmcli`` otherwise (#306). The
+    simulated service answers as the agent would; the router reports which."""
+
+    @pytest.fixture(autouse=True)
+    def _profiles(self):
+        from spark_pulse.mock import helper_sim, profiles
+
+        profiles.reset()
+        helper_sim.reset()
+        yield
+        profiles.reset()
+        helper_sim.reset()
+
+    def serve(self, monkeypatch, profile, **units):
+        import importlib
+        from dataclasses import replace
+
+        from spark_pulse.mock import profiles
+        from spark_pulse.mock.docker import MockDockerService
+
+        node_service = importlib.import_module("spark_pulse.tools.node_service")
+        # The planner addresses all four ConnectX netdevs, so the machine has them.
+        if len(profile.rdma_ports) == 2:
+            profile = replace(
+                profile,
+                rdma_ports=profile.rdma_ports
+                + (
+                    ("roceP2p1s0f0", "enP2p1s0f0np0"),
+                    ("roceP2p1s0f1", "enP2p1s0f1np1"),
+                ),
+            )
+        profiles.use("10.9.8.7", profile)
+        service = MockDockerService()
+        service.address = "10.9.8.7"
+        for unit, state in units.items():
+            service.set_helper_unit(unit.upper(), state)
+        monkeypatch.setattr(node_service, "service_for", lambda node, **_: service)
+        return service
+
+    async def apply(self, client):
+        body = (await client.post("/api/fabric/apply", json={})).json()
+        return body["reports"][0]
+
+    async def test_a_node_with_a_running_actions_unit_uses_the_helper(
+        self, client, running, monkeypatch
+    ):
+        from spark_pulse.mock import profiles
+
+        connect(running, PEER_ID, facts())
+        service = self.serve(monkeypatch, profiles.SPARK_WITH_HELPER)
+        report = await self.apply(client)
+        assert report["via"] == "helper"
+        assert report["applied"] and report["verified"], report
+        # Every port validated, then every port changed: to the actions unit.
+        assert service.helper_calls == [("ACTIONS", "configure_fabric_port")] * 4
+        assert any("brought" in step for step in report["steps"])
+
+    async def test_a_node_without_a_helper_uses_sudo_and_is_verified_the_same(
+        self, client, running, monkeypatch
+    ):
+        from spark_pulse.mock import profiles
+
+        connect(running, PEER_ID, facts())
+        service = self.serve(monkeypatch, profiles.SPARK)
+        report = await self.apply(client)
+        assert report["via"] == "sudo"
+        assert report["applied"] and report["verified"], report
+        assert service.helper_calls == []
+
+    @pytest.mark.parametrize("state", ["STOPPED", "ABSENT", "REFUSED", "UNKNOWN"])
+    async def test_an_actions_unit_that_is_not_running_keeps_sudo(
+        self, client, running, monkeypatch, state
+    ):
+        from spark_pulse.mock import profiles
+
+        connect(running, PEER_ID, facts())
+        service = self.serve(monkeypatch, profiles.SPARK_WITH_HELPER, actions=state)
+        report = await self.apply(client)
+        assert report["via"] == "sudo" and report["verified"]
+        assert service.helper_calls == []
+
+    async def test_the_serve_unit_being_down_does_not_matter(
+        self, client, running, monkeypatch
+    ):
+        from spark_pulse.mock import profiles
+
+        connect(running, PEER_ID, facts())
+        self.serve(monkeypatch, profiles.SPARK_WITH_HELPER, serve="STOPPED")
+        assert (await self.apply(client))["via"] == "helper"
+
+    async def test_a_helper_refusal_is_reported_and_not_retried_over_sudo(
+        self, client, running, monkeypatch
+    ):
+        from dataclasses import replace
+
+        from spark_pulse.mock import profiles
+
+        connect(running, PEER_ID, facts())
+        # This machine has no ConnectX port the helper can find, whatever the
+        # control plane believes: the helper says no.
+        service = self.serve(
+            monkeypatch, replace(profiles.SPARK_WITH_HELPER, rdma_ports=())
+        )
+        report = await self.apply(client)
+        # Refused in validation: nothing was changed.
+        assert not report["applied"] and not report["verified"]
+        assert report["via"] == "helper" and report["changed"] == []
+        assert any("not behind an RDMA device" in e for e in report["errors"])
+        assert "pinned" not in report
+        # Refused in validation: no second port tried, nothing done over sudo.
+        assert len(service.helper_calls) == 1
+        assert service.fabric_applied == []
+
+    async def test_a_failure_after_a_port_changed_reports_which_ports_changed(
+        self, client, running, monkeypatch
+    ):
+        from spark_pulse.agent import helper_pb2
+        from spark_pulse.agent.errors import NodeOperationError
+        from spark_pulse.mock import profiles
+
+        connect(running, PEER_ID, facts())
+        service = self.serve(monkeypatch, profiles.SPARK_WITH_HELPER)
+        real = service.invoke_helper
+        applied = []
+
+        def flaky(unit, request, timeout=None):
+            decoded = helper_pb2.HelperRequest.FromString(request)
+            port = decoded.configure_fabric_port
+            if not port.validate_only:
+                applied.append(port.netdev)
+                if len(applied) == 2:
+                    raise NodeOperationError("x", "HelperTimeout", "nmcli: it broke")
+            return real(unit, request, timeout)
+
+        monkeypatch.setattr(service, "invoke_helper", flaky)
+        report = await self.apply(client)
+        # Every port was validated first, then the second one failed.
+        assert report["applied"] and not report["verified"]
+        assert report["via"] == "helper"
+        # The finished port, and the one that failed: it may be half done.
+        assert report["changed"] == applied
+        assert any("it broke" in e for e in report["errors"])
+        assert any("half-configured" in e for e in report["errors"])
+        assert "pinned" not in report
+        # The readback ran, and only the finished port reads back as applied.
+        assert set(report["readback"]) == {"enp1s0f1np1", "enP2p1s0f1np1"}
+        assert report["readback"][applied[0]]["address_ok"] is True
+        assert report["readback"][applied[1]]["address_ok"] is False
+        assert service.fabric_applied == [
+            i for i in service.fabric_applied if i[0] == applied[0]
+        ]
+        assert [i[0] for i in service.fabric_applied] == [applied[0]]
+
+    async def test_a_port_refused_in_validation_changes_none(
+        self, client, running, monkeypatch
+    ):
+        from dataclasses import replace
+
+        from spark_pulse.mock import profiles
+
+        connect(running, PEER_ID, facts())
+        # Only the first port is behind RDMA on this machine.
+        profile = replace(
+            profiles.SPARK_WITH_HELPER,
+            rdma_ports=(("rocep1s0f1", "enp1s0f1np1"),),
+        )
+        service = self.serve(monkeypatch, profile)
+        report = await self.apply(client)
+        assert not report["verified"] and report["changed"] == []
+        assert any("not behind an RDMA device" in e for e in report["errors"])
+        # Two validations at most and no change request at all.
+        assert service.fabric_applied == []
+
+    async def test_a_failure_on_the_first_port_after_validation_is_half_configured(
+        self, client, running, monkeypatch
+    ):
+        from spark_pulse.agent import helper_pb2
+        from spark_pulse.agent.errors import NodeOperationError
+        from spark_pulse.mock import profiles
+
+        connect(running, PEER_ID, facts())
+        service = self.serve(monkeypatch, profiles.SPARK_WITH_HELPER)
+        real = service.invoke_helper
+
+        def lost(unit, request, timeout=None):
+            if not helper_pb2.HelperRequest.FromString(
+                request
+            ).configure_fabric_port.validate_only:
+                raise NodeOperationError("x", "HelperTimeout", "no reply in 90s")
+            return real(unit, request, timeout)
+
+        monkeypatch.setattr(service, "invoke_helper", lost)
+        report = await self.apply(client)
+        assert report["via"] == "helper" and not report["verified"]
+        assert report["changed"] == ["enp1s0f1np1"]
+        assert any("half-configured" in e for e in report["errors"])
+        assert service.fabric_applied == []
+
+    async def test_a_helper_that_was_never_reached_falls_back_to_sudo(
+        self, client, running, monkeypatch
+    ):
+        from spark_pulse.agent import helper_pb2
+        from spark_pulse.agent.errors import NodeOperationError
+        from spark_pulse.mock import profiles
+
+        connect(running, PEER_ID, facts())
+        service = self.serve(monkeypatch, profiles.SPARK_WITH_HELPER)
+        real = service.invoke_helper
+
+        def refused_to_connect(unit, request, timeout=None):
+            if not helper_pb2.HelperRequest.FromString(
+                request
+            ).configure_fabric_port.validate_only:
+                raise NodeOperationError("x", "HelperNotDelivered", "STOPPED: gone")
+            return real(unit, request, timeout)
+
+        monkeypatch.setattr(service, "invoke_helper", refused_to_connect)
+        report = await self.apply(client)
+        assert report["via"] == "sudo" and report["verified"]
+        assert report["changed"] == []
+
+    async def test_a_transport_failure_while_validating_falls_back_to_sudo(
+        self, client, running, monkeypatch
+    ):
+        from spark_pulse.agent.errors import NodeOperationError
+        from spark_pulse.mock import profiles
+
+        connect(running, PEER_ID, facts())
+        service = self.serve(monkeypatch, profiles.SPARK_WITH_HELPER)
+
+        def lost(unit, request, timeout=None):
+            raise NodeOperationError("x", "HelperTimeout", "no reply")
+
+        monkeypatch.setattr(service, "invoke_helper", lost)
+        report = await self.apply(client)
+        # A check changes nothing, so only the helper saying no is final.
+        assert report["via"] == "sudo" and report["verified"], report
+
+    async def test_no_answer_in_time_says_the_agent_may_still_be_applying(
+        self, client, running, monkeypatch
+    ):
+        import importlib
+
+        from spark_pulse.agent.errors import NodeUnreachable, UnreachableReason
+
+        connect(running, PEER_ID, facts())
+        node_service = importlib.import_module("spark_pulse.tools.node_service")
+
+        class Slow:
+            def configure_fabric(self, interfaces, peers):
+                raise NodeUnreachable(
+                    PEER_ID, UnreachableReason.TIMED_OUT, "no result within 120s"
+                )
+
+        monkeypatch.setattr(node_service, "service_for", lambda node, **_: Slow())
+        report = await self.apply(client)
+        assert report["applied"] and not report["verified"]
+        (error,) = report["errors"]
+        assert "may still be applying" in error
+        assert "before applying again" in error
