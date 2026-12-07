@@ -950,3 +950,100 @@ class TestInstallHelper:
         assert result.exit_code == 0, result.output
         timed = [t for prog, t in env.state["timeouts"] if prog == "systemctl"]
         assert timed and all(t for t in timed)
+
+
+# ── cluster ─────────────────────────────────────────────────────────────────
+
+
+def test_cluster_key_generate_writes_a_private_key_and_refuses_to_overwrite(
+    runner, tmp_path
+):
+    path = tmp_path / "k" / "cluster.key"
+    result = runner.invoke(main, ["cluster", "key", "generate", "--file", str(path)])
+    assert result.exit_code == 0, result.output
+    assert str(path) in result.output
+    assert path.stat().st_mode & 0o777 == 0o600
+    again = runner.invoke(main, ["cluster", "key", "generate", "--file", str(path)])
+    assert again.exit_code == 1
+    assert "exists" in again.output
+    forced = runner.invoke(
+        main, ["cluster", "key", "generate", "--file", str(path), "--force"]
+    )
+    assert forced.exit_code == 0
+
+
+def test_cluster_adopt_ca_imports_once(runner, tmp_path, monkeypatch):
+    from spark_pulse import cluster
+    from spark_pulse.agent import identity as ident
+
+    key = cluster.generate_key_file(tmp_path / "cluster.key")
+    monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(key))
+    monkeypatch.setattr(cluster, "ha_mode", lambda: True)
+    ident.CertificateAuthority.load_or_create(tmp_path / "agent" / "ca")
+    args = ["cluster", "adopt-ca", "--directory", str(tmp_path / "agent")]
+    from spark_pulse import app
+
+    monkeypatch.setattr(app, "agent_state_dir", lambda: tmp_path / "agent")
+    first = runner.invoke(main, args)
+    assert first.exit_code == 0, first.output
+    assert "Adopted" in first.output
+    second = runner.invoke(main, args)
+    assert second.exit_code == 0
+    assert "already adopted" in second.output
+
+
+def test_cluster_adopt_ca_needs_a_key_and_a_ca(runner, tmp_path, monkeypatch):
+    from spark_pulse import cluster
+
+    monkeypatch.delenv(cluster.CLUSTER_KEY_FILE_ENV, raising=False)
+    result = runner.invoke(main, ["cluster", "adopt-ca", "--directory", str(tmp_path)])
+    assert result.exit_code == 1
+    assert cluster.CLUSTER_KEY_FILE_ENV in result.output
+    key = cluster.generate_key_file(tmp_path / "cluster.key")
+    monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(key))
+    monkeypatch.setattr(cluster, "ha_mode", lambda: True)
+    result = runner.invoke(
+        main, ["cluster", "adopt-ca", "--directory", str(tmp_path / "none")]
+    )
+    assert result.exit_code == 1
+    assert "no CA" in result.output
+
+
+def test_cluster_adopt_ca_refuses_outside_ha_mode_and_names_the_database(
+    runner, tmp_path, monkeypatch
+):
+    from spark_pulse import cluster
+    from spark_pulse.agent import ca_store
+    from spark_pulse.agent import identity as ident
+
+    key = cluster.generate_key_file(tmp_path / "cluster.key")
+    monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(key))
+    ident.CertificateAuthority.load_or_create(tmp_path / "agent" / "ca")
+    monkeypatch.setattr("spark_pulse.db.database_url", lambda: "sqlite:////tmp/x.db")
+    result = runner.invoke(
+        main, ["cluster", "adopt-ca", "--directory", str(tmp_path / "agent")]
+    )
+    assert result.exit_code == 1
+    assert "not a PostgreSQL database" in result.output
+    assert "sqlite" in result.output
+    assert ca_store.CaRow.__tablename__  # nothing was written (below)
+    from spark_pulse import db
+
+    with db.session_scope() as session:
+        assert session.query(ca_store.CaRow).count() == 0
+
+
+def test_cluster_adopt_ca_defaults_to_the_control_planes_own_directory(
+    runner, tmp_path, monkeypatch
+):
+    from spark_pulse import app, cluster
+    from spark_pulse.agent import identity as ident
+
+    key = cluster.generate_key_file(tmp_path / "cluster.key")
+    monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(key))
+    monkeypatch.setattr(cluster, "ha_mode", lambda: True)
+    monkeypatch.setattr(app, "agent_state_dir", lambda: tmp_path / "own")
+    ident.CertificateAuthority.load_or_create(tmp_path / "own" / "ca")
+    result = runner.invoke(main, ["cluster", "adopt-ca"])
+    assert result.exit_code == 0, result.output
+    assert "Adopted" in result.output
