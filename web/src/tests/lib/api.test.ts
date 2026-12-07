@@ -152,6 +152,18 @@ const CASES: Case[] = [
     method: "GET",
   },
   {
+    name: "fetchNodeEvents",
+    call: () => api.fetchNodeEvents("n1"),
+    path: "/api/nodes/n1/events",
+    method: "GET",
+  },
+  {
+    name: "fetchNodeEvents narrowed",
+    call: () => api.fetchNodeEvents("n1", { limit: 50, before: "2026-12-01T00:00:00+00:00", kind: "gpu.xid" }),
+    path: "/api/nodes/n1/events?limit=50&before=2026-12-01T00%3A00%3A00%2B00%3A00&kind=gpu.xid",
+    method: "GET",
+  },
+  {
     name: "fetchNodeSignals incremental",
     call: () => api.fetchNodeSignals("n1", 600, 1700000005),
     path: "/api/nodes/n1/signals?window=600&since=1700000005",
