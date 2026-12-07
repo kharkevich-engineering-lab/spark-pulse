@@ -29,7 +29,7 @@ from typing import Any
 
 from sqlalchemy import JSON, String, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, object_session
 
 from spark_pulse.config import config
 from spark_pulse.db import Base, engine, is_done, mark_done_within, session_scope
@@ -98,7 +98,17 @@ def _fields_of(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _row_of(record: dict[str, Any]) -> DeploymentRow:
+def _fence(db: Any) -> None:
+    """Hold a write to the lease (#315): in the writer's own transaction, the
+    lease row must still name this process and term. A no-op unless this
+    process holds a lease in HA mode, so single-replica writes are unchanged."""
+    from spark_pulse.tools import leadership
+
+    leadership.fence(db)
+
+
+def _row_of(record: dict[str, Any], db: Any) -> DeploymentRow:
+    _fence(db)
     _guard_transition(None, record)
     return DeploymentRow(**_fields_of(record))
 
@@ -136,6 +146,10 @@ def _apply(row: DeploymentRow, record: dict[str, Any]) -> bool:
     changed = False
     for column, value in _fields_of(record).items():
         if getattr(row, column) != value:
+            if not changed:
+                # Only a write that changes something is fenced: a no-op save
+                # must not take a lock on the lease row per untouched record.
+                _fence(object_session(row))
             setattr(row, column, value)
             changed = True
     return changed
@@ -164,7 +178,7 @@ def _write_row(db, record: dict[str, Any]) -> None:
     """
     row = db.get(DeploymentRow, str(record.get("id") or ""))
     if row is None:
-        db.add(_row_of(record))
+        db.add(_row_of(record, db))
     else:
         _apply(row, record)
 
@@ -297,11 +311,12 @@ def save(records: list[dict[str, Any]]) -> None:
             }
             for row_id, row in stored.items():
                 if row_id not in wanted:
+                    _fence(db)
                     db.delete(row)
             for record_id, record in wanted.items():
                 row = stored.get(record_id)
                 if row is None:
-                    db.add(_row_of(record))
+                    db.add(_row_of(record, db))
                 else:
                     _apply(row, record)
 
@@ -334,7 +349,7 @@ def upsert(record: dict[str, Any]) -> None:
         with session_scope() as db:
             row = db.get(DeploymentRow, deployment_id)
             if row is None:
-                db.add(_row_of(record))
+                db.add(_row_of(record, db))
             else:
                 _apply(row, record)
 
@@ -411,6 +426,7 @@ def delete_many(deployment_ids: Iterable[str]) -> int:
             for deployment_id in named:
                 row = db.get(DeploymentRow, deployment_id)
                 if row is not None:
+                    _fence(db)
                     db.delete(row)
                     removed += 1
     for deployment_id in named:

@@ -26,6 +26,8 @@ from spark_pulse.config import (
     BIND_HOST_ENV,
     InsecureBindError,
     ControlAgentError,
+    HaConfigError,
+    assert_ha_config,
 )
 
 
@@ -77,6 +79,18 @@ def start(host, port, workers, env_file, control_only, dry_run):
     # auth is off. Check here too so the operator gets a clean message instead
     # of a uvicorn import-time traceback.
     os.environ[BIND_HOST_ENV] = host
+    if workers > 1:
+        # Each worker is a process with its own agent hub and its own copy of
+        # every singleton loop (#284): they would fight over the agents and the
+        # records. Replicas are separate processes on PostgreSQL with a cluster
+        # key, one leader at a time, never a worker count.
+        click.echo(
+            "Error: --workers must be 1. Several workers are several control "
+            "planes on one database, each starting its own reconciler and "
+            "agent hub; run replicas on PostgreSQL with a cluster key instead.",
+            err=True,
+        )
+        sys.exit(2)
     try:
         assert_bind_is_safe(host)
     except InsecureBindError as exc:
@@ -90,6 +104,12 @@ def start(host, port, workers, env_file, control_only, dry_run):
     try:
         config.control_agent  # noqa: B018 — a typo fails here, not at first use
     except ControlAgentError as exc:
+        _restore_env("SPARK_PULSE_CONTROL_AGENT", before)
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(2)
+    try:
+        assert_ha_config()
+    except HaConfigError as exc:
         _restore_env("SPARK_PULSE_CONTROL_AGENT", before)
         click.echo(f"Error: {exc}", err=True)
         sys.exit(2)

@@ -269,6 +269,7 @@ _MODEL_MODULES = (
     "spark_pulse.tools.benchmarking",
     "spark_pulse.tools.custom_recipes",
     "spark_pulse.tools.scheduled_deploys",
+    "spark_pulse.tools.leadership",
     "spark_pulse.agent.enrollment",
     "spark_pulse.agent.ca_store",
 )
@@ -646,6 +647,13 @@ def _run_steps(engine: Engine) -> int:
                 ) from None
 
 
+def _migration_deferred() -> bool:
+    """Whether this process leaves migrating to the lease holder (HA mode)."""
+    from spark_pulse import cluster
+
+    return cluster.ha_mode()
+
+
 def _startup(engine: Engine) -> None:
     """The one startup sequence: check, create or migrate, then the safety net.
 
@@ -664,6 +672,16 @@ def _startup(engine: Engine) -> None:
         if stored is None and not _tables_present(engine):
             _create_schema(engine)
             _first_stamp(engine, SCHEMA_VERSION)
+            return
+        if stored is not None and stored < SCHEMA_VERSION and _migration_deferred():
+            # HA: only the lease holder migrates (#284), on acquiring. A
+            # replica on newer code than the database waits for it.
+            logger.info(
+                "database schema is version %s, this build needs %s; the "
+                "leader migrates it",
+                stored,
+                SCHEMA_VERSION,
+            )
             return
         if stored is None:
             Meta.__table__.create(engine, checkfirst=True)

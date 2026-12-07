@@ -1,5 +1,6 @@
 """FastAPI application factory for Spark Pulse."""
 
+import asyncio
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -36,6 +37,7 @@ from spark_pulse.routers import (
 from spark_pulse.auth import AuthMiddleware, CsrfMiddleware, router as auth_router
 from spark_pulse.sse import router as sse_router
 from spark_pulse import oauth, tools
+from spark_pulse.tools import leadership
 from spark_pulse.tools import is_simulation
 from sqlalchemy.exc import OperationalError
 
@@ -107,6 +109,126 @@ async def configure_thread_pool() -> int:
     limiter = anyio.to_thread.current_default_thread_limiter()
     limiter.total_tokens = config.thread_pool_size
     return int(limiter.total_tokens)
+
+
+#: A single-process start waits this long for a holder that crashed to lapse
+#: before it concludes another process really is running on the database.
+STARTUP_LEASE_WAIT_SECONDS = leadership.TTL_SECONDS + 2.0
+
+
+def _register_leader_loops() -> None:
+    """The loops only the lease holder runs (#284). Looked up at call time so a
+    test that patches a ``start_*`` is honoured."""
+    register = leadership.register_loop
+    register(
+        "oci-updater",
+        lambda: start_background_updater(),
+        lambda: stop_background_updater(),
+    )
+    if not is_simulation():
+        register(
+            "agent-update",
+            lambda: tools.agent_update.start_updater(),
+            lambda: tools.agent_update.stop_updater(),
+        )
+    register(
+        "scheduled-deploys",
+        lambda: tools.models.add_finish_listener(
+            tools.scheduled_deploys.on_download_finished
+        ),
+        lambda: tools.models.remove_finish_listener(
+            tools.scheduled_deploys.on_download_finished
+        ),
+    )
+    register(
+        "engine-metrics",
+        lambda: tools.engine_metrics.start_sampler(),
+        lambda: tools.engine_metrics.stop_sampler(),
+    )
+    register(
+        "footprints",
+        lambda: tools.footprints.start_sampler(),
+        lambda: tools.footprints.stop_sampler(),
+    )
+    register(
+        "host-signals",
+        lambda: tools.host_signals.start_sampler(),
+        lambda: tools.host_signals.stop_sampler(),
+    )
+    register(
+        "node-events",
+        lambda: tools.node_events.start_sampler(),
+        lambda: tools.node_events.stop_sampler(),
+    )
+    # Last: the reconciler's first sweep sees a settled store.
+    register(
+        "reconciler",
+        lambda: tools.reconciler.start_reconciler(),
+        lambda: tools.reconciler.stop_reconciler(),
+    )
+
+
+def _build_leadership(app: FastAPI) -> leadership.Leadership:
+    """The lease and what holding it means for this process."""
+    from spark_pulse import db
+
+    def runtime():
+        return getattr(app.state, "control_plane", None)
+
+    def prepare(term: int) -> None:
+        # In order, before an agent session is accepted: migrate (and refuse a
+        # database newer than this binary), then reload the ledger's working
+        # copy, which a standby holds as of its own start.
+        if lease.ha:
+            db.migrate()
+            current = runtime()
+            if current is not None:
+                current.server.ledger.reload()
+
+    def on_term(term: int) -> None:
+        current = runtime()
+        if lease.ha and current is not None:
+            current.hub.set_epoch(term)
+
+    def on_lose() -> None:
+        # Closes every agent stream: the agents redial and are told who leads.
+        current = runtime()
+        if current is not None:
+            current.loop.call_soon_threadsafe(current.hub.close_all)
+
+    def settle() -> None:
+        # Recover deployment state from container labels: a restart loses
+        # nothing the containers still know. `deploy_dispatch.list_deployments`
+        # asks every node through its own agent, adopts any container it has
+        # no record for, marks a record whose container is gone stopped,
+        # sweeps the orphans it can now confirm gone, and persists it.
+        try:
+            recovered = tools.deploy_dispatch.list_deployments()
+            print(f"Reconciliation complete: {len(recovered)} deployments")
+        except Exception as e:
+            print(f"Warning: reconciliation failed: {e}")
+        # Deployments queued behind a model download: hook up the trigger,
+        # then settle whatever was waiting when the last leader stopped. Both,
+        # in that order — the hook only fires for downloads this process runs,
+        # and a model that arrived meanwhile would otherwise wait for ever.
+        try:
+            tools.models.add_finish_listener(
+                tools.scheduled_deploys.on_download_finished
+            )
+            settled = tools.scheduled_deploys.reconcile()
+            if settled:
+                print(f"Settled {settled} deployment(s) that were waiting on a model")
+        except Exception as e:
+            print(f"Warning: could not reconcile scheduled deployments: {e}")
+
+    lease = leadership.Leadership(
+        url=config.advertise_url,
+        prepare=prepare,
+        settle=settle,
+        on_term=on_term,
+        on_lose=on_lose,
+    )
+    return lease
 
 
 @asynccontextmanager
@@ -218,8 +340,12 @@ async def lifespan(app: FastAPI):
     from spark_pulse.agent.advertise import advertised_names
 
     dns_names, ip_addresses = advertised_names()
+    lease = _build_leadership(app)
+    app.state.leadership = lease
+    leadership.install(lease)
     try:
         app.state.control_plane = await agent_runtime.start_runtime(
+            leadership=lease,
             directory=agent_state_dir(),
             node_id=this_node.id if this_node is not None else "",
             session_port=0 if is_simulation() else None,
@@ -257,88 +383,36 @@ async def lifespan(app: FastAPI):
         print("FATAL: without it no node — including this one — can be reached.")
         raise
 
-    # Start OCI background update checker
-    start_background_updater()
-    if not is_simulation():
-        tools.agent_update.start_updater()
-
-    # Recover deployment state from container labels: a restart loses nothing
-    # the containers still know. `deploy_dispatch.list_deployments` (over
-    # `native_runtime.list_deployments`, the Docker backend's) asks every
-    # node through its own agent — the control node over loopback — adopts any
-    # container it has no record for, marks a record whose container is gone
-    # stopped, sweeps the orphans it can now confirm gone, and persists all of
-    # it. That is the agent-routed recovery; the old local-only reconciler
-    # only counted.
+    # Everything below this line that is a singleton (the reconciler, the
+    # samplers, the sweeps, the recovery pass) belongs to whichever process
+    # holds the leader lease (#284). The loops register by name; acquiring the
+    # lease runs the on-acquire sequence and starts them, losing it stops them.
+    # With no other replica the lease is taken here, now, and this is exactly
+    # the order it always was.
+    _register_leader_loops()
     try:
-        recovered = tools.deploy_dispatch.list_deployments()
-        print(f"Reconciliation complete: {len(recovered)} deployments")
-    except Exception as e:
-        print(f"Warning: reconciliation failed: {e}")
-
-    # Deployments queued behind a model download: hook up the trigger, then
-    # settle whatever was waiting when this process last stopped. Both, in
-    # that order — the hook only fires for downloads this process runs, and a
-    # model that arrived while it was down would otherwise wait for ever.
-    try:
-        tools.models.add_finish_listener(tools.scheduled_deploys.on_download_finished)
-        settled = tools.scheduled_deploys.reconcile()
-        if settled:
-            print(f"Settled {settled} deployment(s) that were waiting on a model")
-    except Exception as e:
-        print(f"Warning: could not reconcile scheduled deployments: {e}")
-
-    # Start the engine-metrics sampler. It discovers its own subjects on every
-    # sweep — every running deployment — so nothing has to remember to register
-    # a deployment when it is created or forget it when it is deleted. That is
-    # the failure mode of the health monitor this replaced: it was constructed,
-    # restored into, and never started, and nothing ever tracked anything.
-    try:
-        tools.engine_metrics.start_sampler()
-        print(
-            "Engine metrics sampler started "
-            f"(every {tools.engine_metrics.SAMPLE_INTERVAL_SECONDS:.0f}s, "
-            f"{tools.engine_metrics.RING_SIZE} samples in memory per deployment)"
+        await asyncio.to_thread(
+            lease.start,
+            wait_for_holder=0.0 if lease.ha else STARTUP_LEASE_WAIT_SECONDS,
         )
-    except Exception as e:
-        print(f"Warning: could not start the engine metrics sampler: {e}")
-
-    # What each running run holds, sampled once a minute, so the next plan of
-    # the same thing is budgeted from a measurement rather than arithmetic.
-    try:
-        tools.footprints.start_sampler()
-    except Exception as e:
-        print(f"Warning: could not start the footprint sampler: {e}")
-
-    # Host pressure (PSI and the reclaim counters) from every node's agent,
-    # every five seconds into an hour of memory.
-    try:
-        tools.host_signals.start_sampler()
-    except Exception as e:
-        print(f"Warning: could not start the host signals sampler: {e}")
-
-    # What each node's host reported (Xid, OOM, stalls), polled by cursor from
-    # its agent's ring on the host signals cadence into a durable table.
-    try:
-        tools.node_events.start_sampler()
-    except Exception as e:
-        print(f"Warning: could not start the node events poller: {e}")
-
-    # The reconciler, which is what makes a delete answer immediately: the
-    # request records the intent, this thread converges the nodes. Started
-    # after the recovery pass above so its first sweep sees a settled store.
-    try:
-        tools.reconciler.start_reconciler()
-        print(
-            "Reconciler started (sweeping every "
-            f"{tools.reconciler.SWEEP_INTERVAL_SECONDS:.0f}s)"
-        )
-    except Exception as e:
-        print(f"Warning: could not start the reconciler: {e}")
+    except leadership.LeaseHeldElsewhere as e:
+        print(f"FATAL: {e}")
+        leadership.uninstall(lease)
+        raise
+    print(
+        f"Control plane role: {lease.role()} "
+        f"({'HA, term ' + str(lease.term) if lease.ha else 'single process'})"
+    )
 
     yield
 
-    # Cleanup on shutdown
+    # Cleanup on shutdown: stop the loops and give the lease up first, so a
+    # standby takes over now rather than after the TTL.
+    try:
+        await asyncio.to_thread(lease.stop)
+    except Exception as e:  # pragma: no cover — shutdown is best effort
+        print(f"Warning: could not release the leader lease: {e}")
+    leadership.uninstall(lease)
     stop_background_updater()
     try:
         tools.agent_update.stop_updater()
@@ -432,8 +506,14 @@ def create_app() -> FastAPI:
 
     # Health check
     @app.get("/health")
-    def health_check():
-        return {"status": "ok"}
+    def health_check(role: str | None = None):
+        # `role` is the leader lease's verdict (#284). `?role=leader` answers
+        # 200 on the leader only, for a load balancer that must send agent-
+        # facing and write traffic to one replica.
+        mine = leadership.role()
+        if role == "leader" and mine != "leader":
+            return JSONResponse({"status": "ok", "role": mine}, status_code=503)
+        return {"status": "ok", "role": mine}
 
     # Version
     @app.get("/version")

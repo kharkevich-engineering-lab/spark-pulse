@@ -226,7 +226,16 @@ class AgentHub:
         cluster_id: str,
         epoch: int | None = None,
         default_timeout: float = DEFAULT_COMMAND_TIMEOUT,
+        term_source: Callable[[int], int] | None = None,
     ):
+        #: With a lease (#284) the term is the lease's: ``term_source(floor)``
+        #: raises it above ``floor`` and answers the new one, in place of
+        #: ``control_state.next_term``. ``None`` keeps the persisted counter.
+        self._term_source = term_source
+        #: Answers whether this process may send commands at all. Set in HA to
+        #: the lease's ``is_leader``: a command from a fenced leader is never
+        #: queued, whatever the agents would later say about its term.
+        self.command_gate: Callable[[], bool] | None = None
         if epoch is None:
             epoch = control_state.next_term()
         if epoch < 1:
@@ -272,11 +281,31 @@ class AgentHub:
                     f"node {node_id} has already raised this control plane's "
                     "term once since it started"
                 )
-            self.epoch = control_state.next_term(floor, base=self.epoch)
+            if self._term_source is not None:
+                self.epoch = self._term_source(floor)
+            else:
+                self.epoch = control_state.next_term(floor, base=self.epoch)
             if node_id:
                 self._term_raisers.add(node_id)
                 self.term_write_failures.discard(node_id)
             return self.epoch
+
+    def set_epoch(self, epoch: int) -> None:
+        """Adopt the lease's term (#284): what the next ``Welcome`` and command carry."""
+        with self._term_lock:
+            self.epoch = max(1, epoch)
+            self._term_raisers.clear()
+
+    def close_all(
+        self, detail: str = "this control plane is no longer the leader"
+    ) -> None:
+        """End every agent stream, reporting what was in flight as unknown.
+
+        Called on the event loop when the lease is lost or fenced: the agents
+        redial and are told who leads. Does not wait for the streams to drain.
+        """
+        for connection in list(self._connections.values()):
+            connection.abandon(UnreachableReason.DISCONNECTED, detail)
 
     # ── Membership ───────────────────────────────────────────────────────
 
@@ -356,6 +385,12 @@ class AgentHub:
         Raises :class:`NodeUnreachable`, and only that, when no result
         arrives. There is no third thing this can do.
         """
+        if self.command_gate is not None and not self.command_gate():
+            raise NodeUnreachable(
+                node_id,
+                UnreachableReason.NOT_CONNECTED,
+                "this control plane is not the leader",
+            )
         connection = self._connections.get(node_id)
         if connection is None:
             raise NodeUnreachable(

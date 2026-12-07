@@ -1,0 +1,253 @@
+"""What the app does with the lease (#284): loops, recovery, health, refusals."""
+
+from __future__ import annotations
+
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import update
+
+from spark_pulse import cluster, db, tools
+from spark_pulse.app import create_app
+from spark_pulse.tools import leadership
+from spark_pulse.tools.leadership import ControlLease
+
+LOOPS = {
+    "oci-updater",
+    "scheduled-deploys",
+    "engine-metrics",
+    "footprints",
+    "host-signals",
+    "node-events",
+    "reconciler",
+}
+
+
+@pytest.fixture
+def counted(monkeypatch):
+    """Count every start and stop of a leader-only loop and the recovery pass."""
+    calls: dict[str, int] = {}
+
+    def count(name):
+        def inner(*_a, **_k):
+            calls[name] = calls.get(name, 0) + 1
+
+        return inner
+
+    for module, start, stop, key in (
+        (tools.reconciler, "start_reconciler", "stop_reconciler", "reconciler"),
+        (tools.engine_metrics, "start_sampler", "stop_sampler", "engine-metrics"),
+        (tools.footprints, "start_sampler", "stop_sampler", "footprints"),
+        (tools.host_signals, "start_sampler", "stop_sampler", "host-signals"),
+        (tools.node_events, "start_sampler", "stop_sampler", "node-events"),
+    ):
+        monkeypatch.setattr(module, start, count(f"start:{key}"))
+        monkeypatch.setattr(module, stop, count(f"stop:{key}"))
+
+    def recovery():
+        calls["recovery"] = calls.get("recovery", 0) + 1
+        return []
+
+    def reconcile():
+        calls["scheduled-reconcile"] = calls.get("scheduled-reconcile", 0) + 1
+        return 0
+
+    monkeypatch.setattr(tools.deploy_dispatch, "list_deployments", recovery)
+    monkeypatch.setattr(tools.scheduled_deploys, "reconcile", reconcile)
+    return calls
+
+
+def test_the_default_process_leads_at_start_and_starts_every_loop_once(counted):
+    with TestClient(create_app()) as client:
+        lease = leadership.current()
+        assert lease is not None and lease.is_leader()
+        assert set(leadership.registered_loop_names()) >= LOOPS
+        health = client.get("/health").json()
+        assert health == {"status": "ok", "role": "leader"}
+        assert client.get("/health?role=leader").status_code == 200
+        for key in ("reconciler", "engine-metrics", "footprints", "host-signals"):
+            assert counted[f"start:{key}"] == 1
+        assert counted["recovery"] == 1
+        assert counted["scheduled-reconcile"] == 1
+        settings = client.get("/api/settings").json()
+        assert settings["environment"]["leader"]["role"] == "leader"
+        assert settings["environment"]["leader"]["mode"] == "single"
+    assert counted["stop:reconciler"] >= 1  # the lease stopped it on shutdown
+
+
+def test_a_graceful_shutdown_releases_the_lease(counted):
+    with TestClient(create_app()):
+        pass
+    with db.session_scope() as session:
+        row = session.query(ControlLease).one()
+        assert row.expires_at <= db_now(session)
+
+
+def db_now(session):
+    return session.execute(
+        __import__("sqlalchemy").select(leadership._db_now(session))
+    ).scalar()
+
+
+def test_a_second_process_on_one_database_refuses_to_start(counted, monkeypatch):
+    monkeypatch.setattr("spark_pulse.app.STARTUP_LEASE_WAIT_SECONDS", 0.0)
+    other = leadership.Leadership(holder="elsewhere:999:zz", ha=False)
+    other.tick()
+    with pytest.raises(leadership.LeaseHeldElsewhere):
+        with TestClient(create_app()):
+            pass
+    assert "start:reconciler" not in counted
+    assert leadership.current() is None
+
+
+@pytest.fixture
+def ha(tmp_path, monkeypatch):
+    """HA mode on the test database: a key, and no agent of its own."""
+    key = cluster.generate_key_file(tmp_path / "cluster.key")
+    monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(key))
+    monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+    monkeypatch.setattr(cluster, "postgres_configured", lambda: True)
+    # Off Linux there is no boot clock; the fallback is the monotonic one.
+    monkeypatch.setattr(time, "CLOCK_BOOTTIME", 7, raising=False)
+    assert cluster.ha_mode()
+
+
+def test_a_standby_runs_no_loop_and_no_recovery_until_it_acquires(counted, ha):
+    holder = leadership.Leadership(
+        holder="leader:1:aa", url="https://a.example", ha=True
+    )
+    holder.tick()
+    with TestClient(create_app()) as client:
+        lease = leadership.current()
+        assert lease is not None and not lease.is_leader()
+        assert client.get("/health").json()["role"] == "standby"
+        assert client.get("/health?role=leader").status_code == 503
+        leader = client.get("/api/settings").json()["environment"]["leader"]
+        assert leader["role"] == "standby"
+        assert leader["holder"] == "leader:1:aa"
+        assert leader["url"] == "https://a.example"
+        assert counted == {}  # nothing at boot on a standby
+
+        # The leader dies; the standby's next attempt takes over.
+        with db.session_scope() as session:
+            session.execute(update(ControlLease).values(expires_at=0.0))
+        lease.tick()
+        thread = lease._gain_thread
+        assert thread is not None
+        thread.join(timeout=10)
+        assert lease.is_leader()
+        assert lease.term == 2
+        assert client.get("/health?role=leader").status_code == 200
+        assert counted["recovery"] == 1
+        assert counted["scheduled-reconcile"] == 1
+        assert counted["start:reconciler"] == 1
+        # The hub now sends the lease's term.
+        runtime = client.app.state.control_plane
+        assert runtime.hub.epoch == 2
+    assert counted["recovery"] == 1
+
+
+def test_a_standby_sends_not_leader_with_a_hint(counted, ha):
+    holder = leadership.Leadership(
+        holder="leader:1:aa", url="https://a.example", ha=True
+    )
+    holder.tick()
+    with TestClient(create_app()) as client:
+        runtime = client.app.state.control_plane
+        info = runtime.server.leader_check()
+        assert info is not None
+        assert info.leader.startswith("a.example:")
+        assert info.term == 1
+
+
+def test_a_leader_sends_no_not_leader(counted, ha):
+    with TestClient(create_app()) as client:
+        lease = leadership.current()
+        assert lease.is_leader()
+        assert client.app.state.control_plane.server.leader_check() is None
+
+
+def test_a_lost_lease_stops_the_loops_and_closes_the_streams(counted, ha):
+    with TestClient(create_app()) as client:
+        lease = leadership.current()
+        lease._gain_thread.join(timeout=10)
+        assert counted["start:reconciler"] == 1
+        closed: list[bool] = []
+        runtime = client.app.state.control_plane
+        runtime.hub.close_all = lambda *a, **k: closed.append(True)
+        with db.session_scope() as session:
+            session.execute(update(ControlLease).values(holder="usurper:2:bb"))
+        lease.tick()
+        assert not lease.is_leader()
+        assert counted["stop:reconciler"] == 1
+        import time
+
+        for _ in range(50):
+            if closed:
+                break
+            time.sleep(0.05)
+        assert closed
+
+
+def test_the_ledger_is_reloaded_on_acquiring(counted, ha, monkeypatch):
+    reloads: list[int] = []
+    holder = leadership.Leadership(holder="leader:1:aa", ha=True)
+    holder.tick()
+    with TestClient(create_app()) as client:
+        ledger = client.app.state.control_plane.server.ledger
+        monkeypatch.setattr(ledger, "reload", lambda: reloads.append(1))
+        with db.session_scope() as session:
+            session.execute(update(ControlLease).values(expires_at=0.0))
+        leadership.current().tick()
+    assert reloads == [1]
+
+
+def test_a_leader_migrates_on_acquiring_and_a_too_new_database_is_not_led(
+    counted, ha, monkeypatch
+):
+    monkeypatch.setattr(
+        db,
+        "migrate",
+        lambda: (_ for _ in ()).throw(db.SchemaTooNew(99, db.SCHEMA_VERSION)),
+    )
+    with TestClient(create_app()):
+        lease = leadership.current()
+        assert not lease.is_leader()
+        assert "start:reconciler" not in counted
+
+
+def test_a_replica_does_not_migrate_at_boot(monkeypatch, ha):
+    """In HA the engine build leaves an older database alone."""
+    from sqlalchemy.engine import make_url  # noqa: F401
+
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
+    monkeypatch.setattr(db, "MIGRATIONS", {2: lambda conn: 1 / 0})
+    db.configure(None)
+    # Stamp the database as version 1, as an older release left it.
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 1)
+    monkeypatch.setattr(db, "MIGRATIONS", {})
+    db.engine()
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
+    monkeypatch.setattr(db, "MIGRATIONS", {2: lambda conn: 1 / 0})
+    db.configure(None)
+    db.engine()  # would raise ZeroDivisionError if it migrated
+    with pytest.raises(ZeroDivisionError):
+        db.migrate()
+
+
+def test_every_loop_is_started_only_under_a_held_lease(counted, ha):
+    """The guard: a loop a standby started is a loop outside the lease."""
+    holder = leadership.Leadership(holder="leader:1:aa", ha=True)
+    holder.tick()
+    with TestClient(create_app()):
+        names = leadership.registered_loop_names()
+        assert names, "no loop registered: the guard would be vacuous"
+        assert not any(key.startswith("start:") for key in counted)
+
+
+def test_the_loops_are_the_ones_the_lifespan_used_to_start_by_hand():
+    from spark_pulse import app
+
+    app._register_leader_loops()
+    assert set(leadership.registered_loop_names()) == LOOPS

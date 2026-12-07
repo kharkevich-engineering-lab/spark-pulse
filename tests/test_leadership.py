@@ -1,0 +1,524 @@
+"""The leader lease (#284) and the fence it puts on record writes (#315).
+
+Every comparison the lease makes is on the database's clock, so these tests
+move time by editing ``expires_at`` in the row, and move the *local* clock a
+replica self-fences on through the injectable ``clock``.
+"""
+
+from __future__ import annotations
+
+import threading
+
+import pytest
+from sqlalchemy import select, text, update
+
+from spark_pulse import db
+from spark_pulse.agent import control_state
+from spark_pulse.tools import deployment_records, leadership
+from spark_pulse.tools.leadership import ControlLease, Leadership, NotLeader
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def lease(holder: str, clock: Clock | None = None, **kw) -> Leadership:
+    kw.setdefault("ha", True)
+    kw.setdefault("url", f"https://{holder.split(':')[0]}.example")
+    return Leadership(holder=holder, clock=clock or Clock(), **kw)
+
+
+def row() -> ControlLease:
+    with db.session_scope() as session:
+        return session.execute(select(ControlLease)).scalars().one()
+
+
+def expire_row() -> None:
+    with db.session_scope() as session:
+        session.execute(update(ControlLease).values(expires_at=0.0))
+
+
+# ── Acquire, renew, expire, take over ────────────────────────────────────────
+
+
+def test_the_first_contender_acquires_with_term_one():
+    a = lease("a:1:aa")
+    a.tick()
+    assert a.is_leader()
+    assert a.term == 1
+    assert row().holder == "a:1:aa"
+
+
+def test_a_standby_does_not_acquire_a_live_lease():
+    a, b = lease("a:1:aa"), lease("b:2:bb")
+    a.tick()
+    b.tick()
+    assert a.is_leader() and not b.is_leader()
+    assert b.role() == "standby"
+    assert b.holder_summary()["holder"] == "a:1:aa"
+    assert b.holder_summary()["url"] == "https://a.example"
+
+
+def test_a_renewal_keeps_the_term_and_pushes_the_expiry():
+    a = lease("a:1:aa")
+    a.tick()
+    first = row().expires_at
+    a.tick()
+    a.tick()
+    assert a.term == 1
+    assert row().term == 1
+    assert row().expires_at >= first
+
+
+def test_takeover_after_expiry_raises_the_term():
+    a, b = lease("a:1:aa"), lease("b:2:bb")
+    a.tick()
+    expire_row()
+    b.tick()
+    assert b.is_leader()
+    assert b.term == 2
+    assert row().holder == "b:2:bb"
+    # The old leader finds out at its next attempt.
+    a.tick()
+    assert not a.is_leader()
+
+
+def test_the_term_only_ever_increases_across_holders():
+    terms = []
+    for index in range(5):
+        contender = lease(f"h{index}:{index}:xx")
+        expire_row() if index else None
+        contender.tick()
+        terms.append(contender.term)
+    assert terms == sorted(set(terms)) == [1, 2, 3, 4, 5]
+
+
+def test_a_fresh_process_with_the_same_host_never_renews_as_the_old_holder():
+    old = lease("a:1:aa")
+    old.tick()
+    new = lease("a:1:bb")  # same host and pid, new nonce
+    new.tick()
+    assert not new.is_leader()
+    expire_row()
+    new.tick()
+    assert new.term == 2
+
+
+def test_a_graceful_stop_releases_the_lease():
+    a, b = lease("a:1:aa"), lease("b:2:bb")
+    a.tick()
+    a.stop()
+    b.tick()
+    assert b.is_leader()
+    assert b.term == 2
+
+
+def test_the_holder_id_is_unique_per_process_incarnation():
+    assert leadership.new_holder_id() != leadership.new_holder_id()
+
+
+# ── The floor ────────────────────────────────────────────────────────────────
+
+
+def test_acquiring_applies_the_floor():
+    a = lease("a:1:aa")
+    a._floor = 40
+    a.tick()
+    assert a.term == 41
+
+
+def test_a_rolled_back_row_recovers_through_the_floor():
+    a = lease("a:1:aa")
+    a.tick()
+    assert a.term == 1
+    # A restore from backup put the row back at term 1 after agents obeyed 7.
+    terms: list[int] = []
+    a._on_term = terms.append
+    assert a.raise_floor(7) == 8
+    assert row().term == 8
+    assert terms == [8]
+    # A floor at or below the term changes nothing.
+    assert a.raise_floor(3) == 8
+
+
+def test_a_rolled_back_row_is_never_handed_out_again_by_a_new_holder():
+    a = lease("a:1:aa")
+    a.tick()
+    expire_row()
+    with db.session_scope() as session:
+        session.execute(update(ControlLease).values(term=2))
+    b = lease("b:2:bb")
+    b._floor = 9
+    b.tick()
+    assert b.term == 10
+
+
+def test_an_implausible_floor_is_refused():
+    a = lease("a:1:aa")
+    a.tick()
+    with pytest.raises(control_state.TermFloorRefused):
+        a.raise_floor(2**40)
+    assert a.term == 1
+
+
+def test_the_hub_sends_the_leases_term(monkeypatch):
+    from spark_pulse.agent.hub import AgentHub
+
+    a = lease("a:1:aa")
+    a.tick()
+    hub = AgentHub(cluster_id="c", epoch=a.term, term_source=a.raise_floor)
+    assert hub.epoch == 1
+    assert hub.raise_term(5, "node-1") == 6
+    hub.set_epoch(9)
+    assert hub.epoch == 9
+
+
+# ── Self-fencing ─────────────────────────────────────────────────────────────
+
+
+def test_a_slow_renew_self_fences_and_then_recovers_as_a_candidate():
+    clock = Clock()
+    stopped: list[str] = []
+    a = lease("a:1:aa", clock, on_lose=lambda: stopped.append("closed"))
+    a.tick()
+    assert a.is_leader()
+    clock.now += 9.9
+    assert a.is_leader()
+    clock.now += 0.2  # past 10 s since the last successful renew was sent
+    assert not a.is_leader()  # without waiting for the thread
+    a.tick()
+    # Nobody took the row, so the next attempt wins it back, as a new gain.
+    assert stopped == ["closed"]
+    assert a.is_leader()
+
+
+def test_a_vm_freeze_is_not_leader_until_rechecked():
+    clock = Clock()
+    a, b = lease("a:1:aa", clock), lease("b:2:bb", Clock())
+    a.tick()
+    clock.now += 600.0  # suspend: the boot clock counted it
+    assert not a.is_leader()
+    expire_row()
+    b.tick()
+    a.tick()
+    assert b.is_leader() and not a.is_leader()
+
+
+def test_the_unreadable_lease_is_never_leader(monkeypatch):
+    a = lease("a:1:aa")
+
+    def boom(*_a, **_k):
+        raise RuntimeError("database unreachable")
+
+    monkeypatch.setattr(a, "_attempt", boom)
+    a.tick()
+    assert not a.is_leader()
+
+
+def test_a_leader_that_cannot_reach_the_database_self_fences(monkeypatch):
+    clock = Clock()
+    a = lease("a:1:aa", clock)
+    a.tick()
+    monkeypatch.setattr(
+        a, "_attempt", lambda: (_ for _ in ()).throw(RuntimeError("down"))
+    )
+    clock.now += 4
+    a.tick()
+    assert a.is_leader()  # inside the window it keeps leading
+    clock.now += 7
+    a.tick()
+    assert not a.is_leader()
+
+
+# ── Two contenders ───────────────────────────────────────────────────────────
+
+
+def test_two_contenders_in_threads_never_both_lead():
+    a, b = lease("a:1:aa"), lease("b:2:bb")
+    both: list[bool] = []
+    done = threading.Event()
+
+    def spin(contender: Leadership) -> None:
+        for _ in range(40):
+            contender.tick()
+
+    def watch() -> None:
+        while not done.is_set():
+            both.append(a.is_leader() and b.is_leader())
+
+    watcher = threading.Thread(target=watch)
+    watcher.start()
+    threads = [threading.Thread(target=spin, args=(c,)) for c in (a, b)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    done.set()
+    watcher.join()
+    assert not any(both)
+    assert a.is_leader() != b.is_leader()
+    assert row().term == 1
+
+
+# ── Loops ────────────────────────────────────────────────────────────────────
+
+
+def test_loops_start_on_acquire_and_stop_on_loss():
+    events: list[str] = []
+    leadership.register_loop(
+        "one", lambda: events.append("start-one"), lambda: events.append("stop-one")
+    )
+    leadership.register_loop(
+        "two", lambda: events.append("start-two"), lambda: events.append("stop-two")
+    )
+    a, b = lease("a:1:aa", background_gain=False), lease("b:2:bb")
+    a.tick()
+    b.tick()
+    assert events == ["start-one", "start-two"]  # the standby started nothing
+    expire_row()
+    b._background_gain = False
+    b.tick()
+    a.tick()  # a learns it lost
+    assert events[2:] == ["start-one", "start-two", "stop-two", "stop-one"]
+    assert leadership.registered_loop_names() == ["one", "two"]
+
+
+def test_a_loop_that_cannot_start_does_not_stop_the_others():
+    started: list[str] = []
+
+    def broken():
+        raise RuntimeError("no")
+
+    leadership.register_loop("broken", broken, lambda: None)
+    leadership.register_loop("ok", lambda: started.append("ok"), lambda: None)
+    a = lease("a:1:aa", background_gain=False)
+    a.tick()
+    assert started == ["ok"]
+
+
+def test_the_on_acquire_steps_run_in_order_before_the_loops():
+    order: list[str] = []
+    leadership.register_loop("loop", lambda: order.append("loop"), lambda: None)
+    a = lease(
+        "a:1:aa",
+        background_gain=False,
+        prepare=lambda term: order.append(f"prepare-{term}"),
+        settle=lambda: order.append("settle"),
+    )
+    a.tick()
+    a.tick()  # a renewal runs nothing again
+    assert order == ["prepare-1", "settle", "loop"]
+
+
+def test_a_failed_prepare_stands_down_and_releases():
+    a = lease(
+        "a:1:aa",
+        prepare=lambda term: (_ for _ in ()).throw(RuntimeError("too new")),
+    )
+    b = lease("b:2:bb")
+    a.tick()
+    assert not a.is_leader()
+    b.tick()
+    assert b.is_leader()  # the released lease is free at once
+
+
+def test_no_loop_runs_without_a_held_lease():
+    started: list[str] = []
+    leadership.register_loop("loop", lambda: started.append("x"), lambda: None)
+    a, b = lease("a:1:aa", background_gain=False), lease("b:2:bb")
+    a.tick()
+    for _ in range(3):
+        b.tick()
+    assert started == ["x"]
+    assert not b.is_leader()
+
+
+# ── Single-process behaviour ─────────────────────────────────────────────────
+
+
+def test_with_no_lease_installed_the_process_is_the_leader():
+    assert leadership.current() is None
+    assert leadership.is_leader()
+    assert leadership.role() == "leader"
+
+
+def test_the_single_node_path_reads_no_lease(monkeypatch):
+    single = Leadership(holder="a:1:aa", ha=False)
+    single.start()
+    try:
+        assert single.is_leader()
+        leadership.install(single)
+
+        def forbidden(*_a, **_k):
+            raise AssertionError("the single-node path read the lease")
+
+        monkeypatch.setattr(single, "_attempt", forbidden)
+        monkeypatch.setattr(db, "session_scope", forbidden)
+        assert single.is_leader()
+        assert leadership.is_leader()
+        leadership.fence(None)  # no HA, no fence, no session needed
+        assert single.holder_summary()["mode"] == "single"
+    finally:
+        monkeypatch.undo()
+        single.stop()
+
+
+def test_single_node_never_self_fences():
+    clock = Clock()
+    single = Leadership(holder="a:1:aa", ha=False, clock=clock)
+    single.tick()
+    clock.now += 3600
+    assert single.is_leader()
+
+
+def test_a_second_process_on_one_database_refuses_to_start():
+    first = Leadership(holder="host-a:100:aa", ha=False)
+    first.start()
+    try:
+        second = Leadership(holder="host-b:200:bb", ha=False)
+        with pytest.raises(leadership.LeaseHeldElsewhere) as caught:
+            second.start(wait_for_holder=0.0)
+        assert "host-a:100:aa" in str(caught.value)
+    finally:
+        first.stop()
+
+
+def test_a_crashed_holder_is_waited_out_then_taken_over():
+    crashed = Leadership(holder="host-a:100:aa", ha=False)
+    crashed.tick()
+    expire_row()
+    second = Leadership(holder="host-b:200:bb", ha=False)
+    second.start(wait_for_holder=1.0)
+    try:
+        assert second.is_leader()
+        assert second.term == 2
+    finally:
+        second.stop()
+
+
+def test_an_earlier_incarnation_in_this_process_is_not_a_live_holder():
+    earlier = Leadership(holder="host-a:100:aa", ha=False)
+    earlier.tick()  # never stopped: an app built twice in one process
+    later = Leadership(holder="host-a:100:bb", ha=False)
+    later.start()
+    try:
+        assert later.is_leader()
+    finally:
+        later.stop()
+
+
+# ── What a standby tells an agent ────────────────────────────────────────────
+
+
+def test_a_standby_names_the_leader_and_a_leader_names_nobody():
+    a, b = lease("a:1:aa"), lease("b:2:bb", url="https://b.example")
+    a.tick()
+    b.tick()
+    check_b = b.leader_check(lambda: 7443)
+    info = check_b()
+    assert info is not None
+    assert info.leader == "a.example:7443"
+    assert "b.example:7443" in info.endpoints
+    assert info.term == 1
+    assert a.leader_check(lambda: 7443)() is None
+
+
+def test_an_unknown_leader_is_a_standby_with_no_hint():
+    b = lease("b:2:bb")
+    info = b.leader_check(lambda: 7443)()
+    assert info is not None and info.leader == ""
+
+
+# ── The fence on record writes (#315) ────────────────────────────────────────
+
+
+RECORD = {"id": "run-1", "status": "stopped", "runtime": "native"}
+
+
+def test_without_a_held_lease_writes_are_unchanged():
+    deployment_records.upsert(dict(RECORD))
+    assert deployment_records.get("run-1") is not None
+
+
+def test_the_leader_writes_and_a_deposed_one_is_refused(held_lease):
+    deployment_records.upsert(dict(RECORD))
+    assert deployment_records.get("run-1") is not None
+
+    other = lease("b:2:bb")
+    expire_row()
+    other.tick()
+    assert other.is_leader()
+
+    # The ex-leader has not noticed yet: it still believes it holds the lease.
+    assert held_lease._holds
+    with pytest.raises(NotLeader):
+        deployment_records.upsert({**RECORD, "id": "run-2"})
+    assert deployment_records.get("run-2") is None
+    with pytest.raises(NotLeader):
+        deployment_records.update("run-1", note="x")
+    assert "note" not in deployment_records.get("run-1")
+    assert not held_lease.is_leader()  # the refused write deposed it
+
+    # The new leader's writes land.
+    leadership.install(other)
+    deployment_records.upsert({**RECORD, "id": "run-3"})
+    assert deployment_records.get("run-3") is not None
+
+
+def test_the_refusal_is_logged_once_per_term(held_lease, caplog):
+    other = lease("b:2:bb")
+    expire_row()
+    other.tick()
+    with caplog.at_level("ERROR", logger=leadership.__name__):
+        for index in range(3):
+            with pytest.raises(NotLeader):
+                deployment_records.upsert({**RECORD, "id": f"r{index}"})
+    refusals = [r for r in caplog.records if "refusing a run record write" in r.message]
+    assert len(refusals) == 1
+
+
+def test_a_noop_save_takes_no_lease_check(held_lease):
+    deployment_records.upsert(dict(RECORD))
+    other = lease("b:2:bb")
+    expire_row()
+    other.tick()
+    # Nothing differs, so nothing is written and nothing is refused.
+    deployment_records.upsert(dict(RECORD))
+
+
+def test_a_deleting_deposed_leader_is_refused(held_lease):
+    deployment_records.upsert(dict(RECORD))
+    other = lease("b:2:bb")
+    expire_row()
+    other.tick()
+    with pytest.raises(NotLeader):
+        deployment_records.delete("run-1")
+    assert deployment_records.get("run-1") is not None
+
+
+def test_a_lease_that_lapsed_without_a_takeover_still_refuses(held_lease):
+    expire_row()
+    with pytest.raises(NotLeader):
+        deployment_records.upsert({**RECORD, "id": "late"})
+
+
+def test_the_lease_table_compiles_for_postgresql():
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.schema import CreateTable
+
+    ddl = str(CreateTable(ControlLease.__table__).compile(dialect=postgresql.dialect()))
+    assert "control_lease" in ddl and "BIGINT" in ddl
+
+
+def test_the_statements_compile_for_both_dialects():
+    from sqlalchemy.dialects import postgresql, sqlite
+
+    t = ControlLease.__table__
+    stmt = update(t).where(t.c.name == "control").values(term=t.c.term + 1)
+    for dialect in (postgresql.dialect(), sqlite.dialect()):
+        assert "control_lease" in str(stmt.compile(dialect=dialect))
+    assert text("select 1") is not None

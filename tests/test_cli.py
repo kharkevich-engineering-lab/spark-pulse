@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import types
 from unittest.mock import Mock, call, patch
 
@@ -76,7 +77,7 @@ class TestStart:
                     "--port",
                     "9999",
                     "--workers",
-                    "3",
+                    "1",
                 ],
             )
         assert result.exit_code == 0
@@ -90,9 +91,45 @@ class TestStart:
                 "--port",
                 "9999",
                 "--workers",
-                "3",
+                "1",
             ],
         )
+
+    def test_refuses_more_than_one_worker(self, runner):
+        with patch.object(cli.os, "execvp") as execvp:
+            result = runner.invoke(main, ["start", "--workers", "2"])
+        assert result.exit_code == 2
+        assert "--workers must be 1" in result.output
+        execvp.assert_not_called()
+
+    def test_refuses_agent_auto_in_ha_mode(self, runner, monkeypatch, tmp_path):
+        monkeypatch.setattr("spark_pulse.cluster.ha_mode", lambda: True)
+        monkeypatch.setattr(time, "CLOCK_BOOTTIME", 7, raising=False)
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "auto")
+        with patch.object(cli.os, "execvp") as execvp:
+            result = runner.invoke(main, ["start", "--dry-run"])
+        assert result.exit_code == 2
+        assert "loopback agent" in result.output
+        execvp.assert_not_called()
+
+    def test_refuses_an_http_advertise_url_in_ha_mode(self, runner, monkeypatch):
+        monkeypatch.setattr("spark_pulse.cluster.ha_mode", lambda: True)
+        monkeypatch.setattr(time, "CLOCK_BOOTTIME", 7, raising=False)
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+        monkeypatch.setenv("SPARK_PULSE_ADVERTISE_URL", "http://cp-a:8100")
+        with patch.object(cli.os, "execvp") as execvp:
+            result = runner.invoke(main, ["start", "--dry-run"])
+        assert result.exit_code == 2
+        assert "must be https://" in result.output
+        execvp.assert_not_called()
+
+    def test_accepts_an_https_advertise_url_in_ha_mode(self, runner, monkeypatch):
+        monkeypatch.setattr("spark_pulse.cluster.ha_mode", lambda: True)
+        monkeypatch.setattr(time, "CLOCK_BOOTTIME", 7, raising=False)
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+        monkeypatch.setenv("SPARK_PULSE_ADVERTISE_URL", "https://cp-a.example")
+        result = runner.invoke(main, ["start", "--dry-run"])
+        assert result.exit_code == 0
 
     def test_env_file_populates_the_environment_uvicorn_inherits(
         self, runner, tmp_path, monkeypatch

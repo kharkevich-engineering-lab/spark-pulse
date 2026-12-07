@@ -1,0 +1,740 @@
+"""Which control-plane process owns the agent hub and every singleton loop (#284).
+
+Several processes on one database (replicas, or ``--workers N`` by accident)
+must not all hold agent streams and run the reconciler, the samplers and the
+sweeps: they would fight and double-act. One process holds a **lease** and is
+the leader; the others stand by.
+
+**The lease is a row** (``control_lease``: name, holder, url, term,
+expires_at). Acquiring and renewing are single conditional ``UPDATE``\\ s in one
+transaction, built with SQLAlchemy expressions so the same code runs on SQLite
+and PostgreSQL, and every comparison is on the *database's* clock: a replica
+never computes an ``expires_at`` from its own wall clock, so clocks that
+disagree between machines cannot make two leaders.
+
+* The **term** is the fencing epoch the hub sends. It is
+  ``greatest(row.term, floor) + 1`` on a change of holder and after a lapse,
+  and a renewal keeps it, unless the floor (what an agent's
+  ``Hello.known_epoch`` reported, bounded by ``control_state.check_floor``)
+  is above it, which raises it. A rolled-back row therefore recovers through
+  the floor rather than handing out a term an agent has already obeyed.
+* The **holder id** is unique per process (host, pid, a random nonce), so a
+  fresh process never renews as an old holder: its term always bumps.
+* **Self-fencing** is by a local ``CLOCK_BOOTTIME`` reading taken *before* the
+  last successful renew was sent, so a suspend or a VM freeze counts. Past
+  ``fence_after`` (10 s of a 15 s TTL) the process stops believing it leads:
+  ``is_leader()`` is false, the loops stop and the agent streams close. It then
+  keeps trying as a candidate. A graceful shutdown releases the lease.
+* **Loops** register with :func:`register_loop`; the lease holder starts them
+  on acquiring and stops them on losing. :func:`registered_loops` lets a test
+  fail any loop started outside a held lease.
+* **The fence on writes** (:func:`fence`, #315) checks the stored term inside
+  the *same transaction* as a deployment-record write, with a row lock on
+  PostgreSQL, so a leader that paused past its TTL cannot commit one after a
+  new leader took over. It does nothing unless this process holds a lease in
+  HA mode.
+
+Outside HA (``cluster.ha_mode()`` false) the lease only keeps a second process
+off the same database: it is taken once at start (waiting out a holder that
+crashed), renewed by the same thread, and never self-fences, never fences a
+write and never reads the row on the hot path. Unknown is never "I am leader"
+in HA: a process that cannot read the lease is not the leader.
+
+Real-only, like every module that touches the database: it is imported by name
+and appears in neither tools ``__init__`` list.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import secrets
+import socket
+import threading
+import time
+from dataclasses import dataclass
+from typing import Callable, Iterable
+from urllib.parse import urlparse
+
+from sqlalchemy import (
+    BigInteger,
+    Float,
+    String,
+    case,
+    cast,
+    extract,
+    func,
+    insert,
+    literal,
+    select,
+    update,
+)
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Mapped, Session, mapped_column
+
+from spark_pulse import cluster, db
+from spark_pulse.agent.leadership import NotLeaderInfo
+from spark_pulse.db import Base
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "ADVERTISE_URL_ENV",
+    "ControlLease",
+    "LeaseHeldElsewhere",
+    "Leadership",
+    "NotLeader",
+    "current",
+    "fence",
+    "install",
+    "is_leader",
+    "new_holder_id",
+    "register_loop",
+    "registered_loops",
+    "registered_loop_names",
+    "role",
+    "uninstall",
+]
+
+ADVERTISE_URL_ENV = "SPARK_PULSE_ADVERTISE_URL"
+
+LEASE_NAME = "control"
+TTL_SECONDS = 15.0
+RENEW_INTERVAL_SECONDS = 3.0
+#: The local clock passes this since the last successful renew was *sent*, and
+#: the process stops believing it leads. Below the TTL, so it stops before a
+#: standby can take over.
+FENCE_AFTER_SECONDS = 10.0
+#: After a gain sequence fails, how long this process stays out of the running.
+GAIN_RETRY_SECONDS = 30.0
+
+_EPOCH_JULIAN = 2440587.5
+
+
+class NotLeader(RuntimeError):
+    """This process does not hold the lease, so it may not write a run record."""
+
+
+class LeaseHeldElsewhere(RuntimeError):
+    """Another live process holds the lease on this database."""
+
+    def __init__(self, holder: str, url: str, term: int):
+        self.holder = holder
+        self.url = url
+        self.term = term
+        where = f" ({url})" if url else ""
+        super().__init__(
+            f"another control plane process, {holder}{where}, holds the "
+            f"leader lease (term {term}) on this database. Two processes on "
+            "one database would fight over the agent streams and every "
+            "background loop; stop the other one, or run replicas on "
+            "PostgreSQL with a cluster key."
+        )
+
+
+# ── The table ────────────────────────────────────────────────────────────────
+
+
+class ControlLease(Base):
+    """The one row naming the leader. ``expires_at`` is epoch seconds on the
+    *database's* clock."""
+
+    __tablename__ = "control_lease"
+
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    holder: Mapped[str] = mapped_column(String(255), default="")
+    url: Mapped[str] = mapped_column(String(512), default="")
+    term: Mapped[int] = mapped_column(BigInteger, default=0)
+    expires_at: Mapped[float] = mapped_column(Float, default=0.0)
+
+
+_T = ControlLease.__table__
+
+
+def _db_now(session: Session):
+    """The database's clock, as epoch seconds, built per dialect."""
+    if session.get_bind().dialect.name == "sqlite":
+        return (func.julianday("now") - _EPOCH_JULIAN) * 86400.0
+    return cast(extract("epoch", func.now()), Float)
+
+
+def new_holder_id() -> str:
+    """Unique per process: host, pid and a random nonce."""
+    return f"{socket.gethostname()}:{os.getpid()}:{secrets.token_hex(4)}"
+
+
+def _boottime() -> float:
+    """A monotonic clock that keeps counting through suspend and VM freezes."""
+    clock = getattr(time, "CLOCK_BOOTTIME", None)
+    if clock is not None:
+        try:
+            return time.clock_gettime(clock)
+        except OSError:  # pragma: no cover - platform without it
+            pass
+    return time.monotonic()
+
+
+@dataclass(frozen=True)
+class _Attempt:
+    held: bool
+    term: int = 0
+    holder: str = ""
+    url: str = ""
+
+
+# ── The lease ────────────────────────────────────────────────────────────────
+
+
+class Leadership:
+    """One process's claim on the lease, and what follows from holding it."""
+
+    def __init__(
+        self,
+        *,
+        holder: str | None = None,
+        url: str = "",
+        ha: bool | None = None,
+        name: str = LEASE_NAME,
+        ttl: float = TTL_SECONDS,
+        renew_interval: float = RENEW_INTERVAL_SECONDS,
+        fence_after: float = FENCE_AFTER_SECONDS,
+        clock: Callable[[], float] | None = None,
+        prepare: Callable[[int], None] | None = None,
+        settle: Callable[[], None] | None = None,
+        on_term: Callable[[int], None] | None = None,
+        on_lose: Callable[[], None] | None = None,
+        background_gain: bool | None = None,
+    ):
+        self.holder = holder or new_holder_id()
+        self.url = url
+        self.ha = cluster.ha_mode() if ha is None else ha
+        self.name = name
+        self.ttl = ttl
+        self.renew_interval = renew_interval
+        self.fence_after = fence_after
+        self._clock = clock or _boottime
+        #: Steps on acquiring, in order: ``prepare(term)`` (migrate, reload the
+        #: ledger, give the hub its epoch) runs before anything is accepted;
+        #: ``settle()`` (recovery, scheduled deploys) runs after, then the
+        #: registered loops start.
+        self._prepare = prepare
+        self._settle = settle
+        self._on_term = on_term
+        self._on_lose = on_lose
+        #: In HA the post-acquire work runs on its own thread so a long
+        #: recovery pass cannot stall the renewals.
+        self._background_gain = self.ha if background_gain is None else background_gain
+        self._lock = threading.RLock()
+        self._holds = False
+        self._ready = False
+        self._term = 0
+        self._renewed_at = float("-inf")
+        self._floor = 0
+        self._observed = _Attempt(False)
+        self._retry_at = float("-inf")
+        self._logged_terms: set[int] = set()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._gain_thread: threading.Thread | None = None
+        self._gain_generation = 0
+        self._started_loops: list[str] = []
+
+    # ── What the rest of the process asks ────────────────────────────────
+
+    def is_leader(self) -> bool:
+        """Whether this process may act as the leader right now.
+
+        Memory only: the lease row is never read here. In HA it is false once
+        the local clock says the last successful renew is older than
+        ``fence_after`` (suspend and freezes count), and until the gain
+        sequence has finished.
+        """
+        if not self._ready:
+            return False
+        if self.ha and self._clock() - self._renewed_at >= self.fence_after:
+            return False
+        return True
+
+    @property
+    def term(self) -> int:
+        return self._term if self._holds else 0
+
+    @property
+    def term_seen(self) -> int:
+        return max(self._term, self._observed.term)
+
+    def role(self) -> str:
+        return "leader" if self.is_leader() else "standby"
+
+    def holder_summary(self) -> dict:
+        """What ``/api/settings`` reports about the lease."""
+        seen = self._observed
+        mine = self.is_leader()
+        return {
+            "mode": "ha" if self.ha else "single",
+            "role": self.role(),
+            "holder": self.holder if mine else seen.holder,
+            "url": self.url if mine else seen.url,
+            "term": self._term if mine else seen.term,
+            "this_replica": self.holder,
+        }
+
+    def raise_floor(self, floor: int) -> int:
+        """An agent knows a higher epoch than this lease's term: lift it.
+
+        Renews at once with the floor, so the term the hub sends moves above
+        ``floor`` before the next command. Raises ``TermFloorRefused`` for a
+        floor too far above the term to be believed. Returns the new term.
+        """
+        from spark_pulse.agent import control_state
+
+        with self._lock:
+            control_state.check_floor(floor, self._term)
+            self._floor = max(self._floor, floor)
+            if not self._holds or floor <= self._term:
+                return self._term
+            sent = self._clock()
+            attempt = self._attempt()
+            if not attempt.held:
+                self._lose("the lease was lost while raising the term")
+                raise NotLeader("the lease was lost while raising the term")
+            self._renewed_at = sent
+            self._observe(attempt)
+            if attempt.term != self._term:
+                self._term = attempt.term
+                if self._on_term is not None:
+                    self._on_term(attempt.term)
+            return self._term
+
+    # ── The lease statements ─────────────────────────────────────────────
+
+    def _attempt(self) -> _Attempt:
+        """Renew, else take over, else insert: one transaction, DB clock."""
+        floor = literal(self._floor, BigInteger)
+        try:
+            with db.session_scope() as session:
+                now = _db_now(session)
+                renewed = session.execute(
+                    update(_T)
+                    .where(
+                        _T.c.name == self.name,
+                        _T.c.holder == self.holder,
+                        _T.c.expires_at > now,
+                    )
+                    .values(
+                        url=self.url,
+                        expires_at=now + self.ttl,
+                        term=case((floor > _T.c.term, floor + 1), else_=_T.c.term),
+                    )
+                ).rowcount
+                if not renewed:
+                    taken = session.execute(
+                        update(_T)
+                        .where(_T.c.name == self.name, _T.c.expires_at <= now)
+                        .values(
+                            holder=self.holder,
+                            url=self.url,
+                            expires_at=now + self.ttl,
+                            term=case((floor > _T.c.term, floor), else_=_T.c.term) + 1,
+                        )
+                    ).rowcount
+                    if not taken:
+                        exists = session.execute(
+                            select(_T.c.name).where(_T.c.name == self.name)
+                        ).first()
+                        if exists is None:
+                            session.execute(
+                                insert(_T).values(
+                                    name=self.name,
+                                    holder=self.holder,
+                                    url=self.url,
+                                    term=self._floor + 1,
+                                    expires_at=now + self.ttl,
+                                )
+                            )
+                row = session.execute(
+                    select(_T.c.holder, _T.c.url, _T.c.term).where(
+                        _T.c.name == self.name
+                    )
+                ).first()
+        except IntegrityError:
+            # Another process inserted the first row between our two looks.
+            return self._read_only()
+        if row is None:
+            return _Attempt(False)
+        if row.holder == self.holder:
+            return _Attempt(True, int(row.term), row.holder, row.url)
+        return _Attempt(False, int(row.term), row.holder, row.url)
+
+    def _read_only(self) -> _Attempt:
+        with db.session_scope() as session:
+            row = session.execute(
+                select(_T.c.holder, _T.c.url, _T.c.term).where(_T.c.name == self.name)
+            ).first()
+        if row is None:
+            return _Attempt(False)
+        return _Attempt(row.holder == self.holder, int(row.term), row.holder, row.url)
+
+    def _release_row(self) -> None:
+        with db.session_scope() as session:
+            now = _db_now(session)
+            session.execute(
+                update(_T)
+                .where(_T.c.name == self.name, _T.c.holder == self.holder)
+                .values(expires_at=now)
+            )
+
+    def _observe(self, attempt: _Attempt) -> None:
+        if attempt.holder:
+            self._observed = attempt
+
+    # ── The cycle ────────────────────────────────────────────────────────
+
+    def tick(self) -> None:
+        """One renew-or-acquire attempt. The thread calls this every
+        ``renew_interval``; tests call it directly."""
+        with self._lock:
+            now = self._clock()
+            if self.ha and self._holds and now - self._renewed_at >= self.fence_after:
+                # A slow renew, a suspend or a frozen VM: whatever the row
+                # says, this process may not have been leading for a while.
+                self._lose("the lease was not renewed in time (self-fence)")
+            sent = self._clock()
+            try:
+                attempt = self._attempt()
+            except Exception as exc:  # a database we cannot reach: unknown
+                logger.warning("could not reach the leader lease: %s", exc)
+                return
+            self._observe(attempt)
+            if not attempt.held:
+                if self._holds:
+                    self._lose("another control plane holds the lease")
+                return
+            self._renewed_at = sent
+            if self._holds and attempt.term == self._term:
+                return  # an ordinary renewal
+            if self._holds:
+                # Our term moved without us asking (a floor raised elsewhere).
+                self._term = attempt.term
+                if self._on_term is not None:
+                    self._on_term(attempt.term)
+                return
+            if sent < self._retry_at:
+                self._release_quietly()
+                return
+            self._gain(attempt.term)
+
+    def _gain(self, term: int) -> None:
+        self._holds = True
+        self._term = term
+        logger.info("acquired the control lease as %s (term %s)", self.holder, term)
+        try:
+            if self._prepare is not None:
+                self._prepare(term)
+            if self._on_term is not None:
+                self._on_term(term)
+        except BaseException as exc:
+            logger.error(
+                "acquired the lease but could not prepare to lead (%s); "
+                "standing down",
+                exc,
+            )
+            self._holds = False
+            self._ready = False
+            self._retry_at = self._clock() + GAIN_RETRY_SECONDS
+            self._release_quietly()
+            return
+        self._ready = True
+        self._gain_generation += 1
+        generation = self._gain_generation
+        if self._background_gain:
+            self._gain_thread = threading.Thread(
+                target=self._settle_and_start,
+                args=(generation,),
+                name="leader-gain",
+                daemon=True,
+            )
+            self._gain_thread.start()
+        else:
+            self._settle_and_start(generation)
+
+    def _settle_and_start(self, generation: int) -> None:
+        try:
+            if self._settle is not None:
+                self._settle()
+        except Exception as exc:
+            logger.warning("the on-acquire settle pass failed: %s", exc)
+        started: list[str] = []
+        for loop in registered_loops():
+            if generation != self._gain_generation or not self._ready:
+                break  # lost the lease while starting: start no more
+            try:
+                loop.start()
+                started.append(loop.name)
+            except Exception as exc:
+                logger.warning("could not start the %s loop: %s", loop.name, exc)
+        with self._lock:
+            if generation == self._gain_generation and self._ready:
+                self._started_loops = started
+            else:
+                self._stop_loops(started)
+
+    def _stop_loops(self, names: Iterable[str]) -> None:
+        wanted = set(names)
+        for loop in reversed(registered_loops()):
+            if loop.name in wanted:
+                try:
+                    loop.stop()
+                except Exception as exc:
+                    logger.warning("could not stop the %s loop: %s", loop.name, exc)
+
+    def _lose(self, reason: str) -> None:
+        was = self._holds
+        self._holds = False
+        self._ready = False
+        self._gain_generation += 1
+        started, self._started_loops = self._started_loops, []
+        if was:
+            logger.warning("no longer the leader: %s", reason)
+        self._stop_loops(started or [loop.name for loop in registered_loops()])
+        if was and self._on_lose is not None:
+            try:
+                self._on_lose()
+            except Exception as exc:
+                logger.warning("closing the agent streams failed: %s", exc)
+
+    def _release_quietly(self) -> None:
+        try:
+            self._release_row()
+        except Exception as exc:
+            logger.debug("could not release the lease: %s", exc)
+
+    # ── Start and stop ───────────────────────────────────────────────────
+
+    def start(self, *, wait_for_holder: float = 0.0) -> None:
+        """Make the first attempt now, then renew in the background.
+
+        Outside HA a live holder is a second process on the same database and
+        raises :class:`LeaseHeldElsewhere` after waiting ``wait_for_holder``
+        (a crashed one lapses within the TTL). A process that was a previous
+        incarnation of this one (same host and pid) is not "live": the lease
+        is taken over.
+        """
+        deadline = self._clock() + wait_for_holder
+        while True:
+            try:
+                self._tick_or_raise()
+            except LeaseHeldElsewhere:
+                if self.ha:
+                    break
+                if self._clock() >= deadline:
+                    raise
+                time.sleep(min(1.0, self.ttl / 3))
+                continue
+            break
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=self._run, name="leader-lease", daemon=True
+        )
+        self._thread.start()
+
+    def _tick_or_raise(self) -> None:
+        self.tick()
+        if self._holds:
+            return
+        seen = self._observed
+        if self.ha:
+            raise LeaseHeldElsewhere(seen.holder, seen.url, seen.term)
+        if seen.holder and self._same_process_earlier(seen.holder):
+            # Our own earlier incarnation (an app built twice in one process):
+            # nothing else can be that holder, so it is stale by definition.
+            with db.session_scope() as session:
+                session.execute(
+                    update(_T)
+                    .where(_T.c.name == self.name, _T.c.holder == seen.holder)
+                    .values(expires_at=_db_now(session))
+                )
+            self.tick()
+            if self._holds:
+                return
+        if seen.holder == self.holder:
+            raise RuntimeError("took the leader lease but could not prepare to lead")
+        if seen.holder:
+            raise LeaseHeldElsewhere(seen.holder, seen.url, seen.term)
+        # Nothing readable at all: not a verdict that someone else leads. A
+        # single-process install carries on exactly as it did before the lease.
+        logger.warning("the leader lease could not be read; running without it")
+        self._holds = True
+        self._term = 0
+        self._renewed_at = self._clock()
+        self._ready = True
+        self._gain_generation += 1
+        self._settle_and_start(self._gain_generation)
+
+    def _same_process_earlier(self, holder: str) -> bool:
+        mine = self.holder.rsplit(":", 1)[0]
+        return holder.rsplit(":", 1)[0] == mine and holder != self.holder
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.renew_interval):
+            try:
+                self.tick()
+            except Exception:  # pragma: no cover - the loop must not die
+                logger.exception("the lease cycle failed")
+
+    def stop(self, *, release: bool = True) -> None:
+        """Stop renewing, stop the loops and give the lease up."""
+        self._stop.set()
+        thread, self._thread = self._thread, None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=5)
+        with self._lock:
+            held = self._holds
+            self._lose("shutting down") if held else None
+        if release and held:
+            self._release_quietly()
+
+    # ── The fence on writes ──────────────────────────────────────────────
+
+    def check_write(self, session: Session) -> None:
+        """The predicate :func:`fence` adds to a writer's transaction."""
+        if not self._holds:
+            self._refuse("this process does not hold the lease")
+        now = _db_now(session)
+        row = session.execute(
+            select(_T.c.term)
+            .where(
+                _T.c.name == self.name,
+                _T.c.holder == self.holder,
+                _T.c.term == self._term,
+                _T.c.expires_at > now,
+            )
+            .with_for_update(read=True)
+        ).first()
+        if row is None:
+            # Deposed: stop believing it now rather than at the next renew.
+            with self._lock:
+                if self._holds:
+                    self._lose("a record write found the lease taken")
+            self._refuse("the lease no longer names this process and term")
+
+    def _refuse(self, why: str) -> None:
+        term = self._term
+        if term not in self._logged_terms:
+            self._logged_terms.add(term)
+            logger.error("refusing a run record write (term %s): %s", term, why)
+        raise NotLeader(why)
+
+    # ── What a standby tells an agent ────────────────────────────────────
+
+    def leader_check(
+        self, session_port: Callable[[], int]
+    ) -> "Callable[[], NotLeaderInfo | None]":
+        """The ``leader_check`` the agent server calls: ``None`` while leading,
+        otherwise where the leader is (its web host, this process's agent port)."""
+
+        def check() -> NotLeaderInfo | None:
+            if self.is_leader():
+                return None
+            seen = self._observed
+            port = session_port()
+            host = urlparse(seen.url).hostname if seen.url else ""
+            leader = f"{host}:{port}" if host and port else ""
+            own = urlparse(self.url).hostname if self.url else ""
+            endpoints = tuple(
+                dict.fromkeys(
+                    a for a in (leader, f"{own}:{port}" if own and port else "") if a
+                )
+            )
+            return NotLeaderInfo(
+                leader=leader, endpoints=endpoints, term=self.term_seen
+            )
+
+        return check
+
+
+# ── The loops ────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Loop:
+    name: str
+    start: Callable[[], object]
+    stop: Callable[[], object]
+
+
+_loops: dict[str, Loop] = {}
+_loops_lock = threading.Lock()
+
+
+def register_loop(
+    name: str, start: Callable[[], object], stop: Callable[[], object]
+) -> None:
+    """Register a leader-only loop. The lease holder starts it on acquiring and
+    stops it on losing. Registering again under a name replaces it."""
+    with _loops_lock:
+        _loops[name] = Loop(name, start, stop)
+
+
+def registered_loops() -> list[Loop]:
+    with _loops_lock:
+        return list(_loops.values())
+
+
+def registered_loop_names() -> list[str]:
+    return [loop.name for loop in registered_loops()]
+
+
+# ── The process-wide handle ──────────────────────────────────────────────────
+
+_current: Leadership | None = None
+
+
+def current() -> Leadership | None:
+    return _current
+
+
+def install(lease: Leadership | None) -> None:
+    global _current
+    _current = lease
+
+
+def uninstall(lease: Leadership | None = None) -> None:
+    global _current
+    if lease is None or _current is lease:
+        _current = None
+
+
+def is_leader() -> bool:
+    """Whether this process may run leader-only work.
+
+    No lease installed (a CLI, a test without ``lifespan``) is the single
+    process case: it is the leader, with nothing to read.
+    """
+    lease = _current
+    return True if lease is None else lease.is_leader()
+
+
+def role() -> str:
+    return "leader" if is_leader() else "standby"
+
+
+# ── The fence on writes (#315) ───────────────────────────────────────────────
+
+
+def fence(session: Session) -> None:
+    """Refuse a write this process may no longer make, in the writer's own
+    transaction.
+
+    Does nothing unless a lease is installed in HA mode. Otherwise the lease
+    row must still name this holder and term and be unexpired on the database's
+    clock; the row is read ``FOR SHARE`` so a takeover cannot commit between
+    this check and the writer's commit. Zero rows raises :class:`NotLeader`
+    and the write is rolled back with the transaction.
+    """
+    lease = _current
+    if lease is None or not lease.ha:
+        return
+    if session is None:
+        raise NotLeader("a record write outside a transaction cannot be fenced")
+    lease.check_write(session)

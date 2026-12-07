@@ -91,6 +91,10 @@ def parse_control_agent(raw: Any) -> str:
     )
 
 
+class HaConfigError(ValueError):
+    """The configuration cannot run as one of several control planes (#284)."""
+
+
 class _Config:
     """Loads settings from config.yaml with .env overrides."""
 
@@ -243,6 +247,21 @@ class _Config:
             block = self._data.get("control_plane")
             raw = block.get("agent") if isinstance(block, dict) else None
         return parse_control_agent(raw)
+
+    @property
+    def advertise_url(self) -> str:
+        """The address other replicas and agents reach this process at (#284).
+
+        ``control_plane.advertise_url`` / ``SPARK_PULSE_ADVERTISE_URL`` (the
+        environment wins). It is written into the leader lease, which is what
+        a standby proxies to (#285). In HA mode it must be ``https://``: the
+        operator terminates TLS, and a replica-to-replica hop is never plain.
+        """
+        raw: Any = os.environ.get("SPARK_PULSE_ADVERTISE_URL")
+        if raw is None or not raw.strip():
+            block = self._data.get("control_plane")
+            raw = block.get("advertise_url") if isinstance(block, dict) else None
+        return str(raw or "").strip().rstrip("/")
 
     @property
     def control_agent_enabled(self) -> bool:
@@ -763,8 +782,39 @@ def assert_bind_is_safe(host: str | None = None) -> None:
     )
 
 
+def assert_ha_config() -> None:
+    """Refuse what two replicas cannot do (#284). A no-op outside HA mode."""
+    from spark_pulse import cluster
+
+    if not cluster.ha_mode():
+        return
+    if config.control_agent != "off":
+        raise HaConfigError(
+            "control_plane.agent is auto, and this control plane runs in HA "
+            "mode (PostgreSQL and a cluster key): every replica would start a "
+            "loopback agent and fight over the one control node row. Set "
+            "control_plane.agent to off (SPARK_PULSE_CONTROL_AGENT=off, or "
+            "`spark-pulse start --control-only`) on every replica."
+        )
+    import time
+
+    if not hasattr(time, "CLOCK_BOOTTIME"):
+        raise HaConfigError(
+            "HA mode self-fences on CLOCK_BOOTTIME, which counts suspend and "
+            "VM freezes; this platform has none, so a replica cannot run here."
+        )
+    url = config.advertise_url
+    if url and not url.lower().startswith("https://"):
+        raise HaConfigError(
+            f"control_plane.advertise_url is {url!r}: in HA mode it must be "
+            "https://, because standbys and agents reach the leader through "
+            "it and the operator terminates TLS in front of every replica."
+        )
+
+
 def assert_safe_startup(host: str | None = None) -> None:
     """Run the startup guards. Auth config first, so its message wins."""
     assert_auth_config_complete()
     assert_bind_is_safe(host)
     config.control_agent  # noqa: B018 — raises ControlAgentError on a typo
+    assert_ha_config()

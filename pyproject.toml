@@ -95,6 +95,9 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 addopts = "--tb=short -v"
 env = ["SIMULATION_MODE=1", "SPARK_PULSE_STRICT_TRANSITIONS=1"]
+markers = [
+    "postgres: needs a real PostgreSQL (SPARK_PULSE_DATABASE_URL); runs in the python-unit-tests-postgres job only",
+]
 asyncio_mode = "auto"
 
 # ── Packaging ───────────────────────────────────────────────────────────────

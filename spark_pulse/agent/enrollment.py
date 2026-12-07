@@ -340,6 +340,16 @@ class EnrollmentLedger:
             }
         return _State(nodes=nodes, tokens=tokens)
 
+    def reload(self) -> None:
+        """Re-read the working copy from the database (#284).
+
+        A replica that has been standing by holds a ledger as of its own start;
+        the node the previous leader denied is still accepted in it. Acquiring
+        the lease reloads it before any agent session is accepted.
+        """
+        with self._lock:
+            self._state = self._load()
+
     def _write(
         self,
         *,
