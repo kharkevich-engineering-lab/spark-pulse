@@ -497,24 +497,44 @@ def _signed_helper(directory, payload: bytes, version: str = "1.2.3"):
     import hashlib
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
 
     from spark_pulse.agent import helper_trust as ht
 
-    root, release = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+    class Pair:
+        """An Ed25519 and an ML-DSA-65 key: one identity, signing both halves."""
 
-    def raw(key):
-        return key.public_key().public_bytes_raw()
+        def __init__(self):
+            self.ed, self.pq = (
+                Ed25519PrivateKey.generate(),
+                MLDSA65PrivateKey.generate(),
+            )
 
+        def public(self):
+            return self.ed.public_key().public_bytes_raw() + (
+                self.pq.public_key().public_bytes_raw()
+            )
+
+        def sign(self, context, message):
+            return self.ed.sign(ht.ed25519_input(context, message)) + self.pq.sign(
+                message, context=context
+            )
+
+    root, release = Pair(), Pair()
     base = directory / "spark-pulse-helper-aarch64-unknown-linux-gnu"
     base.write_bytes(payload)
     (directory / f"{base.name}.version").write_text(version)
-    cert = ht.encode_cert(5, raw(release), ht.SCOPE, 1_800_000_000, 4)
-    (directory / f"{base.name}.cert").write_bytes(cert + root.sign(cert))
+    cert = ht.encode_cert(5, release.public(), ht.SCOPE, 1_800_000_000, 4)
+    (directory / f"{base.name}.cert").write_bytes(
+        cert + root.sign(ht.CERT_CONTEXT, cert)
+    )
     message = ht.bundle_message(
         "aarch64-unknown-linux-gnu", version, 1, hashlib.sha256(payload).digest()
     )
-    (directory / f"{base.name}.sig").write_bytes(release.sign(message))
-    return base, [raw(root)]
+    (directory / f"{base.name}.sig").write_bytes(
+        release.sign(ht.BUNDLE_CONTEXT, message)
+    )
+    return base, [root.public()]
 
 
 def test_a_matching_signature_is_packed(fake_binaries):
@@ -528,12 +548,30 @@ def test_a_signature_that_does_not_match_the_payload_fails_the_build(fake_binari
 
     base, roots = _signed_helper(fake_binaries, b"helper")
     base.write_bytes(b"a rebuilt helper")  # the signature is for the old bytes
-    with pytest.raises(HelperSignatureError, match="bad_signature"):
+    with pytest.raises(HelperSignatureError, match="bundle signature does not match"):
         build_bundle(target="aarch64-unknown-linux-musl", roots=roots, strict=True)
     # By default the agent still ships: the helper is left out, with the reason.
     bundle = build_bundle(target="aarch64-unknown-linux-musl", roots=roots)
-    assert "bad_signature" in bundle.helper_error
+    assert "bundle signature does not match" in bundle.helper_error
     assert names(bundle) == ["BUNDLE.json", "bin/spark-pulse-agent"]
+
+
+def test_a_build_without_ml_dsa_fails_with_the_environment_reason(
+    fake_binaries, monkeypatch
+):
+    from spark_pulse.agent import helper_trust
+    from spark_pulse.agent.bundle import HelperSignatureError
+
+    _, roots = _signed_helper(fake_binaries, b"helper")
+
+    def unavailable(*_args, **_kwargs):
+        raise helper_trust.MlDsaUnavailable(
+            "this cryptography build has no ML-DSA; it needs OpenSSL >= 3.5"
+        )
+
+    monkeypatch.setattr(helper_trust, "check_pair", unavailable)
+    with pytest.raises(HelperSignatureError, match="no ML-DSA"):
+        build_bundle(target="aarch64-unknown-linux-musl", roots=roots, strict=True)
 
 
 def test_without_roots_nothing_is_verified_at_build(fake_binaries):

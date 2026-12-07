@@ -186,14 +186,17 @@ fn failed(detail: impl Into<String>) -> Failure {
     Failure::new(FailureKind::Failed, detail)
 }
 
-/// The named refusal for a trust-chain reason.
-fn named(reason: Reason) -> Failure {
+/// The named refusal for a trust-chain refusal; a signature failure also says
+/// which half of the pair did not verify.
+fn named(refusal: trust::Refusal) -> Failure {
+    let reason = refusal.reason;
+    let detail = refusal.to_string();
     match reason {
         Reason::NoRoots => refused("no trust roots compiled in", ""),
-        Reason::UntrustedRoot => refused("wrong root", reason.message()),
-        Reason::Revoked => refused("revoked serial", reason.message()),
-        Reason::BadSignature => refused("bad signature", reason.message()),
-        other => refused(other.name().replace('_', " ").as_str(), other.message()),
+        Reason::UntrustedRoot => refused("wrong root", detail),
+        Reason::Revoked => refused("revoked serial", detail),
+        Reason::BadSignature => refused("bad signature", detail),
+        other => refused(other.name().replace('_', " ").as_str(), detail),
     }
 }
 
@@ -440,7 +443,10 @@ pub struct Installed {
 pub fn apply(env: &UpdateEnv) -> Result<Installed, Failure> {
     let _one_at_a_time = APPLY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if env.roots.is_empty() {
-        return Err(named(Reason::NoRoots));
+        return Err(named(trust::Refusal {
+            reason: Reason::NoRoots,
+            component: None,
+        }));
     }
     check_state_dir(env)?;
     let dir = open_stage_dir(&env.stage_dir)?;
@@ -521,7 +527,7 @@ fn verify_and_install(
         sig,
         cert,
     )
-    .map_err(|r| named(r.reason))?;
+    .map_err(named)?;
     if !version_at_least(&version, &env.running_version) {
         return Err(refused(
             "lower version",

@@ -69,6 +69,9 @@ dev = [
     "httpx>=0.28",
     "oidc-provider-mock>=0.4.0",
     "jsonschema>=4.20",
+    # ML-DSA (helper trust chain tests and scripts/helper-trust.py, #349); the
+    # runtime only needs it at release time, which scripts/release.sh pins too.
+    "cryptography>=49",
     # protoc and the gRPC plugin, for scripts/generate-proto.sh. Not needed to
     # install or run spark-pulse: the stubs it emits are committed.
     "grpcio-tools>=1.83.1",

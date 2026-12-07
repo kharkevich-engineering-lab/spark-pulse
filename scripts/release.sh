@@ -92,7 +92,7 @@ done
 # node refuses to install (#302). With helper/trust/roots.pub present (the key
 # ceremony, #297) each signed helper is verified against it; a mismatch, a
 # half-present .sig/.cert pair or a malformed roots file fails the release.
-python3 -m pip install --quiet cryptography
+python3 -m pip install --quiet "cryptography>=49"
 PYTHONPATH=. python3 -c "
 from spark_pulse.agent.bundle import verify_packaged_helpers
 checked = verify_packaged_helpers()
