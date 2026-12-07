@@ -144,6 +144,7 @@ def test_read_write_paths_are_exactly_the_union_the_actions_declare():
         "/etc/group-",
         "/etc/gshadow",
         "/etc/gshadow-",
+        "/etc/.pwd.lock",
         # UpdateHelper (#302): the installed binaries, the version file and
         # the min_serial state.
         "/usr/local/lib/spark-pulse",

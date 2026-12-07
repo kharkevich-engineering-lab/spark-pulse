@@ -513,12 +513,16 @@ class Passwords:
 
 
 def sabotage_ssh(monkeypatch):
-    """Any SSH login the repair phase tries to open is a failure of the test."""
+    """Records any SSH login the repair phase tries to make (and refuses it):
+    a test that must open none asserts the list is empty."""
+    opened = []
 
-    async def never(self, *, elevate=False):
-        raise AssertionError("an SSH session was opened for a repair")
+    async def never(*args, **kwargs):
+        opened.append(args)
+        raise OSError("an SSH session was opened for a repair")
 
-    monkeypatch.setattr(doctor._SshGate, "open", never)
+    monkeypatch.setattr(doctor, "open_node_session", never)
+    return opened
 
 
 @pytest.mark.asyncio
@@ -674,7 +678,7 @@ async def test_with_sign_in_on_the_disruptive_repair_uses_the_helper(
     helper_fleet.node = node
     node.docker_socket_users.discard(USER)
     node.users[USER].groups = ("adm", "sudo")
-    sabotage_ssh(monkeypatch)
+    opened = sabotage_ssh(monkeypatch)
     passwords = Passwords()
 
     found = await doctor.diagnose(agent_server, report.node_id, auth_enabled=True)
@@ -696,6 +700,7 @@ async def test_with_sign_in_on_the_disruptive_repair_uses_the_helper(
     # which is still a step for SSH or a person until the helper does it.
     assert "systemctl restart user@" in repair.detail
     assert passwords.asked == 0
+    assert opened == []
 
 
 @pytest.mark.asyncio
@@ -900,11 +905,12 @@ def test_the_drop_ins_are_written_validated_and_removed(tmp_path):
 
     results = bootstrap.write_agent_dropins("alex", directory=tmp_path, run=visudo)
     assert [r.written for r in results] == [True, True, True]
-    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(
+    files = [p for p in tmp_path.iterdir() if not p.name.startswith(".")]
+    assert sorted(p.name for p in files) == sorted(
         d.filename for d in bootstrap.SUDOERS_DROPINS
     )
     assert all(c[:2] == ["visudo", "-cf"] for c in calls) and len(calls) == 3
-    assert all(oct(p.stat().st_mode)[-3:] == "440" for p in tmp_path.iterdir())
+    assert all(oct(p.stat().st_mode)[-3:] == "440" for p in files)
     removed = bootstrap.remove_agent_dropins(directory=tmp_path)
     assert list(tmp_path.iterdir()) == [] and len(removed) == 3
 
@@ -918,7 +924,7 @@ def test_a_drop_in_visudo_rejects_is_never_left_where_sudo_reads(tmp_path):
     results = bootstrap.write_agent_dropins("alex", directory=tmp_path, run=visudo)
     assert not any(r.written for r in results)
     assert "syntax error" in results[0].reason
-    assert list(tmp_path.iterdir()) == []
+    assert list(tmp_path.iterdir()) == []  # not even a record of one
     missing = bootstrap.write_agent_dropins(
         "alex", directory=tmp_path / "nope", run=visudo
     )
@@ -1310,7 +1316,7 @@ def test_a_drop_in_that_raises_does_not_stop_the_others(tmp_path):
     results = bootstrap.write_agent_dropins("alex", directory=tmp_path, run=visudo)
     assert [r.written for r in results] == [False, True, True]
     assert "visudo vanished" in results[0].reason
-    assert not any(p.name.startswith(".") for p in tmp_path.iterdir())
+    assert not any(p.name.endswith(".new") for p in tmp_path.iterdir())
 
 
 def test_the_real_sudoers_directory_is_refused_to_a_writer_that_is_not_root(
@@ -1330,3 +1336,203 @@ def test_the_real_sudoers_directory_is_refused_to_a_writer_that_is_not_root(
     assert not any(r.written for r in results) and len(results) == 3
     assert "sudo spark-pulse install" in results[0].reason
     assert ran == []
+
+
+# ── The third review's findings (#344) ──────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_after_the_helper_adds_the_group_ssh_restarts_the_user_manager(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    node.docker_socket_users.discard(USER)
+    node.users[USER].groups = ("adm", "sudo")
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=access(),
+        connector=agent_fleet,
+        sudo_password_prompt=password_prompt(PASSWORD),
+        auth_enabled=True,
+    )
+    repair = next(r for r in treated.repairs if r.check == "docker-socket")
+    assert repair.via == "helper" and repair.applied, repair.detail
+    # With a login, SSH restarts the manager; the line is only the fallback.
+    assert "restarted the user manager" in repair.detail, repair.detail
+
+
+@pytest.mark.asyncio
+async def test_a_peer_with_no_ssh_user_gets_a_line_for_a_clean_up_not_a_500(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    from spark_pulse.agent import node_tuning
+
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=None,
+        tunings=list(node_tuning.TUNING_IDS),
+        apply=["snapd"],
+    )
+    repair = next(r for r in treated.repairs if r.check == "tuning-snapd")
+    assert not repair.applied
+
+
+@pytest.mark.asyncio
+async def test_a_clean_up_with_no_login_is_a_human_line_and_never_runs_a_none_runner():
+    finding = Finding(
+        "tuning-snapd",
+        "warn",
+        "d",
+        verdict=FIXABLE,
+        tuning={
+            "id": "snapd",
+            "present": True,
+            "applied": False,
+            "can_treat": True,
+            "units": [{"name": "snapd.service", "present": True}],
+            "apply_commands": ["sudo systemctl disable --now snapd.service"],
+        },
+    )
+    out = doctor.DoctorReport(node_id="n")
+    await doctor._change_tuning(None, finding, "apply", out, "no SSH login: refused")
+    (repair,) = out.repairs
+    assert not repair.applied and repair.via == "human"
+    assert "needs an SSH login" in repair.detail
+    assert "sudo systemctl disable --now snapd.service" in repair.detail
+    assert "refused" in repair.detail
+
+
+@pytest.mark.asyncio
+async def test_an_unreachable_ssh_host_never_loses_a_repair_the_helper_made(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    make_caches(node)
+    node.path("~/.triton", USER).mkdir(parents=True, exist_ok=True)
+    node.foreign_owned.update({"~/.cache/vllm": 3, "~/.triton": 9})
+
+    class Unreachable:
+        async def host_key(self, *args, **kwargs):
+            raise OSError("no route to host")
+
+        async def connect(self, *args, **kwargs):
+            raise OSError("no route to host")
+
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=access(),
+        connector=Unreachable(),
+        sudo_password_prompt=password_prompt(PASSWORD),
+    )
+    repair = next(r for r in treated.repairs if r.check == ENGINE_CACHE_CHECK)
+    assert repair.via == "helper" and repair.applied, repair.detail
+    assert "sudo chown -hR $USER ~/.triton" in repair.detail
+    assert node.foreign_owned == {"~/.triton": 9}
+
+
+@pytest.mark.asyncio
+async def test_a_repair_that_raises_is_reported_and_the_rest_still_run(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    node.linger[USER] = False
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("the node went quiet")
+
+    monkeypatch.setattr(doctor, "_via_helper", boom)
+    treated = await treat(agent_server, report.node_id, access=None)
+    repair = next(r for r in treated.repairs if r.check == "linger")
+    assert not repair.applied and "the node went quiet" in repair.detail
+
+
+@pytest.mark.asyncio
+async def test_installing_the_helper_with_no_login_says_why(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    helper_fleet.profile = profiles.SPARK  # a helper is offered where none runs
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    treated = await treat(
+        agent_server, report.node_id, access=None, install_helper=True
+    )
+    repair = next(r for r in treated.repairs if r.check == "helper")
+    assert not repair.applied
+    assert "installing the helper needs an SSH login to this node" in repair.detail
+
+
+def test_unrestricted_sudo_satisfies_every_expected_command():
+    from spark_pulse.agent.doctor_checks import CheckContext, Outcome
+    from spark_pulse.agent.doctor_checks.node import evaluate_agent_privilege
+
+    listing = (
+        "User alex may run the following commands on spark:\n"
+        "    (ALL : ALL) NOPASSWD: ALL\n"
+    )
+    finding = evaluate_agent_privilege(
+        [Outcome(True, 0, listing)], CheckContext(now=0.0)
+    )
+    assert finding.status == "ok"
+
+
+def test_uninstall_removes_only_what_the_install_recorded_and_says_what_it_left(
+    tmp_path,
+):
+    from spark_pulse.agent import bootstrap
+
+    def visudo(argv, **_kw):
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    bootstrap.write_agent_dropins("alex", directory=tmp_path, run=visudo)
+    names = {d.name: d.filename for d in bootstrap.SUDOERS_DROPINS}
+    # One drop-in is replaced by an operator's own file under that name after
+    # the install; a record of a drop-in that was never written is not honoured.
+    (tmp_path / "spark-pulse-agent-extra").write_text("# not ours\n")
+    manifest = tmp_path / ".agent-dropins.json"
+    manifest.write_text('["memory", "tuning"]')
+    removed = bootstrap.remove_agent_dropins(directory=tmp_path)
+    left = [r for r in removed if not r.written]
+    assert [r.name for r in left] == ["nmcli"]
+    assert "not written by this install" in left[0].reason
+    assert (tmp_path / names["nmcli"]).exists()
+    assert not (tmp_path / names["memory"]).exists()
+    assert (tmp_path / "spark-pulse-agent-extra").exists()
+
+
+def test_a_removal_that_fails_is_reported_and_keeps_the_record(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from spark_pulse.agent import bootstrap
+    from spark_pulse import service
+
+    def visudo(argv, **_kw):
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    bootstrap.write_agent_dropins("alex", directory=tmp_path, run=visudo)
+    real = Path.unlink
+
+    def failing(self, *a, **k):
+        if self.name.endswith("memory"):
+            raise PermissionError("operation not permitted")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", failing)
+    removed = bootstrap.remove_agent_dropins(directory=tmp_path)
+    failed = [r for r in removed if not r.written]
+    assert [r.name for r in failed] == ["memory"]
+    assert "not permitted" in failed[0].reason
+    assert (tmp_path / ".agent-dropins.json").exists()
+    assert service is not None

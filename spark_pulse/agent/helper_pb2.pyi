@@ -210,16 +210,20 @@ class ChownEngineCaches(_message.Message):
     def __init__(self, dirs: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class CachesChowned(_message.Message):
-    __slots__ = ("chowned", "missing", "entries_changed", "refused")
+    __slots__ = ("chowned", "missing", "entries_changed", "refused", "skipped", "skipped_total")
     CHOWNED_FIELD_NUMBER: _ClassVar[int]
     MISSING_FIELD_NUMBER: _ClassVar[int]
     ENTRIES_CHANGED_FIELD_NUMBER: _ClassVar[int]
     REFUSED_FIELD_NUMBER: _ClassVar[int]
+    SKIPPED_FIELD_NUMBER: _ClassVar[int]
+    SKIPPED_TOTAL_FIELD_NUMBER: _ClassVar[int]
     chowned: _containers.RepeatedScalarFieldContainer[str]
     missing: _containers.RepeatedScalarFieldContainer[str]
     entries_changed: int
     refused: _containers.RepeatedCompositeFieldContainer[CacheRefusal]
-    def __init__(self, chowned: _Optional[_Iterable[str]] = ..., missing: _Optional[_Iterable[str]] = ..., entries_changed: _Optional[int] = ..., refused: _Optional[_Iterable[_Union[CacheRefusal, _Mapping]]] = ...) -> None: ...
+    skipped: _containers.RepeatedCompositeFieldContainer[CacheRefusal]
+    skipped_total: int
+    def __init__(self, chowned: _Optional[_Iterable[str]] = ..., missing: _Optional[_Iterable[str]] = ..., entries_changed: _Optional[int] = ..., refused: _Optional[_Iterable[_Union[CacheRefusal, _Mapping]]] = ..., skipped: _Optional[_Iterable[_Union[CacheRefusal, _Mapping]]] = ..., skipped_total: _Optional[int] = ...) -> None: ...
 
 class CacheRefusal(_message.Message):
     __slots__ = ("dir", "reason")

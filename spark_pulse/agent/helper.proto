@@ -228,6 +228,11 @@ message CachesChowned {
   // that is not a plain directory), each with its reason. They are refused
   // alone: the rest of the list is still done.
   repeated CacheRefusal refused = 4;
+  // Entries left alone, each with its reason: a file the agent user does not
+  // own that has other hard links is never changed (the link may have been
+  // made to reach it). At most 20 are listed; `skipped_total` is the count.
+  repeated CacheRefusal skipped = 5;
+  uint64 skipped_total = 6;
 }
 
 message CacheRefusal {
@@ -263,7 +268,7 @@ message AddAgentUserToGroup {
   option (action) = {
     capability: "action.add_agent_user_to_group"
     unit: ACTIONS
-    write_paths: ["/etc/group", "/etc/group-", "/etc/gshadow", "/etc/gshadow-"]
+    write_paths: ["/etc/group", "/etc/group-", "/etc/gshadow", "/etc/gshadow-", "/etc/.pwd.lock"]
     disruptive: true
   };
   string group = 1;

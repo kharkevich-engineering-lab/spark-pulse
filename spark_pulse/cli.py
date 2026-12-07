@@ -407,8 +407,10 @@ def uninstall(use_user):
     """Remove the systemd service."""
     scope = "user" if use_user else "system"
     try:
-        uninstall_systemd(scope=scope)
+        notes = uninstall_systemd(scope=scope)
         click.echo(f"Removed systemd service '{SERVICE_NAME}'.")
+        for note in notes or ():
+            click.echo(note, err=True)
     except PermissionError:
         if use_user:
             click.echo(

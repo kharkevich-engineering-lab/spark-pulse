@@ -78,7 +78,12 @@ pub struct WalkStats {
     /// The first error met; the walk goes on past it.
     pub error: String,
     pub errors: u64,
+    /// Entries left alone, with why (at most `MAX_SKIPPED` kept).
+    pub skipped: Vec<(String, String)>,
+    pub skipped_total: u64,
 }
+
+const MAX_SKIPPED: usize = 20;
 
 struct Walk<'a> {
     agent: &'a AgentUser,
@@ -185,6 +190,19 @@ impl Walk<'_> {
             let is_dir = (st.st_mode & libc::S_IFMT) == libc::S_IFDIR;
             // `find -xdev`: another filesystem is not ours to change.
             if is_dir && st.st_dev as u64 != self.dev {
+                continue;
+            }
+            // A file with other names is shared: the agent user may have made
+            // the link to point this root-capable process at something it does
+            // not own, and changing the inode changes every name for it.
+            if self.foreign(&st) && !is_dir && st.st_nlink > 1 {
+                self.stats.skipped_total += 1;
+                if self.stats.skipped.len() < MAX_SKIPPED {
+                    self.stats.skipped.push((
+                        shown.display().to_string(),
+                        format!("a file with {} hard links is not changed", st.st_nlink),
+                    ));
+                }
                 continue;
             }
             if self.foreign(&st) {
@@ -346,6 +364,12 @@ impl Action for ChownEngineCaches {
             match walked {
                 None => rep.missing.push(dir.clone()),
                 Some(stats) => {
+                    for (entry, reason) in stats.skipped {
+                        if rep.skipped.len() < MAX_SKIPPED {
+                            rep.skipped.push(proto::CacheRefusal { dir: entry, reason });
+                        }
+                    }
+                    rep.skipped_total += stats.skipped_total;
                     if stats.entries > 0 {
                         rep.chowned.push(dir.clone());
                     }
@@ -580,6 +604,20 @@ fn add_member(
         .open(path)
         .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     lock(&file, path)?;
+    // The lock the shadow tools take (`lckpwdf`), when the unit can reach it:
+    // it may not create it, so one that is not there is not an error.
+    let pwd_lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(sibling(path, ".pwd.lock"))
+        .ok();
+    if let Some(held) = &pwd_lock {
+        lock(held, &sibling(path, ".pwd.lock"))?;
+    }
+    use std::os::unix::fs::MetadataExt;
+    let identity = file
+        .metadata()
+        .map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
     let mut text = String::new();
     file.read_to_string(&mut text)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -623,7 +661,25 @@ fn add_member(
             ),
         });
     }
-    Ok(true)
+    // What was written is what is there: the same file (not one swapped in while
+    // the lock was held) and the member present.
+    let after = std::fs::metadata(path)
+        .map_err(|e| format!("cannot stat {} afterwards: {e}", path.display()))?;
+    if (after.dev(), after.ino()) != (identity.dev(), identity.ino()) {
+        return Err(format!(
+            "{} was replaced while it was being written",
+            path.display()
+        ));
+    }
+    let now = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {} afterwards: {e}", path.display()))?;
+    match with_member(&now, group, user) {
+        Ok((_, false)) => Ok(true),
+        _ => Err(format!(
+            "{user} is not in {group} in {} afterwards",
+            path.display()
+        )),
+    }
 }
 
 pub struct AddAgentUserToGroup;
@@ -829,6 +885,39 @@ mod tests {
         let rep =
             ChownEngineCaches::run(&req(&["~/.cache/target"]), &env_in(home2.path())).unwrap();
         assert_eq!(rep.refused.len(), 1);
+    }
+
+    #[test]
+    fn a_hard_linked_foreign_file_is_skipped_with_its_reason() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path().join(".cache/vllm")).unwrap();
+        fs::write(home.path().join(".cache/vllm/a"), "x").unwrap();
+        fs::hard_link(
+            home.path().join(".cache/vllm/a"),
+            home.path().join(".cache/vllm/b"),
+        )
+        .unwrap();
+        fs::write(home.path().join(".cache/vllm/lone"), "x").unwrap();
+        let agent = agent_in(home.path());
+        // Counting walk: the lone file counts, the two links are skipped.
+        let stats = walk_cache(&agent, "~/.cache/vllm", false).unwrap().unwrap();
+        assert_eq!(stats.skipped_total, 2);
+        assert!(stats.skipped[0].1.contains("hard links"));
+        let before = fs::metadata(home.path().join(".cache/vllm/a"))
+            .unwrap()
+            .uid();
+        let rep = ChownEngineCaches::run(&req(&["~/.cache/vllm"]), &env_in(home.path()));
+        if let Ok(rep) = rep {
+            assert_eq!(rep.skipped_total, 2);
+            assert_eq!(rep.skipped.len(), 2);
+        }
+        // Whoever ran it, the shared inode kept its owner.
+        assert_eq!(
+            fs::metadata(home.path().join(".cache/vllm/a"))
+                .unwrap()
+                .uid(),
+            before
+        );
     }
 
     #[test]

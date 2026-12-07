@@ -54,7 +54,7 @@ import shlex
 import subprocess
 import time
 from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -612,6 +612,7 @@ def write_agent_dropins(
     *,
     directory: str | os.PathLike[str] = SUDOERS_DIR,
     run: Callable[..., Any] | None = None,
+    manifest: str | os.PathLike[str] | None = None,
 ) -> list[DropinResult]:
     """Write the three drop-ins for ``user`` on **this** machine: the control
     node, whose agent is a child of the ``spark-pulse`` service and was never
@@ -669,23 +670,92 @@ def write_agent_dropins(
             results.append(DropinResult(dropin.name, str(final), False, str(exc)))
             continue
         results.append(DropinResult(dropin.name, str(final), True))
+    # Remember what this install wrote, so uninstall removes those and nothing
+    # an operator or another tool put under the same names.
+    recorded = _read_manifest(_manifest_path(directory, manifest))
+    names = sorted(set(recorded) | {r.name for r in results if r.written})
+    if names != sorted(recorded):
+        try:
+            _write_manifest(_manifest_path(directory, manifest), names)
+        except OSError as exc:
+            results = [
+                (
+                    replace(
+                        r,
+                        reason=f"written, but not recorded ({exc}): "
+                        "uninstall will leave it in place",
+                    )
+                    if r.written
+                    else r
+                )
+                for r in results
+            ]
     return results
 
 
+#: Where the drop-ins an install wrote are recorded.
+DROPIN_MANIFEST = "/etc/spark-pulse/agent-dropins.json"
+
+
+def _manifest_path(
+    directory: str | os.PathLike[str], manifest: str | os.PathLike[str] | None
+) -> Path:
+    if manifest is not None:
+        return Path(manifest)
+    if Path(directory) == Path(SUDOERS_DIR):
+        return Path(DROPIN_MANIFEST)
+    return Path(directory) / ".agent-dropins.json"
+
+
+def _read_manifest(path: Path) -> list[str]:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return []
+    known = {d.name for d in SUDOERS_DROPINS}
+    return [n for n in data if isinstance(n, str) and n in known]
+
+
+def _write_manifest(path: Path, names: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(names))
+
+
 def remove_agent_dropins(
-    *, directory: str | os.PathLike[str] = SUDOERS_DIR
+    *,
+    directory: str | os.PathLike[str] = SUDOERS_DIR,
+    manifest: str | os.PathLike[str] | None = None,
 ) -> list[DropinResult]:
-    """Remove the three drop-ins ``spark-pulse uninstall`` wrote."""
+    """Remove the drop-ins this install recorded writing, and only those: a
+    file under the same name that nothing here recorded is left. A removal that
+    fails is in the result (``written`` false, with the reason) for the caller
+    to report."""
+    path = _manifest_path(directory, manifest)
+    recorded = set(_read_manifest(path))
     results: list[DropinResult] = []
+    failed = False
     for dropin in SUDOERS_DROPINS:
         final = Path(directory) / dropin.filename
+        if dropin.name not in recorded:
+            if final.exists():
+                results.append(
+                    DropinResult(
+                        dropin.name,
+                        str(final),
+                        False,
+                        "not written by this install, so left in place",
+                    )
+                )
+            continue
         try:
-            existed = final.exists()
             final.unlink(missing_ok=True)
         except OSError as exc:
+            failed = True
             results.append(DropinResult(dropin.name, str(final), False, str(exc)))
             continue
-        results.append(DropinResult(dropin.name, str(final), existed))
+        results.append(DropinResult(dropin.name, str(final), True))
+    if not failed:
+        path.unlink(missing_ok=True)
     return results
 
 

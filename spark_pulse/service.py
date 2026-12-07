@@ -373,9 +373,10 @@ def _agent_privilege_notes(user: str, scope: ServiceScope) -> list[str]:
     ]
 
 
-def uninstall_systemd(scope: ServiceScope = "system") -> None:
+def uninstall_systemd(scope: ServiceScope = "system") -> list[str]:
     """Remove the systemd service unit and env file, and (system scope) the
-    agent's sudoers drop-ins."""
+    sudoers drop-ins this install recorded writing. Returns a note for each
+    drop-in that could not be removed or was left because it is not ours."""
     service_file = _get_unit_dir(scope) / SERVICE_NAME
     env_file = _get_env_file(scope)
 
@@ -390,7 +391,12 @@ def uninstall_systemd(scope: ServiceScope = "system") -> None:
     if scope == "system":
         from spark_pulse.agent import bootstrap
 
-        bootstrap.remove_agent_dropins()
+        return [
+            f"Left {r.path}: {r.reason}"
+            for r in bootstrap.remove_agent_dropins()
+            if not r.written
+        ]
+    return []
 
 
 def start_server(scope: ServiceScope = "system") -> None:

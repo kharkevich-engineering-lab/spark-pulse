@@ -1760,10 +1760,11 @@ async def _read_tuning(
 
 
 async def _change_tuning(
-    runner: PrivilegedRunner,
+    runner: PrivilegedRunner | None,
     finding: Finding,
     direction: str,
     report: DoctorReport,
+    no_login: str = "",
 ) -> None:
     """Apply or restore one clean-up, one privileged command at a time.
 
@@ -1789,6 +1790,22 @@ async def _change_tuning(
             f"not attempted ({NEEDS_HUMAN}): run these on that machine: "
             + " && ".join(
                 info.get("restore_commands" if applied else "apply_commands", [])
+            )
+        )
+    if runner is None:
+        # A clean-up is root commands over SSH: with no login they are a line
+        # for a person, never an attempt with nothing to run them through.
+        commands = info.get("restore_commands" if applied else "apply_commands", [])
+        return report.repairs.append(
+            Repair(
+                check,
+                "none",
+                False,
+                "not attempted: this needs an SSH login to the node"
+                + (f" ({no_login})" if no_login else "")
+                + "; run these on that machine: "
+                + " && ".join(commands),
+                via="human",
             )
         )
     present = tuple(u["name"] for u in info.get("units", []) if u.get("present"))
@@ -1890,10 +1907,17 @@ async def treat(
     if install_helper and (not offered or access is None):
         # Decided before any session is opened: nothing to install, so no SSH
         # login and no sudo prompt, and the helper says why once.
-        reason = next(
-            (f.remedy for f in report.findings if f.check in HELPER_IDS and f.remedy),
-            "no helper install is offered for this node",
-        )
+        if access is None:
+            reason = "installing the helper needs an SSH login to this node"
+        else:
+            reason = next(
+                (
+                    f.remedy
+                    for f in report.findings
+                    if f.check in HELPER_IDS and f.remedy
+                ),
+                "no helper install is offered for this node",
+            )
         report.repairs.append(Repair("helper", "none", False, reason, via="human"))
         install_helper = False
     for finding in report.problems:
@@ -1937,33 +1961,89 @@ async def treat(
             await gate.open(elevate=needs_elevation)
         for finding in actionable:
             row, transport = plans[finding.check]
-            await _carry_out(
-                server, node_id, finding, row, transport, env, gate, report
-            )
+            try:
+                await _carry_out(
+                    server, node_id, finding, row, transport, env, gate, report
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the report is still returned
+                logger.warning("doctor: repair of %s failed: %s", finding.check, exc)
+                report.repairs.append(
+                    Repair(
+                        finding.check,
+                        "none",
+                        False,
+                        f"the repair stopped on an error: {exc}",
+                    )
+                )
         for finding, direction in changes:
-            await _change_tuning(
-                gate.step.runner if gate.step else None, finding, direction, report
-            )
-        if install_helper and gate.step is not None:
-            helper_status, skipped = await _install_helper_on_request(
-                gate.step.session,
-                gate.step.runner,
-                gate.step.caps,
-                gate.step.paths,
-                report,
-            )
+            try:
+                await _change_tuning(
+                    gate.step.runner if gate.step else None,
+                    finding,
+                    direction,
+                    report,
+                    gate.failure,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                report.repairs.append(
+                    Repair(finding.check, "none", False, f"stopped on an error: {exc}")
+                )
+        if install_helper:
+            if gate.step is None:
+                report.repairs.append(
+                    Repair(
+                        "helper",
+                        "install the helper",
+                        False,
+                        "installing the helper needs an SSH login to this node"
+                        + (f" ({gate.failure})" if gate.failure else ""),
+                    )
+                )
+            else:
+                try:
+                    helper_status, skipped = await _install_helper_on_request(
+                        gate.step.session,
+                        gate.step.runner,
+                        gate.step.caps,
+                        gate.step.paths,
+                        report,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    report.repairs.append(
+                        Repair("helper", "install the helper", False, str(exc))
+                    )
     finally:
         await gate.close()
 
     if reverify:
-        fresh, _ = await _diagnose(
-            server,
-            node_id,
-            access=access,
-            connector=connector,
-            tunings=named,
-            auth_enabled=auth_enabled,
-        )
+        try:
+            fresh, _ = await _diagnose(
+                server,
+                node_id,
+                access=access,
+                connector=connector,
+                tunings=named,
+                auth_enabled=auth_enabled,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - what was done is still reported
+            logger.warning("doctor: the check after the repairs failed: %s", exc)
+            report.repairs.append(
+                Repair(
+                    "doctor",
+                    "check again",
+                    False,
+                    f"the repairs ran, but reading the node afterwards failed: {exc}",
+                )
+            )
+            return report
         if helper_status == "installed":
             # A unit the install started takes a moment to answer: look again
             # before judging it, and say what the install did and what the
@@ -2108,12 +2188,29 @@ class _SshGate:
         self.step: _SshStep | None = None
         self._session: NodeSession | None = None
         self._asked = False
+        #: Why no login could be made, once one has failed (tried once only).
+        self.failure = ""
 
     async def open(self, *, elevate: bool = False) -> _SshStep | None:
-        """The login (``None`` where there is no way to make one); a step that
+        """The login, or ``None`` when there is no way to make one: no access,
+        or a login that failed (said once in ``failure``). It never raises, so a
+        repair already made is never lost to a node that went quiet; a step that
         needs root also gets the password offered to the runner."""
-        if self._access is None:
+        if self._access is None or self.failure:
             return None
+        try:
+            return await self._open(elevate)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - any failure means no step
+            self.failure = f"no SSH login to this node: {exc}"
+            logger.info("doctor: %s", self.failure)
+            await self.close()
+            self.step = None
+            self._session = None
+            return None
+
+    async def _open(self, elevate: bool) -> _SshStep:
         if self.step is None:
             session = await open_node_session(
                 self._server, self._access, connector=self._connector
@@ -2139,7 +2236,10 @@ class _SshGate:
         if self.step is not None:
             self.step.runner.drop()
         if self._session is not None:
-            await self._session.close()
+            try:
+                await self._session.close()
+            except Exception:  # noqa: BLE001 - closing a dead session
+                logger.debug("doctor: closing the SSH session failed", exc_info=True)
 
 
 async def _carry_out(
@@ -2310,7 +2410,11 @@ async def _helper_detail(
             if reply.changed
             else "already in the docker group"
         )
-        return added + "; " + await _apply_group(gate.step, facts)
+        # The group is written; the manager must restart to see it. SSH does
+        # that when there is a login (opened now if it is not yet), else it is
+        # the line to run. A login that cannot be had is no step.
+        step = gate.step or await gate.open(elevate=True)
+        return added + "; " + await _apply_group(step, facts)
     if row.id == "chown-engine-caches":
         sent = set(arguments.get("dirs", ()))
         refused = {r.dir: r.reason for r in reply.refused}
@@ -2324,6 +2428,15 @@ async def _helper_detail(
         )
         if unsent or refused:
             detail += ". " + await _finish_caches(gate, unsent, refused)
+        if reply.skipped:
+            shown = ", ".join(f"{e.dir} ({e.reason})" for e in reply.skipped[:5])
+            more = reply.skipped_total - min(len(reply.skipped), 5)
+            detail += (
+                f". {reply.skipped_total} entries were left alone: {shown}"
+                + (f" and {more} more" if more > 0 else "")
+                + "; they are shared with other names, so check them before "
+                "changing their owner"
+            )
         return detail
     return "done"
 

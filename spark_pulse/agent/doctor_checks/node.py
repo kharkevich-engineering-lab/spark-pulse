@@ -305,9 +305,14 @@ def evaluate_agent_privilege(outputs: Sequence[Outcome], ctx: CheckContext) -> F
         )
     listed = _listed_commands(text)
     expected = expected_sudoers_commands()
-    missing = [
-        name for name, commands in expected.items() if not set(commands) <= listed
-    ]
+    # ``NOPASSWD: ALL`` (a login with unrestricted sudo) grants every command.
+    missing = (
+        []
+        if "ALL" in listed
+        else [
+            name for name, commands in expected.items() if not set(commands) <= listed
+        ]
+    )
     if not missing:
         return Finding(
             "agent-privilege",
