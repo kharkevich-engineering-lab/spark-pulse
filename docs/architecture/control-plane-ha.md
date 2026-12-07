@@ -27,9 +27,7 @@ This page records the choices that every later issue of the epic builds on, each
 These findings corrected the research that preceded this record and shaped the fence below.
 
 - **The epoch is a constant.** `AgentHub.__init__(epoch=1, cluster_id="")` (`spark_pulse/agent/hub.py:220-228`), built as `AgentHub()` (`agent/server.py:75`); `cluster_id` is a fresh uuid4 per process.
-- **The agent's high-water mark is volatile.** `Executor.epoch` starts at `0` in `Executor::connect` (`agent/src/executor/mod.rs`) and is raised by `note_epoch` from `Welcome.epoch` (`session.rs:263`) and from every command. `identity.meta.epoch` is written only at enrolment (`session.rs:446`) and never read back, so an agent that restarts forgets the highest epoch it saw and accepts a zombie leader that dials it first.
-- **Epoch 0 bypasses the check.** `if command.epoch != 0 && command.epoch < self.epoch()` (`mod.rs:282`).
-- **`cluster_id` is compared nowhere on the agent.** It is logged (`session.rs:265`) and stored (`enroll.rs:132`).
+- **The agent's fence is durable since #319.** The agent keeps its highest epoch in an `epoch` file, refuses epoch 0 once a non-zero one is known and ends a session whose `Welcome` carries an older epoch ([the agent page](agent.md#fencing)). The servicer reads `Hello.known_epoch` and refuses a node whose mark exceeds its own epoch (`spark_pulse/agent/servicer.py:243`). What is still missing is a term that rises, and the `cluster_id` comparison: the agent only logs it (`session.rs:347`) and stores it (`enroll.rs:136`).
 - **Equal epochs are both accepted** (`<`, not `<=`), so the term must be unique per acquisition, not per start.
 - **State outside the database** that two replicas would not share: the OIDC `state`/`nonce` and return path (`spark_pulse/auth.py:44`), the OAuth pending authorisations (`oauth.py:90`), MCP tasks (`mcp_tasks.py:256-258`), and the per-machine files `settings.json`, `secrets.json` (HF token, OIDC client secret), custom recipes and mods, and `registries.yaml`.
 - **`NodeState.PENDING` already means "token minted, not redeemed"** (`enrollment.py:78-90`), so admission needs another state name.
@@ -61,19 +59,26 @@ PostgreSQL features the design uses and refuses:
 ## Lease: a row with a term, not an advisory lock
 
 ```sql
--- acquire or renew; all times are the database's clock, never the replica's
+-- acquire or renew; all times are the database's clock, never the replica's.
+-- :me is unique per process start (see below).
 UPDATE control_lease
    SET holder = :me, url = :url,
-       term = CASE WHEN holder = :me AND expires_at > now() THEN term
-                   ELSE greatest(term, :floor) + 1 END,
+       term = CASE
+                WHEN holder = :me AND expires_at > now() AND :floor <= term THEN term
+                WHEN holder = :me AND expires_at > now()                    THEN :floor + 1
+                ELSE greatest(term, :floor) + 1
+              END,
        expires_at = now() + interval '15 seconds'
  WHERE name = 'leader' AND (holder = :me OR expires_at <= now())
 RETURNING term;
 ```
 
-- Zero rows means not leader. Insert-if-absent handles first boot. A term changes only on a change of holder or after a lapse by the same holder, so the epoch is stable in normal operation and unique per acquisition.
+- Zero rows means not leader. Insert-if-absent handles first boot. A term changes only on a change of holder, after a lapse, or when agents report a higher floor, so it is stable in normal operation and unique per acquisition. **The floor is applied on renew as well as on acquire**: the second branch raises the term of a live lease to `:floor + 1` mid-lease, so a leader that learns of a higher epoch from an agent (a database restored from an older state) converges on the next renew instead of waiting for a lapse. Releasing and reacquiring would reach the same term but opens a gap in which nobody leads.
+- **The holder id is unique per process**: host, pid and a random nonce drawn at start. **A fresh process never renews as the old holder**: a restarted replica has a new id, so its first statement takes the `ELSE` branch, which acquires only once the previous lease has lapsed or been released, and always bumps the term. A term therefore rises on every process start, which is what makes a restarted leader fence its own predecessor's in-flight commands.
+- **One construct per dialect, in SQLAlchemy expressions.** The statement is built with `func.now()` and `case()`, and the dialect-specific parts are compiled per dialect: `greatest` is `func.greatest` on PostgreSQL and a two-argument `max()` on SQLite; the interval is `now() + interval '15 seconds'` on PostgreSQL and `datetime('now', '+15 seconds')` on SQLite (text-compared, so stored in the same format). `tests/test_db_and_sessions.py`'s dialect compile test must cover `control_lease` and this statement for both dialects (#284).
 - **The database clock decides expiry.** Kubernetes avoids wall-clock comparison by observation; a SQL lease can use the one primary's clock and get the same no-skew property. After a failover to a different primary the clock domain changes slightly; the term floor covers it.
-- **Self-fence by a local monotonic clock** started before the renew request is sent: leader if and only if `monotonic_now < t_sent_last_ok + 10s`. On a failed or slow renew the replica stops its loops, stops accepting agent sessions, closes the streams, sets `is_leader()` false, and then keeps trying as a candidate. A leader relies on its own conservative bound, never on an `expires_at` it read; the 5 s gap to the TTL covers the renew round trip.
+- **Self-fence by a clock that counts suspension**, started before the renew request is sent: leader if and only if `now < t_sent_last_ok + 10s`. The clock is `CLOCK_BOOTTIME` (`time.clock_gettime(time.CLOCK_BOOTTIME)` on Linux), not `time.monotonic()`, because `CLOCK_MONOTONIC` does not advance while the machine is suspended and a frozen VM would wake believing it had 8 s left of a lease that expired minutes ago. Off Linux the replica refuses to run in HA mode. On a failed or slow renew the replica stops its loops, stops accepting agent sessions, closes the streams, sets `is_leader()` false, and then keeps trying as a candidate. A leader relies on its own conservative bound, never on an `expires_at` it read; the 5 s gap to the TTL covers the renew round trip.
+- **Re-check before acting after a gap.** Before the first command it sends after any gap longer than the renew interval (3 s) with no successful renew, the leader re-reads the lease in the database and proceeds only if it still holds it at its term. A freeze cannot be detected from inside the frozen process, so this closes the window between the clock check and the write for every pause long enough to matter; the agent-side fence bounds the rest.
 - **Graceful shutdown releases** (`expires_at = now()`), as Kubernetes' `ReleaseOnCancel` does, so handover is immediate.
 - **Term floor.** `:floor` is the highest `Hello.known_epoch` seen from agents, accepting only identities that are enrolled and accepted and capping the size of one jump so a single agent cannot push the term arbitrarily. On a `STALE_EPOCH` refusal carrying the agent's epoch the leader raises its own term and republishes. If a `known_epoch` exceeds the current term and the row says another holder has a higher term, the replica steps down. The Python servicer does not read `known_epoch` today *(to be verified in #280)*.
 
@@ -92,10 +97,10 @@ The kube-controller-manager defaults are lease duration 15 s, renew deadline 10 
 
 The lease alone does not fence; the agent refuses, so the refusal must be durable.
 
-1. Persist the agent's high-water epoch in its identity file (atomic, 0600) and load it into the executor at start. Without this a restart reopens the zombie window.
-2. Refuse epoch 0 once any non-zero epoch has been seen.
-3. Compare `cluster_id`: an agent enrolled in cluster X refuses a `Welcome` for cluster Y and stays down.
-4. Apply the epoch check to `Welcome`, not only commands, so a stale `Welcome` is refused before the first command.
+1. Persist the agent's high-water epoch and load it at start. **Done in #319.**
+2. Refuse epoch 0 once any non-zero epoch has been seen. **Done in #319.**
+3. Compare `cluster_id`: an agent enrolled in cluster X refuses a `Welcome` for cluster Y and stays down. **Not yet written on the Rust side** (#280).
+4. Apply the epoch check to `Welcome`, not only commands. **Done in #319.**
 
 The residual window is bounded, not zero: an agent that has not heard the new term accepts a command from a zombie that wakes between its `is_leader()` check and the socket write. The new leader's first sweep contacts every connected agent with the new term.
 
@@ -126,7 +131,9 @@ Systems with a non-replicated in-memory hub forward; "every replica serves" need
 | SPA, `/assets/*`, `/static/*` | Serve locally. |
 | `/health` | Locally, with a `role` field; `?role=leader` answers 503 on a standby for balancer use. |
 | `/.well-known/oauth-*` | Locally, advertising the public (balancer) issuer, never the replica. |
-| `/api/*`, `/sse/*`, `/mcp`, `/oauth/*`, `/auth/*`, `/agent/*` | Proxy. SSE streams drop on failover and `deployment_events` backfills. MCP has no session id, so a failover fails one request. `/oauth` and `/auth` hold in-memory state until #286 lands, and consent is bound to the session that saw it. |
+| `/api/*`, `/sse/*`, `/mcp`, `/oauth/*`, `/auth/*`, and the join script and bundle downloads (the HTTP routes under `/api/nodes/` that serve them) | Proxy. SSE streams drop on failover and `deployment_events` backfills. MCP has no session id, so a failover fails one request. `/oauth` and `/auth` hold in-memory state until #286 lands, and consent is bound to the session that saw it. |
+
+**gRPC is never proxied.** The agent session, `Enroll` and `Renew` run on the agent port, not the HTTP port; a standby answers the first frame with `NotLeader{leader, endpoints, term}` and closes. There is no `/agent/*` route to proxy: the surfaces above are the real HTTP endpoints.
 
 Transport: an HTTP reverse proxy at the edge with a replica-to-replica header, an HMAC under an HKDF subkey of the cluster key bound to method, path and timestamp, short-lived. The client's `Origin`, `Cookie` and `Authorization` pass through unchanged so `CsrfMiddleware` and `AuthMiddleware` run on the leader (`tests/test_security_boundaries.py` is the contract). The leader drops unsigned inbound `X-Forwarded-*` headers; a standby proxies only to a `url` found in `control_lease`; an unknown leader answers 503 with `Retry-After`. In HA mode the lease's advertise URL must be `https://`, the operator terminating TLS, and an `http://` URL refuses to start. A redirect is rejected as the default: browsers' `Origin` and cookie scope, EventSource and MCP clients do not all follow a 307 on POST reliably *(unverified)*, and it exposes replica addresses.
 
@@ -140,7 +147,7 @@ Every request lands on the leader, so a client reads its own writes, as the sing
 | B. Shared file or secret-manager mount | A second `CertificateStore` for operators with Vault or Kubernetes secrets; not the default. |
 | C. Per-replica intermediates under an offline root | Best blast radius, but needs an offline root and an enrolment ceremony per replica; over-engineered for tens of nodes. Revisit with HSM/KMS, out of scope in #283. |
 
-Only the leader issues node certificates; each replica signs its own listener certificate. `Enroll` and `Renew` are gRPC, so a standby answers `NotLeader` rather than proxying. The cluster key and the database together are the CA, so PostgreSQL credentials sit in the same trust tier.
+Only the leader issues node certificates; each replica signs its own listener certificate. `Enroll` and `Renew` are gRPC, so a standby answers `NotLeader` rather than proxying (see standbys). The cluster key and the database together are the CA, so PostgreSQL credentials sit in the same trust tier.
 
 **Configuration and content files.** `settings.json`, `secrets.json`, `registries.yaml`, custom recipes and mods, the SSH identity and known hosts, and the OCI collection cache are per machine; with N replicas they diverge and a leader change would silently change the effective configuration (the HF token, the recipe set). In HA mode they live in the database, secrets sealed with the cluster key, behind the same store abstraction, chosen by the same "PostgreSQL plus cluster key" condition. The schema carries a version, only the lease holder migrates, and a replica refuses a database newer than itself or older than it can migrate.
 
@@ -150,7 +157,7 @@ Only the leader issues node certificates; each replica signs its own listener ce
 |---|---|
 | k3s | Automatic. Secure token format `K10<CA hash>::<credentials>`; the joiner fetches the CA with verification off, hashes it, compares, then validates ([token](https://docs.k3s.io/cli/token), [architecture](https://docs.k3s.io/architecture)). |
 | kubeadm | CA pinned with `--discovery-token-ca-cert-hash`; the unsafe skip "weakens the kubeadm security model" ([join](https://kubernetes.io/docs/reference/setup-tools/kubeadm/kubeadm-join/)). The kubelet CSR is auto-approved by RBAC for the bootstrappers group ([TLS bootstrapping](https://kubernetes.io/docs/reference/access-authn-authz/kubelet-tls-bootstrapping/), [tokens](https://kubernetes.io/docs/reference/access-authn-authz/bootstrap-tokens/)). |
-| Teleport | Automatic; ephemeral tokens with a `--ca-pin` ([join methods](https://goteleport.com/docs/ver/20.x/reference/deployment/join-methods/), from a search summary). |
+| Teleport | Automatic; ephemeral tokens with a `--ca-pin` *(unverified)* ([join methods](https://goteleport.com/docs/ver/20.x/reference/deployment/join-methods/), from a search summary, not fetched). |
 | Tailscale | Device approval is a tailnet setting; unapproved devices "cannot send or receive traffic"; keys may be pre-approved ([device approval](https://tailscale.com/kb/1099/device-approval)). |
 | Nomad | By ACL token policy ([client](https://developer.hashicorp.com/nomad/docs/configuration/client)). |
 
@@ -159,8 +166,9 @@ Mainstream clusters admit automatically because the token is the administrator's
 Chosen: **approval by default, per-token opt-out** (Tailscale's shape), over admit-on-token and always-approve.
 
 - Redeeming creates the ledger row in a new state `awaiting_approval`. The agent gets a certificate (it needs an identity to hold a session) but `authorize` refuses commands and the `Welcome` for any state but `accepted`, and the node cannot be a placement target. The node page shows the token's name against the reported hostname, source address, architecture, fingerprint, facts, token id and time, with Admit and Deny. A `preapproved` token (single use, shorter TTL, name-bound) goes straight to `accepted`.
+- **Every mTLS surface checks the ledger state, not only `authorize`.** An `awaiting_approval` node is refused on: the agent session (`Welcome` and commands); the image registry, pull and push, including the relay (`PullImage.relay`); any bundle or file endpoint it could fetch with its certificate; and `Renew`, which neither refuses outright nor extends the certificate of a node that is not `accepted` (it answers the current identity unchanged, so an unapproved node's certificate lapses). Placement skips it. Each is a test in #282.
 - The CA hash is the SHA-256 of the CA's SPKI, as kubeadm computes it, so it survives re-issuing the certificate with the same key. The joiner fetches the CA with verification off, hashes it, compares, re-handshakes verifying against it, then redeems. There is no skip-verification flag.
-- **The join script is the weak link**: it and the bundle are fetched before the node trusts the CA. They are public and carry no secret, and are trusted only by sha256: the one-liner shows the bundle digest the script checks, with pinning of the server key or a copied static binary as alternatives (curl's pinning semantics are to be verified in #282).
+- **The join script is the weak link**: it and the bundle are fetched before the node trusts the CA. They are public and carry no secret, and are trusted only by sha256: the one-liner shows the bundle digest the script checks, with pinning of the server key or a copied static binary as alternatives (curl's pinning semantics are *(unverified)* and to be checked in #282).
 - Fingerprint semantics are unchanged; a reimaged node is still denied. Token minting stays excluded from MCP; tokens have a ceiling TTL (about an hour) and active ones are listed. The SSH flow keeps "token is admitted", the operator having authenticated it, as the documented difference.
 
 ## Dedicated control nodes: `schedulable` and `agent: off`
@@ -183,18 +191,20 @@ k3s documents these as two ideas. The server idiom `--node-taint CriticalAddonsO
 | A login or consent splits across replicas | `auth._pending_states` and `oauth._pending` are in memory. | Proxy `/auth` and `/oauth`, or finish #286 for both. |
 | Two replicas believe they lead | Prevented by the conditional `UPDATE` on the database clock. Equal terms are accepted by agents, so the term is unique per acquisition and the holder id is in every command. | Test: contenders under threads. |
 | Old leader's agent port stays open | An agent keeps its session until the stream drops. | Close all agent streams on fence; agents redial on any `STALE_EPOCH`. |
-| An agent restarts while a zombie lives | Today the high-water resets to 0 and the zombie is obeyed. | The persisted high-water. |
+| An agent restarts while a zombie lives | The persisted high-water (#319) refuses the zombie's lower term. | Bounded by the first contact of the new leader. |
+| The leader's VM is frozen or suspended past the TTL | `CLOCK_MONOTONIC` would not have counted the freeze; `CLOCK_BOOTTIME` does, so `is_leader()` is false on wake. The first command after the gap re-checks the lease row. Another replica already holds term N+1 and agents refuse N. | A freeze between the re-check and the socket write. |
+| A replica restarts quickly with the same host and pid | The holder id carries a fresh nonce, so it cannot renew the old lease; it waits for the lapse or the release and takes a higher term. | None. |
 | Cluster key lost or mismatched | The replica refuses to start in database mode; proxy headers fail verification. | Fail closed. |
 | Upgrade skew | Replica and schema version disagree. | Refuse; only the lease holder migrates. |
 
 ## What this decides for the other issues of #274
 
-- **#280** broadens: the durable fence above (persisted high-water, epoch 0, `Welcome`, `cluster_id` compare, which does not exist on the Rust side yet) and the servicer reading `Hello.known_epoch`.
+- **#280**: what remains after #319 is the `cluster_id` comparison on the Rust side and the term floor: the servicer already reads `Hello.known_epoch`, and it must feed the lease's `:floor` (and a capped jump) rather than only refusing.
 - **#281**: the endpoint list from a verified `Welcome` only, `NotLeader` hints not persisted until a `Welcome` succeeds, the epoch high-water in the same identity write, the term in the standby's reply.
-- **#282**: `awaiting_approval` and a `preapproved` flag rather than reusing `PENDING`; `authorize` refuses that state; the SPKI hash in the token; no skip flag; the script pinned by the bundle sha256; join endpoints proxied by standbys.
+- **#282**: `awaiting_approval` and a `preapproved` flag rather than reusing `PENDING`; `authorize` refuses that state; the SPKI hash in the token; no skip flag; the script pinned by the bundle sha256; every mTLS surface checks ledger state (below); join downloads proxied by standbys.
 - **#283**: the HKDF proxy subkey; signing on the leader only; per-replica listener certificates; database-backed settings, secrets, content files, SSH identity and known hosts (opened as an issue if not within #283).
-- **#284**: the lease mechanism and timings above, a database clock throughout, close streams on fence, a PostgreSQL CI job and a term-regression test. SQLite takes the lease at start and a second process on the file refuses; `--workers N>1` is refused.
-- **#285**: the proxied set includes `/oauth`, `/auth` and `/agent`; `/.well-known` publishes the public issuer; an `https://` advertise URL; availability, not read scale.
+- **#284**: the lease mechanism and timings above, the floor applied on renew, a holder id unique per process start with a term bump on every start, `CLOCK_BOOTTIME` and the re-check after a gap, SQLAlchemy expressions per dialect with the dialect-compile test covering `control_lease`, a database clock throughout, close streams on fence, a PostgreSQL CI job and a term-regression test. SQLite takes the lease at start and a second process on the file refuses; `--workers N>1` is refused.
+- **#285**: the proxied set includes `/oauth`, `/auth` and the join script and bundle downloads; gRPC is never proxied (a standby answers `NotLeader`); `/.well-known` publishes the public issuer; an `https://` advertise URL; availability, not read scale.
 - **#286**: add `auth._pending_states` and `_return_to` to the tables moved into the database, or declare `/auth` proxied.
 - **#288**: a registry on one node is another singleton; `registry.host: control` in HA means the leader's machine, which moves, so HA defaults it to `off` or a named node.
 - **#277, #279**: `schedulable=false` and `agent: off` as above.
@@ -203,4 +213,4 @@ k3s documents these as two ideas. The server idiom `--node-taint CriticalAddonsO
 
 ## Unverified claims
 
-Not confirmed against a fetched page, and to be checked where they matter: WAL's shared-memory requirement; orphaned advisory-lock sessions and TCP keepalive; `pg_try_advisory_lock` text; psycopg3 prepared statements behind PgBouncer; kubelet serving-certificate CSRs not being auto-approved; curl public-key pinning; browser handling of a 307 on POST; LiteFS' Consul dependency; the Teleport page (a search summary) and the two pages marked not fetched above.
+Each is marked *(unverified)* where it is made and is to be checked by the issue that depends on it: WAL's shared-memory requirement (database section); orphaned advisory-lock sessions and TCP keepalive (the advisory-lock section); psycopg3 prepared statements behind PgBouncer (#291); browser handling of a 307 on POST (standbys); LiteFS' Consul dependency; curl public-key pinning (#282); and the Teleport row, taken from a search summary. The k3s taint idiom and the Kubernetes taints page were not fetched and say so where they are cited.
