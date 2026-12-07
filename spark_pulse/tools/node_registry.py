@@ -226,7 +226,11 @@ class NodeRecord:
             infiniband_interfaces=tuple(str(name) for name in interfaces),
             fabric_addresses=tuple(str(a) for a in fabric_addresses if a),
             fabric_mode=_valid_fabric_mode(data.get("fabric_mode")),
-            schedulable=bool(data.get("schedulable", True)),
+            schedulable=(
+                data["schedulable"]
+                if isinstance(data.get("schedulable"), bool)
+                else True
+            ),
             state=state if state in NODE_STATES else "unknown",
             last_seen=data.get("last_seen") or None,
             machine_id=str(data.get("machine_id") or ""),

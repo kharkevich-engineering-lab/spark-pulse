@@ -109,11 +109,31 @@ class TestTheDefaultsAreUnchanged:
 
 
 class TestThePlannerMatrix:
-    def test_two_schedulable_nodes_are_refused_with_a_list(self, client, control_only):
-        response = _plan(client)
+    def test_two_free_peers_choose_deterministically(self, client, control_only):
+        first = _plan(client)
+        assert first.status_code == 200, first.text
+        body = first.json()
+        assert len(body["nodes"]) == 1 and body["nodes"][0] in (PEER_A, PEER_B)
+        assert any("not schedulable" in w for w in body["warnings"])
+        assert _plan(client).json()["nodes"] == body["nodes"]
+
+    def test_an_occupied_peer_is_passed_over(self, client, control_only, monkeypatch):
+        from spark_pulse.tools import placement
+
+        for busy, free in ((PEER_A, PEER_B), (PEER_B, PEER_A)):
+            monkeypatch.setattr(
+                placement, "occupied_by_others", lambda busy=busy: {busy}
+            )
+            body = _plan(client).json()
+            assert body["nodes"] == [free]
+            assert any("no run of ours occupies" in w for w in body["warnings"])
+
+    def test_a_named_unschedulable_node_among_several_is_still_refused(
+        self, client, control_only
+    ):
+        response = _plan(client, nodes=[PEER_A, CONTROL])
         assert response.status_code == 400
-        assert PEER_A in response.text and PEER_B in response.text
-        assert "Name the node" in response.text
+        assert "not schedulable" in response.text
 
     def test_one_schedulable_node_is_chosen_and_said(self, client, control_only):
         peer = next(n for n in mock_registry.list_nodes() if n.address == PEER_B)
@@ -156,15 +176,28 @@ class TestTheFit:
         names = {n.name for n in recipe_fit.fleet()}
         assert names == {"spark-02", "spark-03"}
 
-    def test_an_unnamed_platform_lookup_picks_no_control_node(self, control_only):
-        assert recipe_fit.platforms_of([]) == []
-
     def test_a_recipe_with_no_schedulable_node_wont_run(self, control_only):
         for node in mock_registry.list_nodes():
             mock_registry.update_node(node.id, schedulable=False)
         assert recipe_fit.fleet() == []
         found = recipe_fit.fit({"engine_support": []}, [], [])
         assert (found.verdict, found.reason) == (WONT_RUN, "no schedulable node")
+
+    def test_an_unreadable_registry_is_unknown_not_wont_run(self, monkeypatch):
+        def broken():
+            raise RuntimeError("registry down")
+
+        monkeypatch.setattr(tools.node_registry, "list_nodes", broken)
+        fits = recipe_fit.annotate([{"id": "r", "engine_support": []}])
+        assert fits[0]["fit"]["verdict"] == "unknown"
+
+    def test_an_empty_name_list_with_an_unschedulable_control_is_not_skipped(
+        self, control_only
+    ):
+        assert {n.name for n in recipe_fit.platforms_of([])} == {"spark-02", "spark-03"}
+
+    def test_a_persisted_non_boolean_reads_true(self):
+        assert real_registry.NodeRecord.from_dict({"schedulable": "no"}).schedulable
 
     def test_the_synthetic_this_machine_is_kept_only_without_a_control_row(
         self, monkeypatch
@@ -175,17 +208,30 @@ class TestTheFit:
 
 
 class TestTheClusterBlock:
-    def test_an_unschedulable_control_node_is_not_counted(self, client, control_only):
+    def test_an_unschedulable_control_node_is_not_counted(
+        self, client, control_only, monkeypatch
+    ):
         from spark_pulse.config import config
 
-        config._data["cluster_enabled"] = False
+        monkeypatch.setitem(config._data, "cluster_enabled", False)
         block = client.get("/api/settings").json()["cluster"]
         assert block == {"available": True, "node_count": 2, "forced": False}
 
-    def test_an_unschedulable_peer_is_not_a_cluster(self, client):
+    def test_one_schedulable_peer_beside_an_unschedulable_control_is_no_cluster(
+        self, client, control_only, monkeypatch
+    ):
         from spark_pulse.config import config
 
-        config._data["cluster_enabled"] = False
+        monkeypatch.setitem(config._data, "cluster_enabled", False)
+        peer = next(n for n in mock_registry.list_nodes() if n.address == PEER_B)
+        mock_registry.update_node(peer.id, schedulable=False)
+        block = client.get("/api/settings").json()["cluster"]
+        assert block == {"available": False, "node_count": 1, "forced": False}
+
+    def test_an_unschedulable_peer_is_not_a_cluster(self, client, monkeypatch):
+        from spark_pulse.config import config
+
+        monkeypatch.setitem(config._data, "cluster_enabled", False)
         peer = next(n for n in mock_registry.list_nodes() if n.address == PEER_A)
         mock_registry.update_node(peer.id, schedulable=False)
         block = client.get("/api/settings").json()["cluster"]

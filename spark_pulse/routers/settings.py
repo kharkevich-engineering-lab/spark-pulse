@@ -228,9 +228,10 @@ def _cluster_block() -> dict:
     peers = [n for n in live if not n.is_control_plane]
     has_control = any(n.is_control_plane for n in nodes)
     control_counts = any(n.is_control_plane for n in live) or not has_control
+    node_count = len(peers) + (1 if control_counts else 0)
     return {
-        "available": bool(peers) or config.cluster_enabled,
-        "node_count": len(peers) + (1 if control_counts else 0),
+        "available": node_count >= 2 or config.cluster_enabled,
+        "node_count": node_count,
         "forced": config.cluster_enabled,
     }
 

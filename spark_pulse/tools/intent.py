@@ -39,7 +39,7 @@ from spark_pulse.tools.parallelism import (
     parse_parallelism,
     validate_cluster_capacity,
 )
-from spark_pulse.tools import recipe_fit
+from spark_pulse.tools import node_choice, recipe_fit
 from spark_pulse.tools.redaction import REDACTED, is_secret_env
 from spark_pulse.tools.runtime_errors import MissingModelError, NativeRuntimeError
 
@@ -213,11 +213,11 @@ def resolve_intent(
     # An empty node list is not "no nodes": it is this machine. The topology
     # is total, so every size below takes the same code path.
     node_list = [] if solo else [str(n) for n in (nodes or [])]
-    node_list = _apply_schedulable(node_list, warnings)
     # The recipe's own constraints are checked against the requested count
     # first, so "this recipe is solo_only" is reported before anything about
     # the registry: it is the more specific answer.
     _check_constraints(recipe_id, recipe, max(1, len(node_list)))
+    node_list = _apply_schedulable(node_list, warnings)
     topology = _resolve_topology(node_list, warnings)
 
     engine_obj, engine_name, resolved_variant = _select_engine(
@@ -528,23 +528,17 @@ def _apply_schedulable(node_list: list[str], warnings: list[str]) -> list[str]:
     candidates = [
         n for n in records if n.schedulable and n.state != "dead" and n.address
     ]
-    if len(candidates) == 1:
-        chosen = candidates[0]
-        warnings.append(
-            f"the control node '{control.label}' is not schedulable, so the run "
-            f"is placed on '{chosen.label}', the only schedulable node"
-        )
-        return [chosen.address]
     if not candidates:
         raise NativeRuntimeError(
             f"no schedulable node: the control node '{control.label}' is not "
             "schedulable and no other node is registered and schedulable"
         )
-    names = ", ".join(sorted(f"{n.label} ({n.address})" for n in candidates))
-    raise NativeRuntimeError(
-        f"the control node '{control.label}' is not schedulable and "
-        f"{len(candidates)} nodes are: {names}. Name the node to run on"
+    chosen, why = node_choice.default_node(candidates)
+    warnings.append(
+        f"the control node '{control.label}' is not schedulable, so the run is "
+        f"placed on '{chosen.label}' ({why}); name a node to choose another"
     )
+    return [chosen.address]
 
 
 def _registry_by_address() -> dict[str, Any]:
