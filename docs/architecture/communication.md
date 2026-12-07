@@ -1,12 +1,22 @@
 # How nodes and the control plane talk
 
-This page is the wire view: who dials whom, on which port, and what travels. The agent itself is described in [The node agent](/architecture/agent.md), and the choices behind HA in [Control-plane topologies and HA](/architecture/control-plane-ha.md).
+This page is the wire view: who dials whom, on which port, and what travels. The agent itself is described in [The node agent](agent.md), and the choices behind HA in [Control-plane topologies and HA](control-plane-ha.md).
 
 ## One rule
 
-Every agent dials the control plane. The control plane never opens a connection to a node. A node needs outbound access to the control plane and nothing inbound.
+Every agent stream is dialled by the agent. The control plane never opens an agent connection to a node. A node needs outbound access to the control plane for its agent.
 
 Commands still go from the control plane to the node. They ride the stream the agent opened.
+
+### Inbound to a node
+
+The one inbound path is SSH on port 22 from the control plane. It is used for:
+
+- SSH bootstrap of a node;
+- model replication (`rsync`), over the fabric when one is configured;
+- doctor treats on a peer.
+
+A node that joined without SSH needs port 22 open only for replication and for SSH-based doctor treats.
 
 ## Ports and services
 
@@ -122,7 +132,7 @@ On a single control plane the epoch is a persisted term. In HA it is the lease t
 
 | What | How |
 |---|---|
-| Bootstrap by SSH | The control plane logs in with its own key, uploads the agent and starts it. SSH is bootstrap only. |
+| Bootstrap by SSH | The control plane logs in with its own key, uploads the agent and starts it. After that the agent channel never uses SSH. |
 | Model replication | `rsync` over SSH, with the control plane's key. `transfer_route` picks the address: a node's verified fabric address if it answers on port 22, else the registered address. |
 | Images | An HTTP pull from the control node's registry. The agent opens `127.0.0.1:5000` as a relay for the length of the pull, because Docker trusts plain HTTP on loopback only. |
 | Privileged actions | The agent talks to a root helper over a local Unix socket, one per unit. The control plane never reaches the helper; it asks the agent with `InvokeHelper`. |
