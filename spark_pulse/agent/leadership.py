@@ -23,6 +23,7 @@ __all__ = [
     "LEADER_METADATA",
     "ENDPOINTS_METADATA",
     "TERM_METADATA",
+    "REFUNDED_METADATA",
     "trailing_metadata",
 ]
 
@@ -53,6 +54,12 @@ NOT_LEADER_DETAIL = "not the leader"
 LEADER_METADATA = "x-spark-pulse-leader"
 ENDPOINTS_METADATA = "x-spark-pulse-endpoints"
 TERM_METADATA = "x-spark-pulse-term"
+
+#: Trailing metadata on an `UNAVAILABLE` that says the control plane failed
+#: *after* redeeming the token and gave it back. Only a marked one is retried
+#: on the same target and then the next; an unmarked `UNAVAILABLE` after the
+#: request went out may have been acted on.
+REFUNDED_METADATA = "x-spark-pulse-refunded"
 
 
 def trailing_metadata(info: NotLeaderInfo) -> tuple[tuple[str, str], ...]:

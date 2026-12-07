@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import logging
 import os
 import secrets
 from pathlib import Path
@@ -32,6 +33,8 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from spark_pulse import db
 
+logger = logging.getLogger(__name__)
+
 __all__ = [
     "CLUSTER_KEY_FILE_ENV",
     "KEY_BYTES",
@@ -40,6 +43,8 @@ __all__ = [
     "ClusterKeyMissing",
     "SealError",
     "ha_mode",
+    "postgres_configured",
+    "key_permission_warning",
     "key_configured",
     "key_file",
     "cluster_key",
@@ -88,11 +93,34 @@ def key_configured() -> bool:
     return key_file() is not None
 
 
+def postgres_configured() -> bool:
+    """Whether the database is PostgreSQL: the one URL check."""
+    return db.database_url().lower().startswith(("postgresql", "postgres"))
+
+
 def ha_mode() -> bool:
     """PostgreSQL and a cluster key: the one switch for replica behaviour."""
-    if not key_configured():
-        return False
-    return db.database_url().lower().startswith(("postgresql", "postgres"))
+    return key_configured() and postgres_configured()
+
+
+def key_permission_warning(path: Path | None = None) -> str | None:
+    """A sentence when the key file can be read by its group or by others."""
+    path = path or key_file()
+    if path is None:
+        return None
+    try:
+        mode = path.stat().st_mode & 0o777
+    except OSError:
+        return None
+    if mode & 0o077:
+        return (
+            f"the cluster key {path} is readable by its group or others "
+            f"(mode {mode:03o}); run `chmod 600 {path}`"
+        )
+    return None
+
+
+_warned: set[str] = set()
 
 
 def cluster_key() -> bytes:
@@ -108,6 +136,10 @@ def cluster_key() -> bytes:
             "`spark-pulse cluster key generate` and give the same file to "
             "every control plane."
         )
+    warning = key_permission_warning(path)
+    if warning and str(path) not in _warned:
+        _warned.add(str(path))
+        logger.warning(warning)
     try:
         text = path.read_text().strip()
     except OSError as exc:

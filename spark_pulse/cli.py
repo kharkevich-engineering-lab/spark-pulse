@@ -776,6 +776,9 @@ def cluster_adopt_ca(directory):
     base = directory or agent_state_dir()
     try:
         cluster_mod.cluster_key()
+        warning = cluster_mod.key_permission_warning()
+        if warning:
+            click.echo(f"Warning: {warning}.", err=True)
         if not cluster_mod.ha_mode():
             from sqlalchemy.engine import make_url
 

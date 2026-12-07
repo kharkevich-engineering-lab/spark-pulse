@@ -41,7 +41,9 @@ from spark_pulse.agent.errors import EnrollmentRejected
 from spark_pulse.agent.facts import facts_dict
 from spark_pulse.agent.hub import AgentConnection, AgentHub
 from spark_pulse.agent.leadership import (
+    NotLeaderInfo,
     NOT_LEADER_DETAIL,
+    REFUNDED_METADATA,
     EndpointsSource,
     LeaderCheck,
     trailing_metadata,
@@ -81,6 +83,23 @@ __all__ = [
     "peer_certificate",
     "peer_node_id",
 ]
+
+
+async def leader_info(leader_check, context) -> NotLeaderInfo | None:
+    """Ask the lease whether this process leads, off the event loop.
+
+    A lease that cannot answer is not a verdict: the agent is told
+    ``UNAVAILABLE`` ("leadership unknown") and redials, rather than being
+    served as if this were the leader or refused as if it were not.
+    """
+    if leader_check is None:
+        return None
+    try:
+        return await asyncio.to_thread(leader_check)
+    except Exception:  # noqa: BLE001 — reported as unknown
+        logger.exception("could not tell whether this control plane is the leader")
+        await context.abort(grpc.StatusCode.UNAVAILABLE, "leadership unknown")
+        raise AssertionError("unreachable")  # pragma: no cover
 
 
 def peer_certificate(context: grpc.aio.ServicerContext) -> bytes | None:
@@ -132,7 +151,7 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
         ``Enroll`` and ``Renew`` are gRPC, never proxied: a standby refuses
         with the hint in trailing metadata and the agent redials.
         """
-        info = self.leader_check() if self.leader_check is not None else None
+        info = await leader_info(self.leader_check, context)
         if info is not None:
             context.set_trailing_metadata(trailing_metadata(info))
             await context.abort(grpc.StatusCode.FAILED_PRECONDITION, NOT_LEADER_DETAIL)
@@ -178,6 +197,7 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
         logger.error("giving up recording the issuance for %s: %s", node_id, last)
         if rollback is not None:
             rollback()
+        context.set_trailing_metadata(((REFUNDED_METADATA, "1"),))
         await context.abort(
             grpc.StatusCode.UNAVAILABLE,
             "the control plane could not record the certificate it issued; retry",
@@ -218,6 +238,7 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
         except Exception as exc:  # noqa: BLE001 — ours, not the CSR's
             logger.exception("could not issue a certificate for %s", node_id)
             self.ledger.unredeem_token(request.token, node_id)
+            context.set_trailing_metadata(((REFUNDED_METADATA, "1"),))
             await context.abort(
                 grpc.StatusCode.UNAVAILABLE,
                 f"could not issue the certificate ({exc}); retry",
@@ -261,6 +282,7 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
             raise AssertionError("unreachable")  # pragma: no cover
         except Exception as exc:  # noqa: BLE001 — ours, not the CSR's
             logger.exception("could not renew the certificate for %s", node_id)
+            context.set_trailing_metadata(((REFUNDED_METADATA, "1"),))
             await context.abort(
                 grpc.StatusCode.UNAVAILABLE,
                 f"could not issue the certificate ({exc}); retry",
@@ -352,7 +374,7 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
             await context.abort(grpc.StatusCode.PERMISSION_DENIED, verdict.reason)
             return
 
-        standby = self.leader_check() if self.leader_check is not None else None
+        standby = await leader_info(self.leader_check, context)
         if standby is not None:
             # A standby parses no more than the Hello it must answer: the
             # certificate already proved the chain, so it names the leader and

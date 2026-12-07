@@ -264,10 +264,17 @@ class AgentStub:
                 last = exc
                 # A hinted leader is dialled next, but only listed once a
                 # Welcome from it succeeds.
-                if exc.hint.leader and exc.hint.term >= self.epoch:
+                if exc.hint.leader and (
+                    exc.hint.term == 0 or exc.hint.term >= self.epoch
+                ):
                     queue.insert(0, exc.hint.leader)
                 continue
-            except (grpc.aio.AioRpcError, TimeoutError, OSError) as exc:
+            except (
+                grpc.aio.AioRpcError,
+                asyncio.TimeoutError,
+                TimeoutError,
+                OSError,
+            ) as exc:
                 last = exc
                 continue
             self.last_good = address

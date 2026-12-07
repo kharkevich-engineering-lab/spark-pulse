@@ -977,7 +977,7 @@ def test_a_database_holding_a_ca_without_a_key_is_refused(
 
     ca_store.DbStore().load_or_create()
     monkeypatch.delenv(cluster.CLUSTER_KEY_FILE_ENV)
-    monkeypatch.setattr(ca_store, "_postgres", lambda: True)
+    monkeypatch.setattr(cluster, "postgres_configured", lambda: True)
     with pytest.raises(cluster.ClusterKeyMissing):
         ca_store.store_for(tmp_path / "ca")
 
@@ -1035,3 +1035,49 @@ def test_recording_an_issuance_twice_is_a_success(cluster_key):
     ca.record(issued, "node-1")
     ca.record(issued, "node-1")
     assert _rows(ca_store.IssuedCertificateRow) == 1
+
+
+def test_adoption_that_loses_a_race_reads_what_the_winner_wrote(
+    tmp_path, cluster_key, monkeypatch
+):
+    from sqlalchemy.exc import IntegrityError
+
+    from spark_pulse.agent import ca_store
+
+    original = ident.CertificateAuthority.load_or_create(tmp_path / "agent" / "ca")
+
+    def lost(*args, **kwargs):
+        # The other replica's adoption lands first.
+        raise IntegrityError("insert", {}, Exception("duplicate key"))
+
+    # Same CA won: already adopted.
+    winner = ca_store.DbStore(tmp_path / "agent" / "ca")
+    cert_pem, sealed = winner._seal_key(original)
+    from spark_pulse import db
+
+    with db.session_scope() as session:
+        session.add(ca_store.CaRow(name="ca", cert_pem=cert_pem, key_sealed=sealed))
+    monkeypatch.setattr(ca_store, "_adopt_once", lost)
+    assert ca_store.adopt_file_ca(tmp_path / "agent" / "ca") is False
+
+    # A different CA won: refused.
+    with db.session_scope() as session:
+        session.get(ca_store.CaRow, "ca").cert_pem = "someone else's"
+    with pytest.raises(ca_store.AdoptRefused):
+        ca_store.adopt_file_ca(tmp_path / "agent" / "ca")
+
+
+def test_a_key_others_can_read_is_warned_about(tmp_path, cluster_key, caplog):
+    import logging
+
+    from spark_pulse import cluster
+
+    cluster._warned.clear()
+    cluster_key.chmod(0o644)
+    assert "readable by its group or others" in cluster.key_permission_warning()
+    with caplog.at_level(logging.WARNING):
+        cluster.cluster_key()
+        cluster.cluster_key()
+    assert sum("readable by" in r.message for r in caplog.records) == 1
+    cluster_key.chmod(0o600)
+    assert cluster.key_permission_warning() is None

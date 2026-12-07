@@ -68,6 +68,16 @@ fn after_retry_refusal(first: anyhow::Error, refusal: anyhow::Error) -> anyhow::
     anyhow::anyhow!("{first:#}; a retry was then refused: {refusal:#}")
 }
 
+/// The control plane marked this `UNAVAILABLE` as one where it gave the token
+/// back (`x-spark-pulse-refunded`). An unmarked one, after the request went
+/// out, may have been acted on.
+fn is_refunded(status: &tonic::Status) -> bool {
+    status
+        .metadata()
+        .get("x-spark-pulse-refunded")
+        .is_some_and(|value| value == "1")
+}
+
 /// What a failed enrolment call means for the next step.
 #[derive(Debug, PartialEq, Eq)]
 enum Verdict {
@@ -75,7 +85,8 @@ enum Verdict {
     NextTarget,
     /// The server failed and refunded the token: again here once, then on.
     Refunded,
-    /// It may have been redeemed and issued: ask this target again, once.
+    /// It may have been redeemed and issued (including an unmarked
+    /// `UNAVAILABLE`): ask this target again, once, and never another.
     SameTarget,
     /// The control plane said no.
     Final,
@@ -85,9 +96,12 @@ fn classify(status: &tonic::Status) -> Verdict {
     use tonic::Code::{Cancelled, DeadlineExceeded, Unavailable, Unknown};
     if is_not_leader(status) {
         Verdict::NextTarget
-    } else if status.code() == Unavailable {
+    } else if status.code() == Unavailable && is_refunded(status) {
         Verdict::Refunded
-    } else if matches!(status.code(), DeadlineExceeded | Cancelled | Unknown) {
+    } else if matches!(
+        status.code(),
+        DeadlineExceeded | Cancelled | Unknown | Unavailable
+    ) {
         Verdict::SameTarget
     } else {
         Verdict::Final
@@ -318,8 +332,15 @@ mod tests {
     }
 
     #[test]
-    fn a_refunded_failure_is_unavailable_and_asked_again_here_first() {
-        assert_eq!(classify(&Status::unavailable("retry")), Verdict::Refunded);
+    fn a_refunded_failure_is_a_marked_unavailable_and_asked_again_here_first() {
+        let mut marked = Status::unavailable("retry");
+        marked
+            .metadata_mut()
+            .insert("x-spark-pulse-refunded", "1".parse().unwrap());
+        assert_eq!(classify(&marked), Verdict::Refunded);
+        // Unmarked, after the request went out: maybe acted on. Same target
+        // once, never another.
+        assert_eq!(classify(&Status::unavailable("?")), Verdict::SameTarget);
         // INTERNAL is not a refund: it is final.
         assert_eq!(classify(&Status::internal("x")), Verdict::Final);
     }

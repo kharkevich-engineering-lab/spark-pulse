@@ -245,10 +245,6 @@ class DbStore:
         )
 
 
-def _postgres() -> bool:
-    return db.database_url().lower().startswith(("postgresql", "postgres"))
-
-
 def store_for(directory: Path | str) -> CertificateStore:
     """The store for this process: the database in HA mode, files otherwise.
 
@@ -258,7 +254,7 @@ def store_for(directory: Path | str) -> CertificateStore:
     """
     if cluster.ha_mode():
         return DbStore(directory)
-    if _postgres():
+    if cluster.postgres_configured():
         with db.session_scope() as session:
             if session.get(CaRow, _CA_ROW) is not None:
                 raise cluster.ClusterKeyMissing(
@@ -282,6 +278,21 @@ def adopt_file_ca(directory: Path | str, *, key: bytes | None = None) -> bool:
     store = DbStore(directory, key=key)
     cert_pem, sealed = store._seal_key(authority)
     cluster_id = authority.cluster_id
+    try:
+        return _adopt_once(cert_pem, sealed, cluster_id)
+    except IntegrityError:
+        # Another replica adopted at the same moment: read what it wrote.
+        with db.session_scope() as session:
+            existing = session.get(CaRow, _CA_ROW)
+            if existing is not None and existing.cert_pem == cert_pem:
+                return False
+        raise AdoptRefused(
+            "the database already holds a different CA; adopting this one "
+            "would orphan the nodes enrolled under it"
+        ) from None
+
+
+def _adopt_once(cert_pem: str, sealed: str, cluster_id: str) -> bool:
     with db.session_scope() as session:
         if session.get(db.Meta, ADOPTED_KEY) is not None:
             return False

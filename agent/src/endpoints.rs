@@ -243,18 +243,26 @@ impl EndpointBook {
         // A server that advertises nothing (a single control plane, or an
         // older one) has said nothing about the others: keep what was learned
         // and only add the sender. One that lists replicas replaces it.
-        let incoming: Vec<String> = if advertised.is_empty() {
-            self.learned
-                .iter()
-                .cloned()
-                .chain(std::iter::once(from.to_string()))
-                .collect()
+        let learned = if advertised.is_empty() {
+            let mut kept = self.learned.clone();
+            let fresh = usable(from)
+                && !self.original.contains(&from.to_string())
+                && !kept.iter().any(|a| a == from);
+            if fresh {
+                // The sender goes in ahead of the cap: the oldest learned
+                // entry makes room.
+                kept.push(from.to_string());
+                while kept.len() > MAX_ENDPOINTS {
+                    kept.remove(0);
+                }
+            }
+            kept
         } else {
-            std::iter::once(from.to_string())
+            let incoming: Vec<String> = std::iter::once(from.to_string())
                 .chain(advertised.iter().cloned())
-                .collect()
+                .collect();
+            self.learn(incoming.iter())
         };
-        let learned = self.learn(incoming.iter());
         let changed = learned != self.learned;
         self.learned = learned;
         self.rebuild();
@@ -410,6 +418,18 @@ mod tests {
         let kept = EndpointBook::new(&s(&["a:1"]), s(&["b:1"]));
         assert_eq!(kept.attempt(), "b:1");
         assert_eq!(kept.order(), s(&["b:1", "a:1"]));
+    }
+
+    #[test]
+    fn the_sender_of_an_empty_welcome_evicts_the_oldest_learned_entry() {
+        let full: Vec<String> = (0..MAX_ENDPOINTS).map(|i| format!("h{i}:1")).collect();
+        let mut book = EndpointBook::new(&full, vec![]);
+        assert_eq!(book.learned().len(), MAX_ENDPOINTS);
+        assert!(book.welcomed("new:1", &[]));
+        assert_eq!(book.learned().len(), MAX_ENDPOINTS);
+        assert_eq!(book.learned().last().unwrap(), "new:1");
+        assert!(!book.learned().contains(&"h0:1".to_string()), "oldest left");
+        assert_eq!(book.attempt(), "new:1");
     }
 
     #[test]

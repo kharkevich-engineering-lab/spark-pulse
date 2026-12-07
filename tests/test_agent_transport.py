@@ -1184,6 +1184,9 @@ async def test_recording_does_not_sleep_after_the_last_attempt(monkeypatch):
             raise RuntimeError("down")
 
     class Context:
+        def set_trailing_metadata(self, metadata):
+            pass
+
         async def abort(self, code, details):
             raise grpc.RpcError()
 
@@ -1223,3 +1226,47 @@ async def test_a_ca_failure_on_enrol_refunds_the_token_with_unavailable(
         assert caught.value.code() is grpc.StatusCode.UNAVAILABLE
         issued = await stub.Enroll(pb.EnrollRequest(token=token, csr_pem=pair.csr_pem))
     assert issued.node_id == node_id
+
+
+async def test_a_refunded_failure_is_marked_in_the_trailing_metadata(
+    agent_server, monkeypatch
+):
+    from spark_pulse.agent.leadership import REFUNDED_METADATA
+
+    monkeypatch.setattr(
+        agent_server.ca,
+        "issue_node_certificate",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("signer down")),
+    )
+    token = agent_server.mint_token("spark-new")
+    creds = grpc.ssl_channel_credentials(
+        root_certificates=agent_server.trust_bundle_pem
+    )
+    async with grpc.aio.secure_channel(
+        agent_server.enrollment_target(), creds
+    ) as channel:
+        with pytest.raises(grpc.aio.AioRpcError) as caught:
+            await pb_grpc.EnrollmentStub(channel).Enroll(
+                pb.EnrollRequest(token=token, csr_pem=ident.build_csr().csr_pem)
+            )
+    assert caught.value.code() is grpc.StatusCode.UNAVAILABLE
+    assert dict(caught.value.trailing_metadata())[REFUNDED_METADATA] == "1"
+
+
+async def test_a_lease_that_cannot_answer_is_unavailable_not_a_verdict(
+    agent_server, join_agent, tmp_path
+):
+    node = await join_agent("spark-a", connect=False)
+
+    def broken():
+        raise RuntimeError("the lease row is unreadable")
+
+    standby = await _standby(agent_server, tmp_path, broken)
+    try:
+        node.endpoints = [standby.session_target()]
+        with pytest.raises(grpc.aio.AioRpcError) as caught:
+            await node.connect()
+        assert caught.value.code() is grpc.StatusCode.UNAVAILABLE
+        assert "leadership unknown" in caught.value.details()
+    finally:
+        await standby.stop(grace=0)
