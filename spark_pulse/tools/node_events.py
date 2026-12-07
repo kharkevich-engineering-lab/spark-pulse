@@ -198,6 +198,65 @@ class NodeEventRow(Base):
     recorded_at: Mapped[float] = mapped_column(Float, default=0.0, index=True)
 
 
+class ContainerRunRow(Base):
+    """Which run a container was created for, written when it is created.
+
+    The docker lifecycle learns each rank's container id at create; this keeps
+    it, so an event about a container that has since been removed (an
+    OOM-killed engine, a finished run) still links to its run. The live
+    container listing is only a fallback for containers made before this
+    existed or by something else. Keyed by the 12-character id the events and
+    ``docker ps`` use.
+    """
+
+    __tablename__ = "container_runs"
+
+    container_id: Mapped[str] = mapped_column(String(12), primary_key=True)
+    deployment_id: Mapped[str] = mapped_column(String(128), index=True)
+    recorded_at: Mapped[float] = mapped_column(Float, default=0.0, index=True)
+
+
+def note_container(container_id: str, deployment_id: str) -> None:
+    """Remember that this container belongs to this run. Never raises: a note
+    that cannot be written must not fail a deploy."""
+    short = (container_id or "")[:12]
+    if not short or not deployment_id:
+        return
+    try:
+        with session_scope() as db:
+            row = db.get(ContainerRunRow, short)
+            if row is None:
+                db.add(
+                    ContainerRunRow(
+                        container_id=short,
+                        deployment_id=deployment_id,
+                        recorded_at=_now(),
+                    )
+                )
+            else:
+                row.deployment_id = deployment_id
+                row.recorded_at = _now()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("could not note the run of container %s: %s", short, exc)
+
+
+def runs_of(container_ids: Any) -> dict[str, str]:
+    """Run id by 12-character container id, for the ones this control plane
+    created. Empty on any failure."""
+    wanted = {c[:12] for c in container_ids if c}
+    if not wanted:
+        return {}
+    try:
+        with session_scope() as db:
+            rows = db.execute(
+                select(ContainerRunRow).where(ContainerRunRow.container_id.in_(wanted))
+            ).scalars()
+            return {r.container_id: r.deployment_id for r in rows}
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("could not read container runs: %s", exc)
+        return {}
+
+
 class NodeEventCursor(Base):
     """Where each node's ring was last read to."""
 
@@ -447,6 +506,7 @@ def sweep(now: float | None = None) -> int:
             .scalars()
             .all()
         )
+        db.execute(delete(ContainerRunRow).where(ContainerRunRow.recorded_at < cutoff))
         if not doomed:
             return 0
         db.execute(delete(NodeEventRow).where(NodeEventRow.id.in_(doomed)))
@@ -478,6 +538,9 @@ def forget(node_id: str) -> int:
             )
             db.execute(delete(NodeEventMark).where(NodeEventMark.node_id == node_id))
             removed = int(result.rowcount or 0)
+    for key in [k for k in _negative if k[0] == node_id]:
+        _negative.pop(key, None)
+    _hung.pop(node_id, None)
     with _sampler_lock:
         sampler = _sampler
     if sampler is not None:
@@ -532,28 +595,53 @@ def frame_of(row: NodeEventRow) -> dict[str, Any]:
 #: The longest the read waits for a node to say which containers are ours.
 ATTRIBUTION_TIMEOUT_SECONDS = 2.0
 
-#: A container no run claimed is not asked about again for this long.
+#: A node that did not answer in time is not asked again for this long, so a
+#: node that hangs costs one timeout, not one per read, and cannot hold the
+#: pool.
+HUNG_NODE_BACKOFF_SECONDS = 30.0
+
+#: A container a *successful* listing did not claim is not asked about again
+#: for this long.
 NEGATIVE_TTL_SECONDS = 600.0
 
+#: Negative entries kept; expired ones are pruned first, then the oldest.
+NEGATIVE_MAX = 4096
+
 _negative: dict[tuple[str, str], float] = {}
+_hung: dict[str, float] = {}
 _attribution_pool = ThreadPoolExecutor(
     max_workers=4, thread_name_prefix="node-events-attribute"
 )
 
 
-def _ask_owners(owners_of: Any) -> dict[str, str] | None:
-    """``owners_of()`` within :data:`ATTRIBUTION_TIMEOUT_SECONDS`, else ``None``.
+def _remember_unclaimed(node_id: str, container: str, now: float) -> None:
+    _negative[(node_id, container)] = now + NEGATIVE_TTL_SECONDS
+    if len(_negative) > NEGATIVE_MAX:
+        for key in [k for k, until in _negative.items() if until <= now]:
+            del _negative[key]
+        while len(_negative) > NEGATIVE_MAX:
+            del _negative[min(_negative, key=_negative.get)]
 
-    The read is an HTTP request: a node that does not answer must cost it
-    seconds at most, never the node's own timeout.
+
+def _ask_owners(owners_of: Any, node_id: str, now: float) -> dict[str, str] | None:
+    """``owners_of()`` within :data:`ATTRIBUTION_TIMEOUT_SECONDS`.
+
+    ``None`` is "not known": the call raised, returned ``None``, timed out, or
+    the node is inside its hung backoff. Only a dict is a listing, and only a
+    listing may say a container is unclaimed. The read is an HTTP request: a
+    node that does not answer costs it seconds at most, once per backoff.
     """
+    if _hung.get(node_id, 0.0) > now:
+        return None
     future = _attribution_pool.submit(owners_of)
     try:
-        return future.result(timeout=ATTRIBUTION_TIMEOUT_SECONDS) or {}
+        listing = future.result(timeout=ATTRIBUTION_TIMEOUT_SECONDS)
     except Exception as exc:  # noqa: BLE001 — a timeout, or anything the node said
         future.cancel()
+        _hung[node_id] = now + HUNG_NODE_BACKOFF_SECONDS
         logger.debug("node events: could not attribute containers: %s", exc)
         return None
+    return listing if isinstance(listing, dict) else None
 
 
 def _attribute(
@@ -561,34 +649,38 @@ def _attribute(
 ) -> dict[int, str]:
     """Run id by row id for the frames whose container has not been resolved.
 
-    Resolved when read, not when stored: a container's run is known to this
-    control plane after the event (and the event can be older than the run
-    record). Called with no session open, because it asks the node. An answer
-    is kept on the row, in a scope of its own, so it survives the container
-    being removed; one that could not be found stays empty and is asked again.
+    Resolved when read: first from the note made when the container was created
+    (so a removed container still links), then, as a fallback, from the node's
+    live listing. Called with no session open, because the listing asks the
+    node. An answer is kept on the row, in a scope of its own; one that could
+    not be found stays empty and is asked again. A *failed* listing is not an
+    answer: only a successful one says a container is unclaimed.
     """
     now = _now()
-    pending = [
+    pending = [f for f in frames if f["container_id"] and not f["run_id"]]
+    if not pending:
+        return {}
+    known = runs_of(f["container_id"] for f in pending)
+    found = {
+        f["id"]: known[f["container_id"][:12]]
+        for f in pending
+        if known.get(f["container_id"][:12])
+    }
+    rest = [
         f
-        for f in frames
-        if f["container_id"]
-        and not f["run_id"]
+        for f in pending
+        if f["id"] not in found
         and _negative.get((node_id, f["container_id"][:12]), 0.0) <= now
     ]
-    if not pending or owners_of is None:
-        return {}
-    owners = _ask_owners(owners_of)
-    if owners is None:
-        return {}  # not known, so not remembered as unclaimed either
-    for f in pending:
-        cid = f["container_id"][:12]
-        if not owners.get(cid):
-            _negative[(node_id, cid)] = now + NEGATIVE_TTL_SECONDS
-    found = {
-        f["id"]: owners[f["container_id"][:12]]
-        for f in pending
-        if owners.get(f["container_id"][:12])
-    }
+    if rest and owners_of is not None:
+        owners = _ask_owners(owners_of, node_id, now)
+        if owners is not None:
+            for f in rest:
+                cid = f["container_id"][:12]
+                if owners.get(cid):
+                    found[f["id"]] = owners[cid]
+                else:
+                    _remember_unclaimed(node_id, cid, now)
     if found:
         try:
             with session_scope() as db:
@@ -851,17 +943,15 @@ class EventSampler:
             known = node_id in self._status
             status = self._status.get(node_id)
         if not known:
-            return {
-                "reachable": None,
-                "reason": REASON_NO_POLL,
-                "detail": "This node's ring has not been read yet.",
-            }
+            return {"reachable": None, "reason": REASON_NO_POLL, "detail": None}
         if status is None:
             return {"reachable": True, "reason": None, "detail": None}
+        # A reason is a code the page words in the operator's language; the
+        # only free text is what an unreachable node's error said.
         return {
             "reachable": status[0] != REASON_UNREACHABLE,
             "reason": status[0],
-            "detail": status[1] or None,
+            "detail": (status[1] or None) if status[0] == REASON_UNREACHABLE else None,
         }
 
 
@@ -881,16 +971,35 @@ def _status_of(exc: BaseException) -> tuple[str, str]:
     return (REASON_UNREACHABLE, text[:200])
 
 
+def live_owners(service: Any) -> dict[str, str]:
+    """Container id (12 characters) -> run id from the node's managed
+    containers. **Raises when the listing fails**: an empty dict is a listing
+    that found nothing, which is a different thing from not knowing."""
+    out: dict[str, str] = {}
+    for container in service.list_managed_containers() or []:
+        labels = getattr(container, "labels", {}) or {}
+        run = str(labels.get(tools.node_stats.DEPLOYMENT_LABEL, ""))
+        if run:
+            out[str(getattr(container, "id", ""))[:12]] = run
+    return out
+
+
 def _owners_for(service: Any, answer: Any) -> dict[str, str]:
-    """Container id -> run id, asked of the node only when an event names one."""
-    if not any(e.event.container_id for e in answer.events):
+    """Container id -> run id at ingest, for events that name a container.
+
+    The notes made at create first, then the live listing; a listing that
+    fails gives nothing, and nothing is stored for what it could not say."""
+    named = {e.event.container_id[:12] for e in answer.events if e.event.container_id}
+    if not named:
         return {}
-    try:
-        owners = tools.node_stats._owners(service)
-    except Exception as exc:  # noqa: BLE001 — attribution is a nicety
-        logger.debug("node events: could not attribute containers: %s", exc)
-        return {}
-    return {cid: info.get("deployment", "") for cid, info in owners.items()}
+    found = runs_of(named)
+    if named - set(found):
+        try:
+            for cid, run in live_owners(service).items():
+                found.setdefault(cid, run)
+        except Exception as exc:  # noqa: BLE001 — attribution is a nicety
+            logger.debug("node events: could not attribute containers: %s", exc)
+    return found
 
 
 # ── Module singleton ─────────────────────────────────────────────────────────
@@ -934,10 +1043,7 @@ def snapshot(
 
     def owners_of() -> dict[str, str]:
         service = tools.node_stats._services()(tools.node_stats._node_for(node))
-        return {
-            cid: info.get("deployment", "")
-            for cid, info in tools.node_stats._owners(service).items()
-        }
+        return live_owners(service)
 
     status = get_sampler().status(node_id)
     # A node known to be unreachable is not asked anything for the sake of a

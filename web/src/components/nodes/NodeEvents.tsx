@@ -245,9 +245,11 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
           {t("nodeEvents.storeFailed")}
         </p>
       )}
-      {win.reachable !== false && !failed && (notRead || win.detail) && (
+      {win.reachable !== false && !failed && notRead && (
         <p data-testid="node-events-note" className="text-[12.5px] text-muted">
-          {win.detail ?? t("nodeEvents.notRead")}
+          {win.reason === "agent_old"
+            ? t("nodeEvents.agentOld")
+            : t("nodeEvents.notRead")}
         </p>
       )}
       {(win.reachable !== false || events.length > 0) &&

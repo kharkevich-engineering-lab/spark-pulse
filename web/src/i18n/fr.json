@@ -439,7 +439,8 @@
     "gap_agent_restart": "Des événements ont peut-être été manqués ici : l'agent du nœud a redémarré.",
     "older": "Afficher les plus anciens",
     "storeFailed": "Le nœud a répondu mais ses événements n'ont pas pu être enregistrés. Ils sont redemandés à la prochaine interrogation.",
-    "notRead": "Les événements de ce nœud n'ont pas encore été lus."
+    "notRead": "Les événements de ce nœud n'ont pas encore été lus.",
+    "agentOld": "L'agent de ce nœud est trop ancien pour signaler les événements de l'hôte ; mettez-le à jour."
   },
   "customFiles": {
     "files": "Fichiers",

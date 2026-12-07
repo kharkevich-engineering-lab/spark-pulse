@@ -351,6 +351,31 @@ describe("NodeEvents", () => {
   });
 });
 
+describe("reason codes", () => {
+  it("words a reason in the operator's language and ignores server text for it", async () => {
+    vi.mocked(fetchNodeEvents).mockResolvedValue(
+      win([], { reason: "agent_old", detail: "SERVER WORDS" }),
+    );
+    renderList();
+    expect(await screen.findByTestId("node-events-note")).toHaveTextContent(
+      "This node's agent is too old to report host events; update it.",
+    );
+    expect(screen.queryByText("SERVER WORDS")).not.toBeInTheDocument();
+  });
+
+  it("shows the error text only for a node that could not be reached", async () => {
+    vi.mocked(fetchNodeEvents).mockResolvedValue(
+      win([], {
+        reachable: false,
+        reason: "unreachable",
+        detail: "connection refused",
+      }),
+    );
+    renderList();
+    expect(await screen.findByText("connection refused")).toBeInTheDocument();
+  });
+});
+
 describe("not read", () => {
   it("does not say there is nothing for a node that was never read", async () => {
     vi.mocked(fetchNodeEvents).mockResolvedValue(

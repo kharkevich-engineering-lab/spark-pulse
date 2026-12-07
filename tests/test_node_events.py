@@ -39,6 +39,8 @@ def _fresh():
     node_events.stop_sampler()
     node_events._last_sweep = 0.0
     node_events._forgotten.clear()
+    node_events._negative.clear()
+    node_events._hung.clear()
     yield
     node_events.stop_sampler()
 
@@ -759,7 +761,8 @@ def test_an_agent_too_old_to_report_is_not_an_empty_timeline():
     sampler = node_events.EventSampler()
     sampler.poll_node("n1", object(), lambda _n: Old())
     status = sampler.status("n1")
-    assert status["reason"] == "agent_old" and status["detail"]
+    # A reason is a code the page words itself; no free text for it.
+    assert status["reason"] == "agent_old" and status["detail"] is None
     assert status["reachable"] is not True or status["reason"] == "agent_old"
 
 
@@ -921,3 +924,106 @@ def test_ids_are_never_reused_after_the_newest_rows_are_deleted():
 def test_the_table_asks_sqlite_for_ids_that_never_restart():
     table = node_events.NodeEventRow.__table__
     assert table.dialect_options["sqlite"]["autoincrement"] is True
+
+
+# ── Sixth review ─────────────────────────────────────────────────────────────
+
+
+def test_reasons_are_codes_and_only_an_unreachable_node_has_free_text():
+    sampler = node_events.EventSampler()
+    assert sampler.status("n1") == {
+        "reachable": None,
+        "reason": "no_poll",
+        "detail": None,
+    }
+    sampler._set_status("n1", ("store_failed", "words"))
+    assert sampler.status("n1")["detail"] is None
+    sampler._set_status("n1", ("unreachable", "connection refused"))
+    assert sampler.status("n1")["detail"] == "connection refused"
+
+
+def test_a_failed_listing_is_not_unclaimed():
+    node_events._negative.clear()
+    node_events._hung.clear()
+    _oom_row()
+
+    def fails():
+        raise RuntimeError("docker is down")
+
+    def returns_none():
+        return None
+
+    for owners in (fails, returns_none):
+        shown = node_events.history("n1", owners_of=owners)
+        assert shown["events"][0]["run_id"] == ""
+        assert not node_events._negative, "nothing was remembered as unclaimed"
+        node_events._hung.clear()
+    # A listing that worked and found nothing is an answer.
+    node_events.history("n1", owners_of=lambda: {})
+    assert node_events._negative
+
+
+def test_the_run_a_container_was_created_for_is_known_after_it_is_gone():
+    node_events._negative.clear()
+    node_events.note_container("abcdef123456789", "run-7")
+    _oom_row()
+    # No listing at all (the container is removed, the node unreachable).
+    shown = node_events.history("n1", owners_of=None)
+    assert shown["events"][0]["run_id"] == "run-7"
+    assert node_events.runs_of(["abcdef123456ffff"]) == {"abcdef123456": "run-7"}
+
+
+def test_ingest_uses_the_note_before_the_listing():
+    node_events.note_container("abcdef123456", "run-8")
+    answer = _answer([(1, "mem.oom_kill")], 1)
+    answer.events[0].event.container_id = "abcdef123456789"
+
+    class Service:
+        def list_managed_containers(self):
+            raise RuntimeError("down")
+
+    owners = node_events._owners_for(Service(), answer)
+    assert owners == {"abcdef123456": "run-8"}
+
+
+def test_a_failed_listing_at_ingest_stores_no_run():
+    answer = _answer([(1, "mem.oom_kill")], 1)
+    answer.events[0].event.container_id = "abcdef123456789"
+
+    class Service:
+        def list_managed_containers(self):
+            raise RuntimeError("down")
+
+    assert node_events._owners_for(Service(), answer) == {}
+
+
+def test_the_negative_cache_is_bounded_and_forgotten_with_the_node(monkeypatch):
+    node_events._negative.clear()
+    monkeypatch.setattr(node_events, "NEGATIVE_MAX", 3)
+    for i in range(6):
+        node_events._remember_unclaimed("n1", f"c{i}", 100.0 + i)
+    assert len(node_events._negative) == 3
+    node_events._remember_unclaimed("n2", "x", 200.0)
+    node_events.forget("n1")
+    assert all(k[0] != "n1" for k in node_events._negative)
+
+
+def test_a_node_that_hung_is_not_asked_again_until_its_backoff_ends(monkeypatch):
+    import threading
+
+    monkeypatch.setattr(node_events, "ATTRIBUTION_TIMEOUT_SECONDS", 0.1)
+    node_events._negative.clear()
+    node_events._hung.clear()
+    _oom_row()
+    release = threading.Event()
+    calls = {"n": 0}
+
+    def hangs():
+        calls["n"] += 1
+        release.wait(3)
+        return {}
+
+    node_events.history("n1", owners_of=hangs)
+    node_events.history("n1", owners_of=hangs)
+    release.set()
+    assert calls["n"] == 1, "the second read did not wait on the same node again"

@@ -229,8 +229,14 @@ impl Hub {
     /// Pull what every source has, then answer from the ring. Blocking: a
     /// source talks to a socket.
     pub fn poll(&self, request: &GetHostEvents) -> HostEvents {
-        for source in self.sources.lock().unwrap().iter_mut() {
-            self.ring.push(source.name(), source.poll());
+        // One caller polls the sources; a concurrent one is answered from the
+        // ring as it stands rather than waiting on, or repeating, the poll.
+        // Polling is what mutates a source's cursor, so two at once would read
+        // the same page twice and push it twice.
+        if let Ok(mut sources) = self.sources.try_lock() {
+            for source in sources.iter_mut() {
+                self.ring.push(source.name(), source.poll());
+            }
         }
         self.ring.read(request)
     }
@@ -845,5 +851,43 @@ mod tests {
         assert!(source.gap_once(5, 1, REASON_SOURCE_RESTART).is_some());
         assert!(source.gap_once(5, 1, REASON_SOURCE_RESTART).is_none());
         assert!(source.gap_once(5, 1, REASON_OVERFLOW).is_some());
+    }
+
+    #[test]
+    fn a_concurrent_caller_is_answered_from_the_ring_without_polling() {
+        let polled = Arc::new(Mutex::new(0usize));
+        struct Slow(Arc<Mutex<usize>>, std::sync::mpsc::Receiver<()>);
+        impl Source for Slow {
+            fn name(&self) -> &'static str {
+                "slow"
+            }
+            fn poll(&mut self) -> Batch {
+                *self.0.lock().unwrap() += 1;
+                // Held until the test lets go, with the source lock taken.
+                let _ = self.1.recv();
+                batch(&["a"])
+            }
+        }
+        let (release, wait) = std::sync::mpsc::channel();
+        let hub = Arc::new(Hub::with_sources(
+            Ring::with_epoch(10, 7),
+            vec![Box::new(Slow(polled.clone(), wait))],
+        ));
+        let first = {
+            let hub = hub.clone();
+            std::thread::spawn(move || hub.poll(&ask(0, 7)))
+        };
+        // Wait until the first caller is inside the source.
+        while *polled.lock().unwrap() == 0 {
+            std::thread::yield_now();
+        }
+        let second = hub.poll(&ask(0, 7));
+        assert!(
+            second.events.is_empty(),
+            "answered from the ring as it stands"
+        );
+        assert_eq!(*polled.lock().unwrap(), 1, "it did not poll");
+        release.send(()).unwrap();
+        assert_eq!(first.join().unwrap().events.len(), 1);
     }
 }

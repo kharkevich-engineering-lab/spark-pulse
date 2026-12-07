@@ -119,14 +119,16 @@ fn helper_running(paths: &Paths) -> bool {
 /// What the helper's `WriteKernelKnobs` came to.
 enum ViaHelper {
     Written(hp::KnobsWritten),
-    /// The unit answered and said no. Not a reason to try another path: the
-    /// helper is the authority when it is running.
-    Said(String),
+    /// The unit refused on policy (`REFUSED`): final. The helper is the
+    /// authority on who may write, so sudo is not tried behind its back.
+    Refused(String),
     /// The unit took the request and went quiet: the write may have happened,
     /// so nothing is claimed either way.
     Silent(String),
-    /// The unit could not be reached: nothing was done, so sudo may be tried.
-    Unavailable,
+    /// The helper could not do the write (unreachable, an action or protocol it
+    /// does not know, a failure that is not a refusal, or it wrote nothing):
+    /// nothing was done, so sudo may be tried. The words travel with it.
+    Unavailable(String),
 }
 
 impl ViaHelper {
@@ -136,7 +138,7 @@ impl ViaHelper {
         if error.kind == helper::TIMEOUT {
             ViaHelper::Silent(format!("helper: {}", error.message))
         } else {
-            ViaHelper::Unavailable
+            ViaHelper::Unavailable(format!("helper: {}", error.message))
         }
     }
 }
@@ -168,8 +170,14 @@ fn write_via_helper(paths: &Paths, drop_caches: u32, compact_memory: bool) -> Vi
         Ok(hp::HelperReply {
             outcome: Some(hp::helper_reply::Outcome::Failure(failure)),
             ..
-        }) => ViaHelper::Said(format!("helper refused: {}", failure.detail)),
-        _ => ViaHelper::Said("helper: an answer this agent does not understand".to_string()),
+        }) if failure.kind == hp::FailureKind::Refused as i32 => {
+            ViaHelper::Refused(format!("helper refused: {}", failure.detail))
+        }
+        Ok(hp::HelperReply {
+            outcome: Some(hp::helper_reply::Outcome::Failure(failure)),
+            ..
+        }) => ViaHelper::Unavailable(format!("helper: {}", failure.detail)),
+        _ => ViaHelper::Unavailable("helper: an answer this agent does not understand".into()),
     }
 }
 
@@ -192,6 +200,7 @@ fn compact_with(
     unsafe { libc::sync() };
 
     let want_compaction = !request.skip_compaction;
+    let mut helper_note: Option<String> = None;
     if (request.drop_caches || want_compaction) && helper_running(paths) {
         match write_via_helper(
             paths,
@@ -199,39 +208,37 @@ fn compact_with(
             want_compaction,
         ) {
             ViaHelper::Written(written) => {
-                let mut notes = Vec::new();
-                if request.drop_caches && !written.drop_caches_written {
-                    notes.push("drop_caches: the helper did not write it");
-                }
-                if want_compaction && !written.compact_memory_written {
-                    notes.push("compact_memory: the helper did not write it");
-                }
                 let dropped = request.drop_caches && written.drop_caches_written;
                 let compacted = want_compaction && written.compact_memory_written;
-                return MemoryCompaction {
-                    before,
-                    after: read_buddy(),
-                    dropped_caches: dropped,
-                    compacted,
-                    detail: notes.join("; "),
-                    // What actually wrote: nothing written is `none`.
-                    via: if dropped || compacted {
-                        VIA_HELPER
-                    } else {
-                        VIA_NONE
+                if dropped || compacted {
+                    let mut notes = Vec::new();
+                    if request.drop_caches && !written.drop_caches_written {
+                        notes.push("drop_caches: the helper did not write it");
                     }
-                    .to_string(),
-                };
+                    if want_compaction && !written.compact_memory_written {
+                        notes.push("compact_memory: the helper did not write it");
+                    }
+                    return MemoryCompaction {
+                        before,
+                        after: read_buddy(),
+                        dropped_caches: dropped,
+                        compacted,
+                        detail: notes.join("; "),
+                        via: VIA_HELPER.to_string(),
+                    };
+                }
+                // It answered and wrote nothing: it could not do the write,
+                // which is not a refusal, so sudo is tried.
+                helper_note = Some("helper: it did not write either knob".to_string());
             }
-            ViaHelper::Said(detail) => {
+            ViaHelper::Refused(detail) => {
                 return MemoryCompaction {
                     before,
                     after: read_buddy(),
                     dropped_caches: false,
                     compacted: false,
                     detail,
-                    // It answered no, or went quiet: nothing is known to have
-                    // been written, and the detail says why.
+                    // An explicit refusal: nothing was written, and it is final.
                     via: VIA_NONE.to_string(),
                 };
             }
@@ -245,11 +252,21 @@ fn compact_with(
                     via: VIA_UNKNOWN.to_string(),
                 };
             }
-            // Raced to stopped between the Hello and the request.
-            ViaHelper::Unavailable => {}
+            ViaHelper::Unavailable(why) => helper_note = Some(why),
         }
     }
-    compact_via_sudo(request, before, sudo_write)
+    let mut result = compact_via_sudo(request, before, sudo_write);
+    // When sudo wrote nothing either, the helper's reason is part of why.
+    if let Some(why) = helper_note {
+        if result.via == VIA_NONE {
+            result.detail = if result.detail.is_empty() {
+                why
+            } else {
+                format!("{why}; {}", result.detail)
+            };
+        }
+    }
+    result
 }
 
 fn compact_via_sudo(
@@ -349,6 +366,10 @@ mod tests {
         Mislabelled,
         /// Answers `KnobsWritten` with neither knob written.
         Nothing,
+        /// A `Hello`, then an UNSUPPORTED failure for the write.
+        Unsupported,
+        /// A `Hello`, then hangs up on the write: the helper went away.
+        Closing,
     }
 
     fn unit_for(socket: &std::path::Path, behaviour: Unit) -> Arc<Mutex<Vec<(u32, bool)>>> {
@@ -386,6 +407,11 @@ mod tests {
                                 kind: hp::FailureKind::Refused as i32,
                                 detail: "not for this user".into(),
                             }),
+                            Unit::Unsupported => hp::helper_reply::Outcome::Failure(hp::Failure {
+                                kind: hp::FailureKind::Unsupported as i32,
+                                detail: "no such action".into(),
+                            }),
+                            Unit::Closing => continue,
                             Unit::Nothing => hp::helper_reply::Outcome::Knobs(hp::KnobsWritten {
                                 drop_caches_written: false,
                                 compact_memory_written: false,
@@ -529,10 +555,39 @@ mod tests {
     fn a_helper_that_wrote_nothing_is_none_not_helper() {
         let (_dir, paths) = scratch();
         let writes = unit_for(&paths.actions, Unit::Nothing);
-        let result = compact_with(&asked(true, false), &paths, &|_, _| Write::Done);
+        let result = compact_with(&asked(true, false), &paths, &|_, _| {
+            Write::Failed("Read-only file system".into())
+        });
         assert_eq!(result.via, VIA_NONE);
         assert!(!writes.lock().unwrap().is_empty());
-        assert!(result.detail.contains("did not write"));
+        assert!(result.detail.contains("did not write"), "{}", result.detail);
+        assert!(result.detail.contains("Read-only"), "{}", result.detail);
+    }
+
+    #[test]
+    fn a_helper_that_wrote_nothing_falls_back_to_a_working_sudo_rule() {
+        let (_dir, paths) = scratch();
+        unit_for(&paths.actions, Unit::Nothing);
+        let result = compact_with(&asked(true, false), &paths, &|_, _| Write::Done);
+        assert_eq!(result.via, VIA_SUDO);
+        assert!(result.dropped_caches && result.compacted);
+    }
+
+    #[test]
+    fn a_helper_that_went_away_mid_request_falls_back_to_sudo() {
+        let (_dir, paths) = scratch();
+        unit_for(&paths.actions, Unit::Closing);
+        let result = compact_with(&asked(true, false), &paths, &|_, _| Write::Done);
+        assert_eq!(result.via, VIA_SUDO, "{}", result.detail);
+        assert!(result.dropped_caches && result.compacted);
+    }
+
+    #[test]
+    fn a_helper_that_does_not_know_the_action_falls_back_to_sudo() {
+        let (_dir, paths) = scratch();
+        unit_for(&paths.actions, Unit::Unsupported);
+        let result = compact_with(&asked(true, false), &paths, &|_, _| Write::Done);
+        assert_eq!(result.via, VIA_SUDO);
     }
 
     #[test]
@@ -555,7 +610,7 @@ mod tests {
         let refused = super::super::OpError::new(helper::UNAVAILABLE, "ABSENT: no socket");
         assert!(matches!(
             ViaHelper::from_error(&refused),
-            ViaHelper::Unavailable
+            ViaHelper::Unavailable(_)
         ));
     }
 }
