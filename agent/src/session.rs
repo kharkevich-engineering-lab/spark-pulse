@@ -780,6 +780,15 @@ mod tests {
     }
 
     #[test]
+    fn an_added_certificate_does_not_change_the_cluster_id() {
+        const BUNDLE: &str = include_str!("../../tests/fixtures/cluster_ca_bundle.pem");
+        assert_eq!(
+            crate::identity::cluster_id_of(BUNDLE.as_bytes()).unwrap(),
+            ca_id()
+        );
+    }
+
+    #[test]
     fn rust_and_python_derive_the_same_cluster_id_from_the_same_ca() {
         assert_eq!(
             crate::identity::cluster_id_of(CA_PEM.as_bytes()).unwrap(),

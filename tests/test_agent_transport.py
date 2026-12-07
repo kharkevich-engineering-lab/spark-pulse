@@ -781,7 +781,7 @@ def test_the_floor_lifts_the_next_term_and_the_cap_refuses():
 async def test_a_term_that_cannot_be_written_asks_the_node_to_retry(
     agent_server, join_agent, monkeypatch
 ):
-    def broken(floor=0):
+    def broken(floor=0, base=0):
         raise RuntimeError("the database is gone")
 
     monkeypatch.setattr(control_state, "next_term", broken)
@@ -810,3 +810,58 @@ def test_a_damaged_term_is_logged_at_a_throttled_rate(caplog, monkeypatch):
             with pytest.raises(control_state.TermCorrupt):
                 control_state._parse("nonsense")
     assert caplog.text.count("not a term") == 1
+
+
+def test_an_added_certificate_does_not_change_the_cluster_id():
+    from pathlib import Path
+
+    fixtures = Path(__file__).parent / "fixtures"
+    bundle = (fixtures / "cluster_ca_bundle.pem").read_bytes()
+    assert len(bundle.split(b"BEGIN CERTIFICATE")) == 3, "a two-certificate bundle"
+    expected = (fixtures / "cluster_ca.id").read_text().strip()
+    assert ident.cluster_id_of(bundle) == expected
+
+
+def test_a_hub_for_another_cluster_is_refused_by_the_server(tmp_path):
+    from spark_pulse.agent.hub import AgentHub
+    from spark_pulse.agent.server import ControlPlaneServer
+
+    with pytest.raises(ValueError) as refused:
+        ControlPlaneServer(
+            directory=tmp_path, hub=AgentHub(cluster_id="elsewhere", epoch=1)
+        )
+    assert "elsewhere" in str(refused.value)
+
+
+def test_the_cap_is_measured_from_the_term_the_hub_holds():
+    from spark_pulse.agent.hub import AgentHub
+
+    hub = AgentHub(cluster_id="t", epoch=control_state.MAX_TERM_JUMP * 3)
+    # Stored term is 0; relative to it this floor is over the cap, but relative
+    # to the held term it is a small step.
+    raised = hub.raise_term(hub.epoch + 5, "n1")
+    assert raised == control_state.MAX_TERM_JUMP * 3 + 6
+
+
+async def test_a_successful_raise_clears_the_write_failure(agent_server, join_agent):
+    hub = agent_server.hub
+    node = await join_agent("recovers", known_epoch=hub.epoch + 2, connect=False)
+    hub.term_write_failures.add(node.node_id)
+    await node.connect()
+    assert node.node_id not in hub.term_write_failures
+
+
+async def test_a_damaged_term_disables_the_agent_layer_but_the_app_starts(
+    monkeypatch,
+):
+    from fastapi.testclient import TestClient
+
+    from spark_pulse import db
+    from spark_pulse.app import create_app
+
+    with db.session_scope() as session:
+        session.add(db.Meta(key=control_state.TERM_KEY, value="garbage"))
+    with TestClient(create_app()) as client:
+        body = client.get("/api/config").json()
+    assert body["agent_layer"]["available"] is False
+    assert "control.term" in body["agent_layer"]["error"]

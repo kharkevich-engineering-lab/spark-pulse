@@ -314,6 +314,7 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
             certified, agent_version=hello.agent_version, facts=hello.facts
         )
         self.hub.attach(connection)
+        self.hub.term_write_failures.discard(certified)
         self.hub.epoch_refusals.discard(certified)
         logger.info("agent %s connected", certified)
         reader = asyncio.create_task(

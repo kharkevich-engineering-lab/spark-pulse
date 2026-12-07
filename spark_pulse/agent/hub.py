@@ -272,9 +272,10 @@ class AgentHub:
                     f"node {node_id} has already raised this control plane's "
                     "term once since it started"
                 )
-            self.epoch = control_state.next_term(floor)
+            self.epoch = control_state.next_term(floor, base=self.epoch)
             if node_id:
                 self._term_raisers.add(node_id)
+                self.term_write_failures.discard(node_id)
             return self.epoch
 
     # ── Membership ───────────────────────────────────────────────────────

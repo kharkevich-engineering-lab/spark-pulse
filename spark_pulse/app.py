@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from spark_pulse.agent import runtime as agent_runtime
+from spark_pulse.agent.control_state import TermCorrupt
 from spark_pulse.config import config, assert_safe_startup
 from spark_pulse.engines import get_registry
 from spark_pulse.routers import (
@@ -219,6 +220,19 @@ async def lifespan(app: FastAPI):
             "Agent transport listening on "
             f"{app.state.control_plane.server.session_port}; control node is "
             + (f"{control_id[:8]}" if control_id else "not running an agent here")
+        )
+    except TermCorrupt as e:
+        # The app still comes up, with the agent layer disabled: the operator
+        # sees why in /api/config and the log, and can repair the row.
+        app.state.control_plane = None
+        app.state.agent_layer_error = (
+            f"{e}. Repair the control.term row in the meta table, or run "
+            "`spark-pulse-agent --reset-epoch` on the nodes, then restart."
+        )
+        import logging
+
+        logging.getLogger(__name__).error(
+            "agent layer disabled: %s", app.state.agent_layer_error
         )
     except Exception as e:
         app.state.control_plane = None

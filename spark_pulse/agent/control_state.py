@@ -105,11 +105,12 @@ def check_floor(floor: int, current: int) -> None:
         )
 
 
-def next_term(floor: int = 0) -> int:
+def next_term(floor: int = 0, base: int = 0) -> int:
     """Advance and return the term: ``max(stored, floor) + 1``, atomically.
 
     Strictly greater than anything this database has handed out, and than the
-    floor. Raises :class:`TermFloorRefused` when the floor is above the cap.
+    floor. ``base`` is a term the caller already holds: the cap on one jump is
+    measured from the larger of it and the stored one. Raises :class:`TermFloorRefused` when the floor is above the cap.
     """
     last: Exception | None = None
     for attempt in range(_ATTEMPTS):
@@ -117,7 +118,7 @@ def next_term(floor: int = 0) -> int:
             with db.session_scope() as session:
                 row = session.get(db.Meta, TERM_KEY)
                 stored = _parse(row.value) if row is not None else 0
-                check_floor(floor, stored)
+                check_floor(floor, max(stored, base))
                 new = max(stored, floor) + 1
                 if new > _U64_MAX:
                     raise TermFloorRefused("the term would overflow a u64")

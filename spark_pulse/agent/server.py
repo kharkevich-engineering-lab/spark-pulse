@@ -76,6 +76,12 @@ class ControlPlaneServer:
         # the persisted term, which is blocking I/O, so a caller on the event
         # loop builds it with ``asyncio.to_thread``.
         self.hub = hub
+        expected = ident.cluster_id_of(self.ca.trust_bundle_pem)
+        if hub.cluster_id != expected:
+            raise ValueError(
+                f"the hub's cluster id {hub.cluster_id!r} is not the CA's "
+                f"{expected!r}; build the hub with ca.cluster_id"
+            )
         self.host = host
         self._session_port = session_port
         self._enrollment_port = enrollment_port

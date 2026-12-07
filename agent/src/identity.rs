@@ -93,26 +93,19 @@ pub fn spki_pin(bundle_pem: &[u8]) -> Result<String> {
     Ok(B64.encode(digest.finalize()))
 }
 
-/// The cluster's id: the first 16 bytes of the SHA-256 over the sorted SPKI DER
-/// of every certificate in the bundle, formatted as a UUID. **Must equal
+/// The cluster's id: the first 16 bytes of the SHA-256 over the SPKI DER of
+/// the **first** certificate in the bundle (the CA the control plane signs
+/// with), formatted as a UUID; the rest of a bundle does not change it. **Must equal
 /// `spark_pulse.agent.identity.cluster_id_of`**; a test holds both to the same
 /// fixture.
 pub fn cluster_id_of(bundle_pem: &[u8]) -> Result<String> {
-    let mut spkis: Vec<Vec<u8>> = Vec::new();
-    for der in certificates_in(bundle_pem)? {
-        let (_, cert) = x509_parser::parse_x509_certificate(&der)
-            .map_err(|e| anyhow::anyhow!("parsing a certificate in the trust bundle: {e}"))?;
-        spkis.push(cert.tbs_certificate.subject_pki.raw.to_vec());
-    }
-    if spkis.is_empty() {
+    let certs = certificates_in(bundle_pem)?;
+    let Some(der) = certs.first() else {
         bail!("trust bundle contains no certificates");
-    }
-    spkis.sort();
-    let mut digest = Sha256::new();
-    for spki in &spkis {
-        digest.update(spki);
-    }
-    let bytes = digest.finalize();
+    };
+    let (_, cert) = x509_parser::parse_x509_certificate(der)
+        .map_err(|e| anyhow::anyhow!("parsing a certificate in the trust bundle: {e}"))?;
+    let bytes = Sha256::digest(cert.tbs_certificate.subject_pki.raw);
     let hex: String = bytes[..16].iter().map(|b| format!("{b:02x}")).collect();
     Ok(format!(
         "{}-{}-{}-{}-{}",
