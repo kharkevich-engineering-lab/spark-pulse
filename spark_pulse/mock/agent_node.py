@@ -233,7 +233,9 @@ class AgentStub:
 
     async def connect(self, timeout: float = 10.0) -> AgentStub:
         """Open the session and wait for the Welcome."""
-        # A refused session can be dialled again; the epoch mark is kept.
+        # A refused session can be dialled again; the epoch mark is kept. The
+        # previous channel and reader are closed first, so nothing is leaked.
+        await self.close()
         self._error = None
         self._ended.clear()
         self._connected.clear()

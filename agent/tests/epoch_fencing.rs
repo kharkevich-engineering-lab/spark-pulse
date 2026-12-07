@@ -1,7 +1,7 @@
 //! The fencing epoch survives a restart, and nothing older than it is obeyed.
 
 use spark_pulse_agent::executor::{CommandContext, Executor, EPOCH_PERSIST, STALE_EPOCH};
-use spark_pulse_agent::identity::{clear_epoch, load_epoch, store_epoch};
+use spark_pulse_agent::identity::{clear_epoch, load_epoch, reset_epoch, store_epoch};
 use spark_pulse_agent::proto::{command, command_result, Command, GetFacts};
 
 fn command_at(epoch: u64) -> Command {
@@ -143,7 +143,7 @@ fn clearing_takes_overlapping_staging_files_too() {
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
-    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(left, vec!["epoch.lock".to_string()]);
 }
 
 #[test]
@@ -155,21 +155,8 @@ fn a_value_not_above_the_stored_one_is_never_written() {
     assert_eq!(load_epoch(dir.path()).unwrap(), 5);
 }
 
-#[tokio::test]
-async fn reloading_takes_the_files_value_even_when_lower() {
-    let dir = tempfile::tempdir().unwrap();
-    let executor = Executor::connect()
-        .await
-        .with_epoch_dir(dir.path())
-        .unwrap();
-    executor.note_epoch(4).await.unwrap();
-    clear_epoch(dir.path()).unwrap();
-    executor.reload_epoch().await;
-    assert_eq!(executor.epoch(), 0);
-}
-
 #[test]
-fn the_lock_file_is_private_and_cleared_with_the_epoch() {
+fn the_lock_file_is_private_and_never_unlinked() {
     let dir = tempfile::tempdir().unwrap();
     store_epoch(dir.path(), 2).unwrap();
     #[cfg(unix)]
@@ -182,5 +169,43 @@ fn the_lock_file_is_private_and_cleared_with_the_epoch() {
         assert_eq!(mode & 0o777, 0o600);
     }
     clear_epoch(dir.path()).unwrap();
-    assert!(!dir.path().join("epoch.lock").exists());
+    assert!(dir.path().join("epoch.lock").exists());
+}
+
+#[tokio::test]
+async fn only_a_reset_marker_lets_the_mark_go_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let executor = Executor::connect()
+        .await
+        .with_epoch_dir(dir.path())
+        .unwrap();
+    executor.note_epoch(4).await.unwrap();
+
+    // The file vanishes with no marker: damage. The mark stays and is written back.
+    std::fs::remove_file(dir.path().join("epoch")).unwrap();
+    executor.reload_epoch().await;
+    assert_eq!(executor.epoch(), 4);
+    assert_eq!(load_epoch(dir.path()).unwrap(), 4);
+
+    // `--reset-epoch` leaves the marker, and then it goes down, once.
+    reset_epoch(dir.path()).unwrap();
+    assert!(dir.path().join("epoch.reset").exists());
+    executor.reload_epoch().await;
+    assert_eq!(executor.epoch(), 0);
+    assert!(!dir.path().join("epoch.reset").exists());
+}
+
+#[test]
+fn only_an_unparseable_file_is_a_corruption() {
+    use spark_pulse_agent::identity::EpochFileCorrupt;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("epoch"), "x").unwrap();
+    let error = load_epoch(dir.path()).unwrap_err();
+    assert!(error.downcast_ref::<EpochFileCorrupt>().is_some());
+
+    // A directory where the file should be is an I/O error, not corruption.
+    let other = tempfile::tempdir().unwrap();
+    std::fs::create_dir(other.path().join("epoch")).unwrap();
+    let error = load_epoch(other.path()).unwrap_err();
+    assert!(error.downcast_ref::<EpochFileCorrupt>().is_none());
 }

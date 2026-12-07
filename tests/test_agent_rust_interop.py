@@ -1115,6 +1115,27 @@ async def test_a_damaged_epoch_file_stops_the_agent_and_names_the_remedy(
     assert "--reset-epoch" in result.stderr
 
 
+async def test_an_unreadable_epoch_file_is_an_ordinary_error(
+    rust_agent, agent_server, tmp_path
+):
+    """Only a file that does not parse is a configuration error (exit 2); an
+    I/O failure may pass, so it exits 1 and systemd retries."""
+    enrolled = await enroll_with_rust(rust_agent, agent_server, tmp_path)
+    assert enrolled.returncode == 0, enrolled.stderr
+    directory = tmp_path / "identity"
+    (directory / "epoch").mkdir()
+
+    result = await run_agent(
+        rust_agent,
+        "--control",
+        agent_server.session_target(),
+        "--dir",
+        str(directory),
+    )
+
+    assert result.returncode == 1
+
+
 async def test_a_missing_control_address_exits_with_the_usage_status(
     rust_agent, tmp_path
 ):
@@ -1145,6 +1166,8 @@ async def test_reset_epoch_reaches_a_running_agent(rust_agent, agent_server, tmp
         str(directory),
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.DEVNULL,
+        # A test knob: the slowest redial, so this takes seconds.
+        env={**os.environ, "SPARK_PULSE_AGENT_RECONNECT_MAX_MS": "500"},
     )
     try:
         for _ in range(200):
@@ -1157,8 +1180,7 @@ async def test_reset_epoch_reaches_a_running_agent(rust_agent, agent_server, tmp
         reset = await run_agent(rust_agent, "--reset-epoch", "--dir", str(directory))
         assert reset.returncode == 0, reset.stderr
 
-        # The agent holds its slowest backoff after a refusal (up to ~22s).
-        for _ in range(900):  # 45s
+        for _ in range(300):  # 15s, with the redial capped at 500ms
             if agent_server.hub.is_connected(agent.node_id):
                 break
             await asyncio.sleep(0.05)

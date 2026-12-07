@@ -201,6 +201,8 @@ impl Executor {
     /// error, never 0.
     pub fn with_epoch_dir(mut self, directory: &std::path::Path) -> anyhow::Result<Self> {
         let stored = crate::identity::load_epoch(directory)?;
+        // A reset done while the agent was stopped is already in the file.
+        crate::identity::take_reset_marker(directory);
         self.epoch = Arc::new(AtomicU64::new(stored));
         self.epoch_dir = Some(directory.to_path_buf());
         Ok(self)
@@ -234,9 +236,10 @@ impl Executor {
     }
 
     /// Re-read the epoch file before a dial. This is the one sanctioned way
-    /// the in-memory mark goes down: `--reset-epoch` removes the file from a
-    /// running agent's directory and the next attempt picks that up. A file
-    /// that cannot be read leaves the mark alone.
+    /// the in-memory mark goes down: `--reset-epoch` removes the file and
+    /// leaves an `epoch.reset` marker, and only with that marker does the next
+    /// attempt lower the mark. A missing file without it is damage: the mark is
+    /// kept and written back. A file that cannot be read leaves the mark alone.
     pub async fn reload_epoch(&self) {
         let Some(directory) = self.epoch_dir.clone() else {
             return;
@@ -245,17 +248,32 @@ impl Executor {
         let lock = Arc::clone(&self.epoch_write);
         let reread = tokio::task::spawn_blocking(move || {
             let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            match crate::identity::load_epoch(&directory) {
-                Ok(stored) => {
-                    let previous = mark.swap(stored, Ordering::SeqCst);
-                    if stored < previous {
-                        tracing::warn!(
-                            "the epoch file now says {stored}, below the {previous} held in \
-                             memory; taking the file's value"
-                        );
-                    }
+            let reset = crate::identity::take_reset_marker(&directory);
+            let stored = match crate::identity::load_epoch(&directory) {
+                Ok(stored) => stored,
+                Err(error) => {
+                    tracing::warn!("re-reading the stored epoch: {error:#}");
+                    return;
                 }
-                Err(error) => tracing::warn!("re-reading the stored epoch: {error:#}"),
+            };
+            let held = mark.load(Ordering::SeqCst);
+            if reset {
+                mark.store(stored, Ordering::SeqCst);
+                tracing::warn!(
+                    "--reset-epoch: the epoch mark is now {stored} (was {held} in memory)"
+                );
+            } else if stored < held {
+                // Raised by another process we take over; lowered or removed by
+                // nobody who said so. Keep what was obeyed, and put it back.
+                tracing::error!(
+                    "the epoch file says {stored} but {held} was obeyed and no reset was \
+                     asked for; keeping {held} and writing it back"
+                );
+                if let Err(error) = crate::identity::store_epoch(&directory, held) {
+                    tracing::error!("writing the epoch back: {error:#}");
+                }
+            } else {
+                mark.fetch_max(stored, Ordering::SeqCst);
             }
         })
         .await;

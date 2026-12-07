@@ -181,7 +181,7 @@ async fn run(args: Args) -> Result<()> {
         .clone()
         .unwrap_or_else(identity::default_identity_dir);
     if args.reset_epoch {
-        identity::clear_epoch(&directory).context("removing the epoch file")?;
+        identity::reset_epoch(&directory).context("removing the epoch file")?;
         println!("epoch reset in {}", directory.display());
         return Ok(());
     }
@@ -271,7 +271,15 @@ async fn run(args: Args) -> Result<()> {
         executor::Executor::connect()
             .await
             .with_epoch_dir(&directory)
-            .map_err(|error| ConfigError(format!("{error:#}")))?,
+            .map_err(|error| {
+                // Exit 2 only for a file that is there and does not parse; an
+                // I/O error may pass, so systemd is allowed to retry it.
+                if error.downcast_ref::<identity::EpochFileCorrupt>().is_some() {
+                    anyhow::Error::new(ConfigError(format!("{error:#}")))
+                } else {
+                    error
+                }
+            })?,
     );
     let agent = session::Agent::new(identity, control.clone(), executor);
     tracing::info!(node = %agent.node_id(), control = %control, "agent starting");

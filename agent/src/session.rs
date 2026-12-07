@@ -45,6 +45,16 @@ pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 const RECONNECT_MIN: Duration = Duration::from_secs(1);
 const RECONNECT_MAX: Duration = Duration::from_secs(15);
 
+/// The slowest redial. `SPARK_PULSE_AGENT_RECONNECT_MAX_MS` overrides it: a
+/// test knob, so the tests of a refusal's backoff take seconds, not minutes.
+fn reconnect_max() -> Duration {
+    std::env::var("SPARK_PULSE_AGENT_RECONNECT_MAX_MS")
+        .ok()
+        .and_then(|ms| ms.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(RECONNECT_MAX)
+}
+
 /// This control plane is older than one the node has already obeyed: the
 /// node's Welcome check refused it, or the control plane refused the node's
 /// `known_epoch`. Retrying faster than the slowest backoff cannot help.
@@ -151,7 +161,9 @@ impl Agent {
 
     /// Dial, hold, redial. Returns only when `stop` is signalled.
     pub async fn run_forever(&self, mut stop: tokio::sync::watch::Receiver<bool>) {
-        let mut delay = RECONNECT_MIN;
+        let max = reconnect_max();
+        let min = std::cmp::min(RECONNECT_MIN, max);
+        let mut delay = min;
         loop {
             if *stop.borrow() {
                 return;
@@ -159,14 +171,14 @@ impl Agent {
             match self.run_once(&mut stop).await {
                 Ok(()) => {
                     tracing::info!("session ended cleanly");
-                    delay = RECONNECT_MIN;
+                    delay = min;
                 }
                 Err(error) => {
                     tracing::warn!(target = %self.target, "session ended: {error:#}");
                     if error.downcast_ref::<EpochRefused>().is_some() {
                         // Not a flapping network: a superseded or restored
                         // control plane. Hold the slowest backoff.
-                        delay = RECONNECT_MAX;
+                        delay = max;
                     }
                 }
             }
@@ -182,7 +194,7 @@ impl Agent {
                 _ = tokio::time::sleep(jittered) => {}
                 _ = stop.changed() => return,
             }
-            delay = std::cmp::min(delay * 2, RECONNECT_MAX);
+            delay = std::cmp::min(delay * 2, max);
         }
     }
 
@@ -533,7 +545,9 @@ fn apply_cancel(
     running: &Mutex<HashMap<String, CancelFlag>>,
     cancel: &crate::proto::Cancel,
 ) {
-    if executor.is_stale(cancel.epoch) {
+    // Epoch 0 is unfenced: a cancel only stops work, so a control plane that
+    // was rolled back may still stop its own commands.
+    if cancel.epoch != 0 && executor.is_stale(cancel.epoch) {
         tracing::warn!(
             command = %cancel.command_id,
             epoch = cancel.epoch,
@@ -563,11 +577,14 @@ mod tests {
         };
 
         apply_cancel(&executor, &running, &cancel(4));
-        apply_cancel(&executor, &running, &cancel(0));
         assert!(!flag.load(Ordering::SeqCst));
 
         apply_cancel(&executor, &running, &cancel(5));
         assert!(flag.load(Ordering::SeqCst));
+
+        flag.store(false, Ordering::SeqCst);
+        apply_cancel(&executor, &running, &cancel(0));
+        assert!(flag.load(Ordering::SeqCst), "epoch 0 is not fenced");
     }
 
     #[test]
