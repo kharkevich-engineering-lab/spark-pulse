@@ -170,6 +170,35 @@ async def enroll(
     )
 
 
+async def simulate_join(
+    server, token: str, name: str, *, delay: float = 1.5
+) -> AgentIdentity | None:
+    """A simulated node redeems a join token a moment after it was minted.
+
+    Simulation's counterpart of pasting the command on a machine (#312): the
+    node lands ``awaiting_approval``, so the dialog and the Admit flow can be
+    exercised with nothing installed anywhere. Failure is logged, not raised:
+    nobody awaits this.
+    """
+    import logging
+    import tempfile
+    from pathlib import Path
+
+    await asyncio.sleep(delay)
+    try:
+        return await enroll_at(
+            server.enrollment_target(),
+            token,
+            trust_bundle_pem=server.trust_bundle_pem,
+            trust_bundle_pin=server.trust_bundle_pin,
+            directory=Path(tempfile.gettempdir()) / "spark-pulse-sim-join",
+            name=name,
+        )
+    except Exception:  # noqa: BLE001 - a background simulation
+        logging.getLogger(__name__).exception("the simulated join of %s failed", name)
+        return None
+
+
 class StaleEpochError(Exception):
     """A Welcome from a control plane older than one already seen."""
 

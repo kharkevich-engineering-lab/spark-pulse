@@ -673,6 +673,25 @@ const CASES: Case[] = [
     method: "DELETE",
   },
   {
+    name: "createJoinToken",
+    call: () => api.createJoinToken({ name: "spark-03", ttl_seconds: 900, preapproved: false }),
+    path: "/api/nodes/join-tokens",
+    method: "POST",
+    body: { name: "spark-03", ttl_seconds: 900, preapproved: false },
+  },
+  {
+    name: "admitNode",
+    call: () => api.admitNode("node-1"),
+    path: "/api/nodes/node-1/admit",
+    method: "POST",
+  },
+  {
+    name: "denyNode",
+    call: () => api.denyNode("node-1"),
+    path: "/api/nodes/node-1/deny",
+    method: "POST",
+  },
+  {
     name: "discoverNodes defaults to a three-second browse",
     call: () => api.discoverNodes(),
     path: "/api/nodes/discover?timeout=3",

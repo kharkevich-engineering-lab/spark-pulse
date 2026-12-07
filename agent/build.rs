@@ -51,7 +51,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     tonic_prost_build::configure()
-        .build_server(false)
+        // Server code only so tests can stand up a one-rpc enrolment listener.
+        .build_server(true)
         .build_client(true)
         // The helper's messages are the helper crate's, not a second copy.
         .extern_path(".sparkpulse.helper.v1", "::spark_pulse_helper::proto")

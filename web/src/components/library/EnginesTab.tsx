@@ -257,7 +257,7 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
   const connected = sseStatus.state === SSEConnectionState.CONNECTED;
 
   const rows = useMemo(() => joinEngines(images, engineData?.engines ?? null), [images, engineData]);
-  const peers = useMemo(() => (nodes ?? []).filter((n) => !n.is_control_plane), [nodes]);
+  const peers = useMemo(() => (nodes ?? []).filter((n) => !n.is_control_plane && n.state !== "awaiting_approval"), [nodes]);
   const peerAddresses = useMemo(() => peers.map((n) => n.address), [peers]);
   const active = useMemo(() => jobs.filter((j) => ACTIVE_STATES.includes(j.status)), [jobs]);
   const recent = useMemo(

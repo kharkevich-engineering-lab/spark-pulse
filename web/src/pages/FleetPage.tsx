@@ -10,7 +10,7 @@
 
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Plus } from "lucide-react";
+import { KeyRound, Plus } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { fetchNodes } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
@@ -29,6 +29,7 @@ export default function FleetPage() {
   const stats = useNodeStats();
   const { deployments } = useDeployments();
   const [addOpen, setAddOpen] = useState(false);
+  const [joinOpen, setJoinOpen] = useState(false);
 
   const live = useMemo(() => (deployments ?? []).filter(isLiveRun), [deployments]);
   const layouts = useMemo(() => {
@@ -39,7 +40,6 @@ export default function FleetPage() {
   }, [stats.nodes, live]);
 
   const healthy = (nodes ?? []).filter((n) => n.state === "healthy").length;
-
   return (
     <div className="space-y-3">
       <PageHeader
@@ -56,9 +56,14 @@ export default function FleetPage() {
           </>
         }
         actions={
-          <Button variant="primary" icon={Plus} onClick={() => setAddOpen(true)}>
-            {t("nodes.addNode")}
-          </Button>
+          <>
+            <Button icon={KeyRound} onClick={() => setJoinOpen(true)}>
+              {t("nodes.join.action")}
+            </Button>
+            <Button variant="primary" icon={Plus} onClick={() => setAddOpen(true)}>
+              {t("nodes.addNode")}
+            </Button>
+          </>
         }
       />
 
@@ -67,6 +72,8 @@ export default function FleetPage() {
       <NodeRegistry
         addOpen={addOpen}
         onAddOpenChange={setAddOpen}
+        joinOpen={joinOpen}
+        onJoinOpenChange={setJoinOpen}
         stats={stats.nodes}
         layouts={layouts}
       />

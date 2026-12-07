@@ -481,6 +481,80 @@ def mcp(url):
     mcp_main(url or f"http://127.0.0.1:{config.webui_port}")
 
 
+@main.group()
+def node():
+    """Add and manage nodes."""
+
+
+@node.command("join-token")
+@click.option("--name", required=True, help="A name for the node that will join.")
+@click.option(
+    "--ttl",
+    "ttl",
+    default=900,
+    show_default=True,
+    type=int,
+    help="Seconds the token stays valid (60 to 3600).",
+)
+@click.option(
+    "--preapproved",
+    is_flag=True,
+    help="Let the node in without waiting for you to admit it.",
+)
+@click.option(
+    "--url",
+    envvar="SPARK_PULSE_URL",
+    default=None,
+    help="The control plane, e.g. http://spark-01:8100 (default: this machine).",
+)
+def join_token(name, ttl, preapproved, url):
+    """Mint a join token and print the command to run on the new node.
+
+    The token is shown once. It is a credential: anyone holding it can enrol a
+    machine until it expires or is used.
+    """
+    import httpx
+
+    from spark_pulse.config import config
+
+    base = (url or f"http://127.0.0.1:{config.webui_port}").rstrip("/")
+    try:
+        response = httpx.post(
+            f"{base}/api/nodes/join-tokens",
+            json={"name": name, "ttl_seconds": ttl, "preapproved": preapproved},
+            timeout=30,
+        )
+    except httpx.HTTPError as exc:
+        click.echo(f"Error: could not reach {base}: {exc}", err=True)
+        sys.exit(1)
+    if response.status_code == 401:
+        click.echo(
+            f"Error: {base} requires sign-in. Mint the token from the web UI "
+            "(Nodes, Join a node) instead.",
+            err=True,
+        )
+        sys.exit(1)
+    if response.status_code != 200:
+        try:
+            detail = response.json().get("detail", response.text)
+        except ValueError:
+            detail = response.text
+        click.echo(f"Error: {detail}", err=True)
+        sys.exit(1)
+    data = response.json()
+    if data.get("warning"):
+        click.echo(f"Warning: {data['warning']}", err=True)
+    click.echo(f"Run on the new node (valid until {data['expires_at']}):")
+    click.echo("")
+    click.echo(data["command"])
+    click.echo("")
+    click.echo(
+        "The node joins as preapproved."
+        if data["preapproved"]
+        else "The node waits for you to admit it."
+    )
+
+
 def load_env(env_file: str):
     """Load environment variables from a .env file."""
     path = Path(env_file)

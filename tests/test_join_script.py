@@ -1,0 +1,344 @@
+"""The join installer script, run against a fake control plane (#311).
+
+The script is POSIX sh and runs as a user on a node nobody here has seen, so it
+is tested the way it is used: executed, against a real HTTP server it fetches
+from, with a stand-in agent binary that records what it was handed. What these
+tests hold:
+
+* a tampered script or a tampered bundle stops before anything fetched runs;
+* the token reaches the agent only through a 0600 file, never an argument, and
+  never the web port (the server logs every request it sees and the token is
+  searched for in all of it);
+* the unit the script writes is the SSH installer's unit for the same user.
+"""
+
+from __future__ import annotations
+
+import os
+import platform
+import shutil
+import stat
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+
+import pytest
+
+from spark_pulse.agent import bootstrap, join
+from spark_pulse.agent.bundle import build_bundle, target_for_machine
+from spark_pulse.agent.bootstrap_probe import NodeCapabilities
+
+pytestmark = pytest.mark.skipif(
+    os.name != "posix" or shutil.which("sh") is None, reason="needs a POSIX shell"
+)
+
+SECRET = "s3cr3t-join-value"
+PIN = "cGluLW9mLXRoZS1jYQ=="
+TOKEN = join.format_token(PIN, SECRET)
+
+#: Stands in for the agent: answers --help, and records what it was given.
+FAKE_AGENT = """#!/bin/sh
+if [ "$1" = "--help" ]; then exit 0; fi
+: "${AGENT_RECORD:?}"
+printf '%s\\n' "$@" > "$AGENT_RECORD/args"
+while [ $# -gt 0 ]; do
+    if [ "$1" = "--token-file" ]; then
+        cat "$2" > "$AGENT_RECORD/token"
+        stat_mode=$(ls -l "$2" | cut -c1-10)
+        printf '%s' "$stat_mode" > "$AGENT_RECORD/token-mode"
+    fi
+    shift
+done
+echo fake-node-id
+"""
+
+
+class FakeControlPlane:
+    """The web port: serves the script and one bundle, logs everything."""
+
+    def __init__(self, script: bytes, bundle: bytes, target: str):
+        self.script = script
+        self.bundle = bundle
+        self.target = target
+        self.seen: list[str] = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                outer.seen.append(f"{self.requestline}\n{self.headers}")
+                parsed = urlsplit(self.path)
+                if parsed.path == "/agent/install.sh":
+                    body = outer.script
+                elif parsed.path == "/agent/bundle" and outer.target in parsed.query:
+                    body = outer.bundle
+                else:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):  # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                outer.seen.append(
+                    f"{self.requestline}\n{self.headers}\n{self.rfile.read(length)!r}"
+                )
+                self.send_error(405)
+
+            def log_message(self, *args):  # noqa: D102 - quiet
+                pass
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+@pytest.fixture
+def target():
+    found = target_for_machine(platform.machine())
+    if not found:
+        pytest.skip(f"no agent target for {platform.machine()}")
+    return found
+
+
+@pytest.fixture
+def sandbox(tmp_path, target):
+    """A home, a PATH with fake systemctl/loginctl (and sha256sum on a Mac)."""
+    home = tmp_path / "home"
+    home.mkdir()
+    shims = tmp_path / "shims"
+    shims.mkdir()
+    calls = tmp_path / "systemctl.log"
+    for name in ("systemctl", "loginctl"):
+        path = shims / name
+        path.write_text(f'#!/bin/sh\necho "{name} $*" >> "{calls}"\n')
+        path.chmod(0o755)
+    if sys.platform == "darwin":
+        # macOS ships a sha256sum without -c; a Linux node has GNU's.
+        path = shims / "sha256sum"
+        path.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "-c" ]; then\n'
+            "  read -r want file\n"
+            '  got=$(shasum -a 256 "$file" | cut -d" " -f1)\n'
+            '  [ "$want" = "$got" ] && exit 0\n'
+            '  echo "$file: FAILED" >&2; exit 1\n'
+            "fi\n"
+            'exec shasum -a 256 "$@"\n'
+        )
+        path.chmod(0o755)
+    record = tmp_path / "record"
+    record.mkdir()
+    agent = tmp_path / "fake-agent"
+    agent.write_text(FAKE_AGENT)
+    agent.chmod(0o755)
+    bundle = build_bundle(target=target, binary=agent)
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "PATH": f"{shims}{os.pathsep}{os.environ['PATH']}",
+        "AGENT_RECORD": str(record),
+    }
+    env.pop("XDG_RUNTIME_DIR", None)
+    return {
+        "home": home,
+        "record": record,
+        "calls": calls,
+        "bundle": bundle,
+        "env": env,
+        "tmp": tmp_path,
+    }
+
+
+def command_for(server, bundle, target, *, token=TOKEN, bundles=None):
+    return join.join_command(
+        web_url=server.url,
+        token=token,
+        control="10.0.0.1:8110,10.0.0.2:8110",
+        enroll_targets="10.0.0.1:8111",
+        ca_pin=PIN,
+        bundles={target: bundle.digest} if bundles is None else bundles,
+    )
+
+
+def run(command, sandbox):
+    return subprocess.run(
+        ["sh", "-c", command],
+        cwd=sandbox["tmp"],
+        env=sandbox["env"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+def serve(sandbox, target, script=None, bundle=None):
+    return FakeControlPlane(
+        script if script is not None else join.script_bytes(),
+        bundle if bundle is not None else sandbox["bundle"].data,
+        target,
+    )
+
+
+def test_a_correct_join_enrols_and_starts_the_unit(sandbox, target):
+    server = serve(sandbox, target)
+    try:
+        result = run(command_for(server, sandbox["bundle"], target), sandbox)
+    finally:
+        server.close()
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    record = sandbox["record"]
+    args = (record / "args").read_text().split("\n")
+    assert "--enroll-only" in args
+    assert args[args.index("--pin") + 1] == PIN
+    assert args[args.index("--enroll-target") + 1] == "10.0.0.1:8111"
+    assert args[args.index("--control") + 1] == "10.0.0.1:8110,10.0.0.2:8110"
+    # The token is handed over in a 0600 file and in no argument.
+    assert (record / "token").read_text().strip() == TOKEN
+    assert (record / "token-mode").read_text().startswith("-rw-------")
+    assert not any(SECRET in a for a in args)
+    # And never on the web port: not in a URL, a header or a body.
+    assert server.seen
+    assert not any(SECRET in line for line in server.seen)
+    assert "/agent/bundle?platform=" + target in server.seen[1]
+
+    # The unit is the SSH installer's unit for the same user.
+    user = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
+    uid = os.getuid()
+    home = str(sandbox["home"])
+    unit = (
+        sandbox["home"] / ".config/systemd/user/spark-pulse-agent.service"
+    ).read_text()
+    caps = NodeCapabilities(user=user, uid=uid, home=home)
+    assert unit == bootstrap.render_unit(
+        bootstrap.paths_for("user", caps), "10.0.0.1:8110,10.0.0.2:8110"
+    )
+    calls = sandbox["calls"].read_text()
+    assert "enable spark-pulse-agent.service" in calls
+    assert "restart spark-pulse-agent.service" in calls
+    current = sandbox["home"] / ".local/share/spark-pulse/agent/current"
+    assert (current / "bin/spark-pulse-agent").is_file()
+
+
+def test_a_tampered_script_stops_before_anything_runs(sandbox, target):
+    marker = sandbox["tmp"] / "pwned"
+    tampered = join.script_bytes() + f"\ntouch {marker}\n".encode()
+    server = serve(sandbox, target, script=tampered)
+    try:
+        result = run(command_for(server, sandbox["bundle"], target), sandbox)
+    finally:
+        server.close()
+    assert result.returncode != 0
+    assert not marker.exists()
+    # It never got as far as the bundle, and the agent never ran.
+    assert not any("/agent/bundle" in line for line in server.seen)
+    assert not (sandbox["record"] / "args").exists()
+
+
+def test_a_tampered_bundle_is_not_unpacked_or_run(sandbox, target):
+    server = serve(sandbox, target, bundle=sandbox["bundle"].data + b"tampered")
+    try:
+        result = run(command_for(server, sandbox["bundle"], target), sandbox)
+    finally:
+        server.close()
+    assert result.returncode != 0
+    assert "does not match" in result.stderr
+    assert not (sandbox["record"] / "args").exists()
+    assert not (sandbox["home"] / ".local/share/spark-pulse/agent").exists()
+    assert not (sandbox["home"] / ".config/systemd/user").exists()
+
+
+def test_a_platform_the_command_has_no_hash_for_is_refused(sandbox, target):
+    server = serve(sandbox, target)
+    try:
+        command = command_for(
+            server,
+            sandbox["bundle"],
+            target,
+            bundles={"some-other-target": "0" * 64},
+        )
+        result = run(command, sandbox)
+    finally:
+        server.close()
+    assert result.returncode != 0
+    assert "unpinned" in result.stderr
+    assert not (sandbox["record"] / "args").exists()
+
+
+def test_a_command_with_no_bundle_hash_at_all_is_refused(sandbox, target):
+    server = serve(sandbox, target)
+    try:
+        result = run(
+            command_for(server, sandbox["bundle"], target, bundles={}), sandbox
+        )
+    finally:
+        server.close()
+    assert result.returncode != 0
+    assert "--bundle-sha256" in result.stderr
+
+
+def test_there_is_no_way_to_skip_the_pin(sandbox, target):
+    server = serve(sandbox, target)
+    try:
+        command = command_for(server, sandbox["bundle"], target)
+        command = command.replace(f" --pin {PIN}", "")
+        result = run(command, sandbox)
+    finally:
+        server.close()
+    assert result.returncode != 0
+    assert "--pin" in result.stderr
+    assert not (sandbox["record"] / "args").exists()
+
+
+def test_the_token_is_never_taken_from_an_argument(sandbox):
+    script = sandbox["tmp"] / "install.sh"
+    script.write_bytes(join.script_bytes())
+    result = subprocess.run(
+        ["sh", str(script), "--token", SECRET],
+        env=sandbox["env"],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "never from an argument" in result.stderr
+
+
+def test_the_token_in_the_command_rides_the_environment_not_an_argument(
+    sandbox, target
+):
+    server = serve(sandbox, target)
+    try:
+        command = command_for(server, sandbox["bundle"], target)
+    finally:
+        server.close()
+    assert f"SPARK_PULSE_JOIN_TOKEN={TOKEN} sh " in command
+    assert "--token" not in command
+    assert join.script_sha256() in command
+    assert sandbox["bundle"].digest in command
+
+
+def test_the_script_is_clean_under_shellcheck():
+    shellcheck = shutil.which("shellcheck")
+    if shellcheck is None:
+        pytest.skip("shellcheck is not installed (CI runs it)")
+    result = subprocess.run(
+        [shellcheck, "-s", "sh", str(join.INSTALL_SCRIPT)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout
+
+
+def test_the_script_is_executable_posix_sh():
+    mode = join.INSTALL_SCRIPT.stat().st_mode
+    assert mode & stat.S_IXUSR
+    assert join.script_bytes().startswith(b"#!/bin/sh\n")

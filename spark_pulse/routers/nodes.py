@@ -28,14 +28,16 @@ import asyncio
 import ipaddress
 import logging
 import socket
+import time
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 
 from spark_pulse import tools
 from spark_pulse.agent import doctor as node_doctor
 from spark_pulse.agent import node_tuning
+from spark_pulse.agent import join as agent_join
 from spark_pulse.agent import onboarding
 from spark_pulse.agent.doctor_checks import helper_currency
 from spark_pulse.agent.doctor_checks.helper import CONTROL_REMEDY
@@ -83,7 +85,16 @@ def _node_payload(node: Any) -> dict[str, Any]:
         data["agent"] = {"enrolled": False, "connected": False}
         return data
     node_id = runtime.control_node_id if node.is_control_plane else node.id
-    enrolled = bool(node_id) and runtime.server.ledger.get(node_id) is not None
+    entry = runtime.server.ledger.get(node_id) if node_id else None
+    if entry is not None and entry.state == "awaiting_approval":
+        # Enrolled with a join token and not admitted (#282): it holds an
+        # identity but is not connected, not schedulable and not offered work.
+        data["state"] = "awaiting_approval"
+        data["schedulable"] = False
+        data["agent"] = {"enrolled": True, "connected": False}
+        data["awaiting"] = agent_join.awaiting_payload(entry)
+        return data
+    enrolled = entry is not None
     connection = runtime.hub.get(node_id) if enrolled else None
     data["agent"] = {
         "enrolled": enrolled,
@@ -215,6 +226,102 @@ def diagnostics():
 
 
 # ── The registry ─────────────────────────────────────────────────────────────
+
+
+#: A join token's lifetime: short, because it is a credential. The default is
+#: long enough to walk to the machine and paste a command.
+JOIN_TTL_DEFAULT = 900
+JOIN_TTL_MIN = 60
+JOIN_TTL_MAX = 3600
+
+
+@router.post("/join-tokens")
+def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
+    """Mint a single-use join token and the command that spends it (#282).
+
+    The token is returned here, once, and never again: only its hash is kept.
+    Declared before the ``/{node_id}`` routes so ``join-tokens`` is not a node.
+    """
+    runtime = agent_runtime.current()
+    if runtime is None:
+        raise HTTPException(
+            status_code=503,
+            detail="the agent transport is not running, so no node can join",
+        )
+    name = str(body.get("name") or "").strip()
+    if not name or len(name) > 64 or any(c in name for c in "\r\n\x00"):
+        raise HTTPException(
+            status_code=400,
+            detail="name the node: one line, 64 characters at most",
+        )
+    try:
+        ttl = int(body.get("ttl_seconds", JOIN_TTL_DEFAULT))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="ttl_seconds is a number") from exc
+    if not JOIN_TTL_MIN <= ttl <= JOIN_TTL_MAX:
+        raise HTTPException(
+            status_code=400,
+            detail=f"ttl_seconds must be {JOIN_TTL_MIN} to {JOIN_TTL_MAX}",
+        )
+    preapproved = body.get("preapproved", False)
+    if not isinstance(preapproved, bool):
+        raise HTTPException(status_code=400, detail="preapproved is true or false")
+
+    server = runtime.server
+    host = _control_address() or (request.url.hostname or "")
+    secret = server.mint_token(name, ttl=ttl, preapproved=preapproved, join=True)
+    token = agent_join.format_token(server.trust_bundle_pin, secret)
+    try:
+        asyncio.run_coroutine_threadsafe(
+            server.hold_enrollment(ttl), runtime.loop
+        ).result(timeout=15)
+    except Exception as exc:  # noqa: BLE001 - the token is useless without it
+        server.revoke_token(secret)
+        logger.exception("could not open the enrolment listener for a join")
+        raise HTTPException(
+            status_code=503, detail="the enrolment listener could not be opened"
+        ) from exc
+    bundles = agent_join.bundle_hashes()
+    warning = None
+    if not bundles:
+        warning = (
+            "this control plane packages no agent binary, so the command "
+            "carries no bundle hash"
+        )
+    elif host.lower() not in server.names:
+        warning = (
+            f"the listener certificate does not cover {host}; the node will "
+            "refuse it. Restart the control plane, or run the command with an "
+            "address it lists"
+        )
+    command = agent_join.join_command(
+        web_url=f"http://{host}:{config.webui_port}",
+        token=token,
+        control=f"{host}:{server.session_port}",
+        enroll_targets=f"{host}:{server.enrollment_port}",
+        ca_pin=server.trust_bundle_pin,
+        bundles=bundles,
+    )
+    from spark_pulse.tools import is_simulation
+
+    if is_simulation() and name.startswith("sim-"):
+        from spark_pulse.mock import agent_node as sim_node
+
+        asyncio.run_coroutine_threadsafe(
+            sim_node.simulate_join(server, token, name), runtime.loop
+        )
+    return {
+        "name": name,
+        "token": token,
+        "ca_pin": server.trust_bundle_pin,
+        "expires_at": datetime.fromtimestamp(
+            time.time() + ttl, tz=timezone.utc
+        ).isoformat(),
+        "preapproved": preapproved,
+        "command": command,
+        "bundles": bundles,
+        "warning": warning,
+    }
 
 
 @router.get("")
@@ -762,6 +869,55 @@ def _doctor_access(node: Any) -> Any | None:
     if node.is_control_plane or not node.address or not node.ssh_user:
         return None
     return NodeAccess(host=node.address, username=node.ssh_user)
+
+
+def _awaiting_or_error(node_id: str):
+    runtime = agent_runtime.current()
+    if runtime is None:
+        raise HTTPException(
+            status_code=503, detail="the agent transport is not running"
+        )
+    node = tools.node_registry.get_node(node_id)
+    entry = runtime.server.ledger.get(node_id)
+    if node is None or entry is None:
+        raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    if entry.state != "awaiting_approval":
+        raise HTTPException(
+            status_code=409,
+            detail=f"{node.label} is {entry.state}, not awaiting approval",
+        )
+    return runtime, node
+
+
+@router.post("/{node_id}/admit")
+def admit_node(node_id: str):
+    """Admit a node that joined with a token and is awaiting approval (#282).
+
+    Only the operator can; the agent retries on its normal backoff and
+    connects once admitted. Not an MCP tool: it is the human approval the
+    token flow exists to require.
+    """
+    runtime, _node = _awaiting_or_error(node_id)
+    try:
+        runtime.server.ledger.admit(node_id)
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    updated = tools.node_registry.update_node(node_id, state="unknown")
+    return _node_payload(updated)
+
+
+@router.post("/{node_id}/deny")
+def deny_node(node_id: str):
+    """Refuse a node that joined with a token (#282).
+
+    Its identity is marked denied (an agent that keeps dialling is refused)
+    and its row leaves the node list; a node wanting back in joins again with
+    a new token.
+    """
+    runtime, _node = _awaiting_or_error(node_id)
+    runtime.server.ledger.deny(node_id, "denied by an operator")
+    removed = tools.node_registry.remove_node(node_id)
+    return {"denied": True, "node": {**removed.to_dict(), "state": "denied"}}
 
 
 @router.delete("/{node_id}")

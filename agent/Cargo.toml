@@ -37,6 +37,11 @@ http-body-util = "0.1"
 rcgen = { version = "0.14", features = ["pem"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-pemfile = "2"
+# The one connection that verifies nothing: fetching the public trust bundle
+# before the pin is checked (#311). Same features as the dev-dependency.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
+tower-service = "0.3"
+http = "1"
 x509-parser = "0.17"
 sha2 = "0.10"
 base64 = "0.22"
@@ -73,6 +78,8 @@ tonic-prost-build = "0.14"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
 tempfile = "3"
 serde_json = "1"
+# `add_service` for the one-rpc enrolment listener in tests/trust_bundle.rs.
+tonic = { version = "0.14", default-features = false, features = ["router", "tls-ring", "transport", "codegen"] }
 
 [profile.release]
 opt-level = "z"

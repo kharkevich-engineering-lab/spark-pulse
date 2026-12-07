@@ -25,7 +25,8 @@ use tonic::transport::{Certificate, Channel, ClientTlsConfig};
 use crate::facts;
 use crate::identity::{self, AgentIdentity, IdentityMeta};
 use crate::proto::enrollment_client::EnrollmentClient;
-use crate::proto::EnrollRequest;
+use crate::proto::{EnrollRequest, TrustBundleRequest};
+use std::sync::Arc;
 
 /// How long to wait for the control plane to answer the dial.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -192,6 +193,204 @@ fn is_not_leader(status: &tonic::Status) -> bool {
     status.code() == tonic::Code::FailedPrecondition && status.message() == "not the leader"
 }
 
+/// The prefix of a join token: `sp-join-v1.<pin>.<secret>`.
+const JOIN_TOKEN_PREFIX: &str = "sp-join-v1.";
+
+/// Split a join token into the CA pin it embeds and its secret. A token that
+/// is not in that shape (the SSH installer's) is `None`. Pure.
+pub fn split_join_token(token: &str) -> Option<(&str, &str)> {
+    let rest = token.trim().strip_prefix(JOIN_TOKEN_PREFIX)?;
+    let (pin, secret) = rest.split_once('.')?;
+    if pin.is_empty() || secret.is_empty() {
+        return None;
+    }
+    Some((pin, secret))
+}
+
+/// The pin to hold a bundle to: `--pin`, or the one a join token embeds. When
+/// both exist they must agree. `Ok(None)` when neither was given. Pure.
+pub fn resolve_pin(flag: &str, token: &str) -> Result<Option<String>, String> {
+    let embedded = split_join_token(token).map(|(pin, _)| pin);
+    match (flag.is_empty(), embedded) {
+        (false, Some(pin)) if pin != flag => Err(
+            "--pin differs from the pin embedded in the join token; refusing to \
+             choose between them"
+                .to_string(),
+        ),
+        (false, _) => Ok(Some(flag.to_string())),
+        (true, Some(pin)) => Ok(Some(pin.to_string())),
+        (true, None) => Ok(None),
+    }
+}
+
+/// Accepts any server certificate. Used for exactly one call, `GetTrustBundle`,
+/// which carries no secret and whose answer is checked against the operator's
+/// pin before anything is trusted or sent.
+#[derive(Debug)]
+struct AcceptAnyServer(Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for AcceptAnyServer {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// A connector that dials TCP and speaks TLS without verifying the server.
+#[derive(Clone)]
+struct UnverifiedConnector {
+    config: Arc<rustls::ClientConfig>,
+}
+
+impl UnverifiedConnector {
+    fn new() -> Result<Self> {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut config = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .context("selecting TLS versions")?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AcceptAnyServer(provider)))
+            .with_no_client_auth();
+        config.alpn_protocols = vec![b"h2".to_vec()];
+        Ok(Self {
+            config: Arc::new(config),
+        })
+    }
+}
+
+type TlsIo = hyper_util::rt::TokioIo<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>;
+
+impl tower_service::Service<http::Uri> for UnverifiedConnector {
+    type Response = TlsIo;
+    type Error = std::io::Error;
+    type Future =
+        std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<TlsIo>> + Send>>;
+
+    fn poll_ready(
+        &mut self,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::result::Result<(), Self::Error>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, uri: http::Uri) -> Self::Future {
+        let config = self.config.clone();
+        Box::pin(async move {
+            let host = uri
+                .host()
+                .unwrap_or("localhost")
+                .trim_matches(['[', ']'])
+                .to_string();
+            let port = uri.port_u16().unwrap_or(443);
+            let tcp = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
+            let name = rustls::pki_types::ServerName::try_from(host).unwrap_or_else(|_| {
+                rustls::pki_types::ServerName::try_from("localhost").expect("a valid name")
+            });
+            let tls = tokio_rustls::TlsConnector::from(config)
+                .connect(name, tcp)
+                .await?;
+            Ok(hyper_util::rt::TokioIo::new(tls))
+        })
+    }
+}
+
+/// Fetch the public trust bundle from the enrolment listener and check it
+/// against `pin` before returning it.
+///
+/// The connection verifies nothing and sends no token: whoever answers is not
+/// yet trusted. Only a bundle whose SPKI pin equals `pin` is handed back, and
+/// the enrolment connection is then verified against it, so a wrong or
+/// substituted bundle aborts here, before the token leaves the node.
+pub async fn fetch_trust_bundle(targets: &str, pin: &str) -> Result<Vec<u8>> {
+    let list = crate::endpoints::parse_list(targets);
+    if list.is_empty() {
+        bail!("no enrolment target was given");
+    }
+    let mut last: Option<anyhow::Error> = None;
+    for target in &list {
+        let attempt = async {
+            // `http://` because the TLS is the connector's: tonic refuses an
+            // `https` URI it was not itself configured to encrypt.
+            let endpoint = tonic::transport::Endpoint::from_shared(format!("http://{target}"))
+                .with_context(|| format!("{target} is not a usable target"))?
+                .connect_timeout(CONNECT_TIMEOUT)
+                .timeout(REQUEST_TIMEOUT);
+            let channel = endpoint
+                .connect_with_connector(UnverifiedConnector::new()?)
+                .await
+                .with_context(|| format!("connecting to the enrolment listener at {target}"))?;
+            let reply = EnrollmentClient::new(channel)
+                .get_trust_bundle(TrustBundleRequest {})
+                .await
+                .map_err(|status| {
+                    anyhow::anyhow!(
+                        "{target} did not offer its trust bundle ({}: {})",
+                        status.code(),
+                        status.message()
+                    )
+                })?;
+            Ok::<_, anyhow::Error>(reply.into_inner().trust_bundle_pem)
+        }
+        .await;
+        match attempt {
+            Ok(bundle) => {
+                let computed = identity::spki_pin(&bundle)
+                    .context("computing the pin of the trust bundle the control plane offered")?;
+                if computed != pin {
+                    bail!(
+                        "the trust bundle the control plane offered does not match \
+                         --pin; no token was sent"
+                    );
+                }
+                return Ok(bundle);
+            }
+            Err(error) => {
+                tracing::warn!(target = %target, "{error:#}");
+                last = Some(error);
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| anyhow::anyhow!("no enrolment target answered")))
+}
+
 /// Enrol, write the identity out, and return it.
 pub async fn enroll(request: Enrolment<'_>) -> Result<AgentIdentity> {
     if !request.trust_bundle_pin.is_empty() {
@@ -324,6 +523,32 @@ pub async fn enroll(request: Enrolment<'_>) -> Result<AgentIdentity> {
 mod tests {
     use super::*;
     use tonic::Status;
+
+    #[test]
+    fn a_join_token_splits_into_its_pin_and_secret() {
+        assert_eq!(
+            split_join_token("sp-join-v1.abc+/=.sec_ret-1"),
+            Some(("abc+/=", "sec_ret-1"))
+        );
+        for bad in [
+            "plain-token",
+            "sp-join-v1.",
+            "sp-join-v1.pin.",
+            "sp-join-v1..s",
+        ] {
+            assert_eq!(split_join_token(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_pin_comes_from_the_flag_or_the_token_and_they_must_agree() {
+        let token = "sp-join-v1.PIN.secret";
+        assert_eq!(resolve_pin("", token), Ok(Some("PIN".into())));
+        assert_eq!(resolve_pin("PIN", token), Ok(Some("PIN".into())));
+        assert_eq!(resolve_pin("X", "plain"), Ok(Some("X".into())));
+        assert_eq!(resolve_pin("", "plain"), Ok(None));
+        assert!(resolve_pin("OTHER", token).is_err());
+    }
 
     #[test]
     fn only_a_standby_moves_straight_to_the_next_target() {

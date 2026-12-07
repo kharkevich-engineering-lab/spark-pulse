@@ -5,8 +5,11 @@
 //! *Already enrolled* — the identity directory holds a complete identity and
 //! the agent simply runs. No token is needed and none may be given.
 //!
-//! *Not yet enrolled* — a token, a trust bundle and its pin are required; the
-//! agent enrols once, writes the identity out, and then runs.
+//! *Not yet enrolled* — a token and the bundle's pin are required (the pin may
+//! be the one a `sp-join-v1.<pin>.<secret>` token embeds). With
+//! `--trust-bundle` the bundle is read from disk; without it the agent fetches
+//! it from the enrolment listener, checks it against the pin and only then
+//! sends the token. It enrols once, writes the identity out, and then runs.
 //!
 //! **An existing identity plus a token is refused, loudly.** Converging is not
 //! possible: a second enrolment mints a second uuid and orphans the first, so
@@ -254,17 +257,29 @@ async fn run(args: Args) -> Result<()> {
             } else {
                 args.enroll_target.clone()
             };
-            let bundle_path = args
-                .trust_bundle
-                .clone()
-                .context("--trust-bundle is required to enrol")?;
-            let bundle = std::fs::read(&bundle_path)
-                .with_context(|| format!("reading {}", bundle_path.display()))?;
+            let pin = enroll::resolve_pin(&args.pin, &token)
+                .map_err(|message| anyhow::Error::new(ConfigError(message)))?;
+            let bundle = match (&args.trust_bundle, &pin) {
+                (Some(path), _) => {
+                    std::fs::read(path).with_context(|| format!("reading {}", path.display()))?
+                }
+                // No bundle on disk: fetch it from the enrolment listener and
+                // hold it to the pin before anything is sent.
+                (None, Some(pin)) => enroll::fetch_trust_bundle(&target, pin).await?,
+                (None, None) => {
+                    return Err(ConfigError(
+                        "--pin is required to enrol without --trust-bundle (or a \
+                         join token that embeds it)"
+                            .into(),
+                    )
+                    .into())
+                }
+            };
             enroll::enroll(enroll::Enrolment {
                 target: &target,
                 token: &token,
                 trust_bundle_pem: &bundle,
-                trust_bundle_pin: &args.pin,
+                trust_bundle_pin: pin.as_deref().unwrap_or(""),
                 directory: &directory,
                 requested_name: &args.name,
                 docker_version: String::new(),
@@ -324,4 +339,20 @@ async fn run(args: Args) -> Result<()> {
 
     agent.run_forever(rx).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enrolment_flags_parse_with_and_without_a_trust_bundle() {
+        let base = ["agent", "--control", "a:1", "--enroll-target", "a:2,b:2"];
+        let without = Args::try_parse_from(base).expect("no --trust-bundle");
+        assert!(without.trust_bundle.is_none());
+        let with = Args::try_parse_from(base.iter().copied().chain(["--trust-bundle", "ca.pem"]))
+            .expect("--trust-bundle");
+        assert_eq!(with.trust_bundle, Some(PathBuf::from("ca.pem")));
+        assert_eq!(with.enroll_target, "a:2,b:2");
+    }
 }

@@ -33,6 +33,7 @@ __all__ = [
     "Finding",
     "NodeRecord",
     "add_node",
+    "register_joined",
     "diagnose",
     "get_node",
     "is_inert_control",
@@ -172,6 +173,25 @@ def get_node(node_id: str) -> NodeRecord | None:
     return None
 
 
+def register_joined(
+    *, node_id: str, name: str, address: str, state: str = "awaiting_approval"
+) -> NodeRecord:
+    """Mock: register a node that enrolled with a join token."""
+    address = address.strip()
+    if not address:
+        raise ValueError("a joined node needs the address it connected from")
+    if get_node(node_id) is not None:
+        raise ValueError(f"node {node_id} is already registered")
+    # Simulated joins all connect from loopback; the real registry is strict.
+    if address != "127.0.0.1" and any(n.address == address for n in _nodes):
+        raise ValueError(f"a node with address {address} is already registered")
+    node = NodeRecord(
+        id=node_id, name=name.strip() or address, address=address, state=state
+    )
+    _nodes.append(node)
+    return node
+
+
 def self_node() -> NodeRecord | None:
     """Mock: the control-plane record."""
     for node in _nodes:
@@ -253,8 +273,14 @@ def update_node(node_id: str, **changes: Any) -> NodeRecord:
         if node.id != node_id:
             continue
         updated = replace(node, **changes)
-        if updated.address and any(
-            other.address == updated.address and other.id != node_id for other in _nodes
+        # Simulated joins all connect from loopback (see register_joined).
+        if (
+            updated.address
+            and updated.address != "127.0.0.1"
+            and any(
+                other.address == updated.address and other.id != node_id
+                for other in _nodes
+            )
         ):
             raise ValueError(
                 f"a node with address {updated.address} is already registered"

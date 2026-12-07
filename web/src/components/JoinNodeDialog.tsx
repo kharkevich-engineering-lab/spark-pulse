@@ -1,0 +1,143 @@
+/** Join a node without SSH: name it, pick a lifetime, copy one command.
+ *
+ * The command carries a single-use token, so it is shown here and nowhere
+ * else: it is held in this dialog's state for as long as the dialog is open
+ * and is never written to storage or logged. The node that runs it lands under
+ * *Awaiting approval* unless the token was minted pre-approved.
+ */
+
+import { useState } from "react";
+import { Check, Copy, KeyRound } from "lucide-react";
+import { createJoinToken } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
+import type { JoinToken } from "@/lib/types";
+import { Button, ErrorLine, Field, Input, Modal, Select, Toggle } from "@/ui";
+
+const TTLS = [
+  { seconds: 900, key: "nodes.join.expiry15" },
+  { seconds: 3600, key: "nodes.join.expiry60" },
+  { seconds: 86400, key: "nodes.join.expiry1440" },
+] as const;
+
+export interface JoinNodeDialogProps {
+  onClose: () => void;
+}
+
+export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
+  const { t } = useI18n();
+  const [name, setName] = useState("");
+  const [ttl, setTtl] = useState<number>(TTLS[1].seconds);
+  const [preapproved, setPreapproved] = useState(false);
+  const [minting, setMinting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [minted, setMinted] = useState<JoinToken | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const create = async () => {
+    setMinting(true);
+    setError(null);
+    try {
+      setMinted(await createJoinToken({ name: name.trim(), ttl_seconds: ttl, preapproved }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("nodes.join.failed"));
+    } finally {
+      setMinting(false);
+    }
+  };
+
+  const copy = async () => {
+    if (!minted) return;
+    try {
+      await navigator.clipboard.writeText(minted.command);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      size="md"
+      title={t("nodes.join.title")}
+      icon={<KeyRound size={20} className="text-blue2" />}
+      actions={
+        minted ? (
+          <>
+            <Button size="sm" icon={copied ? Check : Copy} onClick={copy}>
+              {copied ? t("common.copied") : t("common.copy")}
+            </Button>
+            <Button size="sm" variant="primary" onClick={onClose}>
+              {t("nodes.join.done")}
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button size="sm" onClick={onClose}>
+              {t("common.cancel")}
+            </Button>
+            <Button size="sm" variant="primary" loading={minting} disabled={!name.trim()} onClick={create}>
+              {t("nodes.join.create")}
+            </Button>
+          </>
+        )
+      }
+    >
+      {minted ? (
+        <div className="space-y-3">
+          <p className="text-[14px] text-muted">{t("nodes.join.once")}</p>
+          <pre
+            aria-label={t("nodes.join.command")}
+            tabIndex={0}
+            data-testid="join-command"
+            className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md border border-line bg-bg p-3 font-mono text-[12.5px]"
+          >
+            {minted.command}
+          </pre>
+          <p className="text-[13px] text-muted">
+            {t("nodes.join.expires", { time: new Date(minted.expires_at).toLocaleString() })}
+          </p>
+          {minted.warning && <p className="text-[13px] text-warn">{minted.warning}</p>}
+          {!minted.preapproved && <p className="text-[13px] text-muted">{t("nodes.join.next")}</p>}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <p className="text-[14px] text-muted">{t("nodes.join.intro")}</p>
+          <Field label={t("nodes.join.name")}>
+            {(control) => (
+              <Input
+                {...control}
+                type="text"
+                autoFocus
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={t("nodes.join.namePlaceholder")}
+              />
+            )}
+          </Field>
+          <Field label={t("nodes.join.expiry")}>
+            {(control) => (
+              <Select {...control} value={String(ttl)} onChange={(e) => setTtl(Number(e.target.value))}>
+                {TTLS.map((o) => (
+                  <option key={o.seconds} value={o.seconds}>
+                    {t(o.key)}
+                  </option>
+                ))}
+              </Select>
+            )}
+          </Field>
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <p className="text-[13px] font-medium">{t("nodes.join.preapproved")}</p>
+              <p className="text-[13px] leading-snug text-muted">{t("nodes.join.preapprovedHint")}</p>
+            </div>
+            <Toggle on={preapproved} onChange={setPreapproved} label={t("nodes.join.preapproved")} />
+          </div>
+          <ErrorLine>{error}</ErrorLine>
+        </div>
+      )}
+    </Modal>
+  );
+}

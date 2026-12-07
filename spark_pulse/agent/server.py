@@ -25,7 +25,9 @@ caller.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from pathlib import Path
 
 import grpc
@@ -99,6 +101,9 @@ class ControlPlaneServer:
         )
         self._session: grpc.aio.Server | None = None
         self._enrollment: grpc.aio.Server | None = None
+        #: Until when a live join token wants the enrolment listener open
+        #: (#282), as ``time.time()``. Zero when nothing does.
+        self._enrollment_hold_until = 0.0
 
     # ── Credentials ──────────────────────────────────────────────────────
 
@@ -245,11 +250,45 @@ class ControlPlaneServer:
         """
         return self._enrollment is not None
 
+    @property
+    def enrollment_held(self) -> bool:
+        """Whether a join token still wants the listener open."""
+        return time.time() < self._enrollment_hold_until
+
+    async def hold_enrollment(self, seconds: float) -> None:
+        """Keep the enrolment listener open for a join token's lifetime (#282).
+
+        A join happens when the operator pastes a command, not while a request
+        is in flight, so the window the SSH installer opens for the length of
+        one call is not enough. It closes again once the token has expired and
+        no other live token wants it (and never under an install that is
+        using it: :func:`bootstrap.enrollment_window` leaves a held one open).
+        """
+        until = time.time() + seconds
+        self._enrollment_hold_until = max(self._enrollment_hold_until, until)
+        await self.start_enrollment()
+        asyncio.get_running_loop().call_later(
+            seconds + 1.0, lambda: asyncio.ensure_future(self._release_hold())
+        )
+
+    async def _release_hold(self) -> None:
+        if self.enrollment_held or self.ledger.live_tokens() > 0:
+            return
+        await self.stop_enrollment(grace=0.5)
+
     def revoke_token(self, secret: str) -> bool:
         """End a token's life, redeemed or not. §3.1 step 8."""
         return self.ledger.revoke_token(secret)
 
-    def mint_token(self, name: str, *, node_id: str = "") -> str:
+    def mint_token(
+        self,
+        name: str,
+        *,
+        node_id: str = "",
+        ttl: int | None = None,
+        preapproved: bool = False,
+        join: bool = False,
+    ) -> str:
         """A single-use enrollment token for one node, valid ten minutes.
 
         This is what the SSH installer carries to the node, alongside the
@@ -258,4 +297,7 @@ class ControlPlaneServer:
         ``node_id`` pins the identity the token will mint, for a caller that
         has already put the machine in the node registry.
         """
-        return self.ledger.mint_token(name, node_id=node_id)
+        extra: dict = {"preapproved": preapproved, "join": join}
+        if ttl is not None:
+            extra["ttl"] = ttl
+        return self.ledger.mint_token(name, node_id=node_id, **extra)

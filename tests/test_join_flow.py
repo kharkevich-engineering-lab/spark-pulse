@@ -1,0 +1,358 @@
+"""Joining a node without SSH: tokens, the awaiting state and the routes (#282).
+
+The wire half runs the real servicer against the stub counterparty; the router
+half runs the real routes against the simulated registry. Both read the one
+rule the issue states: a join token is a credential (hashed, single use, short
+lived, shown once), and enrolling with one is not being admitted.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import grpc
+import httpx
+import pytest
+
+from spark_pulse import tools
+from spark_pulse.agent import agent_pb2 as pb
+from spark_pulse.agent import agent_pb2_grpc as pb_grpc
+from spark_pulse.agent import join
+from spark_pulse.agent import runtime as agent_runtime
+from spark_pulse.agent.enrollment import NodeState
+from spark_pulse.agent.runtime import ControlPlaneRuntime
+from spark_pulse.app import create_app
+from spark_pulse.mock import agent_node as stub
+from spark_pulse.mock import node_registry as mock_registry
+
+pytestmark = pytest.mark.asyncio
+
+CONTROL_ID = "c0ntr01plane00000000000000000001"
+
+
+@pytest.fixture(autouse=True)
+def clean_registry():
+    mock_registry.reset()
+    yield
+    mock_registry.reset()
+
+
+@pytest.fixture
+async def running(agent_server):
+    mock_registry.update_node(CONTROL_ID, address="127.0.0.1")
+    runtime = ControlPlaneRuntime(agent_server, asyncio.get_running_loop())
+    with agent_runtime.use(runtime):
+        yield runtime
+
+
+@pytest.fixture
+async def client():
+    transport = httpx.ASGITransport(app=create_app())
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        yield c
+
+
+def join_token(server, name="lab-1", **kwargs) -> str:
+    secret = server.mint_token(name, join=True, **kwargs)
+    return join.format_token(server.trust_bundle_pin, secret)
+
+
+async def join_node(server, tmp_path, token, name="lab-1"):
+    return await stub.enroll_at(
+        server.enrollment_target(),
+        token,
+        trust_bundle_pem=server.trust_bundle_pem,
+        trust_bundle_pin=server.trust_bundle_pin,
+        directory=tmp_path / f"identity-{name}",
+        name=name,
+    )
+
+
+# ── The token ────────────────────────────────────────────────────────────────
+
+
+def test_a_token_carries_its_pin_and_parses_back():
+    token = join.format_token("abc+/=", "s3cret_-x")
+    assert token == "sp-join-v1.abc+/=.s3cret_-x"
+    assert join.parse_token(token) == ("abc+/=", "s3cret_-x")
+    # A legacy token (the SSH installer's) is not a join token.
+    assert join.parse_token("plainsecret") is None
+    assert join.parse_token("sp-join-v1..x") is None
+    assert join.parse_token("sp-join-v2.a.b") is None
+
+
+def test_a_peer_string_gives_an_address():
+    assert join.peer_address("ipv4:10.0.0.5:4242") == "10.0.0.5"
+    assert join.peer_address("ipv6:[fe80::1]:4242") == "fe80::1"
+    assert join.peer_address("unix:/x") == ""
+    assert join.peer_address("") == ""
+
+
+# ── The wire ─────────────────────────────────────────────────────────────────
+
+
+async def test_a_join_token_lands_awaiting_and_the_session_is_refused_until_admitted(
+    agent_server, tmp_path
+):
+    identity = await join_node(agent_server, tmp_path, join_token(agent_server))
+    entry = agent_server.ledger.get(identity.node_id)
+    assert entry.state == NodeState.AWAITING_APPROVAL.value
+    # The identity exists (the ledger binds a fingerprint to it) ...
+    assert entry.public_key_fingerprint
+    # ... and the registry row was made at redemption, awaiting.
+    row = mock_registry.get_node(identity.node_id)
+    assert row is not None and row.state == "awaiting_approval"
+
+    node = stub.AgentStub(identity, agent_server.session_target())
+    with pytest.raises(grpc.aio.AioRpcError) as refused:
+        await node.connect()
+    assert refused.value.code() == grpc.StatusCode.PERMISSION_DENIED
+    assert "awaiting approval" in refused.value.details()
+    assert agent_server.hub.get(identity.node_id) is None
+
+    agent_server.ledger.admit(identity.node_id)
+    try:
+        await node.connect()
+        assert agent_server.hub.get(identity.node_id) is not None
+    finally:
+        await node.close()
+
+
+async def test_a_preapproved_token_lands_accepted(agent_server, tmp_path):
+    token = join_token(agent_server, preapproved=True)
+    identity = await join_node(agent_server, tmp_path, token)
+    assert agent_server.ledger.get(identity.node_id).state == NodeState.ACCEPTED.value
+    node = stub.AgentStub(identity, agent_server.session_target())
+    try:
+        await node.connect()
+    finally:
+        await node.close()
+
+
+async def test_a_token_is_single_use(agent_server, tmp_path):
+    token = join_token(agent_server)
+    await join_node(agent_server, tmp_path, token)
+    with pytest.raises(grpc.aio.AioRpcError) as again:
+        await join_node(agent_server, tmp_path, token, name="lab-2")
+    assert "already used" in again.value.details()
+
+
+async def test_an_expired_token_is_refused(agent_server, tmp_path):
+    secret = agent_server.mint_token("late", join=True, ttl=1)
+    token = join.format_token(agent_server.trust_bundle_pin, secret)
+    await asyncio.sleep(1.2)
+    with pytest.raises(grpc.aio.AioRpcError) as late:
+        await join_node(agent_server, tmp_path, token)
+    assert "expired" in late.value.details()
+
+
+async def test_a_token_for_another_cluster_is_refused_by_name(agent_server, tmp_path):
+    secret = agent_server.mint_token("elsewhere", join=True)
+    token = join.format_token("not-this-clusters-pin", secret)
+    with pytest.raises(grpc.aio.AioRpcError) as other:
+        await join_node(agent_server, tmp_path, token)
+    assert "different cluster" in other.value.details()
+    # And the secret was not spent by being presented with the wrong pin.
+    assert agent_server.ledger.live_tokens() == 1
+
+
+async def test_renewal_does_not_extend_an_awaiting_nodes_certificate(
+    agent_server, tmp_path
+):
+    identity = await join_node(agent_server, tmp_path, join_token(agent_server))
+    credentials = grpc.ssl_channel_credentials(
+        root_certificates=identity.trust_bundle_pem,
+        private_key=identity.key_pem,
+        certificate_chain=identity.certificate_pem,
+    )
+    async with grpc.aio.secure_channel(
+        agent_server.session_target(), credentials
+    ) as channel:
+        with pytest.raises(grpc.aio.AioRpcError) as refused:
+            await pb_grpc.EnrollmentStub(channel).Renew(
+                pb.RenewRequest(csr_pem=b"unused", facts=stub.facts())
+            )
+    assert refused.value.code() == grpc.StatusCode.PERMISSION_DENIED
+    assert agent_server.ledger.get(identity.node_id).issued == 1
+
+
+async def test_the_trust_bundle_is_served_without_a_certificate_or_a_token(
+    agent_server,
+):
+    """The rpc an agent calls before it trusts anything: public, no token."""
+    credentials = grpc.ssl_channel_credentials(
+        root_certificates=agent_server.trust_bundle_pem
+    )
+    async with grpc.aio.secure_channel(
+        agent_server.enrollment_target(), credentials
+    ) as channel:
+        reply = await pb_grpc.EnrollmentStub(channel).GetTrustBundle(
+            pb.TrustBundleRequest()
+        )
+    assert reply.trust_bundle_pem == agent_server.trust_bundle_pem
+    assert agent_server.ledger.nodes() == []
+
+
+async def test_a_reimaged_awaiting_node_is_still_denied(agent_server, tmp_path):
+    token = join_token(agent_server, preapproved=True)
+    identity = await join_node(agent_server, tmp_path, token)
+    node = stub.AgentStub(identity, agent_server.session_target())
+    try:
+        await node.connect()
+    finally:
+        await node.close()
+    # Same identity, different hardware: the fingerprint rule is unchanged.
+    moved = stub.facts(fingerprint_v2="another-machine")
+    verdict = agent_server.ledger.authorize(
+        identity.node_id, facts={"fingerprint_v2": moved.fingerprint_v2}
+    )
+    assert not verdict
+    assert agent_server.ledger.get(identity.node_id).state == NodeState.DENIED.value
+
+
+def test_an_awaiting_node_is_not_schedulable():
+    nodes = [
+        mock_registry.NodeRecord(id="a", address="10.0.0.1", state="healthy"),
+        mock_registry.NodeRecord(id="b", address="10.0.0.2", state="awaiting_approval"),
+    ]
+    assert [n.id for n in mock_registry.schedulable_of(nodes)] == ["a"]
+
+
+# ── The routes ───────────────────────────────────────────────────────────────
+
+
+async def mint(client, **body):
+    payload = {"name": "lab-1", "ttl_seconds": 600, "preapproved": False, **body}
+    return await client.post("/api/nodes/join-tokens", json=payload)
+
+
+async def test_minting_returns_the_token_once_with_its_pin_and_command(client, running):
+    response = await mint(client)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    pin = running.server.trust_bundle_pin
+    assert body["ca_pin"] == pin
+    assert body["token"].startswith(f"sp-join-v1.{pin}.")
+    assert body["preapproved"] is False
+    assert body["expires_at"]
+    # The token is in the environment of the command, never in a URL or an
+    # argument; the script and its hash are in the command.
+    command = body["command"]
+    assert f"SPARK_PULSE_JOIN_TOKEN={body['token']}" in command or (
+        "SPARK_PULSE_JOIN_TOKEN='" in command
+    )
+    assert "--token" not in command
+    assert "/agent/install.sh" in command
+    assert join.script_sha256() in command
+    assert "sha256sum -c" in command
+    assert command.count(body["token"]) == 1
+    assert "?" not in command.split("install.sh")[1].split(" ")[0]
+    # And the listener a join needs is open for it.
+    assert running.server.enrollment_open
+
+
+async def test_the_secret_is_not_kept_or_listed(client, running):
+    body = (await mint(client)).json()
+    secret = body["token"].rsplit(".", 1)[1]
+    assert running.server.ledger.token_for(secret).token_hash != secret
+    listing = await client.get("/api/nodes")
+    assert secret not in listing.text
+    assert body["token"] not in listing.text
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"name": ""},
+        {"name": "two\nlines"},
+        {"ttl_seconds": 5},
+        {"ttl_seconds": 999999},
+        {"ttl_seconds": "soon"},
+        {"preapproved": "yes"},
+    ],
+)
+async def test_a_bad_mint_is_a_400(client, running, overrides):
+    assert (await mint(client, **overrides)).status_code == 400
+
+
+async def test_minting_without_a_transport_is_a_503(client):
+    assert (await mint(client)).status_code == 503
+
+
+async def test_join_admit_and_deny_end_to_end(client, running, tmp_path):
+    server = running.server
+    first = (await mint(client, name="lab-1")).json()["token"]
+    identity = await join_node(server, tmp_path, first, name="lab-1")
+
+    listed = {n["id"]: n for n in (await client.get("/api/nodes")).json()}
+    node = listed[identity.node_id]
+    assert node["state"] == "awaiting_approval"
+    assert node["schedulable"] is False
+    assert node["agent"] == {"enrolled": True, "connected": False}
+    assert node["awaiting"]["fingerprint"]
+    assert node["awaiting"]["facts"]["hostname"] == "stub-node"
+
+    admitted = await client.post(f"/api/nodes/{identity.node_id}/admit")
+    assert admitted.status_code == 200
+    assert admitted.json()["state"] != "awaiting_approval"
+    assert "awaiting" not in admitted.json()
+    assert server.ledger.get(identity.node_id).state == NodeState.ACCEPTED.value
+    assert (
+        await client.post(f"/api/nodes/{identity.node_id}/admit")
+    ).status_code == 409
+
+    second = (await mint(client, name="lab-2")).json()["token"]
+    other = await join_node(server, tmp_path, second, name="lab-2")
+    denied = await client.post(f"/api/nodes/{other.node_id}/deny")
+    assert denied.status_code == 200 and denied.json()["denied"] is True
+    assert server.ledger.get(other.node_id).state == NodeState.DENIED.value
+    assert tools.node_registry.get_node(other.node_id) is None
+    assert (await client.post(f"/api/nodes/{other.node_id}/deny")).status_code in (
+        404,
+        409,
+    )
+
+
+async def test_admit_and_deny_an_unknown_node_is_a_404(client, running):
+    assert (await client.post("/api/nodes/nope/admit")).status_code == 404
+    assert (await client.post("/api/nodes/nope/deny")).status_code == 404
+
+
+async def test_the_public_script_and_bundle_routes_need_no_token(client):
+    script = await client.get("/agent/install.sh")
+    assert script.status_code == 200
+    assert script.headers["x-script-sha256"] == join.script_sha256()
+    assert script.content.startswith(b"#!/bin/sh")
+    refused = await client.get("/agent/bundle", params={"platform": "plan9"})
+    assert refused.status_code == 400
+    assert (await client.get("/agent/bundle")).status_code == 422
+
+
+async def test_the_bundle_route_answers_the_architecture_with_its_sha256(
+    client, monkeypatch, agent_bundle
+):
+    join._bundle.cache_clear()
+    monkeypatch.setattr(join, "bundle_for", lambda target: agent_bundle)
+    from spark_pulse.routers import agent_public
+
+    monkeypatch.setattr(agent_public.join, "bundle_for", lambda t: agent_bundle)
+    response = await client.get(
+        "/agent/bundle", params={"platform": "x86_64-unknown-linux-musl"}
+    )
+    assert response.status_code == 200
+    assert response.headers["x-bundle-sha256"] == agent_bundle.digest
+    assert response.content == agent_bundle.data
+
+
+async def test_a_missing_binary_is_a_404_not_another_architectures(client, monkeypatch):
+    from spark_pulse.agent import bundle as agent_bundle_module
+    from spark_pulse.routers import agent_public
+
+    def refuse(target):
+        raise agent_bundle_module.MissingAgentBinary(target)
+
+    monkeypatch.setattr(agent_public.join, "bundle_for", refuse)
+    response = await client.get(
+        "/agent/bundle", params={"platform": "aarch64-unknown-linux-musl"}
+    )
+    assert response.status_code == 404

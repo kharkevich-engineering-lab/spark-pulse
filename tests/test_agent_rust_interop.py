@@ -1563,3 +1563,105 @@ async def test_a_control_value_with_nothing_usable_exits_with_the_usage_status(
         )
         assert result.returncode == 2, (value, result.stderr)
         assert "--control" in result.stderr
+
+
+# ── Joining without SSH (#282, #311) ────────────────────────────────────────
+
+
+async def join_with_rust(binary, server, tmp_path, token: str, *extra: str):
+    """Enrol with a join token and no trust bundle: the agent fetches it."""
+    token_file = tmp_path / "join-token"
+    token_file.write_text(token + "\n")
+    return await run_agent(
+        binary,
+        "--enroll-only",
+        "--control",
+        server.session_target(),
+        "--enroll-target",
+        server.enrollment_target(),
+        "--token-file",
+        str(token_file),
+        "--dir",
+        str(tmp_path / "identity"),
+        *extra,
+    )
+
+
+async def test_a_join_without_a_trust_bundle_is_refused_until_admitted(
+    rust_agent, agent_server, tmp_path
+):
+    """The whole join, with the real agent: it fetches the bundle (taking the
+    pin from the token), enrols and lands awaiting approval; its session is
+    refused with a reason until an operator admits it, and then it connects."""
+    from spark_pulse.agent import join
+    from spark_pulse.agent.enrollment import NodeState
+
+    secret = agent_server.mint_token("lab", join=True)
+    token = join.format_token(agent_server.trust_bundle_pin, secret)
+    enrolled = await join_with_rust(rust_agent, agent_server, tmp_path, token)
+    assert enrolled.returncode == 0, enrolled.stderr
+    node_id = enrolled.stdout.strip()
+    assert agent_server.ledger.get(node_id).state == NodeState.AWAITING_APPROVAL.value
+
+    process = await asyncio.create_subprocess_exec(
+        str(rust_agent),
+        "--control",
+        agent_server.session_target(),
+        "--dir",
+        str(tmp_path / "identity"),
+        env={**os.environ, "SPARK_PULSE_AGENT_RECONNECT_MAX_MS": "300"},
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    agent = RunningAgent(process, node_id)
+    try:
+        # Several redials, every one refused: awaiting is not connected.
+        await asyncio.sleep(2)
+        assert not agent_server.hub.is_connected(node_id)
+        assert process.returncode is None, "the agent should keep retrying"
+
+        agent_server.ledger.admit(node_id)
+        for _ in range(200):
+            if agent_server.hub.is_connected(node_id):
+                break
+            await asyncio.sleep(0.05)
+        assert agent_server.hub.is_connected(node_id)
+    finally:
+        await agent.stop()
+
+
+async def test_a_wrong_pin_aborts_before_the_token_is_sent(
+    rust_agent, agent_server, tmp_path
+):
+    """The agent checks the bundle against the pin first; the token is not
+    presented to a control plane it could not verify, so it is still live."""
+    secret = agent_server.mint_token("lab", join=True)
+    before = agent_server.ledger.live_tokens()
+    result = await join_with_rust(
+        rust_agent,
+        agent_server,
+        tmp_path,
+        secret,  # a plain secret: the pin comes only from --pin
+        "--pin",
+        "d3Jvbmctd3Jvbmctd3Jvbmc=",
+    )
+    assert result.returncode != 0
+    assert "does not match" in result.stderr
+    assert "no token was sent" in result.stderr
+    assert agent_server.ledger.live_tokens() == before
+    assert agent_server.ledger.nodes() == []
+    assert not (tmp_path / "identity" / "node.crt").exists()
+
+
+async def test_a_pin_that_disagrees_with_the_token_is_a_configuration_error(
+    rust_agent, agent_server, tmp_path
+):
+    from spark_pulse.agent import join
+
+    secret = agent_server.mint_token("lab", join=True)
+    token = join.format_token(agent_server.trust_bundle_pin, secret)
+    result = await join_with_rust(
+        rust_agent, agent_server, tmp_path, token, "--pin", "b3RoZXI="
+    )
+    assert result.returncode == 2
+    assert agent_server.ledger.live_tokens() == 1

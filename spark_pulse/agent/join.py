@@ -1,0 +1,234 @@
+"""Joining a node without SSH (#282, #311).
+
+A join token is a credential. It is stored only as a SHA-256 hash (the ledger's
+rule for every token), it is single use and short lived, it is shown once, in
+the response that minted it, and nothing here logs it. What the operator copies
+is one string, ``sp-join-v1.<ca_pin>.<secret>``: the pin of the cluster's CA
+travels *inside* the token, so a token cannot be separated from the check that
+the control plane answering is the one that minted it, and there is no flag to
+skip that check.
+
+The token is presented only on the enrolment listener, over TLS, after the
+agent has verified the CA against the pin. It never touches the web port: the
+web port serves the installer script and the agent bundle, both public and
+both trusted only by a SHA-256 the operator's own command carries.
+"""
+
+from __future__ import annotations
+
+import functools
+import hashlib
+import logging
+import shlex
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from spark_pulse.agent import bundle as agent_bundle
+from spark_pulse.agent.enrollment import EnrollmentLedger, LedgerEntry
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "JOIN_PREFIX",
+    "bundle_hashes",
+    "bundle_for",
+    "forget_registered",
+    "format_token",
+    "parse_token",
+    "peer_address",
+    "register_joined",
+    "script_bytes",
+    "script_sha256",
+    "summary_of",
+    "awaiting_payload",
+]
+
+#: The token's version tag. A control plane that does not know a newer tag
+#: reads the token as an opaque legacy one and refuses it as "not recognised".
+JOIN_PREFIX = "sp-join-v1"
+
+#: The environment variable the command passes the token through: an argument
+#: is visible in ``ps`` to every user on the node, the environment is not.
+TOKEN_ENV = "SPARK_PULSE_JOIN_TOKEN"
+
+INSTALL_SCRIPT = Path(__file__).resolve().parent / "install.sh"
+
+
+def format_token(ca_pin: str, secret: str) -> str:
+    return f"{JOIN_PREFIX}.{ca_pin}.{secret}"
+
+
+def parse_token(token: str) -> tuple[str, str] | None:
+    """``(ca_pin, secret)`` for a join token, ``None`` for anything else.
+
+    A legacy token (the SSH installer's) has no prefix and is not a join token.
+    Pure: nothing about a token is checked here beyond its shape.
+    """
+    parts = token.strip().split(".")
+    if len(parts) != 3 or parts[0] != JOIN_PREFIX or not parts[1] or not parts[2]:
+        return None
+    return parts[1], parts[2]
+
+
+def peer_address(peer: str) -> str:
+    """The IP address in a gRPC peer string (``ipv4:1.2.3.4:5678``), or ``""``.
+
+    Empty is reported as empty: a registry row is never made with a guess.
+    """
+    kind, _, rest = (peer or "").partition(":")
+    if kind == "ipv4":
+        return rest.rpartition(":")[0]
+    if kind == "ipv6":
+        host = rest.rpartition(":")[0]
+        return host.strip("[]")
+    return ""
+
+
+def summary_of(facts: Any) -> dict[str, Any]:
+    """What the operator deciding on a node is shown, from the facts it sent."""
+    return {
+        "hostname": str(getattr(facts, "hostname", "") or ""),
+        "platform": str(getattr(facts, "platform", "") or ""),
+        "kernel": str(getattr(facts, "kernel", "") or ""),
+        "cpu_count": int(getattr(facts, "cpu_count", 0) or 0),
+        "memory_bytes": int(getattr(facts, "memory_bytes", 0) or 0),
+        "agent_version": str(getattr(facts, "agent_version", "") or ""),
+    }
+
+
+def short_fingerprint(entry: LedgerEntry) -> str:
+    """The first twelve characters of the print the ledger compares, or ``""``."""
+    full = (
+        entry.fingerprint_v2 or entry.stable_fingerprint or entry.hardware_fingerprint
+    )
+    return full[:12]
+
+
+def awaiting_payload(entry: LedgerEntry) -> dict[str, Any]:
+    """The ``awaiting`` block of a node listing: what an operator decides on."""
+    return {
+        "fingerprint": short_fingerprint(entry),
+        "facts": dict(entry.summary),
+        "enrolled_at": entry.enrolled_at,
+    }
+
+
+def register_joined(ledger: EnrollmentLedger, node_id: str, address: str) -> None:
+    """Create the registry row for a node that just redeemed a join token.
+
+    With the address its enrolment connection came from. A row that cannot be
+    made (the address is another node's) raises :class:`ValueError`, which the
+    caller turns into a refused enrolment.
+    """
+    from spark_pulse import tools
+
+    entry = ledger.get(node_id)
+    awaiting = entry is not None and entry.state == "awaiting_approval"
+    tools.node_registry.register_joined(
+        node_id=node_id,
+        name=entry.name if entry is not None else "",
+        address=address,
+        state="awaiting_approval" if awaiting else "unknown",
+    )
+
+
+def forget_registered(node_id: str) -> None:
+    """Take back the registry row of a join whose enrolment did not complete.
+
+    Only a row still awaiting approval: one an operator has since admitted is
+    theirs. Best effort; a missing row is the normal case for an SSH token.
+    """
+    from spark_pulse import tools
+
+    try:
+        node = tools.node_registry.get_node(node_id)
+        if node is not None and node.state == "awaiting_approval":
+            tools.node_registry.remove_node(node_id)
+    except Exception:  # noqa: BLE001 — a rollback never raises
+        logger.exception("could not take back the registry row of %s", node_id)
+
+
+# ── What the web port serves ─────────────────────────────────────────────────
+
+
+def script_bytes() -> bytes:
+    return INSTALL_SCRIPT.read_bytes()
+
+
+def script_sha256() -> str:
+    return hashlib.sha256(script_bytes()).hexdigest()
+
+
+def bundle_targets() -> list[str]:
+    """Every target this control plane has an agent binary for."""
+    found = []
+    for target in agent_bundle.TARGETS.values():
+        try:
+            agent_bundle.agent_binary(target)
+        except agent_bundle.MissingAgentBinary:
+            continue
+        found.append(target)
+    return found
+
+
+@functools.lru_cache(maxsize=8)
+def _bundle(target: str, stamp: tuple[int, int]) -> agent_bundle.AgentBundle:
+    return agent_bundle.build_bundle(target=target)
+
+
+def bundle_for(target: str) -> agent_bundle.AgentBundle:
+    """The bundle for ``target``, built once per binary on disk.
+
+    Keyed on the binary's size and mtime, so a replaced binary is a new bundle.
+    Raises :class:`~spark_pulse.agent.bundle.MissingAgentBinary`.
+    """
+    binary = agent_bundle.agent_binary(target)
+    info = binary.stat()
+    return _bundle(target, (info.st_size, info.st_mtime_ns))
+
+
+def bundle_hashes() -> dict[str, str]:
+    """``{target: sha256 of the bundle}`` for every packaged target."""
+    return {target: bundle_for(target).digest for target in bundle_targets()}
+
+
+# ── The command ──────────────────────────────────────────────────────────────
+
+
+def join_command(
+    *,
+    web_url: str,
+    token: str,
+    control: str,
+    enroll_targets: str,
+    ca_pin: str,
+    bundles: dict[str, str],
+) -> str:
+    """The one line an operator pastes on the new node.
+
+    The token rides in the environment, never in an argument; the script and
+    the bundles are pinned by hashes written into the command itself, so
+    nothing the node fetches over plain HTTP is trusted by anything else.
+    """
+    base = web_url.rstrip("/")
+    parsed = urlsplit(base)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"not a usable control plane URL: {web_url!r}")
+    sha = script_sha256()
+    hashes = ",".join(
+        f"{target}={digest}" for target, digest in sorted(bundles.items())
+    )
+    parts = [
+        f"curl -fsS {shlex.quote(base + '/agent/install.sh')} -o spark-pulse-join.sh",
+        f'echo "{sha}  spark-pulse-join.sh" | sha256sum -c',
+        (
+            f"{TOKEN_ENV}={shlex.quote(token)} sh spark-pulse-join.sh"
+            f" --control {shlex.quote(control)}"
+            f" --enroll-target {shlex.quote(enroll_targets)}"
+            f" --pin {shlex.quote(ca_pin)}"
+            f" --web {shlex.quote(base)}"
+            + (f" --bundle-sha256 {shlex.quote(hashes)}" if hashes else "")
+        ),
+    ]
+    return " && ".join(parts)

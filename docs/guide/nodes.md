@@ -44,6 +44,27 @@ The API is the same two calls: `GET /api/nodes/{id}/host-key`, then `POST /api/n
 
 The node dials the control plane by the control node's registry address (or the `control_host` in the request), and checks that name against the control plane's listener certificate before it trusts anything. That certificate is issued at every start, for every name this machine could be dialled by at that moment: its hostname, bare and `.local`, every interface address, the registry's address for it, and loopback. An address that is not covered — one the machine acquired after startup, say — is refused by the install *before* anything is put on the node, naming the addresses that would work; a restart of the control plane picks the new one up.
 
+### Joining without SSH
+
+A node can also be added by running one command on it, with no SSH login from the control plane. **Join a node** (Nodes, or `spark-pulse node join-token --name <name> [--ttl S] [--preapproved]`) mints a single-use **join token** and prints the command:
+
+```sh
+curl -fsS http://<control>:8100/agent/install.sh -o spark-pulse-join.sh \
+  && echo "<script sha256>  spark-pulse-join.sh" | sha256sum -c \
+  && SPARK_PULSE_JOIN_TOKEN=<token> sh spark-pulse-join.sh --control … --enroll-target … \
+       --pin <ca pin> --web http://<control>:8100 --bundle-sha256 <target>=<sha256>,…
+```
+
+Run it as the user the agent should run as. What makes this safe over plain HTTP:
+
+- The script and the agent bundle are public (`GET /agent/install.sh`, `GET /agent/bundle?platform=<target>`) and trusted **only** by the SHA-256 the command carries. A tampered script fails `sha256sum -c`; a tampered bundle is refused before it is unpacked; a platform the command has no hash for is refused.
+- The **token** goes through the environment (never an argument, so not in `ps`) into a 0600 file, and is presented only on the enrolment listener, over TLS, after the agent has fetched the CA bundle from that listener (`Enrollment.GetTrustBundle`, which carries no token) and checked it against the pin. The token string itself is `sp-join-v1.<ca pin>.<secret>`, so it cannot be separated from its pin, and there is no flag to skip the check. A wrong pin aborts before the token is sent. The token is never on the web port, in a URL, a header or a body.
+- The control plane stores only the token's hash. It is single use, lasts 15 minutes by default (60 seconds to an hour), and is shown once.
+
+Redeeming a token issues the node its identity but does not admit it: it lands **awaiting approval** (`state: awaiting_approval`), with the address its enrolment came from, its short hardware fingerprint and its facts. Its session is refused with that reason (the agent retries on its normal backoff), `Renew` does not extend its certificate, and it is never schedulable or offered a run. **Admit** (`POST /api/nodes/{id}/admit`) lets it connect; **Deny** (`/deny`) marks its identity denied and removes its row. A token minted `--preapproved` skips the wait: the operator who minted it already decided. The fingerprint rules are unchanged, so a reimaged node is still denied. These routes are not MCP tools: a client must not mint a credential or approve its own join.
+
+The listener the token is spent on is open while a join token is live and closes after it expires. In simulation, a token whose name starts with `sim-` makes a simulated node redeem it a moment later, so the dialog and Admit can be tried with nothing installed.
+
 ### The hardware fingerprint
 
 Enrolment records a fingerprint of the machine — a board serial where one is readable, otherwise a hash of the physical interface names, CPU count and machine-id — and every later connection is compared against it, so a node rebuilt under an already-accepted identity is *denied and surfaced* rather than trusted. Docker's interfaces (`docker0`, `br-*`, and the `veth*` end of every container) are excluded: they come and go with workloads, and a fingerprint that moved when a container stopped would deny a node for running one.

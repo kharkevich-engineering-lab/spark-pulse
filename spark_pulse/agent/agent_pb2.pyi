@@ -8,6 +8,16 @@ from typing import ClassVar as _ClassVar, Optional as _Optional, Union as _Union
 
 DESCRIPTOR: _descriptor.FileDescriptor
 
+class TrustBundleRequest(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class TrustBundle(_message.Message):
+    __slots__ = ("trust_bundle_pem",)
+    TRUST_BUNDLE_PEM_FIELD_NUMBER: _ClassVar[int]
+    trust_bundle_pem: bytes
+    def __init__(self, trust_bundle_pem: _Optional[bytes] = ...) -> None: ...
+
 class EnrollRequest(_message.Message):
     __slots__ = ("token", "csr_pem", "requested_name", "facts")
     TOKEN_FIELD_NUMBER: _ClassVar[int]

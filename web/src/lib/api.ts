@@ -626,7 +626,7 @@ export async function fetchImagePresence(ref: string, nodes: string[]): Promise<
 
 // ── Node registry ────────────────────────────────────────────────────────────
 
-import type { AddNodeRequest, AgentUpdateResult, ClusterNode, DiscoverNodesResult, DoctorReport, FabricApplyRequest, FabricApplyResponse, FabricResponse, InstallAgentRequest, InstallReport, NodeFinding, NodeHostKey, NodeOutbound } from "@/lib/types";
+import type { AddNodeRequest, AgentUpdateResult, ClusterNode, DiscoverNodesResult, DoctorReport, FabricApplyRequest, FabricApplyResponse, FabricResponse, InstallAgentRequest, InstallReport, JoinToken, JoinTokenRequest, NodeFinding, NodeHostKey, NodeOutbound } from "@/lib/types";
 
 export async function fetchNodes(signal?: AbortSignal): Promise<ClusterNode[]> {
   return json<ClusterNode[]>("/nodes", { signal });
@@ -644,6 +644,22 @@ export async function updateNode(id: string, changes: Partial<ClusterNode>): Pro
 /** Forget a node. Wiping its identity and uninstalling its agent are separate. */
 export async function removeNode(id: string): Promise<{ removed: boolean; node: ClusterNode }> {
   return json(`/nodes/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+/** Mint a join token: one command to run on a new node, no SSH. The token is
+ * in the reply once and is not kept anywhere. */
+export async function createJoinToken(body: JoinTokenRequest): Promise<JoinToken> {
+  return json<JoinToken>("/nodes/join-tokens", { method: "POST", body: JSON.stringify(body) });
+}
+
+/** Let a node that is awaiting approval connect. */
+export async function admitNode(id: string): Promise<ClusterNode> {
+  return json<ClusterNode>(`/nodes/${encodeURIComponent(id)}/admit`, { method: "POST" });
+}
+
+/** Refuse a node that is awaiting approval. */
+export async function denyNode(id: string): Promise<{ denied: boolean; node: ClusterNode }> {
+  return json(`/nodes/${encodeURIComponent(id)}/deny`, { method: "POST" });
 }
 
 /** Browse the LAN for peers. Returns an empty list when mDNS is unavailable. */

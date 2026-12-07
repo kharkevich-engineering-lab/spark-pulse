@@ -109,6 +109,10 @@ __all__ = [
     "render_helper_units",
     "render_sudoers",
     "render_unit",
+    "render_unit_template",
+    "render_sudoers_templates",
+    "SUDOERS_SENTINEL_USER",
+    "substitute_unit_template",
     "trust_host_key_for",
     "uninstall_agent_keep_identity",
 ]
@@ -309,7 +313,9 @@ async def enrollment_window(server: ControlPlaneServer):
     try:
         yield server
     finally:
-        if not already_open:
+        # A listener a join token is holding open (#282) is not this
+        # install's to close.
+        if not already_open and not server.enrollment_held:
             await server.stop_enrollment(grace=0.5)
 
 
@@ -404,6 +410,57 @@ TimeoutStopSec=30
 [Install]
 WantedBy={paths.wanted_by}
 """
+
+
+#: The placeholders in the unit template a join bundle carries (#311). Each is
+#: replaced by the installer script with a fixed ``sed``; none is ever a value
+#: the node did not measure or the operator's command did not carry.
+UNIT_PLACEHOLDERS = ("@AGENT_USER@", "@AGENT_UID@", "@AGENT_HOME@", "@CONTROL@")
+
+
+def render_unit_template() -> str:
+    """The user-scope unit with ``@...@`` placeholders for the join script.
+
+    Rendered by :func:`render_unit` itself, so the unit a script writes and the
+    unit the SSH installer writes for the same user are one text (a test holds
+    them equal). ``@AGENT_USER@`` and ``@AGENT_UID@`` are substituted wherever
+    they occur; the user-scope layout names the home directory only.
+    """
+    caps = NodeCapabilities(user="@AGENT_USER@", uid=0, home="@AGENT_HOME@")
+    return render_unit(paths_for("user", caps), "@CONTROL@")
+
+
+#: A valid user name the sudoers renderers accept, standing for the agent
+#: user in the drop-in templates a join bundle carries. The script replaces it
+#: with ``sed``; a test holds the result equal to the renderer's own output.
+SUDOERS_SENTINEL_USER = "SPARKPULSE_AGENT_USER"
+
+
+def render_sudoers_templates() -> dict[str, str]:
+    """The three sudoers drop-ins ``--sudoers`` installs, for the sentinel user.
+
+    From the same renderers the SSH installer uses, so the two paths cannot
+    drift: ``nmcli`` (fabric), ``tuning`` (node clean-ups) and ``memory``
+    (compaction).
+    """
+    user = SUDOERS_SENTINEL_USER
+    return {
+        "nmcli": render_network_sudoers(user),
+        "tuning": render_tuning_sudoers(user),
+        "memory": render_memory_sudoers(user),
+    }
+
+
+def substitute_unit_template(
+    template: str, *, user: str, uid: int, home: str, control: str
+) -> str:
+    """What the script's ``sed`` does, for the test that holds it to the SSH path."""
+    return (
+        template.replace("@AGENT_USER@", user)
+        .replace("@AGENT_UID@", str(uid))
+        .replace("@AGENT_HOME@", home)
+        .replace("@CONTROL@", control)
+    )
 
 
 def render_network_sudoers(user: str) -> str:

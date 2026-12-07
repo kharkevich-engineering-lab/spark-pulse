@@ -1,0 +1,232 @@
+#!/bin/sh
+# spark-pulse join installer (#311).
+#
+# Put this node's agent on the machine you run it on, enrol it with a join
+# token, and start it as a user unit. No SSH, no control-plane login.
+#
+# You do not write this command: the control plane prints it, with the hash of
+# this script and of every agent bundle it ships. Nothing fetched over plain
+# HTTP is trusted by anything but those hashes, and the token is never put on
+# an argument line or sent to the web port:
+#
+#   * the script is checked against its hash before it runs (`sha256sum -c`
+#     in the command that fetched it);
+#   * the agent bundle is checked against --bundle-sha256 before it is
+#     unpacked, and the script refuses a platform the command carries no hash
+#     for;
+#   * the token comes from the environment (SPARK_PULSE_JOIN_TOKEN, invisible
+#     to ps), goes to a 0600 file, and is spent by the agent on the enrolment
+#     listener, over TLS, after the agent has checked the cluster's CA against
+#     --pin.
+#
+# Run as the user the agent should run as, not as root.
+
+set -eu
+
+NAME=spark-pulse-agent
+UNIT="$NAME.service"
+SENTINEL_USER=SPARKPULSE_AGENT_USER
+
+die() {
+    printf 'spark-pulse join: %s\n' "$*" >&2
+    exit 1
+}
+
+say() {
+    printf 'spark-pulse join: %s\n' "$*"
+}
+
+usage() {
+    cat <<'EOF'
+usage: SPARK_PULSE_JOIN_TOKEN=<token> sh install.sh
+         --control HOST:PORT[,HOST:PORT...]
+         --enroll-target HOST:PORT[,HOST:PORT...]
+         --pin <ca pin>
+         --web http://HOST:PORT
+         --bundle-sha256 TARGET=SHA256[,TARGET=SHA256...]
+         [--sudoers]
+EOF
+}
+
+CONTROL=
+ENROLL=
+PIN=
+WEB=
+BUNDLE_SHAS=
+SUDOERS=0
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --control) [ $# -ge 2 ] || die "--control needs a value"; CONTROL=$2; shift 2 ;;
+        --enroll-target) [ $# -ge 2 ] || die "--enroll-target needs a value"; ENROLL=$2; shift 2 ;;
+        --pin) [ $# -ge 2 ] || die "--pin needs a value"; PIN=$2; shift 2 ;;
+        --web) [ $# -ge 2 ] || die "--web needs a value"; WEB=$2; shift 2 ;;
+        --bundle-sha256) [ $# -ge 2 ] || die "--bundle-sha256 needs a value"; BUNDLE_SHAS=$2; shift 2 ;;
+        --sudoers) SUDOERS=1; shift ;;
+        --token|--token=*) die "the token is read from SPARK_PULSE_JOIN_TOKEN, never from an argument (an argument is visible in ps)" ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; die "unknown option: $1" ;;
+    esac
+done
+
+[ -n "${SPARK_PULSE_JOIN_TOKEN:-}" ] || die "SPARK_PULSE_JOIN_TOKEN is not set"
+[ -n "$CONTROL" ] || die "--control is required"
+[ -n "$ENROLL" ] || die "--enroll-target is required"
+[ -n "$PIN" ] || die "--pin is required: there is no way to skip verifying the cluster"
+[ -n "$WEB" ] || die "--web is required"
+[ -n "$BUNDLE_SHAS" ] || die "--bundle-sha256 is required: the bundle is trusted only by its hash"
+
+# Everything that reaches sed, the unit or a path is checked against a narrow
+# set first, so a value cannot become a second directive.
+case "$CONTROL$ENROLL" in
+    *[!]A-Za-z0-9._:,[-]*) die "--control and --enroll-target take host:port addresses, comma separated" ;;
+esac
+case "$WEB" in
+    http://*|https://*) ;;
+    *) die "--web is a http:// or https:// URL" ;;
+esac
+case "$WEB" in
+    *[!]A-Za-z0-9._:/[-]*) die "--web holds characters a control plane address does not" ;;
+esac
+case "$PIN" in
+    *[!A-Za-z0-9+/=]*) die "--pin is a base64 value" ;;
+esac
+
+[ "$(id -u)" -ne 0 ] || die "run this as the user the agent should run as, not as root (sudo -u <user> sh ...)"
+
+for tool in curl tar sed uname mktemp systemctl; do
+    command -v "$tool" >/dev/null 2>&1 || die "$tool is required and was not found"
+done
+
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | sed 's/ .*//'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | sed 's/ .*//'
+    else
+        die "sha256sum (or shasum) is required to check what was downloaded"
+    fi
+}
+
+AGENT_USER=$(id -un)
+AGENT_UID=$(id -u)
+AGENT_HOME=${HOME:-}
+[ -n "$AGENT_HOME" ] || die "HOME is not set"
+case "$AGENT_USER" in
+    *[!A-Za-z0-9_.\$-]*) die "user name $AGENT_USER holds characters this installer will not write into a unit" ;;
+esac
+case "$AGENT_HOME" in
+    /*) ;;
+    *) die "HOME is not an absolute path" ;;
+esac
+case "$AGENT_HOME" in
+    *[!A-Za-z0-9._/-]*) die "HOME holds characters this installer will not write into a unit" ;;
+esac
+
+# The target this node runs, from the machine and nothing else.
+MACHINE=$(uname -m)
+case "$MACHINE" in
+    aarch64|arm64) TARGET=aarch64-unknown-linux-musl ;;
+    x86_64|amd64) TARGET=x86_64-unknown-linux-musl ;;
+    *) die "no agent is shipped for $MACHINE" ;;
+esac
+
+# The hash this command carries for that target: no hash, no install.
+EXPECTED=
+OLD_IFS=$IFS
+IFS=,
+for pair in $BUNDLE_SHAS; do
+    case "$pair" in
+        "$TARGET"=*) EXPECTED=${pair#*=} ;;
+    esac
+done
+IFS=$OLD_IFS
+[ -n "$EXPECTED" ] || die "the command carries no bundle hash for $TARGET; refusing to install an unpinned bundle"
+case "$EXPECTED" in
+    *[!0-9a-f]*) die "the bundle hash for $TARGET is not a sha256" ;;
+esac
+
+WORK=$(mktemp -d)
+cleanup() {
+    if [ -f "$WORK/token" ]; then
+        shred -u "$WORK/token" 2>/dev/null || rm -f "$WORK/token"
+    fi
+    rm -rf "$WORK"
+}
+trap cleanup EXIT INT TERM
+
+say "fetching the $TARGET agent bundle"
+curl -fsS "$WEB/agent/bundle?platform=$TARGET" -o "$WORK/bundle.tar.gz" || die "could not download the agent bundle from $WEB"
+ACTUAL=$(sha256_of "$WORK/bundle.tar.gz")
+[ "$ACTUAL" = "$EXPECTED" ] || die "the agent bundle does not match the hash in your command (got $ACTUAL); nothing was unpacked or run"
+
+mkdir "$WORK/unpacked"
+tar -xzf "$WORK/bundle.tar.gz" -C "$WORK/unpacked" || die "the agent bundle did not unpack"
+for needed in bin/spark-pulse-agent "units/$UNIT.in" BUNDLE.json; do
+    [ -f "$WORK/unpacked/$needed" ] || die "the agent bundle is missing $needed"
+done
+
+VERSION=$(sed -n 's/.*"version": *"\([A-Za-z0-9._+-]*\)".*/\1/p' "$WORK/unpacked/BUNDLE.json" | head -n 1)
+[ -n "$VERSION" ] || die "the agent bundle names no version"
+RELEASE="$VERSION-$(printf '%s' "$EXPECTED" | cut -c1-12)"
+
+ROOT="$AGENT_HOME/.local/share/spark-pulse/agent"
+IDENTITY="$AGENT_HOME/.local/share/spark-pulse/agent-identity"
+UNIT_DIR="$AGENT_HOME/.config/systemd/user"
+
+mkdir -p "$ROOT/$RELEASE/bin" "$UNIT_DIR"
+cp "$WORK/unpacked/bin/spark-pulse-agent" "$ROOT/$RELEASE/bin/spark-pulse-agent"
+chmod 0755 "$ROOT/$RELEASE/bin/spark-pulse-agent"
+"$ROOT/$RELEASE/bin/spark-pulse-agent" --help >/dev/null 2>&1 || die "the agent does not run on this machine ($MACHINE)"
+ln -sfn "$RELEASE" "$ROOT/current"
+AGENT="$ROOT/current/bin/spark-pulse-agent"
+
+# The token: from the environment into a 0600 file, then out of the
+# environment. The agent reads the file; nothing puts it in an argument.
+umask 077
+printf '%s\n' "$SPARK_PULSE_JOIN_TOKEN" >"$WORK/token"
+unset SPARK_PULSE_JOIN_TOKEN
+
+mkdir -p "$IDENTITY"
+chmod 0700 "$IDENTITY"
+say "enrolling with $ENROLL"
+if ! NODE_ID=$("$AGENT" --enroll-only \
+    --control "$CONTROL" \
+    --enroll-target "$ENROLL" \
+    --token-file "$WORK/token" \
+    --pin "$PIN" \
+    --dir "$IDENTITY"); then
+    die "enrolment failed; the token is spent or not valid, and nothing was started"
+fi
+
+sed \
+    -e "s|@AGENT_USER@|$AGENT_USER|g" \
+    -e "s|@AGENT_UID@|$AGENT_UID|g" \
+    -e "s|@AGENT_HOME@|$AGENT_HOME|g" \
+    -e "s|@CONTROL@|$CONTROL|g" \
+    "$WORK/unpacked/units/$UNIT.in" >"$UNIT_DIR/$UNIT"
+chmod 0644 "$UNIT_DIR/$UNIT"
+
+if [ "$SUDOERS" -eq 1 ]; then
+    for kind in nmcli tuning memory; do
+        template="$WORK/unpacked/sudoers/$kind.in"
+        [ -f "$template" ] || die "the agent bundle carries no sudoers drop-in for $kind"
+        staged="$WORK/sudoers-$kind"
+        sed -e "s|$SENTINEL_USER|$AGENT_USER|g" "$template" >"$staged"
+        sudo visudo -cf "$staged" >/dev/null || die "the $kind sudoers drop-in did not parse"
+        sudo install -m 0440 -o root -g root "$staged" "/etc/sudoers.d/spark-pulse-agent-$kind"
+        say "installed /etc/sudoers.d/spark-pulse-agent-$kind"
+    done
+fi
+
+XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$AGENT_UID}
+export XDG_RUNTIME_DIR
+if command -v loginctl >/dev/null 2>&1; then
+    loginctl enable-linger "$AGENT_USER" 2>/dev/null || say "could not enable lingering; the agent will stop when you log out"
+fi
+systemctl --user daemon-reload
+systemctl --user enable "$UNIT" >/dev/null 2>&1 || die "could not enable $UNIT"
+systemctl --user restart "$UNIT" || die "could not start $UNIT"
+
+say "enrolled as $NODE_ID and started $UNIT"
+say "the node connects once an operator admits it in Spark Pulse"

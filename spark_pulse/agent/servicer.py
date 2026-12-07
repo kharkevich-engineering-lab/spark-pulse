@@ -36,6 +36,7 @@ from spark_pulse.agent import agent_pb2 as pb
 from spark_pulse.agent import agent_pb2_grpc as pb_grpc
 from spark_pulse.agent import control_state
 from spark_pulse.agent import identity as ident
+from spark_pulse.agent import join
 from spark_pulse.agent.enrollment import EnrollmentLedger, NodeState
 from spark_pulse.agent.errors import EnrollmentRejected
 from spark_pulse.agent.facts import facts_dict
@@ -221,23 +222,54 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
                 "to obtain a new certificate, or remove the node first",
             )
             raise AssertionError("unreachable")  # pragma: no cover
+        # A join token carries the pin of the CA that minted it; the secret is
+        # what the ledger knows. A pin that is not this CA's is a token from
+        # another cluster, said as such rather than as "not recognised".
+        secret = request.token
+        presented = join.parse_token(request.token)
+        if presented is not None:
+            pin, secret = presented
+            if pin != self.ca.trust_bundle_pin:
+                await context.abort(
+                    grpc.StatusCode.PERMISSION_DENIED,
+                    "enrollment token was minted for a different cluster",
+                )
+                raise AssertionError("unreachable")  # pragma: no cover
         try:
-            node_id = self.ledger.redeem_token(request.token)
+            node_id = self.ledger.redeem_token(secret)
         except EnrollmentRejected as exc:
             # The message says which of unknown/expired/used it was, because
             # an operator debugging a failed install needs to know whether to
             # wait or to mint another.
             await context.abort(grpc.StatusCode.PERMISSION_DENIED, str(exc))
             raise AssertionError("unreachable")  # pragma: no cover
+        grant = self.ledger.token_for(secret)
+        if grant is not None and grant.join:
+            # The registry row of a join-enrolled node is made here, with the
+            # address this connection came from; the id is the ledger's.
+            address = join.peer_address(context.peer())
+            try:
+                await asyncio.to_thread(
+                    join.register_joined, self.ledger, node_id, address
+                )
+            except ValueError as exc:
+                self.ledger.unredeem_token(secret, node_id)
+                await context.abort(
+                    grpc.StatusCode.FAILED_PRECONDITION,
+                    f"this node could not be registered: {exc}",
+                )
+                raise AssertionError("unreachable")  # pragma: no cover
         try:
             issued = self.ca.issue_node_certificate(request.csr_pem, node_id)
         except CSR_ERRORS as exc:
             self.ledger.remove(node_id)
+            join.forget_registered(node_id)
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"bad CSR: {exc}")
             raise AssertionError("unreachable")  # pragma: no cover
         except Exception as exc:  # noqa: BLE001 — ours, not the CSR's
             logger.exception("could not issue a certificate for %s", node_id)
-            self.ledger.unredeem_token(request.token, node_id)
+            self.ledger.unredeem_token(secret, node_id)
+            join.forget_registered(node_id)
             context.set_trailing_metadata(((REFUNDED_METADATA, "1"),))
             await context.abort(
                 grpc.StatusCode.UNAVAILABLE,
@@ -249,16 +281,31 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
             issued,
             node_id,
             context,
-            rollback=lambda: self.ledger.unredeem_token(request.token, node_id),
+            rollback=lambda: (
+                self.ledger.unredeem_token(secret, node_id),
+                join.forget_registered(node_id),
+            ),
         )
         self.ledger.record_issue(
             node_id,
             public_key_fingerprint=ident.public_key_fingerprint(issued.certificate_pem),
             not_after=issued.not_after.timestamp(),
             facts=facts_dict(request.facts),
+            summary=join.summary_of(request.facts),
         )
         logger.info("enrolled node %s as %s", request.requested_name, node_id)
         return self._identity(node_id, issued)
+
+    async def GetTrustBundle(  # noqa: N802 — the generated name
+        self, request: pb.TrustBundleRequest, context: grpc.aio.ServicerContext
+    ) -> pb.TrustBundle:
+        """The public CA bundle, for an agent that has not been handed one.
+
+        Unauthenticated by design and a secret by nothing: the bundle is the
+        public half of the CA. The agent checks it against the pin its
+        operator's command carried before it trusts it or sends a token.
+        """
+        return pb.TrustBundle(trust_bundle_pem=self.ca.trust_bundle_pem)
 
     async def Renew(  # noqa: N802 — the generated name
         self, request: pb.RenewRequest, context: grpc.aio.ServicerContext

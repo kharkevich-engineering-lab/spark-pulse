@@ -1083,3 +1083,84 @@ def test_a_key_others_can_read_is_warned_about(tmp_path, cluster_key, caplog):
     assert sum("readable by" in r.message for r in caplog.records) == 1
     cluster_key.chmod(0o600)
     assert cluster.key_permission_warning() is None
+
+
+# ── Join tokens and the awaiting state (#282) ───────────────────────────────
+
+
+def test_a_join_token_redeems_to_awaiting_and_a_preapproved_one_to_pending(ledger):
+    """Redemption alone is never admission: ``record_issue`` is what accepts a
+    node, and it leaves an awaiting one awaiting."""
+    secret = ledger.mint_token("lab", join=True)
+    node_id = ledger.redeem_token(secret)
+    assert ledger.get(node_id).state == NodeState.AWAITING_APPROVAL.value
+
+    pre = ledger.mint_token("pre", join=True, preapproved=True)
+    pre_id = ledger.redeem_token(pre)
+    assert ledger.get(pre_id).state == NodeState.PENDING.value
+    ledger.record_issue(pre_id, public_key_fingerprint="k", not_after=1.0)
+    assert ledger.get(pre_id).state == NodeState.ACCEPTED.value
+
+    ledger.record_issue(node_id, public_key_fingerprint="k2", not_after=1.0)
+    assert ledger.get(node_id).state == NodeState.AWAITING_APPROVAL.value
+
+
+def test_an_awaiting_node_is_refused_with_a_reason_until_admitted(ledger):
+    node_id = ledger.redeem_token(ledger.mint_token("lab", join=True))
+    ledger.record_issue(node_id, public_key_fingerprint="k", not_after=1.0)
+    verdict = ledger.authorize(node_id, public_key_fingerprint="k")
+    assert not verdict
+    assert "awaiting approval" in verdict.reason
+    assert [e.node_id for e in ledger.awaiting()] == [node_id]
+
+    ledger.admit(node_id)
+    assert ledger.authorize(node_id, public_key_fingerprint="k")
+    assert ledger.awaiting() == []
+
+
+def test_admit_only_takes_an_awaiting_node(ledger):
+    with pytest.raises(KeyError):
+        ledger.admit("nobody")
+    node_id = ledger.redeem_token(ledger.mint_token("lab", join=True))
+    ledger.deny(node_id, "no")
+    with pytest.raises(ValueError, match="denied"):
+        ledger.admit(node_id)
+
+
+def test_a_join_token_is_single_use_and_expires(ledger):
+    secret = ledger.mint_token("lab", join=True, ttl=10)
+    ledger.redeem_token(secret)
+    with pytest.raises(EnrollmentRejected, match="already used"):
+        ledger.redeem_token(secret)
+    late = ledger.mint_token("late", join=True, ttl=10)
+    with pytest.raises(EnrollmentRejected, match="expired"):
+        ledger.redeem_token(late, now=10**12)
+
+
+def test_only_the_hash_of_a_join_token_is_stored_and_the_flags_survive(ledger):
+    secret = ledger.mint_token("lab", join=True, preapproved=True)
+    grant = ledger.token_for(secret)
+    assert grant.token_hash == hashlib.sha256(secret.encode()).hexdigest()
+    assert secret not in str(grant.to_dict())
+    assert grant.preapproved and grant.join
+    reloaded = EnrollmentLedger(ledger.path)
+    assert reloaded.token_for(secret).preapproved is True
+    assert reloaded.live_tokens() == 1
+
+
+def test_a_reimaged_node_is_denied_whatever_state_it_joined_in(ledger):
+    node_id = ledger.redeem_token(ledger.mint_token("lab", join=True))
+    ledger.record_issue(
+        node_id,
+        public_key_fingerprint="k",
+        not_after=1.0,
+        facts={"fingerprint_v2": "machine-a"},
+    )
+    ledger.admit(node_id)
+    assert ledger.authorize(
+        node_id, public_key_fingerprint="k", facts={"fingerprint_v2": "machine-a"}
+    )
+    assert not ledger.authorize(
+        node_id, public_key_fingerprint="k", facts={"fingerprint_v2": "machine-b"}
+    )
+    assert ledger.get(node_id).state == NodeState.DENIED.value
