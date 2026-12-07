@@ -32,8 +32,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from enum import Enum
@@ -241,6 +241,10 @@ class AgentHub:
         #: that has been replaced cannot act even if it is still in flight.
         self.epoch = epoch
         self._term_lock = threading.Lock()
+        #: Nodes whose ``known_epoch`` has already raised the term in this
+        #: process; a second raise from one node is refused, so a node that
+        #: keeps reporting a higher number cannot ratchet the term.
+        self._term_raisers: set[str] = set()
         self.default_timeout = default_timeout
         #: Nodes this process has refused for knowing a higher epoch than ours,
         #: so the warning is logged once per node and not per redial.
@@ -248,17 +252,25 @@ class AgentHub:
         self._connections: dict[str, AgentConnection] = {}
         self._listeners: list[Callable[[str, bool], None]] = []
 
-    def raise_term(self, floor: int) -> int:
+    def raise_term(self, floor: int, node_id: str = "") -> int:
         """Move the term above ``floor`` — a node has obeyed a higher one.
 
         Done while the sessions are live, so the new term is what the next
-        ``Welcome`` and command carry. Raises ``TermFloorRefused`` for a floor
-        above the cap; the term is then unchanged.
+        ``Welcome`` and command carry. Each node may do it once per process.
+        Raises ``TermFloorRefused`` for a floor above the cap or a node that
+        already raised the term; the term is then unchanged.
         """
         with self._term_lock:
             if floor < self.epoch:
                 return self.epoch
+            if node_id and node_id in self._term_raisers:
+                raise control_state.TermFloorRefused(
+                    f"node {node_id} has already raised this control plane's "
+                    "term once since it started"
+                )
             self.epoch = control_state.next_term(floor)
+            if node_id:
+                self._term_raisers.add(node_id)
             return self.epoch
 
     # ── Membership ───────────────────────────────────────────────────────

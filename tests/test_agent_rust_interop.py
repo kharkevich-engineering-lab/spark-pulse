@@ -1370,3 +1370,13 @@ async def test_an_agent_refuses_a_welcome_for_another_cluster(
     finally:
         process.terminate()
         await process.wait()
+
+
+async def test_enrolment_records_the_cluster_as_confirmed(
+    rust_agent, agent_server, tmp_path
+):
+    enrolled = await enroll_with_rust(rust_agent, agent_server, tmp_path)
+    assert enrolled.returncode == 0, enrolled.stderr
+    meta = json.loads((tmp_path / "identity" / "identity.json").read_text())
+    assert meta["cluster_id"] == agent_server.hub.cluster_id
+    assert meta["cluster_confirmed"] is True

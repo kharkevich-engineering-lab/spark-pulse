@@ -571,6 +571,42 @@ async def test_a_floor_from_a_node_the_ledger_has_not_accepted_is_ignored(
     assert hub.epoch == before
 
 
+async def test_a_non_accepted_node_ahead_of_the_hub_is_refused_up_front(
+    agent_server, join_agent, monkeypatch
+):
+    """Even if authorisation let it through, it is never attached nor a floor."""
+    from spark_pulse.agent.enrollment import IdentityVerdict
+
+    hub = agent_server.hub
+    before = hub.epoch
+    node = await join_agent("unaccepted", connect=False)
+    agent_server.ledger.deny(node.node_id, "operator removed this node")
+    monkeypatch.setattr(
+        agent_server.ledger, "authorize", lambda *a, **k: IdentityVerdict(True)
+    )
+    node.epoch = before + 5
+    with pytest.raises(grpc.aio.AioRpcError) as refused:
+        await node.connect()
+    assert refused.value.code() == grpc.StatusCode.FAILED_PRECONDITION
+    assert "spark-pulse-agent --reset-epoch" in refused.value.details()
+    assert hub.epoch == before
+    assert not hub.is_connected(node.node_id)
+
+
+async def test_repeated_dials_do_not_ratchet_the_term(agent_server, join_agent):
+    hub = agent_server.hub
+    node = await join_agent("ratchet", known_epoch=hub.epoch + 3, connect=False)
+    await node.connect()
+    raised = hub.epoch
+    await node.close()
+    # The same node claims a still higher epoch: the term is not raised again.
+    node.epoch = raised + 7
+    with pytest.raises(grpc.aio.AioRpcError) as refused:
+        await node.connect()
+    assert refused.value.code() == grpc.StatusCode.FAILED_PRECONDITION
+    assert hub.epoch == raised
+
+
 async def test_the_term_is_raised_while_it_is_held(agent_server, join_agent):
     """A higher known_epoch after the term was chosen moves it, live."""
     hub = agent_server.hub
@@ -690,3 +726,13 @@ def test_the_floor_lifts_the_next_term_and_the_cap_refuses():
         control_state.next_term(current + control_state.MAX_TERM_JUMP)
         == current + control_state.MAX_TERM_JUMP + 1
     )
+
+
+def test_an_empty_cluster_id_row_is_filled_once():
+    from spark_pulse import db
+
+    with db.session_scope() as session:
+        session.add(db.Meta(key=control_state.CLUSTER_KEY, value=""))
+    first = control_state.cluster_id()
+    assert first
+    assert control_state.cluster_id() == first

@@ -13,10 +13,11 @@ each win a distinct value or retry.
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 
 from sqlalchemy import update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from spark_pulse import db
 
@@ -31,6 +32,13 @@ MAX_TERM_JUMP = 2**32
 
 _U64_MAX = 2**64 - 1
 _ATTEMPTS = 50
+#: Pause between retries of a lost race or a locked database, growing to a cap.
+_BACKOFF = 0.01
+_BACKOFF_MAX = 0.2
+
+
+def _pause(attempt: int) -> None:
+    time.sleep(min(_BACKOFF * (attempt + 1), _BACKOFF_MAX))
 
 
 class TermFloorRefused(ValueError):
@@ -38,17 +46,28 @@ class TermFloorRefused(ValueError):
 
 
 def cluster_id() -> str:
-    """The cluster's id: created once, the same on every later start."""
-    for _ in range(_ATTEMPTS):
+    """The cluster's id: created once, the same on every later start.
+
+    A row that exists and is empty (damage, or a hand edit) is filled by a
+    compare-and-swap, so two processes cannot each fill it differently.
+    """
+    for attempt in range(_ATTEMPTS):
         try:
             with db.session_scope() as session:
                 row = session.get(db.Meta, CLUSTER_KEY)
                 if row is not None and row.value:
                     return row.value
+                new = str(uuid.uuid4())
                 if row is None:
-                    session.add(db.Meta(key=CLUSTER_KEY, value=str(uuid.uuid4())))
-        except IntegrityError:
-            pass  # another process created it first
+                    session.add(db.Meta(key=CLUSTER_KEY, value=new))
+                else:
+                    session.execute(
+                        update(db.Meta)
+                        .where(db.Meta.key == CLUSTER_KEY, db.Meta.value == "")
+                        .values(value=new)
+                    )
+        except (IntegrityError, OperationalError):
+            _pause(attempt)  # another process won, or the database was busy
         # Either we just wrote it, or another process did; read it back.
     raise RuntimeError("could not settle the cluster id")
 
@@ -81,7 +100,7 @@ def next_term(floor: int = 0) -> int:
     Strictly greater than anything this database has handed out, and than the
     floor. Raises :class:`TermFloorRefused` when the floor is above the cap.
     """
-    for _ in range(_ATTEMPTS):
+    for attempt in range(_ATTEMPTS):
         try:
             with db.session_scope() as session:
                 row = session.get(db.Meta, TERM_KEY)
@@ -102,7 +121,8 @@ def next_term(floor: int = 0) -> int:
                     won = result.rowcount == 1
             if won:
                 return new
-        except IntegrityError:
-            pass  # another process created the row first
-        # Lost the race to another process; read again.
+        except (IntegrityError, OperationalError):
+            _pause(attempt)  # another process created the row, or the database was busy
+            continue
+        _pause(attempt)  # lost the race to another process; read again
     raise RuntimeError("could not advance the control plane's term")

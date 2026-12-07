@@ -250,34 +250,42 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
             # it and the session goes on; beyond it the session is refused.
             entry = self.ledger.get(certified)
             if entry is None or entry.state != NodeState.ACCEPTED.value:
-                logger.warning(
-                    "ignoring epoch %s from %s: not an accepted node",
-                    hello.known_epoch,
-                    certified,
+                # Never a floor, and never attached either: the node holds an
+                # epoch this control plane cannot vouch for.
+                message = (
+                    f"the node reports epoch {hello.known_epoch}, above this "
+                    f"control plane's {self.hub.epoch}, and is not an accepted "
+                    "node; run `spark-pulse-agent --reset-epoch` on the node, "
+                    "which reconnects on its next attempt"
                 )
-            else:
-                try:
-                    old = self.hub.epoch
-                    self.hub.raise_term(hello.known_epoch)
-                    logger.warning(
-                        "node %s knows epoch %s: term raised from %s to %s",
-                        certified,
-                        hello.known_epoch,
-                        old,
-                        self.hub.epoch,
-                    )
-                except control_state.TermFloorRefused as exc:
-                    message = (
-                        f"this control plane's epoch {self.hub.epoch} is far older "
-                        f"than the node's {hello.known_epoch} ({exc}); run "
-                        "`spark-pulse-agent --reset-epoch` on the node, which "
-                        "reconnects on its next attempt"
-                    )
-                    if certified not in self.hub.epoch_refusals:
-                        self.hub.epoch_refusals.add(certified)
-                        logger.error("refusing agent %s: %s", certified, message)
-                    await context.abort(grpc.StatusCode.FAILED_PRECONDITION, message)
-                    return
+                logger.warning("refusing agent %s: %s", certified, message)
+                await context.abort(grpc.StatusCode.FAILED_PRECONDITION, message)
+                return
+            try:
+                old = self.hub.epoch
+                # The database write is blocking: keep it off the event loop.
+                await asyncio.to_thread(
+                    self.hub.raise_term, hello.known_epoch, certified
+                )
+                logger.warning(
+                    "node %s knows epoch %s: term raised from %s to %s",
+                    certified,
+                    hello.known_epoch,
+                    old,
+                    self.hub.epoch,
+                )
+            except control_state.TermFloorRefused as exc:
+                message = (
+                    f"this control plane's epoch {self.hub.epoch} is older "
+                    f"than the node's {hello.known_epoch} and the term was not "
+                    f"raised ({exc}); run `spark-pulse-agent --reset-epoch` on "
+                    "the node, which reconnects on its next attempt"
+                )
+                if certified not in self.hub.epoch_refusals:
+                    self.hub.epoch_refusals.add(certified)
+                    logger.error("refusing agent %s: %s", certified, message)
+                await context.abort(grpc.StatusCode.FAILED_PRECONDITION, message)
+                return
         connection = AgentConnection(
             certified, agent_version=hello.agent_version, facts=hello.facts
         )

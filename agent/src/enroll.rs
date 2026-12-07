@@ -133,8 +133,11 @@ pub async fn enroll(request: Enrolment<'_>) -> Result<AgentIdentity> {
         meta: IdentityMeta {
             node_id: issued.node_id,
             trust_bundle_pin: returned_pin,
-            cluster_id: issued.cluster_id,
-            cluster_confirmed: false,
+            cluster_id: issued.cluster_id.clone(),
+            // Issued by a control plane that persists its cluster id (the
+            // agent bundle is the control plane's own, so they match): this
+            // is the cluster, not an id invented for one start.
+            cluster_confirmed: !issued.cluster_id.is_empty(),
             spiffe_id: issued.spiffe_id,
             epoch: issued.epoch,
             not_before: issued.not_before_unix as f64,

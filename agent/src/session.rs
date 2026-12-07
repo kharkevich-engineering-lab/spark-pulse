@@ -305,31 +305,62 @@ impl Agent {
         result
     }
 
-    /// Hold the `Welcome`'s cluster id against this identity's. A mismatch
-    /// ends the session before anything is acted on, and is logged.
-    fn check_cluster(&self, welcome_cluster: &str) -> Result<()> {
-        let mut identity = lock(&self.identity);
-        match crate::identity::decide_cluster(&identity.meta, welcome_cluster) {
-            crate::identity::ClusterDecision::Accept => Ok(()),
-            crate::identity::ClusterDecision::Adopt(id) => {
-                identity.meta.cluster_id = id;
-                identity.meta.cluster_confirmed = true;
-                if let Err(error) = identity.save() {
-                    // Not fatal: the next Welcome confirms it again.
-                    tracing::warn!("recording the cluster id: {error:#}");
-                }
-                Ok(())
-            }
-            crate::identity::ClusterDecision::Refuse => {
+    /// Take a `Welcome`: hold its cluster id against this identity's, then its
+    /// epoch against the stored mark. A cluster mismatch or a stale epoch ends
+    /// the session before anything is acted on, and is logged. A cluster id is
+    /// recorded only once the epoch was accepted, so a `Welcome` that is
+    /// refused for being stale never confirms anything.
+    async fn take_welcome(&self, cluster_id: &str, epoch: u64) -> Result<()> {
+        let decision = {
+            let identity = lock(&self.identity);
+            let decision = crate::identity::decide_cluster(&identity.meta, cluster_id);
+            if decision == crate::identity::ClusterDecision::Refuse {
                 let reason = format!(
-                    "the control plane belongs to cluster {welcome_cluster}, but this node \
+                    "the control plane belongs to cluster {cluster_id}, but this node \
                      was enrolled in cluster {}; refusing it (re-enrol the node to move it)",
                     identity.meta.cluster_id
                 );
                 tracing::error!(node = %self.node_id, "{reason}");
-                Err(ClusterRefused(reason).into())
+                return Err(ClusterRefused(reason).into());
+            }
+            decision
+        };
+        let mut accepted = false;
+        match self.executor.accept_welcome(epoch).await {
+            Ok(()) => accepted = true,
+            Err(reason) if reason.starts_with(crate::executor::STALE_EPOCH) => {
+                let stored = self.executor.epoch();
+                tracing::warn!(
+                    node = %self.node_id,
+                    welcome_epoch = epoch,
+                    stored_epoch = stored,
+                    "refusing the control plane: welcome epoch {epoch} older than stored {stored}"
+                );
+                return Err(EpochRefused(reason).into());
+            }
+            Err(reason) => {
+                // This node cannot write down what it was told. The
+                // session is kept, so the node stays visible and its
+                // heartbeats flow; a command carrying the new epoch is
+                // refused with `EpochPersistError`, and each one tries
+                // the write again, so it recovers when the disk does.
+                tracing::error!(
+                    directory = ?self.executor.epoch_dir(),
+                    "{reason}; keeping the session, commands carrying the \
+                     new epoch are refused until it can be written"
+                );
             }
         }
+        if let (true, crate::identity::ClusterDecision::Adopt(id)) = (accepted, decision) {
+            let mut identity = lock(&self.identity);
+            identity.meta.cluster_id = id;
+            identity.meta.cluster_confirmed = true;
+            if let Err(error) = identity.save() {
+                // Not fatal: the next Welcome confirms it again.
+                tracing::warn!("recording the cluster id: {error:#}");
+            }
+        }
+        Ok(())
     }
 
     async fn read_loop(
@@ -358,34 +389,8 @@ impl Agent {
             };
             match message.body {
                 Some(ControlBody::Welcome(welcome)) => {
-                    self.check_cluster(&welcome.cluster_id)?;
-                    match self.executor.accept_welcome(welcome.epoch).await {
-                        Ok(()) => {}
-                        Err(reason) if reason.starts_with(crate::executor::STALE_EPOCH) => {
-                            let stored = self.executor.epoch();
-                            tracing::warn!(
-                                node = %self.node_id,
-                                welcome_epoch = welcome.epoch,
-                                stored_epoch = stored,
-                                "refusing the control plane: welcome epoch {} older than stored {}",
-                                welcome.epoch,
-                                stored
-                            );
-                            return Err(EpochRefused(reason).into());
-                        }
-                        Err(reason) => {
-                            // This node cannot write down what it was told. The
-                            // session is kept, so the node stays visible and its
-                            // heartbeats flow; a command carrying the new epoch is
-                            // refused with `EpochPersistError`, and each one tries
-                            // the write again, so it recovers when the disk does.
-                            tracing::error!(
-                                directory = ?self.executor.epoch_dir(),
-                                "{reason}; keeping the session, commands carrying the \
-                                 new epoch are refused until it can be written"
-                            );
-                        }
-                    }
+                    self.take_welcome(&welcome.cluster_id, welcome.epoch)
+                        .await?;
                     tracing::info!(
                         cluster = %welcome.cluster_id,
                         epoch = welcome.epoch,
@@ -715,5 +720,37 @@ mod tests {
             decide_cluster(&meta("", false), "y"),
             ClusterDecision::Adopt("y".into())
         );
+    }
+
+    #[tokio::test]
+    async fn a_stale_welcome_never_confirms_a_cluster_id() {
+        let dir = std::env::temp_dir().join(format!("sp-cluster-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let identity = AgentIdentity {
+            directory: dir.clone(),
+            meta: crate::identity::IdentityMeta {
+                node_id: "n".into(),
+                cluster_id: "old".into(),
+                ..Default::default()
+            },
+            key_pem: vec![],
+            certificate_pem: vec![],
+            trust_bundle_pem: vec![],
+        };
+        let executor = Arc::new(Executor::connect().await);
+        executor.note_epoch(9).await.unwrap();
+        let agent = Agent::new(identity, "127.0.0.1:1".into(), executor);
+
+        assert!(agent.take_welcome("new", 3).await.is_err());
+        {
+            let held = lock(&agent.identity);
+            assert_eq!(held.meta.cluster_id, "old");
+            assert!(!held.meta.cluster_confirmed);
+        }
+        agent.take_welcome("new", 10).await.unwrap();
+        let held = lock(&agent.identity);
+        assert_eq!(held.meta.cluster_id, "new");
+        assert!(held.meta.cluster_confirmed);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
