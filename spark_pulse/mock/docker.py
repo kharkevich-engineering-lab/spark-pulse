@@ -860,15 +860,10 @@ class MockDockerService(DockerService):
         return profiles.profile_for(self.address).helper_units.get(unit, "UNKNOWN")
 
     def _helper_detail(self, unit: str, state: str) -> str:
-        socket = "helper.sock" if unit == "SERVE" else "actions.sock"
-        directory = "spark-pulse-helper" if unit == "SERVE" else "spark-pulse-actions"
-        path = f"/run/{directory}/{socket}"
-        return {
-            "STOPPED": f"nothing is listening on {path}",
-            "ABSENT": f"{path} does not exist and the helper is not installed",
-            "INCOMPATIBLE": "the helper speaks protocol 0, this agent speaks 1",
-            "REFUSED": f"{path} is not open to this agent's user",
-        }.get(state, "")
+        from spark_pulse.mock import helper_sim, profiles
+
+        profile = profiles.profile_for(self.address)
+        return helper_sim.unit_status(unit, state, profile).detail
 
     def _no_helper_ops(self) -> Any:
         from spark_pulse.agent.errors import NodeOperationError
@@ -884,29 +879,18 @@ class MockDockerService(DockerService):
         ops, and answers as one does: ``command carries no op``.
         """
         from spark_pulse.agent import agent_pb2 as pb
-        from spark_pulse.agent import helper_pb2
         from spark_pulse.mock import helper_sim, profiles
-        from spark_pulse.version import __version__
 
         states = {unit: self._helper_state(unit) for unit in ("SERVE", "ACTIONS")}
         if all(state == "UNKNOWN" for state in states.values()):
             raise self._no_helper_ops()
         profile = profiles.profile_for(self.address)
-        result = pb.HelperStatus()
-        for unit, state in states.items():
-            number = helper_pb2.Unit.Value(unit)
-            status = result.units.add(
-                unit=number,
-                state=pb.UnitStatus.State.Value(state),
-                detail=self._helper_detail(unit, state),
-            )
-            if state in ("RUNNING", "INCOMPATIBLE"):
-                status.version = __version__ if state == "RUNNING" else "0.0.1"
-                status.binary_sha256 = helper_sim.binary_sha256()
-                status.protocol_version = 1 if state == "RUNNING" else 0
-            if state == "RUNNING":
-                status.capabilities.extend(helper_sim.capabilities_for(number, profile))
-        return result
+        return pb.HelperStatus(
+            units=[
+                helper_sim.unit_status(unit, state, profile)
+                for unit, state in states.items()
+            ]
+        )
 
     def invoke_helper(
         self, unit: int, request: bytes, timeout: float | None = None
@@ -937,7 +921,11 @@ class MockDockerService(DockerService):
             raise NodeOperationError(
                 self.address or "simulated",
                 "HelperUnavailable",
-                f"{state}: {self._helper_detail(name, state)}".rstrip(": "),
+                (
+                    f"{state}: {detail}"
+                    if (detail := self._helper_detail(name, state))
+                    else state
+                ),
             )
         decoded = helper_pb2.HelperRequest.FromString(request)
         self.helper_calls.append((name, decoded.WhichOneof("action") or ""))

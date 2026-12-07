@@ -43,6 +43,7 @@ __all__ = [
     "dispatch",
     "node_for",
     "registered",
+    "unit_status",
     "reset",
     "simulated_action",
     "unit_facts",
@@ -117,21 +118,58 @@ def capabilities_for(unit: int, profile: Any) -> list[str]:
     ]
 
 
+_DETAIL = {
+    "STOPPED": "nothing is listening on {path}",
+    "ABSENT": "{path} does not exist and the helper is not installed",
+    "INCOMPATIBLE": "the helper speaks protocol 0, this agent speaks 1",
+    "REFUSED": "{path} is not open to this agent's user",
+}
+
+
+def unit_status(unit: str, state: str, profile: Any) -> Any:
+    """One unit as its agent reports it: the single place a simulated unit's
+    version, digest, capabilities and detail are decided, so ``GetHelperStatus``
+    and ``NodeFacts.helper_units`` (which keeps unit, state and version) cannot
+    disagree."""
+    from spark_pulse.agent import agent_pb2 as pb
+    from spark_pulse.version import __version__
+
+    number = helper_pb2.Unit.Value(unit)
+    socket = "helper.sock" if unit == "SERVE" else "actions.sock"
+    directory = "spark-pulse-helper" if unit == "SERVE" else "spark-pulse-actions"
+    status = pb.UnitStatus(
+        unit=number,
+        state=pb.UnitStatus.State.Value(state),
+        detail=_DETAIL.get(state, "").format(path=f"/run/{directory}/{socket}"),
+    )
+    if state in ("RUNNING", "INCOMPATIBLE"):
+        status.version = __version__ if state == "RUNNING" else "0.0.1"
+        status.binary_sha256 = binary_sha256()
+        status.protocol_version = HELPER_PROTOCOL_VERSION if state == "RUNNING" else 0
+    if state == "RUNNING":
+        status.capabilities.extend(capabilities_for(number, profile))
+        status.unavailable.extend(unavailable_for(profile))
+    return status
+
+
+def unavailable_for(profile: Any) -> list[Any]:
+    """What a running helper reports it cannot offer on this machine."""
+    return [
+        helper_pb2.Unavailable(capability=capability, reason=reason)
+        for capability, reason in profile.helper_unavailable
+    ]
+
+
 def unit_facts(profile: Any) -> list[Any]:
     """The ``NodeFacts.helper_units`` a profile's agent would send: unit, state
     and version only (an unnamed unit is ``UNKNOWN``)."""
     from spark_pulse.agent import agent_pb2 as pb
-    from spark_pulse.version import __version__
 
     units = []
     for name in ("SERVE", "ACTIONS"):
-        state = profile.helper_units.get(name, "UNKNOWN")
+        full = unit_status(name, profile.helper_units.get(name, "UNKNOWN"), profile)
         units.append(
-            pb.UnitStatus(
-                unit=helper_pb2.Unit.Value(name),
-                state=pb.UnitStatus.State.Value(state),
-                version=__version__ if state in ("RUNNING", "INCOMPATIBLE") else "",
-            )
+            pb.UnitStatus(unit=full.unit, state=full.state, version=full.version)
         )
     return units
 
@@ -206,6 +244,7 @@ def _hello(request: Any, node: Any) -> Any:
         binary_sha256=binary_sha256(),
         unit=context.unit,
         capabilities=capabilities_for(context.unit, context.profile),
+        unavailable=unavailable_for(context.profile),
     )
 
 

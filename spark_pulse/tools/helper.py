@@ -29,7 +29,12 @@ from typing import Any
 from spark_pulse import tools
 from spark_pulse.agent import agent_pb2 as pb
 from spark_pulse.agent import helper_pb2, helper_registry
-from spark_pulse.agent.errors import NodeOperationError, NodeUnreachable
+from spark_pulse.agent.errors import (
+    AgentError,
+    NodeOperationError,
+    NodeUnreachable,
+    UnreachableReason,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +86,11 @@ class HelperUnavailable(HelperError):
         self.unit = unit
         self.state = state
         self.detail = detail
-        super().__init__(f"the {unit} helper unit is {state}: {detail}".rstrip(": "))
+        super().__init__(
+            f"the {unit} helper unit is {state}: {detail}"
+            if detail
+            else f"the {unit} helper unit is {state}"
+        )
 
 
 class HelperOutcomeUnknown(HelperError):
@@ -222,8 +231,13 @@ def status(node: Any, services: Any | None = None) -> HelperReport:
                 f"({_NO_OP}); update it"
             )
         return _unknown(f"{exc.error_type}: {exc.error_message}")
-    except Exception as exc:  # noqa: BLE001 - a node that cannot be asked
+    except (AgentError, OSError, TimeoutError) as exc:
+        # The transport's own failures: the node could not be asked.
         return _unknown(f"the node could not be asked: {exc}")
+    except Exception:
+        # A bug, not an unreachable node: say so loudly and let it surface.
+        logger.exception("reading the helper status failed unexpectedly")
+        raise
     readings = {r.unit: r for r in (_reading(u) for u in answer.units)}
     # The agent answers both; a unit it left out is not known, not absent.
     return HelperReport(
@@ -277,6 +291,14 @@ def invoke(
             envelope.SerializeToString(),
             INVOKE_TIMEOUT,
         )
+    except NodeUnreachable as exc:
+        # The agent took a request and the answer never came back: the helper
+        # may have acted. Not being connected at all is not that.
+        if exc.reason is UnreachableReason.TIMED_OUT:
+            raise HelperOutcomeUnknown(
+                unit, "the node's agent did not answer in time"
+            ) from None
+        raise
     except NodeOperationError as exc:
         if exc.error_type == "HelperUnavailable":
             state, detail = _split(exc.error_message)

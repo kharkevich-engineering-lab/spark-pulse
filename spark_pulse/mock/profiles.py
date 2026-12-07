@@ -131,6 +131,9 @@ class NodeProfile:
     #: The capabilities a running helper reports. ``None`` is every action the
     #: simulated helper has a handler for (``mock/helper_sim.py``).
     helper_capabilities: tuple[str, ...] | None = None
+    #: Capabilities a running helper knows and cannot offer on this machine, as
+    #: ``(capability, reason)``: what its ``Hello`` reports as ``unavailable``.
+    helper_unavailable: tuple[tuple[str, str], ...] = ()
 
     @property
     def discrete(self) -> bool:

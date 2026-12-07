@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use prost::Message;
+use spark_pulse_helper::client::Phase;
 use spark_pulse_helper::proto as hp;
 use spark_pulse_helper::{client, server, PROTOCOL_VERSION};
 
@@ -45,8 +46,9 @@ pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 pub const STATUS_TTL: Duration = Duration::from_secs(5);
 
 /// Where the installer (#250) puts the helper binary; its presence is what
-/// tells a stopped unit from one that was never installed.
-pub const INSTALLED_BINARY: &str = "/usr/local/lib/spark-pulse/spark-pulse-helper";
+/// tells a stopped unit from one that was never installed. Defined once, in the
+/// helper crate, and tied to the Python side by `tests/test_helper_binary_path.py`.
+pub use spark_pulse_helper::INSTALLED_BINARY;
 
 /// The `CommandFailure.type` names: interop surface with
 /// `spark_pulse/tools/helper.py`.
@@ -144,23 +146,29 @@ fn is_timeout(error: &std::io::Error) -> bool {
     matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock)
 }
 
-/// Run a blocking socket call with a bound on the connect as well: the std
-/// unix connect has no timeout of its own, and a full backlog blocks it. A call
-/// that overruns `CONNECT_TIMEOUT + read` is a timeout; the worker thread ends
-/// when its own read timeout does.
-fn bounded_call(socket: &Path, body: &[u8], read: Duration) -> std::io::Result<Option<Vec<u8>>> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let socket = socket.to_path_buf();
-    let body = body.to_vec();
-    std::thread::spawn(move || {
-        let _ = tx.send(client::call_bytes(&socket, &body, read));
-    });
-    match rx.recv_timeout(CONNECT_TIMEOUT + read + Duration::from_millis(500)) {
-        Ok(result) => result,
-        Err(_) => Err(std::io::Error::new(
-            ErrorKind::TimedOut,
-            "the helper did not answer in time",
-        )),
+/// What one request/reply exchange came to, with the phase a failure happened
+/// in: a connect or write failure means nothing was acted on, a read failure
+/// means the request was written and **the outcome is unknown**.
+enum Relay {
+    Reply(Vec<u8>),
+    Closed,
+    Connect(std::io::Error),
+    Write(std::io::Error),
+    Read(std::io::Error),
+}
+
+/// Connect within [`CONNECT_TIMEOUT`] (non-blocking, nothing left behind on a
+/// timeout), then write the request and wait `read` for the reply.
+fn relay(socket: &Path, body: &[u8], read: Duration) -> Relay {
+    let mut stream = match client::connect(socket, CONNECT_TIMEOUT) {
+        Ok(stream) => stream,
+        Err(e) => return Relay::Connect(e),
+    };
+    match client::exchange(&mut stream, body, read) {
+        Ok(Some(reply)) => Relay::Reply(reply),
+        Ok(None) => Relay::Closed,
+        Err((Phase::Write, e)) => Relay::Write(e),
+        Err((Phase::Read, e)) => Relay::Read(e),
     }
 }
 
@@ -187,9 +195,9 @@ pub fn probe(paths: &Paths, unit: hp::Unit) -> UnitStatus {
         status.state = state as i32;
         status.detail = detail;
     };
-    let body = match bounded_call(socket, &hello_bytes(), HELLO_TIMEOUT) {
-        Ok(Some(body)) => body,
-        Ok(None) => {
+    let body = match relay(socket, &hello_bytes(), HELLO_TIMEOUT) {
+        Relay::Reply(body) => body,
+        Relay::Closed => {
             set(
                 &mut status,
                 State::Refused,
@@ -197,7 +205,21 @@ pub fn probe(paths: &Paths, unit: hp::Unit) -> UnitStatus {
             );
             return status;
         }
-        Err(e) => {
+        // A unit that took the connection and then said nothing is not a
+        // stopped one: its state is not known.
+        Relay::Read(e) if is_timeout(&e) => {
+            set(
+                &mut status,
+                State::Unknown,
+                format!(
+                    "{} accepted the connection and did not answer a Hello within {}s",
+                    socket.display(),
+                    HELLO_TIMEOUT.as_secs()
+                ),
+            );
+            return status;
+        }
+        Relay::Connect(e) | Relay::Write(e) | Relay::Read(e) => {
             let why = classify(&e, socket, &paths.binary);
             set(&mut status, why.state, why.detail);
             return status;
@@ -284,30 +306,33 @@ pub fn invoke(paths: &Paths, req: &InvokeHelper) -> Result<HelperAnswer, OpError
         ));
     }
     let read = client::read_timeout();
-    match bounded_call(socket, &req.request, read) {
-        Ok(Some(reply)) => Ok(HelperAnswer { reply }),
-        Ok(None) => Err(OpError::new(
+    let unavailable = |e: &std::io::Error| {
+        let why = classify(e, socket, &paths.binary);
+        OpError::new(
+            UNAVAILABLE,
+            format!("{}: {}", why.state.as_str_name(), why.detail),
+        )
+    };
+    match relay(socket, &req.request, read) {
+        Relay::Reply(reply) => Ok(HelperAnswer { reply }),
+        Relay::Closed => Err(OpError::new(
             UNAVAILABLE,
             "REFUSED: the helper closed the connection without a reply: this agent's user is not the one it serves",
         )),
-        Err(e) if is_timeout(&e) => Err(OpError::new(
+        // Nothing was sent: the unit is unavailable, the request not acted on.
+        Relay::Connect(e) | Relay::Write(e) => Err(unavailable(&e)),
+        Relay::Read(e) if e.kind() == ErrorKind::InvalidData => {
+            Err(OpError::new(PROTOCOL, format!("INCOMPATIBLE: {e}")))
+        }
+        // Written, and no reply: the request may have been carried out.
+        Relay::Read(e) => Err(OpError::new(
             TIMEOUT,
             format!(
-                "the {} unit did not answer within {}s; the request may have been carried out, so the outcome is unknown",
+                "the {} unit did not answer ({e}) within {}s; the request may have been carried out, so the outcome is unknown",
                 unit.as_str_name(),
                 read.as_secs()
             ),
         )),
-        Err(e) if e.kind() == ErrorKind::InvalidData => {
-            Err(OpError::new(PROTOCOL, format!("INCOMPATIBLE: {e}")))
-        }
-        Err(e) => {
-            let why = classify(&e, socket, &paths.binary);
-            Err(OpError::new(
-                UNAVAILABLE,
-                format!("{}: {}", why.state.as_str_name(), why.detail),
-            ))
-        }
     }
 }
 
@@ -365,16 +390,31 @@ impl Cache {
     }
 
     fn refresh_in_background(&self) {
+        self.refresh_with(status);
+    }
+
+    /// One refresh at a time. The flag is reset by a drop guard, so a panic in
+    /// `work` cannot leave it set and stop every later refresh.
+    fn refresh_with(&self, work: impl FnOnce(&Paths) -> HelperStatus + Send + 'static) {
         use std::sync::atomic::Ordering;
         if self.refreshing.swap(true, Ordering::SeqCst) {
             return;
         }
         let cache = self.clone();
         std::thread::spawn(move || {
-            let status = status(&cache.paths);
+            let _reset = ResetOnDrop(cache.refreshing.clone());
+            let status = work(&cache.paths);
             cache.store(&status);
-            cache.refreshing.store(false, Ordering::SeqCst);
         });
+    }
+}
+
+/// Clears the refresh flag when dropped, on every path including a panic.
+struct ResetOnDrop(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for ResetOnDrop {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -646,8 +686,10 @@ mod tests {
         let f = fixture();
         f.listen(hp::Unit::Serve, Behaviour::Silence);
         let socket = f.paths.socket(hp::Unit::Serve).unwrap();
-        let error = bounded_call(socket, &hello_bytes(), Duration::from_millis(200)).unwrap_err();
-        assert!(is_timeout(&error), "{error:?}");
+        match relay(socket, &hello_bytes(), Duration::from_millis(200)) {
+            Relay::Read(e) => assert!(is_timeout(&e), "{e:?}"),
+            _ => panic!("a silent unit is a read-phase timeout"),
+        }
     }
 
     #[test]
@@ -679,5 +721,58 @@ mod tests {
         assert_eq!(state_of(&units[0]), State::Running);
         assert_eq!(units[0].version, "1.2.3");
         assert!(units[0].capabilities.is_empty() && units[0].binary_sha256.is_empty());
+    }
+
+    #[test]
+    fn a_hello_that_is_never_answered_is_unknown_not_stopped() {
+        let f = fixture();
+        f.listen(hp::Unit::Serve, Behaviour::Silence);
+        // Exercise the mapping with a short read through the same path.
+        let socket = f.paths.socket(hp::Unit::Serve).unwrap();
+        let Relay::Read(e) = relay(socket, &hello_bytes(), Duration::from_millis(100)) else {
+            panic!("expected a read-phase failure")
+        };
+        assert!(is_timeout(&e));
+        // The real probe uses HELLO_TIMEOUT (5s); keep the test fast by
+        // checking the classification the probe applies to that case.
+        assert_ne!(classify(&e, socket, &f.paths.binary).state, State::Unknown);
+        // ... and that the probe itself maps it to UNKNOWN.
+        let status = probe(&f.paths, hp::Unit::Serve);
+        assert_eq!(state_of(&status), State::Unknown);
+        assert!(status
+            .detail
+            .contains("accepted the connection and did not answer"));
+    }
+
+    #[test]
+    fn a_panicking_refresh_does_not_wedge_the_cache() {
+        let f = fixture();
+        let cache = Cache::new(f.paths.clone());
+        cache.refresh_with(|_| panic!("the status read blew up"));
+        for _ in 0..100 {
+            if !cache.refreshing.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!cache.refreshing.load(std::sync::atomic::Ordering::SeqCst));
+        // A later refresh runs.
+        cache.refresh_with(|_| HelperStatus {
+            units: vec![UnitStatus::default()],
+        });
+        for _ in 0..100 {
+            if cache.last.lock().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(cache.last.lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn a_connect_that_fails_is_unavailable_and_nothing_was_sent() {
+        let f = fixture();
+        let error = invoke(&f.paths, &invoke_of(hp::Unit::Serve, hello_bytes())).unwrap_err();
+        assert_eq!(error.kind, UNAVAILABLE);
     }
 }

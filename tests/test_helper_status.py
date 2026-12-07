@@ -17,7 +17,11 @@ from fastapi.testclient import TestClient
 
 from spark_pulse.agent import agent_pb2 as pb
 from spark_pulse.agent import helper_pb2
-from spark_pulse.agent.errors import NodeOperationError, NodeUnreachable
+from spark_pulse.agent.errors import (
+    NodeOperationError,
+    NodeUnreachable,
+    UnreachableReason,
+)
 from spark_pulse.app import create_app
 from spark_pulse.mock import helper_sim, profiles
 from spark_pulse.mock.bootstrap_node import SimulatedNode
@@ -269,6 +273,109 @@ def test_an_unreachable_node_is_not_a_statement_about_the_helper():
 
     with pytest.raises(NodeUnreachable):
         helper.invoke(object(), helper_pb2.PollEvents(), services=lambda node: Gone())
+
+
+def test_an_unreachable_node_that_timed_out_may_have_acted_but_not_connected_did_not():
+    def raising(reason):
+        class Gone:
+            def invoke_helper(self, unit, request, timeout=None):
+                raise NodeUnreachable("n1", reason)
+
+        return lambda node: Gone()
+
+    with pytest.raises(helper.HelperOutcomeUnknown):
+        helper.invoke(
+            object(),
+            helper_pb2.PollEvents(),
+            services=raising(UnreachableReason.TIMED_OUT),
+        )
+    with pytest.raises(NodeUnreachable):
+        helper.invoke(
+            object(),
+            helper_pb2.PollEvents(),
+            services=raising(UnreachableReason.NOT_CONNECTED),
+        )
+
+
+def test_status_hides_the_transports_failures_and_not_bugs(caplog):
+    def failing(error):
+        class Svc:
+            def get_helper_status(self):
+                raise error
+
+        return lambda node: Svc()
+
+    for error in (OSError("socket"), TimeoutError("slow")):
+        report = helper.status(object(), failing(error))
+        assert {u.state for u in report.units} == {"UNKNOWN"}
+    with pytest.raises(KeyError):
+        helper.status(object(), failing(KeyError("a bug")))
+    assert "reading the helper status failed unexpectedly" in caplog.text
+
+
+def test_an_exception_message_has_no_trailing_noise():
+    assert str(helper.HelperUnavailable("SERVE", "STOPPED", "")) == (
+        "the SERVE helper unit is STOPPED"
+    )
+    assert str(helper.HelperUnavailable("SERVE", "STOPPED", "no socket")) == (
+        "the SERVE helper unit is STOPPED: no socket"
+    )
+
+
+def test_status_and_facts_come_from_one_function():
+    profile = profiles.SPARK_WITH_HELPER
+    svc = service(profile)
+    via_status = {
+        u.unit: (u.state, u.version)
+        for u in helper.status(object(), resolver(svc)).units
+    }
+    via_facts = {
+        helper_pb2.Unit.Name(u.unit): (
+            pb.UnitStatus.State.Name(u.state),
+            u.version,
+        )
+        for u in profile.facts().helper_units
+    }
+    assert via_status == via_facts
+
+
+def test_a_profile_can_declare_capabilities_the_helper_cannot_offer():
+    import dataclasses
+
+    profile = dataclasses.replace(
+        profiles.SPARK_WITH_HELPER,
+        helper_unavailable=(("action.write_kernel_knobs", "no /proc/sys/vm"),),
+    )
+    svc = service(profile)
+    for unit in helper.UNITS:
+        reading = helper.status(object(), resolver(svc)).unit(unit)
+        assert reading.unavailable == (
+            ("action.write_kernel_knobs", "no /proc/sys/vm"),
+        )
+    hello = helper.invoke(
+        object(), helper_pb2.Hello(), unit="SERVE", services=resolver(svc)
+    )
+    assert [(u.capability, u.reason) for u in hello.unavailable] == [
+        ("action.write_kernel_knobs", "no /proc/sys/vm")
+    ]
+
+
+def test_the_installed_binary_path_is_defined_once_and_the_crate_agrees():
+    """`bootstrap.HELPER_BINARY` (the units' ExecStart) and the helper crate's
+    `INSTALLED_BINARY` (what the agent probes) are one path, so #250 cannot
+    move one."""
+    import re
+    from pathlib import Path
+
+    from spark_pulse.agent import bootstrap
+
+    root = Path(__file__).resolve().parent.parent
+    source = (root / "helper" / "src" / "lib.rs").read_text()
+    found = re.search(r'pub const INSTALLED_BINARY: &str = "([^"]+)";', source)
+    assert found and found.group(1) == bootstrap.HELPER_BINARY
+    agent = (root / "agent" / "src" / "executor" / "helper.rs").read_text()
+    assert "pub use spark_pulse_helper::INSTALLED_BINARY;" in agent
+    assert "INSTALLED_BINARY: &str" not in agent
 
 
 # ── the route and the tool ──────────────────────────────────────────────────
