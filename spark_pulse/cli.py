@@ -11,6 +11,7 @@ import click
 from spark_pulse.service import (
     SERVICE_NAME,
     install_systemd,
+    SettingsFileError,
     persist_control_only,
     read_control_only,
     uninstall_systemd,
@@ -157,9 +158,18 @@ def install(host, port, service_user, use_user, no_start, control_only, with_age
             "Error: --control-only and --with-agent contradict each other.", err=True
         )
         sys.exit(2)
-    if not control_only and not with_agent and read_control_only(service_user):
+    explicit = control_only or with_agent
+    if not explicit and read_control_only(service_user):
         control_only = True
         click.echo("Keeping the control-only setting (control_plane.agent: off).")
+    if explicit:
+        # Before anything starts: the unit reads this on its first boot, and a
+        # setting that cannot be written must stop the install, not follow it.
+        try:
+            persist_control_only(service_user, control_only)
+        except SettingsFileError as exc:
+            click.echo(f"Error: {exc}", err=True)
+            sys.exit(1)
     try:
         install_systemd(
             host=host,
@@ -170,10 +180,6 @@ def install(host, port, service_user, use_user, no_start, control_only, with_age
             control_only=control_only,
         )
         click.echo(f"Installed systemd service '{SERVICE_NAME}'.")
-        # Persisted only now that the install worked, so a failed one leaves no
-        # setting behind; `--with-agent` clears it.
-        if control_only or with_agent:
-            persist_control_only(service_user, control_only)
         if no_start:
             click.echo(
                 "Service installed but not started. Run 'spark-pulse start-service' to start."
@@ -347,21 +353,12 @@ def install_helper(apply_, force, agent_user, binary):
 @click.option(
     "--user", "use_user", is_flag=True, help="Uninstall user-scoped systemd service"
 )
-@click.option(
-    "--service-user",
-    "service_user",
-    default=os.environ.get("USER", "spark"),
-    help="System service Unix user whose control-only setting is cleared",
-)
-def uninstall(use_user, service_user):
+def uninstall(use_user):
     """Remove the systemd service."""
     scope = "user" if use_user else "system"
     try:
         uninstall_systemd(scope=scope)
         click.echo(f"Removed systemd service '{SERVICE_NAME}'.")
-        if read_control_only(service_user):
-            persist_control_only(service_user, False)
-            click.echo("Cleared control_plane.agent: off from settings.json.")
     except PermissionError:
         if use_user:
             click.echo(

@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 
 SERVICE_NAME = "spark-pulse.service"
@@ -107,9 +107,19 @@ def _settings_path(user: str | None) -> Path:
     return _home_of(user) / ".config" / "spark-pulse" / "settings.json"
 
 
+class SettingsFileError(RuntimeError):
+    """A settings.json this module will not overwrite."""
+
+
 def read_control_only(user: str | None) -> bool:
-    """Whether the service user's settings.json says ``control_plane.agent: off``."""
+    """Whether the service user's settings.json says ``control_plane.agent: off``.
+
+    Read with config's own parser, so every spelling it accepts means the same
+    here. A missing or unreadable file is not control-only.
+    """
     import json
+
+    from spark_pulse.config import parse_control_agent
 
     try:
         data = json.loads(_settings_path(user).read_text())
@@ -117,23 +127,42 @@ def read_control_only(user: str | None) -> bool:
         return False
     block = data.get("control_plane") if isinstance(data, dict) else None
     agent = block.get("agent") if isinstance(block, dict) else None
-    return agent is False or str(agent).strip().lower() == "off"
+    return parse_control_agent(agent) == "off"
 
 
 def persist_control_only(user: str | None, on: bool) -> None:
     """Write (or clear) ``control_plane.agent`` in the service user's settings.json.
 
-    Owned by the service user, 0600, because the service reads it as them.
+    Starts from an empty document only when the file does not exist. A file
+    that cannot be read or parsed raises :class:`SettingsFileError` naming it,
+    because rewriting it would discard every other setting. The write is
+    atomic (temp file, ``os.replace``), keeping an existing file's mode and
+    owner; a new one is 0600 and the service user's, as are any directories
+    this had to create.
     """
     import json
+    import tempfile
 
     path = _settings_path(user)
+    existing = None
     try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError):
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
+        text = path.read_text()
+    except FileNotFoundError:
+        data: Any = {}
+    except OSError as exc:
+        raise SettingsFileError(f"cannot read {path}: {exc}") from exc
+    else:
+        existing = path.stat()
+        try:
+            data = json.loads(text)
+        except ValueError as exc:
+            raise SettingsFileError(
+                f"{path} is not valid JSON ({exc}); fix or remove it, then retry"
+            ) from exc
+        if not isinstance(data, dict):
+            raise SettingsFileError(
+                f"{path} does not hold a JSON object; fix or remove it, then retry"
+            )
     block = (
         data.get("control_plane") if isinstance(data.get("control_plane"), dict) else {}
     )
@@ -151,19 +180,37 @@ def persist_control_only(user: str | None, on: bool) -> None:
     while not directory.exists():
         created.append(directory)
         directory = directory.parent
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2))
-    path.chmod(0o600)
-    if user:
+    owner: tuple[int, int] | None = None
+    if existing is not None:
+        owner = (existing.st_uid, existing.st_gid)
+    elif user:
         try:
             import pwd
 
             entry = pwd.getpwnam(user)
-            # Everything this wrote is the service user's, never root's.
-            for made in [*created, path]:
-                os.chown(made, entry.pw_uid, entry.pw_gid)
-        except (ImportError, KeyError, PermissionError):
-            pass
+            owner = (entry.pw_uid, entry.pw_gid)
+        except (ImportError, KeyError):
+            owner = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".settings-")
+        try:
+            with os.fdopen(fd, "w") as handle:
+                handle.write(json.dumps(data, indent=2))
+            os.chmod(tmp, (existing.st_mode & 0o777) if existing else 0o600)
+            if owner is not None:
+                try:
+                    for made in created:
+                        os.chown(made, *owner)
+                    os.chown(tmp, *owner)
+                except PermissionError:
+                    pass
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+    except OSError as exc:
+        raise SettingsFileError(f"cannot write {path}: {exc}") from exc
 
 
 def _get_env_file(scope: ServiceScope = "system") -> Path:

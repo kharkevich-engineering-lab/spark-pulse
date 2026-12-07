@@ -448,9 +448,9 @@ def _control_address() -> str:
 
     The control plane's own registry entry when it has an agent of its own.
     With none (control-only) there is no such row, or a stale one, so it is
-    the address discovery reports for this machine's route to the LAN; only
-    when that finds nothing, a non-loopback, non-bridge IPv4 name from the
-    listener certificate. The choice and where it came from are logged.
+    the address discovery reports for this machine's route to the LAN when the
+    listener certificate covers it, else a non-loopback, non-bridge IPv4 name
+    from the certificate. The choice and where it came from are logged.
     """
     address, source = _choose_control_address()
     if address:
@@ -464,22 +464,26 @@ def _choose_control_address() -> tuple[str, str]:
         address = str(getattr(control, "address", "") or "")
         if address:
             return address, "the control node's registry entry"
-    # The address the route to the LAN uses is what a node can dial, so it
-    # wins. The certificate's names are only the fallback when discovery has
-    # nothing, and docker bridges among them are no address a node can reach.
+    # The address the route to the LAN uses is what a node can dial, and wins
+    # when the listener certificate covers it (a node verifies the name it
+    # dialled). Otherwise the certificate's own non-bridge names: an address
+    # the certificate does not cover would fail the handshake.
     try:
         detected = str(tools.discovery.detect_local_ip() or "")
     except Exception:  # noqa: BLE001 — no address is a 400 for the caller
         detected = ""
     if ":" in detected:  # an IPv6 literal is no address to hand a node as-is
         detected = ""
-    if detected:
-        return detected, "the address discovery reports"
     bridges = _bridge_addresses()
     runtime = agent_runtime.current()
-    for name in getattr(getattr(runtime, "server", None), "names", ()) or ():
+    names = [
+        str(n) for n in getattr(getattr(runtime, "server", None), "names", ()) or ()
+    ]
+    if detected and detected in names:
+        return detected, "the address discovery reports, covered by the certificate"
+    for name in names:
         try:
-            ip = ipaddress.ip_address(str(name))
+            ip = ipaddress.ip_address(name)
         except ValueError:
             continue
         if (
@@ -490,6 +494,9 @@ def _choose_control_address() -> tuple[str, str]:
             and ip not in _DOCKER_BRIDGE_NET
         ):
             return str(ip), "the listener certificate's advertised names"
+    if detected and not names:
+        # No certificate to check against (simulation, an agent-less start).
+        return detected, "the address discovery reports"
     return "", "no address found"
 
 

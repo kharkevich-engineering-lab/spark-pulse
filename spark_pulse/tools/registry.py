@@ -537,6 +537,8 @@ def status(
     settings = settings or load_settings()
     reason = unavailable_reason()
     if reason:
+        # The shape of the normal answer, so a reader never meets a missing
+        # key; what does not apply is null.
         return {
             "mode": settings.mode,
             "default_mode": DEFAULT_MODE,
@@ -546,6 +548,15 @@ def status(
             "container_running": False,
             "published": [],
             "exists": False,
+            "container": settings.container_name,
+            "image": settings.image,
+            "address": None,
+            "port": None,
+            "base": None,
+            "url": None,
+            "data_dir": settings.data_dir,
+            "upstream": None,
+            "proxy_ttl": None,
             "nodes_need_credentials": False,
             "credentials_on_control_node": False,
             "error": reason,

@@ -263,7 +263,9 @@ class TestControlOnlyDetails:
         from spark_pulse.routers import nodes as nodes_router
 
         runtime = SimpleNamespace(
-            server=SimpleNamespace(names=["localhost", "127.0.0.1", "10.1.2.3"])
+            server=SimpleNamespace(
+                names=["localhost", "127.0.0.1", "10.1.2.3", "192.168.9.9"]
+            )
         )
         monkeypatch.setattr(agent_runtime, "current", lambda: runtime)
         monkeypatch.setattr(
@@ -273,7 +275,9 @@ class TestControlOnlyDetails:
             assert nodes_router._control_address() == "192.168.9.9"
         assert "discovery reports" in caplog.text
 
-    def test_with_only_loopback_names_discovery_answers(self, off, monkeypatch):
+    def test_a_detected_address_the_certificate_does_not_cover_is_not_offered(
+        self, off, monkeypatch
+    ):
         from types import SimpleNamespace
 
         from spark_pulse.routers import nodes as nodes_router
@@ -283,7 +287,7 @@ class TestControlOnlyDetails:
         monkeypatch.setattr(
             nodes_router.tools.discovery, "detect_local_ip", lambda: "192.168.9.9"
         )
-        assert nodes_router._control_address() == "192.168.9.9"
+        assert nodes_router._control_address() == ""
 
     def test_the_env_file_of_a_control_only_install_says_off(
         self, monkeypatch, tmp_path
@@ -309,15 +313,21 @@ class TestControlOnlyThirdReview:
         from spark_pulse.routers import nodes as nodes_router
 
         runtime = SimpleNamespace(
-            server=SimpleNamespace(names=["127.0.0.1", "172.17.0.1", "10.1.2.3"])
+            server=SimpleNamespace(
+                names=["127.0.0.1", "172.17.0.1", "10.1.2.3", "10.9.9.9"]
+            )
         )
         monkeypatch.setattr(agent_runtime, "current", lambda: runtime)
         monkeypatch.setattr(
             nodes_router.tools.discovery, "detect_local_ip", lambda: "10.9.9.9"
         )
         assert nodes_router._control_address() == "10.9.9.9"
-        # With nothing from discovery the certificate's names are used, minus
-        # the docker bridge listed ahead of the LAN address.
+        # A detected address the certificate does not cover gives way to the
+        # certificate's names, minus the docker bridge listed ahead of the LAN.
+        monkeypatch.setattr(
+            nodes_router.tools.discovery, "detect_local_ip", lambda: "10.7.7.7"
+        )
+        assert nodes_router._control_address() == "10.1.2.3"
         monkeypatch.setattr(
             nodes_router.tools.discovery, "detect_local_ip", lambda: None
         )
@@ -326,7 +336,7 @@ class TestControlOnlyThirdReview:
         monkeypatch.setattr(
             nodes_router.tools.discovery, "detect_network_interfaces", lambda: [iface]
         )
-        assert nodes_router._control_address() == ""
+        assert nodes_router._control_address() == "10.9.9.9"
 
     def test_an_ipv6_address_is_never_handed_out(self, off, monkeypatch):
         from types import SimpleNamespace
@@ -415,7 +425,7 @@ class TestControlOnlyThirdReview:
         monkeypatch.setitem(config._data, "control_plane", {"agent": "auto"})
         assert config.control_agent == "auto"
 
-    def test_install_control_only_persists_after_success_and_a_plain_reinstall_keeps_it(
+    def test_install_persists_before_the_unit_starts_and_a_plain_reinstall_keeps_it(
         self, monkeypatch, tmp_path
     ):
         from unittest.mock import patch
@@ -424,13 +434,15 @@ class TestControlOnlyThirdReview:
 
         settings = tmp_path / "settings.json"
         monkeypatch.setattr(service, "_settings_path", lambda user: settings)
-        with patch.object(cli, "install_systemd", side_effect=PermissionError):
+        seen = []
+
+        def starts(**kwargs):
+            seen.append(settings.exists() and "off" in settings.read_text())
+
+        with patch.object(cli, "install_systemd", side_effect=starts) as install:
             CliRunner().invoke(cli.main, ["install", "--control-only"])
-        assert not settings.exists(), "a failed install leaves nothing behind"
-        with patch.object(cli, "install_systemd") as install:
-            CliRunner().invoke(cli.main, ["install", "--control-only"])
+            assert seen == [True], "the setting is on disk before the unit starts"
             assert install.call_args.kwargs["control_only"] is True
-            assert "off" in settings.read_text()
             install.reset_mock()
             CliRunner().invoke(cli.main, ["install"])
             assert install.call_args.kwargs["control_only"] is True
@@ -441,6 +453,68 @@ class TestControlOnlyThirdReview:
             install.reset_mock()
             CliRunner().invoke(cli.main, ["install"])
             assert install.call_args.kwargs["control_only"] is False
+
+    def test_a_corrupt_settings_file_stops_the_install_and_is_left_alone(
+        self, monkeypatch, tmp_path
+    ):
+        from unittest.mock import patch
+
+        from spark_pulse import service
+
+        settings = tmp_path / "settings.json"
+        settings.write_text("{not json")
+        monkeypatch.setattr(service, "_settings_path", lambda user: settings)
+        with patch.object(cli, "install_systemd") as install:
+            result = CliRunner().invoke(cli.main, ["install", "--control-only"])
+        assert result.exit_code == 1
+        assert str(settings) in result.output
+        install.assert_not_called()
+        assert settings.read_text() == "{not json"
+
+    def test_persisting_keeps_other_settings_mode_and_is_atomic(
+        self, monkeypatch, tmp_path
+    ):
+        import json
+        import os
+
+        from spark_pulse import service
+
+        settings = tmp_path / "settings.json"
+        settings.write_text(json.dumps({"hf_token_set": True}))
+        settings.chmod(0o640)
+        monkeypatch.setattr(service, "_settings_path", lambda user: settings)
+        service.persist_control_only(None, True)
+        assert json.loads(settings.read_text()) == {
+            "hf_token_set": True,
+            "control_plane": {"agent": "off"},
+        }
+        assert (settings.stat().st_mode & 0o777) == 0o640
+        assert os.listdir(tmp_path) == ["settings.json"], "no temp file is left"
+
+    def test_a_non_object_settings_file_is_refused(self, monkeypatch, tmp_path):
+        from spark_pulse import service
+
+        settings = tmp_path / "settings.json"
+        settings.write_text("[1, 2]")
+        monkeypatch.setattr(service, "_settings_path", lambda user: settings)
+        with pytest.raises(service.SettingsFileError):
+            service.persist_control_only(None, True)
+        assert settings.read_text() == "[1, 2]"
+
+    @pytest.mark.parametrize(
+        "value", ["off", "OFF", "false", "no", "disabled", "control-only", False]
+    )
+    def test_read_control_only_takes_the_configs_spellings(
+        self, monkeypatch, tmp_path, value
+    ):
+        import json
+
+        from spark_pulse import service
+
+        settings = tmp_path / "settings.json"
+        settings.write_text(json.dumps({"control_plane": {"agent": value}}))
+        monkeypatch.setattr(service, "_settings_path", lambda user: settings)
+        assert service.read_control_only(None) is True
 
     def test_persisting_writes_only_under_the_invoking_home(
         self, monkeypatch, tmp_path
@@ -488,12 +562,10 @@ class TestControlOnlyThirdReview:
         paths = {str(p) for p, _, _ in owned}
         assert str(home / ".config") in paths
         assert str(home / ".config" / "spark-pulse") in paths
-        assert str(home / ".config" / "spark-pulse" / "settings.json") in paths
+        assert any(p.startswith(str(home / ".config" / "spark-pulse")) for p in paths)
         assert str(home) not in paths, "an existing directory is left as it was"
 
-    def test_uninstall_clears_the_persisted_setting_and_says_so(
-        self, monkeypatch, tmp_path
-    ):
+    def test_uninstall_leaves_settings_json_alone(self, monkeypatch, tmp_path):
         from unittest.mock import patch
 
         from spark_pulse import service
@@ -501,10 +573,9 @@ class TestControlOnlyThirdReview:
         monkeypatch.setenv("HOME", str(tmp_path))
         service.persist_control_only(None, True)
         with patch.object(cli, "uninstall_systemd"):
-            result = CliRunner().invoke(cli.main, ["uninstall", "--service-user", ""])
+            result = CliRunner().invoke(cli.main, ["uninstall"])
         assert result.exit_code == 0
-        assert "Cleared control_plane.agent" in result.output
-        assert service.read_control_only(None) is False
+        assert service.read_control_only(None) is True
 
     def test_a_blank_or_missing_agent_is_auto(self, monkeypatch):
         for block in ({"agent": None}, {"agent": " "}, {}):

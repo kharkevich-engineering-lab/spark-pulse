@@ -95,6 +95,11 @@ function __e2e_stop_backend --argument-names pid
 end
 
 if curl -sf $base_url/health >/dev/null 2>&1
+  if test "$control_agent" = off
+    echo "❌ A backend is already running at $base_url, so --control-only would not apply to it."
+    echo "   Stop it or pick another --port."
+    exit 1
+  end
   echo "✅ Reusing the backend already running at $base_url"
 else
   set -l python ""

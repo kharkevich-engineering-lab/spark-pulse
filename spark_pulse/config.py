@@ -65,6 +65,29 @@ def _save_user_settings(data: dict) -> None:
     write_json_atomic(_SETTINGS_PATH, data, mode=0o600, indent=2)
 
 
+def parse_control_agent(raw: Any) -> str:
+    """``auto`` or ``off`` from a raw env or settings value: the one parser.
+
+    Missing or blank is ``auto``; YAML 1.1 reads a bare ``off`` as the boolean
+    false, so a bool is a bool; unknown spellings warn once and read as ``auto``.
+    """
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return "auto"
+    if isinstance(raw, bool):
+        return "auto" if raw else "off"
+    value = str(raw).strip().lower()
+    if value in ("off", "false", "0", "no", "disabled", "control-only"):
+        return "off"
+    if value in ("auto", "on", "true", "yes"):
+        return "auto"
+    if value not in _WARNED_CONTROL_AGENT:
+        _WARNED_CONTROL_AGENT.add(value)
+        logging.getLogger(__name__).warning(
+            "control_plane.agent %r is not auto or off; using auto", raw
+        )
+    return "auto"
+
+
 class _Config:
     """Loads settings from config.yaml with .env overrides."""
 
@@ -216,22 +239,7 @@ class _Config:
         if raw is None or not raw.strip():  # empty is unset
             block = self._data.get("control_plane")
             raw = block.get("agent") if isinstance(block, dict) else None
-        if raw is None or (isinstance(raw, str) and not raw.strip()):
-            return "auto"  # a missing or blank key is the default
-        # YAML 1.1 reads a bare `off` as the boolean false, so a bool is a bool.
-        if isinstance(raw, bool):
-            return "auto" if raw else "off"
-        value = str(raw).strip().lower()
-        if value in ("off", "false", "0", "no", "disabled", "control-only"):
-            return "off"
-        if value in ("auto", "on", "true", "yes"):
-            return "auto"
-        if value not in _WARNED_CONTROL_AGENT:
-            _WARNED_CONTROL_AGENT.add(value)
-            logging.getLogger(__name__).warning(
-                "control_plane.agent %r is not auto or off; using auto", raw
-            )
-        return "auto"
+        return parse_control_agent(raw)
 
     @property
     def control_agent_enabled(self) -> bool:
