@@ -736,3 +736,18 @@ def test_an_empty_cluster_id_row_is_filled_once():
     first = control_state.cluster_id()
     assert first
     assert control_state.cluster_id() == first
+
+
+async def test_a_term_that_cannot_be_written_asks_the_node_to_retry(
+    agent_server, join_agent, monkeypatch
+):
+    def broken(floor=0):
+        raise RuntimeError("the database is gone")
+
+    monkeypatch.setattr(control_state, "next_term", broken)
+    hub = agent_server.hub
+    node = await join_agent("unwritable", known_epoch=hub.epoch + 2, connect=False)
+    with pytest.raises(grpc.aio.AioRpcError) as refused:
+        await node.connect()
+    assert refused.value.code() == grpc.StatusCode.UNAVAILABLE
+    assert not hub.is_connected(node.node_id)

@@ -1350,6 +1350,12 @@ async def test_an_agent_refuses_a_welcome_for_another_cluster(
     assert meta["cluster_id"] == agent_server.hub.cluster_id
 
     agent_server.hub.cluster_id = "a-different-cluster"
+    changes: list[bool] = []
+    agent_server.hub.on_change(
+        lambda node, connected: (
+            changes.append(connected) if node == agent.node_id else None
+        )
+    )
     process = await asyncio.create_subprocess_exec(
         str(rust_agent),
         "--control",
@@ -1361,9 +1367,14 @@ async def test_an_agent_refuses_a_welcome_for_another_cluster(
         env={**os.environ, "SPARK_PULSE_AGENT_RECONNECT_MAX_MS": "60000"},
     )
     try:
-        await asyncio.sleep(3)
-        # It connects (the Welcome is what carries the id) and drops at once;
-        # it never stays attached to the other cluster.
+        # A positive signal: the agent attached (the Welcome is what carries
+        # the id), refused it and dropped the session, rather than never
+        # having dialled at all.
+        for _ in range(300):
+            if changes[:2] == [True, False]:
+                break
+            await asyncio.sleep(0.05)
+        assert changes[:2] == [True, False], changes
         assert not agent_server.hub.is_connected(agent.node_id)
         meta = json.loads((directory / "identity.json").read_text())
         assert meta["cluster_id"] != "a-different-cluster"

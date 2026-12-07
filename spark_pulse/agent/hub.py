@@ -261,7 +261,7 @@ class AgentHub:
         already raised the term; the term is then unchanged.
         """
         with self._term_lock:
-            if floor < self.epoch:
+            if floor <= self.epoch:
                 return self.epoch
             if node_id and node_id in self._term_raisers:
                 raise control_state.TermFloorRefused(

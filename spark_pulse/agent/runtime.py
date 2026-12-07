@@ -213,7 +213,13 @@ async def start_runtime(
         ports["session_port"] = session_port
     if enrollment_port is not None:
         ports["enrollment_port"] = enrollment_port
+    # The hub reads and advances the persisted term in the database, which
+    # blocks: build it off the event loop.
+    from spark_pulse.agent.hub import AgentHub
+
+    hub = await asyncio.to_thread(AgentHub)
     server = ControlPlaneServer(
+        hub=hub,
         directory=directory,
         host=host,
         dns_names=dns_names,

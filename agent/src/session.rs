@@ -143,7 +143,10 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 pub struct Agent {
-    identity: Mutex<AgentIdentity>,
+    /// One identity for the session and the renewal task, so every save writes
+    /// the whole current state (cluster fields and renewed key and certificate
+    /// together) and none can overwrite another's.
+    identity: Arc<Mutex<AgentIdentity>>,
     target: String,
     executor: Arc<Executor>,
     heartbeat_interval: Duration,
@@ -155,7 +158,7 @@ impl Agent {
     pub fn new(identity: AgentIdentity, target: String, executor: Arc<Executor>) -> Self {
         Self {
             node_id: identity.meta.node_id.clone(),
-            identity: Mutex::new(identity),
+            identity: Arc::new(Mutex::new(identity)),
             target,
             executor,
             heartbeat_interval: HEARTBEAT_INTERVAL,
@@ -535,7 +538,7 @@ impl Agent {
         // identity with no window recorded is one written before expiry was
         // tracked; renewing on a guess would be worse than leaving it.
         let identity = lock(&self.identity);
-        (identity.meta.not_after > 0.0).then(|| Arc::new(Mutex::new(identity.clone())))
+        (identity.meta.not_after > 0.0).then(|| Arc::clone(&self.identity))
     }
 }
 
@@ -583,6 +586,16 @@ async fn renew_once(channel: &Channel, state: &Shared) -> Result<String> {
         .map_err(|status| anyhow::anyhow!("the control plane refused: {}", status.message()))?
         .into_inner();
 
+    apply_renewed(state, pair.key_pem.into_bytes(), issued)
+}
+
+/// Fold an issued certificate into the *current* identity and save the whole
+/// of it, under the one lock every save takes.
+fn apply_renewed(
+    state: &Shared,
+    key_pem: Vec<u8>,
+    issued: crate::proto::Identity,
+) -> Result<String> {
     let mut identity = lock(state);
     // The pin is *checked*, not replaced. A renewal that arrives carrying a
     // different trust bundle is the one thing a pin exists to catch, and
@@ -594,7 +607,7 @@ async fn renew_once(channel: &Channel, state: &Shared) -> Result<String> {
              at enrolment; refusing it"
         );
     }
-    identity.key_pem = pair.key_pem.into_bytes();
+    identity.key_pem = key_pem;
     identity.certificate_pem = issued.certificate_pem;
     identity.trust_bundle_pem = issued.trust_bundle_pem;
     identity.meta.not_before = issued.not_before_unix as f64;
@@ -751,6 +764,80 @@ mod tests {
         let held = lock(&agent.identity);
         assert_eq!(held.meta.cluster_id, "new");
         assert!(held.meta.cluster_confirmed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn test_identity(dir: &std::path::Path) -> AgentIdentity {
+        AgentIdentity {
+            directory: dir.to_path_buf(),
+            meta: crate::identity::IdentityMeta {
+                node_id: "n".into(),
+                cluster_id: "old".into(),
+                not_before: 1.0,
+                not_after: 2.0,
+                ..Default::default()
+            },
+            key_pem: b"key-1".to_vec(),
+            certificate_pem: b"cert-1".to_vec(),
+            trust_bundle_pem: b"bundle".to_vec(),
+        }
+    }
+
+    fn issued(cert: &str) -> crate::proto::Identity {
+        crate::proto::Identity {
+            certificate_pem: cert.as_bytes().to_vec(),
+            trust_bundle_pem: b"bundle".to_vec(),
+            not_before_unix: 10,
+            not_after_unix: 20,
+            epoch: 4,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn renewal_after_adoption_keeps_the_cluster_and_a_welcome_save_keeps_the_renewal() {
+        let dir = std::env::temp_dir().join(format!("sp-share-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let executor = Arc::new(Executor::connect().await);
+        let agent = Agent::new(test_identity(&dir), "127.0.0.1:1".into(), executor);
+        let shared = agent.renewal_state().expect("a window is recorded");
+
+        // Adoption, then a renewal: the renewal keeps the id and confirmation.
+        agent.take_welcome("new", 1).await.unwrap();
+        apply_renewed(&shared, b"key-2".to_vec(), issued("cert-2")).unwrap();
+        {
+            let held = lock(&agent.identity);
+            assert_eq!(held.meta.cluster_id, "new");
+            assert!(held.meta.cluster_confirmed);
+            assert_eq!(held.certificate_pem, b"cert-2");
+        }
+
+        // A later Welcome save keeps the renewed certificate and key.
+        agent.take_welcome("new", 2).await.unwrap();
+        let on_disk = AgentIdentity::load(&dir).unwrap().unwrap();
+        assert_eq!(on_disk.certificate_pem, b"cert-2");
+        assert_eq!(on_disk.key_pem, b"key-2");
+        assert_eq!(on_disk.meta.cluster_id, "new");
+        assert!(on_disk.meta.cluster_confirmed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_identity_refuses_another_clusters_welcome() {
+        let dir = std::env::temp_dir().join(format!("sp-refuse-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut identity = test_identity(&dir);
+        identity.meta.cluster_confirmed = true;
+        let executor = Arc::new(Executor::connect().await);
+        let agent = Agent::new(identity, "127.0.0.1:1".into(), executor);
+        let error = agent.take_welcome("other", 5).await.unwrap_err();
+        assert!(error.downcast_ref::<ClusterRefused>().is_some());
+        assert_eq!(lock(&agent.identity).meta.cluster_id, "old");
+        assert_eq!(
+            agent.executor.epoch(),
+            0,
+            "a refused cluster raises no mark"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -72,6 +72,8 @@ class ControlPlaneServer:
         self.directory = Path(directory)
         self.ca = ca or ident.CertificateAuthority.load_or_create(self.directory / "ca")
         self.ledger = ledger or EnrollmentLedger(self.directory / "enrollment.json")
+        # A default hub reads and advances the term in the database (blocking):
+        # a caller on the event loop passes one built with ``asyncio.to_thread``.
         self.hub = hub or AgentHub()
         self.host = host
         self._session_port = session_port

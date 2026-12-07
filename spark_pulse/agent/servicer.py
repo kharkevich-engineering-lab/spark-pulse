@@ -28,6 +28,7 @@ import logging
 import time
 
 import grpc
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from spark_pulse.agent import agent_pb2 as pb
 from spark_pulse.agent import agent_pb2_grpc as pb_grpc
@@ -258,22 +259,41 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
                     "node; run `spark-pulse-agent --reset-epoch` on the node, "
                     "which reconnects on its next attempt"
                 )
-                logger.warning("refusing agent %s: %s", certified, message)
+                if certified not in self.hub.epoch_refusals:
+                    self.hub.epoch_refusals.add(certified)
+                    logger.warning("refusing agent %s: %s", certified, message)
                 await context.abort(grpc.StatusCode.FAILED_PRECONDITION, message)
                 return
             try:
                 old = self.hub.epoch
                 # The database write is blocking: keep it off the event loop.
-                await asyncio.to_thread(
+                raised = await asyncio.to_thread(
                     self.hub.raise_term, hello.known_epoch, certified
                 )
-                logger.warning(
-                    "node %s knows epoch %s: term raised from %s to %s",
-                    certified,
-                    hello.known_epoch,
-                    old,
-                    self.hub.epoch,
+                if raised != old:
+                    logger.warning(
+                        "node %s knows epoch %s: term raised from %s to %s",
+                        certified,
+                        hello.known_epoch,
+                        old,
+                        raised,
+                    )
+            except (RuntimeError, OperationalError, IntegrityError) as exc:
+                # The term could not be written down. Not a verdict on the
+                # node: say so once and let it retry.
+                if certified not in self.hub.epoch_refusals:
+                    self.hub.epoch_refusals.add(certified)
+                    logger.error(
+                        "could not raise the term for %s (epoch %s): %s",
+                        certified,
+                        hello.known_epoch,
+                        exc,
+                    )
+                await context.abort(
+                    grpc.StatusCode.UNAVAILABLE,
+                    "the control plane could not record a new term; retry",
                 )
+                return
             except control_state.TermFloorRefused as exc:
                 message = (
                     f"this control plane's epoch {self.hub.epoch} is older "
