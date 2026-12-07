@@ -80,6 +80,11 @@ pub struct Env {
     /// The `loginctl` binary `EnableLinger` runs, by fixed argv.
     pub loginctl: PathBuf,
     pub update: crate::update::UpdateEnv,
+    /// Exit the process after a group repair has replied, so the next request
+    /// starts in a fresh mount namespace (the unit sees `/etc/group` as a
+    /// single-file bind that goes stale when the shadow tools replace it).
+    /// Off by default so a test is never ended by it; on for the real host.
+    pub restart_after_group: bool,
 }
 
 impl Default for Env {
@@ -91,6 +96,7 @@ impl Default for Env {
             linger_dir: PathBuf::from("/var/lib/systemd/linger"),
             loginctl: PathBuf::from("/usr/bin/loginctl"),
             update: crate::update::UpdateEnv::default(),
+            restart_after_group: false,
         }
     }
 }
@@ -100,6 +106,7 @@ impl Env {
     pub fn for_agent(agent_uid: u32) -> Env {
         Env {
             agent: lookup_user(agent_uid),
+            restart_after_group: true,
             ..Env::default()
         }
     }

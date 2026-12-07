@@ -353,13 +353,16 @@ def plan_entry(finding: Finding, env: RepairEnv) -> dict[str, Any] | None:
     if finding.verdict not in (FIXABLE, NEEDS_HUMAN):
         return None
     transport = select(row, env)
+    # The helper writes the group, but the user manager must restart before it
+    # is seen, which is an SSH step with sudo when there is a login: the plan
+    # says so, so no password is asked that it did not announce.
+    follow_up = row.id == "add-docker-group" and transport == HELPER and env.ssh
     entry: dict[str, Any] = {
         "check": finding.check,
         "repair": row.id,
         "transport": transport,
-        "needs_ssh": transport == SSH,
-        "needs_password": transport == SSH
-        and row.ssh_privileged
+        "needs_ssh": transport == SSH or follow_up,
+        "needs_password": (transport == SSH and row.ssh_privileged or follow_up)
         and not env.passwordless,
         "disruptive": row.disruptive,
         "reversible": row.reversible,

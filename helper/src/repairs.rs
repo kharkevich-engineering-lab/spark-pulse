@@ -558,18 +558,62 @@ fn sibling(file: &Path, name: &str) -> PathBuf {
     file.with_file_name(name)
 }
 
-/// An exclusive advisory lock on `file` itself, waiting a few seconds for a
-/// holder. The unit may write these files but not create others in `/etc`, so
-/// the `.lock` file the shadow tools use is not available; this serialises
-/// everything that takes the same lock, and the backup bounds the rest.
-fn lock(file: &std::fs::File, what: &Path) -> Result<(), String> {
-    for _ in 0..50 {
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(());
+/// The password-file lock the shadow tools take (`lckpwdf`): a POSIX record
+/// lock (`fcntl`, whole file, write) on `<dir>/.pwd.lock`, so `useradd`,
+/// `groupadd`, `vipw` and this action exclude each other. `flock(2)` would not:
+/// it is a different lock type that those tools never look at. Waits up to 15
+/// seconds, as `lckpwdf` does, by retrying `F_SETLK` (no signal needed). The
+/// unit cannot create the file, and a lock we cannot take is no exclusion, so a
+/// missing file refuses the action (the caller falls back to `usermod` over
+/// SSH, which takes the lock itself). Released when this is dropped.
+#[derive(Debug)]
+struct PwdLock {
+    _file: std::fs::File,
+}
+
+impl PwdLock {
+    fn take(group_file: &Path) -> Result<PwdLock, String> {
+        let path = sibling(group_file, ".pwd.lock");
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(|e| {
+                format!(
+                    "cannot take {}: {e} (without that lock nothing keeps the shadow tools out)",
+                    path.display()
+                )
+            })?;
+        for _ in 0..150 {
+            let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+            lock.l_type = libc::F_WRLCK as _;
+            lock.l_whence = libc::SEEK_SET as _;
+            if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &lock) } == 0 {
+                return Ok(PwdLock { _file: file });
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
-        std::thread::sleep(Duration::from_millis(100));
+        Err(format!("{} is locked by another process", path.display()))
     }
-    Err(format!("{} is locked by another process", what.display()))
+}
+
+/// Whether the file this descriptor holds has been unlinked: a single-file
+/// bind mount keeps showing the inode it was made from after the shadow tools
+/// rename a new file over the path, and writing to it changes nothing anyone
+/// reads.
+fn is_stale(file: &std::fs::File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    file.metadata().map(|m| m.nlink() == 0).unwrap_or(false)
+}
+
+/// Exit after the reply is on the wire. The units are socket-activated, so the
+/// next connection starts a fresh process, in a fresh mount namespace, which
+/// sees the files as they are now. Detached.
+fn exit_after_reply() {
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(500));
+        std::process::exit(0);
+    });
 }
 
 /// How bytes reach the file: `write_all_at` in production; a test swaps in one
@@ -582,7 +626,8 @@ fn write_at(file: &std::fs::File, bytes: &[u8], offset: u64) -> std::io::Result<
 }
 
 /// Add `user` to `group` in a group-format file, in place and with no moment
-/// in which the file is empty or short of what it held. Under a lock; the
+/// in which the file is empty or short of what it held. The caller holds the
+/// password-file lock; the
 /// previous contents are written to `<name>-` first (and the change is refused
 /// if they cannot be); then the new contents are written over the old from
 /// offset 0 and synced, and only then is the file cut to the new length (the
@@ -603,16 +648,12 @@ fn add_member(
         .write(true)
         .open(path)
         .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-    lock(&file, path)?;
-    // The lock the shadow tools take (`lckpwdf`), when the unit can reach it:
-    // it may not create it, so one that is not there is not an error.
-    let pwd_lock = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(sibling(path, ".pwd.lock"))
-        .ok();
-    if let Some(held) = &pwd_lock {
-        lock(held, &sibling(path, ".pwd.lock"))?;
+    if is_stale(&file) {
+        return Err(format!(
+            "this unit's view of {} is stale (the file was replaced since the unit \
+             started); the unit restarts so the next try sees the current file",
+            path.display()
+        ));
     }
     use std::os::unix::fs::MetadataExt;
     let identity = file
@@ -715,14 +756,21 @@ impl Action for AddAgentUserToGroup {
         if !plausible_user(&agent.name) {
             return Err(invalid(format!("{:?} is not a user name", agent.name)));
         }
+        let _held = PwdLock::take(&env.group_file).map_err(failed)?;
         // The shadow file first, when it lists the group: the group file is the
         // one that takes effect, so it is the last thing written.
         let shadow = sibling(&env.group_file, "gshadow");
-        if shadow.exists() {
-            add_member(&shadow, &req.group, &agent.name, true, &write_at).map_err(failed)?;
+        let outcome = (|| {
+            if shadow.exists() {
+                add_member(&shadow, &req.group, &agent.name, true, &write_at)?;
+            }
+            add_member(&env.group_file, &req.group, &agent.name, false, &write_at)
+        })();
+        // Whatever happened, the next group repair starts from a fresh view.
+        if env.restart_after_group {
+            exit_after_reply();
         }
-        let changed = add_member(&env.group_file, &req.group, &agent.name, false, &write_at)
-            .map_err(failed)?;
+        let changed = outcome.map_err(failed)?;
         Ok(proto::GroupAdded { changed })
     }
 
@@ -1140,6 +1188,36 @@ mod tests {
     }
 
     #[test]
+    fn an_unlinked_file_reads_as_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("group");
+        fs::write(&file, "docker:x:1:\n").unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&file)
+            .unwrap();
+        assert!(!is_stale(&held));
+        // What the shadow tools do: a new file renamed over the path.
+        fs::write(dir.path().join("group+"), "docker:x:1:a\n").unwrap();
+        fs::rename(dir.path().join("group+"), &file).unwrap();
+        assert!(is_stale(&held), "the descriptor still holds the old inode");
+    }
+
+    #[test]
+    fn the_password_lock_excludes_a_second_taker_and_is_needed() {
+        let dir = tempfile::tempdir().unwrap();
+        let group = dir.path().join("group");
+        fs::write(&group, "docker:x:1:\n").unwrap();
+        // No lock file: refused, because nothing would keep the shadow tools out.
+        assert!(PwdLock::take(&group).unwrap_err().contains(".pwd.lock"));
+        fs::write(dir.path().join(".pwd.lock"), "").unwrap();
+        let first = PwdLock::take(&group).unwrap();
+        drop(first);
+        assert!(PwdLock::take(&group).is_ok());
+    }
+
+    #[test]
     fn a_missing_backup_refuses_the_change_and_a_shadow_without_the_group_is_left() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("gshadow");
@@ -1157,6 +1235,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("group");
         fs::write(&file, "root:x:0:\ndocker:x:998:\n").unwrap();
+        fs::write(dir.path().join(".pwd.lock"), "").unwrap();
         let mut env = env_in(dir.path());
         env.group_file = file.clone();
         let add = AddAgentUserToGroup::sample();

@@ -1536,3 +1536,96 @@ def test_a_removal_that_fails_is_reported_and_keeps_the_record(tmp_path, monkeyp
     assert "not permitted" in failed[0].reason
     assert (tmp_path / ".agent-dropins.json").exists()
     assert service is not None
+
+
+def test_a_helper_group_repair_with_a_login_is_planned_with_its_restart_step():
+    everything = frozenset(a.capability for a in helper_registry.actions())
+    base = dict(
+        helper_running=True,
+        helper_capabilities=everything,
+        auth_enabled=True,
+        sudo=True,
+    )
+    with_login = doctor_repairs.plan_entry(
+        finding("docker-socket"), RepairEnv(ssh=True, **base)
+    )
+    assert with_login["transport"] == HELPER
+    # The manager restart is an SSH step with sudo: said before it is asked.
+    assert with_login["needs_ssh"] and with_login["needs_password"]
+    without = doctor_repairs.plan_entry(
+        finding("docker-socket"), RepairEnv(ssh=False, **base)
+    )
+    assert without["transport"] == HELPER
+    assert not without["needs_ssh"] and not without["needs_password"]
+
+
+@pytest.mark.asyncio
+async def test_a_group_write_the_node_does_not_show_is_not_a_repair(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    """A unit holding a stale view of /etc/group says it wrote the member;
+    the node's own getent says otherwise."""
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    node.docker_socket_users.discard(USER)
+    node.users[USER].groups = ("adm", "sudo")
+    monkeypatch.setitem(
+        helper_sim._HANDLERS,
+        "AddAgentUserToGroup",
+        lambda request, node: helper_pb2.GroupAdded(changed=True),
+    )
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=None,
+        auth_enabled=True,
+    )
+    repair = next(r for r in treated.repairs if r.check == "docker-socket")
+    assert repair.via == "helper" and not repair.applied
+    assert "does not list them" in repair.detail
+
+
+class _NoLogin:
+    step = None
+
+    async def open(self, elevate=False):
+        return None
+
+
+@pytest.mark.asyncio
+async def test_the_cache_detail_is_built_from_what_happened():
+    reply = helper_pb2.CachesChowned(entries_changed=0)
+    reply.refused.add(dir="~/.cache/x", reason="is a symlink")
+    facts = doctor_repairs.RepairFacts(user="alex", foreign_dirs=["~/.cache/x"])
+    applied, detail = await doctor._caches_outcome(
+        reply, facts, {"dirs": []}, _NoLogin()
+    )
+    assert not applied
+    assert "refused" in detail and "the helper changed nothing" in detail
+    assert "are the operator's again" not in detail
+    clean = helper_pb2.CachesChowned(entries_changed=3)
+    plain = doctor_repairs.RepairFacts(user="alex")
+    applied, detail = await doctor._caches_outcome(
+        clean, plain, {"dirs": []}, _NoLogin()
+    )
+    assert applied and "3 entries changed" in detail
+    nothing = helper_pb2.CachesChowned(entries_changed=0)
+    applied, _ = await doctor._caches_outcome(nothing, plain, {"dirs": []}, _NoLogin())
+    assert not applied
+
+
+def test_an_agent_running_as_root_needs_no_drop_ins():
+    from spark_pulse.agent.doctor_checks import CheckContext, Outcome
+    from spark_pulse.agent.doctor_checks.node import evaluate_agent_privilege
+
+    listing = (
+        "User root may run the following commands on spark:\n    (ALL : ALL) ALL\n"
+    )
+    found = evaluate_agent_privilege([Outcome(True, 0, listing)], CheckContext(now=0.0))
+    assert found.status == "ok" and "root" in found.detail
+    # A login whose ALL needs a password is not root.
+    other = evaluate_agent_privilege(
+        [Outcome(True, 0, listing.replace("root", "alex"))], CheckContext(now=0.0)
+    )
+    assert other.status != "ok"

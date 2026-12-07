@@ -2365,8 +2365,10 @@ async def _via_helper(
             "doctor: the helper repair for %s could not be sent: %s", check, exc
         )
         return None
-    detail = await _helper_detail(row, reply, facts, arguments, gate)
-    return Repair(check, shown, True, detail, via=doctor_repairs.HELPER)
+    applied, detail = await _helper_detail(
+        row, reply, facts, arguments, gate, _agent_run(server, node_id)
+    )
+    return Repair(check, shown, applied, detail, via=doctor_repairs.HELPER)
 
 
 async def _repair_facts(
@@ -2400,62 +2402,121 @@ async def _helper_detail(
     facts: doctor_repairs.RepairFacts,
     arguments: dict[str, Any],
     gate: _SshGate,
-) -> str:
-    """What the helper's answer means, and what is still owed."""
+    run: Any,
+) -> tuple[bool, str]:
+    """Whether the helper's answer is a repair, and what is still owed. Built
+    from the outcome: a repair is only said to be done when it was."""
     if row.id == "enable-linger":
-        return "lingering enabled" if reply.changed else "lingering was already enabled"
+        return True, (
+            "lingering enabled" if reply.changed else "lingering was already enabled"
+        )
     if row.id == "add-docker-group":
-        added = (
-            f"{facts.user or 'the agent user'} was added to the docker group"
-            if reply.changed
-            else "already in the docker group"
-        )
-        # The group is written; the manager must restart to see it. SSH does
-        # that when there is a login (opened now if it is not yet), else it is
-        # the line to run. A login that cannot be had is no step.
-        step = gate.step or await gate.open(elevate=True)
-        return added + "; " + await _apply_group(step, facts)
+        return await _group_outcome(reply, facts, gate, run)
     if row.id == "chown-engine-caches":
-        sent = set(arguments.get("dirs", ()))
-        refused = {r.dir: r.reason for r in reply.refused}
-        # Unsent: outside the helper's rule. Refused: the helper would not walk
-        # it (a link in its path, the hub included). The first may go to SSH;
-        # the second never does, because the helper said no for a reason.
-        unsent = [d for d in facts.foreign_dirs if d not in sent]
-        detail = (
-            f"the engine caches are the operator's again ({reply.entries_changed} "
-            "entries); a deploy can write them"
+        return await _caches_outcome(reply, facts, arguments, gate)
+    return True, "done"
+
+
+async def _group_outcome(
+    reply: Any, facts: doctor_repairs.RepairFacts, gate: _SshGate, run: Any
+) -> tuple[bool, str]:
+    """The group file as the node reads it, not as the unit says it wrote it.
+
+    The helper unit sees ``/etc/group`` as a single-file bind that goes stale
+    when the shadow tools replace the file, so a "success" can be a write to a
+    dead copy. ``getent`` runs in the agent's own namespace: if the user is not
+    in the group there, the repair did not happen, whatever the helper said.
+    """
+    user = facts.user or "the agent user"
+    out, error = await run("getent group docker")
+    listed = out.strip().rsplit(":", 1)[-1].split(",") if out.strip() else []
+    if not error and out.strip() and facts.user and facts.user not in listed:
+        return False, (
+            f"the helper said {user} was added to the docker group, but the node's "
+            "group file does not list them (the unit may have been writing a stale "
+            "copy; it restarts, so try again, or run "
+            f"sudo usermod -aG docker {facts.user})"
         )
-        if unsent or refused:
-            detail += ". " + await _finish_caches(gate, unsent, refused)
-        if reply.skipped:
-            shown = ", ".join(f"{e.dir} ({e.reason})" for e in reply.skipped[:5])
-            more = reply.skipped_total - min(len(reply.skipped), 5)
-            detail += (
-                f". {reply.skipped_total} entries were left alone: {shown}"
-                + (f" and {more} more" if more > 0 else "")
-                + "; they are shared with other names, so check them before "
-                "changing their owner"
-            )
-        return detail
-    return "done"
+    confirmed = (
+        ""
+        if not error and out.strip()
+        else " (not confirmed: the group could not be read)"
+    )
+    added = (
+        f"{user} was added to the docker group"
+        if reply.changed
+        else "already in the docker group"
+    ) + confirmed
+    # The group is written; the manager must restart to see it. SSH does that
+    # when there is a login (opened now if it is not yet), else it is the line
+    # to run. A login that cannot be had is no step.
+    step = gate.step or await gate.open(elevate=True)
+    return True, added + "; " + await _apply_group(step, facts)
+
+
+async def _caches_outcome(
+    reply: Any,
+    facts: doctor_repairs.RepairFacts,
+    arguments: dict[str, Any],
+    gate: _SshGate,
+) -> tuple[bool, str]:
+    """The cache repair from what happened: done only when nothing was refused,
+    skipped or left unsent, and not a repair at all when nothing changed."""
+    sent = set(arguments.get("dirs", ()))
+    refused = {r.dir: r.reason for r in reply.refused}
+    # Unsent: outside the helper's rule. Refused: the helper would not walk it
+    # (a link in its path, the hub included). The first may go to SSH; the
+    # second never does, because the helper said no for a reason.
+    unsent = [d for d in facts.foreign_dirs if d not in sent]
+    parts: list[str] = []
+    over_ssh = False
+    if unsent or refused:
+        text, over_ssh = await _finish_caches(gate, unsent, refused)
+        parts.append(text)
+    if reply.skipped:
+        shown = ", ".join(f"{e.dir} ({e.reason})" for e in reply.skipped[:5])
+        more = reply.skipped_total - min(len(reply.skipped), 5)
+        parts.append(
+            f"{reply.skipped_total} entries were left alone: {shown}"
+            + (f" and {more} more" if more > 0 else "")
+            + "; they are shared with other names, so check them before "
+            "changing their owner"
+        )
+    complete = not refused and not reply.skipped and (not unsent or over_ssh)
+    changed = reply.entries_changed > 0 or over_ssh
+    if complete and changed:
+        head = (
+            f"the engine caches are the operator's again ({reply.entries_changed} "
+            "entries changed); a deploy can write them"
+        )
+    elif complete:
+        head = "the helper changed nothing: the caches it was sent were already right"
+    elif changed:
+        head = (
+            f"part of the engine caches were given back ({reply.entries_changed} "
+            "entries); the rest is still not the operator's"
+        )
+    else:
+        head = "the helper changed nothing"
+    return changed, ". ".join([head, *parts])
 
 
 async def _finish_caches(
     gate: _SshGate, unsent: list[str], refused: dict[str, str]
-) -> str:
-    """What the helper left. Directories outside its rule are chowned over SSH
-    when there is a login that can, else named with the line to run. A
-    directory it refused is never retried with sudo: it is reported with its
-    reason and the line, for a person to decide."""
+) -> tuple[str, bool]:
+    """What the helper left, and whether SSH did the part outside its rule.
+    Directories outside the rule are chowned over SSH when there is a login that
+    can, else named with the line to run. A directory the helper refused is
+    never retried with sudo: it is reported with its reason and the line, for a
+    person to decide."""
     parts: list[str] = []
+    done = False
     if unsent:
         line = f"run sudo chown -hR $USER {' '.join(unsent)}"
         try:
             step = await gate.open(elevate=True)
         except (SudoDeclined, BootstrapError):
             step = None
-        done = False
         if step is not None:
             action = (
                 f"chown -hR {shlex.quote(step.caps.user)}:{shlex.quote(step.caps.user)} "
@@ -2479,7 +2540,7 @@ async def _finish_caches(
             f"the helper refused {listed}: check where it points, then run "
             f"sudo chown -hR $USER {' '.join(refused)}"
         )
-    return ". ".join(parts)
+    return ". ".join(parts), done and not refused
 
 
 async def _apply_group(step: _SshStep | None, facts: doctor_repairs.RepairFacts) -> str:
@@ -2635,7 +2696,7 @@ async def _ssh_chown_caches(step: _SshStep, finding: Finding) -> Repair:
         )
     user = shlex.quote(step.caps.user)
     targets = " ".join(_shell_path(directory) for directory, _ in found)
-    action = f"chown -R {user}:{user} {targets}"
+    action = f"chown -hR {user}:{user} {targets}"
     result = await step.runner.run(
         action, why=f"give the engine caches back to {step.caps.user}"
     )

@@ -1714,6 +1714,12 @@ def _probe_answer(node: "SimulatedNode", user: str, command: str) -> tuple[int, 
         podman = _podman_probe_answer(node, command)
         if podman is not None:
             return podman
+    if command.startswith("getent group "):
+        # The group as the node reads it, not as a unit that may hold a stale
+        # copy wrote it: the members are the accounts whose groups name it.
+        group = command.split()[-1]
+        members = ",".join(n for n, u in node.users.items() if group in u.groups)
+        return 0, f"{group}:x:998:{members}\n"
     if command == runtime_checks.DOCKER_COMMAND:
         if not node.docker_running:
             return 1, "Cannot connect to the Docker daemon\n"

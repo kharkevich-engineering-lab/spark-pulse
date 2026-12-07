@@ -288,6 +288,17 @@ def evaluate_agent_privilege(outputs: Sequence[Outcome], ctx: CheckContext) -> F
     """
     out = outputs[0]
     text = f"{out.stdout}\n{out.stderr}"
+    # An agent that runs as root needs no sudo for anything: it is the user the
+    # drop-ins exist to stand in for. ``sudo -l`` names the user it listed, and
+    # a plain ``(ALL...) ALL`` entry is how it grants root everything.
+    if re.search(r"^User root may run", text, re.M) and re.search(
+        r"\)\s+ALL\s*$", text, re.M
+    ):
+        return Finding(
+            "agent-privilege",
+            "ok",
+            "the agent runs as root: it needs no sudoers drop-ins",
+        )
     if any(marker in text.lower() for marker in _SUDO_BLOCKED):
         return Finding(
             "agent-privilege",
