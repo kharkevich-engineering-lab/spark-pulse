@@ -159,11 +159,11 @@ pub struct Executor {
     /// The unix socket the daemon answered on, when it is one: where
     /// Podman's own API is reached for a create (#167).
     socket: Option<std::path::PathBuf>,
-    epoch: AtomicU64,
+    epoch: Arc<AtomicU64>,
     /// Where the high-water mark is kept so a restart does not forget it, and
     /// the lock that keeps two writers from landing out of order.
     epoch_dir: Option<std::path::PathBuf>,
-    epoch_write: std::sync::Mutex<()>,
+    epoch_write: Arc<std::sync::Mutex<()>>,
 }
 
 impl Executor {
@@ -179,9 +179,9 @@ impl Executor {
         Self {
             docker: daemon.docker,
             socket: daemon.socket,
-            epoch: AtomicU64::new(0),
+            epoch: Arc::new(AtomicU64::new(0)),
             epoch_dir: None,
-            epoch_write: std::sync::Mutex::new(()),
+            epoch_write: Arc::new(std::sync::Mutex::new(())),
         }
     }
 
@@ -189,13 +189,14 @@ impl Executor {
     /// start from whatever it already holds. Without this a restarted agent
     /// forgets which control plane replaced the last one, and a stale
     /// controller's commands are accepted again.
-    pub fn with_epoch_dir(mut self, directory: &std::path::Path) -> Self {
-        match crate::identity::load_epoch(directory) {
-            Ok(epoch) => self.epoch = AtomicU64::new(epoch),
-            Err(error) => tracing::warn!("reading the stored epoch: {error:#}"),
-        }
+    ///
+    /// Fails closed: a file that exists but cannot be read or parsed is an
+    /// error, never 0.
+    pub fn with_epoch_dir(mut self, directory: &std::path::Path) -> anyhow::Result<Self> {
+        let stored = crate::identity::load_epoch(directory)?;
+        self.epoch = Arc::new(AtomicU64::new(stored));
         self.epoch_dir = Some(directory.to_path_buf());
-        self
+        Ok(self)
     }
 
     /// How a container is created on this node: through Podman's own API
@@ -221,19 +222,34 @@ impl Executor {
     }
 
     /// Record a controller epoch, keeping the highest.
-    pub fn note_epoch(&self, epoch: u64) {
-        let previous = self.epoch.fetch_max(epoch, Ordering::SeqCst);
-        if epoch <= previous {
-            return;
+    ///
+    /// Persist, then publish: the file is written first and the in-memory
+    /// mark raised only once it is durable, so a mark that was acted on is a
+    /// mark that survives a restart. The write is an fsync, so it runs on the
+    /// blocking pool rather than on an async worker.
+    pub async fn note_epoch(&self, epoch: u64) -> Result<(), String> {
+        if epoch <= self.epoch() {
+            return Ok(());
         }
-        let Some(directory) = &self.epoch_dir else {
-            return;
-        };
-        let _guard = self.epoch_write.lock().unwrap_or_else(|e| e.into_inner());
-        // Write the current maximum, not `epoch`: a racing, higher note may
-        // already have raised it.
-        if let Err(error) = crate::identity::store_epoch(directory, self.epoch()) {
-            tracing::warn!("persisting the epoch: {error:#}");
+        let mark = Arc::clone(&self.epoch);
+        let lock = Arc::clone(&self.epoch_write);
+        let directory = self.epoch_dir.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if epoch <= mark.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            if let Some(directory) = directory {
+                crate::identity::store_epoch(&directory, epoch)
+                    .map_err(|error| format!("{error:#}"))?;
+            }
+            mark.fetch_max(epoch, Ordering::SeqCst);
+            Ok(())
+        })
+        .await;
+        match outcome {
+            Ok(result) => result,
+            Err(error) => Err(format!("the epoch write did not finish: {error}")),
         }
     }
 
@@ -245,7 +261,7 @@ impl Executor {
 
     /// A `Welcome` from a control plane older than one already seen ends the
     /// session; the high-water mark is kept.
-    pub fn accept_welcome(&self, epoch: u64) -> Result<(), String> {
+    pub async fn accept_welcome(&self, epoch: u64) -> Result<(), String> {
         if self.is_stale(epoch) {
             return Err(format!(
                 "{STALE_EPOCH}: welcome epoch {epoch} is older than {}; a newer \
@@ -253,8 +269,9 @@ impl Executor {
                 self.epoch()
             ));
         }
-        self.note_epoch(epoch);
-        Ok(())
+        self.note_epoch(epoch).await.map_err(|error| {
+            format!("{STALE_EPOCH}: cannot persist welcome epoch {epoch}: {error}")
+        })
     }
 
     /// What the daemon on the agent's socket is: its version, and which
@@ -342,7 +359,15 @@ impl Executor {
                 ),
             );
         }
-        self.note_epoch(command.epoch);
+        if let Err(error) = self.note_epoch(command.epoch).await {
+            // Acting on an epoch that cannot be remembered would let a restart
+            // forget it, so the command is refused instead.
+            return failure(
+                id,
+                STALE_EPOCH,
+                format!("cannot persist command epoch {}: {error}", command.epoch),
+            );
+        }
         self.dispatch(id, op, context).await
     }
 

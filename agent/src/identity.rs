@@ -181,16 +181,32 @@ pub fn default_identity_dir() -> PathBuf {
 
 const EPOCH_FILE: &str = "epoch";
 
-/// The highest controller epoch this node has seen, or 0 for none.
+/// The highest controller epoch this node has seen: 0 when there is no file,
+/// an error when there is one that cannot be read or parsed. Failing closed
+/// matters: treating a damaged file as 0 would quietly re-admit a stale
+/// controller, which is exactly what the file exists to prevent.
 pub fn load_epoch(directory: &Path) -> Result<u64> {
-    match fs::read_to_string(directory.join(EPOCH_FILE)) {
-        Ok(text) => text
-            .trim()
-            .parse()
-            .with_context(|| format!("{} is not a number", directory.join(EPOCH_FILE).display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
-        Err(e) => Err(e).context("reading the epoch file"),
-    }
+    let path = directory.join(EPOCH_FILE);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => {
+            return Err(e).with_context(|| {
+                format!(
+                    "reading {}; fix its permissions, or delete it (or run with \
+                     --rotate) to accept that this node has seen no epoch",
+                    path.display()
+                )
+            })
+        }
+    };
+    text.trim().parse().with_context(|| {
+        format!(
+            "{} does not hold an epoch number; delete it (or run with --rotate) \
+             to accept that this node has seen no epoch",
+            path.display()
+        )
+    })
 }
 
 /// Record the high-water mark: staged 0600, made durable, renamed into place.
@@ -375,7 +391,6 @@ impl AgentIdentity {
 
     /// The *Remove* action: wipe the identity. Re-enrolment is then required.
     pub fn destroy(directory: &Path) -> Result<()> {
-        clear_epoch(directory)?;
         let p = paths(directory);
         let staging: Vec<PathBuf> = FILES
             .iter()
@@ -391,6 +406,11 @@ impl AgentIdentity {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
             }
+        }
+        // The identity is gone first; the epoch is only the mark of the old
+        // one, so failing to clear it is logged rather than undoing that.
+        if let Err(error) = clear_epoch(directory) {
+            tracing::warn!("clearing the stored epoch: {error:#}");
         }
         Ok(())
     }

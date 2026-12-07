@@ -260,7 +260,16 @@ impl Agent {
             };
             match message.body {
                 Some(ControlBody::Welcome(welcome)) => {
-                    if let Err(reason) = self.executor.accept_welcome(welcome.epoch) {
+                    if let Err(reason) = self.executor.accept_welcome(welcome.epoch).await {
+                        let stored = self.executor.epoch();
+                        tracing::warn!(
+                            node = %self.node_id,
+                            welcome_epoch = welcome.epoch,
+                            stored_epoch = stored,
+                            "refusing the control plane: welcome epoch {} older than stored {}",
+                            welcome.epoch,
+                            stored
+                        );
                         anyhow::bail!(reason);
                     }
                     tracing::info!(

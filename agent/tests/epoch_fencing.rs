@@ -45,11 +45,17 @@ fn the_epoch_file_round_trips_and_is_private() {
 #[tokio::test]
 async fn a_restarted_agent_refuses_an_older_command() {
     let dir = tempfile::tempdir().unwrap();
-    let first = Executor::connect().await.with_epoch_dir(dir.path());
-    first.note_epoch(3);
+    let first = Executor::connect()
+        .await
+        .with_epoch_dir(dir.path())
+        .unwrap();
+    first.note_epoch(3).await.unwrap();
     drop(first);
 
-    let second = Executor::connect().await.with_epoch_dir(dir.path());
+    let second = Executor::connect()
+        .await
+        .with_epoch_dir(dir.path())
+        .unwrap();
     assert_eq!(second.epoch(), 3);
     assert!(refused(&second, 2).await);
     assert!(!refused(&second, 3).await);
@@ -61,18 +67,59 @@ async fn a_restarted_agent_refuses_an_older_command() {
 async fn epoch_zero_is_refused_once_a_real_epoch_is_known() {
     let executor = Executor::connect().await;
     assert!(!refused(&executor, 0).await, "nothing known yet");
-    executor.note_epoch(1);
+    executor.note_epoch(1).await.unwrap();
     assert!(refused(&executor, 0).await);
 }
 
 #[tokio::test]
 async fn a_stale_welcome_is_refused_and_the_mark_kept() {
     let dir = tempfile::tempdir().unwrap();
-    let executor = Executor::connect().await.with_epoch_dir(dir.path());
-    executor.accept_welcome(5).unwrap();
-    let error = executor.accept_welcome(4).unwrap_err();
+    let executor = Executor::connect()
+        .await
+        .with_epoch_dir(dir.path())
+        .unwrap();
+    executor.accept_welcome(5).await.unwrap();
+    let error = executor.accept_welcome(4).await.unwrap_err();
     assert!(error.starts_with(STALE_EPOCH), "{error}");
     assert_eq!(executor.epoch(), 5);
     assert_eq!(load_epoch(dir.path()).unwrap(), 5);
-    executor.accept_welcome(5).unwrap();
+    executor.accept_welcome(5).await.unwrap();
+}
+
+#[test]
+fn an_unreadable_epoch_file_is_an_error_not_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("epoch"), "not a number").unwrap();
+    let error = load_epoch(dir.path()).unwrap_err();
+    let text = format!("{error:#}");
+    assert!(
+        text.contains("epoch") && text.contains("--rotate"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn a_damaged_file_stops_the_executor_starting() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("epoch"), "").unwrap();
+    assert!(Executor::connect()
+        .await
+        .with_epoch_dir(dir.path())
+        .is_err());
+}
+
+#[tokio::test]
+async fn a_command_is_refused_when_its_epoch_cannot_be_persisted() {
+    let dir = tempfile::tempdir().unwrap();
+    // A file where the directory should be: every write under it fails.
+    let blocked = dir.path().join("blocked");
+    let executor = Executor::connect().await.with_epoch_dir(&blocked).unwrap();
+    std::fs::write(&blocked, "in the way").unwrap();
+    assert!(executor.note_epoch(2).await.is_err());
+    assert_eq!(
+        executor.epoch(),
+        0,
+        "the mark is not raised on a failed write"
+    );
+    assert!(refused(&executor, 2).await, "and the command is refused");
 }

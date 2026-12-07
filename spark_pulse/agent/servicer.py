@@ -246,6 +246,20 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
             reader.cancel()
             self.hub.detach(connection)
             logger.info("agent %s disconnected", certified)
+            if connection.last_seen == connection.connected_at:
+                # The protocol has no goodbye message, so this is how a refusal
+                # by the agent shows up here: a session that said Hello and
+                # never spoke again. The agent's own log names the reason; one
+                # known cause is a Welcome epoch older than the highest the
+                # node has stored.
+                logger.warning(
+                    "agent %s ended its session before sending anything after "
+                    "Hello; if its log reports a stale welcome epoch, this "
+                    "control plane (epoch %s) is older than one it has served "
+                    "before",
+                    certified,
+                    self.hub.epoch,
+                )
 
     async def _drain(self, connection: AgentConnection):
         """Yield queued control messages until the stream closes."""

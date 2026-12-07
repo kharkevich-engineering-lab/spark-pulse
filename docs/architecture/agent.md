@@ -34,6 +34,10 @@ A gracefully shutting-down gRPC server also returns `UNAVAILABLE`, so a status c
 
 Every command carries an epoch — the controller's, bumped once per control-plane start. The agent refuses any command carrying an epoch lower than the highest it has seen. Fencing happens **at the resource**, by the process that owns the Docker daemon, so a command from a control plane that has since been replaced cannot act even if it is still in flight. There is no leader election to be on the wrong side of.
 
+The highest epoch an agent has seen is kept in an `epoch` file beside its identity (0600, written atomically and made durable *before* the agent acts on it), so a restart does not forget it. Once any non-zero epoch is known, a command carrying epoch 0 is refused as well, and a `Welcome` carrying an older epoch ends the session: the agent logs `welcome epoch N older than stored M`, keeps its mark and redials with its normal backoff. If the file exists but cannot be read or parsed the agent refuses to start and names it, rather than treating it as 0; delete it, or re-enrol with `--rotate`, to accept that the node has seen no epoch. A missing file is 0, and a new identity starts again from 0.
+
+Today the control plane's epoch is still the constant 1, so none of this changes what an operator sees; it only becomes visible once the epoch is persisted and rising (#280). The hub never sends epoch 0.
+
 ## What it can be asked
 
 Container operations — the set a `DockerService` publishes, so the two implementations are signature-identical:

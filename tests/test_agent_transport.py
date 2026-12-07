@@ -526,8 +526,23 @@ async def test_a_welcome_older_than_the_high_water_mark_ends_the_session(
     from spark_pulse.mock.agent_node import StaleEpochError
 
     higher = agent_server.hub.epoch + 1
+    node = await join_agent("fenced", known_epoch=higher, connect=False)
     with pytest.raises(StaleEpochError):
-        await join_agent("fenced", known_epoch=higher)
+        await node.connect()
+    # The hub sees the node go, and the node keeps its mark.
+    for _ in range(100):
+        if not agent_server.hub.is_connected(node.node_id):
+            break
+        await asyncio.sleep(0.05)
+    assert not agent_server.hub.is_connected(node.node_id)
+    assert node.epoch == higher
+
+    # Redialling after a refusal keeps the mark; a control plane that has caught
+    # up is welcomed and raises it.
+    agent_server.hub.epoch = higher + 1
+    await node.connect()
+    assert node.epoch == higher + 1
+    assert agent_server.hub.is_connected(node.node_id)
 
 
 async def test_epoch_zero_is_refused_once_an_epoch_is_known(agent_server, join_agent):

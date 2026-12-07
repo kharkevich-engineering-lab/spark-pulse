@@ -1016,6 +1016,11 @@ async def test_the_fencing_epoch_survives_an_agent_restart(
     agent = await start_agent(rust_agent, agent_server, tmp_path)
     epoch = agent_server.hub.epoch
     await agent.stop()
+    for _ in range(200):
+        if not agent_server.hub.is_connected(agent.node_id):
+            break
+        await asyncio.sleep(0.05)
+    assert not agent_server.hub.is_connected(agent.node_id)
     assert (tmp_path / "identity" / "epoch").read_text().strip() == str(epoch)
 
     async def run_agent_process():
@@ -1033,7 +1038,18 @@ async def test_the_fencing_epoch_survives_an_agent_restart(
     agent_server.hub.epoch = epoch - 1
     process = await run_agent_process()
     try:
-        await asyncio.sleep(3)
+        # The refusal is on the agent's stderr, not inferred from a pause.
+        seen = b""
+        for _ in range(200):  # 10s
+            chunk = await asyncio.wait_for(process.stdout.read(4096), timeout=10)
+            seen += chunk
+            if b"older than stored" in seen or not chunk:
+                break
+        assert f"welcome epoch {epoch - 1} older than stored {epoch}".encode() in seen
+        for _ in range(200):
+            if not agent_server.hub.is_connected(agent.node_id):
+                break
+            await asyncio.sleep(0.05)
         assert not agent_server.hub.is_connected(agent.node_id)
     finally:
         process.terminate()

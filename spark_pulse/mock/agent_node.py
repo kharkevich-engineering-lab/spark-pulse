@@ -233,6 +233,10 @@ class AgentStub:
 
     async def connect(self, timeout: float = 10.0) -> AgentStub:
         """Open the session and wait for the Welcome."""
+        # A refused session can be dialled again; the epoch mark is kept.
+        self._error = None
+        self._ended.clear()
+        self._connected.clear()
         self._channel = grpc.aio.secure_channel(self.target, self._credentials())
         stub = pb_grpc.NodeSessionStub(self._channel)
         call = self._call = stub.Session()
@@ -304,6 +308,9 @@ class AgentStub:
             raise
         except BaseException as exc:  # noqa: BLE001 — replayed to the caller
             self._error = exc
+            if isinstance(exc, StaleEpochError):
+                # Drop the stream, as the agent does, so the hub sees the node go.
+                call.cancel()
         finally:
             writer.cancel()
             self._ended.set()
