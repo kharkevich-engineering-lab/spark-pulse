@@ -219,10 +219,10 @@ def test_a_writer_waiting_longer_than_the_fence_lock_timeout_still_succeeds(ha_e
     try:
         assert holding.wait(5)
         started = time.monotonic()
-        deployment_records.upsert({**RECORD, "status": "running"})
+        deployment_records.upsert({**RECORD, "note": "after the wait"})
         assert time.monotonic() - started > 1.0
     finally:
         thread.join()
         leadership.uninstall(a)
         a.stop()
-    assert deployment_records.get("run-1")["status"] == "running"
+    assert deployment_records.get("run-1")["note"] == "after the wait"
