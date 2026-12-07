@@ -944,7 +944,7 @@ def _create_rank(
             )
 
     try:
-        docker.run_container(
+        created = docker.run_container(
             image=spec.image,
             name=spec.name,
             env_vars=spec.env,
@@ -970,6 +970,10 @@ def _create_rank(
         raise NativeRuntimeError(
             f"could not start container {spec.name}: {exc}"
         ) from exc
+
+    # Which run this container belongs to, kept so that an event about it (an
+    # OOM kill) still links to the run after the container is gone.
+    tools.node_events.note_container(getattr(created, "id", "") or "", dep_id)
 
     state.publish_event(
         EventType.DEPLOYMENT_CONTAINER_STARTED,

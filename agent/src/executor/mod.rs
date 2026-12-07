@@ -24,6 +24,7 @@ pub mod containers;
 pub mod copy;
 pub mod fabric;
 pub mod helper;
+pub mod host_events;
 pub mod images;
 pub mod labels;
 pub mod libpod;
@@ -194,6 +195,8 @@ pub struct Executor {
     period: std::time::Duration,
     /// The privileged helper's units: what the agent last found them to be (#249).
     helper: helper::Cache,
+    /// The ring of host events the control plane polls (#254).
+    host_events: Arc<host_events::Hub>,
 }
 
 impl Executor {
@@ -220,11 +223,13 @@ impl Executor {
             loops_alive: Arc::new(AtomicUsize::new(0)),
             period: outbound::PERIOD,
             helper: helper::Cache::new(helper::Paths::default()),
+            host_events: Arc::new(host_events::Hub::new(helper::Paths::default())),
         }
     }
 
     /// Look for the helper's sockets somewhere else, for tests.
     pub fn with_helper_paths(mut self, paths: helper::Paths) -> Self {
+        self.host_events = Arc::new(host_events::Hub::new(paths.clone()));
         self.helper = helper::Cache::new(paths);
         self
     }
@@ -724,8 +729,14 @@ impl Executor {
                         let cleaned = blocking!(cache::clean(&req));
                         return ok!(Outcome::CacheClean(cleaned));
                     }
+                    Op::GetHostEvents(req) => {
+                        let hub = self.host_events.clone();
+                        let events = blocking!(hub.poll(&req));
+                        return ok!(Outcome::HostEvents(events));
+                    }
                     Op::CompactMemory(req) => {
-                        let compaction = blocking!(memory::compact(&req));
+                        let paths = self.helper.paths().clone();
+                        let compaction = blocking!(memory::compact(&req, &paths));
                         return ok!(Outcome::MemoryCompaction(compaction));
                     }
                     Op::InvokeHelper(req) => {
@@ -801,8 +812,14 @@ impl Executor {
                 let cleaned = blocking!(cache::clean(&req));
                 ok!(Outcome::CacheClean(cleaned))
             }
+            Op::GetHostEvents(req) => {
+                let hub = self.host_events.clone();
+                let events = blocking!(hub.poll(&req));
+                ok!(Outcome::HostEvents(events))
+            }
             Op::CompactMemory(req) => {
-                let compaction = blocking!(memory::compact(&req));
+                let paths = self.helper.paths().clone();
+                let compaction = blocking!(memory::compact(&req, &paths));
                 ok!(Outcome::MemoryCompaction(compaction))
             }
             Op::InvokeHelper(req) => {

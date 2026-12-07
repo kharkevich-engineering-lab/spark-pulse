@@ -428,6 +428,12 @@ class AgentNodeService:
         """The node's helper, one reading per unit."""
         return self._run(self.ops.get_helper_status())
 
+    def get_host_events(
+        self, after_seq: int = 0, max_events: int = 0, boot_epoch: int = 0
+    ) -> Any:
+        """Host events after a cursor, from the agent's ring (#254)."""
+        return self._run(self.ops.get_host_events(after_seq, max_events, boot_epoch))
+
     def terminate_process(self, pid: int, force: bool = False) -> Any:
         """Signal one process on the node."""
         return self._run(self.ops.terminate_process(pid, force))

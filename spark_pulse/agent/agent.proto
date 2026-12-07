@@ -221,6 +221,7 @@ message Command {
     ProbeOutbound probe_outbound = 37;
     InvokeHelper invoke_helper = 38;
     GetHelperStatus get_helper_status = 39;
+    GetHostEvents get_host_events = 40;
   }
 }
 
@@ -255,6 +256,7 @@ message CommandResult {
     OutboundReach outbound = 24;
     HelperAnswer helper_answer = 25;
     HelperStatus helper_status = 26;
+    HostEvents host_events = 27;
   }
 }
 
@@ -809,6 +811,13 @@ message MemoryCompaction {
   // Why it did not, or a note. A missing sudo rule says so in plain words so
   // the caller can name the remedy.
   string detail = 5;
+  // Which path did the writes (#259): `helper` (the privileged helper's
+  // `actions` unit), `sudo` (the sudoers drop-in), `none` (nothing was
+  // written: neither path was available, or the one asked said no) or
+  // `unknown` (the helper took the request and never answered, so the write
+  // may have happened). Empty from an agent older than the field, which can
+  // only have been `sudo`.
+  string via = 6;
 }
 
 message ConfigureFabric {
@@ -1048,6 +1057,48 @@ message UnitStatus {
 
 message HelperStatus {
   repeated UnitStatus units = 1;
+}
+
+// ── Host events (#254) ──────────────────────────────────────────────────────
+//
+// Unsolicited traffic on the stream is only `Progress` and `Heartbeat`, so
+// host events are polled with a cursor. The agent's ring assigns ONE `seq`
+// and ONE `boot_epoch` to every event whatever its source (the helper's
+// `PollEvents` today, the GPU sensor's Xid ring later), so the control plane
+// holds a single cursor per node and a helper or sensor restart cannot move it.
+message StampedHostEvent {
+  uint64 seq = 1;
+  sparkpulse.helper.v1.HostEvent event = 2;
+  // Where the event came from, end to end: the source's name, its own epoch
+  // and its own position (the helper's epoch and cursor, for the helper).
+  // `seq` is this agent's and restarts with it; the source's identity does
+  // not, so an agent restart that reads a source's ring again is recognisably
+  // the same events and the control plane stores them once.
+  string source = 3;
+  uint64 source_epoch = 4;
+  uint64 source_seq = 5;
+}
+
+// Events after `after_seq`, oldest first, at most `max` (0 is the agent's
+// default page). `boot_epoch` is the epoch the cursor was taken under; a
+// cursor from another epoch is not a position in this ring, so the agent
+// answers from its oldest event instead.
+message GetHostEvents {
+  uint64 after_seq = 1;
+  uint32 max = 2;
+  uint64 boot_epoch = 3;
+}
+
+message HostEvents {
+  repeated StampedHostEvent events = 1;
+  // The cursor to send next: the last `seq` returned, or `after_seq` again
+  // when nothing is new.
+  uint64 next_seq = 2;
+  // Changes when the ring was reset (agent restart): seqs restart at 1.
+  uint64 boot_epoch = 3;
+  // The ring dropped events the caller never saw (it was polled too rarely
+  // for its capacity), or a source reported that it did.
+  bool gap = 4;
 }
 
 // Run one outbound-reachability check now: one HEAD of a small public

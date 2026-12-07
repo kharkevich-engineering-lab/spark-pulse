@@ -531,6 +531,25 @@ class NodeOperations:
         command = self.hub.new_command(get_helper_status=pb.GetHelperStatus())
         return await self._call(command, "helper_status")
 
+    async def get_host_events(
+        self, after_seq: int = 0, max_events: int = 0, boot_epoch: int = 0
+    ) -> pb.HostEvents:
+        """Host events after ``after_seq``, oldest first (#254).
+
+        The agent's ring stamps one ``seq`` and one ``boot_epoch`` on every
+        event whatever its source. ``boot_epoch`` is the epoch the cursor was
+        taken under: a cursor from another epoch is answered from the oldest
+        event the ring holds.
+        """
+        command = self.hub.new_command(
+            get_host_events=pb.GetHostEvents(
+                after_seq=int(after_seq),
+                max=int(max_events),
+                boot_epoch=int(boot_epoch),
+            )
+        )
+        return await self._call(command, "host_events")
+
     # ── Processes ────────────────────────────────────────────────────────
 
     async def install_bundle(
