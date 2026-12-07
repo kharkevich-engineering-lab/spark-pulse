@@ -20,10 +20,15 @@ def put_sources(req: dict):
     sources = req.get("sources")
     if not isinstance(sources, list):
         raise HTTPException(status_code=400, detail="sources must be a list")
+    # The Hub endpoint is one of the things a node's reachability check asks,
+    # so a changed mirror reaches the agents now, off this request.
+    before = tools.outbound.current_probe()
     try:
-        return {"sources": tools.models.save_sources(sources)}
+        saved = tools.models.save_sources(sources)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    tools.outbound.apply_in_background(before, tools.outbound.current_probe())
+    return {"sources": saved}
 
 
 # ── Download jobs ────────────────────────────────────────────────────────────

@@ -505,6 +505,15 @@ class TestModernToolCalls:
         assert mcp_http._BACKGROUND
         await asyncio.wait_for(finished.wait(), 1)
 
+    def test_probe_node_outbound_checks_a_node_through_its_route(self, client):
+        peer = client.get("/api/nodes").json()[1]
+        result = call(client, "probe_node_outbound", {"node_id": peer["id"]})
+        assert result["isError"] is False, result
+        body = result["structuredContent"]
+        assert body["huggingface"] in ("reachable", "unreachable", "unknown")
+        missing = call(client, "probe_node_outbound", {"node_id": "no-such"})
+        assert missing["isError"] is True
+
     def test_the_real_simulation_answers_through_several_tools(self, client):
         for tool, args in [
             ("list_deployments", {}),

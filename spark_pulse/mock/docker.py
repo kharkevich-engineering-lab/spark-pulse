@@ -837,6 +837,48 @@ class MockDockerService(DockerService):
             steps=[f"configured {len(interfaces)} port(s) via nmcli (simulated)"],
         )
 
+    def probe_outbound(
+        self,
+        registries: Any,
+        periodic: bool = False,
+        hf_endpoints: Any = None,
+        stop: bool = False,
+    ) -> Any:
+        """What this simulated node's profile says it can reach (#295).
+
+        A profile is online unless it says otherwise; a stop answers nothing.
+        """
+        import time
+
+        from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.mock import profiles
+
+        self.outbound_probes = getattr(self, "outbound_probes", [])
+        self.outbound_probes.append(
+            {
+                "registries": list(registries or []),
+                "periodic": bool(periodic),
+                "hf_endpoints": list(hf_endpoints or []),
+                "stop": bool(stop),
+            }
+        )
+        if stop:
+            return pb.OutboundReach()
+        profile = profiles.profile_for(self.address)
+        state = "reachable" if profile.online else "unreachable"
+        return pb.OutboundReach(
+            huggingface=state,
+            hubs=[
+                pb.RegistryReach(host=str(e), state=state)
+                for e in hf_endpoints or ["https://huggingface.co"]
+            ],
+            registries=[
+                pb.RegistryReach(host=str(host), state=state)
+                for host in registries or []
+            ],
+            checked_unix=int(time.time()),
+        )
+
     def run_host_probe(self, command_line: str, timeout_seconds: int = 0) -> Any:
         """Run a host probe on a simulated node.
 

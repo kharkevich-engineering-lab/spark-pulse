@@ -283,6 +283,7 @@ impl Agent {
         // result cannot be delivered must not be reported as anything.
         beat.abort();
         renew.abort();
+        self.executor.stop_outbound();
         for (_, flag) in lock(&self.running).drain() {
             flag.store(true, Ordering::SeqCst);
         }
@@ -295,6 +296,8 @@ impl Agent {
         outbox: &mpsc::Sender<AgentMessage>,
         stop: &mut tokio::sync::watch::Receiver<bool>,
     ) -> Result<()> {
+        // Dropped with the session, whichever way it ends.
+        let mut _outbound_task = AbortOnDrop(None);
         loop {
             let message = tokio::select! {
                 message = inbound.message() => message,
@@ -346,6 +349,7 @@ impl Agent {
                         node = %self.node_id,
                         "session established"
                     );
+                    _outbound_task = AbortOnDrop(self.start_outbound(&welcome));
                 }
                 Some(ControlBody::Command(command)) => {
                     self.start_command(command, outbox.clone());
@@ -356,6 +360,27 @@ impl Agent {
                 None => {}
             }
         }
+    }
+
+    /// Begin, or stop, the outbound-reachability check the `Welcome` asks for
+    /// (#295). With `probe_outbound` unset the agent makes no request at all.
+    ///
+    /// The returned task is the session's: `read_loop` aborts it when the
+    /// session ends, so a check that was still running cannot outlive it.
+    fn start_outbound(
+        &self,
+        welcome: &crate::proto::Welcome,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        if !welcome.probe_outbound {
+            self.executor.stop_outbound();
+            return None;
+        }
+        let executor = Arc::clone(&self.executor);
+        let endpoints = welcome.hf_endpoints.clone();
+        let registries = welcome.probe_registries.clone();
+        Some(tokio::spawn(async move {
+            executor.probe_outbound(endpoints, registries, true).await;
+        }))
     }
 
     /// Start a command on its own task.
@@ -391,6 +416,17 @@ impl Agent {
                 tracing::debug!(command = %id, "the session ended before the result could be sent");
             }
         });
+    }
+}
+
+/// Aborts the task it holds when dropped.
+struct AbortOnDrop(Option<tokio::task::JoinHandle<()>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+        }
     }
 }
 

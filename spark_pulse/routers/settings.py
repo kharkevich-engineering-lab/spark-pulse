@@ -366,7 +366,11 @@ def update_settings(req: dict):
             )
         incoming["memory"] = block
 
+    before = tools.outbound.current_probe()
     config.update(**incoming)
+    # A setting that newly reads (or stops reading) a node's reachability
+    # starts or stops the checks on connected agents, with no reconnect.
+    tools.outbound.apply_in_background(before, tools.outbound.current_probe())
     # Engine settings feed the registry; drop it so the next call rebuilds.
     if any(k.startswith(("engine", "default_engine")) for k in req):
         reset_registry()

@@ -552,6 +552,135 @@ async def test_sigterm_ends_the_session_cleanly(rust_agent, agent_server, tmp_pa
     assert not agent_server.hub.is_connected(agent.node_id)
 
 
+# ── Outbound reachability (#295) ────────────────────────────────────────────
+
+
+class _CountingServer:
+    """A loopback HTTP server that counts requests and sends no credential."""
+
+    def __init__(self, status: int = 200):
+        import http.server
+        import threading
+
+        self.requests: list[tuple[str, str, dict]] = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def _answer(self):
+                outer.requests.append((self.command, self.path, dict(self.headers)))
+                self.send_response(status)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_GET = do_HEAD = _answer
+
+            def log_message(self, *_args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+
+
+async def test_an_agent_told_nothing_makes_no_outbound_request(
+    rust_agent, agent_server, tmp_path, monkeypatch
+):
+    """No setting reads the fact, so the Welcome asks for nothing."""
+    from spark_pulse.config import config
+
+    hub = _CountingServer()
+    monkeypatch.setitem(
+        config._data,
+        "model_sources",
+        [{"name": "x", "type": "hf_hub", "endpoint": hub.url}],
+    )
+    agent = await start_agent(rust_agent, agent_server, tmp_path)
+    try:
+        await asyncio.sleep(2)
+        assert hub.requests == []
+        facts = agent_server.hub.get(agent.node_id).facts
+        assert not facts.HasField("outbound")
+    finally:
+        await agent.stop()
+        hub.close()
+
+
+async def test_probe_outbound_checks_now_and_sends_no_credential(
+    rust_agent, agent_server, tmp_path
+):
+    from spark_pulse.agent.operations import NodeOperations
+
+    hub, registry = _CountingServer(200), _CountingServer(401)
+    agent = await start_agent(rust_agent, agent_server, tmp_path)
+    try:
+        reach = await NodeOperations(
+            agent_server.hub, agent.node_id, timeout=20
+        ).probe_outbound([registry.url], False, [hub.url])
+        assert reach.huggingface == "reachable"
+        assert [(r.host, r.state) for r in reach.registries] == [
+            (registry.url, "reachable")
+        ]
+        assert [(m, p) for m, p, _ in hub.requests] == [
+            ("HEAD", "/openai-community/gpt2/resolve/main/config.json")
+        ]
+        assert [(m, p) for m, p, _ in registry.requests] == [("GET", "/v2/")]
+        for _, _, headers in hub.requests + registry.requests:
+            assert not {k.lower() for k in headers} & {"authorization", "cookie"}
+    finally:
+        await agent.stop()
+        hub.close()
+        registry.close()
+
+
+async def test_a_node_that_cannot_reach_the_hub_says_unreachable(
+    rust_agent, agent_server, tmp_path
+):
+    import socket
+
+    from spark_pulse.agent.operations import NodeOperations
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        dead = probe.getsockname()[1]
+    agent = await start_agent(rust_agent, agent_server, tmp_path)
+    try:
+        reach = await NodeOperations(
+            agent_server.hub, agent.node_id, timeout=20
+        ).probe_outbound([], False, [f"http://127.0.0.1:{dead}"])
+        assert reach.huggingface == "unreachable"
+    finally:
+        await agent.stop()
+
+
+async def test_a_welcome_that_asks_starts_the_checks_and_the_heartbeat_reports_them(
+    rust_agent, agent_server, tmp_path, monkeypatch
+):
+    from spark_pulse.config import config
+
+    hub = _CountingServer()
+    monkeypatch.setitem(config._data, "models", {"download_on": "auto"})
+    monkeypatch.setitem(
+        config._data,
+        "model_sources",
+        [{"name": "x", "type": "hf_hub", "endpoint": hub.url}],
+    )
+    agent = await start_agent(rust_agent, agent_server, tmp_path)
+    try:
+        for _ in range(300):  # up to 15s: the next heartbeat carries it
+            facts = agent_server.hub.get(agent.node_id).facts
+            if facts.HasField("outbound"):
+                break
+            await asyncio.sleep(0.05)
+        assert facts.outbound.huggingface == "reachable"
+        assert hub.requests
+    finally:
+        await agent.stop()
+        hub.close()
+
+
 # ── Against a real Docker daemon ────────────────────────────────────────────
 #
 # The agent's read, exec, copy and teardown paths, driven through the control

@@ -383,6 +383,18 @@ class AgentNodeService:
         """Drop caches and (unless ``compact`` is false) compact free memory."""
         return self._run(self.ops.compact_memory(drop_caches, compact))
 
+    def probe_outbound(
+        self,
+        registries: list[str],
+        periodic: bool = False,
+        hf_endpoints: list[str] | None = None,
+        stop: bool = False,
+    ) -> Any:
+        """Check the node's reach of the Hub and registries (#295)."""
+        return self._run(
+            self.ops.probe_outbound(registries, periodic, hf_endpoints, stop)
+        )
+
     def terminate_process(self, pid: int, force: bool = False) -> Any:
         """Signal one process on the node."""
         return self._run(self.ops.terminate_process(pid, force))

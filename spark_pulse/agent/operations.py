@@ -483,6 +483,31 @@ class NodeOperations:
         )
         return await self._call(command, "memory_compaction")
 
+    # ── Reachability ─────────────────────────────────────────────────────
+
+    async def probe_outbound(
+        self,
+        registries: Iterable[str],
+        periodic: bool = False,
+        hf_endpoints: Iterable[str] | None = None,
+        stop: bool = False,
+    ) -> pb.OutboundReach:
+        """Check now whether this node reaches the Hub and these registries.
+
+        ``periodic`` also repeats it every ten minutes until the session ends;
+        ``stop`` ends that and forgets the answer, making no request. No
+        credential is ever sent: the agent has none to send.
+        """
+        command = self.hub.new_command(
+            probe_outbound=pb.ProbeOutbound(
+                registries=[str(r) for r in registries],
+                periodic=bool(periodic),
+                hf_endpoints=[str(e) for e in hf_endpoints or ()],
+                stop=bool(stop),
+            )
+        )
+        return await self._call(command, "outbound")
+
     # ── Processes ────────────────────────────────────────────────────────
 
     async def install_bundle(

@@ -39,6 +39,23 @@ from spark_pulse.agent.hub import AgentConnection, AgentHub
 
 logger = logging.getLogger(__name__)
 
+
+def _outbound_fields() -> dict:
+    """What this ``Welcome`` asks of the agent about outbound reachability (#295).
+
+    Empty unless a setting reads the fact, so an agent connecting to a control
+    plane that does not need it makes no request. A failure to read settings
+    asks nothing rather than refusing the session.
+    """
+    try:
+        from spark_pulse.tools import outbound
+
+        return outbound.welcome_fields()
+    except Exception:  # noqa: BLE001 — never let a setting read refuse a session
+        logger.exception("could not work out the outbound checks for a Welcome")
+        return {}
+
+
 __all__ = [
     "EnrollmentServicer",
     "NodeSessionServicer",
@@ -255,6 +272,7 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
                     cluster_id=self.hub.cluster_id,
                     epoch=self.hub.epoch,
                     server_time_unix=int(time.time()),
+                    **_outbound_fields(),
                 )
             )
             async for message in self._drain(connection):

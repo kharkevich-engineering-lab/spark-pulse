@@ -27,6 +27,7 @@ vi.mock("@/lib/api", () => ({
   removeNode: vi.fn(),
   updateNode: vi.fn(),
   updateNodeAgent: vi.fn(),
+  probeNodeOutbound: vi.fn(),
   installNodeAgent: vi.fn(),
   fetchNodeHostKey: vi.fn(),
   addNode: vi.fn(),
@@ -43,6 +44,7 @@ import {
   fetchNodeDoctor,
   fetchNodes,
   killGpuProcess,
+  probeNodeOutbound,
   removeNode,
   updateNodeAgent,
 } from "@/lib/api";
@@ -250,6 +252,85 @@ describe("NodeDetailPage", () => {
     await screen.findByTestId("node-detail-peer");
     await user.click(screen.getByRole("button", { name: "Update" }));
     expect(await screen.findByText("spark-02: agent refused")).toBeInTheDocument();
+  });
+
+  it("says a node was never checked, and what it found once it is", async () => {
+    const user = userEvent.setup();
+    vi.mocked(probeNodeOutbound).mockResolvedValue({
+      huggingface: "unreachable",
+      registries: [{ host: "ghcr.io", state: "reachable" }],
+      checked_unix: 1_700_000_000,
+    });
+    renderAt("/cluster/peer");
+    const line = await screen.findByTestId("node-reach-peer");
+    expect(line).toHaveTextContent("Not checked yet.");
+    await user.click(screen.getByRole("button", { name: "Check now" }));
+    expect(probeNodeOutbound).toHaveBeenCalledWith("peer");
+    await waitFor(() => expect(line).toHaveTextContent("Hugging Face: unreachable"));
+    expect(line).toHaveTextContent("ghcr.io: reachable");
+  });
+
+  it("lists each Hub endpoint, with why a reachable one is not trusted", async () => {
+    vi.mocked(fetchNodes).mockResolvedValue([
+      CONTROL,
+      {
+        ...PEER,
+        outbound: {
+          huggingface: "reachable",
+          hubs: [
+            { host: "https://huggingface.co", state: "reachable" },
+            { host: "https://hf.corp", state: "reachable", detail: "certificate not trusted" },
+          ],
+          registries: [],
+          checked_unix: 1_700_000_000,
+        },
+      },
+    ]);
+    renderAt("/cluster/peer");
+    const line = await screen.findByTestId("node-reach-peer");
+    expect(line).toHaveTextContent("https://huggingface.co: reachable");
+    expect(line).toHaveTextContent("https://hf.corp: reachable (certificate not trusted)");
+  });
+
+  it("says not checked only when there is no reading, not for a reading of unknowns", async () => {
+    vi.mocked(fetchNodes).mockResolvedValue([
+      CONTROL,
+      { ...PEER, outbound: { huggingface: "unknown", hubs: [{ host: "", state: "unknown" }], registries: [], checked_unix: 1_700_000_000 } },
+    ]);
+    renderAt("/cluster/peer");
+    const line = await screen.findByTestId("node-reach-peer");
+    expect(line).not.toHaveTextContent("Not checked yet.");
+    expect(line).toHaveTextContent("Hugging Face: unknown");
+  });
+
+  it("shows the newer reading, and says when a proxy carried it", async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchNodes).mockResolvedValue([
+      CONTROL,
+      { ...PEER, outbound: { huggingface: "reachable", registries: [], checked_unix: 2_000_000_000, via_proxy: true } },
+    ]);
+    // A manual check older than the agent's own periodic one does not win.
+    vi.mocked(probeNodeOutbound).mockResolvedValue({ huggingface: "unreachable", registries: [], checked_unix: 1_000_000_000 });
+    renderAt("/cluster/peer");
+    const line = await screen.findByTestId("node-reach-peer");
+    expect(line).toHaveTextContent("via proxy");
+    await user.click(screen.getByRole("button", { name: "Check now" }));
+    await waitFor(() => expect(probeNodeOutbound).toHaveBeenCalled());
+    expect(line).toHaveTextContent("Hugging Face: reachable");
+  });
+
+  it("shows what the agent last reported and why a check failed", async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchNodes).mockResolvedValue([
+      CONTROL,
+      { ...PEER, outbound: { huggingface: "reachable", registries: [], checked_unix: 1_700_000_000 } },
+    ]);
+    vi.mocked(probeNodeOutbound).mockRejectedValue(new Error("agent too old"));
+    renderAt("/cluster/peer");
+    const line = await screen.findByTestId("node-reach-peer");
+    expect(line).toHaveTextContent("Hugging Face: reachable");
+    await user.click(screen.getByRole("button", { name: "Check now" }));
+    expect(await screen.findByText("Could not check: agent too old")).toBeInTheDocument();
   });
 
   it("says so, with the way back, for a node it does not know", async () => {

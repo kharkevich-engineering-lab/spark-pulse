@@ -1388,7 +1388,20 @@
     "noGpu": "Aucun GPU signalé.",
     "memoryShape": "Libre contigu",
     "memoryShapeDetail": "{contiguous} sur {free} en blocs de 2 Mio ou plus · le plus grand {largest}",
-    "memoryShapeFragmented": "Fragmentée. Compactez-la avant la prochaine exécution."
+    "memoryShapeFragmented": "Fragmentée. Compactez-la avant la prochaine exécution.",
+    "reachTitle": "Accès Internet",
+    "reachHub": "Hugging Face",
+    "reachNever": "Pas encore vérifié.",
+    "reachCheck": "Vérifier maintenant",
+    "reachChecking": "Vérification…",
+    "reachReachable": "joignable",
+    "reachUnreachable": "injoignable",
+    "reachUnknown": "inconnu",
+    "reachLine": "{target} : {state}",
+    "reachCheckedAt": "Vérifié à {time}",
+    "reachFailed": "Vérification impossible : {error}",
+    "reachViaProxy": "via un proxy",
+    "reachCertNotTrusted": "certificat non approuvé"
   },
   "memorySettings": {
     "tab": "Mémoire",

@@ -25,6 +25,8 @@ import os
 # ``footprints``, the peak each run was seen holding, a table and a sampler
 # that reaches every node through the switch, for the same reason;
 # ``host_signals``, the pressure sampler, likewise;
+# ``outbound``, whether each node reaches the Hub and the registries, asked of
+# every node's agent through the switch, for the same reason;
 # ``scheduled_deploys``, which is a database table and reaches everything it
 # acts on *through* the switch, so it is the same code in both modes; and
 # ``reconciler``, which is a thread over the records and reaches every node
@@ -49,6 +51,7 @@ from spark_pulse.tools import hub_cache as hub_cache
 from spark_pulse.tools import intent as intent
 from spark_pulse.tools import labels as labels
 from spark_pulse.tools import node_stats as node_stats
+from spark_pulse.tools import outbound as outbound
 from spark_pulse.tools import placement as placement
 from spark_pulse.tools import readiness as readiness
 from spark_pulse.tools import reconciler as reconciler

@@ -65,6 +65,7 @@ describe("the dictionaries", () => {
     "nav.collections",
     // A node page's GPU tab and section; "Fabric" is the ConnectX term of art.
     "nodesPage.tabGpu",
+    "nodesPage.reachHub",
     "nodesPage.gpu",
     "nodesPage.tabFabric",
     // Kubernetes and its object kinds are names, the same in every language.

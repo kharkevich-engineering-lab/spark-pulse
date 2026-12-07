@@ -1516,6 +1516,20 @@ TOOLS: list[Tool] = [
         read_only=True,
     ),
     Tool(
+        "probe_node_outbound",
+        "Check a node's internet",
+        "Check now whether a node reaches the Hugging Face Hub and the image "
+        "registries (one HEAD and one GET /v2/ each, no credential). Answers "
+        "reachable, unreachable or unknown per target",
+        "POST",
+        "/nodes/{node_id}/outbound-probe",
+        properties={"node_id": NODE_ID},
+        required=("node_id",),
+        body=None,
+        idempotent=True,
+        timeout=60,
+    ),
+    Tool(
         "diagnose_node",
         "Diagnose a node",
         "Run the doctor on a node (read-only): docker, GPU runtime, sudoers, "

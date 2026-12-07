@@ -27,6 +27,7 @@ pub mod images;
 pub mod labels;
 pub mod libpod;
 pub mod memory;
+pub mod outbound;
 pub mod probe;
 pub mod processes;
 pub mod selfupdate;
@@ -35,7 +36,7 @@ pub mod socket;
 pub mod stats;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::facts;
@@ -160,6 +161,14 @@ pub fn decode_cmd(cmd: &crate::proto::Cmd) -> Option<Vec<String>> {
     }
 }
 
+/// An outbound reading, and when it was stored (monotonic).
+struct Stored {
+    reach: crate::proto::OutboundReach,
+    at: std::time::Instant,
+    /// From a one-off check, which expires; a periodic one is refreshed.
+    manual: bool,
+}
+
 /// Executes commands against this machine's Docker daemon.
 pub struct Executor {
     docker: Option<bollard::Docker>,
@@ -171,6 +180,17 @@ pub struct Executor {
     /// the lock that keeps two writers from landing out of order.
     epoch_dir: Option<std::path::PathBuf>,
     epoch_write: Arc<std::sync::Mutex<()>>,
+    /// The last outbound-reachability check (#295); `None` until asked.
+    reach: Arc<std::sync::Mutex<Option<Stored>>>,
+    manual_ttl: std::time::Duration,
+    /// The periodic check of this session, if one is running.
+    reach_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Serialises outbound probes (held across the check and the install).
+    probe_lock: tokio::sync::Mutex<()>,
+    /// Bumped by `stop_outbound`; a check started under an older one is dropped.
+    generation: Arc<AtomicU64>,
+    loops_alive: Arc<AtomicUsize>,
+    period: std::time::Duration,
 }
 
 impl Executor {
@@ -189,6 +209,13 @@ impl Executor {
             epoch: Arc::new(AtomicU64::new(0)),
             epoch_dir: None,
             epoch_write: Arc::new(std::sync::Mutex::new(())),
+            reach: Arc::new(std::sync::Mutex::new(None)),
+            manual_ttl: outbound::MANUAL_TTL,
+            reach_task: std::sync::Mutex::new(None),
+            probe_lock: tokio::sync::Mutex::new(()),
+            generation: Arc::new(AtomicU64::new(0)),
+            loops_alive: Arc::new(AtomicUsize::new(0)),
+            period: outbound::PERIOD,
         }
     }
 
@@ -206,6 +233,127 @@ impl Executor {
         self.epoch = Arc::new(AtomicU64::new(stored));
         self.epoch_dir = Some(directory.to_path_buf());
         Ok(self)
+    }
+
+    /// End the periodic outbound check and forget its answer: a session that
+    /// is over, or a control plane that no longer reads the fact, leaves no
+    /// request being made and no stale reading being reported. A check already
+    /// in flight finishes into nothing: the generation it started under is gone.
+    ///
+    /// The generation is bumped while both locks are held, and a check stores
+    /// and installs only after re-reading it under the same locks, so no store
+    /// or install can land between the bump and the clearing.
+    pub fn stop_outbound(&self) {
+        let mut reach = self.reach.lock().unwrap();
+        let mut task = self.reach_task.lock().unwrap();
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        if let Some(task) = task.take() {
+            task.abort();
+        }
+        *reach = None;
+    }
+
+    /// A shorter period for the periodic check, for tests.
+    #[cfg(test)]
+    pub fn with_period(mut self, period: std::time::Duration) -> Self {
+        self.period = period;
+        self
+    }
+
+    /// The reading as it stands now: `None` when there is none or a one-off
+    /// one has outlived its life. Expiry is on the monotonic clock, from when
+    /// the reading was stored; `checked_unix` is only for display. The age goes
+    /// out with it so the control plane never has to compare two wall clocks.
+    fn current_reading(&self) -> Option<crate::proto::OutboundReach> {
+        let mut slot = self.reach.lock().unwrap();
+        let stored = slot.as_ref()?;
+        let age = stored.at.elapsed();
+        if stored.manual && age >= self.manual_ttl {
+            *slot = None;
+            return None;
+        }
+        let mut reading = stored.reach.clone();
+        reading.age_seconds = age.as_secs() as i64;
+        Some(reading)
+    }
+
+    /// A shorter life for a one-off reading, for tests.
+    #[cfg(test)]
+    pub fn with_manual_ttl(mut self, ttl: std::time::Duration) -> Self {
+        self.manual_ttl = ttl;
+        self
+    }
+
+    /// How many periodic outbound loops are alive (there is never more than one).
+    pub fn outbound_loops(&self) -> usize {
+        self.loops_alive.load(Ordering::SeqCst)
+    }
+
+    /// Check now, store the answer, and when `periodic` keep checking every
+    /// period until `stop_outbound`. Replaces any running loop.
+    ///
+    /// Serialised: the lock is held across the first check and the install, so
+    /// two overlapping periodic probes cannot each start a loop, and whatever
+    /// handle is present at install time is aborted. A `stop_outbound` that
+    /// lands during the check bumps the generation, and this then neither
+    /// stores the answer nor installs a loop.
+    pub async fn probe_outbound(
+        &self,
+        hf_endpoints: Vec<String>,
+        registries: Vec<String>,
+        periodic: bool,
+    ) -> crate::proto::OutboundReach {
+        // Read before queueing behind another probe: a stop that lands while
+        // this one waits must discard it, not be overtaken by it.
+        let generation = self.generation.load(Ordering::SeqCst);
+        let _serial = self.probe_lock.lock().await;
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return crate::proto::OutboundReach::default();
+        }
+        let first = outbound::check(&hf_endpoints, &registries).await;
+        let mut reach = self.reach.lock().unwrap();
+        let mut handle = self.reach_task.lock().unwrap();
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return first;
+        }
+        *reach = Some(Stored {
+            reach: first.clone(),
+            at: std::time::Instant::now(),
+            manual: !periodic,
+        });
+        if periodic {
+            let slot = Arc::clone(&self.reach);
+            let current = Arc::clone(&self.generation);
+            let alive = Arc::clone(&self.loops_alive);
+            let period = self.period;
+            alive.fetch_add(1, Ordering::SeqCst);
+            let task = tokio::spawn(async move {
+                struct Alive(Arc<AtomicUsize>);
+                impl Drop for Alive {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
+                let _alive = Alive(alive);
+                loop {
+                    tokio::time::sleep(period).await;
+                    let next = outbound::check(&hf_endpoints, &registries).await;
+                    let mut slot = slot.lock().unwrap();
+                    if current.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    *slot = Some(Stored {
+                        reach: next,
+                        at: std::time::Instant::now(),
+                        manual: false,
+                    });
+                }
+            });
+            if let Some(old) = handle.replace(task) {
+                old.abort();
+            }
+        }
+        first
     }
 
     /// How a container is created on this node: through Podman's own API
@@ -398,8 +546,13 @@ impl Executor {
 
     /// Describe this machine, including whatever its daemon says about itself.
     pub async fn collect_facts(&self) -> NodeFacts {
+        // Read before awaiting runtime detection, which can take seconds: the
+        // reading's age is the age at the time it is asked for.
+        let outbound = self.current_reading();
         let runtime = self.container_runtime().await;
-        facts::collect(runtime.version.clone(), runtime)
+        let mut facts = facts::collect(runtime.version.clone(), runtime);
+        facts.outbound = outbound;
+        facts
     }
 
     /// Run one command and return its outcome as payload. Never fails.
@@ -563,6 +716,16 @@ impl Executor {
                         let compaction = blocking!(memory::compact(&req));
                         return ok!(Outcome::MemoryCompaction(compaction));
                     }
+                    Op::ProbeOutbound(req) if req.stop => {
+                        self.stop_outbound();
+                        return ok!(Outcome::Outbound(crate::proto::OutboundReach::default()));
+                    }
+                    Op::ProbeOutbound(req) => {
+                        let reach = self
+                            .probe_outbound(req.hf_endpoints, req.registries, req.periodic)
+                            .await;
+                        return ok!(Outcome::Outbound(reach));
+                    }
                     _ => {}
                 }
                 return failure(id, &error.kind, error.message);
@@ -617,6 +780,16 @@ impl Executor {
             Op::CompactMemory(req) => {
                 let compaction = blocking!(memory::compact(&req));
                 ok!(Outcome::MemoryCompaction(compaction))
+            }
+            Op::ProbeOutbound(req) if req.stop => {
+                self.stop_outbound();
+                ok!(Outcome::Outbound(crate::proto::OutboundReach::default()))
+            }
+            Op::ProbeOutbound(req) => {
+                let reach = self
+                    .probe_outbound(req.hf_endpoints, req.registries, req.periodic)
+                    .await;
+                ok!(Outcome::Outbound(reach))
             }
 
             Op::RunContainer(req) => {
