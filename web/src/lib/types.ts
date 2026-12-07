@@ -727,6 +727,9 @@ export interface EngineCapabilities {
   solo?: boolean;
   cluster?: boolean;
   mesh?: boolean;
+  /** The kinds the engine's spec claims (`image`); empty or absent when the
+   *  spec says nothing and its renderer decides. */
+  serves?: string[];
 }
 
 export interface EngineVerification {

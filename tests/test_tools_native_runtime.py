@@ -170,10 +170,26 @@ V2_EMBEDDING = {
     "serves": "embedding",
 }
 
+#: An image recipe on the one simulated engine whose *spec* claims the kind.
+IMAGE_MODEL = "black-forest-labs/FLUX.2-klein-4B"
+V2_IMAGE = {
+    **V2_RECIPE,
+    "id": "flux2-klein-image",
+    "name": "FLUX.2 klein 4B",
+    "model": IMAGE_MODEL,
+    "engine": "vllm-omni",
+    "engines": ["vllm-omni", "sglang"],
+    "serves": "image",
+    "params": {"host": "0.0.0.0"},
+    "defaults": {"port": 8000},
+    "args": "--served-model-name flux2-klein",
+}
+
 RECIPES = {
     r["id"]: r
     for r in (
         V2_EMBEDDING,
+        V2_IMAGE,
         V1_RECIPE,
         V1_TP2,
         V1_TP3,
@@ -192,6 +208,7 @@ RECIPES = {
 
 CATALOGUE = [
     {"id": "Qwen/Qwen3-8B", "source": "hf", "path": "/models/qwen3-8b"},
+    {"id": IMAGE_MODEL, "source": "hf", "path": "/models/flux2-klein-4b"},
     {
         "id": GGUF_MODEL,
         "source": "hf",
@@ -306,6 +323,25 @@ class TestServes:
         with pytest.raises(native.NativeRuntimeError) as exc:
             native.plan("qwen3-embedding", engine="sglang")
         assert "serves embedding" in str(exc.value)
+
+    def test_an_image_recipe_plans_on_an_engine_whose_spec_claims_it(self, native):
+        plan = native.plan("flux2-klein-image")
+        assert plan.serves == "image"
+        assert native._record_from_plan(plan, "pending")["serves"] == "image"
+        # The spec's fixed arguments sit after the model and the mapped params
+        # and before the recipe's own; no LLM flag is rendered.
+        assert plan.launch_command == (
+            f"vllm serve {IMAGE_MODEL} --host 0.0.0.0 --port 8000 "
+            "--omni --log-stats --served-model-name flux2-klein"
+        )
+        assert plan.gpu_memory_utilization is None
+
+    def test_an_image_recipe_is_refused_by_an_engine_that_claims_only_chat(
+        self, native
+    ):
+        with pytest.raises(native.NativeRuntimeError) as exc:
+            native.plan("flux2-klein-image", engine="sglang")
+        assert "recipe serves image, and sglang here serves only chat" in str(exc.value)
 
 
 class TestTopologyConstraints:
@@ -3655,6 +3691,7 @@ GOLDEN_CASES = [
         ONE_GGUF,
     ),
     ("vllm-embedding", {"recipe_id": "qwen3-embedding"}, None),
+    ("vllm-omni-image", {"recipe_id": "flux2-klein-image"}, None),
     (
         "vllm-pinned-port",
         {"recipe_id": "qwen3-8b", "params": {"port": 9123}},

@@ -21,10 +21,11 @@ for all of them:
   per worker instead of a rendezvous. A variant that does not declare that style
   renders here, as one process on one machine, exactly as before.
 
-So the launch is the serve command, the model, and the engine-neutral params
-mapped through ``param_flags`` — all of it read from the engine spec, none of
-it written here. A class per engine exists only to carry the name the registry
-looks up and, where the engine wants one, a default a recipe did not give.
+So the launch is the serve command, the model, the engine-neutral params
+mapped through ``param_flags`` and the spec's fixed ``extra_args`` — all of it
+read from the engine spec, none of it written here. A class per engine exists
+only to carry the name the registry looks up and, where the engine wants one,
+a default a recipe did not give.
 
 The single-node claim is not this module's opinion: each of these specs
 declares ``cluster: false``, so :meth:`Engine.supports_size` refuses a larger
@@ -112,8 +113,9 @@ class SoloEngine(Engine):
 
         Split out of :meth:`render` so a subclass that renders above one node
         — llama.cpp's RPC head — builds the same command rather than its own
-        near-copy. ``tail`` lands after the mapped params and before the
-        recipe's own arguments, so what an operator wrote still comes last.
+        near-copy. The spec's ``runtime.extra_args`` and then ``tail`` land
+        after the mapped params and before the recipe's own arguments, so
+        what an operator wrote still comes last.
 
         ``model_file`` is a path the control plane resolved inside the mounted
         cache; :meth:`_model_parts` and :meth:`_recipe_args` are where an
@@ -136,6 +138,7 @@ class SoloEngine(Engine):
         parts = [serve]
         parts.extend(self._model_parts(resolved_model, model_file))
         parts.extend(self._flag_args(resolved, order=_PARAM_ORDER))
+        parts.extend(self.spec.runtime.extra_args)
         parts.extend(tail or [])
 
         args = self._recipe_args(recipe, model_file)

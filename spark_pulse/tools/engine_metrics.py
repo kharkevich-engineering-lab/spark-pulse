@@ -100,8 +100,9 @@ REASON_DETAIL: dict[str, str] = {
     ),
     REASON_UNRECOGNISED: (
         "The endpoint answered, but published no metric this build knows how "
-        "to read. Engines rename metrics between releases; an image far from "
-        "the one the engine spec pins can do this."
+        "to read. An engine with metric names of its own does this (an image "
+        "server counts no tokens), and so can an image far from the one the "
+        "engine spec pins: engines rename metrics between releases."
     ),
 }
 

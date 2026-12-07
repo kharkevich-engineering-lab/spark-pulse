@@ -87,6 +87,11 @@ class EngineRuntime(BaseModel):
     container: EngineContainer = Field(default_factory=EngineContainer)
     multi_node: EngineMultiNode = Field(default_factory=EngineMultiNode)
     param_flags: dict[str, str] = Field(default_factory=dict)
+    #: Fixed arguments the spec-driven renderer puts after the model and the
+    #: mapped params, before the recipe's own. For a server that wants its
+    #: model first, so a flag every launch needs cannot ride in ``serve``:
+    #: ``vllm serve <model> --omni``. Empty for every spec written before it.
+    extra_args: list[str] = Field(default_factory=list)
     #: Which renderer speaks this engine's command line, for an engine whose
     #: name this build does not know: ``vllm``, ``sglang``, ``llama-cpp`` or
     #: ``solo`` (see ``registry.RENDERERS``). Unset, the engine's name decides,
@@ -118,6 +123,14 @@ class EngineCapabilities(BaseModel):
     None of these is a claim that the size has been *run*; it is a claim that
     the engine renders and is documented for it. See
     :data:`MAX_CLUSTER_NODES` for the ceiling no engine may claim past.
+
+    ``serves`` is the other kind of claim: which of a recipe's ``serves``
+    kinds this image is launched for. Empty, as in every spec written before
+    the field, the renderer class decides (:attr:`Engine.serves`). A spec that
+    lists kinds claims exactly those, in place of the class's — it is how an
+    engine that exists only in an index can serve anything but chat. Unlike
+    the sizes, this one *is* a claim that the kind has been launched: the
+    spec's ``verified`` is where that run is recorded.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -127,6 +140,7 @@ class EngineCapabilities(BaseModel):
     solo: bool = True
     cluster: bool = False
     mesh: bool = False
+    serves: list[str] = Field(default_factory=list)
 
 
 class EngineVerification(BaseModel):
@@ -371,10 +385,19 @@ class Engine:
     a promise made on the strength of someone else's documentation. An engine
     that does not claim a kind refuses the recipe in :meth:`supports`, which is
     both the plan-time check and what the recipe page's engine table reads.
+
+    This is the class's claim, and it holds for every spec that says nothing.
+    A spec that lists ``capabilities.serves`` claims exactly those kinds
+    instead: the list replaces this set, it is not added to it, so an image
+    launched only for pictures does not also promise chat. Nothing is rendered
+    for a kind on the strength of the spec alone — its ``serve`` command and
+    ``runtime.extra_args`` have to be the whole of what the kind needs.
     """
 
     def __init__(self, spec: EngineSpec):
         self.spec = spec
+        if spec.capabilities.serves:
+            self.serves = frozenset(spec.capabilities.serves)
         # The name a recipe's ``engines:`` block is keyed by is the spec's, so
         # a renderer shared by several engines (``renderer: vllm`` on a vLLM
         # fork, or the generic one) answers to each engine's own name.

@@ -99,13 +99,14 @@ engines:
 ```
 
 - **vLLM** renders `--runner pooling` for `embedding`, unless the recipe's own args (or the deploy's extra args) already name a `--runner`.
+- **An engine whose spec claims `image`** serves pictures through the OpenAI images API (`POST /v1/images/generations`, and `/v1/images/edits` where the model edits). Two in the default index do: `vllm-omni` and `sglang-diffusion`, both the publishers' own images, one node each. A recipe names one Hugging Face repository in diffusers layout as its `model`, exactly as a chat recipe names its checkpoint; nothing about the launch is added for the kind, because the engine's spec is the whole command.
 - **Every other engine** refuses a kind it does not claim, at plan time and in the recipe's engine table, with the reason. SGLang's `--is-embedding` and `llama-server`'s `--embedding` exist, but nothing here has launched them; a refusal is cheaper than a run that starts and answers the wrong API.
 - **The run keeps it.** The deployment record carries `serves` from the moment it is planned, so editing or uninstalling the recipe later does not change what an existing run says it is. A record without the field is `chat`.
 - **Benchmarks are chat only.** llama-benchy drives chat completions, so `POST /api/benchmarks` answers 409 for a run that serves anything else, and the run row does not offer the button.
 - **The curl a run offers asks for what it serves**: a chat completion, an embedding, or one picture written to `image.png`.
 - **v1 serves chat.** Its `command` is a verbatim `vllm serve` line nothing rewrites, so a v1 recipe that claims another kind fails validation; declare it in v2.
 
-`image`, `video` and `speech` are reserved for an engine that serves them; today no engine claims them, so a recipe naming one is refused at plan time. The published schemas are in `spark_pulse/schemas/`.
+`video` and `speech` are reserved for an engine that serves them; today no engine claims them, so a recipe naming one is refused at plan time — as an `image` recipe is on any engine but the two above. What an image run does not have yet: a memory claim before its first run (the engine has no fraction flag, so the budget learns the footprint by measuring it), engine metrics the panel can read (both publish under names of their own, and the panel says so), and a benchmark. The published schemas are in `spark_pulse/schemas/`.
 
 ## Stopping and removing
 

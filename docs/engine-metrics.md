@@ -93,7 +93,7 @@ sentence in `detail`, and the UI prints the sentence. The reasons:
 | `no_endpoint` | The engine declares no metrics path. |
 | `not_enabled` | SGLang started without `--enable-metrics` — see below. |
 | `unreachable` | The endpoint did not answer. It may still be starting. |
-| `unrecognised` | It answered, but published no metric this build knows. |
+| `unrecognised` | It answered, but published no metric this build knows. An image engine (`vllm-omni`, `sglang-diffusion`) reads this way: it publishes request and diffusion timings under names of its own, and there is no map for them yet. |
 
 None of these ever appends a placeholder reading.
 
