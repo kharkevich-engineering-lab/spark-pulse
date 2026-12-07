@@ -73,9 +73,7 @@ from spark_pulse.agent.bootstrap_transport import (
 )
 from spark_pulse.agent.doctor_checks import (
     BUILDKIT_INVALID_DATABASE_REMEDY,
-    CLOCK_SKEW_SECONDS,
     FIXABLE,
-    LOW_DISK_BYTES,
     NEEDS_DECISION,
     NEEDS_HUMAN,
     NOTHING_TO_DO,
@@ -83,7 +81,6 @@ from spark_pulse.agent.doctor_checks import (
     Check,
     CheckContext,
     Finding,
-    FleetFinding,
     Outcome,
 )
 from spark_pulse.agent.hub import Liveness
@@ -230,6 +227,7 @@ async def diagnose(
     own case too — it needs no SSH at all.
     """
     report = DoctorReport(node_id=node_id, host=access.host if access else "")
+    unanswered: dict[str, Finding] = {}
     entry = server.ledger.get(node_id)
     connected = server.hub.is_connected(node_id)
 
@@ -258,12 +256,14 @@ async def diagnose(
         report.channels.append("agent")
         _check_agent_facts(server, node_id, report)
         await _check_runtime(server, node_id, entry, report)
-        await _check_catalogue(server, node_id, entry, report)
+        unanswered = await _check_catalogue(server, node_id, entry, report)
     _check_certificate(entry, report)
 
     if access is None:
         await _check_engine_caches_over_agent(server, node_id, connected, report)
         await _check_tunings_over_agent(server, node_id, connected, tunings, report)
+        for finding in unanswered.values():
+            report.add(finding)
         for check in _ssh_checks(report):
             report.add(
                 Finding(
@@ -285,6 +285,8 @@ async def diagnose(
         logger.info("doctor: %s", reason)
         await _check_engine_caches_over_agent(server, node_id, connected, report)
         await _check_tunings_over_agent(server, node_id, connected, tunings, report)
+        for finding in unanswered.values():
+            report.add(finding)
         for check in _ssh_checks(report):
             report.add(Finding(check, "unknown", reason, channel="ssh"))
         return report
@@ -294,7 +296,16 @@ async def diagnose(
         caps = await probe_node(session, username=access.username)
         report.capabilities = caps.to_dict()
         paths = await detect_installation(session, caps) or paths_for("user", caps)
-        await _check_host(server, session, caps, paths, report, moved=connected)
+        # What the agent did not answer is read over SSH; with no agent at
+        # all that is every catalogued check.
+        from spark_pulse.agent.doctor_checks import CHECKS
+
+        fallback = (
+            frozenset(unanswered)
+            if connected
+            else frozenset(c.id for c in CHECKS if "ssh" not in c.needs)
+        )
+        await _check_host(server, session, caps, paths, report, fallback=fallback)
         await _check_tunings(
             _ssh_probe(session),
             tunings,
@@ -331,33 +342,44 @@ def _ssh_checks(report: DoctorReport) -> tuple[str, ...]:
 def _agent_probe(server: ControlPlaneServer, node_id: str) -> Any:
     """``RunHostProbe`` as an :class:`Outcome`-returning callable.
 
-    One transport failure ends the asking: an agent that stops answering must
-    cost one timeout, not one per command, and every later command carries the
-    same reason (unknown, never a made-up answer).
+    The hub waits five seconds longer than the agent is told to (as
+    :func:`_check_runtime` does), so a command that overruns comes back as the
+    agent's own exit 124 rather than as a hub timeout. A command that never
+    answered, or ran out of time, is ``unreachable`` for *its* check only; the
+    asking stops for the whole node only when the stream itself is gone.
     """
     from spark_pulse.agent.operations import NodeOperations
 
-    ops = NodeOperations(server.hub, node_id, timeout=RUNTIME_PROBE_TIMEOUT)
-    unreachable: list[str] = []
+    ops = NodeOperations(server.hub, node_id, timeout=RUNTIME_PROBE_TIMEOUT + 5)
+    lost: list[str] = []
 
     async def run(command: str) -> Outcome:
-        if unreachable:
-            return Outcome(reachable=False, error=unreachable[0])
+        if lost:
+            return Outcome(reachable=False, error=lost[0])
         try:
             result = await ops.run_host_probe(
                 command, timeout_seconds=RUNTIME_PROBE_TIMEOUT
             )
         except Exception as exc:  # noqa: BLE001 — every transport failure alike
-            unreachable.append(
+            reason = (
                 "the node's agent could not run the check: "
                 f"{str(exc)[:160] or type(exc).__name__}"
             )
-            return Outcome(reachable=False, error=unreachable[0])
+            if not server.hub.is_connected(node_id):
+                lost.append(reason)
+            return Outcome(reachable=False, error=reason)
+        code = int(getattr(result, "exit_code", 1))
+        stderr = str(getattr(result, "stderr", "") or "")
+        if code == 124 and "timed out" in stderr:
+            return Outcome(
+                reachable=False,
+                error=f"the node's agent could not run the check: {stderr.strip()}",
+            )
         return Outcome(
             reachable=True,
-            returncode=int(getattr(result, "exit_code", 1)),
+            returncode=code,
             stdout=str(getattr(result, "stdout", "") or ""),
-            stderr=str(getattr(result, "stderr", "") or ""),
+            stderr=stderr,
         )
 
     return run
@@ -373,9 +395,15 @@ async def run_check(check: Check, run: Any, ctx: CheckContext, *, channel: str):
 
 async def _check_catalogue(
     server: ControlPlaneServer, node_id: str, entry: Any, report: DoctorReport
-) -> None:
-    """Every catalogued check that needs only the agent, read through it."""
-    from spark_pulse.agent.doctor_checks import CHECKS
+) -> dict[str, Finding]:
+    """Every catalogued check that needs only the agent, read through it.
+
+    Answered checks go on the report. A check whose probe never ran (an agent
+    too old for the op, a dropped call, a timeout) is *not* added: it is
+    returned, as the ``unknown`` it would be, so the caller can read it over
+    SSH when a session is open and say ``unknown`` only when that is not so.
+    """
+    from spark_pulse.agent.doctor_checks import CHECKS, evaluate_outputs
 
     connection = server.hub.get(node_id)
     ctx = CheckContext(
@@ -385,42 +413,21 @@ async def _check_catalogue(
         control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME,
     )
     run = _agent_probe(server, node_id)
+    unanswered: dict[str, Finding] = {}
     for check in CHECKS:
-        if "agent" in check.needs and "ssh" not in check.needs and check.applies(ctx):
-            report.add(await run_check(check, run, ctx, channel="agent"))
-
-
-async def fleet_findings(
-    server: ControlPlaneServer, node_ids: Sequence[str] | None = None
-) -> list[FleetFinding]:
-    """The fleet checks over every accepted node (the ledger has no *dead* state; a node that cannot
-    be asked is left out below).
-
-    Each node's light-tier outputs are gathered through its own agent; a node
-    that cannot be asked is simply absent from the readings (unknown is not
-    a value a comparison may use).
-    """
-    from spark_pulse.agent.doctor_checks import CHECKS, FLEET_CHECKS, evaluate_fleet
-    from spark_pulse.agent.enrollment import NodeState
-
-    if not FLEET_CHECKS:
-        return []
-    ids = (
-        list(node_ids)
-        if node_ids is not None
-        else [e.node_id for e in server.ledger.nodes() if e.state == NodeState.ACCEPTED]
-    )
-    readings: dict[str, dict[str, list[Outcome]]] = {}
-    for node_id in ids:
-        if not server.hub.is_connected(node_id):
+        if "ssh" in check.needs or not check.applies(ctx):
             continue
-        run = _agent_probe(server, node_id)
-        got: dict[str, list[Outcome]] = {}
-        for check in CHECKS:
-            if check.tier == "light" and "ssh" not in check.needs:
-                got[check.id] = [await run(c) for c in check.commands]
-        readings[node_id] = got
-    return evaluate_fleet(readings)
+        outputs = (
+            []
+            if check.privilege == "helper-read"
+            else [await run(command) for command in check.commands]
+        )
+        finding = evaluate_outputs(check, outputs, ctx, channel="agent")
+        if any(not o.reachable for o in outputs):
+            unanswered[check.id] = finding
+        else:
+            report.add(finding)
+    return unanswered
 
 
 def _check_connection(
@@ -623,17 +630,24 @@ async def _check_host(
     paths: InstallPaths,
     report: DoctorReport,
     *,
-    moved: bool = False,
+    fallback: frozenset[str] = frozenset(),
 ) -> None:
     """The checks that need to be on the machine. All read-only.
 
-    ``moved`` is true when the agent is connected: the unit, linger, docker
-    socket, disk and clock are then read through it (the catalogue, see
-    :func:`_check_catalogue`) and only the genuinely SSH-only ones run here.
+    The unit, linger, docker socket, disk and clock are read through the
+    agent when it answers (the catalogue, see :func:`_check_catalogue`); only
+    the ids in ``fallback`` — the ones it did not — are read here, so the
+    genuinely SSH-only checks are all that always run.
     """
-    if not moved:
-        await _check_host_unit_docker(session, caps, paths, report)
-    await _check_host_rest(server, session, caps, paths, report, moved=moved)
+    if fallback & {"unit", "linger", "docker-socket"}:
+        # The same reads the agent would have made, asked over this login;
+        # only the findings the agent left unanswered are kept.
+        scratch = DoctorReport(node_id=report.node_id, runtime=report.runtime)
+        await _check_host_unit_docker(session, caps, paths, scratch)
+        for finding in scratch.findings:
+            if finding.check in fallback:
+                report.add(finding)
+    await _check_host_rest(server, session, caps, paths, report, fallback=fallback)
 
 
 async def _check_host_unit_docker(
@@ -767,14 +781,13 @@ async def _check_host_rest(
     paths: InstallPaths,
     report: DoctorReport,
     *,
-    moved: bool,
+    fallback: frozenset[str],
 ) -> None:
     """Identity, reachability and the caches (and disk and clock when the agent
     is down) — everything after the unit and the Docker socket."""
     await _check_identity(server, session, paths, report)
     await _check_reachability(server, session, paths, report)
-    if not moved:
-        await _check_host_disk_clock(session, paths, report)
+    await _check_host_disk_clock(session, paths, report, fallback)
 
     await _check_engine_caches(
         _ssh_probe(session),
@@ -819,50 +832,25 @@ async def _check_reachability(
 
 
 async def _check_host_disk_clock(
-    session: NodeSession, paths: InstallPaths, report: DoctorReport
+    session: NodeSession,
+    paths: InstallPaths,
+    report: DoctorReport,
+    fallback: frozenset[str],
 ) -> None:
-    """Disk and clock over SSH: what the agent channel answers when it is up."""
-    disk = await session.run(f"df -Pk {shlex.quote(paths.identity_dir)}", timeout=20)
-    free = _free_bytes(disk.stdout)
-    if free is None:
-        report.add(Finding("disk", "unknown", "df did not answer", "ssh"))
-    elif free < LOW_DISK_BYTES:
-        report.add(
-            Finding(
-                "disk",
-                "warn",
-                f"{free // (1024 ** 3)} GiB free where the agent lives; an image "
-                "pull will fail long before the agent notices",
-                channel="ssh",
-                verdict=NEEDS_HUMAN,
-                remedy="free space on that machine; the doctor does not delete "
-                "anybody's data",
-            )
-        )
-    else:
-        report.add(Finding("disk", "ok", f"{free // (1024 ** 3)} GiB free", "ssh"))
+    """Disk and clock over SSH, for what the agent did not answer. The reading
+    is the catalogue's own (``evaluate_disk``/``evaluate_clock``)."""
+    from spark_pulse.agent.doctor_checks import check_for, evaluate_outputs
 
-    clock = await session.run("date +%s", timeout=20)
-    if clock.ok and clock.stdout.strip().isdigit():
-        skew = float(clock.stdout.strip()) - time.time()
-        if abs(skew) > CLOCK_SKEW_SECONDS:
-            report.add(
-                Finding(
-                    "clock",
-                    "broken",
-                    f"the node's clock is {int(skew)}s from the control plane's. "
-                    "Certificates are backdated five minutes for exactly this "
-                    "reason, and this is past that",
-                    channel="ssh",
-                    verdict=NEEDS_HUMAN,
-                    remedy="fix time sync on that machine; setting another "
-                    "machine's clock is not a repair",
-                )
-            )
-        else:
-            report.add(Finding("clock", "ok", f"within {int(abs(skew))}s", "ssh"))
-    else:
-        report.add(Finding("clock", "unknown", "date did not answer", "ssh"))
+    ctx = CheckContext(now=time.time())
+    for check_id, command in (
+        ("disk", f"df -Pk {shlex.quote(paths.identity_dir)}"),
+        ("clock", "date +%s"),
+    ):
+        if check_id not in fallback:
+            continue
+        result = await session.run(command, timeout=20)
+        outcome = Outcome(True, result.returncode, result.stdout, result.stderr)
+        report.add(evaluate_outputs(check_for(check_id), [outcome], ctx, channel="ssh"))
 
 
 async def _check_identity(
@@ -1027,18 +1015,6 @@ async def _docker_daemon_journal(session: NodeSession) -> tuple[str, str, str]:
     else:
         note = "journalctl -u docker returned nothing"
     return unit_state, "", note
-
-
-def _free_bytes(df_output: str) -> int | None:
-    """``df -Pk``'s available column, in bytes. POSIX output is one line."""
-    lines = [line for line in df_output.splitlines() if line.strip()]
-    if len(lines) < 2:
-        return None
-    fields = lines[-1].split()
-    try:
-        return int(fields[3]) * 1024
-    except (IndexError, ValueError):
-        return None
 
 
 # ── The engine caches, and who owns them ────────────────────────────────────

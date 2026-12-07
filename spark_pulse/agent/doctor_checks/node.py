@@ -9,7 +9,10 @@ so the unit and linger checks ask both and read the one that is active.
 from __future__ import annotations
 
 import re
+from types import SimpleNamespace
 from typing import Sequence
+
+from spark_pulse.agent.bootstrap import UNIT_NAME, paths_for
 
 from spark_pulse.agent.doctor_checks.model import (
     CLOCK_SKEW_SECONDS,
@@ -22,8 +25,14 @@ from spark_pulse.agent.doctor_checks.model import (
     Outcome,
 )
 
-#: The agent's own unit (``bootstrap.UNIT_NAME``, restated: this package is pure).
-UNIT = "spark-pulse-agent.service"
+#: The agent's own unit, and where its identity lives in each scope: asked of
+#: ``bootstrap.paths_for`` rather than restated, so the disk check looks at the
+#: filesystem the installer actually used. ``$HOME`` is left for the node's
+#: shell to expand.
+UNIT = UNIT_NAME
+_HOME = SimpleNamespace(home="$HOME", user="", uid=0)
+USER_IDENTITY_DIR = paths_for("user", _HOME).identity_dir
+SYSTEM_IDENTITY_DIR = paths_for("system", _HOME).identity_dir
 
 _BUILDKIT_INVALID_DATABASE = re.compile(
     r"initializing buildkit.{0,200}invalid database", re.IGNORECASE | re.DOTALL
@@ -80,9 +89,16 @@ def evaluate_linger(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
     state = linger.stdout.strip().partition("=")[2].strip()
     if linger.ok and state == "yes":
         return Finding("linger", "ok", f"lingering is on for {user}")
+    if not (linger.ok and state in ("yes", "no")):
+        return Finding(
+            "linger",
+            "unknown",
+            f"could not read lingering for {user}: "
+            f"{linger.message or 'loginctl did not answer'}",
+        )
     return Finding(
         "linger",
-        "broken" if linger.ok and state == "no" else "unknown",
+        "broken",
         f"lingering is off for {user}, so the agent stops when "
         "they log out and does not start at boot — the fault that "
         "reads as 'it works until I close my laptop'",
@@ -237,15 +253,17 @@ NODE_CHECKS: tuple[Check, ...] = (
             "id -nG",
         ),
         evaluate_docker_socket,
-        applies=lambda ctx: ctx.runtime != "podman",
+        # The runtime check covers the control node's daemon, and Podman has
+        # no docker socket to look at.
+        applies=lambda ctx: ctx.runtime != "podman" and not ctx.control_node,
     ),
     Check(
         "disk",
         "host",
         "light",
         (
-            'df -Pk "$HOME/.local/share/spark-pulse/agent-identity" 2>/dev/null '
-            "|| df -Pk /var/lib/spark-pulse/agent 2>/dev/null "
+            f'df -Pk "{USER_IDENTITY_DIR}" 2>/dev/null '
+            f'|| df -Pk "{SYSTEM_IDENTITY_DIR}" 2>/dev/null '
             '|| df -Pk "$HOME"',
         ),
         evaluate_disk,

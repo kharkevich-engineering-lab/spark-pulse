@@ -822,6 +822,56 @@ async def test_an_agent_that_fails_the_host_reads_is_unknown_with_the_reason(
         assert finding.channel == "agent"
 
 
+async def test_an_agent_that_did_not_answer_is_read_over_ssh_when_a_session_is_open(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    """A pre-op agent ("command carries no op") must not hide a host that SSH
+    can read: the five checks come from the login, and the channels say so."""
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle, probes=False)
+
+    found = await diagnose(
+        agent_server, report.node_id, access=access(), connector=agent_fleet
+    )
+    assert found.channels == ["agent", "ssh"]
+    for check in ("unit", "linger", "docker-socket", "disk", "clock"):
+        finding = found.get(check)
+        assert finding.status == "ok", (check, finding)
+        assert finding.channel == "ssh"
+    assert len([f for f in found.findings if f.check == "disk"]) == 1
+
+
+async def test_one_hung_command_marks_only_its_own_check_unknown(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    from spark_pulse.agent import agent_pb2 as pb
+
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    answer = host_probe_handler(node, USER)
+
+    def handler(command):
+        if (
+            command.WhichOneof("op") == "run_host_probe"
+            and "docker version" in command.run_host_probe.command
+        ):
+            result = pb.CommandResult(command_id=command.command_id)
+            result.host_probe.CopyFrom(
+                pb.HostProbeResult(exit_code=124, stderr="timed out after 15s")
+            )
+            return result
+        return answer(command)
+
+    node.agent_runner.agent_for(node.host).handler = handler
+    found = await diagnose(agent_server, report.node_id)
+    socket = found.get("docker-socket")
+    assert socket.status == "unknown"
+    assert "timed out" in socket.detail
+    assert found.get("disk").status == "ok"
+    assert found.get("clock").status == "ok"
+    assert found.get("unit").status == "ok"
+
+
 async def test_the_to_dict_keeps_its_keys_and_gains_category_and_tier(
     agent_server, agent_fleet, agent_bundle, tmp_path
 ):
@@ -860,7 +910,7 @@ async def test_the_control_node_is_diagnosed_by_the_same_function(
         # The runtime is whatever this machine runs — Docker on CI, rootless
         # Podman on a desktop — and the run backend checked it through the
         # agent. Its health is the host's, not this test's (#168) — and so is
-        # how full its disk is, or whether its user may use the Docker socket.
+        # how full its disk is.
         daemon = {
             "docker": "docker-daemon",
             "podman": "podman-daemon",
@@ -878,7 +928,6 @@ async def test_the_control_node_is_diagnosed_by_the_same_function(
                 "podman-socket",
                 "subuid",
                 "disk",
-                "docker-socket",
             )
         ]
         assert not others, others

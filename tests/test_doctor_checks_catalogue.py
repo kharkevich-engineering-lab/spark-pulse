@@ -171,9 +171,32 @@ def test_a_fleet_check_over_a_pair_attaches_a_finding_to_each_node_it_concerns()
     assert dc.evaluate_fleet({"node-a": readings["node-a"]}, [stub]) == []
 
 
-def test_the_registered_fleet_checks_start_empty():
-    assert dc.FLEET_CHECKS == ()
-    assert dc.evaluate_fleet({"a": {}}) == []
+def test_an_unreadable_linger_is_unknown_not_a_fault():
+    check = dc.check_for("linger")
+    out = [
+        Outcome(True, 3, "inactive\n"),
+        Outcome(True, 0, "active\n"),
+        Outcome(True, 0, "alex\n"),
+        Outcome(True, 1, "", "Failed to query: Access denied"),
+    ]
+    # A system unit does not depend on lingering, whatever loginctl says.
+    assert dc.evaluate_outputs(check, out, CheckContext(), channel="agent").ok
+    out[1] = Outcome(True, 3, "inactive\n")
+    finding = dc.evaluate_outputs(check, out, CheckContext(), channel="agent")
+    assert finding.status == "unknown"
+    assert finding.detail.startswith("could not read lingering")
+    assert finding.verdict == dc.NOTHING_TO_DO
+
+
+def test_the_disk_check_looks_where_the_installer_put_the_identity():
+    from types import SimpleNamespace
+
+    from spark_pulse.agent.bootstrap import paths_for
+
+    home = SimpleNamespace(home="$HOME", user="u", uid=1)
+    command = dc.check_for("disk").commands[0]
+    assert paths_for("user", home).identity_dir in command
+    assert paths_for("system", home).identity_dir in command
 
 
 def test_ssh_only_are_the_identity_and_reachability_checks():
@@ -186,6 +209,10 @@ def test_the_docker_socket_check_does_not_apply_to_podman():
     check = dc.check_for("docker-socket")
     assert check.applies(CheckContext(runtime="docker"))
     assert not check.applies(CheckContext(runtime="podman"))
+
+
+def test_the_control_node_leaves_the_daemon_to_the_runtime_check():
+    assert not dc.check_for("docker-socket").applies(CheckContext(control_node=True))
 
 
 def test_the_control_node_has_no_unit_of_its_own():

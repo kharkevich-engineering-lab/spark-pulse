@@ -1744,7 +1744,7 @@ class SimulatedAgentRunner:
         if args is None:
             return RunResult(2, "", "argument error")
         if background:
-            return await self._start(node, args)
+            return await self._start(node, user, args)
         return await self._enroll(node, args)
 
     async def _enroll(self, node: SimulatedNode, args: dict) -> RunResult:
@@ -1783,7 +1783,9 @@ class SimulatedAgentRunner:
         identity.save()
         return RunResult(0, f"{identity.node_id}\n", "")
 
-    async def _start(self, node: SimulatedNode, args: dict) -> RunResult:
+    async def _start(
+        self, node: SimulatedNode, user: SimulatedUser, args: dict
+    ) -> RunResult:
         """Running the unit: hold a session, as the agent process would."""
         from spark_pulse.agent.store import AgentIdentity
         from spark_pulse.mock import agent_node
@@ -1802,7 +1804,7 @@ class SimulatedAgentRunner:
                 identity,
                 args["control"],
                 **(
-                    {"handler": host_probe_handler(node, next(iter(node.users), ""))}
+                    {"handler": host_probe_handler(node, user.name)}
                     if node.answers_probes
                     else {}
                 ),

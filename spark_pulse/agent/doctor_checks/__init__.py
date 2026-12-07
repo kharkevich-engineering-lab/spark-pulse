@@ -33,6 +33,8 @@ from spark_pulse.agent.doctor_checks.model import (
 from spark_pulse.agent.doctor_checks.node import (
     BUILDKIT_INVALID_DATABASE_REMEDY,
     NODE_CHECKS,
+    evaluate_clock,
+    evaluate_disk,
     free_bytes,
 )
 
@@ -42,7 +44,6 @@ __all__ = [
     "CHECKS",
     "CLOCK_SKEW_SECONDS",
     "FIXABLE",
-    "FLEET_CHECKS",
     "LOW_DISK_BYTES",
     "NEEDS",
     "NEEDS_DECISION",
@@ -58,6 +59,8 @@ __all__ = [
     "FleetFinding",
     "Outcome",
     "check_for",
+    "evaluate_clock",
+    "evaluate_disk",
     "evaluate_fleet",
     "evaluate_outputs",
     "free_bytes",
@@ -65,9 +68,6 @@ __all__ = [
 
 #: Every catalogued check, in the order the doctor reports them.
 CHECKS: tuple[Check, ...] = NODE_CHECKS
-
-#: Checks over every node at once (#269's ``fleet-skew`` is the first).
-FLEET_CHECKS: tuple[FleetCheck, ...] = ()
 
 #: What only a login can answer: the identity files and the node's own view of
 #: the control plane. Their commands are built from the install's paths, so
@@ -111,11 +111,11 @@ def evaluate_outputs(
 
 def evaluate_fleet(
     readings: Mapping[str, Mapping[str, Sequence[Outcome]]],
-    checks: Sequence[FleetCheck] | None = None,
+    checks: Sequence[FleetCheck],
 ) -> list[FleetFinding]:
     """Every fleet check over each node's light-tier readings."""
     found: list[FleetFinding] = []
-    for check in FLEET_CHECKS if checks is None else checks:
+    for check in checks:
         for item in check.evaluate(readings):
             found.append(
                 FleetFinding(
