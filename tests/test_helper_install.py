@@ -318,3 +318,148 @@ def test_the_plan_names_every_file_and_no_secret():
     ]
     assert set(plan.units) == set(UNITS)
     assert set(plan.digests) == set(plan.staged)
+
+
+# ── The second review (#250) ─────────────────────────────────────────────────
+
+
+async def test_a_system_unit_agent_runs_as_root_so_it_gets_no_helper(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build
+):
+    node = sudoer(tmp_path)
+    report = await install(
+        agent_server, agent_fleet, node, agent_bundle, scope="system"
+    )
+
+    assert report.scope == "system"
+    assert report.helper["status"] == "skipped"
+    assert report.helper["reason"] == "the agent runs as root (system unit)"
+    assert not node.exists("/etc/spark-pulse/helper.toml")
+
+
+async def test_an_installed_but_unhealthy_helper_is_repaired_not_left_alone(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build
+):
+    node = sudoer(tmp_path)
+    await install(agent_server, agent_fleet, node, agent_bundle)
+    node.units["spark-pulse-helper.socket"].enabled = False  # somebody disabled it
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+
+    assert report.helper["status"] == "installed"
+    assert node.units["spark-pulse-helper.socket"].enabled
+
+
+async def test_a_missing_versioned_binary_is_repaired(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build
+):
+    node = sudoer(tmp_path)
+    await install(agent_server, agent_fleet, node, agent_bundle)
+    node.path(bootstrap.HELPER_BINARY, USER).resolve().unlink()
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+
+    assert report.helper["status"] == "installed"
+    assert node.path(bootstrap.HELPER_BINARY, USER).resolve().read_bytes() == BINARY
+
+
+async def test_every_command_the_plan_uses_must_be_runnable_before_anything_is_written(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build, monkeypatch
+):
+    from spark_pulse.agent.bootstrap_probe import PrivilegedRunner
+
+    real = PrivilegedRunner.can
+    monkeypatch.setattr(
+        PrivilegedRunner,
+        "can",
+        lambda self, command: (
+            False if command.startswith("sha256sum") else real(self, command)
+        ),
+    )
+    node = sudoer(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+
+    assert report.helper["status"] == "skipped"
+    assert "sha256sum" in report.helper["reason"]
+    assert not node.exists("/etc/spark-pulse/helper.toml")
+
+
+async def test_a_sudo_declined_midway_is_failed_and_names_what_was_written(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build, monkeypatch
+):
+    from spark_pulse.agent.bootstrap_probe import PrivilegedRunner, SudoDeclined
+
+    real = PrivilegedRunner.run
+
+    async def run(self, command, *, why, timeout=60.0, stdin=None):
+        if command.startswith("ln -sfn"):
+            raise SudoDeclined(why, "the policy changed")
+        return await real(self, command, why=why, timeout=timeout, stdin=stdin)
+
+    monkeypatch.setattr(PrivilegedRunner, "run", run)
+    node = sudoer(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+
+    assert report.connected
+    assert report.helper["status"] == "failed"
+    assert "install the helper binary" in report.helper["reason"]
+
+
+def plan_for(uid=1000):
+    return helper_install.plan_install(
+        BINARY, user="alex", group="alex", uid=uid, home="/home/alex", version="2.9.1"
+    )
+
+
+def good_stats(plan, **overrides):
+    stats = {p: (0o755, 0, 0) for p in plan.checked_paths()}
+    stats[helper_install.STAGE_DIR] = (0o700, plan.uid, plan.uid)
+    stats.update(overrides)
+    return stats
+
+
+def test_a_group_writable_parent_is_unsafe_only_if_the_agent_is_in_the_group():
+    plan = plan_for()
+    parent = "/usr/local/lib"
+    stats = good_stats(plan, **{parent: (0o775, 0, 50)})  # root:staff 0775
+    assert helper_install.unsafe_paths(plan, stats, frozenset({1000})) == []
+    unsafe = helper_install.unsafe_paths(plan, stats, frozenset({1000, 50}))
+    assert unsafe and parent in unsafe[0]
+    other = good_stats(plan, **{parent: (0o757, 0, 0)})
+    assert helper_install.unsafe_paths(plan, other, frozenset())
+
+
+def test_a_path_that_could_not_be_read_is_a_failure_naming_it():
+    plan = plan_for()
+    stats = good_stats(plan)
+    stats[plan.versioned_path] = None
+    problems = helper_install.unsafe_paths(plan, stats, frozenset())
+    assert problems == [f"{plan.versioned_path} is missing or could not be inspected"]
+
+
+def test_stat_output_is_keyed_by_path_not_by_position():
+    text = "755 0 0 /b\n644 0 0 /a\n"  # /c failed and printed nothing
+    parsed = helper_install._parse_stat(text)
+    assert parsed == {"/b": (0o755, 0, 0), "/a": (0o644, 0, 0)}
+    assert parsed.get("/c") is None
+
+
+def test_versions_are_compared_padded():
+    refuses = helper_install.refuses_downgrade
+    assert not refuses("spark-pulse-helper 2.9", "2.9.0")
+    assert not refuses("spark-pulse-helper 2.9.0", "2.9")
+    assert refuses("spark-pulse-helper 2.9.1", "2.9")
+    assert not refuses("spark-pulse-helper 2.9", "2.9.1")
+
+
+def test_the_shipped_version_is_what_the_binary_reports(tmp_path):
+    from unittest.mock import Mock
+
+    binary = tmp_path / "helper"
+    ran = Mock(return_value=Mock(returncode=0, stdout="spark-pulse-helper 7.1.2\n"))
+    assert helper_install.shipped_version(binary, ran) == "7.1.2"
+
+    def cannot_run(*_a, **_k):
+        raise OSError("exec format error")
+
+    from spark_pulse.version import __version__
+
+    assert helper_install.shipped_version(binary, cannot_run) == __version__

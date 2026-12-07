@@ -156,7 +156,7 @@ def install(host, port, service_user, use_user, no_start):
     "--apply",
     "apply_",
     is_flag=True,
-    help="Run the steps under sudo instead of printing them",
+    help="Do it (under sudo) instead of saying what would change",
 )
 @click.option(
     "--force",
@@ -181,10 +181,12 @@ def install(host, port, service_user, use_user, no_start):
 def install_helper(apply_, force, agent_user, binary):
     """Install the privileged helper's root units on this machine.
 
-    The control node is never reached over SSH, so this prints the steps as
-    sudo lines (the files they install are staged under ~/.cache/spark-pulse)
-    and, with --apply, runs them. Safe to run twice: an installed, current
-    helper is left alone. A newer helper is never replaced without --force.
+    The control node is never reached over SSH. Without --apply this reads
+    what is installed, makes the very decision --apply would make (current and
+    healthy, a downgrade, a repair) and prints what would change with the one
+    command to run. With --apply it does it, under sudo. Safe to run twice: an
+    installed, healthy, current helper is left alone, and a newer helper is
+    never replaced without --force.
     """
     import grp
     import platform
@@ -193,7 +195,6 @@ def install_helper(apply_, force, agent_user, binary):
     from spark_pulse.agent import helper_install
     from spark_pulse.agent.bootstrap import HelperUnitError
     from spark_pulse.agent.bundle import helper_binary, target_for_machine
-    from spark_pulse.version import __version__
 
     name = (
         agent_user or os.environ.get("SUDO_USER") or pwd.getpwuid(os.getuid()).pw_name
@@ -211,6 +212,7 @@ def install_helper(apply_, force, agent_user, binary):
             err=True,
         )
         sys.exit(1)
+    binary_given = binary is not None
     if binary is None:
         binary = helper_binary(target_for_machine(platform.machine()))
     if binary is None:
@@ -227,33 +229,49 @@ def install_helper(apply_, force, agent_user, binary):
             group=grp.getgrgid(account.pw_gid).gr_name,
             uid=account.pw_uid,
             home=account.pw_dir,
-            version=__version__,
+            version=helper_install.shipped_version(binary),
         )
     except (HelperUnitError, OSError) as exc:
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
 
     stage = str(Path.home() / ".cache" / "spark-pulse" / "helper-install")
-    if apply_:
+    if not apply_:
         try:
-            outcome = helper_install.apply_locally(plan, stage, force=force)
+            decision = helper_install.assess_locally(plan, force=force)
         except helper_install.HelperDowngrade as exc:
             click.echo(f"Error: {exc}", err=True)
             sys.exit(1)
-        except Exception as exc:  # a sudo or systemctl step that failed
-            click.echo(f"Error: the install stopped: {exc}", err=True)
-            sys.exit(1)
+        if decision.action == "unchanged":
+            click.echo("The helper is installed, current and healthy. Nothing to do.")
+            return
         click.echo(
-            "The helper is already installed and current."
-            if outcome == "unchanged"
-            else f"Installed the helper ({plan.sha12}) and started its sockets."
+            f"Would install the helper {plan.version} ({plan.sha12}) for {name}:"
+        )
+        for reason in decision.reasons[:8]:
+            click.echo(f"  - {reason}")
+        click.echo("Run:")
+        click.echo(
+            "  "
+            + helper_install.apply_command(
+                name, force=force, binary=str(binary) if binary_given else None
+            )
         )
         return
-    helper_install.stage_files(plan, stage)
-    click.echo(f"# Files staged in {stage}; run these as {name}'s admin:")
-    for line in helper_install.render_script(plan, stage):
-        click.echo(line)
-    click.echo("# Or run `spark-pulse install-helper --apply` to do all of it.")
+    try:
+        outcome = helper_install.apply_locally(plan, stage, force=force)
+    except helper_install.HelperDowngrade as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+    except Exception as exc:  # a sudo or systemctl step that failed
+        click.echo(f"Error: the install stopped: {exc}", err=True)
+        sys.exit(1)
+    click.echo(
+        "The helper is already installed and current."
+        if outcome == "unchanged"
+        else f"Installed the helper ({plan.sha12}) and started its sockets."
+    )
+    return
 
 
 @main.command()

@@ -672,32 +672,45 @@ class TestInstallHelper:
         import hashlib
         from pathlib import Path
 
-        from spark_pulse.agent import helper_install
+        from spark_pulse.agent import bootstrap, helper_install
 
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
         binary = tmp_path / "helper"
         binary.write_bytes(b"fake helper")
         stage = tmp_path / ".cache" / "spark-pulse" / "helper-install"
-        state = {"link": "", "installed_line": "", "swap": False, "calls": []}
+        state = {
+            "link": "",
+            "installed_line": "",
+            "swap": False,
+            "calls": [],
+            "healthy": False,
+        }
         monkeypatch.setattr(helper_install, "installed_link", lambda: state["link"])
         monkeypatch.setattr(helper_install, "_read_local", lambda path: None)
+        monkeypatch.setattr(
+            helper_install, "_agent_gids_local", lambda user: frozenset({0})
+        )
         monkeypatch.setattr(
             helper_install,
             "_stat_local",
             lambda path: (
-                (0o700, 0) if path == helper_install.STAGE_DIR else (0o755, 0)
+                (0o700, 0, 0) if path == helper_install.STAGE_DIR else (0o755, 0, 0)
             ),
         )
 
         def fake_run(argv, **kwargs):
             state["calls"].append(list(argv))
             out = ""
-            if argv[0] != "sudo":  # the installed helper's `--version`
+            if argv[0] == str(binary):  # the shipped helper's own --version
+                out = "spark-pulse-helper 2.9.1\n"
+            elif argv[0] == bootstrap.HELPER_BINARY:
                 out = state["installed_line"]
-            elif argv[1] == "mktemp":
+            elif argv[0] == "systemctl":
+                out = ("enabled" if argv[1] == "is-enabled" else "active") + "\n"
+            elif argv[0] == "sudo" and argv[1] == "mktemp":
                 out = "/var/lib/spark-pulse-stage.t00001\n"
-            elif argv[1] == "sha256sum":
+            elif argv[0] == "sudo" and argv[1] == "sha256sum":
                 for path in argv[2:]:
                     name = path.rsplit("/", 1)[1]
                     data = (stage / name).read_bytes()
@@ -722,32 +735,78 @@ class TestInstallHelper:
             ],
         )
 
-    def test_prints_a_checked_script_and_runs_nothing(self, runner, env):
+    def sudo_calls(self, env):
+        return [c[1:] for c in env.state["calls"] if c[0] == "sudo"]
+
+    def test_print_mode_says_what_would_change_and_the_one_command(self, runner, env):
         result = self.invoke(runner, env)
         assert result.exit_code == 0, result.output
-        out = result.output
-        assert "STAGE=$(sudo mktemp -d" in out
-        assert "sudo sha256sum -c -" in out
-        assert "unsafe:" in out and "stat -L -c %a" in out
-        assert out.index("unsafe:") < out.index("systemctl enable --now")
-        assert out.rstrip().splitlines()[-1].endswith('rm -rf "$STAGE"') or (
-            'sudo rm -rf "$STAGE"' in out
+        assert "Would install the helper 2.9.1" in result.output
+        assert "the helper is not installed" in result.output
+        command = next(line for line in result.output.splitlines() if "--apply" in line)
+        assert command.strip().startswith("sudo ")
+        assert "install-helper --apply --agent-user root" in command
+        assert f"--binary {env.binary}" in command
+        assert self.sudo_calls(env) == [], "print mode runs nothing as root"
+        assert not env.stage.exists(), "print mode writes nothing"
+
+    def test_print_mode_reports_unchanged_when_installed_and_healthy(
+        self, runner, env, monkeypatch
+    ):
+        import hashlib
+
+        from spark_pulse.agent import helper_install
+
+        plan = helper_install.plan_install(
+            env.binary.read_bytes(),
+            user="root",
+            group=__import__("grp").getgrgid(0).gr_name,
+            uid=0,
+            home=__import__("pwd").getpwnam("root").pw_dir,
+            version="2.9.1",
         )
-        assert env.state["calls"] == []
+        env.state["link"] = (
+            f"spark-pulse-helper-{hashlib.sha256(b'fake helper').hexdigest()[:12]}"
+        )
+        monkeypatch.setattr(
+            helper_install,
+            "_read_local",
+            lambda path: (
+                plan.config
+                if path == helper_install.CONFIG_PATH
+                else plan.units.get(path.rsplit("/", 1)[1])
+            ),
+        )
+        result = self.invoke(runner, env)
+        assert result.exit_code == 0, result.output
+        assert "Nothing to do" in result.output
+
+    def test_print_mode_makes_the_same_downgrade_decision_as_apply(self, runner, env):
+        env.state.update(link="old", installed_line="spark-pulse-helper 999.0.0")
+        printed = self.invoke(runner, env)
+        applied = self.invoke(runner, env, "--apply")
+        assert printed.exit_code == applied.exit_code == 1
+        assert "newer" in printed.stderr and "newer" in applied.stderr
+
+    def test_force_is_in_the_command_print_mode_gives(self, runner, env):
+        env.state.update(link="old", installed_line="spark-pulse-helper 999.0.0")
+        result = self.invoke(runner, env, "--force")
+        assert result.exit_code == 0, result.output
+        assert "--force" in next(
+            line for line in result.output.splitlines() if "--apply" in line
+        )
 
     def test_apply_stages_in_a_root_directory_checks_then_enables(self, runner, env):
         result = self.invoke(runner, env, "--apply")
         assert result.exit_code == 0, result.output
-        sudo = [c[1:] for c in env.state["calls"] if c[0] == "sudo"]
-        names = [" ".join(c[:2]) for c in sudo]
-        assert names[0] == "mktemp -d"
+        sudo = self.sudo_calls(env)
+        assert sudo[0][:2] == ["mktemp", "-d"]
         enable = next(i for i, c in enumerate(sudo) if c[:2] == ["systemctl", "enable"])
         assert all(
             "/var/lib/spark-pulse-stage.t00001/" in " ".join(c)
             for c in sudo
             if c[0] == "install"
             and "-d" not in c
-            and "-m" in c
             and c[c.index("-m") + 1] in ("0644", "0755")
             and c[-1].startswith(("/etc/", "/usr/"))
         )
@@ -761,25 +820,18 @@ class TestInstallHelper:
         result = self.invoke(runner, env, "--apply")
         assert result.exit_code == 1
         assert "not the file the control plane sent" in result.stderr
-        assert not any("enable" in c for c in env.state["calls"])
-
-    def test_without_force_a_newer_installed_helper_is_refused(self, runner, env):
-        env.state.update(link="old", installed_line="spark-pulse-helper 999.0.0")
-        result = self.invoke(runner, env, "--apply")
-        assert result.exit_code == 1
-        assert "newer" in result.stderr
-        assert not any(c[0] == "sudo" for c in env.state["calls"])
+        assert not any(c[:2] == ["systemctl", "enable"] for c in self.sudo_calls(env))
 
     def test_an_unreadable_installed_version_is_unknown_not_a_refusal(
         self, runner, env, monkeypatch
     ):
-        from spark_pulse.agent import helper_install
+        from spark_pulse.agent import bootstrap, helper_install
 
         env.state["link"] = "old"
         real = helper_install.subprocess.run
 
         def broken(argv, **kw):
-            if argv[0] != "sudo":
+            if argv[0] == bootstrap.HELPER_BINARY:
                 raise OSError("exec format error")
             return real(argv, **kw)
 
@@ -791,16 +843,13 @@ class TestInstallHelper:
         env.state.update(link="old", installed_line="spark-pulse-helper 999.0.0")
         result = self.invoke(runner, env, "--apply", "--force")
         assert result.exit_code == 0, result.output
-        assert not any("--version" in c for c in env.state["calls"])
-        assert any(c[:3] == ["sudo", "ln", "-sfn"] for c in env.state["calls"])
-        assert any("try-restart" in c for c in env.state["calls"])
+        calls = env.state["calls"]
+        assert any(c[:3] == ["sudo", "ln", "-sfn"] for c in calls)
+        assert any("try-restart" in c for c in calls)
 
     def test_root_is_not_the_agent_unless_named(self, runner, env, monkeypatch):
-        import pwd
-
         monkeypatch.setattr(os, "getuid", lambda: 0)
         monkeypatch.delenv("SUDO_USER", raising=False)
         result = runner.invoke(main, ["install-helper", "--binary", str(env.binary)])
         assert result.exit_code == 1
         assert "root" in result.stderr
-        assert pwd.getpwnam("root").pw_uid == 0

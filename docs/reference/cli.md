@@ -38,7 +38,7 @@ spark-pulse uninstall [--user]
 spark-pulse install-helper [--apply] [--force] [--agent-user NAME] [--binary PATH]
 ```
 
-Installs the helper's two root services on **this** machine (the control node is never reached over SSH; peers get the helper during onboarding). Without `--apply` it prints the steps as `sudo` lines; with it, it runs them. The helper binary goes to a root-owned directory, with `/etc/spark-pulse/helper.toml` and four systemd units; running it twice changes nothing. A helper newer than the one this package ships is not replaced unless `--force`, which installs with no signature check and is the recovery path after a suspected compromise.
+Installs the helper's two root services on **this** machine (the control node is never reached over SSH; peers get the helper during onboarding). Without `--apply` it reads what is installed, makes the same decision `--apply` would make and prints what would change together with the one command to run (`sudo spark-pulse install-helper --apply --agent-user <you>`); with `--apply` it does it under `sudo`. The helper binary goes to a root-owned directory, with `/etc/spark-pulse/helper.toml` and four systemd units; running it twice changes nothing, and an installed helper that is not healthy (a disabled socket, a missing binary) is repaired. A helper newer than the one this package ships is not replaced unless `--force`, which installs with no signature check and is the recovery path after a suspected compromise.
 
 ## MCP over stdio
 

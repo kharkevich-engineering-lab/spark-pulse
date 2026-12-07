@@ -720,6 +720,8 @@ class SimulatedSession:
             return RunResult(0, f"{user.name}\n", "")
         if flag == "-gn":
             return RunResult(0, f"{user.name}\n", "")
+        if flag == "-G":
+            return RunResult(0, f"{user.uid}\n", "")
         if flag == "-nG":
             return RunResult(0, " ".join(user.groups) + "\n", "")
         return RunResult(0, f"uid={user.uid}({user.name})\n", "")
@@ -787,18 +789,22 @@ class SimulatedSession:
             elif not token.startswith("-"):
                 targets.append(token)
         lines: list[str] = []
+        missing = ""
         for target in targets or [parts[-1]]:
             path = node.path(target, self.user.name)
             if not path.exists():
-                return RunResult(1, "".join(lines), f"stat: cannot statx '{target}'")
+                missing = f"stat: cannot statx '{target}'"
+                continue
             mode = f"{path.stat().st_mode & 0o7777:o}"
             owner = node.owners.get(node.expand(target, self.user.name), "root")
             uid = node.users[owner].uid if owner in node.users else 0
             if "%u" in fmt or "%a" in fmt:
-                lines.append(fmt.replace("%a", mode).replace("%u", str(uid)) + "\n")
+                text = fmt.replace("%a", mode).replace("%u", str(uid))
+                text = text.replace("%g", str(uid)).replace("%n", target)
+                lines.append(text + "\n")
             else:
                 lines.append(f"{path.stat().st_mode & 0o777:o}\n")
-        return RunResult(0, "".join(lines), "")
+        return RunResult(1 if missing else 0, "".join(lines), missing)
 
     async def _cmd_mktemp(self, parts, stdin, as_root) -> RunResult:
         """``mktemp -d TEMPLATE``: a fresh 0700 directory, refused to non-root

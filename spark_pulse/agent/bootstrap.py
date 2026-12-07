@@ -980,7 +980,11 @@ async def _install_over(
         ]
     # Only when there is a helper to install: a node that gets none must not be
     # asked for a password it would not use.
-    if install_helper and _helper_build(bundle, target, caps) is not None:
+    if (
+        install_helper
+        and paths.scope == "user"
+        and _helper_build(bundle, target, caps) is not None
+    ):
         needs = needs + [
             (
                 "install the privileged helper's root services",
@@ -1063,7 +1067,6 @@ async def _install_helper(
     outcome on ``report.helper``. Never raises: a node with no root, or an
     architecture with no helper build, is ``skipped`` with the reason."""
     from spark_pulse.agent import helper_install
-    from spark_pulse.version import __version__
 
     cost = "no eBPF telemetry or privileged repairs on this node"
 
@@ -1078,11 +1081,10 @@ async def _install_helper(
             f"{caps.machine or 'this architecture'}"
         )
         return
-    if caps.uid == 0:
-        skipped(
-            "the agent here runs as root, and the helper answers exactly one "
-            "agent uid; it would hand root to anything that is the agent"
-        )
+    if caps.uid == 0 or paths.scope == "system":
+        # A system unit has no `User=`: the agent *is* root, and the helper
+        # answers exactly one agent uid, so it would hand root to the agent.
+        skipped("the agent runs as root (system unit)")
         return
     group = (await session.run("id -gn", timeout=15)).stdout.strip() or caps.user
     try:
@@ -1092,7 +1094,7 @@ async def _install_helper(
             group=group,
             uid=caps.uid,
             home=caps.home or f"/home/{caps.user}",
-            version=__version__,
+            version=helper_install.shipped_version(binary_path),
         )
     except (HelperUnitError, OSError) as exc:
         skipped(str(exc))
