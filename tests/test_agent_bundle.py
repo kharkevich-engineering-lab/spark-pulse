@@ -529,12 +529,30 @@ def test_a_signature_that_does_not_match_the_payload_fails_the_build(fake_binari
 
     base, roots = _signed_helper(fake_binaries, b"helper")
     base.write_bytes(b"a rebuilt helper")  # the signature is for the old bytes
-    with pytest.raises(HelperSignatureError, match="bad_signature"):
+    with pytest.raises(HelperSignatureError, match="bundle signature does not match"):
         build_bundle(target="aarch64-unknown-linux-musl", roots=roots, strict=True)
     # By default the agent still ships: the helper is left out, with the reason.
     bundle = build_bundle(target="aarch64-unknown-linux-musl", roots=roots)
-    assert "bad_signature" in bundle.helper_error
+    assert "bundle signature does not match" in bundle.helper_error
     assert names(bundle) == ["BUNDLE.json", "bin/spark-pulse-agent"]
+
+
+def test_a_build_without_ml_dsa_fails_with_the_environment_reason(
+    fake_binaries, monkeypatch
+):
+    from spark_pulse.agent import helper_trust
+    from spark_pulse.agent.bundle import HelperSignatureError
+
+    _, roots = _signed_helper(fake_binaries, b"helper")
+
+    def unavailable(*_args, **_kwargs):
+        raise helper_trust.MlDsaUnavailable(
+            "this cryptography build has no ML-DSA; it needs OpenSSL >= 3.5"
+        )
+
+    monkeypatch.setattr(helper_trust, "check_pair", unavailable)
+    with pytest.raises(HelperSignatureError, match="no ML-DSA"):
+        build_bundle(target="aarch64-unknown-linux-musl", roots=roots, strict=True)
 
 
 def test_without_roots_nothing_is_verified_at_build(fake_binaries):

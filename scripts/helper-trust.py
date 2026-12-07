@@ -49,17 +49,20 @@ sys.path.insert(0, str(REPO))
 from spark_pulse.agent.helper_trust import (  # noqa: E402,F401
     BUNDLE_CONTEXT,
     CERT_CONTEXT,
+    ED_KEY_LEN,
     ED_SIG_LEN,
     KEY_LEN,
     PQ_SIG_LEN,
     REASONS,
     SCOPE,
+    MlDsaUnavailable,
     SIG_LEN,
     Refusal,
     Verified,
     _L,
     _P,
     _check_ed25519,
+    _check_ml_dsa,
     _small_order,
     bundle_message,
     check_pair,
@@ -216,6 +219,9 @@ def cmd_verify(args) -> int:
         )
     except Refusal as refusal:
         print(f"refused ({refusal.reason}): {refusal}", file=sys.stderr)
+        return 1
+    except MlDsaUnavailable as exc:
+        print(f"cannot verify: {exc}", file=sys.stderr)
         return 1
     except (ValueError, OSError) as exc:
         print(f"refused (unreadable input): {exc}", file=sys.stderr)
@@ -508,7 +514,7 @@ def build_vectors() -> tuple[str, dict]:
         "roots_cases": [
             {
                 "name": "two-keys",
-                "text": f"{'ab' * KEY_LEN}\n# c\n{'01' * KEY_LEN}  # x\n",
+                "text": f"{roots[0].hex()}\n# c\n{roots[1].hex()}  # x\n",
                 "valid": True,
             },
             {"name": "empty", "text": "# nothing\n", "valid": True},
@@ -518,6 +524,11 @@ def build_vectors() -> tuple[str, dict]:
             {
                 "name": "odd-length",
                 "text": "a" * (KEY_LEN * 2 - 1) + "\n",
+                "valid": False,
+            },
+            {
+                "name": "small-order-ed25519-half",
+                "text": (IDENTITY + roots[0][32:]).hex() + "\n",
                 "valid": False,
             },
             {
@@ -587,6 +598,20 @@ def cmd_selftest(args) -> int:
     bad = [(name, why) for name, why in failures if why]
     for name, why in bad:
         print(f"FAIL {name}: {why}", file=sys.stderr)
+    # A roots file must be accepted, and each root in it must verify what its
+    # own key signs: the one check that a real root cannot have (its private
+    # half is offline), so the test roots are held to it here.
+    text = "".join(r.hex() + "\n" for r in roots)
+    if parse_roots(text) != roots:
+        print("FAIL roots file: not read back as written", file=sys.stderr)
+        bad.append(("roots file", "not read back"))
+    for key, public in zip(keys[:2], roots):
+        sig = key.sign(CERT_CONTEXT, b"selftest")
+        if check_pair(public, CERT_CONTEXT, b"selftest", sig) is not None:
+            print(
+                "FAIL a root does not verify its own key's signature", file=sys.stderr
+            )
+            bad.append(("root", "does not verify"))
     print(f"selftest: {len(cases) - len(bad)}/{len(cases)} cases behaved")
     return 1 if bad else 0
 

@@ -16,7 +16,6 @@ from dataclasses import dataclass
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
 
 # The context each level's component signatures are made under. ML-DSA takes
 # it natively; Ed25519 signs `context || 0x00 || message`.
@@ -48,6 +47,11 @@ COMPONENTS = {
     "ml-dsa-65": "ml-dsa-65",
     "both": "ed25519 and ml-dsa-65",
 }
+
+
+class MlDsaUnavailable(RuntimeError):
+    """This ``cryptography`` build cannot do ML-DSA: an environment problem, not
+    a verdict on a signature, so it is never reported as a refusal."""
 
 
 class Refusal(Exception):
@@ -191,8 +195,18 @@ def _check_ed25519(key: bytes, message: bytes, sig: bytes) -> bool:
 def _check_ml_dsa(key: bytes, context: bytes, message: bytes, sig: bytes) -> bool:
     if len(key) != PQ_KEY_LEN or len(sig) != PQ_SIG_LEN:
         return False
+    # Imported here, so the module (and the control plane) loads on a
+    # `cryptography` build without ML-DSA; only verifying with it needs one.
     try:
+        from cryptography.exceptions import UnsupportedAlgorithm
+        from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
+
         MLDSA65PublicKey.from_public_bytes(key).verify(sig, message, context=context)
+    except (ImportError, UnsupportedAlgorithm):
+        raise MlDsaUnavailable(
+            "this cryptography build has no ML-DSA; it needs OpenSSL >= 3.5 "
+            "(cryptography >= 49)"
+        ) from None
     except (InvalidSignature, ValueError):
         return False
     return True
@@ -266,5 +280,10 @@ def parse_roots(text: str) -> list[bytes]:
                 raise ValueError(
                     f"not a {KEY_LEN * 2}-digit hex public key: {line[:16]}..."
                 )
-            roots.append(bytes.fromhex(line))
+            key = bytes.fromhex(line)
+            # The same rule as trust.rs and build.rs: the Ed25519 half must be
+            # a usable point, or the root could never verify anything.
+            if _small_order(key[:ED_KEY_LEN]):
+                raise ValueError("the Ed25519 half of a root is not a valid public key")
+            roots.append(key)
     return roots

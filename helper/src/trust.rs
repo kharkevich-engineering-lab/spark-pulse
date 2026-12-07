@@ -54,10 +54,19 @@ const ROOTS_TEXT: &str = include_str!(concat!(env!("OUT_DIR"), "/roots.pub"));
 const ROOTS_TEXT: &str = include_str!("../trust/test-roots.pub");
 
 /// A public key: the Ed25519 half and the ML-DSA-65 half, both required.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Key {
     pub ed25519: [u8; ED_KEY_LEN],
     pub ml_dsa: Vec<u8>,
+}
+
+impl std::fmt::Debug for Key {
+    /// A short fingerprint, not 3968 hex digits of a log line.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let digest = sha256(&self.to_bytes());
+        let short: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+        write!(f, "Key(sha256:{short})")
+    }
 }
 
 impl Key {
@@ -104,7 +113,14 @@ pub fn parse_roots(text: &str) -> Result<Vec<Key>, String> {
             ));
         }
         let bytes = from_hex(line)?;
-        roots.push(Key::from_bytes(&bytes).ok_or("not a public key")?);
+        let key = Key::from_bytes(&bytes).ok_or("not a public key")?;
+        // A root whose Ed25519 half is no usable point can never verify
+        // anything: refuse it here rather than ship a helper that trusts it.
+        match EdKey::from_bytes(&key.ed25519) {
+            Ok(k) if !k.is_weak() => {}
+            _ => return Err("the Ed25519 half of a root is not a valid public key".to_string()),
+        }
+        roots.push(key);
     }
     Ok(roots)
 }
@@ -429,6 +445,23 @@ mod tests {
         let mut extra = c.encode();
         extra.push(0);
         assert!(Certificate::decode(&extra).is_none());
+    }
+
+    #[test]
+    fn a_key_debug_prints_a_short_fingerprint() {
+        let shown = format!("{:?}", Key::from_bytes(&[7; KEY_LEN]).unwrap());
+        assert!(
+            shown.starts_with("Key(sha256:") && shown.len() < 40,
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_root_with_a_small_order_ed25519_half_is_refused() {
+        let mut identity = vec![0u8; KEY_LEN];
+        identity[0] = 1; // y = 1: the neutral point
+        let hex: String = identity.iter().map(|b| format!("{b:02x}")).collect();
+        assert!(parse_roots(&hex).is_err());
     }
 
     #[test]

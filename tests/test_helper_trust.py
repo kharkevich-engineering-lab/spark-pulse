@@ -233,3 +233,122 @@ def test_verify_prints_a_refusal_for_unreadable_input(tmp_path, capsys):
     )
     assert code == 1
     assert "refused" in capsys.readouterr().err
+
+
+# --- a vector cannot drift from its name ---------------------------------------
+#
+# pyca's ML-DSA signing is randomised (no deterministic mode), so the vectors
+# cannot be compared byte for byte with a regeneration. Instead each tampered
+# case is re-derived from the valid one, and what differs is asserted.
+
+
+def _flip(data, i):
+    out = bytearray(data)
+    out[i] ^= 1
+    return bytes(out)
+
+
+def test_each_tampered_vector_is_its_valid_one_with_exactly_the_named_change():
+    by_name = {c["name"]: c for c in CASES}
+    good = by_name["accepted"]
+    sig, cert = bytes.fromhex(good["sig"]), bytes.fromhex(good["cert"])
+    msg = ht.bundle_message(
+        good["target"],
+        good["version"],
+        good["protocol"],
+        bytes.fromhex(good["binary_sha256"]),
+    )
+    release, root = ht._test_key("release"), ht._test_key("root-a")
+    body = cert[: -ht.SIG_LEN]
+    ed, pq = sig[: ht.ED_SIG_LEN], sig[ht.ED_SIG_LEN :]
+    zero_ed, zero_pq = bytes(ht.ED_SIG_LEN), bytes(ht.PQ_SIG_LEN)
+
+    # Ed25519 is deterministic, so its halves are recomputed from the key.
+    assert ed == release.sign_ed25519(ht.BUNDLE_CONTEXT, msg)
+    sigs = {
+        "only-the-ed25519-half-signed": ed + zero_pq,
+        "only-the-ml-dsa-half-signed": zero_ed + pq,
+        "ed25519-half-tampered": _flip(sig, 5),
+        "ml-dsa-half-tampered": _flip(sig, ht.ED_SIG_LEN + 100),
+        "truncated-ml-dsa-signature": sig[:-1],
+        "ml-dsa-signature-cut-in-half": sig[: ht.ED_SIG_LEN + ht.PQ_SIG_LEN // 2],
+        "ed25519-signature-alone": ed,
+        "extra-byte-after-the-signature": sig + b"\x00",
+        "empty-signature": b"",
+        "ed25519-half-from-the-other-level": (
+            release.sign_ed25519(ht.CERT_CONTEXT, msg) + pq
+        ),
+    }
+    certs = {
+        "root-only-the-ed25519-half-signed": body
+        + root.sign_ed25519(ht.CERT_CONTEXT, body)
+        + zero_pq,
+        "tampered-certificate": _flip(cert, 3),
+        "truncated-root-signature": cert[:-1],
+        "truncated-certificate": cert[:50],
+    }
+    for name, expected in sigs.items():
+        assert bytes.fromhex(by_name[name]["sig"]) == expected, name
+        assert by_name[name]["cert"] == good["cert"], name
+    for name, expected in certs.items():
+        assert bytes.fromhex(by_name[name]["cert"]) == expected, name
+        assert by_name[name]["sig"] == good["sig"], name
+
+    # The cases carrying a fresh ML-DSA signature: the other half is the valid
+    # one, and the fresh one verifies at the other level's context and no other.
+    other = bytes.fromhex(by_name["ml-dsa-half-from-the-other-level"]["sig"])
+    assert other[: ht.ED_SIG_LEN] == ed
+    release_pq = release.public()[ht.ED_KEY_LEN :]
+    fresh = other[ht.ED_SIG_LEN :]
+    assert ht._check_ml_dsa(release_pq, ht.CERT_CONTEXT, msg, fresh)
+    assert not ht._check_ml_dsa(release_pq, ht.BUNDLE_CONTEXT, msg, fresh)
+
+    only_pq = bytes.fromhex(by_name["root-only-the-ml-dsa-half-signed"]["cert"])
+    assert only_pq[: len(body)] == body
+    start = len(body)
+    assert only_pq[start : start + ht.ED_SIG_LEN] == zero_ed
+    assert ht._check_ml_dsa(
+        root.public()[ht.ED_KEY_LEN :],
+        ht.CERT_CONTEXT,
+        body,
+        only_pq[start + ht.ED_SIG_LEN :],
+    )
+
+    # A mutation of the Ed25519 half leaves the ML-DSA half valid.
+    nc = bytes.fromhex(by_name["non-canonical-s"]["sig"])
+    assert nc[ht.ED_SIG_LEN :] == pq
+    assert nc[:32] == ed[:32] and nc[32:64] != ed[32:]
+    weak = bytes.fromhex(by_name["small-order-release-key"]["sig"])
+    assert weak[: ht.ED_SIG_LEN] == b"\x01" + bytes(31) + bytes(32)
+    assert weak[ht.ED_SIG_LEN :] == pq
+
+
+def test_without_ml_dsa_the_verifier_says_so_instead_of_refusing(monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def no_mldsa(name, *args, **kwargs):
+        if name.endswith("asymmetric.mldsa"):
+            raise ImportError("no ML-DSA in this build")
+        return real_import(name, *args, **kwargs)
+
+    pair = ht._test_key("root-a")
+    sig = pair.sign(ht.BUNDLE_CONTEXT, b"m")
+    monkeypatch.setattr(builtins, "__import__", no_mldsa)
+    with pytest.raises(ht.MlDsaUnavailable, match="OpenSSL >= 3.5"):
+        ht.check_pair(pair.public(), ht.BUNDLE_CONTEXT, b"m", sig)
+
+
+def test_an_unsupported_algorithm_is_the_same_environment_error(monkeypatch):
+    from cryptography.exceptions import UnsupportedAlgorithm
+    from cryptography.hazmat.primitives.asymmetric import mldsa
+
+    def unsupported(*_args, **_kwargs):
+        raise UnsupportedAlgorithm("no ML-DSA")
+
+    monkeypatch.setattr(mldsa.MLDSA65PublicKey, "from_public_bytes", unsupported)
+    pair = ht._test_key("root-a")
+    sig = pair.sign(ht.BUNDLE_CONTEXT, b"m")
+    with pytest.raises(ht.MlDsaUnavailable, match="has no ML-DSA"):
+        ht.check_pair(pair.public(), ht.BUNDLE_CONTEXT, b"m", sig)

@@ -54,6 +54,31 @@ fn trust_roots() -> Result<(), Box<dyn std::error::Error>> {
             .into());
         }
     }
+    // The Ed25519 half of every root must be a usable point (decodable, not
+    // small-order). That is all a build can check of a real root: it cannot
+    // prove the key verifies, because the private half is offline by design.
+    // `scripts/helper-trust.py selftest` proves the test roots do verify.
+    for (n, raw) in text.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let key: Vec<u8> = (0..32 * 2)
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&line[i..i + 2], 16))
+            .collect::<Result<_, _>>()?;
+        let key: [u8; 32] = key.try_into().map_err(|_| "short key")?;
+        match ed25519_dalek::VerifyingKey::from_bytes(&key) {
+            Ok(k) if !k.is_weak() => {}
+            _ => {
+                return Err(format!(
+                    "trust/roots.pub line {}: the Ed25519 half is not a valid public key",
+                    n + 1
+                )
+                .into())
+            }
+        }
+    }
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR")?);
     std::fs::write(out.join("roots.pub"), text)?;
     Ok(())

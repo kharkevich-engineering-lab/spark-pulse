@@ -5,8 +5,7 @@
 mod support;
 
 use spark_pulse_helper::trust::{
-    self, from_hex, parse_roots, verify_bundle, Certificate, Component, Key, Reason, KEY_LEN,
-    SIG_LEN,
+    self, from_hex, parse_roots, verify_bundle, Certificate, Component, Key, Reason, SIG_LEN,
 };
 use support::key;
 
@@ -109,7 +108,9 @@ fn a_roots_file_parses_with_comments() {
     assert!(parse_roots("abcd").is_err());
     // A bare Ed25519 key is not a root: both halves or nothing.
     assert!(parse_roots(&"ab".repeat(32)).is_err());
-    assert!(parse_roots(&"ab".repeat(KEY_LEN)).is_ok());
+    let doc: serde_json::Value = serde_json::from_str(VECTORS).unwrap();
+    let real = doc["roots"][0].as_str().unwrap();
+    assert_eq!(parse_roots(&format!("{real} # root\n")).unwrap().len(), 1);
 }
 
 #[test]
