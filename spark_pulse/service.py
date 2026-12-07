@@ -83,17 +83,28 @@ def _get_service_dir(scope: ServiceScope = "system") -> Path:
     return Path("/var/lib/spark-pulse")
 
 
+def _home_of(user: str | None) -> Path:
+    """The home of ``user``; the invoking user's is ``Path.home()``, as everywhere else."""
+    if not user:
+        return Path.home()
+    try:
+        import getpass
+
+        if user == getpass.getuser():
+            return Path.home()
+    except Exception:  # noqa: BLE001 — fall through to the account database
+        pass
+    try:
+        import pwd
+
+        return Path(pwd.getpwnam(user).pw_dir)
+    except (ImportError, KeyError):
+        return Path.home()
+
+
 def _settings_path(user: str | None) -> Path:
     """``settings.json`` in the service user's home, else this user's."""
-    home = Path.home()
-    if user:
-        try:
-            import pwd
-
-            home = Path(pwd.getpwnam(user).pw_dir)
-        except (ImportError, KeyError):
-            pass
-    return home / ".config" / "spark-pulse" / "settings.json"
+    return _home_of(user) / ".config" / "spark-pulse" / "settings.json"
 
 
 def read_control_only(user: str | None) -> bool:
@@ -135,6 +146,11 @@ def persist_control_only(user: str | None, on: bool) -> None:
             data["control_plane"] = block
         else:
             data.pop("control_plane", None)
+    created: list[Path] = []
+    directory = path.parent
+    while not directory.exists():
+        created.append(directory)
+        directory = directory.parent
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2))
     path.chmod(0o600)
@@ -143,7 +159,9 @@ def persist_control_only(user: str | None, on: bool) -> None:
             import pwd
 
             entry = pwd.getpwnam(user)
-            os.chown(path, entry.pw_uid, entry.pw_gid)
+            # Everything this wrote is the service user's, never root's.
+            for made in [*created, path]:
+                os.chown(made, entry.pw_uid, entry.pw_gid)
         except (ImportError, KeyError, PermissionError):
             pass
 

@@ -347,12 +347,21 @@ def install_helper(apply_, force, agent_user, binary):
 @click.option(
     "--user", "use_user", is_flag=True, help="Uninstall user-scoped systemd service"
 )
-def uninstall(use_user):
+@click.option(
+    "--service-user",
+    "service_user",
+    default=os.environ.get("USER", "spark"),
+    help="System service Unix user whose control-only setting is cleared",
+)
+def uninstall(use_user, service_user):
     """Remove the systemd service."""
     scope = "user" if use_user else "system"
     try:
         uninstall_systemd(scope=scope)
         click.echo(f"Removed systemd service '{SERVICE_NAME}'.")
+        if read_control_only(service_user):
+            persist_control_only(service_user, False)
+            click.echo("Cleared control_plane.agent: off from settings.json.")
     except PermissionError:
         if use_user:
             click.echo(

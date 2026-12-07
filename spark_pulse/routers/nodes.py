@@ -65,6 +65,8 @@ def _node_payload(node: Any) -> dict[str, Any]:
         # Control-only with a control row left by an earlier run: it is neither
         # schedulable nor connected, so no page needs a case for it.
         data["schedulable"] = False
+        data["state"] = "unknown"
+        data["outbound"] = tools.outbound.reach_payload(None)
         data["agent"] = {"enrolled": False, "connected": False}
         return data
     # Whether the node reaches the Hub and the registries, as its agent last
@@ -445,10 +447,10 @@ def _control_address() -> str:
     """The address peers dial.
 
     The control plane's own registry entry when it has an agent of its own.
-    With none (control-only) there is no such row, or a stale one, so it is an
-    address this machine advertises: a non-loopback IP its listener
-    certificate already covers, else the one discovery reports. The choice and
-    where it came from are logged.
+    With none (control-only) there is no such row, or a stale one, so it is
+    the address discovery reports for this machine's route to the LAN; only
+    when that finds nothing, a non-loopback, non-bridge IPv4 name from the
+    listener certificate. The choice and where it came from are logged.
     """
     address, source = _choose_control_address()
     if address:

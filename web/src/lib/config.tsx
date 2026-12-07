@@ -14,6 +14,8 @@ export interface AppConfig {
   /** Whether llama-benchy is installed, and the command when it is not. */
   benchmarking_tool?: { available: boolean; reason: string; install: string };
   simulation_mode: boolean;
+  /** `off` when this control plane runs no agent of its own (control-only). */
+  control_agent?: "auto" | "off";
   /** The deployment runtime. "native" — containers we drive ourselves — is the only one. */
   runtime: string;
 }

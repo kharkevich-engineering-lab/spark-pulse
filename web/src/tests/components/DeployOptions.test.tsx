@@ -36,13 +36,19 @@ vi.mock("@/lib/api", () => ({
   fetchEngines: vi.fn(),
   fetchModels: vi.fn(),
   fetchNodes: vi.fn(),
-  fetchSettings: vi.fn(),
   planDeployment: vi.fn(),
   planKubernetes: vi.fn(),
   runPreflight: vi.fn(),
 }));
 
-import { fetchEngines, fetchModels, fetchNodes, fetchSettings, planDeployment, runPreflight } from "@/lib/api";
+import { fetchEngines, fetchModels, fetchNodes, planDeployment, runPreflight } from "@/lib/api";
+
+// What /api/config says about the control agent; auto until a test says off.
+let controlAgent: "auto" | "off" = "auto";
+vi.mock("@/lib/config", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/config")>();
+  return { ...real, getConfig: () => ({ ...real.getConfig(), control_agent: controlAgent }) };
+});
 
 const node = (name: string, address: string, extra: Partial<ClusterNode> = {}): ClusterNode => ({
   id: `node-${address}`,
@@ -489,6 +495,7 @@ describe("describeModelPresence", () => {
 describe("DeployOptions model presence", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    controlAgent = "auto";
     vi.mocked(fetchEngines).mockResolvedValue({ engines: [engine("vllm")] } as never);
     vi.mocked(fetchModels).mockResolvedValue([] as never);
     vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE]);
@@ -1116,7 +1123,7 @@ describe("DeployOptions node selection", () => {
   });
 
   it("keeps the old reading for a missing control row when the deployment is not control-only", async () => {
-    vi.mocked(fetchSettings).mockResolvedValue({ environment: { control_agent: "auto" } } as never);
+    controlAgent = "auto";
     vi.mocked(fetchNodes).mockResolvedValue([PEER_NODE, PEER_NODE_2]);
     render(<ControlledDeployOptions recipe={V1_RECIPE} />);
     await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
@@ -1127,7 +1134,7 @@ describe("DeployOptions node selection", () => {
   });
 
   it("counts only the peers when there is no control node at all", async () => {
-    vi.mocked(fetchSettings).mockResolvedValue({ environment: { control_agent: "off" } } as never);
+    controlAgent = "off";
     vi.mocked(fetchNodes).mockResolvedValue([PEER_NODE]);
     const { unmount } = render(<ControlledDeployOptions recipe={V1_RECIPE} />);
     await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
@@ -1148,7 +1155,7 @@ describe("DeployOptions node selection", () => {
   });
 
   it("never offers a stale control row in a control-only deployment", async () => {
-    vi.mocked(fetchSettings).mockResolvedValue({ environment: { control_agent: "off" } } as never);
+    controlAgent = "off";
     // /api/nodes reports the stale row as not schedulable.
     vi.mocked(fetchNodes).mockResolvedValue([{ ...CONTROL_NODE, schedulable: false }, PEER_NODE]);
     render(<ControlledDeployOptions recipe={V1_RECIPE} />);

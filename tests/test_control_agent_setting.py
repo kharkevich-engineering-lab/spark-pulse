@@ -442,6 +442,70 @@ class TestControlOnlyThirdReview:
             CliRunner().invoke(cli.main, ["install"])
             assert install.call_args.kwargs["control_only"] is False
 
+    def test_persisting_writes_only_under_the_invoking_home(
+        self, monkeypatch, tmp_path
+    ):
+        import getpass
+        import os
+
+        from spark_pulse import service
+
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setattr(getpass, "getuser", lambda: "invoker")
+        assert service._settings_path("invoker") == (
+            home / ".config" / "spark-pulse" / "settings.json"
+        )
+        service.persist_control_only("invoker", True)
+        assert service.read_control_only("invoker") is True
+        assert (home / ".config" / "spark-pulse" / "settings.json").is_file()
+        real = os.path.join(os.environ["HOME"], ".config")
+        assert str(home) in real
+
+    def test_persisting_chowns_the_directories_it_made(self, monkeypatch, tmp_path):
+        import os
+        import pwd
+        from types import SimpleNamespace
+
+        from spark_pulse import service
+
+        home = tmp_path / "svc"
+        home.mkdir()
+        monkeypatch.setattr(
+            service,
+            "_settings_path",
+            lambda user: home / ".config" / "spark-pulse" / "settings.json",
+        )
+        monkeypatch.setattr(
+            pwd, "getpwnam", lambda user: SimpleNamespace(pw_uid=1234, pw_gid=4321)
+        )
+        owned = []
+        monkeypatch.setattr(
+            os, "chown", lambda path, uid, gid: owned.append((path, uid, gid))
+        )
+        service.persist_control_only("svc", True)
+        paths = {str(p) for p, _, _ in owned}
+        assert str(home / ".config") in paths
+        assert str(home / ".config" / "spark-pulse") in paths
+        assert str(home / ".config" / "spark-pulse" / "settings.json") in paths
+        assert str(home) not in paths, "an existing directory is left as it was"
+
+    def test_uninstall_clears_the_persisted_setting_and_says_so(
+        self, monkeypatch, tmp_path
+    ):
+        from unittest.mock import patch
+
+        from spark_pulse import service
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        service.persist_control_only(None, True)
+        with patch.object(cli, "uninstall_systemd"):
+            result = CliRunner().invoke(cli.main, ["uninstall", "--service-user", ""])
+        assert result.exit_code == 0
+        assert "Cleared control_plane.agent" in result.output
+        assert service.read_control_only(None) is False
+
     def test_a_blank_or_missing_agent_is_auto(self, monkeypatch):
         for block in ({"agent": None}, {"agent": " "}, {}):
             monkeypatch.setitem(config._data, "control_plane", block)
@@ -460,6 +524,8 @@ class TestControlOnlyThirdReview:
         row = next(r for r in rows if r["id"] == stale.id)
         assert row["schedulable"] is False
         assert row["agent"]["connected"] is False
+        assert row["state"] == "unknown"
+        assert row["outbound"]["huggingface"] == "unknown"
 
     def test_discovery_filters_this_machine_even_with_a_stale_row(
         self, off_client, monkeypatch

@@ -967,6 +967,8 @@ class TestControlOnlyFlag:
         with (
             patch.object(cli, "install_systemd") as install,
             patch.object(cli.config, "update"),
+            patch.object(cli, "persist_control_only"),
+            patch.object(cli, "read_control_only", return_value=False),
         ):
             result = runner.invoke(main, ["install", "--control-only"])
         assert result.exit_code == 0
