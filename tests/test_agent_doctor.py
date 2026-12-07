@@ -106,7 +106,12 @@ def mutations(node, since: int = 0) -> list[str]:
     return found
 
 
-async def install(agent_server, agent_fleet, node, agent_bundle, **kwargs):
+async def install(
+    agent_server, agent_fleet, node, agent_bundle, *, probes=True, **kwargs
+):
+    """Install the agent; by default one that answers ``RunHostProbe``, the way
+    a real agent does. ``probes=False`` is an agent that refuses it."""
+    node.answers_probes = probes
     return await do_install(agent_server, agent_fleet, node, agent_bundle, **kwargs)
 
 
@@ -749,7 +754,7 @@ async def test_an_agent_that_cannot_run_the_probe_is_unknown_not_clean(
 ):
     """The default stub refuses the probe, and unknown is not idle."""
     node = make_node(tmp_path)
-    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    report = await install(agent_server, agent_fleet, node, agent_bundle, probes=False)
 
     found = await diagnose(agent_server, report.node_id)
     caches = found.get(ENGINE_CACHE_CHECK)
@@ -790,14 +795,166 @@ async def test_without_ssh_only_the_control_plane_and_agent_checks_run(
     found = await diagnose(agent_server, report.node_id)
     assert found.channels == ["agent"]
     assert found.get("agent-connection").status == "ok"
-    assert found.get("linger").status == "unknown"
+    # No SSH was offered and nothing here needed it: the host reads went
+    # through the agent. Only the genuinely SSH-only checks are unknown.
+    for check in ("unit", "linger", "docker-socket", "disk", "clock"):
+        moved = found.get(check)
+        assert moved.status == "ok", (check, moved)
+        assert moved.channel == "agent"
+        assert moved.category and moved.tier == "light"
+    for check in ("identity", "reachability"):
+        assert found.get(check).status == "unknown"
+        assert found.get(check).channel == "ssh"
     assert found.healthy  # unknown is not a fault
 
 
-async def test_the_control_node_is_diagnosed_by_the_same_function(
-    agent_server, tmp_path, a_runnable_agent_binary
+async def test_an_agent_that_fails_the_host_reads_is_unknown_with_the_reason(
+    agent_server, agent_fleet, agent_bundle, tmp_path
 ):
-    """No special case. The control node's own agent, through ``diagnose``."""
+    """Unknown is not zero: no answer is never ``ok``."""
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle, probes=False)
+    found = await diagnose(agent_server, report.node_id)
+    for check in ("unit", "linger", "docker-socket", "disk", "clock"):
+        finding = found.get(check)
+        assert finding.status == "unknown", check
+        assert "could not run the check" in finding.detail
+        assert finding.channel == "agent"
+
+
+async def test_an_agent_that_did_not_answer_is_read_over_ssh_when_a_session_is_open(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    """A pre-op agent ("command carries no op") must not hide a host that SSH
+    can read: the five checks come from the login, and the channels say so."""
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle, probes=False)
+
+    found = await diagnose(
+        agent_server, report.node_id, access=access(), connector=agent_fleet
+    )
+    assert found.channels == ["agent", "ssh"]
+    for check in ("unit", "linger", "docker-socket", "disk", "clock"):
+        finding = found.get(check)
+        assert finding.status == "ok", (check, finding)
+        assert finding.channel == "ssh"
+    assert len([f for f in found.findings if f.check == "disk"]) == 1
+
+
+async def test_one_hung_command_marks_only_its_own_check_unknown(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    from spark_pulse.agent import agent_pb2 as pb
+
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    answer = host_probe_handler(node, USER)
+
+    def handler(command):
+        if (
+            command.WhichOneof("op") == "run_host_probe"
+            and "docker version" in command.run_host_probe.command
+        ):
+            result = pb.CommandResult(command_id=command.command_id)
+            result.host_probe.CopyFrom(
+                pb.HostProbeResult(exit_code=124, stderr="timed out after 15s")
+            )
+            return result
+        return answer(command)
+
+    node.agent_runner.agent_for(node.host).handler = handler
+    found = await diagnose(agent_server, report.node_id)
+    socket = found.get("docker-socket")
+    assert socket.status == "unknown"
+    assert "timed out" in socket.detail
+    assert found.get("disk").status == "ok"
+    assert found.get("clock").status == "ok"
+    assert found.get("unit").status == "ok"
+
+
+async def test_a_silent_agent_costs_one_wait_not_one_per_command(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    from spark_pulse.agent.operations import NodeOperations
+
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    calls = []
+
+    async def silent(self, command_line, timeout_seconds=0):
+        calls.append(command_line)
+        raise TimeoutError("no answer from the agent")
+
+    monkeypatch.setattr(NodeOperations, "run_host_probe", silent)
+    found = await diagnose(agent_server, report.node_id)
+    # The runtime check asked once and every catalogued command was spared;
+    # the cache check has its own transport (one more ask).
+    assert len(calls) <= 2, calls
+    assert not [
+        c for c in calls if c.startswith(("systemctl", "df", "date", "docker v"))
+    ]
+    for check in ("unit", "linger", "docker-socket", "disk", "clock"):
+        assert found.get(check).status == "unknown", check
+
+
+async def test_a_docker_group_added_after_the_agent_started_says_so(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    node.docker_socket_users.discard(USER)
+    node.agent_groups = ("adm", "sudo")  # the account has docker; the agent not
+    found = await diagnose(agent_server, report.node_id)
+    socket = found.get("docker-socket")
+    assert socket.status == "broken"
+    assert "agent has not been restarted" in socket.detail
+    assert "systemctl restart user@" in socket.remedy
+    assert socket.verdict == FIXABLE
+
+
+async def test_the_to_dict_keeps_its_keys_and_gains_category_and_tier(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    data = (await diagnose(agent_server, report.node_id)).to_dict()
+    row = next(f for f in data["findings"] if f["check"] == "disk")
+    assert {
+        "check",
+        "status",
+        "detail",
+        "channel",
+        "verdict",
+        "remedy",
+        "tuning",
+    } <= set(row)
+    assert (row["category"], row["tier"]) == ("host", "light")
+
+
+async def test_the_control_node_is_diagnosed_by_the_same_function(
+    agent_server, tmp_path, a_runnable_agent_binary, monkeypatch
+):
+    """No special case. The control node's own agent, through ``diagnose``.
+
+    The agent is real, so the host it reads is this machine; the disk is the one
+    reading a test must not take from it, so ``df`` is answered with a fixed
+    healthy value and every other command goes through to the real agent.
+    """
+    from spark_pulse.agent import agent_pb2 as pb
+    from spark_pulse.agent.operations import NodeOperations
+
+    real = NodeOperations.run_host_probe
+
+    async def probe(self, command_line, timeout_seconds=0):
+        if command_line.startswith("df -Pk"):
+            return pb.HostProbeResult(
+                exit_code=0,
+                stdout="Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+                f"/dev/test {400 * 1024**2} 1 {200 * 1024**2} 50% /\n",
+            )
+        return await real(self, command_line, timeout_seconds)
+
+    monkeypatch.setattr(NodeOperations, "run_host_probe", probe)
     local = await start_local_agent(
         agent_server,
         directory=tmp_path / "local-agent",
@@ -820,6 +977,8 @@ async def test_the_control_node_is_diagnosed_by_the_same_function(
         }[found.runtime]
         assert found.get(daemon).channel == "agent"
         assert found.get("gpu-access").channel == "agent"
+        disk = found.get("disk")
+        assert (disk.status, disk.channel) == ("ok", "agent")
         others = [
             f
             for f in found.problems
@@ -876,7 +1035,9 @@ async def test_ssh_unreachable_degrades_to_the_agent_channel(
         connector=agent_fleet,
     )
     assert found.get("membership").status == "ok", "the agent channel answered"
-    unit = found.get("unit")
-    assert unit.status == "unknown"
-    assert "could not reach" in unit.detail
+    # The host reads the agent answers did not need the login.
+    assert found.get("unit").status == "ok"
+    identity = found.get("identity")
+    assert identity.status == "unknown"
+    assert "could not reach" in identity.detail
     assert "ssh" not in found.channels, "ssh was not actually established"
