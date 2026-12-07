@@ -468,6 +468,11 @@ async def lifespan(app: FastAPI):
                 # e2e run on another port and the screenshot flow, on purpose.
                 refuse=not is_simulation() or bool(os.environ.get(ENFORCE_LEASE_ENV)),
             )
+        # A standby that won the lease while the runtime was starting ran its
+        # on-acquire step before there was a hub to tell; tell it now.
+        current = getattr(app.state, "control_plane", None)
+        if lease.ha and current is not None and lease.term > 0:
+            current.hub.set_epoch(lease.term)
         lease.runtime_started()
     except BaseException as e:
         # The agent runtime is already listening (and, in production, running

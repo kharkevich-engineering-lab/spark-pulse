@@ -295,8 +295,12 @@ class AgentHub:
     def set_epoch(self, epoch: int) -> None:
         """Adopt the lease's term (#284): what the next ``Welcome`` and command carry."""
         with self._term_lock:
-            self.epoch = max(1, epoch)
-            self._term_raisers.clear()
+            # Monotonic: callbacks can arrive out of order, and an epoch an
+            # agent has seen must never be lowered.
+            new = max(self.epoch, epoch, 1)
+            if new > self.epoch:
+                self._term_raisers.clear()
+            self.epoch = new
 
     def close_all(
         self, detail: str = "this control plane is no longer the leader"

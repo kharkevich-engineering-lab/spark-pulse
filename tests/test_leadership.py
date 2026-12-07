@@ -649,12 +649,13 @@ async def test_a_hello_with_a_higher_epoch_completes_and_never_blocks_the_loop(
 
     task = asyncio.create_task(ticker())
     try:
-        node = await join_agent("ahead", known_epoch=hub.epoch + 10, connect=False)
+        known = hub.epoch + 10
+        node = await join_agent("ahead", known_epoch=known, connect=False)
         await node.connect()
     finally:
         task.cancel()
-    assert hub.epoch == 12
-    assert node.epoch == 12
+    assert hub.epoch == known + 1
+    assert node.epoch == known + 1
     assert ticks >= 10  # the loop kept running through the 0.5 s of database work
 
 
@@ -835,3 +836,88 @@ def test_the_single_fallback_names_this_replica():
     from spark_pulse.routers.settings import _leader_block
 
     assert "this_replica" in _leader_block()
+
+
+# ── Review round 4 ───────────────────────────────────────────────────────────
+
+
+def test_the_hub_epoch_only_rises():
+    from spark_pulse.agent.hub import AgentHub
+
+    hub = AgentHub(cluster_id="c", epoch=1)
+    hub._term_raisers.add("node-1")
+    hub.set_epoch(7)
+    assert hub.epoch == 7 and hub._term_raisers == set()
+    hub._term_raisers.add("node-2")
+    hub.set_epoch(5)  # an older callback arriving late
+    hub.set_epoch(0)
+    assert hub.epoch == 7
+    assert hub._term_raisers == {"node-2"}  # cleared only when the epoch rose
+
+
+def test_one_fence_per_save_commit(held_lease, monkeypatch):
+    calls: list[int] = []
+    real = held_lease.check_write
+    monkeypatch.setattr(
+        held_lease, "check_write", lambda session: calls.append(1) or real(session)
+    )
+    deployment_records.save([{**RECORD, "id": f"s{i}"} for i in range(6)])
+    assert calls == [1]
+    deployment_records.save([{**RECORD, "id": f"s{i}"} for i in range(3)])  # 3 deleted
+    assert calls == [1, 1]
+
+
+def test_a_noop_save_does_not_fence(held_lease, monkeypatch):
+    deployment_records.save([dict(RECORD)])
+    calls: list[int] = []
+    monkeypatch.setattr(held_lease, "check_write", lambda session: calls.append(1))
+    deployment_records.save([dict(RECORD)])
+    assert calls == []
+
+
+def test_a_lock_timeout_on_a_renew_is_retried_at_once(monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    a = lease("a:1:aa")
+    a.tick()
+    real = a._attempt
+    attempts: list[int] = []
+
+    def flaky():
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise OperationalError(
+                "UPDATE", {}, Exception("canceling statement due to lock timeout")
+            )
+        return real()
+
+    monkeypatch.setattr(a, "_attempt", flaky)
+    a.tick()
+    assert len(attempts) == 2
+    assert a.is_leader()
+
+
+def test_a_slow_settle_outside_ha_does_not_let_the_lease_lapse():
+    import time
+
+    first = Leadership(
+        holder="a:1:aa",
+        ha=False,
+        ttl=0.6,
+        renew_interval=0.1,
+        settle=lambda: time.sleep(1.8),
+    )
+    other = lease("b:2:bb", ttl=0.6, fence_after=0.5)
+    starter = threading.Thread(target=first.start)
+    starter.start()
+    try:
+        while not first._holds:
+            time.sleep(0.01)
+        while starter.is_alive():
+            other.tick()
+            assert not other.is_leader()
+            time.sleep(0.1)
+        assert first.is_leader()
+        assert first.term == 1
+    finally:
+        first.stop()

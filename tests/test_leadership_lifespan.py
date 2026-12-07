@@ -419,3 +419,33 @@ def test_not_leader_is_a_503_with_the_leader_hint_and_retry_after(ha):
         body = json.loads(response.body)
         assert body["leader"] == "https://a.example" and body["term"] == 1
     assert app_module._not_leader_response is not None
+
+
+def test_a_standby_that_wins_while_the_runtime_starts_hands_its_term_to_the_hub(
+    counted, ha, monkeypatch
+):
+    from spark_pulse.agent import runtime as agent_runtime
+
+    holder = leadership.Leadership(
+        holder="leader:1:aa", url="https://a.example", ha=True, background_gain=False
+    )
+    holder.tick()
+    real = agent_runtime.start_runtime
+
+    async def spy(**kwargs):
+        runtime = await real(**kwargs)
+        # The lease changes hands while the listeners are starting: the
+        # on-acquire step runs with no hub to tell.
+        with db.session_scope() as session:
+            session.execute(update(ControlLease).values(expires_at=0.0))
+        await asyncio.to_thread(leadership.current().tick)
+        return runtime
+
+    import asyncio
+
+    monkeypatch.setattr(agent_runtime, "start_runtime", spy)
+    with TestClient(create_app()) as client:
+        lease = leadership.current()
+        lease._gain_thread.join(timeout=10)
+        assert lease.term == 2
+        assert client.app.state.control_plane.hub.epoch == 2

@@ -295,6 +295,7 @@ class Leadership:
         #: acquisition and raises the term by one.
         self._bump = False
         self._unleased = False
+        self._autorun = False
         self._prepared = threading.Event()
         #: HA: the process's agent runtime must be up before this process
         #: goes ready (its settle pass and the hub need it). Born set;
@@ -451,6 +452,21 @@ class Leadership:
             return _Attempt(True, int(row.term), row.holder, row.url)
         return _Attempt(False, int(row.term), row.holder, row.url)
 
+    def _attempt_retrying(self) -> _Attempt:
+        """:meth:`_attempt`, retried at once when the database *answered* that
+        a lock timed out. That is contention (a long writer holding the row),
+        not a partition, so it is not a reason to wait a whole interval; the
+        self-fence clock is unchanged, because an unconfirmed lease is
+        unconfirmed whatever the reason."""
+        for _ in range(2):
+            try:
+                return self._attempt()
+            except Exception as exc:
+                if "lock timeout" not in str(exc).lower():
+                    raise
+                logger.info("the lease renew waited on a lock; retrying: %s", exc)
+        return self._attempt()
+
     def _read_only(self) -> _Attempt:
         with db.session_scope() as session:
             row = session.execute(
@@ -506,7 +522,7 @@ class Leadership:
         if sent < self._retry_at:
             return  # standing down after a failed prepare: no win-release churn
         try:
-            attempt = self._attempt()
+            attempt = self._attempt_retrying()
         except Exception as exc:  # a database we cannot reach: unknown
             logger.warning("could not reach the leader lease: %s", exc)
             return
@@ -550,6 +566,10 @@ class Leadership:
             self._gain_generation += 1
             generation = self._gain_generation
         logger.info("acquired the control lease as %s (term %s)", self.holder, term)
+        if self._autorun:
+            # Renewing must not wait for the post-acquire work, background or
+            # inline: a settle pass longer than the TTL would let the lease lapse.
+            self._ensure_thread()
         if self._background_gain:
             self._gain_thread = threading.Thread(
                 target=self._lead,
@@ -703,6 +723,7 @@ class Leadership:
         runs share one database file on purpose) a held lease is not an error:
         this process runs *without* the lease, as it did before there was one.
         """
+        self._autorun = True
         deadline = self._clock() + wait_for_holder
         while True:
             try:
@@ -723,11 +744,17 @@ class Leadership:
                 time.sleep(min(1.0, self.ttl / 3))
                 continue
             break
-        self._stop.clear()
-        self._thread = threading.Thread(
-            target=self._run, name="leader-lease", daemon=True
-        )
-        self._thread.start()
+        self._ensure_thread()
+
+    def _ensure_thread(self) -> None:
+        with self._lock:
+            if self._thread is not None:
+                return
+            self._stop.clear()
+            self._thread = threading.Thread(
+                target=self._run, name="leader-lease", daemon=True
+            )
+            self._thread.start()
 
     def _start_unleased(self) -> None:
         with self._lock:
@@ -819,28 +846,26 @@ class Leadership:
             .with_for_update(read=True)
         ).first()
         if row is not None and row[0] == self.holder and row[2]:
+            # Still us. One compare-and-set on the term this process knows: only
+            # the writer that actually raised it registers the notification,
+            # and an equal or older snapshot (this process has itself committed
+            # a higher term already) is simply a holder that is still us.
             term = int(row[1])
-            adopted = None
             with self._lock:
-                if term <= self._term:
-                    # Equal, or a snapshot older than a term this process has
-                    # itself already committed: the holder is still us, which
-                    # is all a fence asks. Only another holder is deposed.
-                    return
-                if term > self._term:
-                    self._term = adopted = term
-            if adopted is not None:
-                if self._on_term is not None:
-                    # Not while this transaction holds the lease row FOR SHARE:
-                    # the callback takes the hub's lock, and the thread holding
-                    # that lock may be waiting on this very row. After commit.
-                    event.listen(
-                        session,
-                        "after_commit",
-                        lambda _session, term=adopted: self._on_term(term),
-                        once=True,
-                    )
-                return
+                raised = term > self._term
+                if raised:
+                    self._term = term
+            if raised and self._on_term is not None:
+                # Not while this transaction holds the lease row FOR SHARE: the
+                # callback takes the hub's lock, and the thread holding that
+                # lock may be waiting on this very row. After commit.
+                event.listen(
+                    session,
+                    "after_commit",
+                    lambda _session, term=term: self._on_term(term),
+                    once=True,
+                )
+            return
         # Deposed: stop believing at once (a flag flip under the lock), and
         # leave stopping the loops to the lease thread. This writer may be one
         # of those loops, and a loop never joins itself.
@@ -954,18 +979,30 @@ def role() -> str:
 
 
 def fence(session: Session) -> None:
-    """Refuse a write this process may no longer make, in the writer's own
-    transaction.
+    """Hold this transaction's writes to the lease (#315).
 
     Does nothing unless a lease is installed in HA mode. Otherwise the lease
-    row must still name this holder and term and be unexpired on the database's
-    clock; the row is read ``FOR SHARE`` so a takeover cannot commit between
-    this check and the writer's commit. Zero rows raises :class:`NotLeader`
-    and the write is rolled back with the transaction.
+    row is checked once per transaction, **immediately before commit**
+    (``before_commit``), not per row and not before the writer's own work: the
+    row must still name this holder and be unexpired on the database's clock,
+    and it is read ``FOR SHARE`` so a takeover cannot commit between that check
+    and the writer's commit. Holding the share lock only for the end of the
+    transaction keeps a long ``save()`` from blocking the renewal. Zero rows
+    raises :class:`NotLeader` out of the commit, which rolls the write back.
+    A process that already knows it does not hold the lease refuses at once,
+    without a database round trip.
     """
     lease = _current
     if lease is None or not lease.ha:
         return
     if session is None:
         raise NotLeader("a record write outside a transaction cannot be fenced")
-    lease.check_write(session)
+    if not lease._holds:
+        lease._refuse("this process does not hold the lease")
+    if session.info.get(_FENCED):
+        return
+    session.info[_FENCED] = True
+    event.listen(session, "before_commit", lambda s: lease.check_write(s), once=True)
+
+
+_FENCED = "spark_pulse.lease_fenced"
