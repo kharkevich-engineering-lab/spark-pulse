@@ -244,9 +244,10 @@ def _verify_helper_signature(
         )
     except helper_trust.Refusal as refusal:
         raise HelperSignatureError(
-            f"the signature beside {source.name} does not verify: "
-            f"{refusal.reason} ({refusal})"
+            f"the signature beside {source.name} does not verify: {refusal}"
         ) from None
+    except helper_trust.MlDsaUnavailable as unavailable:
+        raise HelperSignatureError(str(unavailable)) from None
 
 
 class MissingAgentBinary(RuntimeError):
