@@ -1122,3 +1122,55 @@ async def test_with_the_agent_down_no_fabric_check_is_read_over_ssh(
     assert _fabric_findings(found) == []
     assert [f for f in found.findings if f.check == "versions"] == []
     assert len([f for f in found.findings if f.check == "disk"]) == 1
+
+
+async def _unknown_once(found):
+    for check in ("fabric-ports", "fabric-mtu", "fabric-errors", "fabric-registry"):
+        mine = [f for f in found.findings if f.check == check]
+        assert len(mine) == 1, check
+        assert (mine[0].status, mine[0].channel) == ("unknown", "agent")
+    assert len([f for f in found.findings if f.check == "versions"]) == 1
+
+
+async def test_unanswered_checks_are_unknown_when_no_ssh_was_offered(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    from spark_pulse.agent import doctor as doctor_module
+
+    monkeypatch.setattr(
+        doctor_module, "fabric_record_for", lambda *a, **k: _fabric_record()
+    )
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle, probes=False)
+    await _unknown_once(await diagnose(agent_server, report.node_id))
+
+
+async def test_unanswered_checks_are_unknown_when_the_ssh_login_failed(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    from spark_pulse.agent import doctor as doctor_module
+
+    monkeypatch.setattr(
+        doctor_module, "fabric_record_for", lambda *a, **k: _fabric_record()
+    )
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle, probes=False)
+    agent_fleet.fail_hosts.add(node.host)
+    found = await diagnose(
+        agent_server, report.node_id, access=access(), connector=agent_fleet
+    )
+    assert "ssh" not in found.channels
+    await _unknown_once(found)
+
+
+async def test_a_not_applicable_check_is_not_unknown_on_any_exit(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle, probes=False)
+    assert _fabric_findings(await diagnose(agent_server, report.node_id)) == []
+    agent_fleet.fail_hosts.add(node.host)
+    failed = await diagnose(
+        agent_server, report.node_id, access=access(), connector=agent_fleet
+    )
+    assert _fabric_findings(failed) == []

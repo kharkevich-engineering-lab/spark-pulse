@@ -78,6 +78,7 @@ from spark_pulse.agent.doctor_checks import (
     NEEDS_HUMAN,
     NOTHING_TO_DO,
     SSH_ONLY,
+    SSH_READABLE,
     CheckContext,
     Finding,
     Outcome,
@@ -262,7 +263,9 @@ async def diagnose(
             report,
             probe,
             facts=connection.facts if connection is not None else None,
-            fabric=fabric_record_for(
+            # The registry is a database read: off the event loop.
+            fabric=await asyncio.to_thread(
+                fabric_record_for,
                 node_id,
                 control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME,
             ),
@@ -331,11 +334,6 @@ async def diagnose(
     finally:
         await session.close()
     return report
-
-
-#: The catalogued checks ``_check_host`` can read over a login when the agent
-#: does not answer; every other one is the agent's alone.
-SSH_READABLE = frozenset({"unit", "linger", "docker-socket", "disk", "clock"})
 
 
 def _ssh_checks(report: DoctorReport) -> tuple[str, ...]:
@@ -908,7 +906,9 @@ async def _check_host_disk_clock(
             continue
         result = await session.run(command, timeout=20)
         outcome = Outcome(True, result.returncode, result.stdout, result.stderr)
-        report.add(evaluate_outputs(check_for(check_id), [outcome], ctx, channel="ssh"))
+        finding = evaluate_outputs(check_for(check_id), [outcome], ctx, channel="ssh")
+        if finding is not None:
+            report.add(finding)
 
 
 async def _check_identity(

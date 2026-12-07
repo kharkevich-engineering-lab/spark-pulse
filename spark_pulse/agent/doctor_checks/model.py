@@ -150,6 +150,10 @@ class Check:
     #: Commands that depend on the context (one ping per peer). ``commands``
     #: then holds the template, which is what the read-only ratchet reads.
     expand: Callable[[CheckContext], tuple[str, ...]] | None = None
+    #: Only the node's agent can answer it. A check that is not agent-only has
+    #: a reader over SSH for when the agent did not answer; one that is stays
+    #: ``unknown`` rather than logging a node in to read a fabric counter.
+    agent_only: bool = False
 
     def commands_for(self, ctx: CheckContext) -> tuple[str, ...]:
         return self.expand(ctx) if self.expand else self.commands

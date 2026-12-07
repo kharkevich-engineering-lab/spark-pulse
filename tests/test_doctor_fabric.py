@@ -175,7 +175,6 @@ async def test_a_probe_that_cannot_run_is_not_asked_when_nothing_applies():
 
     report = doctor.DoctorReport(node_id="n")
     await doctor._check_catalogue(SimpleNamespace(name="x"), report, run)
-    assert not [c for c in asked if "infiniband" in c and "versions" not in c][:0]
     assert [f for f in report.findings if f.check.startswith("fabric-")] == []
     assert fc.PORTS_COMMAND not in asked and fc.COUNTERS_COMMAND not in asked
 
@@ -239,10 +238,16 @@ def test_a_node_with_no_rdma_hardware_produces_nothing(tmp_path):
 # -- the delta -------------------------------------------------------------
 
 
-def test_with_no_baseline_the_absolutes_are_reported_ok(tmp_path):
+def test_with_no_baseline_zero_counters_are_ok(tmp_path):
+    finding = check("fabric-errors", node_of(tmp_path), CheckContext(fabric=RECORD))
+    assert finding.status == "ok"
+    assert "no baseline yet" in finding.detail
+
+
+def test_with_no_baseline_nonzero_absolutes_are_a_note_not_a_green_ok(tmp_path):
     node = node_of(tmp_path).with_rdma_counter("link_downed", 4)
     finding = check("fabric-errors", node, CheckContext(fabric=RECORD))
-    assert finding.status == "ok"
+    assert finding.status == "unknown"
     assert "no baseline yet" in finding.detail
     assert "rocep1s0f0/1/counters/link_downed=4" in finding.detail
     assert finding.readings["rocep1s0f0/1/counters/link_downed"] == 4.0
@@ -251,18 +256,46 @@ def test_with_no_baseline_the_absolutes_are_reported_ok(tmp_path):
 def test_a_climbing_counter_is_a_warning_naming_it(tmp_path):
     node = node_of(tmp_path)
     first = check("fabric-errors", node, CheckContext(fabric=RECORD))
-    node.with_rdma_counter("out_of_buffer", 12, hw=True)
+    node.with_rdma_counter("link_downed", 3)
     node.with_rdma_counter("symbol_error", 2)
     second = check(
         "fabric-errors", node, CheckContext(fabric=RECORD, previous=first.readings)
     )
     assert second.status == "warn"
-    assert "rocep1s0f0/1/hw_counters/out_of_buffer +12" in second.detail
+    assert "rocep1s0f0/1/counters/link_downed +3" in second.detail
     assert "rocep1s0f0/1/counters/symbol_error +2" in second.detail
     again = check(
         "fabric-errors", node, CheckContext(fabric=RECORD, previous=second.readings)
     )
     assert again.status == "ok"
+
+
+def test_congestion_counters_are_reported_and_never_judged(tmp_path):
+    node = node_of(tmp_path)
+    first = check("fabric-errors", node, CheckContext(fabric=RECORD))
+    for name in fc.HW_CONGESTION_COUNTERS:
+        node.with_rdma_counter(name, 40, hw=True)
+    second = check(
+        "fabric-errors", node, CheckContext(fabric=RECORD, previous=first.readings)
+    )
+    assert second.status == "ok"
+    assert (
+        "out_of_buffer=40" in second.detail and "rnr_nak_retry_err=40" in second.detail
+    )
+    assert not set(fc.HW_CONGESTION_COUNTERS) & {
+        c.split("/")[1] for c in fc.JUDGED_COUNTERS if c.startswith("hw_")
+    }
+
+
+def test_the_ssh_readable_set_is_every_check_that_is_not_agent_only():
+    from spark_pulse.agent.doctor_checks import SSH_READABLE
+
+    assert SSH_READABLE == {c.id for c in dc.CHECKS if not c.agent_only}
+    # ``doctor._check_host`` holds a reader for exactly these.
+    assert SSH_READABLE == {"unit", "linger", "docker-socket", "disk", "clock"}
+    assert {c.id for c in dc.CHECKS if c.category == "fabric"} <= {
+        c.id for c in dc.CHECKS if c.agent_only
+    }
 
 
 def test_a_negative_delta_is_a_counter_reset_and_unknown(tmp_path):
@@ -290,7 +323,7 @@ def test_ecn_counters_are_reported_and_never_judged(tmp_path):
 def test_the_peer_check_is_one_unfragmentable_ping_per_peer(tmp_path):
     spec = dc.check_for("fabric-peer")
     assert spec.commands_for(CheckContext(fabric=RECORD)) == (
-        "ping -c 1 -W 1 -M do -s 8972 192.168.100.12",
+        "ping -c 3 -W 2 -M do -s 8972 192.168.100.12",
     )
     assert not spec.applies(CheckContext())
     assert spec.tier == "full"

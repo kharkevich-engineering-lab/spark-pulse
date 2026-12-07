@@ -55,6 +55,7 @@ __all__ = [
     "NOTHING_TO_DO",
     "PRIVILEGES",
     "SSH_ONLY",
+    "SSH_READABLE",
     "TIERS",
     "Check",
     "FabricRecord",
@@ -73,6 +74,11 @@ __all__ = [
 
 #: Every catalogued check, in the order the doctor reports them.
 CHECKS: tuple[Check, ...] = NODE_CHECKS + FABRIC_CHECKS
+
+#: The checks a login can read when the agent did not answer: every catalogued
+#: check that is not agent-only. ``doctor._check_host`` holds the readers, and
+#: ``tests/test_doctor_fabric.py`` holds the two lists equal.
+SSH_READABLE: frozenset[str] = frozenset(c.id for c in CHECKS if not c.agent_only)
 
 #: What only a login can answer: the identity files and the node's own view of
 #: the control plane. Their commands are built from the install's paths, so

@@ -66,10 +66,22 @@ HW_ECN_COUNTERS: tuple[str, ...] = (
     "rp_cnp_handled",
 )
 
-JUDGED_COUNTERS = tuple(f"counters/{n}" for n in PORT_COUNTERS) + tuple(
-    f"hw_counters/{n}" for n in HW_ERROR_COUNTERS
+#: Read, and reported beside the verdict, but never the cause of one: on a
+#: busy fabric these move without anything being wrong with a cable. A
+#: ``symbol_error`` or ``link_downed`` does not move that way.
+HW_CONGESTION_COUNTERS: tuple[str, ...] = (
+    "out_of_buffer",
+    "out_of_sequence",
+    "rnr_nak_retry_err",
+    "local_ack_timeout_err",
 )
-REPORTED_COUNTERS = tuple(f"hw_counters/{n}" for n in HW_ECN_COUNTERS)
+
+JUDGED_COUNTERS = tuple(f"counters/{n}" for n in PORT_COUNTERS) + tuple(
+    f"hw_counters/{n}" for n in HW_ERROR_COUNTERS if n not in HW_CONGESTION_COUNTERS
+)
+REPORTED_COUNTERS = tuple(
+    f"hw_counters/{n}" for n in HW_CONGESTION_COUNTERS + HW_ECN_COUNTERS
+)
 
 #: One line per RDMA device: ``device|state|rate|netdev|operstate|mtu|cidr``.
 #: Fields the node cannot read are empty.
@@ -106,9 +118,11 @@ RUNTIME_COMMAND = "docker version --format '{{.Server.Version}}'"
 
 
 def peer_ping_command(address: str) -> str:
-    """One MTU-clean ping: 8972 payload bytes plus headers is a 9000 frame, and
-    ``-M do`` forbids fragmenting it, so a path that cannot carry it fails."""
-    return f"ping -c 1 -W 1 -M do -s 8972 {address}"
+    """Three MTU-clean pings: 8972 payload bytes plus headers is a 9000 frame,
+    and ``-M do`` forbids fragmenting it, so a path that cannot carry it fails.
+    ``ping`` exits zero when any reply came back, so a non-zero exit is every
+    one lost, and one dropped packet is not a finding."""
+    return f"ping -c 3 -W 2 -M do -s 8972 {address}"
 
 
 # -- Parsing ---------------------------------------------------------------
@@ -340,7 +354,7 @@ def evaluate_errors(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | 
     reported = {k: v for k, v in now.items() if k not in judged}
     congestion = {k: v for k, v in reported.items() if v}
     note = (
-        "; ECN/CNP (not judged): "
+        "; congestion, ECN and CNP (reported, not judged): "
         + ", ".join(f"{k}={v:.0f}" for k, v in sorted(congestion.items()))
         if congestion
         else ""
@@ -354,12 +368,15 @@ def evaluate_errors(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | 
     before = ctx.previous
     if before is None:
         nonzero = {k: v for k, v in judged.items() if v}
-        shown = (
-            ", ".join(f"{k}={v:.0f}" for k, v in sorted(nonzero.items()))
-            if nonzero
-            else "every error counter reads zero"
+        if not nonzero:
+            return finding("ok", "no baseline yet; every error counter reads zero")
+        # Lifetime totals say nothing about whether they are still climbing,
+        # so this is neither a fault nor a clean bill.
+        return finding(
+            "unknown",
+            "no baseline yet, so no delta to judge; non-zero since boot: "
+            + ", ".join(f"{k}={v:.0f}" for k, v in sorted(nonzero.items())),
         )
-        return finding("ok", f"no baseline yet; {shown}")
     rising: list[str] = []
     reset: list[str] = []
     for key, value in judged.items():
@@ -375,9 +392,8 @@ def evaluate_errors(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | 
             "warn",
             "error counters are climbing: " + ", ".join(sorted(rising)),
             verdict=NEEDS_DECISION,
-            remedy="a rising symbol_error or link_downed is a cable or "
-            "transceiver; out_of_buffer and sequence errors are congestion or "
-            "loss on the path",
+            remedy="a rising symbol_error, link_downed or receive error is a "
+            "cable or transceiver",
         )
     if reset:
         return finding(
@@ -411,7 +427,7 @@ def evaluate_peer(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | No
         "fabric-peer",
         "warn",
         "; ".join(
-            f"{a} does not answer a 9000-byte ping"
+            f"{a} answers none of three 9000-byte pings"
             + (f" ({o.message})" if o.message else "")
             for a, o in lost
         ),
@@ -510,6 +526,7 @@ FABRIC_CHECKS: tuple[Check, ...] = (
         (PORTS_COMMAND,),
         evaluate_ports,
         applies=has_fabric,
+        agent_only=True,
     ),
     Check(
         "fabric-mtu",
@@ -518,6 +535,7 @@ FABRIC_CHECKS: tuple[Check, ...] = (
         (PORTS_COMMAND,),
         evaluate_mtu,
         applies=has_fabric,
+        agent_only=True,
     ),
     Check(
         "fabric-errors",
@@ -526,6 +544,7 @@ FABRIC_CHECKS: tuple[Check, ...] = (
         (COUNTERS_COMMAND,),
         evaluate_errors,
         applies=has_fabric,
+        agent_only=True,
     ),
     Check(
         "fabric-registry",
@@ -534,6 +553,7 @@ FABRIC_CHECKS: tuple[Check, ...] = (
         (PORTS_COMMAND,),
         evaluate_registry,
         applies=has_fabric,
+        agent_only=True,
     ),
     Check(
         "fabric-peer",
@@ -543,6 +563,7 @@ FABRIC_CHECKS: tuple[Check, ...] = (
         evaluate_peer,
         applies=lambda ctx: bool(ctx.fabric and ctx.fabric.peer_addresses),
         expand=_peer_commands,
+        agent_only=True,
     ),
     Check(
         "versions",
@@ -550,6 +571,7 @@ FABRIC_CHECKS: tuple[Check, ...] = (
         "light",
         (KERNEL_COMMAND, DRIVER_COMMAND, FIRMWARE_COMMAND, RUNTIME_COMMAND),
         evaluate_versions,
+        agent_only=True,
     ),
 )
 
