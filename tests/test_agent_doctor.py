@@ -995,6 +995,10 @@ async def test_the_control_node_is_diagnosed_by_the_same_function(
             f
             for f in found.problems
             if f.check not in (daemon, "gpu-access", "podman-socket", "subuid")
+            # The agent is real and reads this machine's own fabric: a CI
+            # runner with a 100 Gb/s mlx5 NIC is not a Spark, and what it
+            # reports is the host's, not this test's.
+            and f.category != "fabric"
         ]
         assert not others, others
     finally:
