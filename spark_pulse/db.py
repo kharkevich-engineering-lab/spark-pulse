@@ -263,12 +263,14 @@ _MODEL_MODULES = (
     "spark_pulse.blobs",
     "spark_pulse.tools.deployment_records",
     "spark_pulse.tools.event_log",
+    "spark_pulse.tools.node_events",
     "spark_pulse.tools.footprints",
     "spark_pulse.tools.node_registry",
     "spark_pulse.tools.benchmarking",
     "spark_pulse.tools.custom_recipes",
     "spark_pulse.tools.scheduled_deploys",
     "spark_pulse.agent.enrollment",
+    "spark_pulse.agent.ca_store",
 )
 
 

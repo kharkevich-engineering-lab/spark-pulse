@@ -21,6 +21,7 @@ Two rules from the rest of the system apply here:
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import logging
 from dataclasses import dataclass, field
@@ -47,6 +48,8 @@ __all__ = [
     "STATES",
     "UNITS",
     "UnitReading",
+    "report_of",
+    "unreadable",
     "available",
     "invoke",
     "status",
@@ -214,6 +217,38 @@ def _unknown(reason: str) -> HelperReport:
     )
 
 
+def unreadable(exc: BaseException) -> HelperReport:
+    """What a failed ``GetHelperStatus`` reads as: ``UNKNOWN`` for both units
+    with the reason. Anything that is not the node or its transport failing is
+    a bug and is re-raised, so it surfaces rather than reading as a node."""
+    if isinstance(exc, NodeUnreachable):
+        return _unknown(f"the node's agent could not be reached: {exc}")
+    if isinstance(exc, NodeOperationError):
+        if _NO_OP in exc.error_message:
+            return _unknown(
+                "the node's agent is older than the helper protocol "
+                f"({_NO_OP}); update it"
+            )
+        return _unknown(f"{exc.error_type}: {exc.error_message}")
+    if isinstance(exc, (AgentError, OSError, TimeoutError, asyncio.TimeoutError)):
+        # The transport's own failures: the node could not be asked.
+        return _unknown(f"the node could not be asked: {exc}")
+    raise exc
+
+
+def report_of(answer: Any) -> HelperReport:
+    """The agent's ``HelperStatus`` as a report. The agent answers both units;
+    one it left out is not known, not absent."""
+    readings = {r.unit: r for r in (_reading(u) for u in answer.units)}
+    return HelperReport(
+        units=tuple(
+            readings.get(u)
+            or UnitReading(unit=u, state="UNKNOWN", detail="the agent did not say")
+            for u in UNITS
+        )
+    )
+
+
 def status(node: Any, services: Any | None = None) -> HelperReport:
     """Each of the node's helper units, read live through its agent.
 
@@ -223,31 +258,14 @@ def status(node: Any, services: Any | None = None) -> HelperReport:
     """
     try:
         answer = _service(node, services).get_helper_status()
-    except NodeUnreachable as exc:
-        return _unknown(f"the node's agent could not be reached: {exc}")
-    except NodeOperationError as exc:
-        if _NO_OP in exc.error_message:
-            return _unknown(
-                "the node's agent is older than the helper protocol "
-                f"({_NO_OP}); update it"
-            )
-        return _unknown(f"{exc.error_type}: {exc.error_message}")
-    except (AgentError, OSError, TimeoutError) as exc:
-        # The transport's own failures: the node could not be asked.
-        return _unknown(f"the node could not be asked: {exc}")
-    except Exception:
-        # A bug, not an unreachable node: say so loudly and let it surface.
-        logger.exception("reading the helper status failed unexpectedly")
-        raise
-    readings = {r.unit: r for r in (_reading(u) for u in answer.units)}
-    # The agent answers both; a unit it left out is not known, not absent.
-    return HelperReport(
-        units=tuple(
-            readings.get(u)
-            or UnitReading(unit=u, state="UNKNOWN", detail="the agent did not say")
-            for u in UNITS
-        )
-    )
+    except Exception as exc:
+        try:
+            return unreadable(exc)
+        except Exception:
+            # A bug, not an unreachable node: say so loudly and let it surface.
+            logger.error("reading the helper status failed unexpectedly", exc_info=exc)
+            raise
+    return report_of(answer)
 
 
 def available(node: Any, unit: str, services: Any | None = None) -> bool:

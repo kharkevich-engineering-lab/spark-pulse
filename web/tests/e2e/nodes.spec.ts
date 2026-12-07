@@ -347,3 +347,27 @@ test("a node's page charts its memory pressure, from the simulated node's PSI", 
   await expect(detail.getByTestId("node-pressure")).toBeVisible();
   await expectNoCrash(page);
 });
+
+test("a node's page lists what its host reported, and says so when it reported nothing", async ({ page, request }) => {
+  const nodes = (await (await request.get("/api/nodes")).json()) as { id: string; name: string }[];
+  const node = nodes[0];
+  // The poller asks every five seconds: wait until it has read the node's ring
+  // so the page can say "none" rather than "not asked yet".
+  await expect
+    .poll(
+      async () => {
+        const w = (await (await request.get(`/api/nodes/${node.id}/events`)).json()) as {
+          reachable: boolean | null;
+        };
+        return w.reachable;
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+  await gotoPage(page, `/cluster/${node.id}`);
+  const detail = page.locator(`[data-testid="node-detail-${node.id}"]`);
+  await expect(detail.getByRole("heading", { name: "Events" })).toBeVisible();
+  await expect(detail.getByTestId("node-events")).toBeVisible();
+  await expect(detail.getByText("No events reported.")).toBeVisible();
+  await expectNoCrash(page);
+});

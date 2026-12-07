@@ -25,6 +25,7 @@ things about the shape are deliberate:
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timezone
 from typing import Any
 
@@ -34,6 +35,8 @@ from spark_pulse import tools
 from spark_pulse.agent import doctor as node_doctor
 from spark_pulse.agent import node_tuning
 from spark_pulse.agent import onboarding
+from spark_pulse.agent.doctor_checks import helper_currency
+from spark_pulse.agent.doctor_checks.helper import CONTROL_REMEDY
 from spark_pulse.agent import runtime as agent_runtime
 from spark_pulse.agent.bootstrap import ExistingIdentity
 from spark_pulse.config import config
@@ -44,6 +47,8 @@ from spark_pulse.agent.bootstrap_transport import (
     Unreachable,
     UnusableKey,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/nodes", tags=["nodes"])
 
@@ -318,12 +323,44 @@ def get_node_signals(
     return tools.host_signals.snapshot(node_id, float(window), since)
 
 
+@router.get("/{node_id}/events")
+def get_node_events(
+    node_id: str,
+    limit: int = Query(200, ge=1, le=1000, description="Events to return"),
+    before_id: int | None = Query(
+        None,
+        ge=1,
+        description="Page cursor: only events with a smaller id come back "
+        "(`next_before_id` of the previous page)",
+    ),
+    kind: str | None = Query(
+        None, description="Only this kind, e.g. gpu.xid or mem.oom_kill"
+    ),
+) -> dict[str, Any]:
+    """What the node's host reported, newest first: Xid, OOM kills, stalls.
+
+    ``{node_id, events, total, limit, next_before_id, reachable, reason,
+    detail}``; send ``next_before_id`` back as ``before_id`` for the next page. Each event
+    is ``{id, seq, boot_epoch, kind, source, severity, pid, comm,
+    container_id, run_id, detail, time_unix_ms, timestamp, gap}``; a ``gap`` row
+    says events were missed there. Stored durably (at most 1000 per node, 30
+    days). ``reachable: false`` means the node's agent could not be asked, which
+    is not the same as having nothing to report.
+    """
+    node = tools.node_registry.get_node(node_id)
+    if node is None:
+        raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    return tools.node_events.snapshot(node_id, limit, before_id, kind, node=node)
+
+
 @router.get("/{node_id}/helper")
 def get_node_helper(node_id: str) -> dict[str, Any]:
     """The node's privileged helper, one reading per unit.
 
     ``{units: [{unit, state, version, binary_sha256, protocol_version,
-    capabilities, unavailable, detail}], reason}``. ``serve`` and ``actions``
+    capabilities, unavailable, detail, currency}], reason}``, ``currency`` being
+    ``current``, ``out_of_date``, ``newer`` than shipped, ``unreported`` or
+    empty (not running, or no helper packaged to compare against). ``serve`` and ``actions``
     are independent services and are reported separately; ``state`` is
     ``RUNNING``, ``STOPPED``, ``ABSENT``, ``INCOMPATIBLE``, ``REFUSED`` or
     ``UNKNOWN`` (an agent too old to ask, or a node that could not be asked,
@@ -333,7 +370,19 @@ def get_node_helper(node_id: str) -> dict[str, Any]:
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
-    return tools.helper.status(node).to_dict()
+    report = tools.helper.status(node)
+    data = report.to_dict()
+    # How each running unit stands against the helper this control plane ships.
+    facts = tools.node_facts.facts_for(node.id)
+    current, shipped = node_doctor.helper_standing(
+        str(getattr(facts, "platform", "") or "")
+    )
+    named = {u.unit: u for u in report.units}
+    for raw in data["units"]:
+        raw["currency"] = helper_currency(named[raw["unit"]], current, shipped)
+    # The control node has no login to install over: the command to run there.
+    data["install_command"] = CONTROL_REMEDY if node.is_control_plane else ""
+    return data
 
 
 @router.post("/{node_id}/install")
@@ -547,7 +596,9 @@ async def treat_node(node_id: str, body: dict[str, Any] = Body(default={})):
             status_code=503, detail="the agent transport is not running"
         )
     sudo_password = str(body.get("sudo_password") or "") or None
-    apply = _tuning_ids(body, "apply")
+    apply = _tuning_ids(body, "apply", extra=(HELPER_INSTALL,))
+    install_helper = HELPER_INSTALL in apply
+    apply = [i for i in apply if i != HELPER_INSTALL]
     restore = _tuning_ids(body, "restore")
 
     async def sudo(_question: str) -> str | None:
@@ -563,13 +614,20 @@ async def treat_node(node_id: str, body: dict[str, Any] = Body(default={})):
             tunings=config.memory_node_tuning,
             apply=apply,
             restore=restore,
+            install_helper=install_helper,
         )
     except BootstrapError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {**report.to_dict(), "node_id": node.id}
 
 
-def _tuning_ids(body: dict[str, Any], key: str) -> list[str]:
+#: Named in a treat's ``apply``, it asks for the helper's install (#303).
+HELPER_INSTALL = "helper"
+
+
+def _tuning_ids(
+    body: dict[str, Any], key: str, extra: tuple[str, ...] = ()
+) -> list[str]:
     """The node clean-ups a treat names, refused if any is not in the catalogue.
 
     Naming one is the only way one is changed, so an id this build does not
@@ -578,7 +636,7 @@ def _tuning_ids(body: dict[str, Any], key: str) -> list[str]:
     ids = body.get(key) or []
     if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
         raise HTTPException(status_code=400, detail=f"'{key}' must be a list of ids")
-    unknown = sorted(set(ids) - set(node_tuning.TUNING_IDS))
+    unknown = sorted(set(ids) - set(node_tuning.TUNING_IDS) - set(extra))
     if unknown:
         raise HTTPException(
             status_code=400, detail=f"Unknown node clean-up(s): {', '.join(unknown)}"
@@ -610,4 +668,10 @@ def remove_node(node_id: str):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     tools.agent_update.forget_node(node_id)
+    try:
+        # Its timeline and cursor go with it: a node enrolled again later is
+        # a new machine, not a continuation of this one's history.
+        tools.node_events.forget(node_id)
+    except Exception:  # noqa: BLE001 — forgetting history must not undo the removal
+        logger.exception("could not forget the events of node %s", node_id)
     return {"removed": True, "node": _node_payload(node)}

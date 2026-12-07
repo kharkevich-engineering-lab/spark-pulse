@@ -25,7 +25,7 @@ _sym_db = _symbol_database.Default()
 from google.protobuf import descriptor_pb2 as google_dot_protobuf_dot_descriptor__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x1espark_pulse/agent/helper.proto\x12\x14sparkpulse.helper.v1\x1a google/protobuf/descriptor.proto\"\x89\x01\n\nActionSpec\x12\x12\n\ncapability\x18\x01 \x01(\t\x12(\n\x04unit\x18\x02 \x01(\x0e\x32\x1a.sparkpulse.helper.v1.Unit\x12\x14\n\x0c\x63\x61pabilities\x18\x03 \x03(\t\x12\x13\n\x0bwrite_paths\x18\x04 \x03(\t\x12\x12\n\ndisruptive\x18\x05 \x01(\x08\"\xbb\x02\n\rHelperRequest\x12\n\n\x02id\x18\x01 \x01(\x04\x12,\n\x05hello\x18\x02 \x01(\x0b\x32\x1b.sparkpulse.helper.v1.HelloH\x00\x12*\n\x04ping\x18\x03 \x01(\x0b\x32\x1a.sparkpulse.helper.v1.PingH\x00\x12\x37\n\x0bpoll_events\x18\x04 \x01(\x0b\x32 .sparkpulse.helper.v1.PollEventsH\x00\x12\x44\n\x12write_kernel_knobs\x18\x05 \x01(\x0b\x32&.sparkpulse.helper.v1.WriteKernelKnobsH\x00\x12;\n\rupdate_helper\x18\x06 \x01(\x0b\x32\".sparkpulse.helper.v1.UpdateHelperH\x00\x42\x08\n\x06\x61\x63tion\"\xd8\x02\n\x0bHelperReply\x12\n\n\x02id\x18\x01 \x01(\x04\x12\x30\n\x07\x66\x61ilure\x18\x02 \x01(\x0b\x32\x1d.sparkpulse.helper.v1.FailureH\x00\x12\x31\n\x05hello\x18\x03 \x01(\x0b\x32 .sparkpulse.helper.v1.HelloReplyH\x00\x12*\n\x04pong\x18\x04 \x01(\x0b\x32\x1a.sparkpulse.helper.v1.PongH\x00\x12\x34\n\x06\x65vents\x18\x05 \x01(\x0b\x32\".sparkpulse.helper.v1.HelperEventsH\x00\x12\x33\n\x05knobs\x18\x06 \x01(\x0b\x32\".sparkpulse.helper.v1.KnobsWrittenH\x00\x12\x36\n\x07updated\x18\x07 \x01(\x0b\x32#.sparkpulse.helper.v1.HelperUpdatedH\x00\x42\t\n\x07outcome\"\x1d\n\x05Hello:\x14\xc2\xc4\x18\x10\n\x0eprotocol.hello\"\xcd\x01\n\nHelloReply\x12\x18\n\x10protocol_version\x18\x01 \x01(\r\x12\x16\n\x0ehelper_version\x18\x02 \x01(\t\x12\x15\n\rbinary_sha256\x18\x03 \x01(\t\x12(\n\x04unit\x18\x04 \x01(\x0e\x32\x1a.sparkpulse.helper.v1.Unit\x12\x14\n\x0c\x63\x61pabilities\x18\x05 \x03(\t\x12\x36\n\x0bunavailable\x18\x06 \x03(\x0b\x32!.sparkpulse.helper.v1.Unavailable\"1\n\x0bUnavailable\x12\x12\n\ncapability\x18\x01 \x01(\t\x12\x0e\n\x06reason\x18\x02 \x01(\t\"\x1b\n\x04Ping:\x13\xc2\xc4\x18\x0f\n\rprotocol.ping\"\x06\n\x04Pong\"J\n\x07\x46\x61ilure\x12/\n\x04kind\x18\x01 \x01(\x0e\x32!.sparkpulse.helper.v1.FailureKind\x12\x0e\n\x06\x64\x65tail\x18\x02 \x01(\t\"\x81\x02\n\tHostEvent\x12\x14\n\x0ctime_unix_ms\x18\x01 \x01(\x03\x12\x0e\n\x06source\x18\x02 \x01(\t\x12\x0c\n\x04kind\x18\x03 \x01(\t\x12\x10\n\x08severity\x18\x04 \x01(\r\x12\x0b\n\x03pid\x18\x05 \x01(\r\x12\x0c\n\x04\x63omm\x18\x06 \x01(\t\x12\x14\n\x0c\x63ontainer_id\x18\x07 \x01(\t\x12\x11\n\tcgroup_id\x18\x08 \x01(\x04\x12;\n\x06\x64\x65tail\x18\t \x03(\x0b\x32+.sparkpulse.helper.v1.HostEvent.DetailEntry\x1a-\n\x0b\x44\x65tailEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\r\n\x05value\x18\x02 \x01(\t:\x02\x38\x01\"D\n\nPollEvents\x12\x14\n\x0c\x61\x66ter_cursor\x18\x01 \x01(\x04\x12\x0b\n\x03max\x18\x02 \x01(\r:\x13\xc2\xc4\x18\x0f\n\x0b\x65vents.poll\x10\x01\"p\n\x0cHelperEvents\x12/\n\x06\x65vents\x18\x01 \x03(\x0b\x32\x1f.sparkpulse.helper.v1.HostEvent\x12\x13\n\x0bnext_cursor\x18\x02 \x01(\x04\x12\r\n\x05\x65poch\x18\x03 \x01(\x04\x12\x0b\n\x03gap\x18\x04 \x01(\x08\"\x99\x01\n\x10WriteKernelKnobs\x12\x13\n\x0b\x64rop_caches\x18\x01 \x01(\r\x12\x16\n\x0e\x63ompact_memory\x18\x02 \x01(\x08:X\xc2\xc4\x18T\n\x19\x61\x63tion.write_kernel_knobs\x10\x02\"\x18/proc/sys/vm/drop_caches\"\x1b/proc/sys/vm/compact_memory\"K\n\x0cKnobsWritten\x12\x1b\n\x13\x64rop_caches_written\x18\x01 \x01(\x08\x12\x1e\n\x16\x63ompact_memory_written\x18\x02 \x01(\x08\"q\n\x0cUpdateHelper:a\xc2\xc4\x18]\n\x14\x61\x63tion.update_helper\x10\x02\x1a\x13\x43\x41P_DAC_READ_SEARCH\"\x1a/usr/local/lib/spark-pulse\"\x10/etc/spark-pulse(\x01\"X\n\rHelperUpdated\x12\x0f\n\x07version\x18\x01 \x01(\t\x12\x0e\n\x06serial\x18\x02 \x01(\x04\x12\x12\n\nmin_serial\x18\x03 \x01(\x04\x12\x12\n\nrestarting\x18\x04 \x01(\x08*4\n\x04Unit\x12\x14\n\x10UNIT_UNSPECIFIED\x10\x00\x12\t\n\x05SERVE\x10\x01\x12\x0b\n\x07\x41\x43TIONS\x10\x02*k\n\x0b\x46\x61ilureKind\x12\x1c\n\x18\x46\x41ILURE_KIND_UNSPECIFIED\x10\x00\x12\x14\n\x10INVALID_ARGUMENT\x10\x01\x12\x0b\n\x07REFUSED\x10\x02\x12\x0f\n\x0bUNSUPPORTED\x10\x03\x12\n\n\x06\x46\x41ILED\x10\x04:S\n\x06\x61\x63tion\x12\x1f.google.protobuf.MessageOptions\x18\xc8\x88\x03 \x01(\x0b\x32 .sparkpulse.helper.v1.ActionSpecb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x1espark_pulse/agent/helper.proto\x12\x14sparkpulse.helper.v1\x1a google/protobuf/descriptor.proto\"\x89\x01\n\nActionSpec\x12\x12\n\ncapability\x18\x01 \x01(\t\x12(\n\x04unit\x18\x02 \x01(\x0e\x32\x1a.sparkpulse.helper.v1.Unit\x12\x14\n\x0c\x63\x61pabilities\x18\x03 \x03(\t\x12\x13\n\x0bwrite_paths\x18\x04 \x03(\t\x12\x12\n\ndisruptive\x18\x05 \x01(\x08\"\xbb\x02\n\rHelperRequest\x12\n\n\x02id\x18\x01 \x01(\x04\x12,\n\x05hello\x18\x02 \x01(\x0b\x32\x1b.sparkpulse.helper.v1.HelloH\x00\x12*\n\x04ping\x18\x03 \x01(\x0b\x32\x1a.sparkpulse.helper.v1.PingH\x00\x12\x37\n\x0bpoll_events\x18\x04 \x01(\x0b\x32 .sparkpulse.helper.v1.PollEventsH\x00\x12\x44\n\x12write_kernel_knobs\x18\x05 \x01(\x0b\x32&.sparkpulse.helper.v1.WriteKernelKnobsH\x00\x12;\n\rupdate_helper\x18\x06 \x01(\x0b\x32\".sparkpulse.helper.v1.UpdateHelperH\x00\x42\x08\n\x06\x61\x63tion\"\xd8\x02\n\x0bHelperReply\x12\n\n\x02id\x18\x01 \x01(\x04\x12\x30\n\x07\x66\x61ilure\x18\x02 \x01(\x0b\x32\x1d.sparkpulse.helper.v1.FailureH\x00\x12\x31\n\x05hello\x18\x03 \x01(\x0b\x32 .sparkpulse.helper.v1.HelloReplyH\x00\x12*\n\x04pong\x18\x04 \x01(\x0b\x32\x1a.sparkpulse.helper.v1.PongH\x00\x12\x34\n\x06\x65vents\x18\x05 \x01(\x0b\x32\".sparkpulse.helper.v1.HelperEventsH\x00\x12\x33\n\x05knobs\x18\x06 \x01(\x0b\x32\".sparkpulse.helper.v1.KnobsWrittenH\x00\x12\x36\n\x07updated\x18\x07 \x01(\x0b\x32#.sparkpulse.helper.v1.HelperUpdatedH\x00\x42\t\n\x07outcome\"\x1d\n\x05Hello:\x14\xc2\xc4\x18\x10\n\x0eprotocol.hello\"\xcd\x01\n\nHelloReply\x12\x18\n\x10protocol_version\x18\x01 \x01(\r\x12\x16\n\x0ehelper_version\x18\x02 \x01(\t\x12\x15\n\rbinary_sha256\x18\x03 \x01(\t\x12(\n\x04unit\x18\x04 \x01(\x0e\x32\x1a.sparkpulse.helper.v1.Unit\x12\x14\n\x0c\x63\x61pabilities\x18\x05 \x03(\t\x12\x36\n\x0bunavailable\x18\x06 \x03(\x0b\x32!.sparkpulse.helper.v1.Unavailable\"1\n\x0bUnavailable\x12\x12\n\ncapability\x18\x01 \x01(\t\x12\x0e\n\x06reason\x18\x02 \x01(\t\"\x1b\n\x04Ping:\x13\xc2\xc4\x18\x0f\n\rprotocol.ping\"\x06\n\x04Pong\"J\n\x07\x46\x61ilure\x12/\n\x04kind\x18\x01 \x01(\x0e\x32!.sparkpulse.helper.v1.FailureKind\x12\x0e\n\x06\x64\x65tail\x18\x02 \x01(\t\"\x8e\x02\n\tHostEvent\x12\x14\n\x0ctime_unix_ms\x18\x01 \x01(\x03\x12\x0e\n\x06source\x18\x02 \x01(\t\x12\x0c\n\x04kind\x18\x03 \x01(\t\x12\x10\n\x08severity\x18\x04 \x01(\r\x12\x0b\n\x03pid\x18\x05 \x01(\r\x12\x0c\n\x04\x63omm\x18\x06 \x01(\t\x12\x14\n\x0c\x63ontainer_id\x18\x07 \x01(\t\x12\x11\n\tcgroup_id\x18\x08 \x01(\x04\x12;\n\x06\x64\x65tail\x18\t \x03(\x0b\x32+.sparkpulse.helper.v1.HostEvent.DetailEntry\x12\x0b\n\x03seq\x18\n \x01(\x04\x1a-\n\x0b\x44\x65tailEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\r\n\x05value\x18\x02 \x01(\t:\x02\x38\x01\"D\n\nPollEvents\x12\x14\n\x0c\x61\x66ter_cursor\x18\x01 \x01(\x04\x12\x0b\n\x03max\x18\x02 \x01(\r:\x13\xc2\xc4\x18\x0f\n\x0b\x65vents.poll\x10\x01\"p\n\x0cHelperEvents\x12/\n\x06\x65vents\x18\x01 \x03(\x0b\x32\x1f.sparkpulse.helper.v1.HostEvent\x12\x13\n\x0bnext_cursor\x18\x02 \x01(\x04\x12\r\n\x05\x65poch\x18\x03 \x01(\x04\x12\x0b\n\x03gap\x18\x04 \x01(\x08\"\x99\x01\n\x10WriteKernelKnobs\x12\x13\n\x0b\x64rop_caches\x18\x01 \x01(\r\x12\x16\n\x0e\x63ompact_memory\x18\x02 \x01(\x08:X\xc2\xc4\x18T\n\x19\x61\x63tion.write_kernel_knobs\x10\x02\"\x18/proc/sys/vm/drop_caches\"\x1b/proc/sys/vm/compact_memory\"K\n\x0cKnobsWritten\x12\x1b\n\x13\x64rop_caches_written\x18\x01 \x01(\x08\x12\x1e\n\x16\x63ompact_memory_written\x18\x02 \x01(\x08\"q\n\x0cUpdateHelper:a\xc2\xc4\x18]\n\x14\x61\x63tion.update_helper\x10\x02\x1a\x13\x43\x41P_DAC_READ_SEARCH\"\x1a/usr/local/lib/spark-pulse\"\x10/etc/spark-pulse(\x01\"X\n\rHelperUpdated\x12\x0f\n\x07version\x18\x01 \x01(\t\x12\x0e\n\x06serial\x18\x02 \x01(\x04\x12\x12\n\nmin_serial\x18\x03 \x01(\x04\x12\x12\n\nrestarting\x18\x04 \x01(\x08*4\n\x04Unit\x12\x14\n\x10UNIT_UNSPECIFIED\x10\x00\x12\t\n\x05SERVE\x10\x01\x12\x0b\n\x07\x41\x43TIONS\x10\x02*k\n\x0b\x46\x61ilureKind\x12\x1c\n\x18\x46\x41ILURE_KIND_UNSPECIFIED\x10\x00\x12\x14\n\x10INVALID_ARGUMENT\x10\x01\x12\x0b\n\x07REFUSED\x10\x02\x12\x0f\n\x0bUNSUPPORTED\x10\x03\x12\n\n\x06\x46\x41ILED\x10\x04:S\n\x06\x61\x63tion\x12\x1f.google.protobuf.MessageOptions\x18\xc8\x88\x03 \x01(\x0b\x32 .sparkpulse.helper.v1.ActionSpecb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -44,10 +44,10 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_WRITEKERNELKNOBS']._serialized_options = b'\302\304\030T\n\031action.write_kernel_knobs\020\002\"\030/proc/sys/vm/drop_caches\"\033/proc/sys/vm/compact_memory'
   _globals['_UPDATEHELPER']._loaded_options = None
   _globals['_UPDATEHELPER']._serialized_options = b'\302\304\030]\n\024action.update_helper\020\002\032\023CAP_DAC_READ_SEARCH\"\032/usr/local/lib/spark-pulse\"\020/etc/spark-pulse(\001'
-  _globals['_UNIT']._serialized_start=2180
-  _globals['_UNIT']._serialized_end=2232
-  _globals['_FAILUREKIND']._serialized_start=2234
-  _globals['_FAILUREKIND']._serialized_end=2341
+  _globals['_UNIT']._serialized_start=2193
+  _globals['_UNIT']._serialized_end=2245
+  _globals['_FAILUREKIND']._serialized_start=2247
+  _globals['_FAILUREKIND']._serialized_end=2354
   _globals['_ACTIONSPEC']._serialized_start=91
   _globals['_ACTIONSPEC']._serialized_end=228
   _globals['_HELPERREQUEST']._serialized_start=231
@@ -67,19 +67,19 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_FAILURE']._serialized_start=1222
   _globals['_FAILURE']._serialized_end=1296
   _globals['_HOSTEVENT']._serialized_start=1299
-  _globals['_HOSTEVENT']._serialized_end=1556
-  _globals['_HOSTEVENT_DETAILENTRY']._serialized_start=1511
-  _globals['_HOSTEVENT_DETAILENTRY']._serialized_end=1556
-  _globals['_POLLEVENTS']._serialized_start=1558
-  _globals['_POLLEVENTS']._serialized_end=1626
-  _globals['_HELPEREVENTS']._serialized_start=1628
-  _globals['_HELPEREVENTS']._serialized_end=1740
-  _globals['_WRITEKERNELKNOBS']._serialized_start=1743
-  _globals['_WRITEKERNELKNOBS']._serialized_end=1896
-  _globals['_KNOBSWRITTEN']._serialized_start=1898
-  _globals['_KNOBSWRITTEN']._serialized_end=1973
-  _globals['_UPDATEHELPER']._serialized_start=1975
-  _globals['_UPDATEHELPER']._serialized_end=2088
-  _globals['_HELPERUPDATED']._serialized_start=2090
-  _globals['_HELPERUPDATED']._serialized_end=2178
+  _globals['_HOSTEVENT']._serialized_end=1569
+  _globals['_HOSTEVENT_DETAILENTRY']._serialized_start=1524
+  _globals['_HOSTEVENT_DETAILENTRY']._serialized_end=1569
+  _globals['_POLLEVENTS']._serialized_start=1571
+  _globals['_POLLEVENTS']._serialized_end=1639
+  _globals['_HELPEREVENTS']._serialized_start=1641
+  _globals['_HELPEREVENTS']._serialized_end=1753
+  _globals['_WRITEKERNELKNOBS']._serialized_start=1756
+  _globals['_WRITEKERNELKNOBS']._serialized_end=1909
+  _globals['_KNOBSWRITTEN']._serialized_start=1911
+  _globals['_KNOBSWRITTEN']._serialized_end=1986
+  _globals['_UPDATEHELPER']._serialized_start=1988
+  _globals['_UPDATEHELPER']._serialized_end=2101
+  _globals['_HELPERUPDATED']._serialized_start=2103
+  _globals['_HELPERUPDATED']._serialized_end=2191
 # @@protoc_insertion_point(module_scope)

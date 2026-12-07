@@ -134,6 +134,14 @@ class NodeProfile:
     #: Capabilities a running helper knows and cannot offer on this machine, as
     #: ``(capability, reason)``: what its ``Hello`` reports as ``unavailable``.
     helper_unavailable: tuple[tuple[str, str], ...] = ()
+    #: Whether the sudoers drop-in for the memory writes is installed (#259):
+    #: what `CompactMemory` falls back to when the helper's `actions` unit is
+    #: not running. Every profile has it, as every installed agent does today.
+    memory_sudo: bool = True
+    #: Host events this node's agent ring starts with (#254): dicts with
+    #: ``kind`` and optionally ``source``, ``severity``, ``pid``, ``comm``,
+    #: ``container_id``, ``detail`` and ``time_unix_ms``. Fed to ``GetHostEvents``.
+    host_events: tuple[Mapping[str, Any], ...] = ()
 
     @property
     def discrete(self) -> bool:

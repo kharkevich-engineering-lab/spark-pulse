@@ -149,6 +149,8 @@ Every request lands on the leader, so a client reads its own writes, as the sing
 
 Only the leader issues node certificates; each replica signs its own listener certificate. `Enroll` and `Renew` are gRPC, so a standby answers `NotLeader` rather than proxying (see standbys). The cluster key and the database together are the CA, so PostgreSQL credentials sit in the same trust tier.
 
+**What #283 implements.** `cluster.ha_mode()` is PostgreSQL plus `SPARK_PULSE_CLUSTER_KEY_FILE`; `spark-pulse cluster key generate` writes the 32-byte key (0600, never overwritten). `cluster.subkey(purpose)` is HKDF-SHA256 with a fixed `info` per purpose (`ca-seal`, `proxy-mac`, `confirmation`, `config-secrets`, `ssh-seal`); `cluster.seal`/`unseal` are AES-GCM under a subkey with the purpose and the row bound in as associated data. `agent/ca_store.py` has `FileStore` (default, unchanged, no rows) and `DbStore` (`cluster_ca`: certificate in the clear, key sealed; `issued_certificates`: the leader's issuances, metadata sealed). A wrong key, a tampered row or a swapped certificate refuses to start; a database holding a sealed CA with no key is refused rather than answered with a file CA; a database start beside an unadopted file CA refuses rather than minting another. `spark-pulse cluster adopt-ca` imports the file CA once (marker `cluster.ca_adopted` in `meta`, so deleting the row does not re-import it) and refuses over a different CA. Each replica signs its own listener certificate at start from the shared CA; `Enroll` and `Renew` answer `NotLeader` on a standby (see [the agent page](agent.md)). Settings, secrets, content files and the SSH identity in the database are not part of this change.
+
 **Configuration and content files.** `settings.json`, `secrets.json`, `registries.yaml`, custom recipes and mods, the SSH identity and known hosts, and the OCI collection cache are per machine; with N replicas they diverge and a leader change would silently change the effective configuration (the HF token, the recipe set). In HA mode they live in the database, secrets sealed with the cluster key, behind the same store abstraction, chosen by the same "PostgreSQL plus cluster key" condition. The schema carries a version, only the lease holder migrates, and a replica refuses a database newer than itself or older than it can migrate.
 
 ## Join without SSH
@@ -210,6 +212,15 @@ k3s documents these as two ideas. The server idiom `--node-taint CriticalAddonsO
 - **#277, #279**: `schedulable=false` and `agent: off` as above.
 - **#290** (docs): the PostgreSQL requirement and synchronous replication, SQLite never on shared storage, upgrade order (standbys first, leader last, the API additive across a minor version, because a standby serves its own UI), the balancer health check, cluster key backup, the database as the single point of failure, and this matrix. It also replaces the "no leader election" fencing text in [the agent page](agent.md) and in [the cluster agent plan](../cluster-agent-plan.md).
 - **#291** (tests): PgBouncer in transaction mode against the lease, a lease rollback, an agent restart beside a zombie, a login split across replicas.
+
+## Repairing a damaged term
+
+When the stored `control.term` is not a non-negative integer, the control plane still starts with the agent layer disabled: every node goes quiet, the shell shows a banner with the reason, and `GET /api/config` reports `agent_layer: {available: false, error}`. A damaged value is never read as zero, because a reset would hand out terms the agents have already seen. Repair in this order:
+
+1. **Repair the control plane's term first.** Stop the control plane and back up the control database (copy `~/.config/spark-pulse/spark-pulse.db`, or `pg_dump` for PostgreSQL). Read the `meta` row with key `control.term`, then set its `value` to a non-negative integer at or above the highest epoch any agent has seen *(unverified: where an agent's mark can be read on a node)*; `0` is safe only when no agent has ever held a term. Start the control plane again.
+2. **Only if an agent then refuses the control plane's epoch**, run `spark-pulse-agent --reset-epoch` on that node. It leaves the marker that lets the running agent lower its mark; do not run it on every node first.
+
+Both steps are exercised by unit tests on the control plane and the agent, not yet end to end on a cluster *(unverified)*.
 
 ## Unverified claims
 

@@ -44,6 +44,37 @@ function withAuth(overrides: Partial<AppConfig> = {}): AppConfig {
   };
 }
 
+describe("agent layer banner", () => {
+  it("says why when the agent layer is down, with a link to the repair steps", () => {
+    config = withAuth({ agent_layer: { available: false, error: "control.term is damaged" } });
+    renderLayout();
+    expect(screen.getByTestId("agent-layer-banner")).toHaveTextContent("control.term is damaged");
+    expect(screen.getByRole("link", { name: "Repair steps" })).toHaveAttribute(
+      "href",
+      expect.stringContaining("control-plane-ha"),
+    );
+  });
+
+  it("drops the reason clause when the error is empty or null", () => {
+    config = withAuth({ agent_layer: { available: false, error: null } });
+    renderLayout();
+    const banner = screen.getByTestId("agent-layer-banner");
+    expect(banner).toHaveTextContent("The agent layer is down.");
+    expect(banner).not.toHaveTextContent("down:");
+    expect(banner).toHaveTextContent("control.term row");
+  });
+
+  it("says nothing when it is available or the field is absent", () => {
+    config = withAuth({ agent_layer: { available: true, error: null } });
+    const { unmount } = renderLayout();
+    expect(screen.queryByTestId("agent-layer-banner")).toBeNull();
+    unmount();
+    config = withAuth();
+    renderLayout();
+    expect(screen.queryByTestId("agent-layer-banner")).toBeNull();
+  });
+});
+
 function renderLayout(path = "/") {
   return render(
     <I18nProvider>

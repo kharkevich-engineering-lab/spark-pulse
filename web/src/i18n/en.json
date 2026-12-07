@@ -86,6 +86,12 @@
     "github": "GitHub",
     "pypi": "PyPI"
   },
+  "agentLayer": {
+    "down": "The agent layer is down: {error}",
+    "downNoReason": "The agent layer is down.",
+    "step": "Repair the control.term row in the meta table, then restart.",
+    "repair": "Repair steps"
+  },
   "login": {
     "prompt": "Sign in to continue",
     "signIn": "Sign In",
@@ -417,6 +423,25 @@
     "unreadable": "The node's agent did not answer.",
     "volatileCaption": "Read from the node's /proc and held in the control plane's memory only. Restarting Spark Pulse loses this window."
   },
+  "nodeEvents": {
+    "heading": "Events",
+    "reading": "Reading the node's events…",
+    "none": "No events reported.",
+    "notReachable": "Not reachable",
+    "storedBefore": "These were stored before the node stopped answering.",
+    "time": "Time",
+    "kind": "Kind",
+    "where": "Container",
+    "detail": "Detail",
+    "gap": "Events were missed here.",
+    "gap_overflow": "Events were missed here: the ring filled before they were read.",
+    "gap_source_restart": "Events were missed here: the helper restarted and its ring was lost.",
+    "gap_agent_restart": "Events may have been missed here: the node's agent restarted.",
+    "older": "Show older",
+    "storeFailed": "The node answered but its events could not be stored. They are asked for again on the next poll.",
+    "notRead": "This node's events have not been read yet.",
+    "agentOld": "This node's agent is too old to report host events; update it."
+  },
   "customFiles": {
     "files": "Files",
     "noFiles": "No files",
@@ -559,6 +584,8 @@
       "sudoPassword": "sudo password",
       "sudoNote": "Only if a repair needs root, such as adding the docker group. Kept nowhere.",
       "diagnoseFailed": "Could not diagnose the node",
+      "installHelper": "Install the helper",
+      "installingHelper": "Installing the helper, then checking again…",
       "repairFailed": "The repair failed",
       "colCheck": "Check",
       "colWho": "Who fixes it",
@@ -1487,5 +1514,31 @@
     "controlOnly": "control-only",
     "controlGpu": "control + gpu",
     "unschedulable": "not schedulable"
+  },
+  "helper": {
+    "title": "Helper",
+    "unit": {
+      "serve": "Serve · reads and events",
+      "actions": "Actions · root changes"
+    },
+    "state": {
+      "running": "Running",
+      "stopped": "Stopped",
+      "absent": "Not installed",
+      "incompatible": "Protocol incompatible",
+      "refused": "Refused",
+      "unknown": "Not read"
+    },
+    "loses": {
+      "serve": "Without it this node gives up eBPF events and the privileged reads behind the memory and kernel checks.",
+      "actions": "Without it this node gives up memory compaction through the helper and the root repairs."
+    },
+    "installHere": "Run this on the control node to install it.",
+    "installJoined": "Re-run the node's join command with --helper to install it.",
+    "outOfDate": "Out of date: not the helper this control plane ships.",
+    "newer": "Newer than the helper this control plane ships.",
+    "installDoctor": "Run the doctor to see whether it can be installed over SSH.",
+    "copyCommand": "Copy the command {command}",
+    "failed": "Could not read the helper: {error}"
   }
 }
