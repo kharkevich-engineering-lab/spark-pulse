@@ -45,7 +45,7 @@ class Service:
 
 
 def _sample(sampler, service, monkeypatch, node_id="n1", at=0.0):
-    monkeypatch.setattr(host_signals.time, "time", lambda: at)
+    monkeypatch.setattr(host_signals, "_now", lambda: at)
     return sampler.sample_node(node_id, object(), lambda _node: service)
 
 
@@ -158,7 +158,7 @@ def test_the_window_trims_the_series(sampler, monkeypatch):
     service = Service([_stats({"oom_kill": 0}, some=1.0) for _ in range(3)])
     for at in (100.0, 200.0, 300.0):
         _sample(sampler, service, monkeypatch, at=at)
-    monkeypatch.setattr(host_signals.time, "time", lambda: 310.0)
+    monkeypatch.setattr(host_signals, "_now", lambda: 310.0)
     assert len(sampler.snapshot("n1", window=60)["series"]) == 1
     assert len(sampler.snapshot("n1", window=3600)["series"]) == 3
 
@@ -218,7 +218,7 @@ def test_an_agent_that_ignores_the_mask_is_named_and_backed_off(sampler, monkeyp
     full.cpu_count = 20
     full.memory.total_bytes = 1
     service = Service([full, _stats({"oom_kill": 0}, some=1.0)])
-    monkeypatch.setattr(host_signals.time, "time", lambda: 1000.0)
+    monkeypatch.setattr(host_signals, "_now", lambda: 1000.0)
 
     assert sampler.sample_node("n1", object(), lambda _n: service) is None
     shown = sampler.snapshot("n1")
@@ -235,10 +235,10 @@ def test_an_agent_that_ignores_the_mask_is_named_and_backed_off(sampler, monkeyp
         ssh_user = ""
 
     monkeypatch.setattr(_tools.node_stats, "_registry_nodes", lambda: [Rec()])
-    monkeypatch.setattr(host_signals.time, "time", lambda: 1030.0)
+    monkeypatch.setattr(host_signals, "_now", lambda: 1030.0)
     sampler.sample_once(services=lambda _n: service)
     assert len(service.includes) == 1
-    monkeypatch.setattr(host_signals.time, "time", lambda: 1061.0)
+    monkeypatch.setattr(host_signals, "_now", lambda: 1061.0)
     sampler.sample_once(services=lambda _n: service)
     assert len(service.includes) == 2
     assert sampler.snapshot("n1")["available"] is True
@@ -279,8 +279,9 @@ def test_a_slow_node_delays_nobody_and_each_node_keeps_its_own_clock(monkeypatch
         assert took < 2.0
         assert len(sampler.snapshot("fast")["series"]) == 1
         slow = sampler.snapshot("slow")
-        assert slow["reason"] == host_signals.REASON_UNREACHABLE
-        assert "within" in slow["detail"] and slow["series"] == []
+        assert slow["reason"] == host_signals.REASON_NO_SAMPLE
+        assert "slow to answer" in slow["detail"] and slow["series"] == []
+        assert slow["reason"] != host_signals.REASON_UNREACHABLE
     finally:
         release.set()
         sampler.stop()
@@ -290,7 +291,7 @@ def test_since_returns_only_newer_readings(sampler, monkeypatch):
     service = Service([_stats({"oom_kill": i}, some=1.0) for i in range(3)])
     for at in (100.0, 105.0, 110.0):
         _sample(sampler, service, monkeypatch, at=at)
-    monkeypatch.setattr(host_signals.time, "time", lambda: 111.0)
+    monkeypatch.setattr(host_signals, "_now", lambda: 111.0)
     shown = sampler.snapshot("n1", window=3600, since=105.0)
     assert [r["t"] for r in shown["series"]] == [110.0]
     assert sampler.snapshot("n1", since=110.0)["series"] == []
@@ -300,7 +301,10 @@ def test_since_returns_only_newer_readings(sampler, monkeypatch):
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
+    # The lifespan must not start the background thread: the tests drive the
+    # sweep themselves, so there is nothing to race.
+    monkeypatch.setattr(host_signals, "start_sampler", lambda: None)
     host_signals.stop_sampler()
     with TestClient(create_app()) as client:
         yield client
@@ -332,3 +336,83 @@ def test_the_route_returns_only_what_is_newer_than_since(client):
     newest = full["series"][-1]["t"]
     after = client.get(f"/api/nodes/{node_id}/signals?since={newest}").json()
     assert after["series"] == [] and after["available"] is True
+
+
+def test_a_bad_record_aborts_nothing_and_freezes_no_node(sampler, monkeypatch):
+    from spark_pulse import tools as _tools
+
+    class Rec:
+        def __init__(self, id_):
+            self.id = id_
+            self.address = id_
+            self.is_control_plane = False
+            self.ssh_user = ""
+
+    service = Service(
+        [_stats({"oom_kill": 0}, some=1.0), _stats({"oom_kill": 0}, some=1.0)]
+    )
+
+    def node_for(rec):
+        if rec.id == "bad":
+            raise RuntimeError("cannot resolve")
+        return rec.id
+
+    monkeypatch.setattr(
+        _tools.node_stats, "_registry_nodes", lambda: [Rec("bad"), Rec("good")]
+    )
+    monkeypatch.setattr(_tools.node_stats, "_node_for", node_for)
+    sampler.sample_once(services=lambda _n: service)
+    assert len(sampler.snapshot("good")["series"]) == 1
+    assert sampler._inflight == set()
+    # And the node is asked again on the next sweep rather than skipped.
+    sampler.sample_once(services=lambda _n: service)
+    assert len(sampler.snapshot("good")["series"]) == 2
+
+
+def test_a_failed_submit_does_not_leave_the_node_marked_in_flight(sampler, monkeypatch):
+    from spark_pulse import tools as _tools
+
+    class Rec:
+        id = "n1"
+        address = "n1"
+        is_control_plane = False
+        ssh_user = ""
+
+    class Broken:
+        def submit(self, *a, **k):
+            raise RuntimeError("pool is shut down")
+
+    monkeypatch.setattr(_tools.node_stats, "_registry_nodes", lambda: [Rec()])
+    monkeypatch.setattr(_tools.node_stats, "_node_for", lambda rec: rec.id)
+    monkeypatch.setattr(sampler, "_pool_for", lambda n: Broken())
+    sampler.sample_once(services=lambda _n: None)
+    assert sampler._inflight == set()
+
+
+def test_neither_file_readable_surfaces_the_agents_own_text(sampler, monkeypatch):
+    stats = pb.NodeStats()
+    stats.unavailable.append("pressure: /proc/pressure/memory is unreadable (gone)")
+    stats.unavailable.append("reclaim: /proc/vmstat is unreadable (gone)")
+    _sample(sampler, Service([stats]), monkeypatch, at=0.0)
+    shown = sampler.snapshot("n1")
+    assert shown["reason"] == host_signals.REASON_NO_DATA
+    assert "/proc/vmstat is unreadable" in shown["detail"]
+    assert "psi=0" not in shown["detail"]
+
+
+def test_a_no_psi_profile_with_an_empty_mask_adds_no_unavailable_line(monkeypatch):
+    import dataclasses
+
+    from spark_pulse.mock import profiles
+    from spark_pulse.mock.docker import MockDockerClient, MockDockerService
+
+    bare = dataclasses.replace(profiles.SPARK, pressure=None)
+    monkeypatch.setattr(profiles, "profile_for", lambda _address: bare)
+    service = MockDockerService(MockDockerClient())
+
+    assert not any(
+        u.startswith("pressure") for u in service.get_node_stats().unavailable
+    )
+    named = service.get_node_stats(["proc_pressure"])
+    assert any(u.startswith("pressure") for u in named.unavailable)
+    assert not named.HasField("pressure")

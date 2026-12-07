@@ -42,6 +42,12 @@ from spark_pulse import tools
 
 logger = logging.getLogger(__name__)
 
+
+def _now() -> float:
+    """The clock, as a module hook so a test moves it without touching ``time``."""
+    return time.time()
+
+
 #: Seconds between samples of every node.
 SAMPLE_INTERVAL_SECONDS = 5.0
 
@@ -56,11 +62,13 @@ REASON_UNREACHABLE = "unreachable"
 REASON_NO_PSI = "no_psi"
 REASON_NO_SAMPLE = "no_sample"
 REASON_AGENT_OLD = "agent_old"
+REASON_NO_DATA = "no_data"
+SLOW_DETAIL = "slow to answer"
 
 #: Nodes asked at once, and how long one answer may take before the sweep
 #: moves on. A slow node never delays the others; its own late answer is still
 #: recorded when it arrives, against its own clock.
-MAX_PARALLEL_NODES = 8
+MAX_PARALLEL_NODES = 32
 CALL_TIMEOUT_SECONDS = 3.0
 
 #: An agent that ignores the field mask is asked once a minute, not every tick.
@@ -75,6 +83,9 @@ REASON_DETAIL: dict[str, str] = {
         "because it was booted with psi=0. The reclaim counters are still read."
     ),
     REASON_NO_SAMPLE: "No sample has been taken from this node yet.",
+    REASON_NO_DATA: (
+        "The node's agent could read neither /proc/pressure/memory nor " "/proc/vmstat."
+    ),
     REASON_AGENT_OLD: (
         "This node's agent is too old to honour the stats mask; update it. "
         "Pressure is not sampled from it until it answers correctly."
@@ -258,9 +269,11 @@ class SignalSampler:
         self._thread: threading.Thread | None = None
         #: When this window began. A restart makes a new sampler, so this is
         #: how the API says the series is not older than the process.
-        self.started_at = time.time()
+        self.started_at = _now()
         self._pool: ThreadPoolExecutor | None = None
         self._inflight: set[str] = set()
+        self._slow: set[str] = set()
+        self._pool_size = 0
         self._backoff: dict[str, float] = {}
 
     # -- lifecycle ------------------------------------------------------------
@@ -311,34 +324,38 @@ class SignalSampler:
         resolve = tools.node_stats._services(services)
         keep: set[str] = set()
         started: dict[Any, str] = {}
-        now = time.time()
-        with self._lock:
-            if self._pool is None:
-                self._pool = ThreadPoolExecutor(
-                    max_workers=MAX_PARALLEL_NODES, thread_name_prefix="host-signals"
-                )
-            pool = self._pool
+        now = _now()
+        pool = self._pool_for(len(records))
         for record in records:
-            node_id = str(getattr(record, "id", "") or "")
-            if not node_id:
-                continue
-            keep.add(node_id)
-            with self._lock:
-                if node_id in self._inflight or self._backoff.get(node_id, 0) > now:
+            try:
+                node_id = str(getattr(record, "id", "") or "")
+                if not node_id:
                     continue
-                self._inflight.add(node_id)
-            node = tools.node_stats._node_for(record)
-            future = pool.submit(self._ask, node_id, node, resolve)
-            started[future] = node_id
+                keep.add(node_id)
+                with self._lock:
+                    if node_id in self._inflight or self._backoff.get(node_id, 0) > now:
+                        continue
+                node = tools.node_stats._node_for(record)
+                # Marked before the submit so the worker's own clean-up cannot
+                # run first and leave the mark behind; undone if there is no
+                # future, so one bad record never freezes a node.
+                with self._lock:
+                    self._inflight.add(node_id)
+                try:
+                    future = pool.submit(self._ask, node_id, node, resolve)
+                except Exception:
+                    with self._lock:
+                        self._inflight.discard(node_id)
+                    raise
+                started[future] = node_id
+            except Exception as exc:  # noqa: BLE001 — one bad record, not the sweep
+                logger.warning("host signals: skipping a node record: %s", exc)
         _done, late = wait(started, timeout=CALL_TIMEOUT_SECONDS)
-        for future in late:
-            self._set_status(
-                started[future],
-                (
-                    REASON_UNREACHABLE,
-                    f"the node did not answer within {CALL_TIMEOUT_SECONDS:g}s",
-                ),
-            )
+        with self._lock:
+            for future in late:
+                # Slow is not unreachable: the last status stands, with a note.
+                if started[future] in self._inflight:
+                    self._slow.add(started[future])
         with self._lock:
             for gone in [k for k in self._rings if k not in keep]:
                 del self._rings[gone]
@@ -346,6 +363,19 @@ class SignalSampler:
                 del self._status[gone]
             for gone in [k for k in self._backoff if k not in keep]:
                 del self._backoff[gone]
+
+    def _pool_for(self, nodes: int) -> ThreadPoolExecutor:
+        """A pool as wide as the fleet (capped), so no node waits behind another."""
+        wanted = max(1, min(MAX_PARALLEL_NODES, nodes))
+        with self._lock:
+            if self._pool is None or wanted > self._pool_size:
+                if self._pool is not None:
+                    self._pool.shutdown(wait=False)
+                self._pool = ThreadPoolExecutor(
+                    max_workers=wanted, thread_name_prefix="host-signals"
+                )
+                self._pool_size = wanted
+            return self._pool
 
     def _ask(self, node_id: str, node: Any, resolve: Any) -> Reading | None:
         try:
@@ -356,6 +386,7 @@ class SignalSampler:
         finally:
             with self._lock:
                 self._inflight.discard(node_id)
+                self._slow.discard(node_id)
 
     def sample_node(self, node_id: str, node: Any, resolve: Any) -> Reading | None:
         try:
@@ -369,16 +400,20 @@ class SignalSampler:
             # answer carries no pressure: that is not psi=0, and not a sample.
             self._set_status(node_id, (REASON_AGENT_OLD, ""))
             with self._lock:
-                self._backoff[node_id] = time.time() + OLD_AGENT_BACKOFF_SECONDS
+                self._backoff[node_id] = _now() + OLD_AGENT_BACKOFF_SECONDS
             return None
         with self._lock:
             self._backoff.pop(node_id, None)
         pressure = _psi_pair(stats)
         counters = {k: int(v) for k, v in stats.vm_counters.items()}
-        self._set_status(node_id, None if pressure is not None else (REASON_NO_PSI, ""))
         if pressure is None and not counters:
+            said = "; ".join(
+                u for u in stats.unavailable if u.startswith(("pressure", "reclaim"))
+            )
+            self._set_status(node_id, (REASON_NO_DATA, said))
             return None
-        return self._ring(node_id).append(time.time(), counters, pressure)
+        self._set_status(node_id, None if pressure is not None else (REASON_NO_PSI, ""))
+        return self._ring(node_id).append(_now(), counters, pressure)
 
     def _ring(self, node_id: str) -> SignalRing:
         with self._lock:
@@ -402,9 +437,10 @@ class SignalSampler:
             ring = self._rings.get(node_id)
             known = node_id in self._status
             status = self._status.get(node_id)
+            slow = node_id in self._slow
         readings = ring.readings() if ring is not None else []
         if window is not None and window > 0:
-            floor = time.time() - window
+            floor = _now() - window
             readings = [r for r in readings if r.t >= floor]
         if since is not None:
             readings = [r for r in readings if r.t > since]
@@ -414,11 +450,14 @@ class SignalSampler:
             available, reason, detail = True, None, None
         else:
             available, reason, detail = False, status[0], status[1] or None
+        detail = detail or REASON_DETAIL.get(reason or "")
+        if slow:
+            detail = f"{detail} ({SLOW_DETAIL})" if detail else SLOW_DETAIL
         return {
             "node_id": node_id,
             "available": available,
             "reason": reason,
-            "detail": REASON_DETAIL.get(reason or "") if not detail else detail,
+            "detail": detail,
             "sample_interval_seconds": self._interval,
             "window_seconds": self._interval * self._ring_size,
             # In memory only: said out loud so the page can.

@@ -612,7 +612,7 @@ class MockDockerService(DockerService):
             some, full = profile.pressure
             stats.pressure.some.CopyFrom(pb.PsiLine(**_psi(some)))
             stats.pressure.full.CopyFrom(pb.PsiLine(**_psi(full)))
-        else:
+        elif "proc_pressure" in include:
             stats.unavailable.append(
                 "pressure: /proc/pressure/memory is unreadable (the kernel may "
                 "be booted with psi=0)"
