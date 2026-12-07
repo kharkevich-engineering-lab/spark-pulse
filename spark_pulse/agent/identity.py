@@ -351,6 +351,19 @@ class CertificateAuthority:
 
         directory.mkdir(parents=True, exist_ok=True)
         os.chmod(directory, 0o700)
+        authority = cls.create()
+        key, cert = authority._key, authority._cert
+        # The key is written first and 0600 from the moment it exists: a
+        # world-readable window, however short, is the whole compromise.
+        fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(_key_pem(key))
+        cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        return cls(key, cert)
+
+    @classmethod
+    def create(cls) -> CertificateAuthority:
+        """A new authority, held in memory only. Persisting it is the store's job."""
         key = generate_key()
         now = _now()
         subject = x509.Name(
@@ -381,13 +394,27 @@ class CertificateAuthority:
             )
             .sign(key, hashes.SHA256())
         )
-        # The key is written first and 0600 from the moment it exists: a
-        # world-readable window, however short, is the whole compromise.
-        fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(_key_pem(key))
-        cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
         return cls(key, cert)
+
+    @classmethod
+    def from_pem(cls, key_pem: bytes, cert_pem: bytes) -> CertificateAuthority:
+        """Rebuild an authority from its two PEMs, checking they belong together."""
+        key = serialization.load_pem_private_key(key_pem, None)
+        cert = x509.load_pem_x509_certificate(cert_pem)
+        public = lambda k: k.public_bytes(  # noqa: E731
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+        if public(key.public_key()) != public(cert.public_key()):  # type: ignore[union-attr]
+            raise ValueError("the CA key does not match the CA certificate")
+        return cls(key, cert)  # type: ignore[arg-type]
+
+    def private_key_pem(self) -> bytes:
+        """The CA key as PEM, for a store that seals it. Never log or send it."""
+        return _key_pem(self._key)
+
+    #: Called with ``(issued, node_id)`` for every node certificate signed, so a
+    #: store can keep the issuance record beside the CA (#283).
+    recorder = None
 
     # ── The bundle ───────────────────────────────────────────────────────
 
@@ -467,12 +494,15 @@ class CertificateAuthority:
         cannot stand up something the other agents will talk to.
         """
         csr = x509.load_pem_x509_csr(csr_pem)
-        return self._sign(
+        issued = self._sign(
             csr,
             node_spiffe_id(node_id),
             lifetime_days or NODE_CERT_LIFETIME_DAYS,
             server=False,
         )
+        if self.recorder is not None:
+            self.recorder(issued, node_id)
+        return issued
 
     def issue_server_certificate(
         self,

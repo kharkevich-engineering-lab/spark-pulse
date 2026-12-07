@@ -46,7 +46,9 @@ use spark_pulse_agent::{enroll, executor, identity, session};
     version = spark_pulse_agent::facts::AGENT_VERSION
 )]
 struct Args {
-    /// The control plane's session listener (mTLS).
+    /// The control plane's session listener (mTLS). A comma-separated list
+    /// names every control plane the agent may dial; it keeps the list in its
+    /// identity and learns more from the server.
     #[arg(
         long,
         value_name = "HOST:PORT",
@@ -54,7 +56,8 @@ struct Args {
     )]
     control: Option<String>,
 
-    /// The control plane's enrolment listener; required to enrol.
+    /// The control plane's enrolment listener; required to enrol. A
+    /// comma-separated list is tried in order, a standby being skipped.
     #[arg(long, value_name = "HOST:PORT", default_value = "")]
     enroll_target: String,
 

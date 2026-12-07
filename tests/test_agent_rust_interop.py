@@ -1391,3 +1391,135 @@ async def test_enrolment_records_the_cluster_as_confirmed(
     meta = json.loads((tmp_path / "identity" / "identity.json").read_text())
     assert meta["cluster_id"] == agent_server.hub.cluster_id
     assert meta["cluster_confirmed"] is True
+
+
+# ── A list of control endpoints (#281) ──────────────────────────────────────
+
+
+async def _second_control_plane(server, tmp_path, leader_check=None):
+    """Another control plane under the same CA and ledger, on its own ports."""
+    from spark_pulse.agent.hub import AgentHub
+    from spark_pulse.agent.server import ControlPlaneServer
+
+    second = ControlPlaneServer(
+        ca=server.ca,
+        ledger=server.ledger,
+        directory=tmp_path / "second",
+        host="127.0.0.1",
+        session_port=0,
+        enrollment_port=0,
+        hub=AgentHub(cluster_id=server.ca.cluster_id, epoch=3),
+        leader_check=leader_check,
+    )
+    await second.start()
+    return second
+
+
+async def _wait_for(predicate, seconds: float = 15.0):
+    for _ in range(int(seconds / 0.05)):
+        if predicate():
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+async def _endpoints_on_disk(directory, wanted: str):
+    """The identity's list once it holds ``wanted``: written after the Welcome."""
+    meta: dict = {}
+    for _ in range(300):
+        meta = json.loads((directory / "identity.json").read_text())
+        if wanted in meta.get("control_endpoints", []):
+            break
+        await asyncio.sleep(0.05)
+    return meta.get("control_endpoints", [])
+
+
+async def _run_listed(rust_agent, control: str, directory):
+    return await asyncio.create_subprocess_exec(
+        str(rust_agent),
+        "--control",
+        control,
+        "--dir",
+        str(directory),
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+        env={**os.environ, "SPARK_PULSE_AGENT_RECONNECT_MAX_MS": "300"},
+    )
+
+
+async def test_an_agent_skips_a_dead_endpoint_and_keeps_the_list(
+    rust_agent, agent_server, tmp_path
+):
+    enrolled = await enroll_with_rust(rust_agent, agent_server, tmp_path)
+    assert enrolled.returncode == 0, enrolled.stderr
+    node_id = enrolled.stdout.strip()
+    directory = tmp_path / "identity"
+    live = agent_server.session_target()
+
+    process = await _run_listed(rust_agent, f"127.0.0.1:1,{live}", directory)
+    try:
+        assert await _wait_for(lambda: agent_server.hub.is_connected(node_id))
+        # Persisted once a Welcome from it succeeded, in the identity file.
+        assert live in await _endpoints_on_disk(directory, live)
+    finally:
+        process.terminate()
+        await process.wait()
+
+    # The list survives a restart that names only the live one.
+    process = await _run_listed(rust_agent, live, directory)
+    try:
+        assert await _wait_for(lambda: agent_server.hub.is_connected(node_id))
+        assert (await _endpoints_on_disk(directory, live))[0] == "127.0.0.1:1"
+    finally:
+        process.terminate()
+        await process.wait()
+
+
+async def test_an_agent_reconnects_to_another_endpoint_in_its_list(
+    rust_agent, agent_server, tmp_path
+):
+    """Kill the control plane it was talking to and start it elsewhere."""
+    second = await _second_control_plane(agent_server, tmp_path)
+    enrolled = await enroll_with_rust(rust_agent, agent_server, tmp_path)
+    assert enrolled.returncode == 0, enrolled.stderr
+    node_id = enrolled.stdout.strip()
+    control = f"{agent_server.session_target()},{second.session_target()}"
+    process = await _run_listed(rust_agent, control, tmp_path / "identity")
+    try:
+        assert await _wait_for(lambda: agent_server.hub.is_connected(node_id))
+        await agent_server.stop(grace=0)
+        assert await _wait_for(lambda: second.hub.is_connected(node_id))
+    finally:
+        process.terminate()
+        await process.wait()
+        await second.stop(grace=0)
+
+
+async def test_an_agent_follows_a_not_leader_hint_and_lists_only_what_welcomed(
+    rust_agent, agent_server, tmp_path
+):
+    from spark_pulse.agent.leadership import NotLeaderInfo
+
+    standby = await _second_control_plane(
+        agent_server,
+        tmp_path,
+        leader_check=lambda: NotLeaderInfo(
+            leader=agent_server.session_target(), term=1
+        ),
+    )
+    enrolled = await enroll_with_rust(rust_agent, agent_server, tmp_path)
+    assert enrolled.returncode == 0, enrolled.stderr
+    node_id = enrolled.stdout.strip()
+    directory = tmp_path / "identity"
+    process = await _run_listed(rust_agent, standby.session_target(), directory)
+    try:
+        assert await _wait_for(lambda: agent_server.hub.is_connected(node_id))
+        assert not standby.hub.is_connected(node_id)
+        # The leader came from the hint and was listed only once it had
+        # welcomed the node.
+        leader = agent_server.session_target()
+        assert leader in await _endpoints_on_disk(directory, leader)
+    finally:
+        process.terminate()
+        await process.wait()
+        await standby.stop(grace=0)

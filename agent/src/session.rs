@@ -28,6 +28,7 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity as TlsIdentity};
 
+use crate::endpoints::{self, EndpointBook, Hint};
 use crate::executor::{CommandContext, Executor, ProgressSink};
 use crate::identity::AgentIdentity;
 use crate::proto::agent_message::Body as AgentBody;
@@ -81,6 +82,25 @@ impl std::fmt::Display for ClusterRefused {
 }
 
 impl std::error::Error for ClusterRefused {}
+
+/// The control plane that answered is not the leader. Carries the hint; the
+/// dial loop decides what to do with it (`EndpointBook::hint`).
+#[derive(Debug)]
+pub struct NotLeaderRefused {
+    pub hint: Hint,
+}
+
+impl std::fmt::Display for NotLeaderRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "not the leader (leader {:?}, term {})",
+            self.hint.leader, self.hint.term
+        )
+    }
+}
+
+impl std::error::Error for NotLeaderRefused {}
 
 fn is_epoch_refusal(status: &tonic::Status) -> bool {
     status.code() == tonic::Code::FailedPrecondition && status.message().contains("epoch")
@@ -147,7 +167,8 @@ pub struct Agent {
     /// the whole current state (cluster fields and renewed key and certificate
     /// together) and none can overwrite another's.
     identity: Arc<Mutex<AgentIdentity>>,
-    target: String,
+    /// Where to dial, and in what order (#281).
+    endpoints: Mutex<EndpointBook>,
     executor: Arc<Executor>,
     heartbeat_interval: Duration,
     running: Arc<Mutex<HashMap<String, CancelFlag>>>,
@@ -155,11 +176,17 @@ pub struct Agent {
 }
 
 impl Agent {
-    pub fn new(identity: AgentIdentity, target: String, executor: Arc<Executor>) -> Self {
+    /// `control` is `--control`: one address or a comma-separated list. It is
+    /// merged with the list the identity already holds.
+    pub fn new(identity: AgentIdentity, control: String, executor: Arc<Executor>) -> Self {
+        let book = EndpointBook::new(
+            &identity.meta.control_endpoints,
+            endpoints::parse_list(&control),
+        );
         Self {
             node_id: identity.meta.node_id.clone(),
+            endpoints: Mutex::new(book),
             identity: Arc::new(Mutex::new(identity)),
-            target,
             executor,
             heartbeat_interval: HEARTBEAT_INTERVAL,
             running: Arc::new(Mutex::new(HashMap::new())),
@@ -184,13 +211,32 @@ impl Agent {
             if *stop.borrow() {
                 return;
             }
-            match self.run_once(&mut stop).await {
+            let target = lock(&self.endpoints).attempt();
+            match self.run_once(&target, &mut stop).await {
                 Ok(()) => {
                     tracing::info!("session ended cleanly");
                     delay = min;
                 }
                 Err(error) => {
-                    tracing::warn!(target = %self.target, "session ended: {error:#}");
+                    tracing::warn!(target = %target, "session ended: {error:#}");
+                    if let Some(refused) = error.downcast_ref::<NotLeaderRefused>() {
+                        // A standby: go where it points, promptly, and keep
+                        // the backoff where it was. An old hint is dropped
+                        // and the next endpoint is tried instead.
+                        let held = self.executor.epoch();
+                        let mut book = lock(&self.endpoints);
+                        if !book.hint(&refused.hint, &target, held) {
+                            tracing::warn!(
+                                hint_term = refused.hint.term,
+                                held_term = held,
+                                "dropping a leader hint older than the term this node holds"
+                            );
+                            book.failed();
+                        }
+                        delay = min;
+                    } else {
+                        lock(&self.endpoints).failed();
+                    }
                     if error.downcast_ref::<EpochRefused>().is_some()
                         || error.downcast_ref::<ClusterRefused>().is_some()
                     {
@@ -222,7 +268,7 @@ impl Agent {
     /// certificate take effect: renewal writes the new one to disk and the
     /// next dial picks it up. The window is weeks wide, so that is never
     /// urgent.
-    async fn connect(&self) -> Result<Channel> {
+    async fn connect(&self, target: &str) -> Result<Channel> {
         let (bundle, certificate, key) = {
             let identity = lock(&self.identity);
             (
@@ -234,8 +280,8 @@ impl Agent {
         let tls = ClientTlsConfig::new()
             .ca_certificate(Certificate::from_pem(&bundle))
             .identity(TlsIdentity::from_pem(&certificate, &key));
-        Channel::from_shared(format!("https://{}", self.target))
-            .with_context(|| format!("{} is not a usable target", self.target))?
+        Channel::from_shared(format!("https://{target}"))
+            .with_context(|| format!("{target} is not a usable target"))?
             .tls_config(tls)
             .context("configuring mTLS for the session")?
             .connect_timeout(Duration::from_secs(10))
@@ -251,12 +297,16 @@ impl Agent {
             .keep_alive_while_idle(true)
             .connect()
             .await
-            .with_context(|| format!("dialling {}", self.target))
+            .with_context(|| format!("dialling {target}"))
     }
 
     /// Hold exactly one session, and return when it ends.
-    async fn run_once(&self, stop: &mut tokio::sync::watch::Receiver<bool>) -> Result<()> {
-        let channel = self.connect().await?;
+    async fn run_once(
+        &self,
+        target: &str,
+        stop: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Result<()> {
+        let channel = self.connect(target).await?;
         let (outbox, rx) = mpsc::channel::<AgentMessage>(OUTBOX_DEPTH);
 
         // A `--reset-epoch` run against this agent's directory takes effect
@@ -295,7 +345,7 @@ impl Agent {
         ));
         let renew = tokio::spawn(renewal_loop(channel, self.renewal_state()));
 
-        let result = self.read_loop(&mut inbound, &outbox, stop).await;
+        let result = self.read_loop(target, &mut inbound, &outbox, stop).await;
 
         // Everything in flight is abandoned deliberately. A command whose
         // result cannot be delivered must not be reported as anything.
@@ -379,6 +429,7 @@ impl Agent {
 
     async fn read_loop(
         &self,
+        target: &str,
         inbound: &mut tonic::Streaming<crate::proto::ControlMessage>,
         outbox: &mpsc::Sender<AgentMessage>,
         stop: &mut tokio::sync::watch::Receiver<bool>,
@@ -405,6 +456,7 @@ impl Agent {
                 Some(ControlBody::Welcome(welcome)) => {
                     self.take_welcome(&welcome.cluster_id, welcome.epoch)
                         .await?;
+                    self.take_endpoints(target, &welcome.endpoints).await;
                     tracing::info!(
                         cluster = %welcome.cluster_id,
                         epoch = welcome.epoch,
@@ -419,8 +471,44 @@ impl Agent {
                 Some(ControlBody::Cancel(cancel)) => {
                     apply_cancel(&self.executor, &self.running, &cancel);
                 }
+                Some(ControlBody::NotLeader(hint)) => {
+                    return Err(NotLeaderRefused {
+                        hint: Hint {
+                            leader: hint.leader,
+                            endpoints: hint.endpoints,
+                            term: hint.term,
+                        },
+                    }
+                    .into());
+                }
                 None => {}
             }
+        }
+    }
+
+    /// A `Welcome` came over mTLS from `target`: it is the leader, so it is
+    /// the last good endpoint, and it and the endpoints it lists join the
+    /// list — the only way an address is ever persisted besides `--control`.
+    /// Written only when the list differs from what the identity holds.
+    async fn take_endpoints(&self, target: &str, advertised: &[String]) {
+        let list = {
+            let mut book = lock(&self.endpoints);
+            book.welcomed(target, advertised);
+            book.list().to_vec()
+        };
+        {
+            let mut identity = lock(&self.identity);
+            if identity.meta.control_endpoints == list {
+                return;
+            }
+            identity.meta.control_endpoints = list;
+        }
+        let shared = Arc::clone(&self.identity);
+        match tokio::task::spawn_blocking(move || lock(&shared).save()).await {
+            Ok(Ok(())) => {}
+            // Not fatal: the next Welcome writes it again.
+            Ok(Err(error)) => tracing::warn!("recording the control endpoints: {error:#}"),
+            Err(error) => tracing::warn!("recording the control endpoints did not finish: {error}"),
         }
     }
 
@@ -874,6 +962,52 @@ mod tests {
             0,
             "a refused cluster raises no mark"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[tokio::test]
+    async fn the_list_is_written_only_after_a_welcome_and_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("sp-endpoints-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let executor = Arc::new(Executor::connect().await);
+        let agent = Agent::new(test_identity(&dir), "a:1,b:1".into(), executor);
+
+        // Nothing is persisted by dialling, nor by a hint.
+        let hint = Hint {
+            leader: "leader:1".into(),
+            ..Default::default()
+        };
+        assert!(lock(&agent.endpoints).hint(&hint, "a:1", 0));
+        assert_eq!(
+            lock(&agent.identity).meta.control_endpoints,
+            Vec::<String>::new()
+        );
+
+        // A Welcome from the hinted address lists it, with what it advertised.
+        agent.take_endpoints("leader:1", &["c:1".to_string()]).await;
+        let on_disk = AgentIdentity::load(&dir).unwrap().unwrap();
+        assert_eq!(
+            on_disk.meta.control_endpoints,
+            vec!["a:1", "b:1", "leader:1", "c:1"]
+        );
+
+        // A restart naming one target keeps the whole list, last good first
+        // being a matter of the new process's first Welcome.
+        let executor = Arc::new(Executor::connect().await);
+        let again = Agent::new(on_disk, "a:1".into(), executor);
+        assert_eq!(
+            lock(&again.endpoints).order(),
+            vec!["a:1", "b:1", "leader:1", "c:1"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_single_endpoint_install_dials_that_endpoint() {
+        let dir = std::env::temp_dir().join(format!("sp-single-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let executor = Arc::new(Executor::connect().await);
+        let agent = Agent::new(test_identity(&dir), "only:8110".into(), executor);
+        assert_eq!(lock(&agent.endpoints).attempt(), "only:8110");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -45,6 +45,77 @@ pub struct Enrolment<'a> {
     pub docker_version: String,
 }
 
+/// Why one enrolment target did not issue.
+enum Attempt {
+    /// Try the next target: unreachable, or a standby control plane.
+    Skip(anyhow::Error),
+    /// The control plane answered and said no. Final.
+    Refused(anyhow::Error),
+}
+
+/// One enrolment attempt against one target.
+async fn enroll_at(
+    target: &str,
+    request: &Enrolment<'_>,
+    csr_pem: &str,
+) -> Result<crate::proto::Identity, Attempt> {
+    tracing::debug!(target = %target, "dialling the enrolment listener");
+    let tls =
+        ClientTlsConfig::new().ca_certificate(Certificate::from_pem(request.trust_bundle_pem));
+    let channel = Channel::from_shared(format!("https://{target}"))
+        .with_context(|| format!("{target} is not a usable target"))
+        .and_then(|endpoint| {
+            endpoint
+                .tls_config(tls)
+                .context("configuring TLS for enrolment")
+        })
+        .map_err(Attempt::Skip)?
+        // A deadline, because the alternative is an install that appears to
+        // work and never returns. The installer is watching this process; a
+        // named failure after ten seconds is worth far more than a hang.
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
+        .connect()
+        .await
+        .with_context(|| format!("connecting to the enrolment listener at {target}"))
+        .map_err(Attempt::Skip)?;
+    tracing::debug!("connected; sending the enrolment request");
+
+    EnrollmentClient::new(channel)
+        .max_decoding_message_size(crate::session::MAX_MESSAGE_BYTES)
+        .max_encoding_message_size(crate::session::MAX_MESSAGE_BYTES)
+        .enroll(EnrollRequest {
+            token: request.token.to_string(),
+            csr_pem: csr_pem.as_bytes().to_vec(),
+            requested_name: request.requested_name.to_string(),
+            facts: Some(facts::collect(
+                request.docker_version.clone(),
+                facts::ContainerRuntime::default(),
+            )),
+        })
+        .await
+        .map(|response| response.into_inner())
+        .map_err(|status| {
+            if is_not_leader(&status) {
+                return Attempt::Skip(anyhow::anyhow!(
+                    "{target} is not the leader; trying the next enrolment target"
+                ));
+            }
+            // A refused token is the common case and its message is written for
+            // an operator ("already used", "expired 42s ago"), so it is carried
+            // through rather than replaced with a transport-shaped one.
+            Attempt::Refused(anyhow::anyhow!(
+                "enrolment was refused: {}",
+                status.message()
+            ))
+        })
+}
+
+/// A standby control plane's refusal (`FAILED_PRECONDITION`, "not the leader").
+fn is_not_leader(status: &tonic::Status) -> bool {
+    status.code() == tonic::Code::FailedPrecondition && status.message() == "not the leader"
+}
+
 /// Enrol, write the identity out, and return it.
 pub async fn enroll(request: Enrolment<'_>) -> Result<AgentIdentity> {
     if !request.trust_bundle_pin.is_empty() {
@@ -63,43 +134,33 @@ pub async fn enroll(request: Enrolment<'_>) -> Result<AgentIdentity> {
     identity::clear_epoch(request.directory).context("clearing the old epoch")?;
 
     let pair = identity::build_csr(identity::CSR_COMMON_NAME)?;
-    tracing::debug!(target = %request.target, "dialling the enrolment listener");
-    let tls =
-        ClientTlsConfig::new().ca_certificate(Certificate::from_pem(request.trust_bundle_pem));
-    let channel = Channel::from_shared(format!("https://{}", request.target))
-        .with_context(|| format!("{} is not a usable target", request.target))?
-        .tls_config(tls)
-        .context("configuring TLS for enrolment")?
-        // A deadline, because the alternative is an install that appears to
-        // work and never returns. The installer is watching this process; a
-        // named failure after ten seconds is worth far more than a hang.
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
-        .connect()
-        .await
-        .with_context(|| format!("connecting to the enrolment listener at {}", request.target))?;
-    tracing::debug!("connected; sending the enrolment request");
-
-    let issued = EnrollmentClient::new(channel)
-        .max_decoding_message_size(crate::session::MAX_MESSAGE_BYTES)
-        .max_encoding_message_size(crate::session::MAX_MESSAGE_BYTES)
-        .enroll(EnrollRequest {
-            token: request.token.to_string(),
-            csr_pem: pair.csr_pem.clone().into_bytes(),
-            requested_name: request.requested_name.to_string(),
-            facts: Some(facts::collect(
-                request.docker_version,
-                facts::ContainerRuntime::default(),
-            )),
-        })
-        .await
-        .map_err(|status| {
-            // A refused token is the common case and its message is written for
-            // an operator ("already used", "expired 42s ago"), so it is carried
-            // through rather than replaced with a transport-shaped one.
-            anyhow::anyhow!("enrolment was refused: {}", status.message())
-        })?
-        .into_inner();
+    let targets = crate::endpoints::parse_list(request.target);
+    let targets = if targets.is_empty() {
+        vec![request.target.to_string()]
+    } else {
+        targets
+    };
+    let mut last: Option<anyhow::Error> = None;
+    let mut issued = None;
+    for target in &targets {
+        match enroll_at(target, &request, &pair.csr_pem).await {
+            Ok(identity) => {
+                issued = Some(identity);
+                break;
+            }
+            // A standby, or an address that does not answer: the token is
+            // unspent, so the next endpoint may take it. A refused token is
+            // final and ends the loop.
+            Err(Attempt::Skip(error)) => {
+                tracing::warn!(target = %target, "{error:#}");
+                last = Some(error);
+            }
+            Err(Attempt::Refused(error)) => return Err(error),
+        }
+    }
+    let Some(issued) = issued else {
+        return Err(last.unwrap_or_else(|| anyhow::anyhow!("no enrolment target was given")));
+    };
 
     // Recomputed from the bundle we were handed, never taken from the field
     // beside it. `trust_bundle_spki` is the server's *claim* about its own
@@ -144,6 +205,7 @@ pub async fn enroll(request: Enrolment<'_>) -> Result<AgentIdentity> {
             epoch: issued.epoch,
             not_before: issued.not_before_unix as f64,
             not_after: issued.not_after_unix as f64,
+            control_endpoints: Vec::new(),
         },
         key_pem: pair.key_pem.into_bytes(),
         certificate_pem: issued.certificate_pem,

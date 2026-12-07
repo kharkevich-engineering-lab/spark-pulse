@@ -1,0 +1,198 @@
+"""What it means to run as one of several control planes (#283).
+
+**HA mode** is one predicate, :func:`ha_mode`: the database is PostgreSQL *and*
+a cluster key is configured. Everything that only exists for replicas (the
+shared CA, #284's lease, #292's sealed settings) reads it, so a colocated
+install (SQLite, no key) never changes behaviour and creates no rows.
+
+**The cluster key** is 32 random bytes in a file named by
+``SPARK_PULSE_CLUSTER_KEY_FILE`` (``spark-pulse cluster key generate`` writes
+one, 0600). It is given to every replica and is never in the database, so a
+database dump alone cannot sign or unseal anything. Nothing uses the raw key:
+every purpose gets its own HKDF-SHA256 subkey from :func:`subkey`, with a fixed
+``info`` label, so a key recovered for one purpose (a proxy MAC, say) opens
+none of the others.
+
+Real-only, like every module that touches files or the database: it appears in
+neither tools ``__init__``.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import os
+import secrets
+from pathlib import Path
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+from spark_pulse import db
+
+__all__ = [
+    "CLUSTER_KEY_FILE_ENV",
+    "KEY_BYTES",
+    "PURPOSES",
+    "ClusterKeyError",
+    "ClusterKeyMissing",
+    "SealError",
+    "ha_mode",
+    "key_configured",
+    "key_file",
+    "cluster_key",
+    "generate_key_file",
+    "subkey",
+    "seal",
+    "unseal",
+]
+
+CLUSTER_KEY_FILE_ENV = "SPARK_PULSE_CLUSTER_KEY_FILE"
+KEY_BYTES = 32
+NONCE_BYTES = 12
+
+#: What a subkey may be derived for. A purpose not named here is refused, so a
+#: typo cannot quietly mint a key nothing else will ever derive again.
+PURPOSES = (
+    "ca-seal",  # #283: the CA key and issued-certificate metadata
+    "proxy-mac",  # #285: the replica-to-replica header
+    "confirmation",  # #316
+    "config-secrets",  # #292
+    "ssh-seal",  # #310
+)
+
+_INFO_PREFIX = b"spark-pulse/cluster-key/v1/"
+_SEAL_VERSION = "c1"
+
+
+class ClusterKeyError(RuntimeError):
+    """The cluster key is unusable: unreadable, malformed or the wrong one."""
+
+
+class ClusterKeyMissing(ClusterKeyError):
+    """No cluster key is configured where one is required."""
+
+
+class SealError(ClusterKeyError):
+    """A sealed value did not authenticate: wrong key, or it was altered."""
+
+
+def key_file() -> Path | None:
+    raw = os.environ.get(CLUSTER_KEY_FILE_ENV, "").strip()
+    return Path(raw).expanduser() if raw else None
+
+
+def key_configured() -> bool:
+    return key_file() is not None
+
+
+def ha_mode() -> bool:
+    """PostgreSQL and a cluster key: the one switch for replica behaviour."""
+    if not key_configured():
+        return False
+    return db.database_url().lower().startswith(("postgresql", "postgres"))
+
+
+def cluster_key() -> bytes:
+    """The 32 raw key bytes, read from the configured file every time.
+
+    Not cached: a supervisor that re-execs with a rotated file, and the tests,
+    both change it, and the read costs nothing against what it guards.
+    """
+    path = key_file()
+    if path is None:
+        raise ClusterKeyMissing(
+            f"{CLUSTER_KEY_FILE_ENV} is not set. Generate a key with "
+            "`spark-pulse cluster key generate` and give the same file to "
+            "every control plane."
+        )
+    try:
+        text = path.read_text().strip()
+    except OSError as exc:
+        raise ClusterKeyError(f"cannot read the cluster key {path}: {exc}") from exc
+    try:
+        key = base64.b64decode(text, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ClusterKeyError(f"{path} is not base64 ({exc})") from exc
+    if len(key) != KEY_BYTES:
+        raise ClusterKeyError(
+            f"{path} decodes to {len(key)} bytes; the cluster key is {KEY_BYTES}"
+        )
+    return key
+
+
+def generate_key_file(path: Path | str, *, force: bool = False) -> Path:
+    """Write a fresh key to ``path``, 0600 from creation. Never overwrites."""
+    path = Path(path).expanduser()
+    if path.exists() and not force:
+        raise FileExistsError(
+            f"{path} exists; replacing the cluster key makes every sealed row "
+            "unreadable. Pass --force only if that is what you want."
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(base64.b64encode(secrets.token_bytes(KEY_BYTES)) + b"\n")
+    os.chmod(path, 0o600)
+    return path
+
+
+def subkey(purpose: str, *, key: bytes | None = None) -> bytes:
+    """A 32-byte subkey for ``purpose``: HKDF-SHA256, a fixed ``info`` label."""
+    if purpose not in PURPOSES:
+        raise ValueError(f"unknown cluster-key purpose {purpose!r}; one of {PURPOSES}")
+    return HKDF(
+        algorithm=hashes.SHA256(),
+        length=KEY_BYTES,
+        salt=None,
+        info=_INFO_PREFIX + purpose.encode(),
+    ).derive(key if key is not None else cluster_key())
+
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
+
+
+def _unb64(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def _ad(purpose: str, aad: bytes) -> bytes:
+    return purpose.encode() + b"\0" + aad
+
+
+def seal(
+    purpose: str, plaintext: bytes, aad: bytes = b"", *, key: bytes | None = None
+) -> str:
+    """AES-256-GCM under ``subkey(purpose)``. ``aad`` binds the value to its row.
+
+    The stored form is ``c1.<nonce>.<ciphertext+tag>``. The purpose and ``aad``
+    are authenticated, so a sealed value copied onto another row, or another
+    purpose, fails instead of decrypting.
+    """
+    nonce = os.urandom(NONCE_BYTES)
+    ct = AESGCM(subkey(purpose, key=key)).encrypt(nonce, plaintext, _ad(purpose, aad))
+    return ".".join((_SEAL_VERSION, _b64(nonce), _b64(ct)))
+
+
+def unseal(
+    purpose: str, sealed: str, aad: bytes = b"", *, key: bytes | None = None
+) -> bytes:
+    parts = sealed.split(".")
+    if len(parts) != 3 or parts[0] != _SEAL_VERSION:
+        raise SealError("not a sealed value this build understands")
+    try:
+        nonce, ct = _unb64(parts[1]), _unb64(parts[2])
+    except (binascii.Error, ValueError) as exc:
+        raise SealError("the sealed value is corrupt") from exc
+    if len(nonce) != NONCE_BYTES:
+        raise SealError("the sealed value is corrupt (nonce length)")
+    try:
+        return AESGCM(subkey(purpose, key=key)).decrypt(nonce, ct, _ad(purpose, aad))
+    except InvalidTag as exc:
+        raise SealError(
+            "a sealed value failed authentication: this is not the cluster key "
+            "it was sealed with, or the row was altered"
+        ) from exc

@@ -34,7 +34,9 @@ from spark_pulse.agent import agent_pb2_grpc as pb_grpc
 from spark_pulse.agent import identity as ident
 from spark_pulse.agent import keepalive
 from spark_pulse.agent.enrollment import EnrollmentLedger
+from spark_pulse.agent import ca_store
 from spark_pulse.agent.hub import AgentHub
+from spark_pulse.agent.leadership import EndpointsSource, LeaderCheck
 from spark_pulse.agent.servicer import EnrollmentServicer, NodeSessionServicer
 
 logger = logging.getLogger(__name__)
@@ -68,9 +70,16 @@ class ControlPlaneServer:
         enrollment_port: int = DEFAULT_ENROLLMENT_PORT,
         dns_names: list[str] | None = None,
         ip_addresses: list[str] | None = None,
+        endpoints: EndpointsSource | None = None,
+        leader_check: LeaderCheck | None = None,
     ):
         self.directory = Path(directory)
-        self.ca = ca or ident.CertificateAuthority.load_or_create(self.directory / "ca")
+        self.ca = ca or ca_store.store_for(self.directory / "ca").load_or_create()
+        #: Every replica's agent address, sent in ``Welcome.endpoints`` (#281).
+        self.endpoints = endpoints
+        #: None unless a lease says this process may be a standby (#284):
+        #: until then no ``NotLeader`` is ever sent.
+        self.leader_check = leader_check
         self.ledger = ledger or EnrollmentLedger(self.directory / "enrollment.json")
         # The hub is built by the caller: constructing one reads and advances
         # the persisted term, which is blocking I/O, so a caller on the event
@@ -142,7 +151,13 @@ class ControlPlaneServer:
             return
         server = grpc.aio.server(options=keepalive.server_options())
         pb_grpc.add_NodeSessionServicer_to_server(
-            NodeSessionServicer(self.ledger, self.hub), server
+            NodeSessionServicer(
+                self.ledger,
+                self.hub,
+                leader_check=self.leader_check,
+                endpoints=lambda: self.endpoints() if self.endpoints else [],
+            ),
+            server,
         )
         # The Enrollment service is on *both* listeners, and each half only
         # works on one of them. §3.2 requires renewal over the already
@@ -153,7 +168,8 @@ class ControlPlaneServer:
         # certificate has an identity, and minting a second one is the k0s
         # failure the plan calls out by name.
         pb_grpc.add_EnrollmentServicer_to_server(
-            EnrollmentServicer(self.ca, self.ledger, self.hub), server
+            EnrollmentServicer(self.ca, self.ledger, self.hub, self.leader_check),
+            server,
         )
         self._session_port = server.add_secure_port(
             f"{self.host}:{self._session_port}", self._session_credentials()
@@ -167,7 +183,8 @@ class ControlPlaneServer:
             return
         server = grpc.aio.server(options=keepalive.server_options())
         pb_grpc.add_EnrollmentServicer_to_server(
-            EnrollmentServicer(self.ca, self.ledger, self.hub), server
+            EnrollmentServicer(self.ca, self.ledger, self.hub, self.leader_check),
+            server,
         )
         self._enrollment_port = server.add_secure_port(
             f"{self.host}:{self._enrollment_port}", self._enrollment_credentials()

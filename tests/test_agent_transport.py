@@ -865,3 +865,151 @@ async def test_a_damaged_term_disables_the_agent_layer_but_the_app_starts(
         body = client.get("/api/config").json()
     assert body["agent_layer"]["available"] is False
     assert "control.term" in body["agent_layer"]["error"]
+
+
+# ── Several control planes (#281) ───────────────────────────────────────────
+
+
+async def _standby(agent_server, tmp_path, leader_check):
+    """A second control plane on the same CA and ledger, answering as a standby."""
+    from spark_pulse.agent.hub import AgentHub
+    from spark_pulse.agent.server import ControlPlaneServer
+
+    server = ControlPlaneServer(
+        ca=agent_server.ca,
+        ledger=agent_server.ledger,
+        directory=tmp_path / "standby",
+        host="127.0.0.1",
+        session_port=0,
+        enrollment_port=0,
+        hub=AgentHub(cluster_id=agent_server.ca.cluster_id, epoch=3),
+        leader_check=leader_check,
+    )
+    await server.start()
+    return server
+
+
+async def test_the_welcome_carries_every_replicas_address(agent_server, join_agent):
+    agent_server.endpoints = lambda: ["a:8110", "b:8110"]
+    node = await join_agent("spark-a")
+    assert list(node.welcome.endpoints) == ["a:8110", "b:8110"]
+
+
+async def test_a_single_control_plane_sends_no_not_leader(agent_node):
+    assert agent_node.hints == []
+    assert list(agent_node.welcome.endpoints) == []
+
+
+async def test_a_standby_answers_the_session_with_not_leader_and_the_term(
+    agent_server, join_agent, tmp_path
+):
+    from spark_pulse.agent.leadership import NotLeaderInfo
+
+    node = await join_agent("spark-a", connect=False)
+    info = NotLeaderInfo(leader="", endpoints=("x:1",), term=7)
+    standby = await _standby(agent_server, tmp_path, lambda: info)
+    try:
+        node.endpoints = [standby.session_target()]
+        node.target = node.endpoints[0]
+        with pytest.raises(agent_stub.NotLeaderError) as caught:
+            await node.connect()
+        hint = caught.value.hint
+        assert hint.leader == ""
+        assert list(hint.endpoints) == ["x:1"]
+        assert hint.term == 7
+        assert standby.hub.liveness(node.node_id) is not Liveness.HEALTHY
+    finally:
+        await standby.stop(grace=0)
+
+
+async def test_a_node_dials_the_hinted_leader_after_a_standby(
+    agent_server, join_agent, tmp_path
+):
+    from spark_pulse.agent.leadership import NotLeaderInfo
+
+    node = await join_agent("spark-a", connect=False)
+    info = NotLeaderInfo(leader=agent_server.session_target(), term=3)
+    standby = await _standby(agent_server, tmp_path, lambda: info)
+    try:
+        node.endpoints = [standby.session_target()]
+        await node.connect()
+        # The leader was reached by the hint, and is listed only now.
+        assert node.last_good == agent_server.session_target()
+        assert agent_server.session_target() in node.endpoints
+        assert len(node.hints) == 1
+        assert agent_server.hub.liveness(node.node_id) is Liveness.HEALTHY
+    finally:
+        await standby.stop(grace=0)
+
+
+async def test_a_hint_older_than_the_term_the_node_holds_is_dropped(
+    agent_server, join_agent, tmp_path
+):
+    from spark_pulse.agent.leadership import NotLeaderInfo
+
+    node = await join_agent("spark-a", connect=False)
+    node.epoch = 9
+    info = NotLeaderInfo(leader=agent_server.session_target(), term=2)
+    standby = await _standby(agent_server, tmp_path, lambda: info)
+    try:
+        node.endpoints = [standby.session_target(), "127.0.0.1:1"]
+        with pytest.raises((agent_stub.NotLeaderError, grpc.aio.AioRpcError, OSError)):
+            await node.connect(timeout=2)
+        assert node.last_good is None
+        assert agent_server.session_target() not in node.endpoints
+    finally:
+        await standby.stop(grace=0)
+
+
+async def test_enroll_and_renew_against_a_standby_answer_not_leader(
+    agent_server, agent_node, tmp_path
+):
+    from spark_pulse.agent.leadership import (
+        ENDPOINTS_METADATA,
+        LEADER_METADATA,
+        NOT_LEADER_DETAIL,
+        TERM_METADATA,
+        NotLeaderInfo,
+    )
+
+    info = NotLeaderInfo(leader="leader:8110", endpoints=("a:1", "b:2"), term=4)
+    standby = await _standby(agent_server, tmp_path, lambda: info)
+    try:
+        # Enroll: no certificate, the bootstrap listener.
+        pair = ident.build_csr()
+        token = agent_server.mint_token("spark-new")
+        creds = grpc.ssl_channel_credentials(
+            root_certificates=agent_server.trust_bundle_pem
+        )
+        async with grpc.aio.secure_channel(
+            standby.enrollment_target(), creds
+        ) as channel:
+            with pytest.raises(grpc.aio.AioRpcError) as caught:
+                await pb_grpc.EnrollmentStub(channel).Enroll(
+                    pb.EnrollRequest(token=token, csr_pem=pair.csr_pem)
+                )
+        error = caught.value
+        assert error.code() is grpc.StatusCode.FAILED_PRECONDITION
+        assert error.details() == NOT_LEADER_DETAIL
+        trailers = dict(error.trailing_metadata())
+        assert trailers[LEADER_METADATA] == "leader:8110"
+        assert trailers[ENDPOINTS_METADATA] == "a:1,b:2"
+        assert trailers[TERM_METADATA] == "4"
+        # The token was not spent by the refusal.
+        assert agent_server.ledger.redeem_token(token)
+
+        # Renew: the authenticated listener.
+        identity = agent_node.identity
+        creds = grpc.ssl_channel_credentials(
+            root_certificates=identity.trust_bundle_pem,
+            private_key=identity.key_pem,
+            certificate_chain=identity.certificate_pem,
+        )
+        async with grpc.aio.secure_channel(standby.session_target(), creds) as channel:
+            with pytest.raises(grpc.aio.AioRpcError) as caught:
+                await pb_grpc.EnrollmentStub(channel).Renew(
+                    pb.RenewRequest(csr_pem=pair.csr_pem)
+                )
+        assert caught.value.details() == NOT_LEADER_DETAIL
+    finally:
+        await standby.stop(grace=0)

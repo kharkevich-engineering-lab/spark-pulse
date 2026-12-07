@@ -38,6 +38,12 @@ from spark_pulse.agent.enrollment import EnrollmentLedger, NodeState
 from spark_pulse.agent.errors import EnrollmentRejected
 from spark_pulse.agent.facts import facts_dict
 from spark_pulse.agent.hub import AgentConnection, AgentHub
+from spark_pulse.agent.leadership import (
+    NOT_LEADER_DETAIL,
+    EndpointsSource,
+    LeaderCheck,
+    trailing_metadata,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -102,10 +108,24 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
         ca: ident.CertificateAuthority,
         ledger: EnrollmentLedger,
         hub: AgentHub,
+        leader_check: LeaderCheck | None = None,
     ):
         self.ca = ca
         self.ledger = ledger
         self.hub = hub
+        self.leader_check = leader_check
+
+    async def _refuse_if_standby(self, context: grpc.aio.ServicerContext) -> None:
+        """Only the leader issues node certificates (#283).
+
+        ``Enroll`` and ``Renew`` are gRPC, never proxied: a standby refuses
+        with the hint in trailing metadata and the agent redials.
+        """
+        info = self.leader_check() if self.leader_check is not None else None
+        if info is not None:
+            context.set_trailing_metadata(trailing_metadata(info))
+            await context.abort(grpc.StatusCode.FAILED_PRECONDITION, NOT_LEADER_DETAIL)
+            raise AssertionError("unreachable")  # pragma: no cover
 
     def _identity(self, node_id: str, issued: ident.IssuedCertificate) -> pb.Identity:
         return pb.Identity(
@@ -123,6 +143,7 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
     async def Enroll(  # noqa: N802 — the generated name
         self, request: pb.EnrollRequest, context: grpc.aio.ServicerContext
     ) -> pb.Identity:
+        await self._refuse_if_standby(context)
         existing = peer_node_id(context)
         if existing:
             # This connection already carries a node identity, so enrolling
@@ -162,6 +183,7 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
     async def Renew(  # noqa: N802 — the generated name
         self, request: pb.RenewRequest, context: grpc.aio.ServicerContext
     ) -> pb.Identity:
+        await self._refuse_if_standby(context)
         node_id = peer_node_id(context)
         if not node_id:
             await context.abort(
@@ -190,9 +212,26 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
 class NodeSessionServicer(pb_grpc.NodeSessionServicer):
     """One long-lived bidirectional stream per node."""
 
-    def __init__(self, ledger: EnrollmentLedger, hub: AgentHub):
+    def __init__(
+        self,
+        ledger: EnrollmentLedger,
+        hub: AgentHub,
+        *,
+        leader_check: LeaderCheck | None = None,
+        endpoints: EndpointsSource | None = None,
+    ):
         self.ledger = ledger
         self.hub = hub
+        #: None until #284: a single control plane is always the leader.
+        self.leader_check = leader_check
+        self.endpoints = endpoints
+
+    def _endpoints(self) -> list[str]:
+        try:
+            return list(self.endpoints()) if self.endpoints is not None else []
+        except Exception:  # noqa: BLE001 — a bad source never refuses a session
+            logger.exception("could not read the control endpoints for a Welcome")
+            return []
 
     async def Session(  # noqa: N802 — the generated name
         self, request_iterator, context: grpc.aio.ServicerContext
@@ -223,6 +262,19 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
             )
             return
         hello = first.hello
+        standby = self.leader_check() if self.leader_check is not None else None
+        if standby is not None:
+            # A standby parses no more than the Hello it must answer: the
+            # certificate already proved the chain, so it names the leader and
+            # closes. It runs no hub, writes no term and attaches nothing.
+            yield pb.ControlMessage(
+                not_leader=pb.NotLeader(
+                    leader=standby.leader,
+                    endpoints=list(standby.endpoints),
+                    term=standby.term,
+                )
+            )
+            return
         if hello.node_id != certified:
             # The heart of it: a certificate is an entitlement to *one*
             # identity. A node that holds a valid certificate and claims a
@@ -327,6 +379,7 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
                     cluster_id=self.hub.cluster_id,
                     epoch=self.hub.epoch,
                     server_time_unix=int(time.time()),
+                    endpoints=self._endpoints(),
                     **_outbound_fields(),
                 )
             )
