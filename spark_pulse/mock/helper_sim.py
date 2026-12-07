@@ -387,3 +387,101 @@ def _add_agent_user_to_group(request: Any, node: Any) -> Any:
     # restarts, so the node's docker socket users are left as they are.
     user.groups = user.groups + (request.group,)
     return helper_pb2.GroupAdded(changed=True)
+
+
+@simulated_action("ConfigureFabricPort")
+def _configure_fabric_port(request: Any, node: Any) -> Any:
+    """What the real helper does (#306): check every field against what it can
+    see itself, name the connection itself, quiet any competing profile, add or
+    modify ``spark-pulse-<netdev>``, bring it up.
+
+    The checks mirror ``ConfigureFabricPort::validate`` and ``validate_host``
+    in ``helper/src/catalogue.rs``; a failure is ``INVALID_ARGUMENT`` and
+    changes nothing. On a simulated machine the profiles, addresses and MTUs
+    are the node's own (``nm_profiles``, ``addresses``, ``mtus``), so the
+    agent's read-back sees what the helper did.
+    """
+    import ipaddress
+    import re
+
+    def refuse(detail: str) -> Any:
+        return helper_pb2.Failure(kind=helper_pb2.INVALID_ARGUMENT, detail=detail)
+
+    netdev = request.netdev
+    if not re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9_.-]{0,14}", netdev):
+        return refuse(f"{netdev!r} is not a network interface name")
+    address, _, prefix = request.cidr.partition("/")
+    try:
+        parsed = ipaddress.IPv4Address(address)
+    except ValueError:
+        return refuse(f"{address!r} is not an IPv4 address")
+    if str(parsed) != address:
+        return refuse(f"{address!r} is not written as {parsed}")
+    # One or two ASCII digits: no sign, no space, no leading zero.
+    if not re.fullmatch(r"[0-9]|[1-9][0-9]", prefix):
+        return refuse(f"{prefix!r} is not a prefix length")
+    if not 8 <= int(prefix) <= 30:
+        return refuse(f"the prefix must be 8 to 30, not {int(prefix)}")
+    if (
+        parsed.is_unspecified
+        or parsed.is_loopback
+        or parsed.is_multicast
+        or parsed.is_link_local
+        or parsed == ipaddress.IPv4Address("255.255.255.255")
+    ):
+        return refuse(f"{address} is not an address a port can be given")
+    host_mask = (1 << (32 - int(prefix))) - 1
+    if int(parsed) & host_mask in (0, host_mask):
+        return refuse(
+            f"{address} is the network or broadcast address of /{prefix}, not a host"
+        )
+    if not 1500 <= request.mtu <= 9216:
+        return refuse(f"the mtu must be 1500 to 9216, not {request.mtu}")
+    # What the helper finds is the machine's own: the bound node's profile,
+    # not whichever unit the request happened to be addressed through.
+    profile = getattr(node, "profile", None) or current().profile
+    behind_rdma = [behind for _device, behind in profile.rdma_ports]
+    if netdev not in behind_rdma:
+        return refuse(
+            f"{netdev} is not behind an RDMA device on this host "
+            f"(found: {', '.join(behind_rdma) or 'none'})"
+        )
+
+    name = f"spark-pulse-{netdev}"
+    steps: list[str] = []
+    # Our own profile bound to another port is not ours to change: the real
+    # helper checks this by uuid before quieting anything, at validation too.
+    own = (node.nm_profiles or {}).get(name) if node is not None else None
+    if own is not None and own["device"] != netdev:
+        return refuse(
+            f"the profile {name!r} is bound to {own['device'] or 'no port'!r}, "
+            f"not {netdev}; it is not ours to change"
+        )
+    if request.validate_only:
+        return helper_pb2.FabricPortConfigured(connection_name=name)
+    if node is not None and node.nm_profiles is not None:
+        for other, profile in list(node.nm_profiles.items()):
+            if profile["device"] == netdev and other != name:
+                profile["autoconnect"] = False
+                profile["active"] = False
+                steps.append(f"quieted the profile {other!r} on {netdev}")
+        known = name in node.nm_profiles
+        node.nm_profiles[name] = {
+            "device": netdev,
+            "autoconnect": True,
+            "active": True,
+        }
+        steps.append(
+            f"modified connection {name!r}"
+            if known
+            else f"added connection {name!r} on {netdev}"
+        )
+        node.addresses[netdev] = request.cidr
+        node.mtus[netdev] = request.mtu
+        sysfs = node.path(f"/sys/class/net/{netdev}/mtu", "root")
+        sysfs.parent.mkdir(parents=True, exist_ok=True)
+        sysfs.write_text(f"{request.mtu}\n")
+    else:
+        steps.append(f"added connection {name!r} on {netdev}")
+    steps.append(f"brought {name!r} up")
+    return helper_pb2.FabricPortConfigured(connection_name=name, steps=steps)

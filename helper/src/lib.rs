@@ -35,7 +35,7 @@ pub fn version_line() -> String {
     format!("spark-pulse-helper {VERSION}")
 }
 
-const USAGE: &str = "usage: spark-pulse-helper --version | serve | actions | list-actions --json | dry-run <name> | hello <socket> | trust-status | gpu-sensor";
+const USAGE: &str = "usage: spark-pulse-helper --version | serve | actions | list-actions --json | dry-run <name> [--infiniband-dir D] [--nmcli P] | hello <socket> | trust-status | gpu-sensor";
 
 /// Run one invocation; returns the process exit code.
 pub fn run(args: &[String]) -> i32 {
@@ -48,7 +48,13 @@ pub fn run(args: &[String]) -> i32 {
         Some("actions") => serve(Unit::Actions),
         Some("list-actions") => list_actions(args.get(1).map(String::as_str) == Some("--json")),
         Some("dry-run") => match args.get(1) {
-            Some(name) => dry_run(name, &catalogue::registry(), &dry_run_env()),
+            Some(name) => match dry_run_env(&args[2..]) {
+                Ok(env) => dry_run(name, &catalogue::registry(), &env),
+                Err(e) => {
+                    eprintln!("spark-pulse-helper: {e}");
+                    usage()
+                }
+            },
             None => usage(),
         },
         Some("trust-status") => {
@@ -79,13 +85,6 @@ pub fn run(args: &[String]) -> i32 {
 /// The host a `dry-run` looks at: the agent the config names when it can be
 /// read (the sandbox harness runs under the unit's own properties), else the
 /// bare defaults, which leaves the actions that need an agent unavailable.
-fn dry_run_env() -> catalogue::Env {
-    match config::load(&config::config_path()) {
-        Ok(c) => catalogue::Env::for_agent(c.agent_uid),
-        Err(_) => catalogue::Env::default(),
-    }
-}
-
 fn usage() -> i32 {
     eprintln!("{USAGE}");
     2
@@ -222,6 +221,31 @@ fn list_actions(json: bool) -> i32 {
     0
 }
 
+/// The host a dry run looks at. `--infiniband-dir` and `--nmcli` point it at
+/// stand-ins, which is how the sandbox harness exercises an action on a runner
+/// with no ConnectX port or NetworkManager. Only `dry-run` reads them: `serve`
+/// and `actions` never take a path from their command line or environment.
+pub fn dry_run_env(flags: &[String]) -> Result<catalogue::Env, String> {
+    // The agent's user comes from the config, as `serve` reads it, so a repair
+    // action that acts on that user can be dry-run.
+    let mut env = match config::load(&config::config_path()) {
+        Ok(c) => catalogue::Env::for_agent(c.agent_uid),
+        Err(_) => catalogue::Env::default(),
+    };
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
+        let value = flags
+            .next()
+            .ok_or_else(|| format!("{flag} needs a value"))?;
+        match flag.as_str() {
+            "--infiniband-dir" => env.infiniband_dir = value.into(),
+            "--nmcli" => env.nmcli = value.into(),
+            other => return Err(format!("unknown dry-run flag {other:?}")),
+        }
+    }
+    Ok(env)
+}
+
 /// Run `validate` on the action's sample and then its `dry_run`. The sandbox
 /// harness runs this under the action's own unit properties, so an action that
 /// needs something its unit does not grant fails here.
@@ -234,6 +258,13 @@ pub fn dry_run(name: &str, registry: &[catalogue::Registered], env: &catalogue::
         Ok(()) => {
             println!("{name}: dry run ok");
             0
+        }
+        // The host cannot run this action at all (no RDMA device, no
+        // NetworkManager): nothing about the sandbox was learned. Say so apart
+        // from a real failure; the harness skips it.
+        Err(e) if e.starts_with(catalogue::UNAVAILABLE_HERE) => {
+            eprintln!("{name}: dry run skipped: {e}");
+            3
         }
         Err(e) => {
             eprintln!("{name}: dry run failed: {e}");

@@ -92,6 +92,7 @@ fn the_repair_actions_pass_the_dry_run_harness_over_a_scratch_host() {
     std::fs::create_dir_all(dir.path().join(".cache/vllm")).unwrap();
     let group = dir.path().join("group");
     std::fs::write(&group, "docker:x:998:\n").unwrap();
+    std::fs::write(dir.path().join(".pwd.lock"), "").unwrap();
     let loginctl = dir.path().join("loginctl");
     std::fs::write(&loginctl, "#!/bin/sh\n").unwrap();
     std::fs::set_permissions(&loginctl, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -145,6 +146,23 @@ fn json_strings_are_escaped_for_control_and_non_ascii_characters() {
     assert_eq!(json_string("caf\u{e9}"), "\"caf\\u00e9\"");
     // Above the BMP: a surrogate pair.
     assert_eq!(json_string("\u{1F600}"), "\"\\ud83d\\ude00\"");
+}
+
+#[test]
+fn dry_run_flags_point_a_dry_run_at_stand_ins_and_nothing_else() {
+    let flags = |args: &[&str]| -> Vec<String> { args.iter().map(|a| a.to_string()).collect() };
+    let env = spark_pulse_helper::dry_run_env(&flags(&[
+        "--infiniband-dir",
+        "/x/ib",
+        "--nmcli",
+        "/x/nmcli",
+    ]))
+    .unwrap();
+    assert_eq!(env.infiniband_dir, std::path::PathBuf::from("/x/ib"));
+    assert_eq!(env.nmcli, std::path::PathBuf::from("/x/nmcli"));
+    assert_eq!(env.vm_dir, Env::default().vm_dir);
+    assert!(spark_pulse_helper::dry_run_env(&flags(&["--vm-dir", "/x"])).is_err());
+    assert!(spark_pulse_helper::dry_run_env(&flags(&["--nmcli"])).is_err());
 }
 
 #[test]

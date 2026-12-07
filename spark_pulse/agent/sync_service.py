@@ -75,9 +75,51 @@ CONTRACT_EXCEPTIONS: dict[str, type[BaseException]] = {
 #: ever spent if the hub itself is wedged — in which case a thread that waits
 #: forever is a leaked worker, and this turns it into an error.
 RESULT_MARGIN = 30.0
-#: nmcli apply plus per-port readback and peer pings takes longer than a
-#: normal command; give the fabric op its own budget.
+#: What one fabric op may take is derived, not guessed (:func:`fabric_timeout`).
+#: These are the Rust side's numbers, held in step by ``tests/test_helper_fabric.py``:
+#: the helper's ``ConfigureFabricPort`` action timeout, the margin its client
+#: adds to wait for the reply, and the agent's read-back (``ip``, ``ping``) bound.
+FABRIC_ACTION_SECONDS = 60.0
+FABRIC_CLIENT_MARGIN_SECONDS = 5.0
+FABRIC_READBACK_SECONDS = 10.0
+#: The agent's bound on one `sudo nmcli` (the fallback path).
+FABRIC_NMCLI_SECONDS = 30.0
+#: `nmcli` calls the sudo path makes per port: quieting a competing profile
+#: (modify, down), adding or modifying ours, bringing it up.
+FABRIC_SUDO_CALLS_PER_PORT = 4
+#: The sudo path also visits every existing profile (up to three calls each:
+#: the binding lookup, modify, down). The agent knows how many there are and the
+#: control plane does not, so this is a generous constant: a node with more
+#: profiles than this competing on its ports is not one the wait is sized for.
+FABRIC_ASSUMED_PROFILES = 10
+FABRIC_SUDO_CALLS_PER_PROFILE = 3
+#: What an op that needs no derivation gets (an agent update).
 FABRIC_TIMEOUT = 120.0
+
+
+def fabric_timeout(ports: int, peers: int) -> float:
+    """The worst case for configuring ``ports`` ports and pinging ``peers``.
+
+    Through the helper, every port is validated (one call) and then changed
+    (another), and either may wait the helper's full action timeout plus the
+    client's margin. A validation that times out hands the whole job to the sudo
+    path instead, so the other worst case is one such wait, then the profile
+    listing, up to :data:`FABRIC_ASSUMED_PROFILES` existing profiles and every
+    port's ``nmcli`` calls. Then each port is read back and each peer pinged, each
+    bounded. The larger of the two paths, never less than :data:`FABRIC_TIMEOUT`.
+    """
+    per_call = FABRIC_ACTION_SECONDS + FABRIC_CLIENT_MARGIN_SECONDS
+    helper = 2 * ports * per_call
+    sudo = (
+        per_call
+        + FABRIC_NMCLI_SECONDS
+        + FABRIC_ASSUMED_PROFILES * FABRIC_SUDO_CALLS_PER_PROFILE * FABRIC_NMCLI_SECONDS
+        + ports * FABRIC_SUDO_CALLS_PER_PORT * FABRIC_NMCLI_SECONDS
+    )
+    derived = max(helper, sudo) + (ports + peers) * FABRIC_READBACK_SECONDS
+    return max(FABRIC_TIMEOUT, derived)
+
+
 #: A pull is the one command whose honest duration is hours. A 26 GB engine
 #: image over a 20 MB/s link is half an hour, over a bad Wi-Fi link several;
 #: against the 900s default the control plane gave up on pulls that were
@@ -430,9 +472,12 @@ class AgentNodeService:
         peers: list[tuple[str, str]],
     ) -> Any:
         """Apply this node's ConnectX fabric config through its agent."""
+        # The hub's own deadline is what ends the wait (as "unknown", not as a
+        # failure), so it is the derived one that is handed down.
+        deadline = fabric_timeout(len(interfaces), len(peers))
         return self._run(
-            self.ops.configure_fabric(interfaces, peers),
-            timeout=FABRIC_TIMEOUT,
+            self.ops.configure_fabric(interfaces, peers, timeout=deadline),
+            timeout=deadline,
         )
 
     def run_host_probe(self, command_line: str, timeout_seconds: int = 0) -> Any:

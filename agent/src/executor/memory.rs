@@ -135,10 +135,12 @@ impl ViaHelper {
     /// A request that did not come back with a reply: written and unanswered
     /// is unknown, not written and not failed; anything else never reached it.
     fn from_error(error: &super::OpError) -> Self {
-        if error.kind == helper::TIMEOUT {
-            ViaHelper::Silent(format!("helper: {}", error.message))
-        } else {
-            ViaHelper::Unavailable(format!("helper: {}", error.message))
+        match error.kind.as_str() {
+            kind if helper::is_unavailable(kind) => {
+                ViaHelper::Unavailable(format!("helper: {}", error.message))
+            }
+            helper::TIMEOUT => ViaHelper::Silent(format!("helper: {}", error.message)),
+            _ => ViaHelper::Unavailable(format!("helper: {}", error.message)),
         }
     }
 }
@@ -370,12 +372,15 @@ mod tests {
         Unsupported,
         /// A `Hello`, then hangs up on the write: the helper went away.
         Closing,
+        /// A `Hello`, then its socket is gone before the write connects.
+        Vanishing,
     }
 
     fn unit_for(socket: &std::path::Path, behaviour: Unit) -> Arc<Mutex<Vec<(u32, bool)>>> {
         let listener = UnixListener::bind(socket).unwrap();
         let writes = Arc::new(Mutex::new(Vec::new()));
         let kept = writes.clone();
+        let path = socket.to_path_buf();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
@@ -429,6 +434,11 @@ mod tests {
                     outcome: Some(outcome),
                 }
                 .encode_to_vec();
+                if matches!(behaviour, Unit::Vanishing) {
+                    // Gone before the probe's reply reaches the caller, so the
+                    // write can only find no socket.
+                    let _ = std::fs::remove_file(&path);
+                }
                 let _ = stream.write_all(&(reply.len() as u32).to_be_bytes());
                 let _ = stream.write_all(&reply);
             }
@@ -580,6 +590,22 @@ mod tests {
         let result = compact_with(&asked(true, false), &paths, &|_, _| Write::Done);
         assert_eq!(result.via, VIA_SUDO, "{}", result.detail);
         assert!(result.dropped_caches && result.compacted);
+    }
+
+    #[test]
+    fn a_write_that_was_not_delivered_falls_back_to_sudo() {
+        // The unit is running at the probe and gone at the write: the new
+        // not-delivered kind from `invoke` is an unavailable helper here.
+        let (_dir, paths) = scratch();
+        unit_for(&paths.actions, Unit::Vanishing);
+        let result = compact_with(&asked(true, false), &paths, &|_, _| Write::Done);
+        assert_eq!(result.via, VIA_SUDO, "{}", result.detail);
+        assert!(result.dropped_caches && result.compacted);
+        let not_delivered = super::super::OpError::new(helper::NOT_DELIVERED, "STOPPED: gone");
+        assert!(matches!(
+            ViaHelper::from_error(&not_delivered),
+            ViaHelper::Unavailable(_)
+        ));
     }
 
     #[test]

@@ -46,6 +46,21 @@ fi
 # The units hide /home and /tmp, so the binary runs from a system path.
 sudo install -D -m 0755 "$BUILT" "$INSTALLED"
 
+# Stand-ins for the hardware a runner lacks, so an action that needs a ConnectX
+# port and NetworkManager (ConfigureFabricPort) really runs its dry run under the
+# unit's sandbox instead of being skipped. They live in a system path because the
+# units hide /home and /tmp. The fake `nmcli` answers nothing and appends what it
+# was asked to a log, which the harness reads back (the helper swallows a child's
+# stderr, and the log directory is the only path the dry-run unit may write).
+STUBS=/usr/local/lib/spark-pulse-test
+sudo install -d "$STUBS/bin" "$STUBS/log" "$STUBS/infiniband/rocep1s0f1/device/net/enp1s0f1np1"
+sudo tee "$STUBS/bin/nmcli" >/dev/null <<FAKE
+#!/bin/sh
+echo "\$*" >> $STUBS/log/argv
+exit 0
+FAKE
+sudo chmod 0755 "$STUBS/bin/nmcli"
+
 # Set only if this script put `nobody` in the agent's group, so cleanup never
 # removes a membership that was already there.
 ADDED_NOBODY=0
@@ -68,6 +83,7 @@ cleanup() {
   else
     sudo rm -f "$HELPER_TOML"
   fi
+  sudo rm -rf "$STUBS"
   sudo rm -rf "${RUN_DIRS[@]}"
   sudo systemctl daemon-reload || true
 }
@@ -93,6 +109,10 @@ from spark_pulse.agent.bootstrap import render_helper_config
 print(render_helper_config(int(sys.argv[1])), end="")
 ' "$AGENT_UID" | sudo tee /etc/spark-pulse/helper.toml >/dev/null
 
+# The group repair takes the shadow tools' lock file and may not create it; the
+# tools make it on first use, a fresh runner may not have run them yet.
+[ -e /etc/.pwd.lock ] || sudo touch /etc/.pwd.lock
+
 echo "== dry-run of every registered action under its unit's sandbox"
 mapfile -t ACTIONS < <("$INSTALLED" list-actions --json | "$PYTHON" -c '
 import json, sys
@@ -113,10 +133,29 @@ import sys
 from spark_pulse.agent.bootstrap import helper_unit_properties
 print("\n".join(helper_unit_properties(sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4])))
 ' "$unit" "$AGENT_HOME" "$AGENT_UID" "$AGENT_GROUP")
-  args=()
+  args=(-p "ReadWritePaths=$STUBS/log")
   for property in "${PROPERTIES[@]}"; do args+=(-p "$property"); done
-  if sudo systemd-run --wait --pipe --collect --quiet "${args[@]}" "$INSTALLED" dry-run "$name"; then
+  sudo rm -f "$STUBS/log/argv"
+  rc=0
+  out="$(sudo systemd-run --wait --pipe --collect --quiet "${args[@]}" "$INSTALLED" dry-run "$name" \
+    --infiniband-dir "$STUBS/infiniband" --nmcli "$STUBS/bin/nmcli" 2>&1)" || rc=$?
+  [ -n "$out" ] && echo "$out" | sed 's/^/     /'
+  if [ "$rc" = 0 ]; then
     echo "ok   $name ($unit)"
+    if [ "$name" = ConfigureFabricPort ]; then
+      # It ran, read-only: the one listing, and nothing that changes a profile.
+      asked="$(sudo cat "$STUBS/log/argv" 2>/dev/null || true)"
+      echo "$asked" | sed 's/^/     nmcli was asked: /'
+      if ! grep -q "^-t -e no -f NAME,UUID,DEVICE" <<<"$asked" \
+        || grep -Eq "connection (add|modify|up|down)" <<<"$asked"; then
+        echo "FAIL $name: its dry run did not do exactly one read-only listing"
+        failures=$((failures + 1))
+      fi
+    fi
+  elif [ "$rc" = 3 ]; then
+    # This runner cannot run the action at all (no ConnectX, no NetworkManager),
+    # so its sandbox was not exercised: record one dry-run on a Spark instead.
+    echo "skip $name ($unit): not runnable on this host"
   else
     echo "FAIL $name: its dry run needs something $unit does not grant"
     failures=$((failures + 1))

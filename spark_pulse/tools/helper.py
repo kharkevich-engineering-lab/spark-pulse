@@ -303,7 +303,7 @@ def _translate(exc: BaseException, unit: str) -> BaseException:
             return HelperOutcomeUnknown(unit, "the node's agent did not answer in time")
         return exc
     if isinstance(exc, NodeOperationError):
-        if exc.error_type == "HelperUnavailable":
+        if exc.error_type in ("HelperUnavailable", "HelperNotDelivered"):
             state, detail = _split(exc.error_message)
             return HelperUnavailable(unit, state, detail)
         if exc.error_type == "HelperProtocolError":

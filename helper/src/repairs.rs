@@ -784,6 +784,13 @@ impl Action for AddAgentUserToGroup {
     /// writing a byte.
     fn dry_run(req: &Self::Req, env: &Env) -> Result<(), String> {
         let agent = agent_of(env)?;
+        // The shadow tools' lock file: the action cannot create it.
+        let lock = sibling(&env.group_file, ".pwd.lock");
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock)
+            .map_err(|e| format!("cannot open {}: {e}", lock.display()))?;
         let text = std::fs::read_to_string(&env.group_file)
             .map_err(|e| format!("cannot read {}: {e}", env.group_file.display()))?;
         with_member(&text, &req.group, &agent.name)?;

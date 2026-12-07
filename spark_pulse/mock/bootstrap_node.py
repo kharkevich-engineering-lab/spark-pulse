@@ -259,6 +259,9 @@ class SimulatedNode(FaultInjectors):
         self.units: dict[str, UnitState] = {}
         #: Kernel, memory, journal, GPU, fabric, clock, swap and NVMe answers;
         #: see :mod:`spark_pulse.mock.node_signals` for the injectors.
+        #: The hardware profile this machine was built from, if any; the
+        #: simulated helper reads the ConnectX ports it can find from it.
+        self.profile = profile
         self.signals = NodeSignals.for_profile(profile)
 
         # ── What DGX OS runs besides the agent (the doctor's clean-ups) ───

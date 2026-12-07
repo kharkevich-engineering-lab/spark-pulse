@@ -817,6 +817,7 @@ def _connected_peers() -> list[Any]:
     current = agent_runtime.current()
     if current is None:
         return []
+    # inert-control: the control row is skipped outright, inert or not.
     return [
         node
         # inert-control: peers only (the control row is excluded by name) that

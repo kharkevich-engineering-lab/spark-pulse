@@ -21,6 +21,7 @@ class FailureKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     REFUSED: _ClassVar[FailureKind]
     UNSUPPORTED: _ClassVar[FailureKind]
     FAILED: _ClassVar[FailureKind]
+    PARTIAL: _ClassVar[FailureKind]
 UNIT_UNSPECIFIED: Unit
 SERVE: Unit
 ACTIONS: Unit
@@ -29,6 +30,7 @@ INVALID_ARGUMENT: FailureKind
 REFUSED: FailureKind
 UNSUPPORTED: FailureKind
 FAILED: FailureKind
+PARTIAL: FailureKind
 ACTION_FIELD_NUMBER: _ClassVar[int]
 action: _descriptor.FieldDescriptor
 
@@ -47,7 +49,7 @@ class ActionSpec(_message.Message):
     def __init__(self, capability: _Optional[str] = ..., unit: _Optional[_Union[Unit, str]] = ..., capabilities: _Optional[_Iterable[str]] = ..., write_paths: _Optional[_Iterable[str]] = ..., disruptive: _Optional[bool] = ...) -> None: ...
 
 class HelperRequest(_message.Message):
-    __slots__ = ("id", "hello", "ping", "poll_events", "write_kernel_knobs", "update_helper", "chown_engine_caches", "enable_linger", "add_agent_user_to_group")
+    __slots__ = ("id", "hello", "ping", "poll_events", "write_kernel_knobs", "update_helper", "chown_engine_caches", "enable_linger", "add_agent_user_to_group", "configure_fabric_port")
     ID_FIELD_NUMBER: _ClassVar[int]
     HELLO_FIELD_NUMBER: _ClassVar[int]
     PING_FIELD_NUMBER: _ClassVar[int]
@@ -57,6 +59,7 @@ class HelperRequest(_message.Message):
     CHOWN_ENGINE_CACHES_FIELD_NUMBER: _ClassVar[int]
     ENABLE_LINGER_FIELD_NUMBER: _ClassVar[int]
     ADD_AGENT_USER_TO_GROUP_FIELD_NUMBER: _ClassVar[int]
+    CONFIGURE_FABRIC_PORT_FIELD_NUMBER: _ClassVar[int]
     id: int
     hello: Hello
     ping: Ping
@@ -66,10 +69,11 @@ class HelperRequest(_message.Message):
     chown_engine_caches: ChownEngineCaches
     enable_linger: EnableLinger
     add_agent_user_to_group: AddAgentUserToGroup
-    def __init__(self, id: _Optional[int] = ..., hello: _Optional[_Union[Hello, _Mapping]] = ..., ping: _Optional[_Union[Ping, _Mapping]] = ..., poll_events: _Optional[_Union[PollEvents, _Mapping]] = ..., write_kernel_knobs: _Optional[_Union[WriteKernelKnobs, _Mapping]] = ..., update_helper: _Optional[_Union[UpdateHelper, _Mapping]] = ..., chown_engine_caches: _Optional[_Union[ChownEngineCaches, _Mapping]] = ..., enable_linger: _Optional[_Union[EnableLinger, _Mapping]] = ..., add_agent_user_to_group: _Optional[_Union[AddAgentUserToGroup, _Mapping]] = ...) -> None: ...
+    configure_fabric_port: ConfigureFabricPort
+    def __init__(self, id: _Optional[int] = ..., hello: _Optional[_Union[Hello, _Mapping]] = ..., ping: _Optional[_Union[Ping, _Mapping]] = ..., poll_events: _Optional[_Union[PollEvents, _Mapping]] = ..., write_kernel_knobs: _Optional[_Union[WriteKernelKnobs, _Mapping]] = ..., update_helper: _Optional[_Union[UpdateHelper, _Mapping]] = ..., chown_engine_caches: _Optional[_Union[ChownEngineCaches, _Mapping]] = ..., enable_linger: _Optional[_Union[EnableLinger, _Mapping]] = ..., add_agent_user_to_group: _Optional[_Union[AddAgentUserToGroup, _Mapping]] = ..., configure_fabric_port: _Optional[_Union[ConfigureFabricPort, _Mapping]] = ...) -> None: ...
 
 class HelperReply(_message.Message):
-    __slots__ = ("id", "failure", "hello", "pong", "events", "knobs", "updated", "caches_chowned", "linger_enabled", "group_added")
+    __slots__ = ("id", "failure", "hello", "pong", "events", "knobs", "updated", "caches_chowned", "linger_enabled", "group_added", "fabric_port")
     ID_FIELD_NUMBER: _ClassVar[int]
     FAILURE_FIELD_NUMBER: _ClassVar[int]
     HELLO_FIELD_NUMBER: _ClassVar[int]
@@ -80,6 +84,7 @@ class HelperReply(_message.Message):
     CACHES_CHOWNED_FIELD_NUMBER: _ClassVar[int]
     LINGER_ENABLED_FIELD_NUMBER: _ClassVar[int]
     GROUP_ADDED_FIELD_NUMBER: _ClassVar[int]
+    FABRIC_PORT_FIELD_NUMBER: _ClassVar[int]
     id: int
     failure: Failure
     hello: HelloReply
@@ -90,7 +95,8 @@ class HelperReply(_message.Message):
     caches_chowned: CachesChowned
     linger_enabled: LingerEnabled
     group_added: GroupAdded
-    def __init__(self, id: _Optional[int] = ..., failure: _Optional[_Union[Failure, _Mapping]] = ..., hello: _Optional[_Union[HelloReply, _Mapping]] = ..., pong: _Optional[_Union[Pong, _Mapping]] = ..., events: _Optional[_Union[HelperEvents, _Mapping]] = ..., knobs: _Optional[_Union[KnobsWritten, _Mapping]] = ..., updated: _Optional[_Union[HelperUpdated, _Mapping]] = ..., caches_chowned: _Optional[_Union[CachesChowned, _Mapping]] = ..., linger_enabled: _Optional[_Union[LingerEnabled, _Mapping]] = ..., group_added: _Optional[_Union[GroupAdded, _Mapping]] = ...) -> None: ...
+    fabric_port: FabricPortConfigured
+    def __init__(self, id: _Optional[int] = ..., failure: _Optional[_Union[Failure, _Mapping]] = ..., hello: _Optional[_Union[HelloReply, _Mapping]] = ..., pong: _Optional[_Union[Pong, _Mapping]] = ..., events: _Optional[_Union[HelperEvents, _Mapping]] = ..., knobs: _Optional[_Union[KnobsWritten, _Mapping]] = ..., updated: _Optional[_Union[HelperUpdated, _Mapping]] = ..., caches_chowned: _Optional[_Union[CachesChowned, _Mapping]] = ..., linger_enabled: _Optional[_Union[LingerEnabled, _Mapping]] = ..., group_added: _Optional[_Union[GroupAdded, _Mapping]] = ..., fabric_port: _Optional[_Union[FabricPortConfigured, _Mapping]] = ...) -> None: ...
 
 class Hello(_message.Message):
     __slots__ = ()
@@ -256,6 +262,26 @@ class GroupAdded(_message.Message):
     CHANGED_FIELD_NUMBER: _ClassVar[int]
     changed: bool
     def __init__(self, changed: _Optional[bool] = ...) -> None: ...
+
+class ConfigureFabricPort(_message.Message):
+    __slots__ = ("netdev", "cidr", "mtu", "validate_only")
+    NETDEV_FIELD_NUMBER: _ClassVar[int]
+    CIDR_FIELD_NUMBER: _ClassVar[int]
+    MTU_FIELD_NUMBER: _ClassVar[int]
+    VALIDATE_ONLY_FIELD_NUMBER: _ClassVar[int]
+    netdev: str
+    cidr: str
+    mtu: int
+    validate_only: bool
+    def __init__(self, netdev: _Optional[str] = ..., cidr: _Optional[str] = ..., mtu: _Optional[int] = ..., validate_only: _Optional[bool] = ...) -> None: ...
+
+class FabricPortConfigured(_message.Message):
+    __slots__ = ("connection_name", "steps")
+    CONNECTION_NAME_FIELD_NUMBER: _ClassVar[int]
+    STEPS_FIELD_NUMBER: _ClassVar[int]
+    connection_name: str
+    steps: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, connection_name: _Optional[str] = ..., steps: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class UpdateHelper(_message.Message):
     __slots__ = ()
