@@ -218,8 +218,16 @@ def fit(
 # ── The fleet and the engines, as they are now ──────────────────────────────
 
 
-def _fleet(with_memory: bool = False) -> list[FleetNode] | None:
-    """The schedulable fleet, or ``None`` when the registry cannot be read."""
+def fleet(with_memory: bool = False) -> list[FleetNode] | None:
+    """The nodes a run could use, with each one's reported platform.
+
+    Every registered node that is schedulable and not marked ``dead`` — the
+    rule the Settings cluster block uses, so the Recipes page and the cluster
+    switch agree on how many nodes there are. The platform comes from the
+    agent's last heartbeat; a node with no connection, or an agent older than
+    the field, is unknown. ``None`` is a registry that could not be read —
+    not the same as ``[]``, a fleet with no schedulable node.
+    """
     from spark_pulse import tools
 
     try:
@@ -251,29 +259,6 @@ def _fleet(with_memory: bool = False) -> list[FleetNode] | None:
     return out
 
 
-def _registry_unreadable() -> bool:
-    from spark_pulse import tools
-
-    try:
-        tools.node_registry.list_nodes()
-    except Exception:  # noqa: BLE001
-        return True
-    return False
-
-
-def fleet(with_memory: bool = False) -> list[FleetNode]:
-    """The nodes a run could use, with each one's reported platform.
-
-    Every registered node that is schedulable and not marked ``dead`` — the
-    rule the Settings cluster block uses, so the Recipes page and the cluster
-    switch agree on how many nodes there are. The platform comes from the
-    agent's last heartbeat; a node with no connection, or an agent older than
-    the field, is unknown. An unreadable registry is an empty fleet here;
-    :func:`annotate` tells it apart and answers ``unknown``.
-    """
-    return _fleet(with_memory) or []
-
-
 def platforms_of(addresses: list[str]) -> list[FleetNode]:
     """The nodes a plan targets, with their platforms; none named is this one.
 
@@ -284,7 +269,7 @@ def platforms_of(addresses: list[str]) -> list[FleetNode]:
     """
     from spark_pulse import tools
 
-    nodes = fleet()
+    nodes = fleet() or []
     try:
         records = list(tools.node_registry.list_nodes())
     except Exception:  # noqa: BLE001
@@ -345,7 +330,7 @@ def annotate(recipes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     # caller (the plan's platform check, the pre-flight's image sizing) asks
     # about the nodes a run targets — a solo run must not reach a peer.
     nodes = fleet(with_memory=True)
-    if not nodes and _registry_unreadable():
+    if nodes is None:
         unknown = Fit(UNKNOWN, "the node registry could not be read").to_dict()
         return [{**r, "fit": unknown} for r in recipes]
     specs = variants()

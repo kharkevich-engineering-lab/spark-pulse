@@ -215,9 +215,12 @@ def resolve_intent(
     node_list = [] if solo else [str(n) for n in (nodes or [])]
     # The recipe's own constraints are checked against the requested count
     # first, so "this recipe is solo_only" is reported before anything about
-    # the registry: it is the more specific answer.
+    # the registry: it is the more specific answer. An unnamed run is checked
+    # after, on the count the planner settles on.
+    if node_list:
+        _check_constraints(recipe_id, recipe, len(node_list))
+    node_list = _apply_schedulable(node_list, recipe, warnings)
     _check_constraints(recipe_id, recipe, max(1, len(node_list)))
-    node_list = _apply_schedulable(node_list, warnings)
     topology = _resolve_topology(node_list, warnings)
 
     engine_obj, engine_name, resolved_variant = _select_engine(
@@ -499,40 +502,38 @@ def _check_capacity(recipe_id: str, command: str, nodes: int) -> None:
         )
 
 
-def _apply_schedulable(node_list: list[str], warnings: list[str]) -> list[str]:
+def _apply_schedulable(
+    node_list: list[str], recipe: dict[str, Any], warnings: list[str]
+) -> list[str]:
     """Keep a run off a node that is not schedulable (#277).
 
-    A named node that is not schedulable is refused with its reason. No node
-    named means the control node, unless it is not schedulable: then a
-    deterministic schedulable node (``node_choice``, records only). Where every
-    node is schedulable nothing here changes the plan.
+    A named node that is not schedulable is refused with its reason, matched
+    by registered address, fabric address or an alias of this machine. No node
+    named means this machine, unless the registry was read and says the
+    control node is not schedulable: then the lowest-id schedulable nodes (as
+    many as the recipe needs), or a refusal asking the caller to name them. A
+    registry that cannot be read leaves the default as it was, with a warning.
+    Where every node is schedulable nothing here changes the plan.
     """
-    if not node_list:
-        # A solo run only needs to know whether this machine may be used: one
-        # row, not the fleet, so the common case reads as little as it did.
-        try:
-            own = tools.node_registry.self_node()
-        except Exception as exc:  # noqa: BLE001
-            raise NativeRuntimeError(
-                "the node registry could not be read, so a run that names no "
-                f"node cannot be placed: {exc}. Name the node to run on"
-            ) from exc
-        if own is None or own.schedulable:
-            return node_list
     try:
         records = list(tools.node_registry.list_nodes())
         schedulable = list(tools.node_registry.schedulable_nodes())
     except Exception as exc:  # noqa: BLE001
-        if node_list:
-            return node_list  # _resolve_topology reports an unreadable registry
-        raise NativeRuntimeError(
-            "the node registry could not be read, so a run that names no node "
-            f"cannot be placed: {exc}. Name the node to run on"
-        ) from exc
-    by_address = {n.address: n for n in records if n.address}
+        if not node_list:
+            warnings.append(
+                f"whether this machine is schedulable could not be read ({exc})"
+            )
+        return node_list  # _resolve_topology reports an unreadable registry
     control = next((n for n in records if n.is_control_plane), None)
     for address in node_list:
-        record = by_address.get(address)
+        record = next(
+            (
+                n
+                for n in records
+                if address == n.address or address in n.fabric_addresses
+            ),
+            None,
+        )
         if record is None and control is not None and _is_local(address):
             record = control  # an alias of this machine is the control node
         if record is not None and not record.schedulable:
@@ -542,22 +543,28 @@ def _apply_schedulable(node_list: list[str], warnings: list[str]) -> list[str]:
                 '(PATCH /api/nodes/{id} with {"schedulable": true}, or the '
                 "update_node tool) or name another node"
             )
-    if node_list:
+    if node_list or control is None or control.schedulable:
         return node_list
-    if control is None or control.schedulable:
-        return node_list
+    needed = recipe_fit.nodes_needed(recipe)
     candidates = [n for n in schedulable if n.address]
     if not candidates:
         raise NativeRuntimeError(
             f"no schedulable node: the control node '{control.label}' is not "
             "schedulable and no other node is registered and schedulable"
         )
-    chosen, why = node_choice.default_node(candidates)
+    if len(candidates) < needed:
+        raise NativeRuntimeError(
+            f"the control node '{control.label}' is not schedulable and "
+            f"{len(candidates)} schedulable node(s) are registered; this run "
+            f"needs {needed}. Name {needed} nodes to run on"
+        )
+    chosen = node_choice.default_nodes(candidates, needed)
+    names = ", ".join(n.label for n in chosen)
     warnings.append(
-        f"the control node '{control.label}' is not schedulable, so the run is "
-        f"placed on '{chosen.label}' ({why}); name a node to choose another"
+        f"the control node is not schedulable; running on {names} "
+        "(lowest id). Name nodes to choose."
     )
-    return [chosen.address]
+    return [n.address for n in chosen]
 
 
 def _is_local(address: str) -> bool:

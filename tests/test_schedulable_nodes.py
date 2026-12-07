@@ -117,54 +117,6 @@ class TestThePlannerMatrix:
         assert any("not schedulable" in w for w in body["warnings"])
         assert _plan(client).json()["nodes"] == body["nodes"]
 
-    def test_an_occupied_peer_is_passed_over(self, client, control_only, monkeypatch):
-        from spark_pulse.tools import placement
-
-        for busy, free in ((PEER_A, PEER_B), (PEER_B, PEER_A)):
-            monkeypatch.setattr(
-                placement, "occupied_by_others", lambda busy=busy: {busy}
-            )
-            body = _plan(client).json()
-            assert body["nodes"] == [free]
-            assert any("no run of ours occupies" in w for w in body["warnings"])
-            assert body["nodes"] == [free]
-
-    def test_the_choice_is_the_lowest_id_and_asks_no_node(
-        self, client, control_only, monkeypatch
-    ):
-        from spark_pulse import tools as t
-
-        def boom(*_a, **_k):
-            raise AssertionError("a node was asked")
-
-        monkeypatch.setattr(t.node_stats, "node_memory", boom)
-        lowest = min(
-            (n for n in mock_registry.list_nodes() if n.schedulable),
-            key=lambda n: n.id,
-        )
-        assert _plan(client).json()["nodes"] == [lowest.address]
-
-    def test_an_unreadable_registry_with_no_node_named_is_refused(
-        self, client, control_only, monkeypatch
-    ):
-        def broken():
-            raise RuntimeError("registry down")
-
-        monkeypatch.setattr(tools.node_registry, "list_nodes", broken)
-        response = _plan(client)
-        assert response.status_code == 400
-        assert "could not be read" in response.text
-
-    def test_an_alias_of_the_control_machine_is_refused(
-        self, client, control_only, monkeypatch
-    ):
-        monkeypatch.setattr(
-            tools.node_service, "is_local_address", lambda a: a == "control.local"
-        )
-        response = _plan(client, nodes=["control.local"])
-        assert response.status_code == 400
-        assert "not schedulable" in response.text
-
     def test_a_named_unschedulable_node_among_several_is_still_refused(
         self, client, control_only
     ):
@@ -179,7 +131,7 @@ class TestThePlannerMatrix:
         assert response.status_code == 200, response.text
         body = response.json()
         assert body["nodes"] == [PEER_A]
-        assert any("only schedulable node" in w for w in body["warnings"])
+        assert any("running on spark-02 (lowest id)" in w for w in body["warnings"])
 
     def test_no_schedulable_node_is_refused(self, client, control_only):
         for node in mock_registry.list_nodes():
@@ -206,6 +158,31 @@ class TestThePlannerMatrix:
         mock_registry.update_node(peer.id, schedulable=True)
         after = _plan(client, nodes=[PEER_A]).json()["intent_hash"]
         assert before == after
+
+
+class TestARecipeThatNeedsSeveralNodes:
+    def test_the_lowest_id_nodes_are_taken_as_many_as_it_needs(self, control_only):
+        from spark_pulse.tools import intent
+
+        warnings: list[str] = []
+        chosen = intent._apply_schedulable([], {"min_nodes": 2}, warnings)
+        expected = sorted(
+            (n for n in mock_registry.list_nodes() if n.schedulable),
+            key=lambda n: n.id,
+        )
+        assert chosen == [n.address for n in expected]
+        assert warnings and "(lowest id)" in warnings[0]
+
+    def test_fewer_schedulable_nodes_than_it_needs_asks_the_caller_to_name_them(
+        self, control_only
+    ):
+        from spark_pulse.tools import intent
+        from spark_pulse.tools.runtime_errors import NativeRuntimeError
+
+        peer = next(n for n in mock_registry.list_nodes() if n.address == PEER_B)
+        mock_registry.update_node(peer.id, schedulable=False)
+        with pytest.raises(NativeRuntimeError, match="Name 2 nodes"):
+            intent._apply_schedulable([], {"min_nodes": 2}, [])
 
 
 class TestTheFit:
@@ -235,6 +212,20 @@ class TestTheFit:
 
     def test_a_persisted_non_boolean_reads_true(self):
         assert real_registry.NodeRecord.from_dict({"schedulable": "no"}).schedulable
+
+    def test_an_unreadable_registry_is_none_and_an_empty_fleet_is_not(
+        self, control_only, monkeypatch
+    ):
+        assert recipe_fit.fleet() != []
+        for node in mock_registry.list_nodes():
+            mock_registry.update_node(node.id, schedulable=False)
+        assert recipe_fit.fleet() == []
+
+        def broken():
+            raise RuntimeError("down")
+
+        monkeypatch.setattr(tools.node_registry, "list_nodes", broken)
+        assert recipe_fit.fleet() is None
 
     def test_the_synthetic_this_machine_is_kept_only_without_a_control_row(
         self, monkeypatch

@@ -2416,7 +2416,7 @@ def _registry_sizes(
     needing = [t for t in targets if not (rows.get(t.id) or {}).get("matches")]
     if not ref or not needing:
         return {}
-    platforms = {n.id: n.platform for n in tools.recipe_fit.fleet() if n.platform}
+    platforms = {n.id: n.platform for n in tools.recipe_fit.fleet() or [] if n.platform}
     sizes: dict[str, int] = {}
     asked: dict[str, int | None] = {}
     for target in needing:
