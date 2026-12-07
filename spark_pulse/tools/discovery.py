@@ -1372,6 +1372,8 @@ def announce_self(node_id: str, port: int, version: str) -> bool:
     The TXT record carries the node id, the port and the version, so a peer
     that finds us knows what we are instead of inferring it from an open SSH
     port. Idempotent: a second call withdraws the previous registration first.
+    A control-only control plane has no node id (#279): an empty one announces
+    the plain record, with no ``node_id`` property and no id in the name.
 
     Returns whether the record was published. Never raises — a control plane
     that cannot announce itself still runs, and its peers can still be added by
@@ -1397,10 +1399,18 @@ def announce_self(node_id: str, port: int, version: str) -> bool:
         )
         info = zc_module.ServiceInfo(
             SPARK_PULSE_SERVICE,
-            f"{hostname}-{node_id[:8]}.{SPARK_PULSE_SERVICE}",
+            (
+                f"{hostname}-{node_id[:8]}.{SPARK_PULSE_SERVICE}"
+                if node_id
+                else f"{hostname}.{SPARK_PULSE_SERVICE}"
+            ),
             addresses=[socket.inet_aton(address) for address in addresses],
             port=int(port),
-            properties={"node_id": node_id, "version": version, "port": str(port)},
+            properties={
+                **({"node_id": node_id} if node_id else {}),
+                "version": version,
+                "port": str(port),
+            },
             server=f"{hostname}.local.",
         )
         zeroconf.register_service(info)

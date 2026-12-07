@@ -121,15 +121,25 @@ def test_capabilities_are_exactly_the_union_the_hosted_actions_declare():
         for key in ("CapabilityBoundingSet", "AmbientCapabilities"):
             (value,) = directives(units()[name], key)
             assert set(value.split()) == want, (name, key)
-    # Neither unit holds a capability until an action declares one: serve's
-    # eBPF set arrives with the probes (#255-#257).
+    # `serve` holds nothing until the probes declare their set (#255-#257);
+    # `actions` holds only what UpdateHelper needs to read the agent's 0700
+    # staging directory (#302).
     assert directives(units()[SERVE], "CapabilityBoundingSet") == [""]
-    assert directives(units()[ACTIONS], "CapabilityBoundingSet") == [""]
+    assert directives(units()[ACTIONS], "CapabilityBoundingSet") == [
+        "CAP_DAC_READ_SEARCH"
+    ]
 
 
 def test_read_write_paths_are_exactly_the_union_the_actions_declare():
     want = {p for a in declared_for("ACTIONS") for p in a.write_paths}
-    assert want == {"/proc/sys/vm/drop_caches", "/proc/sys/vm/compact_memory"}
+    assert want == {
+        "/proc/sys/vm/drop_caches",
+        "/proc/sys/vm/compact_memory",
+        # UpdateHelper (#302): the installed binaries, the version file and
+        # the min_serial state.
+        "/usr/local/lib/spark-pulse",
+        "/etc/spark-pulse",
+    }
     got = {p.removeprefix("-") for p in directives(units()[ACTIONS], "ReadWritePaths")}
     assert got == want
     assert directives(units()[SERVE], "ReadWritePaths") == []

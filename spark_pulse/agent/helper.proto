@@ -60,7 +60,8 @@ message HelperRequest {
     Ping ping = 3;
     PollEvents poll_events = 4;
     WriteKernelKnobs write_kernel_knobs = 5;
-    ConfigureFabricPort configure_fabric_port = 6;
+    UpdateHelper update_helper = 6;
+    ConfigureFabricPort configure_fabric_port = 7;
   }
 }
 
@@ -73,7 +74,8 @@ message HelperReply {
     Pong pong = 4;
     HelperEvents events = 5;
     KnobsWritten knobs = 6;
-    FabricPortConfigured fabric_port = 7;
+    HelperUpdated updated = 7;
+    FabricPortConfigured fabric_port = 8;
   }
 }
 
@@ -219,4 +221,34 @@ message FabricPortConfigured {
   string connection_name = 1;
   // What it did, in order, for the operator to read.
   repeated string steps = 2;
+}
+
+// Install the helper the agent staged in `/var/lib/spark-pulse/helper-stage/`
+// (#302). It takes no path: the files have fixed names (`spark-pulse-helper`,
+// `.sig`, `.cert`, `.meta`) and the action reads them into memory, once,
+// before verifying anything (it only reads that directory; #299's chain: a
+// certificate under a compiled-in root, its serial against the root-owned
+// `min_serial` file, the bundle signature, target, protocol; then no rollback).
+// A refusal's `Failure.detail` starts with its named reason and leaves the
+// running helper untouched. On success both units restart onto the new binary:
+// `actions` exits cleanly after restarting `serve`; the units are
+// `Restart=on-failure` with socket activation, so it comes back on the new
+// binary at the next connection to its socket.
+message UpdateHelper {
+  option (action) = {
+    capability: "action.update_helper"
+    unit: ACTIONS
+    capabilities: ["CAP_DAC_READ_SEARCH"]
+    write_paths: ["/usr/local/lib/spark-pulse", "/etc/spark-pulse"]
+    disruptive: true
+  };
+}
+
+message HelperUpdated {
+  string version = 1;
+  // The certificate's serial, and the `min_serial` now recorded.
+  uint64 serial = 2;
+  uint64 min_serial = 3;
+  // Whether the units were scheduled to restart onto the new binary.
+  bool restarting = 4;
 }

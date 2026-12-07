@@ -60,6 +60,7 @@ from spark_pulse.tools.registry import (  # noqa: F401 — shared machinery
     split_ref,
     start as _real_start,
     status as _real_status,
+    unavailable_reason as unavailable_reason,
     stop as _real_stop,
     upstream_credentials as upstream_credentials,
 )
@@ -282,10 +283,14 @@ def _settings(settings: RegistrySettings | None) -> RegistrySettings:
 
 
 def status(
-    settings: RegistrySettings | None = None, runner: Any | None = None
+    settings: RegistrySettings | None = None,
+    runner: Any | None = None,
+    inspect: bool | None = None,
 ) -> dict[str, Any]:
     """Registry status, from the simulated container record."""
-    return _real_status(_settings(settings), runner or default_registry().run)
+    return _real_status(
+        _settings(settings), runner or default_registry().run, inspect=inspect
+    )
 
 
 def start(
@@ -404,6 +409,7 @@ __all__ = [
     "seed_tag",
     "start",
     "status",
+    "unavailable_reason",
     "stop",
     "upstream_credentials",
 ]

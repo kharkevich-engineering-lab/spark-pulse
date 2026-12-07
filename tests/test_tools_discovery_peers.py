@@ -302,3 +302,48 @@ class TestOneEntryPerMachine:
             ]
         )
         assert len(folded) == 2
+
+
+class TestAnnounceWithoutANodeId:
+    """A control-only control plane (#279) announces itself with no node id."""
+
+    def _announce(self, monkeypatch, node_id):
+        made = {}
+
+        class Info:
+            def __init__(self, service, name, **kwargs):
+                made["name"] = name
+                made["properties"] = kwargs["properties"]
+
+        class FakeZeroconf:
+            IPVersion = type("IPVersion", (), {"V4Only": 1})
+            ServiceInfo = Info
+
+            def __init__(self, **_kwargs):
+                pass
+
+            def register_service(self, info):
+                pass
+
+            def close(self):
+                pass
+
+            def unregister_service(self, info):
+                pass
+
+        FakeZeroconf.Zeroconf = FakeZeroconf
+        monkeypatch.setattr(discovery, "announce_addresses", lambda: ["10.0.0.10"])
+        monkeypatch.setattr(discovery, "_try_import_zeroconf", lambda: FakeZeroconf)
+        monkeypatch.setattr(discovery, "_announcement", None)
+        assert discovery.announce_self(node_id, 8100, "1.0") is True
+        discovery.stop_announcement()
+        return made
+
+    def test_an_empty_id_leaves_the_property_and_the_name_suffix_out(self, monkeypatch):
+        made = self._announce(monkeypatch, "")
+        assert "node_id" not in made["properties"]
+        assert not made["name"].split(".")[0].endswith("-")
+
+    def test_an_id_is_still_announced(self, monkeypatch):
+        made = self._announce(monkeypatch, "abcdef0123")
+        assert made["properties"]["node_id"] == "abcdef0123"

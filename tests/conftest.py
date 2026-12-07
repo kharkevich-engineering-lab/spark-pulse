@@ -449,3 +449,14 @@ def agent_bundle():
         return build_bundle(target=host_target(), binary=host_binary())
     except MissingAgentBinary as exc:
         _pytest.skip(str(exc))
+
+
+@pytest.fixture(autouse=True)
+def reset_agent_update_state():
+    """The control plane's remembered helper state is module-level: clear it
+    around every test so one case's verdict never decides another's."""
+    import spark_pulse.tools.agent_update as agent_update
+
+    agent_update.reset()
+    yield
+    agent_update.reset()

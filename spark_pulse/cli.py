@@ -15,13 +15,25 @@ from spark_pulse.service import (
     start_server,
     stop_server,
     get_status,
+    SettingsFileError,
+    default_service_user,
+    persist_control_only,
+    read_control_only,
 )
 from spark_pulse.config import (
     config,
     assert_bind_is_safe,
     BIND_HOST_ENV,
     InsecureBindError,
+    ControlAgentError,
 )
+
+
+def _restore_env(name: str, value: str | None) -> None:
+    if value is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = value
 
 
 @click.group()
@@ -46,8 +58,16 @@ def main():
     type=click.Path(),
     help="Environment file path",
 )
+@click.option(
+    "--control-only",
+    is_flag=True,
+    help=(
+        "Run without an agent for this machine (no GPU or Docker needed): "
+        "same as SPARK_PULSE_CONTROL_AGENT=off"
+    ),
+)
 @click.option("--dry-run", is_flag=True, help="Show command without executing")
-def start(host, port, workers, env_file, dry_run):
+def start(host, port, workers, env_file, control_only, dry_run):
     """Start the Spark Manager web server."""
     if env_file:
         load_env(env_file)
@@ -62,11 +82,25 @@ def start(host, port, workers, env_file, dry_run):
     except InsecureBindError as exc:
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
+    # The flag is part of what is validated, so it is applied first. A dry run
+    # puts the environment back: it only prints.
+    before = os.environ.get("SPARK_PULSE_CONTROL_AGENT")
+    if control_only:
+        os.environ["SPARK_PULSE_CONTROL_AGENT"] = "off"
+    try:
+        config.control_agent  # noqa: B018 — a typo fails here, not at first use
+    except ControlAgentError as exc:
+        _restore_env("SPARK_PULSE_CONTROL_AGENT", before)
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(2)
 
     cmd = f"uvicorn spark_pulse.app:app --host {host} --port {port} --workers {workers}"
 
     if dry_run:
+        if control_only:
+            cmd = f"SPARK_PULSE_CONTROL_AGENT=off {cmd}"
         click.echo(f"Would run: {cmd}")
+        _restore_env("SPARK_PULSE_CONTROL_AGENT", before)
         return
 
     os.execvp(
@@ -101,14 +135,29 @@ def start(host, port, workers, env_file, dry_run):
 @click.option(
     "--service-user",
     "service_user",
-    default=os.environ.get("USER", "spark"),
-    help="System service Unix user",
+    default=None,
+    help="System service Unix user (default: the invoking user)",
 )
 @click.option(
     "--user", "use_user", is_flag=True, help="Install a user-scoped systemd service"
 )
 @click.option("--no-start", is_flag=True, help="Install but don't start")
-def install(host, port, service_user, use_user, no_start):
+@click.option(
+    "--control-only",
+    is_flag=True,
+    help=(
+        "Control-only service: SPARK_PULSE_CONTROL_AGENT=off in the unit and its "
+        "env file, and no dependency on Docker. Once installed it is persisted as "
+        "control_plane.agent in the service user's settings.json, so a plain "
+        "reinstall keeps it"
+    ),
+)
+@click.option(
+    "--with-agent",
+    is_flag=True,
+    help="Undo --control-only: run an agent for this machine again",
+)
+def install(host, port, service_user, use_user, no_start, control_only, with_agent):
     """Install and enable the systemd service."""
     # A non-loopback bind with auth off will refuse to start at runtime; warn
     # at install time so the operator learns it now rather than from a service
@@ -123,10 +172,61 @@ def install(host, port, service_user, use_user, no_start):
             err=True,
         )
     scope = "user" if use_user else "system"
-    try:
-        install_systemd(
-            host=host, port=port, user=service_user, start=not no_start, scope=scope
+    service_user = service_user or default_service_user()
+    if control_only and with_agent:
+        click.echo(
+            "Error: --control-only and --with-agent contradict each other.", err=True
         )
+        sys.exit(2)
+    explicit = control_only or with_agent
+    try:
+        previous = read_control_only(service_user)
+    except ControlAgentError as exc:
+        if not explicit:
+            click.echo(f"Error: {exc}", err=True)
+            sys.exit(2)
+        # An explicit flag replaces the unreadable old value.
+        previous = False
+    except SettingsFileError as exc:
+        if explicit:
+            click.echo(f"Error: {exc}", err=True)
+            sys.exit(1)
+        previous = False  # a plain install has no persisted setting to keep
+    if not explicit and previous:
+        control_only = True
+        click.echo("Keeping the control-only setting (control_plane.agent: off).")
+    if explicit:
+        # Before anything starts: the unit reads this on its first boot, and a
+        # setting that cannot be written must stop the install, not follow it.
+        try:
+            persist_control_only(service_user, control_only)
+        except SettingsFileError as exc:
+            click.echo(f"Error: {exc}", err=True)
+            sys.exit(1)
+    try:
+        try:
+            install_systemd(
+                host=host,
+                port=port,
+                user=service_user,
+                start=not no_start,
+                scope=scope,
+                control_only=control_only,
+            )
+        except Exception:
+            click.echo(
+                "Note: the install failed part-way; the unit and environment "
+                "files may already be written. Run 'spark-pulse install' again "
+                "or 'spark-pulse uninstall' to clean up.",
+                err=True,
+            )
+            if explicit and previous != control_only:
+                # Only the setting is put back as it was; the files are not.
+                try:
+                    persist_control_only(service_user, previous)
+                except SettingsFileError as exc:
+                    click.echo(f"Warning: {exc}", err=True)
+            raise
         click.echo(f"Installed systemd service '{SERVICE_NAME}'.")
         if no_start:
             click.echo(

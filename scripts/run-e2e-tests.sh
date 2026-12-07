@@ -14,6 +14,7 @@
 #   --file FILE     Run one spec (e.g. --file tests/e2e/jobs.spec.ts)
 #   --project NAME  Run one project: chromium (1280x900) or mobile (390x844)
 #   --port N        Backend port (default 8100, or $E2E_PORT)
+#   --control-only  Start the backend with SPARK_PULSE_CONTROL_AGENT=off (no control node)
 #   --help, -h      Show this help
 
 set -l repo_root (path resolve (dirname (status filename))/..)
@@ -23,6 +24,8 @@ cd $repo_root
 # passed positionally would read as a filter that matches every spec.
 set -l pw_args
 set -l port (test -n "$E2E_PORT"; and echo $E2E_PORT; or echo 8100)
+
+set -l control_agent auto
 
 set -l i 1
 while test $i -le (count $argv)
@@ -42,6 +45,8 @@ while test $i -le (count $argv)
     case --port
       set i (math $i + 1)
       set port $argv[$i]
+    case --control-only
+      set control_agent off
     case --help -h
       sed -n '/^# Usage:/,/^# *--help/p' (status filename) | string replace -r '^# ?' ''
       exit 0
@@ -90,6 +95,11 @@ function __e2e_stop_backend --argument-names pid
 end
 
 if curl -sf $base_url/health >/dev/null 2>&1
+  if test "$control_agent" = off
+    echo "❌ A backend is already running at $base_url, so --control-only would not apply to it."
+    echo "   Stop it or pick another --port."
+    exit 1
+  end
   echo "✅ Reusing the backend already running at $base_url"
 else
   set -l python ""
@@ -122,6 +132,7 @@ else
     -u HF_HOME -u HF_HUB_CACHE -u HUGGINGFACE_HUB_CACHE -u HF_TOKEN \
     HOME=$e2e_home SIMULATION_MODE=1 SPARK_PULSE_AUTH_ENABLED=false \
     SPARK_PULSE_BENCHMARKING_ENABLED=true \
+    SPARK_PULSE_CONTROL_AGENT=$control_agent \
     $python -m uvicorn spark_pulse.app:app --host 127.0.0.1 --port $port --workers 1 \
     >/tmp/spark-pulse-e2e-backend.log 2>&1 &
   set backend_pid $last_pid

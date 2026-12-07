@@ -304,9 +304,34 @@ jobs:
       - name: Run Playwright e2e tests
         working-directory: web
         run: npm run test:e2e
+      - name: Start a control-only backend (#279)
+        # The same simulation with no agent of its own, on its own port: the
+        # control-only spec skips itself against the backend above.
+        if: matrix.backend == 'sqlite'
+        run: |
+          # Its own HOME (settings, secrets, CA, caches) and database, so it
+          # shares nothing with the backend above.
+          mkdir -p /tmp/control-only-home
+          HOME=/tmp/control-only-home SIMULATION_MODE=1 SPARK_PULSE_CONTROL_AGENT=off \
+            SPARK_PULSE_DATABASE_URL=sqlite:////tmp/control-only-home/spark-pulse.db \
+            uvicorn spark_pulse.app:app --host 127.0.0.1 --port 8177 --workers 1 \
+            > /tmp/backend-control-only.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8177/health && break; sleep 1; done || {
+            echo "::error::the control-only backend never became healthy"
+            cat /tmp/backend-control-only.log
+            exit 1
+          }
+      - name: Run the control-only Playwright spec
+        if: matrix.backend == 'sqlite'
+        working-directory: web
+        env:
+          E2E_BASE_URL: http://127.0.0.1:8177
+        run: npx playwright test --config=tests/e2e/playwright.config.ts control-only.spec.ts
       - name: Backend log
         if: failure()
-        run: cat /tmp/backend.log
+        run: |
+          cat /tmp/backend.log
+          cat /tmp/backend-control-only.log 2>/dev/null || true
   rust-agent:
     name: Run node agent tests
     runs-on: ubuntu-latest
@@ -418,6 +443,10 @@ jobs:
       - name: Run Rust tests
         run: cargo test
         working-directory: helper
+      # A release build must never trust the test roots (#299); with
+      # helper/trust/roots.pub absent its update path must say so.
+      - name: Check the release helper holds no test trust root
+        run: ./scripts/check-helper-no-test-roots.sh
 
   helper-sandbox:
     name: Run the helper's actions under their units' sandbox

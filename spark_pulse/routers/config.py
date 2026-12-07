@@ -34,4 +34,6 @@ def get_config(request: Request):
         # not: the launcher says "install this" at the click.
         "benchmarking_tool": tools.benchmarking.tool_status(),
         "simulation_mode": is_simulation(),
+        # `off` = control-only: no agent runs on this machine.
+        "control_agent": config.control_agent,
     }

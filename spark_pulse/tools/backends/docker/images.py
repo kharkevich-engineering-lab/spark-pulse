@@ -132,6 +132,8 @@ def _relayed_source(node: str, ref: str) -> tuple[str, str | None] | None:
     control node pulls the loopback name directly: the registry is on its
     loopback already, and a relay there would collide with it.
     """
+    if tools.registry.unavailable_reason():
+        return None  # control-only: no registry, every node pulls upstream
     copy = _registry_copy(ref)
     if not copy:
         return None

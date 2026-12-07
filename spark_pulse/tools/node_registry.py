@@ -571,18 +571,36 @@ def _check_schedulable(changes: dict[str, Any]) -> None:
         raise ValueError("schedulable must be true or false")
 
 
+def is_inert_control(node: Any) -> bool:
+    """A control row with no agent behind it: this deployment is control-only.
+
+    The one predicate every site asks (#279). Such a row, left by an earlier
+    ``auto`` run, is kept but is no node: nothing is asked of it, nothing is
+    placed on it and it is reported as neither schedulable nor connected.
+    """
+    from spark_pulse.config import config
+
+    return bool(getattr(node, "is_control_plane", False)) and not (
+        config.control_agent_enabled
+    )
+
+
 def schedulable_of(records: Iterable[NodeRecord]) -> list[NodeRecord]:
     """The records a run may be placed on. Pure: one snapshot, one rule.
 
     A node is schedulable unless it is marked not so or is ``dead``; the
     control row counts unless ``schedulable`` is false, its state not consulted,
-    because this process is running on it. Callers that already hold a listing
-    derive from it rather than reading the registry a second time.
+    because this process is running on it. With ``control_plane.agent: off`` the
+    control row (a stale one from an earlier run) is never schedulable: nothing
+    runs on this machine. Callers that already hold a listing derive from it
+    rather than reading the registry a second time.
     """
     return [
         n
         for n in records
-        if n.schedulable and (n.is_control_plane or n.state != "dead")
+        if n.schedulable
+        and not is_inert_control(n)
+        and (n.is_control_plane or n.state != "dead")
     ]
 
 
@@ -648,7 +666,9 @@ def remove_node(node_id: str) -> NodeRecord:
             node = _get(db, node_id)
             if node is None:
                 raise KeyError(node_id)
-            if node.is_control_plane:
+            # A control row left by an earlier run is inert in control-only
+            # mode (no agent, nothing runs on it); that one may be forgotten.
+            if node.is_control_plane and not is_inert_control(node):
                 raise ValueError(
                     "the control plane cannot be removed from the registry"
                 )

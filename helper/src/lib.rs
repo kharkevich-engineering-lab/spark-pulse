@@ -11,6 +11,8 @@ pub mod client;
 pub mod config;
 pub mod proto;
 pub mod server;
+pub mod trust;
+pub mod update;
 
 use proto::Unit;
 
@@ -32,7 +34,7 @@ pub fn version_line() -> String {
     format!("spark-pulse-helper {VERSION}")
 }
 
-const USAGE: &str = "usage: spark-pulse-helper --version | serve | actions | list-actions --json | dry-run <name> [--infiniband-dir D] [--nmcli P] | hello <socket> | gpu-sensor";
+const USAGE: &str = "usage: spark-pulse-helper --version | serve | actions | list-actions --json | dry-run <name> [--infiniband-dir D] [--nmcli P] | hello <socket> | trust-status | gpu-sensor";
 
 /// Run one invocation; returns the process exit code.
 pub fn run(args: &[String]) -> i32 {
@@ -54,6 +56,15 @@ pub fn run(args: &[String]) -> i32 {
             },
             None => usage(),
         },
+        Some("trust-status") => {
+            let roots = trust::compiled_roots();
+            if roots.is_empty() {
+                println!("{}", trust::Reason::NoRoots.message());
+            } else {
+                println!("{} trust roots compiled in", roots.len());
+            }
+            0
+        }
         Some("hello") => match args.get(1) {
             Some(socket) => hello(socket),
             None => usage(),
@@ -95,6 +106,9 @@ fn serve(unit: Unit) -> i32 {
                     "spark-pulse-helper: {} serving the activated socket",
                     unit.as_str_name()
                 );
+                if unit == Unit::Serve {
+                    server::publish_digest(&server::default_runtime_dir(unit));
+                }
                 s.run();
                 0
             }
@@ -110,6 +124,9 @@ fn serve(unit: Unit) -> i32 {
     };
     match server::Server::bind(unit, &dir, config.agent_uid, catalogue::Env::default()) {
         Ok(s) => {
+            if unit == Unit::Serve {
+                server::publish_digest(&dir);
+            }
             eprintln!(
                 "spark-pulse-helper: {} listening on {}",
                 unit.as_str_name(),

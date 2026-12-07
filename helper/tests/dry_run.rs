@@ -119,3 +119,32 @@ fn dry_run_flags_point_a_dry_run_at_stand_ins_and_nothing_else() {
     assert!(spark_pulse_helper::dry_run_env(&flags(&["--vm-dir", "/x"])).is_err());
     assert!(spark_pulse_helper::dry_run_env(&flags(&["--nmcli"])).is_err());
 }
+
+#[test]
+fn dry_run_still_fails_for_an_unavailable_action_without_the_opt_out() {
+    // WriteKernelKnobs needs its knobs; nothing in the directory, so it fails.
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env {
+        vm_dir: dir.path().to_path_buf(),
+        ..Env::default()
+    };
+    assert_eq!(
+        spark_pulse_helper::dry_run("WriteKernelKnobs", &catalogue::registry(), &env),
+        1
+    );
+}
+
+#[test]
+fn update_helper_dry_run_passes_with_no_roots_compiled_in() {
+    let mut env = Env::default();
+    env.update.roots = Vec::new();
+    // Unavailable by build, not by node: the sandbox check still runs.
+    let dir = tempfile::tempdir().unwrap();
+    env.update.install_dir = dir.path().to_path_buf();
+    env.update.version_file = dir.path().join("helper.version");
+    env.update.min_serial_path = dir.path().join("helper-min-serial");
+    assert_eq!(
+        spark_pulse_helper::dry_run("UpdateHelper", &catalogue::registry(), &env),
+        0
+    );
+}

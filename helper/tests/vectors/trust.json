@@ -1,0 +1,364 @@
+{
+  "description": "Shared by helper/tests/trust.rs and tests/test_helper_trust.py.",
+  "cases": [
+    {
+      "name": "accepted",
+      "roots": [
+        "ef5649df7402a13ece0fe4c66a874ad671ea1ae3bc0e352e9c96009c14a5b863",
+        "1e8706cd3c627fcca3d48662a0819af70b9ede919c26c4e63256201b67566a87"
+      ],
+      "min_serial": 1,
+      "target": "aarch64-unknown-linux-gnu",
+      "version": "1.2.3",
+      "protocol": 1,
+      "binary_sha256": "7bbf69d9a6882f0f8066163ee8ce0083e75ee6f9cb4973fec72b107260eae24d",
+      "sig": "c0f8dd576f23ffee63aad0f7aa44f4c64b1b7e81b07a04fca610f1e42b43d10280868325bc7fac39a2087c6cb07bb0fd81aa694b53f158485dbf8de87e24fa06",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000000000005c50b5bd2beb5b0c3f85f4d5c5861a8e9b3013622c390d3435354dae7600d0cc40000000e68656c7065722d72656c65617365000000006b49d200000000000000000449725635f83d61cf22b8f0457cbf965c801ecac8169c70f4799e74e20bb952a842e45a4dd3666611594ad8c37ac921c0e5b2d05a4e9bef501bcbd0c3d66dd80c",
+      "expect": "accepted",
+      "serial": 5,
+      "min_serial_ratchet": 4
+    },
+    {
+      "name": "accepted-second-root",
+      "roots": [
+        "ef5649df7402a13ece0fe4c66a874ad671ea1ae3bc0e352e9c96009c14a5b863",
+        "1e8706cd3c627fcca3d48662a0819af70b9ede919c26c4e63256201b67566a87"
+      ],
+      "min_serial": 1,
+      "target": "aarch64-unknown-linux-gnu",
+      "version": "1.2.3",
+      "protocol": 1,
+      "binary_sha256": "7bbf69d9a6882f0f8066163ee8ce0083e75ee6f9cb4973fec72b107260eae24d",
+      "sig": "c0f8dd576f23ffee63aad0f7aa44f4c64b1b7e81b07a04fca610f1e42b43d10280868325bc7fac39a2087c6cb07bb0fd81aa694b53f158485dbf8de87e24fa06",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000000000005c50b5bd2beb5b0c3f85f4d5c5861a8e9b3013622c390d3435354dae7600d0cc40000000e68656c7065722d72656c65617365000000006b49d2000000000000000004e43e872a8e9216e2e7ce1e6143ad41cdee41c0b82b06ba060cef292a01a84d5009a577f75fd51063d98407b026173b79f80dcf9b761d6c94ed7fb42b40b3ed0d",
+      "expect": "accepted",
+      "serial": 5,
+      "min_serial_ratchet": 4
+    },
+    {
+      "name": "accepted-serial-equals-min-serial",
+      "roots": [
+        "ef5649df7402a13ece0fe4c66a874ad671ea1ae3bc0e352e9c96009c14a5b863",
+        "1e8706cd3c627fcca3d48662a0819af70b9ede919c26c4e63256201b67566a87"
+      ],
+      "min_serial": 5,
+      "target": "aarch64-unknown-linux-gnu",
+      "version": "1.2.3",
+      "protocol": 1,
+      "binary_sha256": "7bbf69d9a6882f0f8066163ee8ce0083e75ee6f9cb4973fec72b107260eae24d",
+      "sig": "c0f8dd576f23ffee63aad0f7aa44f4c64b1b7e81b07a04fca610f1e42b43d10280868325bc7fac39a2087c6cb07bb0fd81aa694b53f158485dbf8de87e24fa06",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000000000005c50b5bd2beb5b0c3f85f4d5c5861a8e9b3013622c390d3435354dae7600d0cc40000000e68656c7065722d72656c65617365000000006b49d200000000000000000449725635f83d61cf22b8f0457cbf965c801ecac8169c70f4799e74e20bb952a842e45a4dd3666611594ad8c37ac921c0e5b2d05a4e9bef501bcbd0c3d66dd80c",
+      "expect": "accepted",
+      "serial": 5,
+      "min_serial_ratchet": 4
+    },
+    {
+      "name": "wrong-root",
+      "roots": [
+        "ef5649df7402a13ece0fe4c66a874ad671ea1ae3bc0e352e9c96009c14a5b863",
+        "1e8706cd3c627fcca3d48662a0819af70b9ede919c26c4e63256201b67566a87"
+      ],
+      "min_serial": 1,
+      "target": "aarch64-unknown-linux-gnu",
+      "version": "1.2.3",
+      "protocol": 1,
+      "binary_sha256": "7bbf69d9a6882f0f8066163ee8ce0083e75ee6f9cb4973fec72b107260eae24d",
+      "sig": "c0f8dd576f23ffee63aad0f7aa44f4c64b1b7e81b07a04fca610f1e42b43d10280868325bc7fac39a2087c6cb07bb0fd81aa694b53f158485dbf8de87e24fa06",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000000000005c50b5bd2beb5b0c3f85f4d5c5861a8e9b3013622c390d3435354dae7600d0cc40000000e68656c7065722d72656c65617365000000006b49d2000000000000000004931c6f8f207f82bf969c8feacc11727b3d1396a03af937b59619569cfcb43ff0534cea3bad21fc510964ec32b1c166c0cc4d750b385e327834aa17be42d06a01",
+      "expect": "untrusted_root"
+    },
+    {
+      "name": "revoked-serial",
+      "roots": [
+        "ef5649df7402a13ece0fe4c66a874ad671ea1ae3bc0e352e9c96009c14a5b863",
+        "1e8706cd3c627fcca3d48662a0819af70b9ede919c26c4e63256201b67566a87"
+      ],
+      "min_serial": 6,
+      "target": "aarch64-unknown-linux-gnu",
+      "version": "1.2.3",
+      "protocol": 1,
+      "binary_sha256": "7bbf69d9a6882f0f8066163ee8ce0083e75ee6f9cb4973fec72b107260eae24d",
+      "sig": "c0f8dd576f23ffee63aad0f7aa44f4c64b1b7e81b07a04fca610f1e42b43d10280868325bc7fac39a2087c6cb07bb0fd81aa694b53f158485dbf8de87e24fa06",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000000000005c50b5bd2beb5b0c3f85f4d5c5861a8e9b3013622c390d3435354dae7600d0cc40000000e68656c7065722d72656c65617365000000006b49d200000000000000000449725635f83d61cf22b8f0457cbf965c801ecac8169c70f4799e74e20bb952a842e45a4dd3666611594ad8c37ac921c0e5b2d05a4e9bef501bcbd0c3d66dd80c",
+      "expect": "revoked"
+    },
+    {
+      "name": "tampered-binary",
+      "roots": [
+        "ef5649df7402a13ece0fe4c66a874ad671ea1ae3bc0e352e9c96009c14a5b863",
+        "1e8706cd3c627fcca3d48662a0819af70b9ede919c26c4e63256201b67566a87"
+      ],
+      "min_serial": 1,
+      "target": "aarch64-unknown-linux-gnu",
+      "version": "1.2.3",
+      "protocol": 1,
+      "binary_sha256": "542bfe9b9461ae4e723582fd0dc21962ba2503e90ba8e68edf11ec6f14ad1680",
+      "sig": "c0f8dd576f23ffee63aad0f7aa44f4c64b1b7e81b07a04fca610f1e42b43d10280868325bc7fac39a2087c6cb07bb0fd81aa694b53f158485dbf8de87e24fa06",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000000000005c50b5bd2beb5b0c3f85f4d5c5861a8e9b3013622c390d3435354dae7600d0cc40000000e68656c7065722d72656c65617365000000006b49d200000000000000000449725635f83d61cf22b8f0457cbf965c801ecac8169c70f4799e74e20bb952a842e45a4dd3666611594ad8c37ac921c0e5b2d05a4e9bef501bcbd0c3d66dd80c",
+      "expect": "bad_signature"
+    },
+    {
+      "name": "wrong-target",
+      "roots": [
+        "ef5649df7402a13ece0fe4c66a874ad671ea1ae3bc0e352e9c96009c14a5b863",
+        "1e8706cd3c627fcca3d48662a0819af70b9ede919c26c4e63256201b67566a87"
+      ],
+      "min_serial": 1,
+      "target": "x86_64-unknown-linux-gnu",
+      "version": "1.2.3",
+      "protocol": 1,
+      "binary_sha256": "7bbf69d9a6882f0f8066163ee8ce0083e75ee6f9cb4973fec72b107260eae24d",
+      "sig": "c0f8dd576f23ffee63aad0f7aa44f4c64b1b7e81b07a04fca610f1e42b43d10280868325bc7fac39a2087c6cb07bb0fd81aa694b53f158485dbf8de87e24fa06",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000000000005c50b5bd2beb5b0c3f85f4d5c5861a8e9b3013622c390d3435354dae7600d0cc40000000e68656c7065722d72656c65617365000000006b49d200000000000000000449725635f83d61cf22b8f0457cbf965c801ecac8169c70f4799e74e20bb952a842e45a4dd3666611594ad8c37ac921c0e5b2d05a4e9bef501bcbd0c3d66dd80c",
+      "expect": "bad_signature"
+    },
+    {
+      "name": "wrong-version",
+      "roots": [
+        "ef5649df7402a13ece0fe4c66a874ad671ea1ae3bc0e352e9c96009c14a5b863",
+        "1e8706cd3c627fcca3d48662a0819af70b9ede919c26c4e63256201b67566a87"
+      ],
+      "min_serial": 1,
+      "target": "aarch64-unknown-linux-gnu",
+      "version": "1.2.4",
+      "protocol": 1,
+      "binary_sha256": "7bbf69d9a6882f0f8066163ee8ce0083e75ee6f9cb4973fec72b107260eae24d",
+      "sig": "c0f8dd576f23ffee63aad0f7aa44f4c64b1b7e81b07a04fca610f1e42b43d10280868325bc7fac39a2087c6cb07bb0fd81aa694b53f158485dbf8de87e24fa06",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000000000005c50b5bd2beb5b0c3f85f4d5c5861a8e9b3013622c390d3435354dae7600d0cc40000000e68656c7065722d72656c65617365000000006b49d200000000000000000449725635f83d61cf22b8f0457cbf965c801ecac8169c70f4799e74e20bb952a842e45a4dd3666611594ad8c37ac921c0e5b2d05a4e9bef501bcbd0c3d66dd80c",
+      "expect": "bad_signature"
+    },
+    {
+      "name": "wrong-protocol",
+      "roots": [
+        "ef5649df7402a13ece0fe4c66a874ad671ea1ae3bc0e352e9c96009c14a5b863",
+        "1e8706cd3c627fcca3d48662a0819af70b9ede919c26c4e63256201b67566a87"
+      ],
+      "min_serial": 1,
+      "target": "aarch64-unknown-linux-gnu",
+      "version": "1.2.3",
+      "protocol": 2,
+      "binary_sha256": "7bbf69d9a6882f0f8066163ee8ce0083e75ee6f9cb4973fec72b107260eae24d",
+      "sig": "c0f8dd576f23ffee63aad0f7aa44f4c64b1b7e81b07a04fca610f1e42b43d10280868325bc7fac39a2087c6cb07bb0fd81aa694b53f158485dbf8de87e24fa06",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000000000005c50b5bd2beb5b0c3f85f4d5c5861a8e9b3013622c390d3435354dae7600d0cc40000000e68656c7065722d72656c65617365000000006b49d200000000000000000449725635f83d61cf22b8f0457cbf965c801ecac8169c70f4799e74e20bb952a842e45a4dd3666611594ad8c37ac921c0e5b2d05a4e9bef501bcbd0c3d66dd80c",
+      "expect": "bad_signature"
+    },
+    {
+      "name": "ambiguous-boundary",
+      "roots": [
+        "ef5649df7402a13ece0fe4c66a874ad671ea1ae3bc0e352e9c96009c14a5b863",
+        "1e8706cd3c627fcca3d48662a0819af70b9ede919c26c4e63256201b67566a87"
+      ],
+      "min_serial": 1,
+      "target": "x86_64-linu",
+      "version": "x1.2.3",
+      "protocol": 1,
+      "binary_sha256": "7bbf69d9a6882f0f8066163ee8ce0083e75ee6f9cb4973fec72b107260eae24d",
+      "sig": "2fedfc55a68d6fecee44abc69db21fbd8d9293482159c2a41c3c8b9491bad38c788dc59401b61cb6824b2de79bfa260adf378507516444dfa1c1b962c4b90e04",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000000000005c50b5bd2beb5b0c3f85f4d5c5861a8e9b3013622c390d3435354dae7600d0cc40000000e68656c7065722d72656c65617365000000006b49d200000000000000000449725635f83d61cf22b8f0457cbf965c801ecac8169c70f4799e74e20bb952a842e45a4dd3666611594ad8c37ac921c0e5b2d05a4e9bef501bcbd0c3d66dd80c",
+      "expect": "bad_signature"
+    },
+    {
+      "name": "signature-by-another-key",
+      "roots": [
+        "ef5649df7402a13ece0fe4c66a874ad671ea1ae3bc0e352e9c96009c14a5b863",
+        "1e8706cd3c627fcca3d48662a0819af70b9ede919c26c4e63256201b67566a87"
+      ],
+      "min_serial": 1,
+      "target": "aarch64-unknown-linux-gnu",
+      "version": "1.2.3",
+      "protocol": 1,
+      "binary_sha256": "7bbf69d9a6882f0f8066163ee8ce0083e75ee6f9cb4973fec72b107260eae24d",
+      "sig": "706275d61a8f1714e68e1a1e1de7682ae2165f3db631b2a50a549dae3a34dd534baa4c39ea3cb171d4f2199ae468cc39d6cf66f853e3ca1a920c8aac84a65604",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000000000005c50b5bd2beb5b0c3f85f4d5c5861a8e9b3013622c390d3435354dae7600d0cc40000000e68656c7065722d72656c65617365000000006b49d200000000000000000449725635f83d61cf22b8f0457cbf965c801ecac8169c70f4799e74e20bb952a842e45a4dd3666611594ad8c37ac921c0e5b2d05a4e9bef501bcbd0c3d66dd80c",
+      "expect": "bad_signature"
+    },
+    {
+      "name": "tampered-certificate",
+      "roots": [
+        "ef5649df7402a13ece0fe4c66a874ad671ea1ae3bc0e352e9c96009c14a5b863",
+        "1e8706cd3c627fcca3d48662a0819af70b9ede919c26c4e63256201b67566a87"
+      ],
+      "min_serial": 1,
+      "target": "aarch64-unknown-linux-gnu",
+      "version": "1.2.3",
+      "protocol": 1,
+      "binary_sha256": "7bbf69d9a6882f0f8066163ee8ce0083e75ee6f9cb4973fec72b107260eae24d",
+      "sig": "c0f8dd576f23ffee63aad0f7aa44f4c64b1b7e81b07a04fca610f1e42b43d10280868325bc7fac39a2087c6cb07bb0fd81aa694b53f158485dbf8de87e24fa06",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000100000005c50b5bd2beb5b0c3f85f4d5c5861a8e9b3013622c390d3435354dae7600d0cc40000000e68656c7065722d72656c65617365000000006b49d200000000000000000449725635f83d61cf22b8f0457cbf965c801ecac8169c70f4799e74e20bb952a842e45a4dd3666611594ad8c37ac921c0e5b2d05a4e9bef501bcbd0c3d66dd80c",
+      "expect": "untrusted_root"
+    },
+    {
+      "name": "wrong-scope",
+      "roots": [
+        "ef5649df7402a13ece0fe4c66a874ad671ea1ae3bc0e352e9c96009c14a5b863",
+        "1e8706cd3c627fcca3d48662a0819af70b9ede919c26c4e63256201b67566a87"
+      ],
+      "min_serial": 1,
+      "target": "aarch64-unknown-linux-gnu",
+      "version": "1.2.3",
+      "protocol": 1,
+      "binary_sha256": "7bbf69d9a6882f0f8066163ee8ce0083e75ee6f9cb4973fec72b107260eae24d",
+      "sig": "c0f8dd576f23ffee63aad0f7aa44f4c64b1b7e81b07a04fca610f1e42b43d10280868325bc7fac39a2087c6cb07bb0fd81aa694b53f158485dbf8de87e24fa06",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000000000005c50b5bd2beb5b0c3f85f4d5c5861a8e9b3013622c390d3435354dae7600d0cc40000000e736f6d657468696e672d656c7365000000006b49d2000000000000000004e2483b0de2ca26439d642dea17ae32744f3b3c91777611fe534bf07d846a6e2ac25f2254e23911f11624f52323ff62053cbe4d6193f6c5148622c77d0d416f0f",
+      "expect": "unsupported_scope"
+    },
+    {
+      "name": "small-order-release-key",
+      "roots": [
+        "ef5649df7402a13ece0fe4c66a874ad671ea1ae3bc0e352e9c96009c14a5b863",
+        "1e8706cd3c627fcca3d48662a0819af70b9ede919c26c4e63256201b67566a87"
+      ],
+      "min_serial": 1,
+      "target": "aarch64-unknown-linux-gnu",
+      "version": "1.2.3",
+      "protocol": 1,
+      "binary_sha256": "7bbf69d9a6882f0f8066163ee8ce0083e75ee6f9cb4973fec72b107260eae24d",
+      "sig": "01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d7631000000000000000501000000000000000000000000000000000000000000000000000000000000000000000e68656c7065722d72656c65617365000000006b49d20000000000000000044d5e18ebf6803b0b2cbc406dca037bb55df1c2c6eb503ef52ecc123d3e62be0bb6bf7788d3c3077427e1543e1ad3fc1f70aa5684d88cff2fb9f94979b325db05",
+      "expect": "bad_signature"
+    },
+    {
+      "name": "non-canonical-s",
+      "roots": [
+        "ef5649df7402a13ece0fe4c66a874ad671ea1ae3bc0e352e9c96009c14a5b863",
+        "1e8706cd3c627fcca3d48662a0819af70b9ede919c26c4e63256201b67566a87"
+      ],
+      "min_serial": 1,
+      "target": "aarch64-unknown-linux-gnu",
+      "version": "1.2.3",
+      "protocol": 1,
+      "binary_sha256": "7bbf69d9a6882f0f8066163ee8ce0083e75ee6f9cb4973fec72b107260eae24d",
+      "sig": "c0f8dd576f23ffee63aad0f7aa44f4c64b1b7e81b07a04fca610f1e42b43d1026d5a7982d6e2be9178a5730f8f758f1282aa694b53f158485dbf8de87e24fa16",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000000000005c50b5bd2beb5b0c3f85f4d5c5861a8e9b3013622c390d3435354dae7600d0cc40000000e68656c7065722d72656c65617365000000006b49d200000000000000000449725635f83d61cf22b8f0457cbf965c801ecac8169c70f4799e74e20bb952a842e45a4dd3666611594ad8c37ac921c0e5b2d05a4e9bef501bcbd0c3d66dd80c",
+      "expect": "bad_signature"
+    },
+    {
+      "name": "small-order-root",
+      "roots": [
+        "0100000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "min_serial": 1,
+      "target": "aarch64-unknown-linux-gnu",
+      "version": "1.2.3",
+      "protocol": 1,
+      "binary_sha256": "7bbf69d9a6882f0f8066163ee8ce0083e75ee6f9cb4973fec72b107260eae24d",
+      "sig": "c0f8dd576f23ffee63aad0f7aa44f4c64b1b7e81b07a04fca610f1e42b43d10280868325bc7fac39a2087c6cb07bb0fd81aa694b53f158485dbf8de87e24fa06",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000000000005c50b5bd2beb5b0c3f85f4d5c5861a8e9b3013622c390d3435354dae7600d0cc40000000e68656c7065722d72656c65617365000000006b49d200000000000000000401000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "expect": "untrusted_root"
+    },
+    {
+      "name": "ratchet-above-serial",
+      "roots": [
+        "ef5649df7402a13ece0fe4c66a874ad671ea1ae3bc0e352e9c96009c14a5b863",
+        "1e8706cd3c627fcca3d48662a0819af70b9ede919c26c4e63256201b67566a87"
+      ],
+      "min_serial": 1,
+      "target": "aarch64-unknown-linux-gnu",
+      "version": "1.2.3",
+      "protocol": 1,
+      "binary_sha256": "7bbf69d9a6882f0f8066163ee8ce0083e75ee6f9cb4973fec72b107260eae24d",
+      "sig": "c0f8dd576f23ffee63aad0f7aa44f4c64b1b7e81b07a04fca610f1e42b43d10280868325bc7fac39a2087c6cb07bb0fd81aa694b53f158485dbf8de87e24fa06",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000000000005c50b5bd2beb5b0c3f85f4d5c5861a8e9b3013622c390d3435354dae7600d0cc40000000e68656c7065722d72656c65617365000000006b49d200000000000000000633fa8e721f4cf80140ee3f671c2a818d7fc2e46953f7a35460aa6b11bd87967bf9c590afcaef9f106c7a942d1bf849a9eb1384b1320e7323f3910e0a20acdc04",
+      "expect": "invalid_ratchet"
+    },
+    {
+      "name": "truncated-certificate",
+      "roots": [
+        "ef5649df7402a13ece0fe4c66a874ad671ea1ae3bc0e352e9c96009c14a5b863",
+        "1e8706cd3c627fcca3d48662a0819af70b9ede919c26c4e63256201b67566a87"
+      ],
+      "min_serial": 1,
+      "target": "aarch64-unknown-linux-gnu",
+      "version": "1.2.3",
+      "protocol": 1,
+      "binary_sha256": "7bbf69d9a6882f0f8066163ee8ce0083e75ee6f9cb4973fec72b107260eae24d",
+      "sig": "c0f8dd576f23ffee63aad0f7aa44f4c64b1b7e81b07a04fca610f1e42b43d10280868325bc7fac39a2087c6cb07bb0fd81aa694b53f158485dbf8de87e24fa06",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000000000005c50b5bd2beb5b0c3f85f4d5c5861a8e9",
+      "expect": "malformed_cert"
+    },
+    {
+      "name": "trailing-bytes-in-certificate",
+      "roots": [
+        "ef5649df7402a13ece0fe4c66a874ad671ea1ae3bc0e352e9c96009c14a5b863",
+        "1e8706cd3c627fcca3d48662a0819af70b9ede919c26c4e63256201b67566a87"
+      ],
+      "min_serial": 1,
+      "target": "aarch64-unknown-linux-gnu",
+      "version": "1.2.3",
+      "protocol": 1,
+      "binary_sha256": "7bbf69d9a6882f0f8066163ee8ce0083e75ee6f9cb4973fec72b107260eae24d",
+      "sig": "c0f8dd576f23ffee63aad0f7aa44f4c64b1b7e81b07a04fca610f1e42b43d10280868325bc7fac39a2087c6cb07bb0fd81aa694b53f158485dbf8de87e24fa06",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000000000005c50b5bd2beb5b0c3f85f4d5c5861a8e9b3013622c390d3435354dae7600d0cc40000000e68656c7065722d72656c65617365000000006b49d2000000000000000004005bad19bbecd2941d7fc1e2f9076fd1d360ebd1fc429e8751db5469dd21b90f3b503f3e3f05e0e25caf6ade77c7a452cd8291c5b7dd4af9a2616a2f19f874bd0f",
+      "expect": "malformed_cert"
+    },
+    {
+      "name": "short-signature",
+      "roots": [
+        "ef5649df7402a13ece0fe4c66a874ad671ea1ae3bc0e352e9c96009c14a5b863",
+        "1e8706cd3c627fcca3d48662a0819af70b9ede919c26c4e63256201b67566a87"
+      ],
+      "min_serial": 1,
+      "target": "aarch64-unknown-linux-gnu",
+      "version": "1.2.3",
+      "protocol": 1,
+      "binary_sha256": "7bbf69d9a6882f0f8066163ee8ce0083e75ee6f9cb4973fec72b107260eae24d",
+      "sig": "c0f8dd576f23ffee63aad0f7aa44f4c64b1b7e81b07a04fca610f1e42b43d10280868325bc7fac39a2087c6cb07bb0fd81aa694b53f158485dbf8de87e24fa",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000000000005c50b5bd2beb5b0c3f85f4d5c5861a8e9b3013622c390d3435354dae7600d0cc40000000e68656c7065722d72656c65617365000000006b49d200000000000000000449725635f83d61cf22b8f0457cbf965c801ecac8169c70f4799e74e20bb952a842e45a4dd3666611594ad8c37ac921c0e5b2d05a4e9bef501bcbd0c3d66dd80c",
+      "expect": "malformed_signature"
+    },
+    {
+      "name": "no-roots",
+      "roots": [],
+      "min_serial": 1,
+      "target": "aarch64-unknown-linux-gnu",
+      "version": "1.2.3",
+      "protocol": 1,
+      "binary_sha256": "7bbf69d9a6882f0f8066163ee8ce0083e75ee6f9cb4973fec72b107260eae24d",
+      "sig": "c0f8dd576f23ffee63aad0f7aa44f4c64b1b7e81b07a04fca610f1e42b43d10280868325bc7fac39a2087c6cb07bb0fd81aa694b53f158485dbf8de87e24fa06",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000000000005c50b5bd2beb5b0c3f85f4d5c5861a8e9b3013622c390d3435354dae7600d0cc40000000e68656c7065722d72656c65617365000000006b49d200000000000000000449725635f83d61cf22b8f0457cbf965c801ecac8169c70f4799e74e20bb952a842e45a4dd3666611594ad8c37ac921c0e5b2d05a4e9bef501bcbd0c3d66dd80c",
+      "expect": "no_roots"
+    }
+  ],
+  "roots_cases": [
+    {
+      "name": "two-keys",
+      "text": "abababababababababababababababababababababababababababababababab\n# c\n0101010101010101010101010101010101010101010101010101010101010101  # x\n",
+      "valid": true
+    },
+    {
+      "name": "empty",
+      "text": "# nothing\n",
+      "valid": true
+    },
+    {
+      "name": "short",
+      "text": "ababababababababababababababababababababababababababababababab\n",
+      "valid": false
+    },
+    {
+      "name": "long",
+      "text": "ababababababababababababababababababababababababababababababababab\n",
+      "valid": false
+    },
+    {
+      "name": "not-hex",
+      "text": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n",
+      "valid": false
+    },
+    {
+      "name": "odd-length",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+      "valid": false
+    },
+    {
+      "name": "two-on-a-line",
+      "text": "abababababababababababababababababababababababababababababababab cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\n",
+      "valid": false
+    },
+    {
+      "name": "prefixed",
+      "text": "0xababababababababababababababababababababababababababababababab\n",
+      "valid": false
+    }
+  ]
+}

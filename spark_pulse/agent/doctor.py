@@ -456,7 +456,12 @@ def fabric_record_for(node_id: str, *, control_node: bool = False) -> Any:
     from spark_pulse import tools
     from spark_pulse.agent.doctor_checks import FabricRecord
 
-    nodes = tools.node_registry.list_nodes()
+    # An inert control row (control-only) has no agent to be a fabric peer.
+    nodes = [
+        n
+        for n in tools.node_registry.list_nodes()
+        if not tools.node_registry.is_inert_control(n)
+    ]
     registry_id = node_id
     if control_node:
         me = tools.node_registry.self_node()

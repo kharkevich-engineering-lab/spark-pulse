@@ -253,6 +253,7 @@ def _fabric_addresses_for(address: str) -> tuple[str, ...]:
     try:
         from spark_pulse import tools
 
+        # inert-control: an address lookup; a stale row has no fabric addresses to act on.
         for node in tools.node_registry.list_nodes():
             if node.address == address:
                 return tuple(node.fabric_addresses)

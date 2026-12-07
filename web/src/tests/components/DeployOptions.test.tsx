@@ -43,6 +43,16 @@ vi.mock("@/lib/api", () => ({
 
 import { fetchEngines, fetchModels, fetchNodes, planDeployment, runPreflight } from "@/lib/api";
 
+// What /api/config says about the control agent; auto until a test says off.
+let controlAgent: "auto" | "off" = "auto";
+beforeEach(() => {
+  controlAgent = "auto";
+});
+vi.mock("@/lib/config", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/config")>();
+  return { ...real, getConfig: () => ({ ...real.getConfig(), control_agent: controlAgent }) };
+});
+
 const node = (name: string, address: string, extra: Partial<ClusterNode> = {}): ClusterNode => ({
   id: `node-${address}`,
   name,
@@ -488,6 +498,7 @@ describe("describeModelPresence", () => {
 describe("DeployOptions model presence", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    controlAgent = "auto";
     vi.mocked(fetchEngines).mockResolvedValue({ engines: [engine("vllm")] } as never);
     vi.mocked(fetchModels).mockResolvedValue([] as never);
     vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE]);
@@ -1112,6 +1123,87 @@ describe("DeployOptions node selection", () => {
     expect(onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ nodes: [PEER_NODE.address, PEER_NODE_2.address] }),
     );
+  });
+
+  it("keeps the old reading for a missing control row when the deployment is not control-only", async () => {
+    controlAgent = "auto";
+    vi.mocked(fetchNodes).mockResolvedValue([PEER_NODE, PEER_NODE_2]);
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    // This machine counts as a node, so a solo run is one node and no peer is ticked.
+    expect(screen.getByLabelText(/spark-02/)).not.toBeChecked();
+    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node, ranks 0-0");
+  });
+
+  it("counts only the peers when there is no control node at all", async () => {
+    controlAgent = "off";
+    vi.mocked(fetchNodes).mockResolvedValue([PEER_NODE]);
+    const { unmount } = render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    expect(screen.getByLabelText(/spark-02/)).toBeChecked();
+    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node, ranks 0-0");
+    expect(screen.getByTestId("deploy-occupancy")).toHaveTextContent("occupies 1 node");
+    unmount();
+
+    vi.mocked(fetchNodes).mockResolvedValue([PEER_NODE, PEER_NODE_2]);
+    render(<ControlledDeployOptions recipe={TP2_RECIPE} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    expect(screen.getByLabelText(/spark-02/)).toBeChecked();
+    expect(screen.getByLabelText(/spark-03/)).toBeChecked();
+    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("2 nodes, ranks 0-1");
+    expect(screen.getByTestId("deploy-occupancy")).toHaveTextContent("occupies 2 nodes");
+  });
+
+  it("never offers a stale control row in a control-only deployment", async () => {
+    controlAgent = "off";
+    // /api/nodes reports the stale row as not schedulable.
+    vi.mocked(fetchNodes).mockResolvedValue([{ ...CONTROL_NODE, schedulable: false }, PEER_NODE]);
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    expect(screen.queryByLabelText(/spark-01/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/spark-02/)).toBeChecked();
+  });
+
+  it("lists no stale control row as switched off in a control-only deployment", async () => {
+    controlAgent = "off";
+    vi.mocked(fetchNodes).mockResolvedValue([{ ...CONTROL_NODE, schedulable: false }, PEER_NODE, PEER_NODE_2]);
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    expect(screen.queryByTestId("deploy-hidden-nodes")).not.toBeInTheDocument();
+  });
+
+  it("does not re-seed over the operator's choice when the config says control-only late", async () => {
+    vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, PEER_NODE, PEER_NODE_2]);
+    const user = userEvent.setup();
+    const { rerender } = render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await user.click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    await user.click(screen.getByLabelText(/spark-03/));
+    expect(screen.getByLabelText(/spark-03/)).toBeChecked();
+    controlAgent = "off";
+    rerender(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    expect(screen.getByLabelText(/spark-03/)).toBeChecked();
+  });
+
+  it("treats an emptied selection as the operator's edit when the config lands late", async () => {
+    vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, PEER_NODE, PEER_NODE_2]);
+    const user = userEvent.setup();
+    const { rerender } = render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await user.click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    // Tick a peer and untick it again: nothing is selected, and that is a choice.
+    await user.click(screen.getByLabelText(/spark-02/));
+    await user.click(screen.getByLabelText(/spark-02/));
+    controlAgent = "off";
+    rerender(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    expect(screen.getByLabelText(/spark-02/)).not.toBeChecked();
   });
 
   it("says so when no node takes runs", async () => {

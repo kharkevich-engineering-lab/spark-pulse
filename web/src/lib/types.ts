@@ -598,11 +598,13 @@ export interface EnvironmentReport {
   oidc_provider_url: string;
   mcp_enabled: boolean;
   mcp_path: string;
+  /** `auto` runs an agent for this machine; `off` is a control-only deployment. */
+  control_agent?: "auto" | "off";
   thread_pool_size: number;
   /** The control node's own image registry: how a worker node gets an engine
    *  image without every node pulling from the internet. Empty when it could
    *  not be resolved. */
-  image_registry?: { mode?: string; address?: string; port?: number; upstream?: string };
+  image_registry?: { available?: boolean; reason?: string; mode?: string; address?: string; port?: number; upstream?: string };
 }
 
 export interface BenchmarkResult {

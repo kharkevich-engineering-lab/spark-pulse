@@ -702,3 +702,27 @@ class TestEngineIndexes:
             "/api/settings", json={"engine_indexes": ["ghcr.io/a/i:1", "ghcr.io/a/i:1"]}
         )
         assert resp.status_code == 200
+
+
+class TestControlOnly:
+    """`control_plane.agent: off` is reported, never editable (#279)."""
+
+    @pytest.fixture(autouse=True)
+    def off(self, monkeypatch):
+        from spark_pulse.mock import node_registry
+
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+        node_registry.reset()
+        yield
+        monkeypatch.delenv("SPARK_PULSE_CONTROL_AGENT")
+        node_registry.reset()
+
+    def test_it_is_reported_and_not_editable(self, client):
+        body = client.get("/api/settings").json()
+        assert body["environment"]["control_agent"] == "off"
+        rejected = client.put("/api/settings", json={"control_agent": "auto"})
+        assert rejected.status_code == 400
+
+    def test_the_cluster_block_does_not_count_this_machine(self, client):
+        body = client.get("/api/settings").json()
+        assert body["cluster"]["node_count"] == len(client.get("/api/nodes").json())

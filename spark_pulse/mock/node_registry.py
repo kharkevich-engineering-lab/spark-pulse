@@ -21,6 +21,7 @@ from spark_pulse.tools.node_registry import (  # noqa: F401 — re-exported shap
     NODE_STATES,
     Finding,
     NodeRecord,
+    is_inert_control,
     mint_node_id,
     registry_path,
     schedulable_of,
@@ -34,6 +35,7 @@ __all__ = [
     "add_node",
     "diagnose",
     "get_node",
+    "is_inert_control",
     "list_nodes",
     "mint_node_id",
     "read_machine_id",
@@ -96,6 +98,16 @@ def _fleet(name: str) -> list[NodeRecord]:
 
 
 def _seed() -> list[NodeRecord]:
+    """The seeded registry; with ``control_plane.agent: off`` no control row."""
+    from spark_pulse.config import config
+
+    nodes = _seed_all()
+    if config.control_agent_enabled:
+        return nodes
+    return [n for n in nodes if not n.is_control_plane]
+
+
+def _seed_all() -> list[NodeRecord]:
     from spark_pulse.mock import profiles
 
     fleet = profiles.fleet_name()
@@ -257,7 +269,7 @@ def remove_node(node_id: str) -> NodeRecord:
     for index, node in enumerate(_nodes):
         if node.id != node_id:
             continue
-        if node.is_control_plane:
+        if node.is_control_plane and not is_inert_control(node):
             raise ValueError("the control plane cannot be removed from the registry")
         return _nodes.pop(index)
     raise KeyError(node_id)

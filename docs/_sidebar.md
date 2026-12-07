@@ -23,6 +23,7 @@
   - [CLI](/reference/cli.md)
   - [HTTP API](/reference/api.md)
   - [MCP](/reference/mcp.md)
+  - [Releases and provenance](/reference/releases.md)
 
 - **Contributing**
   - [Development](/development.md)

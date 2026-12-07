@@ -41,6 +41,8 @@ WIRED_MANAGEMENT = "enP7s7"
 
 def _node_fabrics(runtime: Any | None) -> list[Any]:
     nodes = tools.node_registry.list_nodes()
+    # Control-only: a control row left by an earlier run is no node here.
+    nodes = [n for n in nodes if not tools.node_registry.is_inert_control(n)]
     fabrics = []
     for node in nodes:
         facts = _facts_for(runtime, node) if runtime is not None else None

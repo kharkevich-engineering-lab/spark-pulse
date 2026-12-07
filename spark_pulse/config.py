@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -60,6 +61,34 @@ def _save_user_settings(data: dict) -> None:
     # (see the property below), so it is a secrets file whenever OIDC is
     # configured through settings rather than through secrets.json.
     write_json_atomic(_SETTINGS_PATH, data, mode=0o600, indent=2)
+
+
+class ControlAgentError(ValueError):
+    """``control_plane.agent`` holds a spelling that is neither auto nor off."""
+
+
+def parse_control_agent(raw: Any) -> str:
+    """``auto`` or ``off`` from a raw env or settings value: the one parser.
+
+    Missing or blank is ``auto``; YAML 1.1 reads a bare ``off`` as the boolean
+    false, so a bool is a bool. Anything else fails closed with
+    :class:`ControlAgentError`: a typo for ``off`` silently reading as ``auto``
+    would start an agent and a control row on a machine meant to have none.
+    """
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return "auto"
+    if isinstance(raw, bool):
+        return "auto" if raw else "off"
+    value = str(raw).strip().lower()
+    if value in ("off", "false", "0", "no", "disabled", "control-only"):
+        return "off"
+    if value in ("auto", "on", "true", "yes", "1"):
+        return "auto"
+    raise ControlAgentError(
+        f"control_plane.agent / SPARK_PULSE_CONTROL_AGENT is {raw!r}, which is "
+        "not recognised; use auto (on, true, yes, 1) or off (false, no, 0, "
+        "disabled, control-only)"
+    )
 
 
 class _Config:
@@ -193,6 +222,32 @@ class _Config:
         if env is not None:
             return env.strip().lower() in ("1", "true", "yes", "on")
         return bool(self._data.get("agent_auto_update", True))
+
+    @property
+    def control_agent(self) -> str:
+        """``auto`` or ``off``: whether this process runs an agent for its own machine.
+
+        ``auto`` (the default) starts one and registers a control node, as it
+        always has. ``off`` is a control-only deployment: the listeners come
+        up, no local agent runs and no control row is created, so the machine
+        needs no GPU, Docker or NVIDIA stack and every node is an agent-only
+        peer. Env ``SPARK_PULSE_CONTROL_AGENT`` overrides settings.json
+        (``control_plane.agent``). ``off``/``false``/``0``/``no``/``disabled``/
+        ``control-only`` (and the boolean false) read as ``off``, an empty value as
+        unset; ``auto``/``on``/``true``/``yes``/``1`` as ``auto``; anything
+        else fails closed (``ControlAgentError``) at startup and install.
+        Reported by ``/api/settings``, never editable there.
+        """
+        raw: Any = os.environ.get("SPARK_PULSE_CONTROL_AGENT")
+        if raw is None or not raw.strip():  # empty is unset
+            block = self._data.get("control_plane")
+            raw = block.get("agent") if isinstance(block, dict) else None
+        return parse_control_agent(raw)
+
+    @property
+    def control_agent_enabled(self) -> bool:
+        """Whether this machine runs an agent of its own (``control_agent`` is not ``off``)."""
+        return self.control_agent != "off"
 
     @property
     def cluster_enabled(self) -> bool:
@@ -712,3 +767,4 @@ def assert_safe_startup(host: str | None = None) -> None:
     """Run the startup guards. Auth config first, so its message wins."""
     assert_auth_config_complete()
     assert_bind_is_safe(host)
+    config.control_agent  # noqa: B018 — raises ControlAgentError on a typo
