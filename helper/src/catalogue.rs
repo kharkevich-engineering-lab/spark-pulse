@@ -58,6 +58,10 @@ pub fn hosts(unit: Unit, spec: &Spec) -> bool {
 #[derive(Debug, Clone)]
 pub struct Env {
     pub vm_dir: PathBuf,
+    /// Where the kernel lists RDMA devices (`/sys/class/infiniband`).
+    pub infiniband_dir: PathBuf,
+    /// The `nmcli` the fabric action runs. A bare name is looked up on `PATH`.
+    pub nmcli: PathBuf,
     pub update: crate::update::UpdateEnv,
 }
 
@@ -65,10 +69,17 @@ impl Default for Env {
     fn default() -> Self {
         Env {
             vm_dir: PathBuf::from("/proc/sys/vm"),
+            infiniband_dir: PathBuf::from("/sys/class/infiniband"),
+            nmcli: PathBuf::from("nmcli"),
             update: crate::update::UpdateEnv::default(),
         }
     }
 }
+
+/// The prefix of a `dry_run` error that means "this host cannot run the
+/// action at all" (no RDMA device, no NetworkManager) rather than "the unit's
+/// sandbox denies something". The sandbox harness skips the former.
+pub const UNAVAILABLE_HERE: &str = "unavailable here: ";
 
 pub trait Action {
     type Req;
@@ -85,6 +96,16 @@ pub trait Action {
     fn available(env: &Env) -> Result<(), String>;
     /// Enum and bounded-value checks. No shell.
     fn validate(req: &Self::Req) -> Result<(), String>;
+    /// Checks that need the host (a device the helper itself must find). The
+    /// caller's word is never enough for these.
+    fn validate_host(_req: &Self::Req, _env: &Env) -> Result<(), String> {
+        Ok(())
+    }
+    /// Is this `available` error the host plainly lacking what the action is
+    /// for (so a sandbox dry run has nothing to learn), rather than a failure?
+    fn lacks_hardware(_reason: &str) -> bool {
+        false
+    }
     fn run(req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure>;
     /// A fixed valid request for the sandbox harness.
     fn sample() -> Self::Req;
@@ -110,7 +131,7 @@ fn invoke<A: Action>(
     env: &Env,
 ) -> Option<Result<Outcome, Failure>> {
     let req = A::pick(action)?;
-    if let Err(detail) = A::validate(req) {
+    if let Err(detail) = A::validate(req).and_then(|()| A::validate_host(req, env)) {
         return Some(Err(Failure::new(FailureKind::InvalidArgument, detail)));
     }
     Some(A::run(req, env).map(A::outcome))
@@ -120,7 +141,13 @@ fn dry_run_sample<A: Action>(env: &Env) -> Result<(), String> {
     let req = A::sample();
     A::validate(&req).map_err(|e| format!("sample is invalid: {e}"))?;
     if !A::DRY_RUN_IGNORES_AVAILABILITY {
-        A::available(env)?;
+        A::available(env).map_err(|e| {
+            if A::lacks_hardware(&e) {
+                format!("{UNAVAILABLE_HERE}{e}")
+            } else {
+                e
+            }
+        })?;
     }
     A::dry_run(&req, env)
 }
@@ -142,7 +169,7 @@ macro_rules! registry {
     };
 }
 
-registry![WriteKernelKnobs, UpdateHelper];
+registry![WriteKernelKnobs, ConfigureFabricPort, UpdateHelper];
 
 /// Write `drop_caches`, then `compact_memory`. Writing `/proc/sys/vm/*` works
 /// as the files' owner, so it needs no capability.
@@ -245,6 +272,520 @@ impl Action for WriteKernelKnobs {
     }
 }
 
+// ── ConfigureFabricPort (#306) ───────────────────────────────────────────────
+
+/// Give one ConnectX port its fabric address through NetworkManager. The
+/// helper owns the connection's name (`spark-pulse-<netdev>`) and every
+/// argument of every `nmcli` it runs; the caller supplies three typed values
+/// and the helper checks each against what it can see itself.
+pub struct ConfigureFabricPort;
+
+/// The longest one `nmcli` may run. Bringing a connection up is the slowest.
+const NMCLI_CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// What the whole action may spend on `nmcli`, shared by every call in it: the
+/// action's own timeout less a margin, so the helper answers before its
+/// server's deadline does.
+const NMCLI_BUDGET: Duration = Duration::from_secs(55);
+
+/// The reason `available` gives when the host has no ConnectX port.
+const NO_RDMA: &str = "no RDMA device with a netdev on this host";
+
+pub fn connection_name(netdev: &str) -> String {
+    format!("spark-pulse-{netdev}")
+}
+
+/// A name the kernel could give an interface and an argv can carry: at most
+/// `IFNAMSIZ - 1` characters, no whitespace, `/` or leading dash.
+fn valid_netdev_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 15
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+/// `a.b.c.d/p` with `p` from 8 to 30, and nothing else: an address written with
+/// leading zeros is refused rather than reinterpreted, the prefix is one or two
+/// ASCII digits with no sign, no space and no leading zero, and the address is
+/// a host address on its subnet (not unspecified, loopback, multicast,
+/// link-local or broadcast, and not the subnet's own or broadcast address).
+fn valid_cidr(cidr: &str) -> Result<(), String> {
+    let (address, prefix) = cidr
+        .split_once('/')
+        .ok_or_else(|| format!("{cidr:?} is not <ipv4>/<prefix>"))?;
+    let parsed: std::net::Ipv4Addr = address
+        .parse()
+        .map_err(|_| format!("{address:?} is not an IPv4 address"))?;
+    if parsed.to_string() != address {
+        return Err(format!("{address:?} is not written as {parsed}"));
+    }
+    let plain = !prefix.is_empty()
+        && prefix.len() <= 2
+        && prefix.bytes().all(|b| b.is_ascii_digit())
+        && (prefix.len() == 1 || !prefix.starts_with('0'));
+    if !plain {
+        return Err(format!("{prefix:?} is not a prefix length"));
+    }
+    let prefix: u32 = prefix.parse().map_err(|_| "bad prefix".to_string())?;
+    if !(8..=30).contains(&prefix) {
+        return Err(format!("the prefix must be 8 to 30, not {prefix}"));
+    }
+    if parsed.is_unspecified()
+        || parsed.is_loopback()
+        || parsed.is_multicast()
+        || parsed.is_link_local()
+        || parsed.is_broadcast()
+    {
+        return Err(format!("{address} is not an address a port can be given"));
+    }
+    let host_mask = u32::MAX >> prefix;
+    let host = u32::from(parsed) & host_mask;
+    if host == 0 || host == host_mask {
+        return Err(format!(
+            "{address} is the network or broadcast address of /{prefix}, not a host"
+        ));
+    }
+    Ok(())
+}
+
+/// The netdevs behind RDMA devices, as this host's own sysfs says
+/// (`<ib>/<device>/device/net/<netdev>`), sorted. No such directory is no
+/// device; any other failure to read it is an error.
+pub fn rdma_netdevs(env: &Env) -> Result<Vec<String>, String> {
+    let devices = match std::fs::read_dir(&env.infiniband_dir) {
+        Ok(devices) => devices,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("cannot read {}: {e}", env.infiniband_dir.display())),
+    };
+    let mut found = Vec::new();
+    for device in devices.flatten() {
+        let Ok(nets) = std::fs::read_dir(device.path().join("device/net")) else {
+            continue;
+        };
+        for net in nets.flatten() {
+            if let Some(name) = net.file_name().to_str() {
+                found.push(name.to_string());
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    Ok(found)
+}
+
+/// The time left for the action's `nmcli` calls, shared across all of them.
+struct Budget(std::time::Instant);
+
+impl Budget {
+    fn new() -> Self {
+        Budget(std::time::Instant::now() + NMCLI_BUDGET)
+    }
+}
+
+/// Run `nmcli` with typed arguments. The helper is root, so this needs no
+/// `sudo`; it reaches NetworkManager over D-Bus. Both pipes are drained while
+/// waiting, so a chatty `nmcli` cannot block on a full pipe, and the call ends
+/// at the earlier of its own cap and the action's shared deadline.
+fn nmcli(env: &Env, budget: &Budget, args: &[&str]) -> Result<String, String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let label = args
+        .iter()
+        .filter(|a| !a.starts_with('-'))
+        .take(2)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let now = std::time::Instant::now();
+    let Some(left) = budget
+        .0
+        .checked_duration_since(now)
+        .filter(|d| !d.is_zero())
+    else {
+        return Err(format!("nmcli {label}: the action's time ran out"));
+    };
+    let deadline = now + left.min(NMCLI_CALL_TIMEOUT);
+    let mut child = Command::new(&env.nmcli)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run nmcli: {e}"))?;
+    fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<String> {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_string(&mut text);
+            }
+            text
+        })
+    }
+    let out = drain(child.stdout.take());
+    let err = drain(child.stderr.take());
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "nmcli {label} timed out after {}s",
+                    (std::time::Instant::now() - now).as_secs()
+                ));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => return Err(format!("nmcli {label}: {e}")),
+        }
+    };
+    let out = out.join().unwrap_or_default();
+    let err = err.join().unwrap_or_default();
+    if status.success() {
+        Ok(out)
+    } else {
+        let text = if err.trim().is_empty() {
+            out.trim()
+        } else {
+            err.trim()
+        };
+        Err(format!("nmcli {label}: {text}"))
+    }
+}
+
+/// One NetworkManager connection profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    pub name: String,
+    pub uuid: String,
+    /// The device it is active on; empty when it is not active.
+    pub device: String,
+    /// `connection.interface-name`: `Some("")` is a profile bound to no
+    /// interface, `None` is one whose binding could not be read.
+    pub interface: Option<String>,
+}
+
+/// Parse `nmcli -t -e no -f NAME,UUID,DEVICE connection show`. With `-e no`
+/// nothing is escaped, so the name is everything before the last two colons (a
+/// UUID and a device hold none). `interface` is left unread: it is asked per
+/// profile by `interface_of`. `agent/src/executor/fabric.rs` has the same parser,
+/// and both read `spark_pulse/agent/nmcli_listing_vectors.tsv` in their tests.
+pub fn parse_connections(listing: &str) -> Vec<Profile> {
+    listing
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter_map(|line| {
+            let mut parts = line.rsplitn(3, ':');
+            let device = parts.next()?;
+            let uuid = parts.next()?;
+            let name = parts.next()?;
+            Some(Profile {
+                name: name.to_string(),
+                uuid: uuid.to_string(),
+                device: device.to_string(),
+                interface: None,
+            })
+        })
+        .collect()
+}
+
+/// `connection.interface-name` of one profile, by uuid: empty is bound to no
+/// interface.
+fn interface_of(env: &Env, budget: &Budget, uuid: &str) -> Result<String, String> {
+    nmcli(
+        env,
+        budget,
+        &[
+            "-g",
+            "connection.interface-name",
+            "connection",
+            "show",
+            "uuid",
+            uuid,
+        ],
+    )
+    .map(|text| text.trim().to_string())
+}
+
+/// Every profile with where it is bound, and notes for what could not be read.
+/// One listing, then the interface-name of each *inactive* profile by uuid (an
+/// active one is bound where it is active); a lookup that fails leaves that
+/// profile's binding unknown (never "bound to nothing").
+fn read_profiles(env: &Env, budget: &Budget) -> Result<(Vec<Profile>, Vec<String>), String> {
+    let listing = nmcli(
+        env,
+        budget,
+        &[
+            "-t",
+            "-e",
+            "no",
+            "-f",
+            "NAME,UUID,DEVICE",
+            "connection",
+            "show",
+        ],
+    )?;
+    let mut profiles = parse_connections(&listing);
+    let mut notes = Vec::new();
+    for profile in &mut profiles {
+        if !profile.device.is_empty() {
+            continue;
+        }
+        match interface_of(env, budget, &profile.uuid) {
+            Ok(interface) => profile.interface = Some(interface),
+            Err(why) => notes.push(format!(
+                "could not read which port the profile {:?} is bound to ({why}); left alone",
+                profile.name
+            )),
+        }
+    }
+    Ok((profiles, notes))
+}
+
+/// Our own profile, if there is one, must already be bound to this port: a
+/// `spark-pulse-<netdev>` bound elsewhere is not ours to quiet around or modify.
+/// Read by uuid, before anything changes; an unreadable binding is a failure.
+fn check_own_profiles(
+    env: &Env,
+    budget: &Budget,
+    existing: &[Profile],
+    ours: &str,
+    netdev: &str,
+) -> Result<(), Failure> {
+    for profile in existing.iter().filter(|p| p.name == ours) {
+        let bound = interface_of(env, budget, &profile.uuid).map_err(|why| {
+            Failure::new(
+                FailureKind::Failed,
+                format!("could not read which port {ours:?} is bound to ({why})"),
+            )
+        })?;
+        if bound != netdev {
+            return Err(Failure::new(
+                FailureKind::InvalidArgument,
+                format!(
+                    "the profile {ours:?} ({}) is bound to {:?}, not {netdev}; it is not ours to change",
+                    profile.uuid,
+                    if bound.is_empty() { "no port" } else { bound.as_str() }
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The device a profile is bound to: where it is active, else the interface it
+/// autoconnects on. `None` when that is not known.
+fn bound_device(profile: &Profile) -> Option<&str> {
+    if profile.device.is_empty() {
+        profile.interface.as_deref()
+    } else {
+        Some(profile.device.as_str())
+    }
+}
+
+fn list_connections(env: &Env, budget: &Budget) -> Result<Vec<Profile>, String> {
+    read_profiles(env, budget).map(|(profiles, _)| profiles)
+}
+
+impl Action for ConfigureFabricPort {
+    type Req = proto::ConfigureFabricPort;
+    type Rep = proto::FabricPortConfigured;
+    const NAME: &'static str = "ConfigureFabricPort";
+    const TIMEOUT: Duration = Duration::from_secs(60);
+
+    fn available(env: &Env) -> Result<(), String> {
+        if rdma_netdevs(env)?.is_empty() {
+            return Err(NO_RDMA.to_string());
+        }
+        nmcli(env, &Budget::new(), &["--version"]).map(|_| ())
+    }
+
+    fn lacks_hardware(reason: &str) -> bool {
+        reason == NO_RDMA
+    }
+
+    fn validate(req: &Self::Req) -> Result<(), String> {
+        if !valid_netdev_name(&req.netdev) {
+            return Err(format!("{:?} is not a network interface name", req.netdev));
+        }
+        valid_cidr(&req.cidr)?;
+        if !(1500..=9216).contains(&req.mtu) {
+            return Err(format!("the mtu must be 1500 to 9216, not {}", req.mtu));
+        }
+        Ok(())
+    }
+
+    fn validate_host(req: &Self::Req, env: &Env) -> Result<(), String> {
+        let behind_rdma = rdma_netdevs(env)?;
+        if behind_rdma.iter().any(|n| n == &req.netdev) {
+            Ok(())
+        } else {
+            Err(format!(
+                "{} is not behind an RDMA device on this host (found: {})",
+                req.netdev,
+                if behind_rdma.is_empty() {
+                    "none".to_string()
+                } else {
+                    behind_rdma.join(", ")
+                }
+            ))
+        }
+    }
+
+    fn run(req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
+        let failed = |detail: String| Failure::new(FailureKind::Failed, detail);
+        let ours = connection_name(&req.netdev);
+        let budget = Budget::new();
+        if req.validate_only {
+            // The fields were checked on the way in. Prove the helper can also
+            // do the work here (a read-only listing from NetworkManager), so a
+            // helper that cannot run `nmcli` fails now, before anything changes,
+            // and the caller can use another way. Change nothing.
+            Self::available(env).map_err(|e| Failure::new(FailureKind::Unsupported, e))?;
+            let (existing, _) = read_profiles(env, &budget).map_err(failed)?;
+            check_own_profiles(env, &budget, &existing, &ours, &req.netdev)?;
+            return Ok(proto::FabricPortConfigured {
+                connection_name: ours,
+                steps: Vec::new(),
+            });
+        }
+        let mtu = req.mtu.to_string();
+        let mut steps = Vec::new();
+        let (existing, notes) = read_profiles(env, &budget).map_err(failed)?;
+        steps.extend(notes);
+        // Before anything is quieted: a profile of ours bound elsewhere is a
+        // refusal, as it is at validation.
+        check_own_profiles(env, &budget, &existing, &ours, &req.netdev)?;
+
+        // From the first command that can change anything, a failure leaves the
+        // port half-done: it is reported as `PARTIAL` with what was done.
+        let partial = |steps: &[String], why: String| {
+            Failure::new(
+                FailureKind::Partial,
+                format!(
+                    "{why}; done before it: {}",
+                    if steps.is_empty() {
+                        "nothing recorded".to_string()
+                    } else {
+                        steps.join(", ")
+                    }
+                ),
+            )
+        };
+
+        // Quiet any other profile that would autoconnect on this port, so a
+        // leftover DHCP profile does not fight the static one. A profile counts
+        // by the device it is active on or, inactive, the interface it is bound
+        // to; one whose binding is unknown is left alone.
+        for profile in &existing {
+            if profile.name == ours || bound_device(profile) != Some(req.netdev.as_str()) {
+                continue;
+            }
+            let uuid = profile.uuid.as_str();
+            let name = profile.name.as_str();
+            match nmcli(
+                env,
+                &budget,
+                &[
+                    "connection",
+                    "modify",
+                    "uuid",
+                    uuid,
+                    "connection.autoconnect",
+                    "no",
+                ],
+            ) {
+                Ok(_) => match nmcli(env, &budget, &["connection", "down", "uuid", uuid]) {
+                    Ok(_) => steps.push(format!("quieted the profile {name:?} on {}", req.netdev)),
+                    Err(why) => steps.push(format!(
+                        "stopped the profile {name:?} on {} autoconnecting, but could not take it down ({why})",
+                        req.netdev
+                    )),
+                },
+                Err(why) => steps.push(format!(
+                    "could not quiet the profile {name:?} on {} ({why}); it may fight the port's address",
+                    req.netdev
+                )),
+            }
+        }
+
+        let settings = [
+            "ipv4.method",
+            "manual",
+            "ipv4.addresses",
+            req.cidr.as_str(),
+            "ipv6.method",
+            "disabled",
+            "802-3-ethernet.mtu",
+            mtu.as_str(),
+            "connection.autoconnect",
+            "yes",
+        ];
+        let own_uuid = existing
+            .iter()
+            .find(|p| p.name == ours)
+            .map(|p| p.uuid.clone());
+        if let Some(uuid) = &own_uuid {
+            let mut args = vec!["connection", "modify", "uuid", uuid.as_str()];
+            args.extend(settings);
+            nmcli(env, &budget, &args).map_err(|e| partial(&steps, e))?;
+            steps.push(format!("modified connection {ours:?}"));
+        } else {
+            let mut args = vec![
+                "connection",
+                "add",
+                "type",
+                "ethernet",
+                "con-name",
+                ours.as_str(),
+                "ifname",
+                req.netdev.as_str(),
+            ];
+            args.extend(settings);
+            nmcli(env, &budget, &args).map_err(|e| partial(&steps, e))?;
+            steps.push(format!("added connection {ours:?} on {}", req.netdev));
+        }
+        let up = match &own_uuid {
+            Some(uuid) => vec!["connection", "up", "uuid", uuid.as_str()],
+            None => vec!["connection", "up", ours.as_str()],
+        };
+        nmcli(env, &budget, &up).map_err(|e| partial(&steps, e))?;
+        steps.push(format!("brought {ours:?} up"));
+        Ok(proto::FabricPortConfigured {
+            connection_name: ours,
+            steps,
+        })
+    }
+
+    fn sample() -> Self::Req {
+        proto::ConfigureFabricPort {
+            netdev: "enp1s0f1np1".to_string(),
+            cidr: "192.168.177.11/24".to_string(),
+            mtu: 9000,
+            validate_only: false,
+        }
+    }
+
+    /// The read-only half: the RDMA netdevs from sysfs and the profile listing
+    /// from NetworkManager over D-Bus.
+    fn dry_run(_req: &Self::Req, env: &Env) -> Result<(), String> {
+        rdma_netdevs(env)?;
+        list_connections(env, &Budget::new()).map(|_| ())
+    }
+
+    fn pick(action: &helper_request::Action) -> Option<&Self::Req> {
+        match action {
+            helper_request::Action::ConfigureFabricPort(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    fn outcome(rep: Self::Rep) -> Outcome {
+        Outcome::FabricPort(rep)
+    }
+}
+
 /// Replace the helper from the staged, signed bundle (#302; `update.rs`).
 pub struct UpdateHelper;
 
@@ -310,6 +851,7 @@ pub fn action_name(action: &helper_request::Action) -> &'static str {
         helper_request::Action::Ping(_) => "Ping",
         helper_request::Action::PollEvents(_) => "PollEvents",
         helper_request::Action::WriteKernelKnobs(_) => "WriteKernelKnobs",
+        helper_request::Action::ConfigureFabricPort(_) => "ConfigureFabricPort",
         helper_request::Action::UpdateHelper(_) => "UpdateHelper",
     }
 }
@@ -337,6 +879,431 @@ mod tests {
     #[test]
     fn sample_is_valid() {
         assert!(WriteKernelKnobs::validate(&WriteKernelKnobs::sample()).is_ok());
+        assert!(ConfigureFabricPort::validate(&ConfigureFabricPort::sample()).is_ok());
+    }
+
+    fn port(netdev: &str, cidr: &str, mtu: u32) -> proto::ConfigureFabricPort {
+        proto::ConfigureFabricPort {
+            netdev: netdev.to_string(),
+            cidr: cidr.to_string(),
+            mtu,
+            validate_only: false,
+        }
+    }
+
+    #[test]
+    fn the_fabric_port_validates_each_field() {
+        let ok = |n, c, m| ConfigureFabricPort::validate(&port(n, c, m));
+        assert!(ok("enp1s0f1np1", "192.168.177.11/24", 9000).is_ok());
+        assert!(ok("enp1s0f1np1", "10.0.0.1/8", 1500).is_ok());
+        assert!(ok("enp1s0f1np1", "10.0.0.1/30", 9216).is_ok());
+        for bad in [
+            "192.168.177.11",
+            "192.168.177.11/7",
+            "192.168.177.11/31",
+            "192.168.177.11/32",
+            "192.168.177.11/24/1",
+            "192.168.177.300/24",
+            "192.168.177.011/24",
+            "fe80::1/64",
+            "0.0.0.0/24",
+            "127.0.0.1/8",
+            "224.0.0.1/8",
+            "169.254.1.1/16",
+            "255.255.255.255/8",
+            "192.168.177.0/24",
+            "192.168.177.255/24",
+            "10.0.0.0/8",
+            "10.255.255.255/8",
+            "192.168.1.0/30",
+            "192.168.1.3/30",
+            "192.168.177.11/ 24",
+            "192.168.177.11/+24",
+            "192.168.177.11/024",
+            "192.168.177.11/08",
+            "192.168.177.11/24 ",
+            "192.168.177.11/２４",
+            "192.168.177.11/-24",
+            "/24",
+            "",
+        ] {
+            assert!(ok("enp1s0f1np1", bad, 9000).is_err(), "{bad:?} accepted");
+        }
+        assert!(ok("enp1s0f1np1", "10.0.0.1/24", 1499).is_err());
+        assert!(ok("enp1s0f1np1", "10.0.0.1/24", 9217).is_err());
+        assert!(ok("enp1s0f1np1", "10.0.0.1/24", 0).is_err());
+        for bad in ["", "-h", "a b", "a/b", "enp1s0f1np1extralong", "eth0;id"] {
+            assert!(ok(bad, "10.0.0.1/24", 9000).is_err(), "{bad:?} accepted");
+        }
+    }
+
+    fn fake_ib(devices: &[(&str, &str)]) -> (tempfile::TempDir, Env) {
+        let dir = tempfile::tempdir().unwrap();
+        for (device, netdev) in devices {
+            std::fs::create_dir_all(dir.path().join(device).join("device/net").join(netdev))
+                .unwrap();
+        }
+        let env = Env {
+            infiniband_dir: dir.path().to_path_buf(),
+            ..Env::default()
+        };
+        (dir, env)
+    }
+
+    #[test]
+    fn a_netdev_must_be_behind_an_rdma_device_the_helper_finds() {
+        let (_dir, env) = fake_ib(&[("rocep1s0f1", "enp1s0f1np1")]);
+        let check =
+            |n: &str| ConfigureFabricPort::validate_host(&port(n, "10.0.0.1/24", 9000), &env);
+        assert!(check("enp1s0f1np1").is_ok());
+        assert!(check("eth0")
+            .unwrap_err()
+            .contains("not behind an RDMA device"));
+        let none = Env {
+            infiniband_dir: PathBuf::from("/nonexistent/infiniband"),
+            ..Env::default()
+        };
+        assert!(
+            ConfigureFabricPort::validate_host(&port("eth0", "10.0.0.1/24", 9000), &none).is_err()
+        );
+        assert!(ConfigureFabricPort::available(&none).is_err());
+    }
+
+    #[test]
+    fn the_connection_is_named_by_the_helper() {
+        assert_eq!(connection_name("enp1s0f1np1"), "spark-pulse-enp1s0f1np1");
+    }
+
+    /// The vectors the agent's parser reads too.
+    const VECTORS: &str = include_str!("../../spark_pulse/agent/nmcli_listing_vectors.tsv");
+
+    #[test]
+    fn the_listing_parser_reads_the_shared_vectors() {
+        let mut seen = 0;
+        for line in VECTORS
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+        {
+            let cols: Vec<&str> = line.split('\t').collect();
+            let parsed = parse_connections(cols[0]);
+            assert_eq!(parsed.len(), 1, "{line}");
+            let device = if cols[3] == "<none>" { "" } else { cols[3] };
+            assert_eq!(
+                (
+                    parsed[0].name.as_str(),
+                    parsed[0].uuid.as_str(),
+                    parsed[0].device.as_str()
+                ),
+                (cols[1], cols[2], device),
+                "{line}"
+            );
+            assert_eq!(parsed[0].interface, None);
+            seen += 1;
+        }
+        assert!(seen >= 4);
+        assert_eq!(parse_connections("\n  \nx:u:d\n\n").len(), 1);
+    }
+
+    #[cfg(unix)]
+    fn fake_nmcli(dir: &std::path::Path, body: &str) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let log = dir.join("argv.log");
+        let script = dir.join("nmcli");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho \"$@\" >> {}\n{body}\n", log.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (script, log)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_drives_nmcli_with_helper_owned_arguments_and_quiets_inactive_profiles_too() {
+        let (dir, mut env) = fake_ib(&[("rocep1s0f1", "enp1s0f1np1")]);
+        // u1 is active on our port; u2 is inactive but bound to it by
+        // interface-name; u3 is inactive on another port.
+        let (script, log) = fake_nmcli(
+            dir.path(),
+            r#"case "$*" in
+  *NAME,UUID,DEVICE*) printf 'Wired connection 1:u1:enp1s0f1np1\nidle:with:colon:u2:\nelsewhere:u3:\n'; ;;
+  *-g*uuid\ u2) echo enp1s0f1np1 ;;
+  *-g*uuid\ u3) echo enp1s0f0np0 ;;
+esac"#,
+        );
+        env.nmcli = script;
+        let rep = ConfigureFabricPort::run(&port("enp1s0f1np1", "192.168.177.11/24", 9000), &env)
+            .unwrap();
+        assert_eq!(rep.connection_name, "spark-pulse-enp1s0f1np1");
+        let argv = std::fs::read_to_string(&log).unwrap();
+        // One listing, a lookup for each inactive profile only (u2, u3), and
+        // profiles are named by uuid.
+        assert_eq!(
+            argv.matches("-t -e no -f NAME,UUID,DEVICE").count(),
+            1,
+            "{argv}"
+        );
+        assert_eq!(
+            argv.matches("-g connection.interface-name").count(),
+            2,
+            "{argv}"
+        );
+        assert!(!argv.contains("-g connection.interface-name connection show uuid u1"));
+        assert!(argv.contains("connection modify uuid u1 connection.autoconnect no"));
+        assert!(argv.contains("connection down uuid u1"));
+        assert!(argv.contains("connection modify uuid u2 connection.autoconnect no"));
+        assert!(!argv.contains("modify uuid u3") && !argv.contains("down uuid u3"));
+        assert!(argv.contains("connection add type ethernet con-name spark-pulse-enp1s0f1np1 ifname enp1s0f1np1 ipv4.method manual ipv4.addresses 192.168.177.11/24 ipv6.method disabled 802-3-ethernet.mtu 9000"));
+        assert!(argv.contains("connection up spark-pulse-enp1s0f1np1"));
+        assert_eq!(rep.steps.len(), 4);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_inactive_profile_whose_binding_cannot_be_read_is_left_alone() {
+        let (dir, mut env) = fake_ib(&[("rocep1s0f1", "enp1s0f1np1")]);
+        // u2's lookup works, u4's does not.
+        let (script, log) = fake_nmcli(
+            dir.path(),
+            r#"case "$*" in
+  *NAME,UUID,DEVICE*) printf 'a:u1:enp1s0f1np1\nb:u2:\nc:u4:\n'; ;;
+  *interface-name*show\ uuid\ u2) echo enp1s0f1np1 ;;
+  *interface-name*show\ uuid\ u4) echo broken >&2; exit 1 ;;
+esac"#,
+        );
+        env.nmcli = script;
+        let rep = ConfigureFabricPort::run(&port("enp1s0f1np1", "192.168.177.11/24", 9000), &env)
+            .unwrap();
+        let argv = std::fs::read_to_string(&log).unwrap();
+        assert!(argv.contains("connection modify uuid u2 connection.autoconnect no"));
+        assert!(!argv.contains("modify uuid u4"));
+        let note = rep
+            .steps
+            .iter()
+            .find(|s| s.contains("could not read"))
+            .unwrap();
+        assert!(
+            note.contains("\"c\"") && note.contains("left alone"),
+            "{note}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failure_after_the_first_change_is_partial_and_says_what_was_done() {
+        let (dir, mut env) = fake_ib(&[("rocep1s0f1", "enp1s0f1np1")]);
+        // The profile is added, then bringing it up fails.
+        let (script, _log) = fake_nmcli(
+            dir.path(),
+            r#"case "$*" in
+  *NAME,UUID,DEVICE*) printf 'old:u1:enp1s0f1np1\n'; ;;
+  *connection\ up*) echo "Error: activation failed" >&2; exit 1 ;;
+esac"#,
+        );
+        env.nmcli = script;
+        let failure =
+            ConfigureFabricPort::run(&port("enp1s0f1np1", "192.168.177.11/24", 9000), &env)
+                .err()
+                .unwrap();
+        assert_eq!(failure.kind, FailureKind::Partial as i32);
+        assert!(
+            failure.detail.contains("activation failed"),
+            "{}",
+            failure.detail
+        );
+        assert!(
+            failure.detail.contains("quieted the profile \"old\""),
+            "{}",
+            failure.detail
+        );
+        assert!(
+            failure.detail.contains("added connection"),
+            "{}",
+            failure.detail
+        );
+        // Nothing was changed before a listing that fails: that is plain FAILED.
+        let (dir2, mut env2) = fake_ib(&[("rocep1s0f1", "enp1s0f1np1")]);
+        let (script2, _) = fake_nmcli(dir2.path(), "exit 1");
+        env2.nmcli = script2;
+        let plain =
+            ConfigureFabricPort::run(&port("enp1s0f1np1", "192.168.177.11/24", 9000), &env2)
+                .err()
+                .unwrap();
+        assert_eq!(plain.kind, FailureKind::Failed as i32);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_only_and_the_dry_run_change_nothing() {
+        let (dir, mut env) = fake_ib(&[("rocep1s0f1", "enp1s0f1np1")]);
+        let (script, log) = fake_nmcli(dir.path(), "true");
+        env.nmcli = script;
+        let mut request = port("enp1s0f1np1", "192.168.177.11/24", 9000);
+        request.validate_only = true;
+        let rep = ConfigureFabricPort::run(&request, &env).unwrap();
+        assert!(rep.steps.is_empty());
+        // It proved the helper can work (`--version`, then the listing) and
+        // changed nothing.
+        let argv = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(argv.lines().count(), 2, "{argv}");
+        assert!(!argv.contains("connection add") && !argv.contains("connection modify"));
+        std::fs::remove_file(&log).unwrap();
+        dry_run_sample::<ConfigureFabricPort>(&env).unwrap();
+        let argv = std::fs::read_to_string(&log).unwrap();
+        // `--version` for availability, then the listing: nothing else.
+        assert_eq!(argv.lines().count(), 2, "{argv}");
+        assert!(argv
+            .lines()
+            .last()
+            .unwrap()
+            .starts_with("-t -e no -f NAME,UUID,DEVICE"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_that_cannot_run_nmcli_fails_validation_before_anything_changes() {
+        let (dir, mut env) = fake_ib(&[("rocep1s0f1", "enp1s0f1np1")]);
+        let mut request = port("enp1s0f1np1", "192.168.177.11/24", 9000);
+        request.validate_only = true;
+        // No nmcli at all: the host cannot do the work.
+        env.nmcli = PathBuf::from("/nonexistent/nmcli");
+        let failure = ConfigureFabricPort::run(&request, &env).err().unwrap();
+        assert_eq!(failure.kind, FailureKind::Unsupported as i32);
+        // An nmcli that runs and cannot read NetworkManager: a plain failure.
+        let (script, _log) = fake_nmcli(
+            dir.path(),
+            r#"case "$*" in *connection*) echo "NetworkManager is not running" >&2; exit 8 ;; esac"#,
+        );
+        env.nmcli = script;
+        let failure = ConfigureFabricPort::run(&request, &env).err().unwrap();
+        assert_eq!(failure.kind, FailureKind::Failed as i32);
+        assert!(failure.detail.contains("not running"), "{}", failure.detail);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_profile_that_cannot_be_quieted_is_a_step_not_silence() {
+        let (dir, mut env) = fake_ib(&[("rocep1s0f1", "enp1s0f1np1")]);
+        let (script, _log) = fake_nmcli(
+            dir.path(),
+            r#"case "$*" in
+  *NAME,UUID,DEVICE*) printf 'old:u1:enp1s0f1np1\nlater:u2:enp1s0f1np1\n'; ;;
+  *"modify uuid u1"*) echo "Error: denied" >&2; exit 1 ;;
+  *"down uuid u2"*) echo "Error: busy" >&2; exit 1 ;;
+esac"#,
+        );
+        env.nmcli = script;
+        let rep = ConfigureFabricPort::run(&port("enp1s0f1np1", "192.168.177.11/24", 9000), &env)
+            .unwrap();
+        let steps = rep.steps.join("\n");
+        assert!(
+            steps.contains("could not quiet the profile \"old\""),
+            "{steps}"
+        );
+        assert!(steps.contains("denied"), "{steps}");
+        assert!(steps.contains("could not take it down"), "{steps}");
+        assert!(steps.contains("busy"), "{steps}");
+        assert!(steps.contains("brought"), "{steps}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn our_own_profile_bound_to_another_port_is_refused_before_anything_changes() {
+        let (dir, mut env) = fake_ib(&[("rocep1s0f1", "enp1s0f1np1")]);
+        let (script, log) = fake_nmcli(
+            dir.path(),
+            r#"case "$*" in
+  *NAME,UUID,DEVICE*) printf 'other:u1:enp1s0f1np1\nspark-pulse-enp1s0f1np1:u9:\n'; ;;
+  *-g*uuid\ u9) echo enp1s0f0np0 ;;
+esac"#,
+        );
+        env.nmcli = script;
+        let mut request = port("enp1s0f1np1", "192.168.177.11/24", 9000);
+        // At validation, and again at the apply: INVALID_ARGUMENT either way.
+        for validate_only in [true, false] {
+            request.validate_only = validate_only;
+            let failure = ConfigureFabricPort::run(&request, &env).err().unwrap();
+            assert_eq!(failure.kind, FailureKind::InvalidArgument as i32);
+            assert!(
+                failure.detail.contains("not ours to change"),
+                "{}",
+                failure.detail
+            );
+        }
+        let argv = std::fs::read_to_string(&log).unwrap();
+        assert!(!argv.contains("connection modify") && !argv.contains("connection down"));
+        // Bound to this port: fine, and modified and brought up by uuid.
+        let (dir2, mut env2) = fake_ib(&[("rocep1s0f1", "enp1s0f1np1")]);
+        let (script2, log2) = fake_nmcli(
+            dir2.path(),
+            r#"case "$*" in
+  *NAME,UUID,DEVICE*) printf 'spark-pulse-enp1s0f1np1:u9:\n'; ;;
+  *-g*uuid\ u9) echo enp1s0f1np1 ;;
+esac"#,
+        );
+        env2.nmcli = script2;
+        ConfigureFabricPort::run(&port("enp1s0f1np1", "192.168.177.11/24", 9000), &env2).unwrap();
+        let argv = std::fs::read_to_string(&log2).unwrap();
+        assert!(
+            argv.contains("connection modify uuid u9 ipv4.method manual"),
+            "{argv}"
+        );
+        assert!(argv.contains("connection up uuid u9"), "{argv}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_chatty_nmcli_does_not_deadlock_the_wrapper() {
+        let (dir, mut env) = fake_ib(&[("rocep1s0f1", "enp1s0f1np1")]);
+        // More than a pipe's buffer on each stream, then a failure.
+        let (script, _log) = fake_nmcli(
+            dir.path(),
+            "head -c 300000 /dev/zero | tr '\\0' x\nhead -c 300000 /dev/zero | tr '\\0' y >&2\nexit 1",
+        );
+        env.nmcli = script;
+        let error = nmcli(&env, &Budget::new(), &["connection", "show"]).unwrap_err();
+        assert!(
+            error.starts_with("nmcli connection show: yyyy"),
+            "{}",
+            &error[..40]
+        );
+    }
+
+    #[test]
+    fn the_calls_share_one_deadline() {
+        let env = Env::default();
+        let spent = Budget(std::time::Instant::now());
+        let error = nmcli(&env, &spent, &["connection", "show"]).unwrap_err();
+        assert!(error.contains("time ran out"), "{error}");
+    }
+
+    #[test]
+    fn only_a_missing_connectx_makes_a_dry_run_skippable() {
+        // No RDMA directory: skippable.
+        let none = Env {
+            infiniband_dir: PathBuf::from("/nonexistent/infiniband"),
+            ..Env::default()
+        };
+        let skipped = dry_run_sample::<ConfigureFabricPort>(&none).unwrap_err();
+        assert!(skipped.starts_with(UNAVAILABLE_HERE), "{skipped}");
+        // An RDMA device but no nmcli to run: a failure, not a skip.
+        let (_dir, mut env) = fake_ib(&[("rocep1s0f1", "enp1s0f1np1")]);
+        env.nmcli = PathBuf::from("/nonexistent/nmcli");
+        let failed = dry_run_sample::<ConfigureFabricPort>(&env).unwrap_err();
+        assert!(!failed.starts_with(UNAVAILABLE_HERE), "{failed}");
+        assert!(failed.contains("cannot run nmcli"), "{failed}");
+    }
+
+    #[test]
+    fn the_fabric_port_is_declared_disruptive_on_actions() {
+        let spec = spec_named("ConfigureFabricPort").unwrap();
+        assert_eq!(spec.unit, Unit::Actions as i32);
+        assert!(spec.disruptive);
+        assert!(spec.write_paths.is_empty());
+        assert!(spec.capabilities.is_empty());
+        assert_eq!(spec.capability, "action.configure_fabric_port");
+        assert!(!spec_named("WriteKernelKnobs").unwrap().disruptive);
     }
 
     #[test]

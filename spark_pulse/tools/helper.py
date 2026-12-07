@@ -319,7 +319,7 @@ def invoke(
             ) from None
         raise
     except NodeOperationError as exc:
-        if exc.error_type == "HelperUnavailable":
+        if exc.error_type in ("HelperUnavailable", "HelperNotDelivered"):
             state, detail = _split(exc.error_message)
             raise HelperUnavailable(unit, state, detail) from None
         if exc.error_type == "HelperProtocolError":

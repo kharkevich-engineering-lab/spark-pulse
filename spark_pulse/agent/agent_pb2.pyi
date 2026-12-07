@@ -965,14 +965,20 @@ class FabricPeer(_message.Message):
     def __init__(self, netdev: _Optional[str] = ..., address: _Optional[str] = ...) -> None: ...
 
 class FabricResult(_message.Message):
-    __slots__ = ("ports", "pings", "steps")
+    __slots__ = ("ports", "pings", "steps", "via", "error", "changed")
     PORTS_FIELD_NUMBER: _ClassVar[int]
     PINGS_FIELD_NUMBER: _ClassVar[int]
     STEPS_FIELD_NUMBER: _ClassVar[int]
+    VIA_FIELD_NUMBER: _ClassVar[int]
+    ERROR_FIELD_NUMBER: _ClassVar[int]
+    CHANGED_FIELD_NUMBER: _ClassVar[int]
     ports: _containers.RepeatedCompositeFieldContainer[FabricPortState]
     pings: _containers.RepeatedCompositeFieldContainer[FabricPing]
     steps: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, ports: _Optional[_Iterable[_Union[FabricPortState, _Mapping]]] = ..., pings: _Optional[_Iterable[_Union[FabricPing, _Mapping]]] = ..., steps: _Optional[_Iterable[str]] = ...) -> None: ...
+    via: str
+    error: str
+    changed: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, ports: _Optional[_Iterable[_Union[FabricPortState, _Mapping]]] = ..., pings: _Optional[_Iterable[_Union[FabricPing, _Mapping]]] = ..., steps: _Optional[_Iterable[str]] = ..., via: _Optional[str] = ..., error: _Optional[str] = ..., changed: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class FabricPortState(_message.Message):
     __slots__ = ("netdev", "cidr", "address_ok", "mtu", "mtu_ok")
