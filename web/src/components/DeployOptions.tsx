@@ -24,6 +24,7 @@ import type {
 import { AlertCircle, ChevronDown, Eye } from "lucide-react";
 import { Button, ErrorLine, Field, Input, Select } from "@/ui";
 import { formatSize } from "@/lib/utils";
+import { isSchedulable } from "@/lib/nodeRole";
 import MemoryBar from "@/components/MemoryBar";
 import PreflightPanel from "@/components/PreflightPanel";
 
@@ -176,9 +177,21 @@ export function defaultPeers(nodes: ClusterNode[], shape: Parallelism): string[]
   const wanted = occupancy(shape) - 1;
   if (wanted < 1) return [];
   const usable = nodes.filter(
-    (n) => !n.is_control_plane && n.state !== "dead" && n.agent?.connected !== false,
+    (n) => !n.is_control_plane && isSchedulable(n) && n.state !== "dead" && n.agent?.connected !== false,
   );
   if (usable.length < wanted) return [];
+  return usable.slice(0, wanted).map((n) => n.address);
+}
+
+/** The nodes to name when the control node does not take runs: the lowest-id
+ *  schedulable peers the shape occupies, which is the server's own default
+ *  made visible so the operator can change it. Empty when too few are usable. */
+export function defaultWithoutControl(nodes: ClusterNode[], shape: Parallelism): string[] {
+  const wanted = Math.max(1, occupancy(shape));
+  const usable = nodes
+    .filter((n) => !n.is_control_plane && isSchedulable(n) && n.state !== "dead" && n.agent?.connected !== false)
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  if (usable.length < wanted) return usable.slice(0, 1).map((n) => n.address);
   return usable.slice(0, wanted).map((n) => n.address);
 }
 
@@ -499,8 +512,14 @@ export default function DeployOptions({
   // A registry of one (or zero, before the control node has registered
   // itself) has exactly one possible value for "which nodes take part" — the
   // control node, solo — so there is nothing for a selector to select.
-  const controlNode = useMemo(() => nodes.find((n) => n.is_control_plane), [nodes]);
-  const otherNodes = useMemo(() => nodes.filter((n) => !n.is_control_plane), [nodes]);
+  // A node that is not schedulable is never offered: the server would refuse
+  // it. When it is the control node that is out, the operator picks among the
+  // peers and the first one picked leads (rank 0).
+  const controlRecord = useMemo(() => nodes.find((n) => n.is_control_plane), [nodes]);
+  const controlNode = controlRecord && isSchedulable(controlRecord) ? controlRecord : undefined;
+  const controlExcluded = !!controlRecord && !controlNode;
+  const otherNodes = useMemo(() => nodes.filter((n) => !n.is_control_plane && isSchedulable(n)), [nodes]);
+  const hiddenNodes = useMemo(() => nodes.filter((n) => !isSchedulable(n)), [nodes]);
 
   // Seed from the recipe, once per recipe. Seeding the *parent's* value —
   // rather than only the text on screen — is the point: the plan, the
@@ -533,9 +552,14 @@ export default function DeployOptions({
     }
     if (nodes.length > 0 && nodesSeededFor.current !== recipe.id) {
       nodesSeededFor.current = recipe.id;
-      const peers = defaultPeers(nodes, declared);
-      if (peers.length > 0 && controlNode) {
-        next = { ...(next ?? value), nodes: [controlNode.address, ...peers] };
+      if (controlExcluded) {
+        const chosen = defaultWithoutControl(nodes, declared);
+        if (chosen.length > 0) next = { ...(next ?? value), nodes: chosen };
+      } else {
+        const peers = defaultPeers(nodes, declared);
+        if (peers.length > 0 && controlNode) {
+          next = { ...(next ?? value), nodes: [controlNode.address, ...peers] };
+        }
       }
     }
     if (next) onChange(next);
@@ -554,7 +578,8 @@ export default function DeployOptions({
   const unavailable = useMemo(() => choices.filter((c) => !c.supported), [choices]);
 
   const selectedAddresses = useMemo(() => new Set(value.nodes ?? []), [value.nodes]);
-  const worldSize = 1 + otherNodes.filter((n) => selectedAddresses.has(n.address)).length;
+  const pickedPeers = otherNodes.filter((n) => selectedAddresses.has(n.address)).length;
+  const worldSize = controlExcluded ? Math.max(1, pickedPeers) : 1 + pickedPeers;
   // Live, so the mismatch is on screen before Preview is pressed rather than
   // arriving as a 400 afterwards. The server is still the one that decides.
   const fit = describeOccupancy(shape, worldSize, i18n);
@@ -569,16 +594,23 @@ export default function DeployOptions({
     // `nodes: [<control address>]` behind, which is a *cluster of one* — it
     // plans with the machine's LAN address instead of 127.0.0.1 and carries
     // the multi-node warning, for a deployment the operator asked to be solo.
-    const peers = otherNodes.filter((n) => next.has(n.address)).map((n) => n.address);
+    let peers = otherNodes.filter((n) => next.has(n.address)).map((n) => n.address);
+    if (controlExcluded) {
+      // No fixed leader: the one already leading keeps rank 0, and a node
+      // ticked later joins behind it.
+      const held = (value.nodes ?? []).filter((a) => peers.includes(a));
+      peers = [...held, ...peers.filter((a) => !held.includes(a))];
+    }
     // The control node is never deselectable, so it always leads the list —
     // and always at rank 0, since the plan assigns ranks by array order.
     const ordered = [...(controlNode ? [controlNode.address] : []), ...peers];
     // `undefined`, not `[]`: a solo deploy is the one that names no nodes.
     const chosen = peers.length === 0 ? undefined : ordered;
+    const count = controlExcluded ? Math.max(1, peers.length) : peers.length + 1;
     // Propose a shape that fits the new count. Ticking a peer used to leave
     // the form asking for two nodes with a tp of 1, which the server refuses
     // — and no control here could raise it, so the tick was a dead end.
-    const proposed = tpTouched ? shape : proposeParallelism(peers.length + 1, shape);
+    const proposed = tpTouched ? shape : proposeParallelism(count, shape);
     setTpText(String(proposed.tensor_parallel));
     setPpText(String(proposed.pipeline_parallel));
     onChange({ ...value, nodes: chosen, ...proposed });
@@ -809,7 +841,13 @@ export default function DeployOptions({
             </p>
           </div>
 
-          {nodes.length >= 2 && (
+          {nodes.length > 0 && !controlNode && otherNodes.length === 0 && (
+            <p className="text-[13px] text-warn" data-testid="deploy-no-schedulable">
+              {t("deployOptions.noSchedulable")}
+            </p>
+          )}
+
+          {(controlNode || controlExcluded ? otherNodes.length >= 1 : nodes.length >= 2) && (
             <div data-testid="deploy-node-selector" className="space-y-2">
               <span className="text-[13px] font-medium">{t("deployOptions.nodes")}</span>
               {/* A node is a name and an address, which together are wider
@@ -838,6 +876,8 @@ export default function DeployOptions({
                       type="checkbox"
                       className="shrink-0 mt-1"
                       checked={selectedAddresses.has(node.address)}
+                      // Without the control node a run needs one of these.
+                      disabled={controlExcluded && pickedPeers === 1 && selectedAddresses.has(node.address)}
                       onChange={() => toggleNode(node.address)}
                     />
                     <span className="flex flex-wrap items-baseline gap-x-2 min-w-0">
@@ -852,6 +892,11 @@ export default function DeployOptions({
               <p className="text-[13px] text-muted" data-testid="deploy-world-size">
                 {plural("deployOptions.worldSize", worldSize, { last: worldSize - 1 })}
               </p>
+              {hiddenNodes.length > 0 && (
+                <p className="text-[13px] text-muted" data-testid="deploy-hidden-nodes">
+                  {t("deployOptions.notSchedulableHidden", { names: hiddenNodes.map((n) => n.name).join(", ") })}
+                </p>
+              )}
             </div>
           )}
 

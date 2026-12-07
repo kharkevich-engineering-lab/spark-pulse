@@ -91,6 +91,22 @@ describe("FleetPage", () => {
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
   });
 
+  it("shows each node's role in its own column", async () => {
+    vi.mocked(fetchNodes).mockResolvedValue([
+      node({ schedulable: false }),
+      node({ id: "peer", name: "spark-02", is_control_plane: false }),
+      node({ id: "off", name: "spark-03", is_control_plane: false, schedulable: false }),
+      node({ id: "both", name: "spark-04", is_control_plane: true }),
+    ]);
+    renderAt("/cluster");
+
+    await screen.findByTestId("node-registry");
+    expect(await screen.findByTestId("node-role-control")).toHaveTextContent("control-only");
+    expect(screen.getByTestId("node-role-peer")).toHaveTextContent("gpu");
+    expect(screen.getByTestId("node-role-off")).toHaveTextContent("not schedulable");
+    expect(screen.getByTestId("node-role-both")).toHaveTextContent("control + gpu");
+  });
+
   it("opens /cluster on the registry, with the fabric and discovery under it", async () => {
     renderAt("/cluster");
 

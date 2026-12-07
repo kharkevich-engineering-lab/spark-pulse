@@ -66,6 +66,7 @@ import {
   Skeleton,
 } from "@/ui";
 import { UsageBar } from "@/components/nodes/NodeLive";
+import NodeRole from "@/components/nodes/NodeRole";
 import { formatMb, type MemoryLayout } from "@/lib/memoryLayout";
 import type {
   ClusterNode,
@@ -1071,6 +1072,7 @@ export default function NodeRegistry({ addOpen, onAddOpenChange, stats, layouts 
           <Table>
             <THead>
               <Th>{t("nodesPage.colNode")}</Th>
+              <Th>{t("nodesPage.colRole")}</Th>
               <Th>{t("nodesPage.colState")}</Th>
               <Th>{t("nodesPage.colAddress")}</Th>
               <Th>{t("nodesPage.colMemory")}</Th>
@@ -1091,15 +1093,13 @@ export default function NodeRegistry({ addOpen, onAddOpenChange, stats, layouts 
                         <Link to={`/cluster/${encodeURIComponent(node.id)}`} className="font-semibold text-text hover:text-blue2">
                           {node.name}
                         </Link>
-                        {node.is_control_plane && (
-                          <span className="rounded-full border border-line px-1.5 py-px text-[11px] text-muted">
-                            {t("nodes.controlPlane")}
-                          </span>
-                        )}
                         {nodeFindings.some((f) => f.severity === "warning") && (
                           <span className="h-1.5 w-1.5 rounded-full bg-warn" title={nodeFindings.map((f) => f.summary).join("\n")} />
                         )}
                       </div>
+                    </Td>
+                    <Td className="whitespace-nowrap">
+                      <NodeRole node={node} />
                     </Td>
                     <Td className="whitespace-nowrap">
                       <NodeStateBadge state={STATE_CONDITION[node.state] ?? "unknown"} />

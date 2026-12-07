@@ -98,10 +98,10 @@ describe("NodeRegistry", () => {
     render(<NodeRegistry />);
 
     expect(await screen.findByRole("row", { name: /spark-01/ })).toHaveTextContent(
-      "Control plane",
+      "control + gpu",
     );
     const peer = screen.getByRole("row", { name: /spark-02/ });
-    expect(peer).not.toHaveTextContent("Control plane");
+    expect(peer).not.toHaveTextContent("control");
   });
 
   it("shows the three states as three distinct labels", async () => {

@@ -49,6 +49,8 @@ describe("the dictionaries", () => {
    *  French borrowed unchanged. */
   const IDENTICAL_ON_PURPOSE = new Set([
     "common.ok",
+    // The accelerator, written the same in French.
+    "nodeRole.gpu",
     // A product's name.
     "mcp.claudeCode",
     // The Library's two sections and a held item's state: Catalogue, Sources

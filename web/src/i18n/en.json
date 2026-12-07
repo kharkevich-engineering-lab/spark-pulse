@@ -657,7 +657,9 @@
     "shm": "shm {gb}g",
     "notForThisFleet": "no image for this fleet's platform",
     "recipeDefaultEngine": "{engine} (recipe default)",
-    "recipeDefault": "Recipe default"
+    "recipeDefault": "Recipe default",
+    "noSchedulable": "No node takes new runs. Turn on Schedulable on a node's page first.",
+    "notSchedulableHidden": "Not shown: not schedulable ({names})."
   },
   "newRecipe": {
     "validationFailed": "Validation failed",
@@ -1401,7 +1403,11 @@
     "reachCheckedAt": "Checked {time}",
     "reachFailed": "Could not check: {error}",
     "reachViaProxy": "via proxy",
-    "reachCertNotTrusted": "certificate not trusted"
+    "reachCertNotTrusted": "certificate not trusted",
+    "colRole": "Role",
+    "schedulable": "Schedulable",
+    "schedulableHelp": "When on, new runs may be placed on this node. Runs already on it are left alone.",
+    "schedulableFailed": "Could not change this node: {error}"
   },
   "memorySettings": {
     "tab": "Memory",
@@ -1475,5 +1481,11 @@
       "confirmSnapd": "These snaps stop updating, and any service they run stops: {snaps}. Restore starts snapd again.",
       "confirmSnapdNone": "No snaps are installed. Restore starts snapd again."
     }
+  },
+  "nodeRole": {
+    "gpu": "gpu",
+    "controlOnly": "control-only",
+    "controlGpu": "control + gpu",
+    "unschedulable": "not schedulable"
   }
 }
