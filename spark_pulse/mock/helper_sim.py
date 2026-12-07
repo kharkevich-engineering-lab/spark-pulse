@@ -135,8 +135,10 @@ def unit_status(unit: str, state: str, profile: Any) -> Any:
     from spark_pulse.version import __version__
 
     number = helper_pb2.Unit.Value(unit)
-    socket = "helper.sock" if unit == "SERVE" else "actions.sock"
-    directory = "spark-pulse-helper" if unit == "SERVE" else "spark-pulse-actions"
+    socket = "helper.sock" if unit == "SERVE" else f"{unit.lower()}.sock"
+    directory = (
+        "spark-pulse-helper" if unit == "SERVE" else f"spark-pulse-{unit.lower()}"
+    )
     status = pb.UnitStatus(
         unit=number,
         state=pb.UnitStatus.State.Value(state),
@@ -166,7 +168,7 @@ def unit_facts(profile: Any) -> list[Any]:
     from spark_pulse.agent import agent_pb2 as pb
 
     units = []
-    for name in ("SERVE", "ACTIONS"):
+    for name in ("SERVE", "ACTIONS", "CACHES"):
         full = unit_status(name, profile.helper_units.get(name, "UNKNOWN"), profile)
         units.append(
             pb.UnitStatus(
@@ -287,6 +289,106 @@ def _write_kernel_knobs(request: Any, node: Any) -> Any:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(value + "\n")
     return written
+
+
+# ── The doctor's first repairs (#265) ────────────────────────────────────────
+
+
+def _failure(kind: int, detail: str) -> Any:
+    return helper_pb2.Failure(kind=kind, detail=detail)
+
+
+def agent_user(node: Any) -> Any | None:
+    """The user the simulated node's agent runs as: its one non-root account."""
+    if node is None:
+        return None
+    return next((u for n, u in node.users.items() if n != "root"), None)
+
+
+@simulated_action("ChownEngineCaches")
+def _chown_engine_caches(request: Any, node: Any) -> Any:
+    from spark_pulse.agent import helper_rules
+    from spark_pulse.mock.bootstrap_node import _foreign_keys_under
+
+    dirs = list(request.dirs)
+    if not dirs or len(dirs) > helper_rules.MAX_DIRS:
+        return _failure(helper_pb2.INVALID_ARGUMENT, "no directory, or too many")
+    for raw in dirs:
+        try:
+            helper_rules.confine_cache_dir(raw)
+        except ValueError as exc:
+            return _failure(helper_pb2.INVALID_ARGUMENT, str(exc))
+    user = agent_user(node)
+    done = helper_pb2.CachesChowned()
+    if node is None or user is None:
+        return done
+    resolved = []
+    for raw in dirs:
+        walked = node.root
+        linked = ""
+        for part in node.expand(raw, user.name).strip("/").split("/"):
+            walked = walked / part
+            if walked.is_symlink():
+                linked = part
+                break
+        if linked:
+            done.refused.add(
+                dir=raw, reason=f"{linked!r} is a symlink or not a plain directory"
+            )
+        else:
+            resolved.append((raw, walked))
+    for raw, walked in resolved:
+        if not walked.exists():
+            done.missing.append(raw)
+            continue
+        changed = 0
+        for recorded in _foreign_keys_under(node, user.name, raw):
+            changed += node.foreign_owned.pop(recorded)
+        if changed:
+            done.chowned.append(raw)
+            done.entries_changed += changed
+    return done
+
+
+@simulated_action("EnableLinger")
+def _enable_linger(request: Any, node: Any) -> Any:
+    user = agent_user(node)
+    if user is None:
+        return helper_pb2.LingerEnabled()
+    if request.user != user.name:
+        return _failure(
+            helper_pb2.REFUSED,
+            f"lingering is enabled for the agent's own user ({user.name}) only, "
+            f"not {request.user!r}",
+        )
+    if not node.linger_settable:
+        return _failure(
+            helper_pb2.FAILED,
+            "loginctl enable-linger failed: Read-only file system",
+        )
+    changed = not node.linger.get(user.name)
+    node.linger[user.name] = True
+    return helper_pb2.LingerEnabled(changed=changed)
+
+
+@simulated_action("AddAgentUserToGroup")
+def _add_agent_user_to_group(request: Any, node: Any) -> Any:
+    from spark_pulse.agent import helper_rules
+
+    if request.group != helper_rules.DOCKER_GROUP:
+        return _failure(
+            helper_pb2.INVALID_ARGUMENT,
+            f"only the {helper_rules.DOCKER_GROUP} group, not {request.group!r}",
+        )
+    user = agent_user(node)
+    if user is None:
+        return helper_pb2.GroupAdded()
+    if request.group in user.groups:
+        return helper_pb2.GroupAdded(changed=False)
+    # Like `usermod`: the account has it; a running manager does not until it
+    # restarts, so the node's docker socket users are left as they are.
+    user.groups = user.groups + (request.group,)
+    return helper_pb2.GroupAdded(changed=True)
 
 
 @simulated_action("ConfigureFabricPort")

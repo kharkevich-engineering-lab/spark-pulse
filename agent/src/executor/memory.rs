@@ -451,6 +451,7 @@ mod tests {
         let paths = Paths {
             serve: dir.path().join("helper.sock"),
             actions: dir.path().join("actions.sock"),
+            caches: dir.path().join("caches.sock"),
             binary: dir.path().join("spark-pulse-helper"),
         };
         (dir, paths)

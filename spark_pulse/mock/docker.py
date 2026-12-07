@@ -1134,7 +1134,7 @@ class MockDockerService(DockerService):
     def set_helper_unit(self, unit: str, state: str) -> None:
         """Set one unit's state (``RUNNING``, ``STOPPED``, ``ABSENT``,
         ``INCOMPATIBLE``, ``REFUSED``, ``UNKNOWN``), leaving the other alone."""
-        if unit not in ("SERVE", "ACTIONS"):
+        if unit not in ("SERVE", "ACTIONS", "CACHES"):
             raise ValueError(f"{unit!r} is not a helper unit")
         self.helper_overrides[unit] = state
 
@@ -1167,7 +1167,9 @@ class MockDockerService(DockerService):
         from spark_pulse.agent import agent_pb2 as pb
         from spark_pulse.mock import helper_sim, profiles
 
-        states = {unit: self._helper_state(unit) for unit in ("SERVE", "ACTIONS")}
+        states = {
+            unit: self._helper_state(unit) for unit in ("SERVE", "ACTIONS", "CACHES")
+        }
         if all(state == "UNKNOWN" for state in states.values()):
             raise self._no_helper_ops()
         profile = profiles.profile_for(self.address)
@@ -1193,13 +1195,13 @@ class MockDockerService(DockerService):
         from spark_pulse.mock import helper_sim, profiles
 
         name = helper_pb2.Unit.Name(unit)
-        if name not in ("SERVE", "ACTIONS"):
+        if name not in ("SERVE", "ACTIONS", "CACHES"):
             raise NodeOperationError(
                 self.address or "simulated",
                 "ValueError",
-                "invoke_helper names no unit: it is SERVE or ACTIONS",
+                "invoke_helper names no unit: it is SERVE, ACTIONS or CACHES",
             )
-        states = {u: self._helper_state(u) for u in ("SERVE", "ACTIONS")}
+        states = {u: self._helper_state(u) for u in ("SERVE", "ACTIONS", "CACHES")}
         if all(state == "UNKNOWN" for state in states.values()):
             raise self._no_helper_ops()
         state = states[name]

@@ -1529,7 +1529,8 @@
     "title": "Helper",
     "unit": {
       "serve": "Serve · reads and events",
-      "actions": "Actions · root changes"
+      "actions": "Actions · root changes",
+      "caches": "Caches · cache ownership"
     },
     "state": {
       "running": "Running",
@@ -1541,7 +1542,8 @@
     },
     "loses": {
       "serve": "Without it this node gives up eBPF events and the privileged reads behind the memory and kernel checks.",
-      "actions": "Without it this node gives up memory compaction through the helper and the root repairs."
+      "actions": "Without it this node gives up memory compaction through the helper and the root repairs.",
+      "caches": "Without it this node cannot give the engine caches back to the operator through the helper."
     },
     "installHere": "Run this on the control node to install it.",
     "installJoined": "Re-run the node's join command with --helper to install it.",

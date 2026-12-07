@@ -44,6 +44,9 @@ def service(profile=profiles.SPARK, **units) -> MockDockerService:
     profiles.use(ADDRESS, profile)
     svc = MockDockerService()
     svc.address = ADDRESS
+    # The cache repair's unit answers as the actions unit does unless named.
+    if "actions" in units:
+        units.setdefault("caches", units["actions"])
     for unit, state in units.items():
         svc.set_helper_unit(unit.upper(), state)
     return svc
@@ -66,7 +69,7 @@ def test_each_unit_reports_each_state_on_its_own(unit, state):
     report = helper.status(object(), resolver(svc))
     assert report.unit(unit).state == state
     assert report.unit(other).state == "RUNNING"
-    assert [u.unit for u in report.units] == ["SERVE", "ACTIONS"]
+    assert [u.unit for u in report.units] == ["SERVE", "ACTIONS", "CACHES"]
 
 
 def test_serve_running_and_actions_stopped_is_representable():
@@ -131,6 +134,7 @@ def test_a_profile_reports_helper_units_in_its_facts_and_spark_reports_none():
     assert states == {
         "SERVE": pb.UnitStatus.RUNNING,
         "ACTIONS": pb.UnitStatus.RUNNING,
+        "CACHES": pb.UnitStatus.RUNNING,
     }
     assert all(u.version for u in facts.helper_units)
     # Facts carry unit, state, version and the running digest, not the rest.
@@ -395,7 +399,7 @@ def test_the_route_reports_each_unit_for_each_profile(client):
     node = first_node(client)
     # Default simulation: an agent that does not know the ops, nothing absent.
     unknown = client.get(f"/api/nodes/{node['id']}/helper").json()
-    assert [u["unit"] for u in unknown["units"]] == ["SERVE", "ACTIONS"]
+    assert [u["unit"] for u in unknown["units"]] == ["SERVE", "ACTIONS", "CACHES"]
     assert {u["state"] for u in unknown["units"]} == {"UNKNOWN"}
     assert "command carries no op" in unknown["reason"]
 
@@ -420,7 +424,11 @@ def test_the_route_reports_each_unit_for_each_profile(client):
         profiles.NodeProfile(
             **{
                 **profiles.SPARK.__dict__,
-                "helper_units": {"SERVE": "RUNNING", "ACTIONS": "STOPPED"},
+                "helper_units": {
+                    "SERVE": "RUNNING",
+                    "ACTIONS": "STOPPED",
+                    "CACHES": "STOPPED",
+                },
             }
         ),
     )
@@ -428,7 +436,7 @@ def test_the_route_reports_each_unit_for_each_profile(client):
         u["unit"]: u["state"]
         for u in client.get(f"/api/nodes/{node['id']}/helper").json()["units"]
     }
-    assert mixed == {"SERVE": "RUNNING", "ACTIONS": "STOPPED"}
+    assert mixed == {"SERVE": "RUNNING", "ACTIONS": "STOPPED", "CACHES": "STOPPED"}
 
 
 def test_the_route_404s_an_unknown_node(client):

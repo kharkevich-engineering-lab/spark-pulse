@@ -820,6 +820,8 @@ def _connected_peers() -> list[Any]:
     # inert-control: the control row is skipped outright, inert or not.
     return [
         node
+        # inert-control: peers only (the control row is excluded by name) that
+        # are connected, which an inert control row never is
         for node in node_registry.list_nodes()
         if not node.is_control_plane and current.hub.get(node.id) is not None
     ]
