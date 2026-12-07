@@ -245,9 +245,9 @@ pub struct HelperSource {
     paths: Paths,
     cursor: u64,
     epoch: Option<u64>,
-    /// The last loss reported as `(epoch, position)`: a page that keeps saying
+    /// The last loss reported as `(epoch, position, reason)`: a page that keeps saying
     /// `gap` for the same loss is one record, not one per poll.
-    last_gap: Option<(u64, u64)>,
+    last_gap: Option<(u64, u64, &'static str)>,
     /// The last page said `gap`: a flag that stays up is one loss, reported on
     /// its rising edge.
     flag_up: bool,
@@ -257,6 +257,9 @@ pub struct HelperSource {
 /// restart's re-read of the new ring from its start has an allowance of its
 /// own: it does not use these up.
 const MAX_PAGES: usize = 5;
+
+/// Epoch changes followed in one poll.
+const MAX_RESTARTS: usize = 3;
 
 impl HelperSource {
     pub fn new(paths: Paths) -> Self {
@@ -270,11 +273,11 @@ impl HelperSource {
     }
 
     /// A gap record for a loss at `position`, unless that loss was reported.
-    fn gap_once(&mut self, epoch: u64, position: u64, reason: &str) -> Option<Sourced> {
-        if self.last_gap == Some((epoch, position)) {
+    fn gap_once(&mut self, epoch: u64, position: u64, reason: &'static str) -> Option<Sourced> {
+        if self.last_gap == Some((epoch, position, reason)) {
             return None;
         }
-        self.last_gap = Some((epoch, position));
+        self.last_gap = Some((epoch, position, reason));
         Some(gap_record(epoch, position, reason))
     }
 
@@ -311,7 +314,10 @@ impl Source for HelperSource {
 
     fn poll(&mut self) -> Batch {
         let mut batch = Batch::default();
-        let mut restarted = false;
+        // Restarts seen this poll: every ask is compared with the epoch held,
+        // so a second restart between two asks is not taken for the first. A
+        // helper that changes epoch on every ask is given up on after a few.
+        let mut restarts = 0;
         let mut pages = 0;
         // At most MAX_PAGES pages of events, plus the one extra ask a restart
         // costs (the answer that revealed it is not a page of events).
@@ -320,12 +326,15 @@ impl Source for HelperSource {
             // cursor stays where it was.
             let Some(page) = self.ask() else { break };
             let known = self.epoch;
-            if !restarted && known.is_some_and(|epoch| epoch != page.epoch) {
+            if known.is_some_and(|epoch| epoch != page.epoch) {
+                if restarts >= MAX_RESTARTS {
+                    break;
+                }
                 // The helper restarted: the cursor named a position in a ring
                 // that is gone, so this page may have skipped events. Whatever
                 // the old ring held past it is lost, and that is a record; the
                 // new ring is then read from its beginning.
-                restarted = true;
+                restarts += 1;
                 batch
                     .events
                     .extend(self.gap_once(page.epoch, 1, REASON_SOURCE_RESTART));
@@ -801,5 +810,40 @@ mod tests {
         // Two asks for the first poll's single page... then the restart's ask
         // and MAX_PAGES pages of the new ring.
         assert_eq!(seen.lock().unwrap().len(), 1 + 1 + MAX_PAGES);
+    }
+
+    #[test]
+    fn a_second_restart_between_two_asks_is_a_second_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        serve(
+            &paths.serve,
+            vec![
+                page(1, 1, &["a"]),
+                // Epoch 2 on the next ask, then 3 on the re-read.
+                page_at(2, 4, &[(4, "x")]),
+                page_at(3, 9, &[(9, "y")]),
+                page(3, 1, &["z"]),
+            ],
+        );
+        let hub = helper_hub(paths, 7);
+        let first = hub.poll(&ask(0, 7));
+        let second = hub.poll(&ask(first.next_seq, 7));
+        let reasons: Vec<String> = second
+            .events
+            .iter()
+            .filter(|e| e.event.as_ref().unwrap().kind == "gap")
+            .map(reason_of)
+            .collect();
+        assert_eq!(reasons, vec!["source_restart", "source_restart"]);
+        assert_eq!(kinds_of(&second).last().map(String::as_str), Some("z"));
+    }
+
+    #[test]
+    fn a_loss_of_another_reason_at_the_same_position_is_its_own_record() {
+        let mut source = HelperSource::new(paths(std::path::Path::new("/nonexistent")));
+        assert!(source.gap_once(5, 1, REASON_SOURCE_RESTART).is_some());
+        assert!(source.gap_once(5, 1, REASON_SOURCE_RESTART).is_none());
+        assert!(source.gap_once(5, 1, REASON_OVERFLOW).is_some());
     }
 }

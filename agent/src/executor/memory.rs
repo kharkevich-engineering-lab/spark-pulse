@@ -260,9 +260,7 @@ fn compact_via_sudo(
     let mut notes: Vec<String> = Vec::new();
     let mut dropped = false;
     let mut refused = false;
-    let mut asked = false;
     if request.drop_caches {
-        asked = true;
         let outcome = sudo_write("3", DROP_CACHES);
         dropped = outcome == Write::Done;
         refused = outcome == Write::NoSudoRule;
@@ -274,21 +272,19 @@ fn compact_via_sudo(
     let compacted = if refused || request.skip_compaction {
         false
     } else {
-        asked = true;
         let outcome = sudo_write("1", COMPACT_MEMORY);
         notes.extend(describe("compact_memory", &outcome));
         outcome == Write::Done
     };
 
-    // What actually wrote: sudo when a sudo write landed, `none` when
-    // something was asked and nothing was written (no helper, and sudo
-    // refused or failed; the detail says which), empty when nothing was asked.
+    // What actually wrote: sudo when a sudo write landed, `none` otherwise
+    // (nothing asked, or no helper and sudo refused or failed; the detail says
+    // which). Never empty: an empty `via` is how an agent older than the field
+    // reads, and the control plane takes that for sudo.
     let via = if dropped || compacted {
         VIA_SUDO
-    } else if asked {
-        VIA_NONE
     } else {
-        ""
+        VIA_NONE
     };
     MemoryCompaction {
         before,
@@ -543,7 +539,10 @@ mod tests {
     fn nothing_asked_names_no_path() {
         let (_dir, paths) = scratch();
         let result = compact_with(&asked(false, true), &paths, &|_, _| Write::Done);
-        assert_eq!(result.via, "");
+        assert_eq!(
+            result.via, VIA_NONE,
+            "never empty: empty reads as an old agent"
+        );
     }
 
     #[test]

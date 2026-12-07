@@ -122,13 +122,17 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
         }
         // The standing of the node is the newest page's, not the last page
         // a catch-up reached; and what retention removed is dropped.
+        // The hop limit reached with the gap still open: what is held and what
+        // was just read are not contiguous, so the list starts over from the
+        // newest page rather than showing a hole.
+        const holed = !first && gapBelow();
         held.current = dropRetired(
-          mergeEvents(held.current, rows),
+          mergeEvents(holed ? [] : held.current, rows),
           newestPage.oldest_id,
         );
         setEvents(held.current);
         setMeta(newestPage);
-        if (first) {
+        if (first || holed) {
           started.current = true;
           setCursor(page.next_before_id);
         } else if (newestPage.next_before_id !== null) {

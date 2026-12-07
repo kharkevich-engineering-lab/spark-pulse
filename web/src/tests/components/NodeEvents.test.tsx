@@ -393,6 +393,35 @@ describe("not read", () => {
   });
 });
 
+describe("a catch-up that cannot close the gap", () => {
+  it("starts the list over from the newest page instead of showing a hole", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(fetchNodeEvents).mockResolvedValue(win([event(2), event(1)]));
+    renderList();
+    await screen.findAllByTestId("node-event");
+    // Far more arrived than five pages hold: every page is full and the gap
+    // to what is held never closes.
+    vi.mocked(fetchNodeEvents).mockImplementation((_id, opts) => {
+      const before = opts?.before_id ?? 1000;
+      return Promise.resolve(
+        win([event(before - 1), event(before - 2)], {
+          next_before_id: before - 2,
+          oldest_id: 1,
+        }),
+      );
+    });
+    await vi.advanceTimersByTimeAsync(10_500);
+    await waitFor(() => {
+      const rows = screen.getAllByTestId("node-event");
+      // Newest page and its catch-up only: 6 pages of 2 rows, no old row 2 or 1.
+      expect(rows).toHaveLength(12);
+    });
+    expect(
+      screen.getByRole("button", { name: "Show older" }),
+    ).toBeInTheDocument();
+  });
+});
+
 describe("a cursor that appears later", () => {
   it("is taken from the oldest row held when older events show up after a poll", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });

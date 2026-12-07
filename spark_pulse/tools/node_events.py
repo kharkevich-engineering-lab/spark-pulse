@@ -120,7 +120,12 @@ REASON_STORE_FAILED = "store_failed"
 #: Nodes removed while a poll of them may be in flight: a write for one is
 #: dropped, so a removed node's timeline is not resurrected by a late answer.
 #: A node seen in the registry again is let back in.
-_forgotten: set[str] = set()
+#: Node id -> the forget generation that removed it. ``_write_lock`` makes the
+#: check-and-write of :func:`record` and the delete of :func:`forget` one
+#: step each, so neither can interleave with the other.
+_forgotten: dict[str, int] = {}
+_forget_generation = 0
+_write_lock = threading.RLock()
 
 _sweep_lock = threading.Lock()
 _last_sweep = 0.0
@@ -155,9 +160,17 @@ class NodeEventRow(Base):
             name="uq_node_events_origin",
         ),
         Index("ix_node_events_node_id_id", "node_id", "id"),
+        # SQLite would otherwise reuse the id of the newest deleted row, and a
+        # reader holding a ``before_id`` cursor or a list keyed by id would
+        # see a new event as an old one.
+        {"sqlite_autoincrement": True},
     )
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
     node_id: Mapped[str] = mapped_column(String(128), index=True)
     boot_epoch: Mapped[int] = mapped_column(BigInteger, default=0)
     seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
@@ -271,8 +284,21 @@ def record(node_id: str, answer: Any, owners: dict[str, str] | None = None) -> i
     """
     owners = owners or {}
     now = _now()
-    if node_id in _forgotten:
-        return 0  # the node was removed while this answer was on its way
+    with _write_lock:
+        if node_id in _forgotten:
+            return 0  # the node was removed while this answer was on its way
+        written = _store(node_id, answer, owners, now)
+    if written < 0:
+        return -1
+    try:
+        trim(node_id)
+        sweep_if_due()
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("could not apply node event retention for %s: %s", node_id, exc)
+    return written
+
+
+def _store(node_id: str, answer: Any, owners: dict[str, str], now: float) -> int:
     try:
         with session_scope() as db:
             cursor = db.get(NodeEventCursor, node_id)
@@ -356,12 +382,6 @@ def record(node_id: str, answer: Any, owners: dict[str, str] | None = None) -> i
     except Exception as exc:  # noqa: BLE001
         logger.debug("could not record node events for %s: %s", node_id, exc)
         return -1
-
-    try:
-        trim(node_id)
-        sweep_if_due()
-    except Exception as exc:  # pragma: no cover - defensive
-        logger.debug("could not apply node event retention for %s: %s", node_id, exc)
     return written
 
 
@@ -445,12 +465,24 @@ def sweep_if_due(now: float | None = None) -> int:
 
 def forget(node_id: str) -> int:
     """Drop a node's timeline and cursor, for when the node itself is removed."""
-    _forgotten.add(node_id)
-    with session_scope() as db:
-        result = db.execute(delete(NodeEventRow).where(NodeEventRow.node_id == node_id))
-        db.execute(delete(NodeEventCursor).where(NodeEventCursor.node_id == node_id))
-        db.execute(delete(NodeEventMark).where(NodeEventMark.node_id == node_id))
-        return int(result.rowcount or 0)
+    global _forget_generation
+    with _write_lock:
+        _forget_generation += 1
+        _forgotten[node_id] = _forget_generation
+        with session_scope() as db:
+            result = db.execute(
+                delete(NodeEventRow).where(NodeEventRow.node_id == node_id)
+            )
+            db.execute(
+                delete(NodeEventCursor).where(NodeEventCursor.node_id == node_id)
+            )
+            db.execute(delete(NodeEventMark).where(NodeEventMark.node_id == node_id))
+            removed = int(result.rowcount or 0)
+    with _sampler_lock:
+        sampler = _sampler
+    if sampler is not None:
+        sampler.forget(node_id)
+    return removed
 
 
 def _usable_ms(time_unix_ms: int, recorded_at: float) -> int:
@@ -497,7 +529,36 @@ def frame_of(row: NodeEventRow) -> dict[str, Any]:
     }
 
 
-def _attribute(frames: list[dict[str, Any]], owners_of: Any) -> dict[int, str]:
+#: The longest the read waits for a node to say which containers are ours.
+ATTRIBUTION_TIMEOUT_SECONDS = 2.0
+
+#: A container no run claimed is not asked about again for this long.
+NEGATIVE_TTL_SECONDS = 600.0
+
+_negative: dict[tuple[str, str], float] = {}
+_attribution_pool = ThreadPoolExecutor(
+    max_workers=4, thread_name_prefix="node-events-attribute"
+)
+
+
+def _ask_owners(owners_of: Any) -> dict[str, str] | None:
+    """``owners_of()`` within :data:`ATTRIBUTION_TIMEOUT_SECONDS`, else ``None``.
+
+    The read is an HTTP request: a node that does not answer must cost it
+    seconds at most, never the node's own timeout.
+    """
+    future = _attribution_pool.submit(owners_of)
+    try:
+        return future.result(timeout=ATTRIBUTION_TIMEOUT_SECONDS) or {}
+    except Exception as exc:  # noqa: BLE001 — a timeout, or anything the node said
+        future.cancel()
+        logger.debug("node events: could not attribute containers: %s", exc)
+        return None
+
+
+def _attribute(
+    frames: list[dict[str, Any]], owners_of: Any, node_id: str = ""
+) -> dict[int, str]:
     """Run id by row id for the frames whose container has not been resolved.
 
     Resolved when read, not when stored: a container's run is known to this
@@ -506,14 +567,23 @@ def _attribute(frames: list[dict[str, Any]], owners_of: Any) -> dict[int, str]:
     is kept on the row, in a scope of its own, so it survives the container
     being removed; one that could not be found stays empty and is asked again.
     """
-    pending = [f for f in frames if f["container_id"] and not f["run_id"]]
+    now = _now()
+    pending = [
+        f
+        for f in frames
+        if f["container_id"]
+        and not f["run_id"]
+        and _negative.get((node_id, f["container_id"][:12]), 0.0) <= now
+    ]
     if not pending or owners_of is None:
         return {}
-    try:
-        owners = owners_of() or {}
-    except Exception as exc:  # noqa: BLE001 — attribution is a nicety
-        logger.debug("node events: could not attribute containers: %s", exc)
-        return {}
+    owners = _ask_owners(owners_of)
+    if owners is None:
+        return {}  # not known, so not remembered as unclaimed either
+    for f in pending:
+        cid = f["container_id"][:12]
+        if not owners.get(cid):
+            _negative[(node_id, cid)] = now + NEGATIVE_TTL_SECONDS
     found = {
         f["id"]: owners[f["container_id"][:12]]
         for f in pending
@@ -578,7 +648,7 @@ def history(
         next_before = rows[-1].id if more and rows else None
     # The read is finished and its session closed: asking the node (which can
     # take seconds) must not hold a connection.
-    resolved = _attribute(frames, owners_of)
+    resolved = _attribute(frames, owners_of, node_id)
     for frame in frames:
         frame["run_id"] = frame["run_id"] or resolved.get(frame["id"], "")
     return {
@@ -662,6 +732,10 @@ class EventSampler:
         """Ask every registered node at once; forget the ones that are gone."""
         if self._stop.is_set():
             return
+        # The generation is read before the registry: a node removed after this
+        # point stays forgotten even though this listing still holds it.
+        with _write_lock:
+            generation = _forget_generation
         records = tools.node_stats._registry_nodes()
         resolve = tools.node_stats._services(services)
         keep: set[str] = set()
@@ -674,7 +748,13 @@ class EventSampler:
                 if not node_id:
                     continue
                 keep.add(node_id)
-                _forgotten.discard(node_id)  # registered: a re-added node polls
+                with _write_lock:
+                    # Registered at a point after it was removed: a re-added
+                    # node polls again.
+                    if _forgotten.get(node_id, 0) <= generation:
+                        _forgotten.pop(node_id, None)
+                    elif node_id in _forgotten:
+                        continue
                 with self._lock:
                     if node_id in self._inflight or self._backoff.get(node_id, 0) > now:
                         continue
@@ -727,11 +807,11 @@ class EventSampler:
         Returns the rows written. A node that cannot be asked stores nothing
         and records why; the cursor is not touched.
         """
-        service = resolve(node)
         total = 0
         for _ in range(MAX_PAGES):
             epoch, seq = cursor_of(node_id)
             try:
+                service = resolve(node)
                 answer = service.get_host_events(seq, PAGE, epoch)
             except Exception as exc:  # noqa: BLE001 — unknown is not empty
                 self._set_status(node_id, _status_of(exc))
@@ -754,6 +834,12 @@ class EventSampler:
             if len(answer.events) < PAGE:
                 break
         return total
+
+    def forget(self, node_id: str) -> None:
+        """Drop what this sampler remembers about a node that was removed."""
+        with self._lock:
+            self._status.pop(node_id, None)
+            self._backoff.pop(node_id, None)
 
     def _set_status(self, node_id: str, status: tuple[str, str] | None) -> None:
         with self._lock:
@@ -853,8 +939,10 @@ def snapshot(
             for cid, info in tools.node_stats._owners(service).items()
         }
 
-    answer = history(
-        node_id, limit, before_id, kind, owners_of if node is not None else None
-    )
-    answer.update(get_sampler().status(node_id))
+    status = get_sampler().status(node_id)
+    # A node known to be unreachable is not asked anything for the sake of a
+    # label: its stored events read as they are.
+    ask = node is not None and status["reason"] != REASON_UNREACHABLE
+    answer = history(node_id, limit, before_id, kind, owners_of if ask else None)
+    answer.update(status)
     return answer

@@ -719,7 +719,7 @@ def test_marks_survive_a_forgotten_row_and_go_with_the_node():
         db.query(node_events.NodeEventRow).delete()
     assert node_events.record("n1", _wrapped(8)) == 1  # only the agent_restart gap
     node_events.forget("n1")
-    node_events._forgotten.discard("n1")  # re-added to the registry
+    node_events._forgotten.pop("n1", None)  # re-added to the registry
     assert node_events.record("n1", _wrapped(7)) == 3
 
 
@@ -810,3 +810,114 @@ def test_attribution_is_asked_with_no_session_open(monkeypatch):
 
     node_events.history("n1", owners_of=owners)
     assert seen["open_during_rpc"] == 0
+
+
+# ── Fifth review ─────────────────────────────────────────────────────────────
+
+
+def _oom_row():
+    answer = _answer([(1, "mem.oom_kill")], 1)
+    answer.events[0].event.container_id = "abcdef123456789"
+    node_events.record("n1", answer)
+
+
+def test_a_node_that_hangs_does_not_hang_the_read(monkeypatch):
+    import threading
+
+    monkeypatch.setattr(node_events, "ATTRIBUTION_TIMEOUT_SECONDS", 0.2)
+    node_events._negative.clear()
+    _oom_row()
+    release = threading.Event()
+
+    def hangs():
+        release.wait(5)
+        return {}
+
+    began = time.monotonic()
+    shown = node_events.history("n1", owners_of=hangs)
+    release.set()
+    assert time.monotonic() - began < 2
+    assert shown["events"][0]["run_id"] == ""
+
+
+def test_a_container_no_run_claimed_is_not_asked_about_again_for_a_while():
+    node_events._negative.clear()
+    _oom_row()
+    asked = {"n": 0}
+
+    def owners():
+        asked["n"] += 1
+        return {}
+
+    node_events.history("n1", owners_of=owners)
+    node_events.history("n1", owners_of=owners)
+    assert asked["n"] == 1
+    # After the lifetime passes it is asked again.
+    for key in list(node_events._negative):
+        node_events._negative[key] = 0.0
+    node_events.history("n1", owners_of=owners)
+    assert asked["n"] == 2
+
+
+def test_an_unreachable_node_is_not_asked_for_labels(monkeypatch):
+    from types import SimpleNamespace
+
+    node_events._negative.clear()
+    _oom_row()
+    sampler = node_events.get_sampler()
+    sampler._set_status("n1", (node_events.REASON_UNREACHABLE, "down"))
+    called = {"n": 0}
+    monkeypatch.setattr(
+        tools.node_stats, "_owners", lambda *_a: called.update(n=called["n"] + 1)
+    )
+    node = SimpleNamespace(
+        id="n1", address="10.0.0.5", is_control_plane=False, ssh_user=""
+    )
+    shown = node_events.snapshot("n1", node=node)
+    assert called["n"] == 0
+    assert shown["reason"] == node_events.REASON_UNREACHABLE
+    assert shown["events"]
+
+
+def test_a_resolve_that_raises_is_classified_like_any_other_failure():
+    sampler = node_events.EventSampler()
+
+    def resolve(_node):
+        raise RuntimeError("no route to host")
+
+    sampler.poll_node("n1", object(), resolve)
+    status = sampler.status("n1")
+    assert status["reason"] == node_events.REASON_UNREACHABLE
+    assert "no route" in status["detail"]
+
+
+def test_a_node_removed_during_a_sweep_stays_removed():
+    sampler = node_events.EventSampler()
+    node_events.record("n1", _answer([(1, "a")], 1))
+    sampler._set_status("n1", None)
+    node_events.forget("n1")
+    assert node_events._forgotten["n1"] == node_events._forget_generation
+    # A late answer, and a registry listing read before the removal, change nothing.
+    assert node_events.record("n1", _answer([(2, "b")], 2)) == 0
+    assert node_events.history("n1")["total"] == 0
+
+
+def test_forgetting_a_node_clears_what_the_sampler_remembers():
+    sampler = node_events.get_sampler()
+    sampler._set_status("n1", (node_events.REASON_UNREACHABLE, "down"))
+    node_events.forget("n1")
+    assert sampler.status("n1")["reason"] == node_events.REASON_NO_POLL
+
+
+def test_ids_are_never_reused_after_the_newest_rows_are_deleted():
+    node_events.record("n1", _answer([(1, "a"), (2, "b")], 2))
+    newest = node_events.history("n1")["events"][0]["id"]
+    with node_events.session_scope() as db:
+        db.query(node_events.NodeEventRow).delete()
+    node_events.record("n1", _answer([(3, "c")], 3, source_epoch=99))
+    assert node_events.history("n1")["events"][0]["id"] > newest
+
+
+def test_the_table_asks_sqlite_for_ids_that_never_restart():
+    table = node_events.NodeEventRow.__table__
+    assert table.dialect_options["sqlite"]["autoincrement"] is True

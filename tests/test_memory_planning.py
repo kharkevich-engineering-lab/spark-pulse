@@ -371,7 +371,7 @@ def test_the_gate_says_which_path_dropped_the_cache():
         [40 * GIB, 40 * GIB, 70 * GIB], result=_compaction("sudo", compacted=False)
     )
     _result, events, _clock = _run(node, _plan(0.5))
-    assert any("(via the sudo)" in e for e in events)
+    assert any("(via the sudo rule)" in e for e in events)
 
 
 def test_with_neither_path_the_gate_proceeds_and_says_it_could_not_drop_the_cache():
@@ -493,3 +493,24 @@ def test_a_helper_that_never_answered_is_unknown_not_a_failure_or_a_success():
     assert "not confirmed" in message and "may have happened" in message
     assert "not compacted" not in message
     assert "may or may not" in compaction.could_not_drop_caches(result)
+
+
+def test_an_empty_via_is_sudo_only_when_something_was_written():
+    old_wrote = SimpleNamespace(dropped_caches=True, compacted=False, via="")
+    old_nothing = SimpleNamespace(dropped_caches=False, compacted=False, via="")
+    assert compaction.via_of(old_wrote) == "sudo"
+    assert compaction.via_of(old_nothing) == "none"
+
+
+def test_the_gate_sentence_says_what_was_written_and_through_what():
+    one_of_two = SimpleNamespace(
+        dropped_caches=True, compacted=False, via="sudo", detail=""
+    )
+    assert compaction.what_was_done(one_of_two, True) == "dropped the page cache"
+    both = SimpleNamespace(dropped_caches=True, compacted=True, via="helper", detail="")
+    assert (
+        compaction.what_was_done(both, True) == "dropped the page cache and compacted"
+    )
+    assert compaction.what_was_done(both, False) == "dropped the page cache"
+    assert compaction.path_name(one_of_two) == "the sudo rule"
+    assert compaction.path_name(both) == "the helper"

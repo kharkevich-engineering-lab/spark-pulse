@@ -208,8 +208,8 @@ def wait_for_room(
                     result = services(address).compact_memory(True, not busy)
                     why = compaction.could_not_drop_caches(result)
                     what = why or (
-                        f"dropped the page cache{'' if busy else ' and compacted'}"
-                        f" (via the {compaction.via_of(result)})"
+                        f"{compaction.what_was_done(result, not busy)}"
+                        f" (via {compaction.path_name(result)})"
                     )
                 except Exception as exc:  # noqa: BLE001 — best effort
                     logger.debug("drop caches on %s failed: %s", label, exc)

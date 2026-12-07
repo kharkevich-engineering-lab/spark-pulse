@@ -55,7 +55,42 @@ NO_PATH_REMEDY = (
 def via_of(result: Any) -> str:
     """The path a compaction answer names. An agent older than the field says
     nothing, and could only ever have used sudo."""
-    return getattr(result, "via", "") or VIA_SUDO
+    said = getattr(result, "via", "")
+    if said:
+        return said
+    # Empty is an agent older than the field, which could only have used sudo,
+    # and only when something was written; a new agent never sends it empty.
+    written = getattr(result, "dropped_caches", False) or getattr(
+        result, "compacted", False
+    )
+    return VIA_SUDO if written else VIA_NONE
+
+
+#: How a path reads in a sentence.
+_PATH_WORDS = {
+    VIA_HELPER: "the helper",
+    VIA_SUDO: "the sudo rule",
+    VIA_NONE: "no path",
+    VIA_UNKNOWN: "an unconfirmed path",
+}
+
+
+def path_name(result: Any) -> str:
+    return _PATH_WORDS.get(via_of(result), via_of(result))
+
+
+def what_was_done(result: Any, compact_asked: bool) -> str:
+    """What the answer says happened, from what it says was written.
+
+    Built from ``dropped_caches`` and ``compacted`` and never from what was
+    asked: a launch that asked for both and got one says one.
+    """
+    done = []
+    if getattr(result, "dropped_caches", False):
+        done.append("dropped the page cache")
+    if compact_asked and getattr(result, "compacted", False):
+        done.append("compacted")
+    return " and ".join(done)
 
 
 def could_not_drop_caches(result: Any) -> str | None:
@@ -136,7 +171,7 @@ def describe(label: str, result: Any) -> tuple[str, dict[str, Any]]:
     if not result.compacted:
         suffix = f" ({detail})" if detail else ""
         return f"{label}: memory was not compacted{suffix}", meta
-    via = f" (via the {via_of(result)})"
+    via = f" (via {path_name(result)})"
     if before and after:
         return (
             f"{label}: {_gib(before['contiguous_bytes'])} → "
