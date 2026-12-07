@@ -695,6 +695,23 @@ def test_a_guarded_stamp_that_matches_nothing_rolls_the_step_back(
     assert db.schema_status()[0] == 1
 
 
+def test_a_failing_step_rolls_back_its_ddl_on_sqlite(tmp_path, monkeypatch):
+    _version(tmp_path)
+
+    def step(conn):
+        conn.exec_driver_sql("CREATE TABLE half_done (id INTEGER)")
+        raise ValueError("after the DDL")
+
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
+    monkeypatch.setattr(db, "MIGRATIONS", {2: step})
+    with pytest.raises(ValueError):
+        db.migrate()
+    from sqlalchemy import inspect
+
+    assert "half_done" not in inspect(db.engine()).get_table_names()
+    assert db.schema_status()[0] == 1
+
+
 def test_a_failed_start_resets_the_engine_so_the_next_call_checks_again(tmp_path):
     _version(tmp_path)
     with db.session_scope() as s:

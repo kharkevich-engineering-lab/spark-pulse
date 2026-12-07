@@ -212,25 +212,12 @@ def _configure_sqlite(engine: Engine) -> None:
             cursor.close()
 
 
-def _take_sqlite_transactions(engine: Engine) -> None:
-    @event.listens_for(engine, "connect")
-    def _autocommit_mode(dbapi_connection: Any, _record: Any) -> None:
-        dbapi_connection.isolation_level = None
-
-    @event.listens_for(engine, "begin")
-    def _begin(conn: Connection) -> None:
-        mode = conn.get_execution_options().get("sqlite_begin", "DEFERRED")
-        conn.exec_driver_sql(f"BEGIN {mode}")
-
-
 def _create_engine(url: str) -> Engine:
     if _is_memory(url):
         # One shared connection, or every session gets its own empty database.
-        mem = create_engine(
+        return create_engine(
             url, poolclass=StaticPool, connect_args={"check_same_thread": False}
         )
-        _take_sqlite_transactions(mem)
-        return mem
     if _is_sqlite(url):
         path = Path(make_url(url).database or "")
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -249,7 +236,6 @@ def _create_engine(url: str) -> Engine:
             pass
         created = create_engine(url, connect_args={"check_same_thread": False})
         _configure_sqlite(created)
-        _take_sqlite_transactions(created)
         with created.connect():
             pass
         for sidecar in (
@@ -457,6 +443,37 @@ def _first_stamp(engine: Engine, version: int) -> None:
         pass  # another instance stamped first; the loop reads it again
 
 
+@contextmanager
+def _step_transaction(engine: Engine) -> Iterator[Connection]:
+    """One migration step's transaction, on a connection of its own.
+
+    PostgreSQL: an ordinary transaction holding an advisory lock. SQLite:
+    pysqlite opens no transaction before DDL, so this connection runs in
+    autocommit mode and issues ``BEGIN IMMEDIATE`` itself, which takes the
+    write lock up front (a deferred BEGIN that reads and then writes can be
+    refused at once, ``busy_timeout`` notwithstanding) and keeps the step's
+    DDL and its stamp in one transaction. Only this path does it; the
+    application's own sessions are left in pysqlite's default mode.
+    """
+    if engine.dialect.name != "sqlite":
+        with engine.connect() as conn, conn.begin():
+            if conn.dialect.name == "postgresql":
+                conn.execute(
+                    text("SELECT pg_advisory_xact_lock(:k)"),
+                    {"k": _ADVISORY_LOCK_KEY},
+                )
+            yield conn
+        return
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        try:
+            yield conn
+        except BaseException:
+            conn.exec_driver_sql("ROLLBACK")
+            raise
+        conn.exec_driver_sql("COMMIT")
+
+
 def _migrate(engine: Engine, fresh: bool = False) -> int:
     """Bring ``engine``'s database to :data:`SCHEMA_VERSION`; return the version it ends at.
 
@@ -482,23 +499,17 @@ def _migrate(engine: Engine, fresh: bool = False) -> int:
         if stored == SCHEMA_VERSION:
             return stored
         try:
-            with engine.connect().execution_options(sqlite_begin="IMMEDIATE") as conn:
-                with conn.begin():
-                    if conn.dialect.name == "postgresql":
-                        conn.execute(
-                            text("SELECT pg_advisory_xact_lock(:k)"),
-                            {"k": _ADVISORY_LOCK_KEY},
-                        )
-                    if _stored_version(conn) != stored:
-                        raise _LostRace
-                    MIGRATIONS[stored + 1](conn)
-                    moved = conn.execute(
-                        update(Meta)
-                        .where(Meta.key == _VERSION_KEY, Meta.value == str(stored))
-                        .values(value=str(stored + 1))
-                    )
-                    if moved.rowcount == 0:
-                        raise _LostRace
+            with _step_transaction(engine) as conn:
+                if _stored_version(conn) != stored:
+                    raise _LostRace
+                MIGRATIONS[stored + 1](conn)
+                moved = conn.execute(
+                    update(Meta)
+                    .where(Meta.key == _VERSION_KEY, Meta.value == str(stored))
+                    .values(value=str(stored + 1))
+                )
+                if moved.rowcount == 0:
+                    raise _LostRace
         except _LostRace:
             continue
     raise RuntimeError(
