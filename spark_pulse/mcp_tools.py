@@ -1563,14 +1563,20 @@ TOOLS: list[Tool] = [
     Tool(
         "treat_node",
         "Repair a node",
-        "Repair the doctor's fixable-here findings on a peer over SSH and "
-        "check again. Tunings change only when named in apply or restore; the "
-        'privileged helper is installed only when apply names "helper"',
+        "Repair the doctor's fixable-here findings and check again, each by the "
+        "way the node allows: its privileged helper, SSH with sudo, or the line "
+        "to run on that machine (repairs[].via says which). Works on the control "
+        "node too. A disruptive helper repair runs only while sign-in is on. "
+        "Tunings change only when named in apply or restore; the privileged "
+        'helper is installed only when apply names "helper"',
         "POST",
         "/nodes/{node_id}/doctor",
         properties={
             "node_id": NODE_ID,
-            "sudo_password": _s("sudo password, used for this call only"),
+            "sudo_password": _s(
+                "sudo password, used for this call only and only for an SSH "
+                "fallback step that needs root"
+            ),
             "apply": _strings(
                 'Node tuning ids to apply, or "helper" to install the privileged helper'
             ),

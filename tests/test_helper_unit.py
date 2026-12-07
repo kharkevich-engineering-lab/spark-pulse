@@ -97,8 +97,12 @@ def test_each_service_is_socket_activated_by_its_own_socket_unit():
             f"/run/{runtime}/"
         )
         assert directives(rendered[service], "RuntimeDirectoryPreserve") == ["yes"]
-    # Nothing here grants the ability to chown a socket.
-    assert "CAP_CHOWN" not in "".join(rendered.values())
+    # No socket unit holds a capability; the actions service holds CAP_CHOWN
+    # for the cache repair alone (#265), which is not the right to chown a socket.
+    assert "CAP_CHOWN" not in "".join(
+        text for name, text in rendered.items() if name.endswith(".socket")
+    )
+    assert "CAP_CHOWN" not in rendered["spark-pulse-helper.service"]
 
 
 def test_restart_policies():
@@ -121,19 +125,28 @@ def test_capabilities_are_exactly_the_union_the_hosted_actions_declare():
         for key in ("CapabilityBoundingSet", "AmbientCapabilities"):
             (value,) = directives(units()[name], key)
             assert set(value.split()) == want, (name, key)
-    # Neither unit holds a capability until an action declares one: serve's
-    # eBPF set arrives with the probes (#255-#257).
+    # Serve holds none until an action declares one (eBPF arrives with the
+    # probes, #255-#257); actions holds exactly the cache repair's two (#265).
     assert directives(units()[SERVE], "CapabilityBoundingSet") == [""]
-    assert directives(units()[ACTIONS], "CapabilityBoundingSet") == [""]
+    assert directives(units()[ACTIONS], "CapabilityBoundingSet") == [
+        "CAP_CHOWN CAP_FOWNER"
+    ]
 
 
 def test_read_write_paths_are_exactly_the_union_the_actions_declare():
     want = {p for a in declared_for("ACTIONS") for p in a.write_paths}
-    assert want == {"/proc/sys/vm/drop_caches", "/proc/sys/vm/compact_memory"}
+    assert want == {
+        "/proc/sys/vm/drop_caches",
+        "/proc/sys/vm/compact_memory",
+        "~/.cache",
+        "/var/lib/systemd/linger",
+        "/etc/group",
+    }
     got = {p.removeprefix("-") for p in directives(units()[ACTIONS], "ReadWritePaths")}
-    assert got == want
+    assert got == {p.replace("~", HOME) for p in want}
     assert directives(units()[SERVE], "ReadWritePaths") == []
-    assert directives(units()[ACTIONS], "ProtectHome") == ["yes"]
+    # A write under the home makes it read-only rather than hidden.
+    assert directives(units()[ACTIONS], "ProtectHome") == ["read-only"]
     assert directives(units()[SERVE], "ProtectHome") == ["yes"]
 
 
@@ -224,7 +237,9 @@ def test_no_write_grant_beyond_the_declared_union():
     # The only directory a unit owns is its socket's runtime directory.
     assert directives(units()[ACTIONS], "RuntimeDirectory") == ["spark-pulse-actions"]
     assert directives(units()[SERVE], "RuntimeDirectory") == ["spark-pulse-helper"]
-    declared = {p for a in declared_for("ACTIONS") for p in a.write_paths}
+    declared = {
+        p.replace("~", HOME) for a in declared_for("ACTIONS") for p in a.write_paths
+    }
     granted = {
         p.removeprefix("-") for p in directives(units()[ACTIONS], "ReadWritePaths")
     }

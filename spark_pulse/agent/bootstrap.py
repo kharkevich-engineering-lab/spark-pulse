@@ -48,12 +48,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import shlex
+import subprocess
 import time
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from pathlib import Path
+from typing import Any, Callable
 
 from spark_pulse.agent.bootstrap_probe import (
     NodeCapabilities,
@@ -108,6 +111,9 @@ __all__ = [
     "render_helper_config",
     "render_helper_units",
     "render_sudoers",
+    "SUDOERS_DROPINS",
+    "write_agent_dropins",
+    "remove_agent_dropins",
     "render_unit",
     "trust_host_key_for",
     "uninstall_agent_keep_identity",
@@ -522,6 +528,148 @@ def render_tuning_sudoers(user: str) -> str:
         "# wildcard, so no other unit, no other file and no other sysctl.\n"
         f"{lines}"
     )
+
+
+#: Where sudo reads its drop-ins.
+SUDOERS_DIR = "/etc/sudoers.d"
+
+
+@dataclass(frozen=True)
+class SudoersDropin:
+    """One of the three drop-ins that give an agent the root it needs without
+    the agent running as root: the fabric's ``nmcli``, the memory knobs and the
+    node clean-ups. The one table both writers read, so a peer's install and the
+    control node's cannot disagree about which files exist."""
+
+    name: str
+    filename: str
+    render: Callable[[str], str]
+    #: The concession's key, its noun in a sentence, what is lost without it
+    #: (and, when it differs, what is lost until a declined one is accepted),
+    #: why root is asked, and the note on success.
+    concession: str
+    label: str
+    lost: str
+    why: str
+    note: str
+    lost_declined: str = ""
+    #: What the control node cannot do without it, for a scope that cannot
+    #: write one.
+    feature: str = ""
+
+
+SUDOERS_DROPINS: tuple[SudoersDropin, ...] = (
+    SudoersDropin(
+        name="nmcli",
+        filename="spark-pulse-agent-nmcli",
+        render=render_network_sudoers,
+        concession="fabric-sudoers",
+        label="nmcli",
+        lost="the fabric cannot be configured through this node's agent",
+        lost_declined="the fabric cannot be configured through this node's agent until it is",
+        why="grant the agent passwordless nmcli for fabric config",
+        note="passwordless nmcli for fabric config",
+        feature="configuring the fabric",
+    ),
+    SudoersDropin(
+        name="memory",
+        filename="spark-pulse-agent-memory",
+        render=render_memory_sudoers,
+        concession="memory-sudoers",
+        label="memory",
+        lost="memory cannot be compacted before a run through this node's agent",
+        lost_declined="memory cannot be compacted before a run through this node's agent until it is",
+        why="let the agent compact memory before a run",
+        note="memory compaction before a run",
+        feature="compacting memory before a run",
+    ),
+    SudoersDropin(
+        name="tuning",
+        filename="spark-pulse-agent-tuning",
+        render=render_tuning_sudoers,
+        concession="tuning-sudoers",
+        label="node clean-up",
+        lost="the doctor needs the sudo password to apply a node clean-up",
+        why="let the doctor apply node clean-ups without a password",
+        note="node clean-ups through the doctor",
+        feature="applying node clean-ups without a password",
+    ),
+)
+
+
+@dataclass(frozen=True)
+class DropinResult:
+    """What writing (or removing) one drop-in on this machine did."""
+
+    name: str
+    path: str
+    written: bool
+    reason: str = ""
+
+
+def write_agent_dropins(
+    user: str,
+    *,
+    directory: str | os.PathLike[str] = SUDOERS_DIR,
+    run: Callable[..., Any] | None = None,
+) -> list[DropinResult]:
+    """Write the three drop-ins for ``user`` on **this** machine: the control
+    node, whose agent is a child of the ``spark-pulse`` service and was never
+    given one. The one function ``spark-pulse install`` calls, and the one the
+    helper's install (#250) and the install roles (#289) call too.
+
+    Each file is rendered by the same ``render_*_sudoers`` a peer's install uses,
+    written beside its destination under a name sudo ignores, **validated with
+    ``visudo -cf`` before it is moved into place**, then ``chmod 0440`` and, as
+    root, ``chown root:root``: a file that does not parse locks everyone out of
+    sudo, so none that fails is ever left where sudo reads. Nothing here raises
+    for an unwritable directory or a rejected file: the result says which
+    drop-in failed and why, and the others are still written. ``run`` is
+    ``subprocess.run`` and is replaced in tests.
+    """
+    runner = run or subprocess.run
+    target = Path(directory)
+    results: list[DropinResult] = []
+    for dropin in SUDOERS_DROPINS:
+        final = target / dropin.filename
+        stage = target / f".{dropin.filename}.new"
+        try:
+            content = dropin.render(user)
+            stage.write_text(content)
+            stage.chmod(0o440)
+            check = runner(
+                ["visudo", "-cf", str(stage)], capture_output=True, text=True
+            )
+            if check.returncode != 0:
+                raise OSError(
+                    f"visudo rejected it: {(check.stderr or check.stdout or '').strip()[:200]}"
+                )
+            if os.geteuid() == 0:
+                os.chown(stage, 0, 0)
+            os.replace(stage, final)
+        except (OSError, BootstrapError, FileNotFoundError) as exc:
+            stage.unlink(missing_ok=True)
+            results.append(DropinResult(dropin.name, str(final), False, str(exc)))
+            continue
+        results.append(DropinResult(dropin.name, str(final), True))
+    return results
+
+
+def remove_agent_dropins(
+    *, directory: str | os.PathLike[str] = SUDOERS_DIR
+) -> list[DropinResult]:
+    """Remove the three drop-ins ``spark-pulse uninstall`` wrote."""
+    results: list[DropinResult] = []
+    for dropin in SUDOERS_DROPINS:
+        final = Path(directory) / dropin.filename
+        try:
+            existed = final.exists()
+            final.unlink(missing_ok=True)
+        except OSError as exc:
+            results.append(DropinResult(dropin.name, str(final), False, str(exc)))
+            continue
+        results.append(DropinResult(dropin.name, str(final), existed))
+    return results
 
 
 #: The helper's two units and the subcommand each runs (#248). Each has its own
@@ -1421,9 +1569,8 @@ async def _place_agent(
     # grant exactly that when the caller opted in (the browser onboarding does).
     # Off by default so a node that needs no elevation still takes none.
     if offer_sudoers:
-        await _write_network_sudoers(session, runner, paths, caps, report)
-        await _write_memory_sudoers(session, runner, paths, caps, report)
-        await _write_tuning_sudoers(session, runner, paths, caps, report)
+        for dropin in SUDOERS_DROPINS:
+            await _write_dropin(session, runner, paths, caps, report, dropin)
     await _start_unit(session, runner, paths, report)
     return AgentInstallation(paths=paths, node_id=node_id, bundle_name=bundle.name)
 
@@ -1624,144 +1771,53 @@ async def _write_unit(
     report.note(f"wrote {paths.unit_path}")
 
 
-async def _write_network_sudoers(
+async def _write_dropin(
     session: NodeSession,
     runner: PrivilegedRunner,
     paths: InstallPaths,
     caps: NodeCapabilities,
     report: InstallReport,
+    dropin: "SudoersDropin",
 ) -> None:
-    """Grant the agent user passwordless ``nmcli`` so it can configure the fabric.
+    """One of the agent's scoped sudoers drop-ins, over the bootstrap session.
 
-    Staged, parsed with ``visudo -cf``, then installed — never an ``echo`` and
-    never an argument, exactly as the unit sudoers is. A node where this cannot
-    be installed still enrols and runs containers; only fabric configuration
-    over the agent is unavailable, which is said as a concession.
+    Staged, parsed with ``visudo -cf``, then installed with ``install`` — never
+    an ``echo`` and never an argument, exactly as the unit sudoers is. A node
+    where one cannot be installed still enrols and runs containers; only what
+    the drop-in grants is unavailable, which is said as a concession.
+    :func:`write_agent_dropins` is the same three files written on this machine
+    (the control node, which is not reached over SSH).
     """
-    path = "/etc/sudoers.d/spark-pulse-agent-nmcli"
-    staged = f"{paths.staging}/sudoers-nmcli"
-    await session.upload(render_network_sudoers(caps.user).encode(), staged, mode=0o600)
+    path = f"{SUDOERS_DIR}/{dropin.filename}"
+    staged = f"{paths.staging}/sudoers-{dropin.name}"
+    await session.upload(dropin.render(caps.user).encode(), staged, mode=0o600)
     check = await session.run(f"visudo -cf {shlex.quote(staged)}", timeout=30)
     if not check.ok:
         report.concede(
-            "fabric-sudoers",
-            f"the nmcli sudoers drop-in did not parse: {(check.stderr or check.stdout).strip()[:200]}",
-            "the fabric cannot be configured through this node's agent",
+            dropin.concession,
+            f"the {dropin.label} sudoers drop-in did not parse: {(check.stderr or check.stdout).strip()[:200]}",
+            dropin.lost,
         )
         return
     try:
         result = await runner.run(
             f"install -m 0440 -o root -g root {shlex.quote(staged)} {shlex.quote(path)}",
-            why="grant the agent passwordless nmcli for fabric config",
+            why=dropin.why,
         )
     except SudoDeclined as exc:
         report.concede(
-            "fabric-sudoers",
-            f"the nmcli sudoers drop-in was not installed: {exc.reason}",
-            "the fabric cannot be configured through this node's agent until it is",
+            dropin.concession,
+            f"the {dropin.label} sudoers drop-in was not installed: {exc.reason}",
+            dropin.lost_declined or dropin.lost,
         )
         return
     if result.ok:
-        report.note(f"installed {path} (passwordless nmcli for fabric config)")
+        report.note(f"installed {path} ({dropin.note})")
     else:  # pragma: no cover - defensive
         report.concede(
-            "fabric-sudoers",
+            dropin.concession,
             f"writing {path} failed: {result.stderr.strip()[:200]}",
-            "the fabric cannot be configured through this node's agent",
-        )
-
-
-async def _write_tuning_sudoers(
-    session: NodeSession,
-    runner: PrivilegedRunner,
-    paths: InstallPaths,
-    caps: NodeCapabilities,
-    report: InstallReport,
-) -> None:
-    """Make the doctor's node clean-ups passwordless, with exact-argv rules.
-
-    Staged, parsed with ``visudo -cf``, then installed, as the other drop-ins
-    are. A node where this cannot be installed still enrols; the doctor then
-    asks for the sudo password when a clean-up is applied, which is said as a
-    concession.
-    """
-    path = "/etc/sudoers.d/spark-pulse-agent-tuning"
-    staged = f"{paths.staging}/sudoers-tuning"
-    await session.upload(render_tuning_sudoers(caps.user).encode(), staged, mode=0o600)
-    check = await session.run(f"visudo -cf {shlex.quote(staged)}", timeout=30)
-    if not check.ok:
-        report.concede(
-            "tuning-sudoers",
-            f"the node clean-up sudoers drop-in did not parse: {(check.stderr or check.stdout).strip()[:200]}",
-            "the doctor needs the sudo password to apply a node clean-up",
-        )
-        return
-    try:
-        result = await runner.run(
-            f"install -m 0440 -o root -g root {shlex.quote(staged)} {shlex.quote(path)}",
-            why="let the doctor apply node clean-ups without a password",
-        )
-    except SudoDeclined as exc:
-        report.concede(
-            "tuning-sudoers",
-            f"the node clean-up sudoers drop-in was not installed: {exc.reason}",
-            "the doctor needs the sudo password to apply a node clean-up",
-        )
-        return
-    if result.ok:
-        report.note(f"installed {path} (node clean-ups through the doctor)")
-    else:  # pragma: no cover - defensive
-        report.concede(
-            "tuning-sudoers",
-            f"writing {path} failed: {result.stderr.strip()[:200]}",
-            "the doctor needs the sudo password to apply a node clean-up",
-        )
-
-
-async def _write_memory_sudoers(
-    session: NodeSession,
-    runner: PrivilegedRunner,
-    paths: InstallPaths,
-    caps: NodeCapabilities,
-    report: InstallReport,
-) -> None:
-    """Grant the agent user ``tee`` on the two memory sysctls, so it can compact.
-
-    Staged, parsed with ``visudo -cf``, then installed, exactly as the nmcli
-    drop-in is. A node where this cannot be installed still enrols and runs
-    containers; only compaction before a launch is unavailable, which is said
-    as a concession.
-    """
-    path = "/etc/sudoers.d/spark-pulse-agent-memory"
-    staged = f"{paths.staging}/sudoers-memory"
-    await session.upload(render_memory_sudoers(caps.user).encode(), staged, mode=0o600)
-    check = await session.run(f"visudo -cf {shlex.quote(staged)}", timeout=30)
-    if not check.ok:
-        report.concede(
-            "memory-sudoers",
-            f"the memory sudoers drop-in did not parse: {(check.stderr or check.stdout).strip()[:200]}",
-            "memory cannot be compacted before a run through this node's agent",
-        )
-        return
-    try:
-        result = await runner.run(
-            f"install -m 0440 -o root -g root {shlex.quote(staged)} {shlex.quote(path)}",
-            why="let the agent compact memory before a run",
-        )
-    except SudoDeclined as exc:
-        report.concede(
-            "memory-sudoers",
-            f"the memory sudoers drop-in was not installed: {exc.reason}",
-            "memory cannot be compacted before a run through this node's agent until it is",
-        )
-        return
-    if result.ok:
-        report.note(f"installed {path} (memory compaction before a run)")
-    else:  # pragma: no cover - defensive
-        report.concede(
-            "memory-sudoers",
-            f"writing {path} failed: {result.stderr.strip()[:200]}",
-            "memory cannot be compacted before a run through this node's agent",
+            dropin.lost,
         )
 
 

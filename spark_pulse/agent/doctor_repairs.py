@@ -1,0 +1,368 @@
+"""How a repair is carried out: the helper, SSH with sudo, or a line for a human.
+
+One row per repair (:class:`RepairAction`), naming the checks it answers and the
+**transports** that can carry it out, in preference order:
+
+``helper``
+    A typed request to the node's privileged helper (``helper.proto``), relayed
+    by the node's own agent. No SSH login, no sudo password.
+``ssh``
+    The command the doctor has always run, through ``PrivilegedRunner``. The
+    way in when the agent is down (restart its unit, enable lingering) and for
+    a node that has no helper.
+``human``
+    The exact line to run on that machine. Always available.
+
+**The selection is a decision the doctor makes before any click**
+(:func:`select`) and reports (:func:`plan_entry`), so the dialog can say what
+will happen: the first transport, in the row's order, that is available *here*.
+
+**The disruptive rule.** A repair that interrupts running work or changes who
+may drive Docker (``disruptive``, which equals the ``disruptive`` option on the
+helper request that carries it; a test holds the two together) rides the helper
+only while sign-in (``auth_enabled``) is on. With it off the API answers every
+caller, so a helper repair has no human secret in front of it: the sudo
+password over SSH is the secret that remains, and without an SSH path the line
+stays a decision for a person.
+
+**A policy refusal is final.** When the helper answers ``REFUSED`` (or
+``INVALID_ARGUMENT``) the helper owns the policy: the repair is reported and not
+retried over SSH.
+
+Pure: this module reads nothing and runs nothing. :mod:`spark_pulse.agent.doctor`
+holds the executors, because they need its probes and sessions.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from typing import Any, Callable, Mapping
+
+from spark_pulse.agent import helper_registry, helper_rules
+from spark_pulse.agent.doctor_checks.model import (
+    FIXABLE,
+    NEEDS_HUMAN,
+    Finding,
+)
+
+HELPER = "helper"
+SSH = "ssh"
+HUMAN = "human"
+TRANSPORTS = (HELPER, SSH, HUMAN)
+
+#: The helper unit the doctor's repairs are hosted by.
+ACTIONS_UNIT = "ACTIONS"
+
+
+@dataclass(frozen=True)
+class RepairFacts:
+    """What an argument builder may know: read from the node just before the
+    repair, never from the diagnosis, because a directory that came right in
+    between is one the repair must not touch."""
+
+    #: The agent's own user (what ``id -un`` says under the agent).
+    user: str = ""
+    #: The engine cache directories holding files that user does not own.
+    foreign_dirs: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class RepairAction:
+    """One repair and every way it can be carried out."""
+
+    id: str
+    #: The checks whose findings this repair answers.
+    checks: tuple[str, ...]
+    #: In preference order; ``human`` is always last and always available.
+    transports: tuple[str, ...]
+    #: Whether it interrupts running work or changes who may drive Docker.
+    #: Equals the ``disruptive`` option of ``helper_action`` where there is one.
+    disruptive: bool = False
+    #: The helper request message that carries it (``helper.proto``), and the
+    #: names of the fields its builder sets.
+    helper_action: str = ""
+    helper_args: tuple[str, ...] = ()
+    #: Builds those fields from what the node says now.
+    build: Callable[[RepairFacts], Mapping[str, Any]] | None = None
+    #: The repair restarts the agent's own unit: it can never ride the agent
+    #: (and so the helper), whatever the helper offers.
+    requires_agent_down: bool = False
+    #: The SSH step needs root (and so a sudo path, and a password unless the
+    #: node has none).
+    ssh_privileged: bool = False
+    #: What undoes it; empty when nothing does (ownership is not recorded).
+    reversible: str = ""
+    needs_reboot: bool = False
+    #: The check a re-read of which says whether it worked.
+    verify: str = ""
+    #: The finding this row answers when its check id alone is not enough
+    #: (``docker-socket`` is two repairs).
+    when: Callable[[Finding], bool] = field(default=lambda finding: True)
+    #: The line for a person, given the finding that wants it.
+    line: Callable[[Finding], str] = field(default=lambda finding: finding.remedy)
+    #: A row that only ever instructs keeps the finding's own verdict: the
+    #: reinstall that ``agent-version`` asks for is not something this module
+    #: can promise either way.
+    keeps_verdict: bool = False
+
+    def answers(self, finding: Finding) -> bool:
+        return finding.check in self.checks and self.when(finding)
+
+
+def _dirs(facts: RepairFacts) -> Mapping[str, Any]:
+    """The directories to hand to the helper: those it accepts, and the hub
+    named exactly beside ``~/.cache/huggingface`` (the models the engine writes
+    there are the operator's too; the helper walks the parent around them)."""
+    sendable: list[str] = []
+    for directory in facts.foreign_dirs:
+        if helper_rules.helper_can_chown(directory):
+            sendable.append(directory)
+            if directory == "~/.cache/huggingface":
+                sendable.append("~/.cache/huggingface/hub")
+    return {"dirs": sendable}
+
+
+def _buildkit(finding: Finding) -> bool:
+    from spark_pulse.agent.doctor_checks import BUILDKIT_INVALID_DATABASE_REMEDY
+
+    return finding.remedy == BUILDKIT_INVALID_DATABASE_REMEDY
+
+
+REPAIRS: tuple[RepairAction, ...] = (
+    RepairAction(
+        id="restart-agent",
+        checks=("unit", "agent-connection", "certificate"),
+        transports=(SSH, HUMAN),
+        requires_agent_down=True,
+        verify="agent-connection",
+    ),
+    RepairAction(
+        id="enable-linger",
+        checks=("linger",),
+        transports=(HELPER, SSH, HUMAN),
+        helper_action="EnableLinger",
+        helper_args=("user",),
+        build=lambda facts: {"user": facts.user},
+        ssh_privileged=True,
+        reversible="loginctl disable-linger",
+        verify="linger",
+        line=lambda finding: (
+            "sudo " + finding.remedy
+            if finding.remedy and not finding.remedy.startswith("sudo ")
+            else finding.remedy
+        ),
+    ),
+    RepairAction(
+        id="add-docker-group",
+        checks=("docker-socket",),
+        transports=(HELPER, SSH, HUMAN),
+        # It changes who may drive Docker.
+        disruptive=True,
+        helper_action="AddAgentUserToGroup",
+        helper_args=("group",),
+        build=lambda facts: {"group": helper_rules.DOCKER_GROUP},
+        ssh_privileged=True,
+        reversible="gpasswd -d <user> docker",
+        verify="docker-socket",
+        # Only the case the check found fixable: a daemon that is down for
+        # another reason is a person's, whatever the helper offers.
+        when=lambda finding: finding.verdict == FIXABLE and not _buildkit(finding),
+    ),
+    RepairAction(
+        id="move-buildkit-database",
+        checks=("docker-socket",),
+        transports=(SSH, HUMAN),
+        # Restarts the daemon: whatever it runs stops.
+        disruptive=True,
+        ssh_privileged=True,
+        verify="docker-socket",
+        when=_buildkit,
+    ),
+    RepairAction(
+        id="chown-engine-caches",
+        checks=("engine-cache-ownership",),
+        transports=(HELPER, SSH, HUMAN),
+        helper_action="ChownEngineCaches",
+        helper_args=("dirs",),
+        build=_dirs,
+        ssh_privileged=True,
+        verify="engine-cache-ownership",
+    ),
+    RepairAction(
+        id="write-agent-sudoers",
+        checks=("agent-privilege",),
+        transports=(SSH, HUMAN),
+        ssh_privileged=True,
+        reversible="remove /etc/sudoers.d/spark-pulse-agent-{nmcli,memory,tuning}",
+        verify="agent-privilege",
+        # Rewriting the drop-ins cannot unblock sudo itself.
+        when=lambda finding: not finding.detail.startswith("sudo is blocked"),
+    ),
+    RepairAction(
+        id="tighten-identity-key",
+        checks=("identity-permissions",),
+        transports=(SSH, HUMAN),
+        requires_agent_down=False,
+        reversible="chmod <previous mode> node.key",
+        verify="identity-permissions",
+    ),
+    RepairAction(
+        id="repush-trust-bundle",
+        checks=("trust-bundle-file",),
+        transports=(SSH, HUMAN),
+        verify="trust-bundle-file",
+    ),
+    RepairAction(
+        id="reinstall-agent",
+        checks=("agent-version",),
+        transports=(HUMAN,),
+        keeps_verdict=True,
+        verify="agent-version",
+    ),
+)
+
+
+def row_for(finding: Finding) -> RepairAction | None:
+    """The repair that answers a finding, if one is defined."""
+    return next((row for row in REPAIRS if row.answers(finding)), None)
+
+
+def row_named(row_id: str) -> RepairAction:
+    return next(row for row in REPAIRS if row.id == row_id)
+
+
+@dataclass(frozen=True)
+class RepairEnv:
+    """What a transport is available on, for one node, read once."""
+
+    #: The helper's ``actions`` unit is running and offers these capabilities.
+    helper_running: bool = False
+    helper_capabilities: frozenset[str] = frozenset()
+    helper_unavailable: frozenset[str] = frozenset()
+    #: Sign-in is on: a disruptive helper repair has a human in front of it.
+    auth_enabled: bool = False
+    #: An SSH login was offered and worked, and whether it can reach root.
+    ssh: bool = False
+    sudo: bool = False
+    #: The sudo password is not asked (passwordless, or the login is root).
+    passwordless: bool = False
+    control_node: bool = False
+
+    def offers(self, row: RepairAction) -> bool:
+        """Whether the helper offers this row's action here."""
+        decl = _declaration(row.helper_action)
+        return (
+            self.helper_running
+            and decl is not None
+            and decl.capability in self.helper_capabilities
+            and decl.capability not in self.helper_unavailable
+        )
+
+
+def _declaration(name: str) -> Any:
+    return next((a for a in helper_registry.actions() if a.name == name), None)
+
+
+def helper_blocked(row: RepairAction, env: RepairEnv) -> str:
+    """Why the helper is not a transport for this row, or ``""`` when it is."""
+    if not row.helper_action or HELPER not in row.transports:
+        return "this repair has no helper action"
+    if row.requires_agent_down:
+        return "this repair restarts the agent the helper is reached through"
+    if not env.offers(row):
+        return "the node's helper does not offer it"
+    if row.disruptive and not env.auth_enabled:
+        return (
+            "it is disruptive and sign-in is off, so no one has been asked: "
+            "it stays a decision for a person"
+        )
+    return ""
+
+
+def ssh_blocked(row: RepairAction, env: RepairEnv) -> str:
+    if SSH not in row.transports:
+        return "this repair has no SSH step"
+    if not env.ssh:
+        return "no SSH login to this node is available"
+    if row.ssh_privileged and not env.sudo:
+        return "the SSH user has no sudo path to root"
+    return ""
+
+
+def available(transport: str, row: RepairAction, env: RepairEnv) -> bool:
+    if transport == HELPER:
+        return not helper_blocked(row, env)
+    if transport == SSH:
+        return not ssh_blocked(row, env)
+    return transport == HUMAN
+
+
+def select(row: RepairAction, env: RepairEnv) -> str:
+    """The first transport, in the row's order, that is available here."""
+    for transport in row.transports:
+        if available(transport, row, env):
+            return transport
+    return HUMAN
+
+
+def after(transport: str, row: RepairAction, env: RepairEnv) -> str:
+    """The transport to try when ``transport`` turned out not to be usable
+    after all (the helper said it is unavailable, the SSH login dropped)."""
+    seen = False
+    for candidate in row.transports:
+        if candidate == transport:
+            seen = True
+        elif seen and available(candidate, row, env):
+            return candidate
+    return HUMAN
+
+
+def settle(finding: Finding, env: RepairEnv) -> Finding:
+    """The finding with its verdict made true to what can be done here.
+
+    ``fixable-here`` when some available transport can act on this node, else
+    ``needs-a-human-on-that-machine`` with the line. A finding that was a
+    decision, or has no row, is left as it is.
+    """
+    row = row_for(finding)
+    if (
+        row is None
+        or row.keeps_verdict
+        or finding.status not in ("warn", "broken")
+        or finding.verdict not in (FIXABLE, NEEDS_HUMAN)
+    ):
+        return finding
+    transport = select(row, env)
+    if transport == HUMAN:
+        return replace(
+            finding, verdict=NEEDS_HUMAN, remedy=row.line(finding) or finding.remedy
+        )
+    if finding.verdict == FIXABLE:
+        return finding
+    return replace(finding, verdict=FIXABLE)
+
+
+def plan_entry(finding: Finding, env: RepairEnv) -> dict[str, Any] | None:
+    """What would happen for one finding, before anything is clicked."""
+    row = row_for(finding)
+    if row is None or finding.status not in ("warn", "broken"):
+        return None
+    if finding.verdict not in (FIXABLE, NEEDS_HUMAN):
+        return None
+    transport = select(row, env)
+    entry: dict[str, Any] = {
+        "check": finding.check,
+        "repair": row.id,
+        "transport": transport,
+        "needs_ssh": transport == SSH,
+        "needs_password": transport == SSH
+        and row.ssh_privileged
+        and not env.passwordless,
+        "disruptive": row.disruptive,
+        "reversible": row.reversible,
+        "needs_reboot": row.needs_reboot,
+        "line": row.line(finding) if transport == HUMAN else "",
+    }
+    if transport != HELPER and row.helper_action and HELPER in row.transports:
+        entry["helper_unavailable"] = helper_blocked(row, env)
+    return entry

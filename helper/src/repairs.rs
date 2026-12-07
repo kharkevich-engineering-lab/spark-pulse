@@ -1,0 +1,903 @@
+//! The doctor's first repairs (#265), hosted by the `actions` unit.
+//!
+//! Three actions, each narrow and argument-typed: hand the engine caches back
+//! to the agent's user, turn lingering on for it, and add it to the `docker`
+//! group. None takes a command or a user from the caller, and the one that
+//! takes paths (`ChownEngineCaches`) confines every one of them: see
+//! [`confine`].
+
+use crate::catalogue::{agent_of, Action, AgentUser, Env};
+use crate::proto::{self, helper_reply::Outcome, helper_request, Failure, FailureKind};
+use std::ffi::CString;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+fn failed(detail: impl Into<String>) -> Failure {
+    Failure::new(FailureKind::Failed, detail)
+}
+
+fn invalid(detail: impl Into<String>) -> Failure {
+    Failure::new(FailureKind::InvalidArgument, detail)
+}
+
+// ── ChownEngineCaches ───────────────────────────────────────────────────────
+
+/// The longest list of directories one request may carry, and each one's length.
+const MAX_DIRS: usize = 64;
+const MAX_DIR_LEN: usize = 256;
+const CACHE_ROOT: &str = ".cache";
+const HUB: [&str; 3] = [".cache", "huggingface", "hub"];
+
+/// The components of a `~/`-relative directory, or why it is refused.
+///
+/// A directory must be `~/.cache/<something>`: below the agent user's home,
+/// below `.cache`, with no `..`, `.`, empty or NUL component. The hub cache
+/// (`~/.cache/huggingface/hub`, the downloaded models) is accepted only when
+/// named exactly, never as something under it. A path that passes here can
+/// still be refused by [`Walk::open_root`], which refuses a symlink anywhere
+/// along the way.
+pub fn confine(raw: &str) -> Result<Vec<String>, String> {
+    if raw.len() > MAX_DIR_LEN {
+        return Err(format!("a directory is at most {MAX_DIR_LEN} bytes"));
+    }
+    let Some(rest) = raw.strip_prefix("~/") else {
+        return Err(format!(
+            "{raw:?} is not a ~/ path under the agent user's home"
+        ));
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    if parts
+        .iter()
+        .any(|c| c.is_empty() || *c == "." || *c == "..")
+    {
+        return Err(format!("{raw:?} has an empty, `.` or `..` component"));
+    }
+    if parts.iter().any(|c| c.contains('\0')) {
+        return Err("a directory cannot contain NUL".to_string());
+    }
+    if parts[0] != CACHE_ROOT || parts.len() < 2 {
+        return Err(format!(
+            "{raw:?} is not below ~/{CACHE_ROOT}/: only engine caches are repaired here"
+        ));
+    }
+    if parts.len() > HUB.len() && parts[..HUB.len()] == HUB {
+        return Err(format!(
+            "{raw:?} is inside the hub cache, which holds downloaded models: name \
+             ~/.cache/huggingface/hub itself or leave it alone"
+        ));
+    }
+    Ok(parts.into_iter().map(str::to_string).collect())
+}
+
+/// What a walk found or did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct WalkStats {
+    /// Entries whose owner was (or, in a dry walk, would be) changed.
+    pub entries: u64,
+    /// The first error met; the walk goes on past it.
+    pub error: String,
+    pub errors: u64,
+}
+
+struct Walk<'a> {
+    agent: &'a AgentUser,
+    /// False counts what would change and changes nothing.
+    apply: bool,
+    dev: u64,
+    stats: WalkStats,
+}
+
+fn cstr(name: &str) -> Result<CString, String> {
+    CString::new(name).map_err(|_| "a name contains NUL".to_string())
+}
+
+fn open_dir_at(dir: RawFd, name: &CString) -> std::io::Result<OwnedFd> {
+    let fd = unsafe {
+        libc::openat(
+            dir,
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+fn fstat(fd: RawFd) -> std::io::Result<libc::stat> {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(st)
+}
+
+impl Walk<'_> {
+    fn note(&mut self, what: String) {
+        self.stats.errors += 1;
+        if self.stats.error.is_empty() {
+            self.stats.error = what;
+        }
+    }
+
+    fn foreign(&self, st: &libc::stat) -> bool {
+        st.st_uid != self.agent.uid
+    }
+
+    /// Every step is relative to a directory descriptor opened with
+    /// `O_NOFOLLOW`, so a directory swapped for a symlink while the walk runs
+    /// is refused instead of followed: the agent user owns the tree being
+    /// walked, and this process is root.
+    fn dir(&mut self, fd: &OwnedFd, skip_hub: bool, label: &Path) {
+        let dup = unsafe { libc::dup(fd.as_raw_fd()) };
+        if dup < 0 {
+            return self.note(format!(
+                "{}: {}",
+                label.display(),
+                std::io::Error::last_os_error()
+            ));
+        }
+        let handle = unsafe { libc::fdopendir(dup) };
+        if handle.is_null() {
+            unsafe { libc::close(dup) };
+            return self.note(format!(
+                "{}: {}",
+                label.display(),
+                std::io::Error::last_os_error()
+            ));
+        }
+        let mut names = Vec::new();
+        loop {
+            let entry = unsafe { libc::readdir(handle) };
+            if entry.is_null() {
+                break;
+            }
+            let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
+            if name.to_bytes() != b"." && name.to_bytes() != b".." {
+                names.push(name.to_owned());
+            }
+        }
+        unsafe { libc::closedir(handle) };
+        for name in names {
+            let shown = label.join(name.to_string_lossy().as_ref());
+            if skip_hub && name.to_bytes() == b"hub" {
+                continue;
+            }
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            let rc = unsafe {
+                libc::fstatat(
+                    fd.as_raw_fd(),
+                    name.as_ptr(),
+                    &mut st,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            };
+            if rc != 0 {
+                self.note(format!(
+                    "{}: {}",
+                    shown.display(),
+                    std::io::Error::last_os_error()
+                ));
+                continue;
+            }
+            let is_dir = (st.st_mode & libc::S_IFMT) == libc::S_IFDIR;
+            // `find -xdev`: another filesystem is not ours to change.
+            if is_dir && st.st_dev as u64 != self.dev {
+                continue;
+            }
+            if self.foreign(&st) {
+                if self.apply {
+                    let rc = unsafe {
+                        libc::fchownat(
+                            fd.as_raw_fd(),
+                            name.as_ptr(),
+                            self.agent.uid,
+                            self.agent.gid,
+                            libc::AT_SYMLINK_NOFOLLOW,
+                        )
+                    };
+                    if rc != 0 {
+                        self.note(format!(
+                            "{}: {}",
+                            shown.display(),
+                            std::io::Error::last_os_error()
+                        ));
+                        continue;
+                    }
+                }
+                self.stats.entries += 1;
+            }
+            if is_dir {
+                match open_dir_at(fd.as_raw_fd(), &name) {
+                    Ok(child) => self.dir(&child, false, &shown),
+                    Err(e) => self.note(format!("{}: {e}", shown.display())),
+                }
+            }
+        }
+    }
+}
+
+/// Open `~/<parts>` from the home, one `O_NOFOLLOW` step at a time, so a
+/// symlink anywhere below the home refuses the entry. `Ok(None)` is a
+/// directory that is not there.
+fn open_root(home: &Path, parts: &[String]) -> Result<Option<OwnedFd>, String> {
+    let home_c = cstr(&home.to_string_lossy())?;
+    let fd = unsafe {
+        libc::open(
+            home_c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(format!(
+            "cannot open the agent's home {}: {}",
+            home.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    let mut current = unsafe { OwnedFd::from_raw_fd(fd) };
+    for part in parts {
+        match open_dir_at(current.as_raw_fd(), &cstr(part)?) {
+            Ok(next) => current = next,
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return Ok(None),
+            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+                return Err(format!(
+                    "{part:?} is a symlink: a link in the path is refused"
+                ))
+            }
+            Err(e) if e.raw_os_error() == Some(libc::ENOTDIR) => {
+                // A file, or a symlink (O_NOFOLLOW|O_DIRECTORY reads as ENOTDIR on some systems).
+                return Err(format!("{part:?} is a symlink or not a plain directory"));
+            }
+            Err(e) => return Err(format!("{part:?}: {e}")),
+        }
+    }
+    Ok(Some(current))
+}
+
+/// Walk one directory, changing (or with `apply` false, counting) the entries
+/// the agent user does not own. `Ok(None)`: not there.
+pub fn walk_cache(agent: &AgentUser, dir: &str, apply: bool) -> Result<Option<WalkStats>, String> {
+    let parts = confine(dir)?;
+    let Some(root) = open_root(&agent.home, &parts)? else {
+        return Ok(None);
+    };
+    let st = fstat(root.as_raw_fd()).map_err(|e| format!("{dir}: {e}"))?;
+    let mut walk = Walk {
+        agent,
+        apply,
+        dev: st.st_dev as u64,
+        stats: WalkStats::default(),
+    };
+    if walk.foreign(&st) {
+        let rc = if apply {
+            unsafe { libc::fchown(root.as_raw_fd(), agent.uid, agent.gid) }
+        } else {
+            0
+        };
+        if rc != 0 {
+            walk.note(format!("{dir}: {}", std::io::Error::last_os_error()));
+        } else {
+            walk.stats.entries += 1;
+        }
+    }
+    // The parent of the hub cache walks around it: models are named, not swept.
+    let around_hub = parts.len() == HUB.len() - 1 && parts[..] == HUB[..HUB.len() - 1];
+    walk.dir(&root, around_hub, &PathBuf::from(dir));
+    Ok(Some(walk.stats))
+}
+
+pub struct ChownEngineCaches;
+
+impl Action for ChownEngineCaches {
+    type Req = proto::ChownEngineCaches;
+    type Rep = proto::CachesChowned;
+    const NAME: &'static str = "ChownEngineCaches";
+    const TIMEOUT: Duration = Duration::from_secs(30);
+
+    fn available(env: &Env) -> Result<(), String> {
+        let agent = agent_of(env)?;
+        if agent.home.is_dir() {
+            Ok(())
+        } else {
+            Err(format!("{} is not a directory", agent.home.display()))
+        }
+    }
+
+    fn validate(req: &Self::Req) -> Result<(), String> {
+        if req.dirs.is_empty() {
+            return Err("no directory named".to_string());
+        }
+        if req.dirs.len() > MAX_DIRS {
+            return Err(format!("at most {MAX_DIRS} directories"));
+        }
+        for dir in &req.dirs {
+            confine(dir)?;
+        }
+        Ok(())
+    }
+
+    fn run(req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
+        let agent = agent_of(env).map_err(failed)?;
+        // Every entry is judged before any is touched: one bad directory
+        // changes nothing, so a refusal never leaves a half-done list.
+        for dir in &req.dirs {
+            open_root(&agent.home, &confine(dir).map_err(invalid)?).map_err(invalid)?;
+        }
+        let mut rep = proto::CachesChowned::default();
+        let mut errors = Vec::new();
+        for dir in &req.dirs {
+            match walk_cache(agent, dir, true).map_err(invalid)? {
+                None => rep.missing.push(dir.clone()),
+                Some(stats) => {
+                    if stats.entries > 0 {
+                        rep.chowned.push(dir.clone());
+                    }
+                    rep.entries_changed += stats.entries;
+                    if stats.errors > 0 {
+                        errors.push(format!(
+                            "{dir}: {} entries failed, the first {}",
+                            stats.errors, stats.error
+                        ));
+                    }
+                }
+            }
+        }
+        if errors.is_empty() {
+            Ok(rep)
+        } else {
+            Err(failed(format!(
+                "{} entries were changed; {}",
+                rep.entries_changed,
+                errors.join("; ")
+            )))
+        }
+    }
+
+    fn sample() -> Self::Req {
+        proto::ChownEngineCaches {
+            dirs: vec!["~/.cache/vllm".to_string()],
+        }
+    }
+
+    /// The whole walk, counting and changing nothing.
+    fn dry_run(req: &Self::Req, env: &Env) -> Result<(), String> {
+        let agent = agent_of(env)?;
+        for dir in &req.dirs {
+            walk_cache(agent, dir, false)?;
+        }
+        Ok(())
+    }
+
+    fn pick(action: &helper_request::Action) -> Option<&Self::Req> {
+        match action {
+            helper_request::Action::ChownEngineCaches(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    fn outcome(rep: Self::Rep) -> Outcome {
+        Outcome::CachesChowned(rep)
+    }
+}
+
+// ── EnableLinger ────────────────────────────────────────────────────────────
+
+/// A POSIX user name: what a file name under `linger/` and an argv entry may be.
+fn plausible_user(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+pub struct EnableLinger;
+
+impl Action for EnableLinger {
+    type Req = proto::EnableLinger;
+    type Rep = proto::LingerEnabled;
+    const NAME: &'static str = "EnableLinger";
+    const TIMEOUT: Duration = Duration::from_secs(20);
+
+    fn available(env: &Env) -> Result<(), String> {
+        agent_of(env)?;
+        if env.loginctl.exists() {
+            Ok(())
+        } else {
+            Err(format!("{} does not exist", env.loginctl.display()))
+        }
+    }
+
+    fn validate(req: &Self::Req) -> Result<(), String> {
+        if plausible_user(&req.user) {
+            Ok(())
+        } else {
+            Err(format!("{:?} is not a user name", req.user))
+        }
+    }
+
+    fn run(req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
+        let agent = agent_of(env).map_err(failed)?;
+        if req.user != agent.name {
+            return Err(Failure::new(
+                FailureKind::Refused,
+                format!(
+                    "lingering is enabled for the agent's own user ({}) only, not {:?}",
+                    agent.name, req.user
+                ),
+            ));
+        }
+        let was_on = env.linger_dir.join(&agent.name).exists();
+        let output = std::process::Command::new(&env.loginctl)
+            .arg("enable-linger")
+            .arg(&agent.name)
+            .env_clear()
+            .output()
+            .map_err(|e| failed(format!("cannot run {}: {e}", env.loginctl.display())))?;
+        if !output.status.success() {
+            return Err(failed(format!(
+                "loginctl enable-linger failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        Ok(proto::LingerEnabled { changed: !was_on })
+    }
+
+    fn sample() -> Self::Req {
+        proto::EnableLinger {
+            user: "spark".to_string(),
+        }
+    }
+
+    /// Everything but the call: the binary is there and the user is the agent's.
+    fn dry_run(req: &Self::Req, env: &Env) -> Result<(), String> {
+        Self::available(env)?;
+        let agent = agent_of(env)?;
+        // The sample names a stand-in; a real request is checked against the agent.
+        let _ = req;
+        if !plausible_user(&agent.name) {
+            return Err(format!("{:?} is not a user name", agent.name));
+        }
+        Ok(())
+    }
+
+    fn pick(action: &helper_request::Action) -> Option<&Self::Req> {
+        match action {
+            helper_request::Action::EnableLinger(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    fn outcome(rep: Self::Rep) -> Outcome {
+        Outcome::LingerEnabled(rep)
+    }
+}
+
+// ── AddAgentUserToGroup ─────────────────────────────────────────────────────
+
+/// The only group an agent is added to.
+const DOCKER: &str = "docker";
+
+/// `/etc/group` text with `user` a member of `group`, and whether it changed.
+/// `Err` when the group is not there.
+pub fn with_member(text: &str, group: &str, user: &str) -> Result<(String, bool), String> {
+    let mut out = String::with_capacity(text.len() + user.len() + 1);
+    let mut found = false;
+    let mut changed = false;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches('\n');
+        let mut fields: Vec<&str> = body.splitn(4, ':').collect();
+        if !found && fields.len() == 4 && fields[0] == group {
+            found = true;
+            let mut members: Vec<&str> = fields[3].split(',').filter(|m| !m.is_empty()).collect();
+            if !members.contains(&user) {
+                members.push(user);
+                changed = true;
+                let joined = members.join(",");
+                fields[3] = &joined;
+                out.push_str(&fields.join(":"));
+                if line.ends_with('\n') {
+                    out.push('\n');
+                }
+                continue;
+            }
+        }
+        out.push_str(line);
+    }
+    if found {
+        Ok((out, changed))
+    } else {
+        Err(format!("there is no {group} group in the group file"))
+    }
+}
+
+pub struct AddAgentUserToGroup;
+
+impl Action for AddAgentUserToGroup {
+    type Req = proto::AddAgentUserToGroup;
+    type Rep = proto::GroupAdded;
+    const NAME: &'static str = "AddAgentUserToGroup";
+    const TIMEOUT: Duration = Duration::from_secs(10);
+
+    fn available(env: &Env) -> Result<(), String> {
+        agent_of(env)?;
+        if env.group_file.exists() {
+            Ok(())
+        } else {
+            Err(format!("{} does not exist", env.group_file.display()))
+        }
+    }
+
+    fn validate(req: &Self::Req) -> Result<(), String> {
+        if req.group == DOCKER {
+            Ok(())
+        } else {
+            Err(format!(
+                "only the {DOCKER} group, not {:?}: an agent is not added to others",
+                req.group
+            ))
+        }
+    }
+
+    fn run(req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
+        use std::io::Write;
+        let agent = agent_of(env).map_err(failed)?;
+        if !plausible_user(&agent.name) {
+            return Err(invalid(format!("{:?} is not a user name", agent.name)));
+        }
+        let text = std::fs::read_to_string(&env.group_file)
+            .map_err(|e| failed(format!("cannot read {}: {e}", env.group_file.display())))?;
+        let (updated, changed) = with_member(&text, &req.group, &agent.name).map_err(failed)?;
+        if changed {
+            // In place: the unit's write path is the file itself (a bind
+            // mount), which cannot be renamed over. Written whole, once.
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&env.group_file)
+                .map_err(|e| failed(format!("cannot open {}: {e}", env.group_file.display())))?;
+            file.write_all(updated.as_bytes())
+                .and_then(|()| file.sync_all())
+                .map_err(|e| failed(format!("cannot write {}: {e}", env.group_file.display())))?;
+        }
+        Ok(proto::GroupAdded { changed })
+    }
+
+    fn sample() -> Self::Req {
+        proto::AddAgentUserToGroup {
+            group: DOCKER.to_string(),
+        }
+    }
+
+    /// Reads the file, finds the group, and opens it for writing without
+    /// writing a byte.
+    fn dry_run(req: &Self::Req, env: &Env) -> Result<(), String> {
+        let agent = agent_of(env)?;
+        let text = std::fs::read_to_string(&env.group_file)
+            .map_err(|e| format!("cannot read {}: {e}", env.group_file.display()))?;
+        with_member(&text, &req.group, &agent.name)?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&env.group_file)
+            .map_err(|e| format!("cannot open {} for writing: {e}", env.group_file.display()))?;
+        Ok(())
+    }
+
+    fn pick(action: &helper_request::Action) -> Option<&Self::Req> {
+        match action {
+            helper_request::Action::AddAgentUserToGroup(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    fn outcome(rep: Self::Rep) -> Outcome {
+        Outcome::GroupAdded(rep)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::{symlink, MetadataExt};
+
+    fn agent_in(home: &Path) -> AgentUser {
+        let me = unsafe { libc::geteuid() };
+        AgentUser {
+            // Not the owner of anything the test makes, so every entry is
+            // foreign and a dry walk counts it.
+            uid: me + 1,
+            gid: me + 1,
+            name: "spark".to_string(),
+            home: home.to_path_buf(),
+        }
+    }
+
+    fn env_in(home: &Path) -> Env {
+        Env {
+            agent: Some(agent_in(home)),
+            ..Env::default()
+        }
+    }
+
+    fn req(dirs: &[&str]) -> proto::ChownEngineCaches {
+        proto::ChownEngineCaches {
+            dirs: dirs.iter().map(|d| d.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_cache_below_dot_cache_is_accepted() {
+        for ok in [
+            "~/.cache/vllm",
+            "~/.cache/llama.cpp",
+            "~/.cache/spark-pulse/engine-home",
+            "~/.cache/huggingface",
+            "~/.cache/huggingface/hub",
+            // A cache an engine index adds after this build: nothing here lists it.
+            "~/.cache/some-new-engine",
+        ] {
+            assert!(ChownEngineCaches::validate(&req(&[ok])).is_ok(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn anything_else_is_refused() {
+        for bad in [
+            "/home/spark/.cache/vllm",
+            "/etc",
+            "~",
+            "~/",
+            "~/.cache",
+            "~/.cache/",
+            "~/.triton",
+            "~/Documents",
+            "~/.cache/../.ssh",
+            "~/.cache/vllm/../../.ssh",
+            "~/.cache//vllm",
+            "~/.cache/./vllm",
+            "~/.cache/huggingface/hub/models--x",
+            "~/.cache/huggingface/hub/",
+            "~user/.cache/vllm",
+            "",
+        ] {
+            assert!(
+                ChownEngineCaches::validate(&req(&[bad])).is_err(),
+                "{bad:?}"
+            );
+        }
+        assert!(ChownEngineCaches::validate(&req(&[])).is_err());
+        let many: Vec<String> = (0..=MAX_DIRS).map(|i| format!("~/.cache/c{i}")).collect();
+        assert!(ChownEngineCaches::validate(&proto::ChownEngineCaches { dirs: many }).is_err());
+    }
+
+    #[test]
+    fn one_bad_directory_refuses_the_list_before_any_is_touched() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path().join(".cache/vllm")).unwrap();
+        let env = env_in(home.path());
+        let failure = ChownEngineCaches::run(&req(&["~/.cache/vllm", "~/.ssh"]), &env).unwrap_err();
+        assert_eq!(failure.kind, FailureKind::InvalidArgument as i32);
+    }
+
+    #[test]
+    fn a_symlink_in_the_path_refuses_the_entry() {
+        let home = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path().join(".cache")).unwrap();
+        fs::create_dir(elsewhere.path().join("target")).unwrap();
+        symlink(
+            elsewhere.path().join("target"),
+            home.path().join(".cache/vllm"),
+        )
+        .unwrap();
+        let env = env_in(home.path());
+        let failure = ChownEngineCaches::run(&req(&["~/.cache/vllm"]), &env).unwrap_err();
+        assert_eq!(failure.kind, FailureKind::InvalidArgument as i32);
+        assert!(failure.detail.contains("symlink"), "{}", failure.detail);
+        // And one higher up: `.cache` itself a link.
+        let home2 = tempfile::tempdir().unwrap();
+        symlink(elsewhere.path(), home2.path().join(".cache")).unwrap();
+        let failure =
+            ChownEngineCaches::run(&req(&["~/.cache/target"]), &env_in(home2.path())).unwrap_err();
+        assert_eq!(failure.kind, FailureKind::InvalidArgument as i32);
+    }
+
+    #[test]
+    fn a_missing_directory_is_nothing_to_do() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path().join(".cache")).unwrap();
+        let rep = ChownEngineCaches::run(&req(&["~/.cache/vllm"]), &env_in(home.path()));
+        // Root can change the owner; anybody else is refused by the kernel,
+        // but a missing directory never gets that far.
+        let rep = rep.unwrap();
+        assert_eq!(rep.missing, vec!["~/.cache/vllm".to_string()]);
+        assert_eq!(rep.entries_changed, 0);
+    }
+
+    #[test]
+    fn a_walk_counts_what_is_foreign_and_never_follows_a_link() {
+        let home = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let cache = home.path().join(".cache/vllm");
+        fs::create_dir_all(cache.join("a/b")).unwrap();
+        fs::write(cache.join("a/file"), "x").unwrap();
+        fs::write(cache.join("a/b/deep"), "x").unwrap();
+        // A link out of the cache, to a directory with a file that must not be counted.
+        fs::write(outside.path().join("victim"), "x").unwrap();
+        symlink(outside.path(), cache.join("link")).unwrap();
+        let agent = agent_in(home.path());
+        let stats = walk_cache(&agent, "~/.cache/vllm", false).unwrap().unwrap();
+        // The directory itself, a, b, file, deep and the link (changed with
+        // `-h`, never entered): six.
+        assert_eq!(stats.entries, 6, "{stats:?}");
+        assert!(stats.error.is_empty());
+        // Nothing was changed by a dry walk.
+        assert_eq!(fs::metadata(cache.join("a/file")).unwrap().uid(), unsafe {
+            libc::geteuid()
+        });
+    }
+
+    #[test]
+    fn walking_the_parent_of_the_hub_leaves_the_hub_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let hf = home.path().join(".cache/huggingface");
+        fs::create_dir_all(hf.join("hub/models--x/blobs")).unwrap();
+        fs::write(hf.join("hub/models--x/blobs/b"), "x").unwrap();
+        fs::write(hf.join("stray"), "x").unwrap();
+        let agent = agent_in(home.path());
+        let around = walk_cache(&agent, "~/.cache/huggingface", false)
+            .unwrap()
+            .unwrap();
+        // The directory, `stray` and the `hub` directory is skipped whole.
+        assert_eq!(around.entries, 2, "{around:?}");
+        let named = walk_cache(&agent, "~/.cache/huggingface/hub", false)
+            .unwrap()
+            .unwrap();
+        // hub, models--x, blobs, b.
+        assert_eq!(named.entries, 4, "{named:?}");
+    }
+
+    #[test]
+    fn a_directory_that_is_already_the_agents_changes_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path().join(".cache/vllm/x")).unwrap();
+        let mut env = env_in(home.path());
+        if let Some(agent) = env.agent.as_mut() {
+            agent.uid = unsafe { libc::geteuid() };
+            agent.gid = unsafe { libc::getegid() };
+        }
+        let rep = ChownEngineCaches::run(&req(&["~/.cache/vllm"]), &env).unwrap();
+        assert_eq!(rep.entries_changed, 0);
+        assert!(rep.chowned.is_empty() && rep.missing.is_empty());
+    }
+
+    #[test]
+    fn dry_run_walks_without_changing() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path().join(".cache/vllm")).unwrap();
+        let env = env_in(home.path());
+        assert!(ChownEngineCaches::dry_run(&ChownEngineCaches::sample(), &env).is_ok());
+        assert!(ChownEngineCaches::available(&env).is_ok());
+        assert!(ChownEngineCaches::available(&Env::default()).is_err());
+    }
+
+    #[test]
+    fn linger_is_only_for_the_agents_own_user() {
+        assert!(EnableLinger::validate(&proto::EnableLinger {
+            user: "spark".into()
+        })
+        .is_ok());
+        for bad in ["", "-r", "a b", "a;b", "a/b", "x\n"] {
+            assert!(
+                EnableLinger::validate(&proto::EnableLinger { user: bad.into() }).is_err(),
+                "{bad:?}"
+            );
+        }
+        let home = tempfile::tempdir().unwrap();
+        let env = env_in(home.path());
+        let failure = EnableLinger::run(
+            &proto::EnableLinger {
+                user: "root".into(),
+            },
+            &env,
+        )
+        .unwrap_err();
+        assert_eq!(failure.kind, FailureKind::Refused as i32);
+    }
+
+    #[test]
+    fn linger_runs_loginctl_with_a_fixed_argv_and_says_whether_it_changed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("argv");
+        let stub = dir.path().join("loginctl");
+        fs::write(
+            &stub,
+            format!("#!/bin/sh\necho \"$@\" > {}\n", log.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        let linger = dir.path().join("linger");
+        fs::create_dir(&linger).unwrap();
+        let mut env = env_in(dir.path());
+        env.loginctl = stub;
+        env.linger_dir = linger.clone();
+        let ask = proto::EnableLinger {
+            user: "spark".into(),
+        };
+        assert!(EnableLinger::available(&env).is_ok());
+        assert!(EnableLinger::run(&ask, &env).unwrap().changed);
+        assert_eq!(
+            fs::read_to_string(&log).unwrap().trim(),
+            "enable-linger spark"
+        );
+        fs::write(linger.join("spark"), "").unwrap();
+        assert!(!EnableLinger::run(&ask, &env).unwrap().changed);
+        env.loginctl = dir.path().join("missing");
+        assert!(EnableLinger::available(&env).is_err());
+        assert!(EnableLinger::dry_run(&EnableLinger::sample(), &env).is_err());
+    }
+
+    #[test]
+    fn only_the_docker_group_is_ever_added_to() {
+        for group in ["sudo", "root", "adm", "", "docker2", "docker "] {
+            assert!(
+                AddAgentUserToGroup::validate(&proto::AddAgentUserToGroup {
+                    group: group.into()
+                })
+                .is_err(),
+                "{group:?}"
+            );
+        }
+        assert!(AddAgentUserToGroup::validate(&AddAgentUserToGroup::sample()).is_ok());
+    }
+
+    #[test]
+    fn a_member_is_added_once_and_the_rest_of_the_file_is_untouched() {
+        let text = "root:x:0:\nsudo:x:27:alex\ndocker:x:998:bob\nusers:x:100:\n";
+        let (out, changed) = with_member(text, "docker", "spark").unwrap();
+        assert!(changed);
+        assert_eq!(
+            out,
+            "root:x:0:\nsudo:x:27:alex\ndocker:x:998:bob,spark\nusers:x:100:\n"
+        );
+        let (again, changed) = with_member(&out, "docker", "spark").unwrap();
+        assert!(!changed);
+        assert_eq!(again, out);
+        // An empty member list, and a file with no trailing newline.
+        let (out, _) = with_member("docker:x:998:", "docker", "spark").unwrap();
+        assert_eq!(out, "docker:x:998:spark");
+        assert!(with_member("root:x:0:\n", "docker", "spark").is_err());
+        // A group whose name merely starts with docker is not docker.
+        assert!(with_member("dockerx:x:1:\n", "docker", "spark").is_err());
+    }
+
+    #[test]
+    fn the_group_file_is_rewritten_in_place_and_dry_run_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("group");
+        fs::write(&file, "root:x:0:\ndocker:x:998:\n").unwrap();
+        let mut env = env_in(dir.path());
+        env.group_file = file.clone();
+        let add = AddAgentUserToGroup::sample();
+        assert!(AddAgentUserToGroup::dry_run(&add, &env).is_ok());
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "root:x:0:\ndocker:x:998:\n"
+        );
+        assert!(AddAgentUserToGroup::run(&add, &env).unwrap().changed);
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "root:x:0:\ndocker:x:998:spark\n"
+        );
+        assert!(!AddAgentUserToGroup::run(&add, &env).unwrap().changed);
+        fs::write(&file, "root:x:0:\n").unwrap();
+        assert!(AddAgentUserToGroup::dry_run(&add, &env).is_err());
+        assert!(AddAgentUserToGroup::run(&add, &env).is_err());
+    }
+}

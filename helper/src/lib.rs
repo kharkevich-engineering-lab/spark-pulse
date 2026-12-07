@@ -10,6 +10,7 @@ pub mod catalogue;
 pub mod client;
 pub mod config;
 pub mod proto;
+pub mod repairs;
 pub mod server;
 
 use proto::Unit;
@@ -45,7 +46,7 @@ pub fn run(args: &[String]) -> i32 {
         Some("actions") => serve(Unit::Actions),
         Some("list-actions") => list_actions(args.get(1).map(String::as_str) == Some("--json")),
         Some("dry-run") => match args.get(1) {
-            Some(name) => dry_run(name, &catalogue::registry(), &catalogue::Env::default()),
+            Some(name) => dry_run(name, &catalogue::registry(), &dry_run_env()),
             None => usage(),
         },
         Some("hello") => match args.get(1) {
@@ -61,6 +62,16 @@ pub fn run(args: &[String]) -> i32 {
             usage()
         }
         None => usage(),
+    }
+}
+
+/// The host a `dry-run` looks at: the agent the config names when it can be
+/// read (the sandbox harness runs under the unit's own properties), else the
+/// bare defaults, which leaves the actions that need an agent unavailable.
+fn dry_run_env() -> catalogue::Env {
+    match config::load(&config::config_path()) {
+        Ok(c) => catalogue::Env::for_agent(c.agent_uid),
+        Err(_) => catalogue::Env::default(),
     }
 }
 
@@ -82,7 +93,7 @@ fn serve(unit: Unit) -> i32 {
         return match server::Server::from_activation(
             unit,
             config.agent_uid,
-            catalogue::Env::default(),
+            catalogue::Env::for_agent(config.agent_uid),
         ) {
             Ok(s) => {
                 eprintln!(
@@ -102,7 +113,12 @@ fn serve(unit: Unit) -> i32 {
         Some(d) if !d.is_empty() && config::overrides_allowed() => std::path::PathBuf::from(d),
         _ => server::default_runtime_dir(unit),
     };
-    match server::Server::bind(unit, &dir, config.agent_uid, catalogue::Env::default()) {
+    match server::Server::bind(
+        unit,
+        &dir,
+        config.agent_uid,
+        catalogue::Env::for_agent(config.agent_uid),
+    ) {
         Ok(s) => {
             eprintln!(
                 "spark-pulse-helper: {} listening on {}",

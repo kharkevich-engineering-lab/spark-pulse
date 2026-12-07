@@ -124,10 +124,12 @@ def install(host, port, service_user, use_user, no_start):
         )
     scope = "user" if use_user else "system"
     try:
-        install_systemd(
+        notes = install_systemd(
             host=host, port=port, user=service_user, start=not no_start, scope=scope
         )
         click.echo(f"Installed systemd service '{SERVICE_NAME}'.")
+        for note in notes or ():
+            click.echo(note, err=True)
         if no_start:
             click.echo(
                 "Service installed but not started. Run 'spark-pulse start-service' to start."

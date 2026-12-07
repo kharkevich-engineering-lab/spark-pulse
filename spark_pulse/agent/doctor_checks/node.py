@@ -12,7 +12,7 @@ import re
 from types import SimpleNamespace
 from typing import Sequence
 
-from spark_pulse.agent.bootstrap import UNIT_NAME, paths_for
+from spark_pulse.agent.bootstrap import SUDOERS_DROPINS, UNIT_NAME, paths_for
 
 from spark_pulse.agent.doctor_checks.model import (
     CLOCK_SKEW_SECONDS,
@@ -228,6 +228,107 @@ def evaluate_clock(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
     return Finding("clock", "ok", f"within {int(abs(skew))}s")
 
 
+#: What ``sudo -n -l`` reports when the agent cannot use sudo at all, however
+#: the policy reads: the unit's ``NoNewPrivileges`` flag, or a sandbox whose
+#: user namespace makes ``/etc/sudo.conf`` read as owned by nobody.
+_SUDO_BLOCKED = ("no new privileges", "must be owned by uid 0")
+
+#: The one command in the catalogue that names ``sudo``. ``-l`` only lists the
+#: policy, so it changes nothing, and it is asked from the agent's own context
+#: (``RunHostProbe`` runs as the agent's user inside its unit), which is the
+#: only place "can this agent use its drop-ins" can be answered.
+SUDO_LIST_COMMAND = "sudo -n -l"
+
+
+def expected_sudoers_commands() -> dict[str, tuple[str, ...]]:
+    """The literal commands each agent drop-in grants, by drop-in name, as the
+    renderers write them (``bootstrap.SUDOERS_DROPINS``). Read off the rendered
+    text rather than restated, so a command added to a renderer is checked."""
+    expected: dict[str, tuple[str, ...]] = {}
+    for dropin in SUDOERS_DROPINS:
+        commands: list[str] = []
+        for line in dropin.render("agent").splitlines():
+            if "NOPASSWD:" in line and not line.lstrip().startswith("#"):
+                spec = line.split("NOPASSWD:", 1)[1]
+                commands += [c.strip() for c in spec.split(", ") if c.strip()]
+        expected[dropin.name] = tuple(commands)
+    return expected
+
+
+def _listed_commands(text: str) -> set[str]:
+    """Every command a ``sudo -l`` listing grants without a password."""
+    listed: set[str] = set()
+    for line in text.splitlines():
+        if "NOPASSWD:" in line:
+            spec = line.split("NOPASSWD:", 1)[1]
+            listed |= {" ".join(c.split()) for c in spec.split(", ") if c.strip()}
+    return listed
+
+
+def evaluate_agent_privilege(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
+    """Whether the agent can use the three sudoers drop-ins it was given.
+
+    Four states: ``ok``; ``partial`` (names the drop-ins that are missing);
+    ``sudo-blocked`` (sudo itself refuses in the agent's context, which no
+    drop-in can fix); ``absent`` (none of them). A drop-in that is on disk and
+    cannot be used reads as blocked, never as present: that is the failure this
+    exists to see.
+    """
+    out = outputs[0]
+    text = f"{out.stdout}\n{out.stderr}"
+    if any(marker in text.lower() for marker in _SUDO_BLOCKED):
+        return Finding(
+            "agent-privilege",
+            "broken",
+            "sudo is blocked in the agent's context: it refuses to run as root "
+            "(the unit's NoNewPrivileges, or a sandbox user namespace), so no "
+            "drop-in can be used. Compaction, the fabric and node clean-ups "
+            "are unavailable",
+            verdict=NEEDS_HUMAN,
+            remedy=(
+                "run: sudo spark-pulse install"
+                if ctx.control_node
+                else "reinstall the agent so its unit runs without that sandbox"
+            ),
+        )
+    listed = _listed_commands(text)
+    expected = expected_sudoers_commands()
+    missing = [
+        name for name, commands in expected.items() if not set(commands) <= listed
+    ]
+    if not missing:
+        return Finding(
+            "agent-privilege",
+            "ok",
+            "the agent can use all three sudoers drop-ins ("
+            + ", ".join(expected)
+            + ")",
+        )
+    features = {d.name: d.feature for d in SUDOERS_DROPINS}
+    lost = ", ".join(features[name] for name in missing)
+    state = "partial" if len(missing) < len(expected) else "absent"
+    detail = (
+        f"the agent's sudoers drop-ins are {state}: missing "
+        f"{', '.join(missing)}; without them it cannot do without a password: {lost}"
+    )
+    if ctx.control_node:
+        return Finding(
+            "agent-privilege",
+            "warn",
+            detail,
+            verdict=NEEDS_HUMAN,
+            remedy="run: sudo spark-pulse install",
+        )
+    return Finding(
+        "agent-privilege",
+        "warn",
+        detail,
+        verdict=FIXABLE,
+        remedy="write the drop-ins again: treat this finding over SSH with sudo, "
+        "or reinstall the agent from the Cluster page",
+    )
+
+
 NODE_CHECKS: tuple[Check, ...] = (
     Check(
         "unit",
@@ -284,4 +385,14 @@ NODE_CHECKS: tuple[Check, ...] = (
         evaluate_disk,
     ),
     Check("clock", "host", "light", ("date +%s",), evaluate_clock),
+    Check(
+        "agent-privilege",
+        "agent",
+        "full",
+        (SUDO_LIST_COMMAND,),
+        evaluate_agent_privilege,
+        # Only the agent's own context can say whether it can use sudo; a login
+        # as the same user is another context.
+        agent_only=True,
+    ),
 )

@@ -517,35 +517,28 @@ async def diagnose_node(node_id: str):
         access=_doctor_access(node),
         connector=onboarding.connector_factory(),
         tunings=config.memory_node_tuning,
+        auth_enabled=config.auth_enabled,
     )
     return {**report.to_dict(), "node_id": node.id}
 
 
 @router.post("/{node_id}/doctor")
 async def treat_node(node_id: str, body: dict[str, Any] = Body(default={})):
-    """Diagnose, repair what is safely repairable over SSH, and check again.
+    """Diagnose, repair what is safely repairable, and check again.
 
-    Only ``fixable-here`` findings are acted on; re-enrolment and a dead disk
-    are reported, never attempted. ``sudo_password`` is used for this call and
-    kept nowhere.
+    Each repair is carried out the way the node allows: through its privileged
+    helper, over SSH with sudo, or reported as the line to run on that machine.
+    The control node and a node with no SSH user are treated too (helper or
+    line, never a login to itself); ``repairs[].via`` says which was used. Only
+    ``fixable-here`` findings are acted on; re-enrolment and a dead disk are
+    reported, never attempted. A disruptive helper repair runs only while
+    sign-in is on. ``sudo_password`` is used for this call, only for an SSH
+    step, and kept nowhere.
     """
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
-    if node.is_control_plane:
-        raise HTTPException(
-            status_code=400,
-            detail="the control node runs its own agent; treat it by upgrading "
-            "and restarting the control plane, not over SSH",
-        )
     access = _doctor_access(node)
-    if access is None:
-        raise HTTPException(
-            status_code=400,
-            detail=f"{node.name} has no SSH user in the registry, so a repair "
-            "cannot log in. Install its agent from the Cluster page, which "
-            "records one.",
-        )
     runtime = agent_runtime.current()
     if runtime is None:
         raise HTTPException(
@@ -560,10 +553,11 @@ async def treat_node(node_id: str, body: dict[str, Any] = Body(default={})):
     async def sudo(_question: str) -> str | None:
         return sudo_password
 
+    target = runtime.control_node_id if node.is_control_plane else node.id
     try:
         report = await node_doctor.treat(
             runtime.server,
-            node.id,
+            target,
             access=access,
             connector=onboarding.connector_factory(),
             sudo_password_prompt=sudo,
@@ -571,6 +565,7 @@ async def treat_node(node_id: str, body: dict[str, Any] = Body(default={})):
             apply=apply,
             restore=restore,
             install_helper=install_helper,
+            auth_enabled=config.auth_enabled,
         )
     except BootstrapError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
