@@ -260,7 +260,9 @@ impl Agent {
             };
             match message.body {
                 Some(ControlBody::Welcome(welcome)) => {
-                    self.executor.note_epoch(welcome.epoch);
+                    if let Err(reason) = self.executor.accept_welcome(welcome.epoch) {
+                        anyhow::bail!(reason);
+                    }
                     tracing::info!(
                         cluster = %welcome.cluster_id,
                         epoch = welcome.epoch,

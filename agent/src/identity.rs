@@ -179,6 +179,41 @@ pub fn default_identity_dir() -> PathBuf {
         .join("agent")
 }
 
+const EPOCH_FILE: &str = "epoch";
+
+/// The highest controller epoch this node has seen, or 0 for none.
+pub fn load_epoch(directory: &Path) -> Result<u64> {
+    match fs::read_to_string(directory.join(EPOCH_FILE)) {
+        Ok(text) => text
+            .trim()
+            .parse()
+            .with_context(|| format!("{} is not a number", directory.join(EPOCH_FILE).display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(e).context("reading the epoch file"),
+    }
+}
+
+/// Record the high-water mark: staged 0600, made durable, renamed into place.
+pub fn store_epoch(directory: &Path, epoch: u64) -> Result<()> {
+    fs::create_dir_all(directory)?;
+    let staging = directory.join(format!("{EPOCH_FILE}.tmp"));
+    write_private(&staging, epoch.to_string().as_bytes())?;
+    fs::rename(&staging, directory.join(EPOCH_FILE)).context("replacing the epoch file")?;
+    sync_dir(directory)
+}
+
+/// Forget the high-water mark: a new identity starts it again.
+pub fn clear_epoch(directory: &Path) -> Result<()> {
+    for name in [EPOCH_FILE.to_string(), format!("{EPOCH_FILE}.tmp")] {
+        match fs::remove_file(directory.join(&name)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("removing {name}")),
+        }
+    }
+    Ok(())
+}
+
 struct Paths {
     key: PathBuf,
     cert: PathBuf,
@@ -340,6 +375,7 @@ impl AgentIdentity {
 
     /// The *Remove* action: wipe the identity. Re-enrolment is then required.
     pub fn destroy(directory: &Path) -> Result<()> {
+        clear_epoch(directory)?;
         let p = paths(directory);
         let staging: Vec<PathBuf> = FILES
             .iter()

@@ -1000,3 +1000,66 @@ async def test_the_agent_renews_its_certificate_before_it_expires(
         assert json.loads(meta_path.read_text())["not_after"] > meta["not_after"]
     finally:
         await agent.stop()
+
+
+async def test_the_fencing_epoch_survives_an_agent_restart(
+    rust_agent, agent_server, tmp_path
+):
+    """The high-water mark is on disk, so a restart does not forget it.
+
+    Run once against the hub's epoch, then restart against a hub that claims an
+    older one: the agent must refuse that Welcome and keep the mark, and must
+    refuse an older command once the real control plane is back.
+    """
+    from spark_pulse.agent import agent_pb2 as pb
+
+    agent = await start_agent(rust_agent, agent_server, tmp_path)
+    epoch = agent_server.hub.epoch
+    await agent.stop()
+    assert (tmp_path / "identity" / "epoch").read_text().strip() == str(epoch)
+
+    async def run_agent_process():
+        return await asyncio.create_subprocess_exec(
+            str(rust_agent),
+            "--control",
+            agent_server.session_target(),
+            "--dir",
+            str(tmp_path / "identity"),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+
+    # A superseded control plane: its Welcome is older than what the node holds.
+    agent_server.hub.epoch = epoch - 1
+    process = await run_agent_process()
+    try:
+        await asyncio.sleep(3)
+        assert not agent_server.hub.is_connected(agent.node_id)
+    finally:
+        process.terminate()
+        await process.communicate()
+    assert (tmp_path / "identity" / "epoch").read_text().strip() == str(epoch)
+
+    # The current control plane is welcome again, and an older command is not.
+    agent_server.hub.epoch = epoch
+    process = await run_agent_process()
+    try:
+        for _ in range(200):
+            if agent_server.hub.is_connected(agent.node_id):
+                break
+            await asyncio.sleep(0.05)
+        assert agent_server.hub.is_connected(agent.node_id)
+        for stale_epoch in (epoch - 1, 0):
+            result = await agent_server.hub.call(
+                agent.node_id,
+                pb.Command(
+                    command_id=f"stale-{stale_epoch}",
+                    epoch=stale_epoch,
+                    get_facts=pb.GetFacts(),
+                ),
+                timeout=20,
+            )
+            assert result.failure.type == "StaleEpochError"
+    finally:
+        process.terminate()
+        await process.communicate()

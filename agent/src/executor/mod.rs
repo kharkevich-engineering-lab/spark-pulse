@@ -160,6 +160,10 @@ pub struct Executor {
     /// Podman's own API is reached for a create (#167).
     socket: Option<std::path::PathBuf>,
     epoch: AtomicU64,
+    /// Where the high-water mark is kept so a restart does not forget it, and
+    /// the lock that keeps two writers from landing out of order.
+    epoch_dir: Option<std::path::PathBuf>,
+    epoch_write: std::sync::Mutex<()>,
 }
 
 impl Executor {
@@ -176,7 +180,22 @@ impl Executor {
             docker: daemon.docker,
             socket: daemon.socket,
             epoch: AtomicU64::new(0),
+            epoch_dir: None,
+            epoch_write: std::sync::Mutex::new(()),
         }
+    }
+
+    /// Keep the epoch high-water mark in `directory` (the identity's), and
+    /// start from whatever it already holds. Without this a restarted agent
+    /// forgets which control plane replaced the last one, and a stale
+    /// controller's commands are accepted again.
+    pub fn with_epoch_dir(mut self, directory: &std::path::Path) -> Self {
+        match crate::identity::load_epoch(directory) {
+            Ok(epoch) => self.epoch = AtomicU64::new(epoch),
+            Err(error) => tracing::warn!("reading the stored epoch: {error:#}"),
+        }
+        self.epoch_dir = Some(directory.to_path_buf());
+        self
     }
 
     /// How a container is created on this node: through Podman's own API
@@ -203,7 +222,39 @@ impl Executor {
 
     /// Record a controller epoch, keeping the highest.
     pub fn note_epoch(&self, epoch: u64) {
-        self.epoch.fetch_max(epoch, Ordering::SeqCst);
+        let previous = self.epoch.fetch_max(epoch, Ordering::SeqCst);
+        if epoch <= previous {
+            return;
+        }
+        let Some(directory) = &self.epoch_dir else {
+            return;
+        };
+        let _guard = self.epoch_write.lock().unwrap_or_else(|e| e.into_inner());
+        // Write the current maximum, not `epoch`: a racing, higher note may
+        // already have raised it.
+        if let Err(error) = crate::identity::store_epoch(directory, self.epoch()) {
+            tracing::warn!("persisting the epoch: {error:#}");
+        }
+    }
+
+    /// Whether a command epoch is older than the one on record. Epoch 0 is
+    /// "no epoch", which only a node that has seen none accepts.
+    fn is_stale(&self, epoch: u64) -> bool {
+        epoch < self.epoch()
+    }
+
+    /// A `Welcome` from a control plane older than one already seen ends the
+    /// session; the high-water mark is kept.
+    pub fn accept_welcome(&self, epoch: u64) -> Result<(), String> {
+        if self.is_stale(epoch) {
+            return Err(format!(
+                "{STALE_EPOCH}: welcome epoch {epoch} is older than {}; a newer \
+                 control plane has taken over",
+                self.epoch()
+            ));
+        }
+        self.note_epoch(epoch);
+        Ok(())
     }
 
     /// What the daemon on the agent's socket is: its version, and which
@@ -279,7 +330,7 @@ impl Executor {
         let Some(op) = command.op else {
             return failure(id, "ValueError", "command carries no op");
         };
-        if command.epoch != 0 && command.epoch < self.epoch() {
+        if self.is_stale(command.epoch) {
             return failure(
                 id,
                 STALE_EPOCH,

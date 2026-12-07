@@ -140,5 +140,7 @@ pub async fn enroll(request: Enrolment<'_>) -> Result<AgentIdentity> {
         trust_bundle_pem: issued.trust_bundle_pem,
     };
     identity.save().context("writing the identity out")?;
+    // A new identity is a new history: no epoch seen yet.
+    crate::identity::clear_epoch(request.directory).context("clearing the old epoch")?;
     Ok(identity)
 }

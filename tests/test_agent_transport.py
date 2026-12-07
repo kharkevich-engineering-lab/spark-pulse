@@ -515,3 +515,28 @@ async def test_a_node_that_reconnects_replaces_its_own_connection(
         assert (await ops(agent_server, again).get_facts()).hostname == "stub-node"
     finally:
         await again.close()
+
+
+# ── Fencing, as the stub mirrors the agent's rules ──────────────────────────
+
+
+async def test_a_welcome_older_than_the_high_water_mark_ends_the_session(
+    agent_server, join_agent
+):
+    from spark_pulse.mock.agent_node import StaleEpochError
+
+    higher = agent_server.hub.epoch + 1
+    with pytest.raises(StaleEpochError):
+        await join_agent("fenced", known_epoch=higher)
+
+
+async def test_epoch_zero_is_refused_once_an_epoch_is_known(agent_server, join_agent):
+    node = await join_agent("zero")
+    assert node.epoch == agent_server.hub.epoch
+    result = await agent_server.hub.call(
+        node.node_id,
+        pb.Command(command_id="zero-1", epoch=0, get_facts=pb.GetFacts()),
+        timeout=10,
+    )
+    assert result.WhichOneof("outcome") == "failure"
+    assert result.failure.type == "StaleEpochError"
