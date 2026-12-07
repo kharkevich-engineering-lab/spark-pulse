@@ -127,6 +127,43 @@ class TestThePlannerMatrix:
             body = _plan(client).json()
             assert body["nodes"] == [free]
             assert any("no run of ours occupies" in w for w in body["warnings"])
+            assert body["nodes"] == [free]
+
+    def test_the_choice_is_the_lowest_id_and_asks_no_node(
+        self, client, control_only, monkeypatch
+    ):
+        from spark_pulse import tools as t
+
+        def boom(*_a, **_k):
+            raise AssertionError("a node was asked")
+
+        monkeypatch.setattr(t.node_stats, "node_memory", boom)
+        lowest = min(
+            (n for n in mock_registry.list_nodes() if n.schedulable),
+            key=lambda n: n.id,
+        )
+        assert _plan(client).json()["nodes"] == [lowest.address]
+
+    def test_an_unreadable_registry_with_no_node_named_is_refused(
+        self, client, control_only, monkeypatch
+    ):
+        def broken():
+            raise RuntimeError("registry down")
+
+        monkeypatch.setattr(tools.node_registry, "list_nodes", broken)
+        response = _plan(client)
+        assert response.status_code == 400
+        assert "could not be read" in response.text
+
+    def test_an_alias_of_the_control_machine_is_refused(
+        self, client, control_only, monkeypatch
+    ):
+        monkeypatch.setattr(
+            tools.node_service, "is_local_address", lambda a: a == "control.local"
+        )
+        response = _plan(client, nodes=["control.local"])
+        assert response.status_code == 400
+        assert "not schedulable" in response.text
 
     def test_a_named_unschedulable_node_among_several_is_still_refused(
         self, client, control_only

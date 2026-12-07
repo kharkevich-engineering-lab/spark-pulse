@@ -220,14 +220,16 @@ def _cluster_block() -> dict:
     """
     try:
         nodes = tools.node_registry.list_nodes()
+        live = tools.node_registry.schedulable_nodes()
     except Exception:
         # The report must not fail the page: a settings screen that 500s
         # because the registry is unreadable hides every other answer on it.
-        nodes = []
-    live = [n for n in nodes if n.schedulable and n.state != "dead"]
+        nodes, live = [], []
     peers = [n for n in live if not n.is_control_plane]
-    has_control = any(n.is_control_plane for n in nodes)
-    control_counts = any(n.is_control_plane for n in live) or not has_control
+    control = next((n for n in nodes if n.is_control_plane), None)
+    # The control row counts unless it is marked unschedulable; its state is
+    # not consulted, since this process is running on it.
+    control_counts = control is None or control.schedulable
     node_count = len(peers) + (1 if control_counts else 0)
     return {
         "available": node_count >= 2 or config.cluster_enabled,

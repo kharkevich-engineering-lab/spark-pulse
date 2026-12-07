@@ -503,31 +503,50 @@ def _apply_schedulable(node_list: list[str], warnings: list[str]) -> list[str]:
     """Keep a run off a node that is not schedulable (#277).
 
     A named node that is not schedulable is refused with its reason. No node
-    named means the control node, unless it is not schedulable: then the only
-    schedulable node, and never a silent choice among several. Where every
+    named means the control node, unless it is not schedulable: then a
+    deterministic schedulable node (``node_choice``, records only). Where every
     node is schedulable nothing here changes the plan.
     """
+    if not node_list:
+        # A solo run only needs to know whether this machine may be used: one
+        # row, not the fleet, so the common case reads as little as it did.
+        try:
+            own = tools.node_registry.self_node()
+        except Exception as exc:  # noqa: BLE001
+            raise NativeRuntimeError(
+                "the node registry could not be read, so a run that names no "
+                f"node cannot be placed: {exc}. Name the node to run on"
+            ) from exc
+        if own is None or own.schedulable:
+            return node_list
     try:
         records = list(tools.node_registry.list_nodes())
-    except Exception:  # noqa: BLE001 — _resolve_topology reports an unreadable registry
-        return node_list
+        schedulable = list(tools.node_registry.schedulable_nodes())
+    except Exception as exc:  # noqa: BLE001
+        if node_list:
+            return node_list  # _resolve_topology reports an unreadable registry
+        raise NativeRuntimeError(
+            "the node registry could not be read, so a run that names no node "
+            f"cannot be placed: {exc}. Name the node to run on"
+        ) from exc
     by_address = {n.address: n for n in records if n.address}
+    control = next((n for n in records if n.is_control_plane), None)
     for address in node_list:
         record = by_address.get(address)
+        if record is None and control is not None and _is_local(address):
+            record = control  # an alias of this machine is the control node
         if record is not None and not record.schedulable:
             raise NativeRuntimeError(
                 f"node '{record.label}' is not schedulable, so no run is placed "
-                "on it. Make it schedulable (PATCH /api/nodes/{id} with "
-                '{"schedulable": true}) or name another node'
+                "on it. Set schedulable to true on the node "
+                '(PATCH /api/nodes/{id} with {"schedulable": true}, or the '
+                "update_node tool) or name another node"
             )
     if node_list:
         return node_list
-    control = next((n for n in records if n.is_control_plane), None)
     if control is None or control.schedulable:
         return node_list
-    candidates = [
-        n for n in records if n.schedulable and n.state != "dead" and n.address
-    ]
+    candidates = [n for n in schedulable if n.address]
     if not candidates:
         raise NativeRuntimeError(
             f"no schedulable node: the control node '{control.label}' is not "
@@ -539,6 +558,13 @@ def _apply_schedulable(node_list: list[str], warnings: list[str]) -> list[str]:
         f"placed on '{chosen.label}' ({why}); name a node to choose another"
     )
     return [chosen.address]
+
+
+def _is_local(address: str) -> bool:
+    try:
+        return bool(tools.node_service.is_local_address(address))
+    except Exception:  # noqa: BLE001 — best effort; the address still names it
+        return False
 
 
 def _registry_by_address() -> dict[str, Any]:

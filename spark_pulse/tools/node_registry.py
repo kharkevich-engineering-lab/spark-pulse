@@ -543,7 +543,8 @@ def add_node(
     return node
 
 
-#: Fields :func:`update_node` will change. ``id`` and ``is_control_plane`` are
+#: Fields :func:`update_node` will change, ``schedulable`` (a boolean: the taint
+#: of a dedicated control node) among them. ``id`` and ``is_control_plane`` are
 #: absent on purpose: identity does not move, and which machine we are running
 #: on is not an editable opinion.
 _UPDATABLE = frozenset(

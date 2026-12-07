@@ -24,7 +24,7 @@ A create that needs a download goes through `POST /api/scheduled-deploys`, which
 |---|---|
 | `GET /api/nodes` | The registry. |
 | `POST /api/nodes` | Add one. The id is minted server-side and is never sent by the client. |
-| `PATCH /api/nodes/{id}` · `DELETE /api/nodes/{id}` | Rename or forget. |
+| `PATCH /api/nodes/{id}` · `DELETE /api/nodes/{id}` | Rename, forget, or set `schedulable` (a boolean; `false` keeps every run off a node, the taint of a dedicated control node). |
 | `GET /api/nodes/discover` | Peers found over mDNS — offered, never required. |
 | `GET /api/nodes/diagnostics` | Findings, each with its remedy. |
 

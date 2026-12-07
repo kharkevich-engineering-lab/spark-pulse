@@ -224,13 +224,12 @@ def _fleet(with_memory: bool = False) -> list[FleetNode] | None:
 
     try:
         registered = list(tools.node_registry.list_nodes())
+        schedulable = list(tools.node_registry.schedulable_nodes())
     except Exception:  # noqa: BLE001 — a listing must not fail on the registry
         logger.debug("node registry unreadable; the fleet is unknown")
         return None
     out: list[FleetNode] = []
-    for node in registered:
-        if not node.schedulable or node.state == "dead":
-            continue
+    for node in schedulable:
         facts = tools.node_facts.facts_for(node.id)
         platform = str(getattr(facts, "platform", "") or "") if facts else ""
         out.append(
