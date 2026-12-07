@@ -1,6 +1,6 @@
 //! The fencing epoch survives a restart, and nothing older than it is obeyed.
 
-use spark_pulse_agent::executor::{CommandContext, Executor, STALE_EPOCH};
+use spark_pulse_agent::executor::{CommandContext, Executor, EPOCH_PERSIST, STALE_EPOCH};
 use spark_pulse_agent::identity::{clear_epoch, load_epoch, store_epoch};
 use spark_pulse_agent::proto::{command, command_result, Command, GetFacts};
 
@@ -13,14 +13,18 @@ fn command_at(epoch: u64) -> Command {
     }
 }
 
-async fn refused(executor: &Executor, epoch: u64) -> bool {
+async fn failed_with(executor: &Executor, epoch: u64) -> Option<String> {
     let result = executor
         .execute(command_at(epoch), CommandContext::detached())
         .await;
-    matches!(
-        result.outcome,
-        Some(command_result::Outcome::Failure(f)) if f.r#type == STALE_EPOCH
-    )
+    match result.outcome {
+        Some(command_result::Outcome::Failure(f)) => Some(f.r#type),
+        _ => None,
+    }
+}
+
+async fn refused(executor: &Executor, epoch: u64) -> bool {
+    failed_with(executor, epoch).await.as_deref() == Some(STALE_EPOCH)
 }
 
 #[test]
@@ -93,7 +97,7 @@ fn an_unreadable_epoch_file_is_an_error_not_zero() {
     let error = load_epoch(dir.path()).unwrap_err();
     let text = format!("{error:#}");
     assert!(
-        text.contains("epoch") && text.contains("--rotate"),
+        text.contains("epoch") && text.contains("--reset-epoch"),
         "{text}"
     );
 }
@@ -121,5 +125,19 @@ async fn a_command_is_refused_when_its_epoch_cannot_be_persisted() {
         0,
         "the mark is not raised on a failed write"
     );
-    assert!(refused(&executor, 2).await, "and the command is refused");
+    assert_eq!(
+        failed_with(&executor, 2).await.as_deref(),
+        Some(EPOCH_PERSIST),
+        "the command is refused, as a persistence failure and not as staleness"
+    );
+}
+
+#[test]
+fn clearing_takes_overlapping_staging_files_too() {
+    let dir = tempfile::tempdir().unwrap();
+    store_epoch(dir.path(), 4).unwrap();
+    std::fs::write(dir.path().join("epoch.tmp.123.deadbeef"), "9").unwrap();
+    clear_epoch(dir.path()).unwrap();
+    let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
 }

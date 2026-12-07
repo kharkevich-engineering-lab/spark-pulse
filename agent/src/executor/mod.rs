@@ -53,6 +53,11 @@ use crate::proto::{
 /// correct but less useful — so they are the Python names.
 pub const STALE_EPOCH: &str = "StaleEpochError";
 
+/// The epoch could not be written down. Not staleness: the command may be
+/// perfectly current, it is refused because acting on a mark that cannot be
+/// remembered would let a restart forget it.
+pub const EPOCH_PERSIST: &str = "EpochPersistError";
+
 /// A failure with the *name of the exception* the control plane should see.
 ///
 /// `CommandFailure.type` carries a class name so a caller can react to the
@@ -270,7 +275,7 @@ impl Executor {
             ));
         }
         self.note_epoch(epoch).await.map_err(|error| {
-            format!("{STALE_EPOCH}: cannot persist welcome epoch {epoch}: {error}")
+            format!("{EPOCH_PERSIST}: cannot persist welcome epoch {epoch}: {error}")
         })
     }
 
@@ -364,7 +369,7 @@ impl Executor {
             // forget it, so the command is refused instead.
             return failure(
                 id,
-                STALE_EPOCH,
+                EPOCH_PERSIST,
                 format!("cannot persist command epoch {}: {error}", command.epoch),
             );
         }

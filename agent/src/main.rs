@@ -47,7 +47,7 @@ use spark_pulse_agent::{enroll, executor, identity, session};
 )]
 struct Args {
     /// The control plane's session listener (mTLS).
-    #[arg(long, value_name = "HOST:PORT")]
+    #[arg(long, value_name = "HOST:PORT", default_value = "")]
     control: String,
 
     /// The control plane's enrolment listener; required to enrol.
@@ -83,6 +83,12 @@ struct Args {
     /// Destroy any existing identity and enrol again (Remove, then join).
     #[arg(long)]
     rotate: bool,
+
+    /// Forget the highest control-plane epoch this node has seen, leaving the
+    /// identity alone, and exit. The recovery when a control plane was
+    /// restored from an older state and the node refuses it.
+    #[arg(long)]
+    reset_epoch: bool,
 
     /// Enrol, write the identity out, and exit without running. What an
     /// installer does: the token is spent while the installer is still
@@ -153,6 +159,14 @@ async fn run(args: Args) -> Result<()> {
         .dir
         .clone()
         .unwrap_or_else(identity::default_identity_dir);
+    if args.reset_epoch {
+        identity::clear_epoch(&directory).context("removing the epoch file")?;
+        println!("epoch reset in {}", directory.display());
+        return Ok(());
+    }
+    if args.control.is_empty() && !args.enroll_only {
+        bail!("--control is required to run the agent");
+    }
     let token = read_token(&args)?;
 
     if args.rotate {
@@ -164,6 +178,14 @@ async fn run(args: Args) -> Result<()> {
             );
         }
         identity::AgentIdentity::destroy(&directory)?;
+        // `destroy` only logs a failure to clear the epoch; here it is said
+        // out loud, and without a token nothing else will enrol over it.
+        if let Err(error) = identity::clear_epoch(&directory) {
+            tracing::error!("--rotate could not remove the epoch file: {error:#}");
+            if token.is_empty() {
+                bail!("--rotate could not remove the epoch file: {error:#}");
+            }
+        }
     }
 
     let existing = identity::AgentIdentity::load(&directory)?;

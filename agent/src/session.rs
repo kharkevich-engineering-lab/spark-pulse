@@ -45,6 +45,31 @@ pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 const RECONNECT_MIN: Duration = Duration::from_secs(1);
 const RECONNECT_MAX: Duration = Duration::from_secs(15);
 
+/// This control plane is older than one the node has already obeyed: the
+/// node's Welcome check refused it, or the control plane refused the node's
+/// `known_epoch`. Retrying faster than the slowest backoff cannot help.
+#[derive(Debug)]
+pub struct EpochRefused(pub String);
+
+impl std::fmt::Display for EpochRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for EpochRefused {}
+
+/// A refusal from the control plane, typed when it is about the epoch.
+fn refusal(status: &tonic::Status) -> anyhow::Error {
+    if status.code() == tonic::Code::FailedPrecondition && status.message().contains("epoch") {
+        return EpochRefused(status.message().to_string()).into();
+    }
+    anyhow::anyhow!(
+        "the control plane refused the session: {}",
+        status.message()
+    )
+}
+
 /// Outbound queue depth. Deep enough that a burst of pull-progress events
 /// never blocks the executor, shallow enough that a stalled stream is noticed
 /// rather than buffered indefinitely.
@@ -134,6 +159,11 @@ impl Agent {
                 }
                 Err(error) => {
                     tracing::warn!(target = %self.target, "session ended: {error:#}");
+                    if error.downcast_ref::<EpochRefused>().is_some() {
+                        // Not a flapping network: a superseded or restored
+                        // control plane. Hold the slowest backoff.
+                        delay = RECONNECT_MAX;
+                    }
                 }
             }
             if *stop.borrow() {
@@ -217,12 +247,7 @@ impl Agent {
         let mut inbound = client
             .session(ReceiverStream::new(rx))
             .await
-            .map_err(|status| {
-                anyhow::anyhow!(
-                    "the control plane refused the session: {}",
-                    status.message()
-                )
-            })?
+            .map_err(|status| refusal(&status))?
             .into_inner();
 
         let beat = tokio::spawn(heartbeat_loop(
@@ -255,7 +280,17 @@ impl Agent {
                 message = inbound.message() => message,
                 _ = stop.changed() => return Ok(()),
             };
-            let Some(message) = message.context("reading from the control plane")? else {
+            let message = match message {
+                Ok(message) => message,
+                Err(status) if status.code() == tonic::Code::FailedPrecondition => {
+                    return Err(refusal(&status))
+                }
+                Err(status) => {
+                    return Err(anyhow::Error::new(status))
+                        .context("reading from the control plane")
+                }
+            };
+            let Some(message) = message else {
                 return Ok(()); // Clean end of stream.
             };
             match message.body {
@@ -270,6 +305,9 @@ impl Agent {
                             welcome.epoch,
                             stored
                         );
+                        if reason.starts_with(crate::executor::STALE_EPOCH) {
+                            return Err(EpochRefused(reason).into());
+                        }
                         anyhow::bail!(reason);
                     }
                     tracing::info!(

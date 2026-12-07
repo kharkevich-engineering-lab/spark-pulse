@@ -58,6 +58,10 @@ pub async fn enroll(request: Enrolment<'_>) -> Result<AgentIdentity> {
         }
     }
 
+    // A new identity is a new history: no epoch seen yet. Cleared before the
+    // token is spent, so a failure here cannot cost an enrolment.
+    identity::clear_epoch(request.directory).context("clearing the old epoch")?;
+
     let pair = identity::build_csr(identity::CSR_COMMON_NAME)?;
     tracing::debug!(target = %request.target, "dialling the enrolment listener");
     let tls =
@@ -139,10 +143,6 @@ pub async fn enroll(request: Enrolment<'_>) -> Result<AgentIdentity> {
         certificate_pem: issued.certificate_pem,
         trust_bundle_pem: issued.trust_bundle_pem,
     };
-    // A new identity is a new history: no epoch seen yet. Cleared before the
-    // identity lands, so a failure leaves a node that is not enrolled rather
-    // than one enrolled with another identity's mark.
-    crate::identity::clear_epoch(request.directory).context("clearing the old epoch")?;
     identity.save().context("writing the identity out")?;
     Ok(identity)
 }

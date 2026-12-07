@@ -1007,9 +1007,10 @@ async def test_the_fencing_epoch_survives_an_agent_restart(
 ):
     """The high-water mark is on disk, so a restart does not forget it.
 
-    Run once against the hub's epoch, then restart against a hub that claims an
-    older one: the agent must refuse that Welcome and keep the mark, and must
-    refuse an older command once the real control plane is back.
+    Restart against a hub whose epoch is older than the stored one: the hub
+    refuses the node before it attaches and the file is untouched. Against the
+    current hub the node returns, and older commands, epoch 0 included, are
+    refused. `--reset-epoch` then clears the mark and nothing else.
     """
     from spark_pulse.agent import agent_pb2 as pb
 
@@ -1021,46 +1022,42 @@ async def test_the_fencing_epoch_survives_an_agent_restart(
             break
         await asyncio.sleep(0.05)
     assert not agent_server.hub.is_connected(agent.node_id)
-    assert (tmp_path / "identity" / "epoch").read_text().strip() == str(epoch)
+    epoch_file = tmp_path / "identity" / "epoch"
+    assert epoch_file.read_text().strip() == str(epoch)
 
-    async def run_agent_process():
+    async def start_process():
+        # Output is discarded: nothing here reads it, and a full pipe would
+        # stall the agent.
         return await asyncio.create_subprocess_exec(
             str(rust_agent),
             "--control",
             agent_server.session_target(),
             "--dir",
             str(tmp_path / "identity"),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
         )
 
-    # A superseded control plane: its Welcome is older than what the node holds.
+    # A superseded control plane: the node knows a newer epoch than it has.
     agent_server.hub.epoch = epoch - 1
-    process = await run_agent_process()
+    process = await start_process()
     try:
-        # The refusal is on the agent's stderr, not inferred from a pause.
-        seen = b""
-        for _ in range(200):  # 10s
-            chunk = await asyncio.wait_for(process.stdout.read(4096), timeout=10)
-            seen += chunk
-            if b"older than stored" in seen or not chunk:
-                break
-        assert f"welcome epoch {epoch - 1} older than stored {epoch}".encode() in seen
-        for _ in range(200):
-            if not agent_server.hub.is_connected(agent.node_id):
+        for _ in range(200):  # the hub records the refusal when it makes it
+            if agent.node_id in agent_server.hub.epoch_refusals:
                 break
             await asyncio.sleep(0.05)
+        assert agent.node_id in agent_server.hub.epoch_refusals
         assert not agent_server.hub.is_connected(agent.node_id)
+        assert epoch_file.read_text().strip() == str(epoch)
     finally:
         process.terminate()
-        await process.communicate()
-    assert (tmp_path / "identity" / "epoch").read_text().strip() == str(epoch)
+        await process.wait()
 
     # The current control plane is welcome again, and an older command is not.
     agent_server.hub.epoch = epoch
-    process = await run_agent_process()
+    process = await start_process()
     try:
-        for _ in range(200):
+        for _ in range(400):
             if agent_server.hub.is_connected(agent.node_id):
                 break
             await asyncio.sleep(0.05)
@@ -1078,4 +1075,40 @@ async def test_the_fencing_epoch_survives_an_agent_restart(
             assert result.failure.type == "StaleEpochError"
     finally:
         process.terminate()
-        await process.communicate()
+        await process.wait()
+
+
+async def test_reset_epoch_clears_the_mark_and_keeps_the_identity(
+    rust_agent, agent_server, tmp_path
+):
+    enrolled = await enroll_with_rust(rust_agent, agent_server, tmp_path)
+    assert enrolled.returncode == 0, enrolled.stderr
+    directory = tmp_path / "identity"
+    (directory / "epoch").write_text("7")
+    before = (directory / "identity.json").read_bytes()
+
+    result = await run_agent(rust_agent, "--reset-epoch", "--dir", str(directory))
+
+    assert result.returncode == 0, result.stderr
+    assert not (directory / "epoch").exists()
+    assert (directory / "identity.json").read_bytes() == before
+
+
+async def test_a_damaged_epoch_file_stops_the_agent_and_names_the_remedy(
+    rust_agent, agent_server, tmp_path
+):
+    enrolled = await enroll_with_rust(rust_agent, agent_server, tmp_path)
+    assert enrolled.returncode == 0, enrolled.stderr
+    directory = tmp_path / "identity"
+    (directory / "epoch").write_text("garbage")
+
+    result = await run_agent(
+        rust_agent,
+        "--control",
+        agent_server.session_target(),
+        "--dir",
+        str(directory),
+    )
+
+    assert result.returncode != 0
+    assert "--reset-epoch" in result.stderr

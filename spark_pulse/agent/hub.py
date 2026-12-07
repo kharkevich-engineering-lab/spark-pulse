@@ -227,6 +227,9 @@ class AgentHub:
         #: that has been replaced cannot act even if it is still in flight.
         self.epoch = epoch
         self.default_timeout = default_timeout
+        #: Nodes this process has refused for knowing a higher epoch than ours,
+        #: so the warning is logged once per node and not per redial.
+        self.epoch_refusals: set[str] = set()
         self._connections: dict[str, AgentConnection] = {}
         self._listeners: list[Callable[[str, bool], None]] = []
 

@@ -193,8 +193,8 @@ pub fn load_epoch(directory: &Path) -> Result<u64> {
         Err(e) => {
             return Err(e).with_context(|| {
                 format!(
-                    "reading {}; fix its permissions, or delete it (or run with \
-                     --rotate) to accept that this node has seen no epoch",
+                    "reading {}; fix its permissions, or run `spark-pulse-agent --reset-epoch` \
+                     (or delete it) to accept that this node has seen no epoch",
                     path.display()
                 )
             })
@@ -202,8 +202,8 @@ pub fn load_epoch(directory: &Path) -> Result<u64> {
     };
     text.trim().parse().with_context(|| {
         format!(
-            "{} does not hold an epoch number; delete it (or run with --rotate) \
-             to accept that this node has seen no epoch",
+            "{} does not hold an epoch number; run `spark-pulse-agent --reset-epoch` \
+             (or delete it) to accept that this node has seen no epoch",
             path.display()
         )
     })
@@ -212,15 +212,36 @@ pub fn load_epoch(directory: &Path) -> Result<u64> {
 /// Record the high-water mark: staged 0600, made durable, renamed into place.
 pub fn store_epoch(directory: &Path, epoch: u64) -> Result<()> {
     fs::create_dir_all(directory)?;
-    let staging = directory.join(format!("{EPOCH_FILE}.tmp"));
-    write_private(&staging, epoch.to_string().as_bytes())?;
-    fs::rename(&staging, directory.join(EPOCH_FILE)).context("replacing the epoch file")?;
+    // A name of its own, so two agent processes overlapping during a
+    // self-update cannot write or rename each other's staging file.
+    let staging = directory.join(format!(
+        "{EPOCH_FILE}.tmp.{}.{:08x}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
+    let written = write_private(&staging, epoch.to_string().as_bytes()).and_then(|()| {
+        fs::rename(&staging, directory.join(EPOCH_FILE)).context("replacing the epoch file")
+    });
+    if written.is_err() {
+        let _ = fs::remove_file(&staging);
+    }
+    written?;
     sync_dir(directory)
 }
 
 /// Forget the high-water mark: a new identity starts it again.
 pub fn clear_epoch(directory: &Path) -> Result<()> {
-    for name in [EPOCH_FILE.to_string(), format!("{EPOCH_FILE}.tmp")] {
+    let mut names = vec![EPOCH_FILE.to_string()];
+    if let Ok(entries) = fs::read_dir(directory) {
+        let prefix = format!("{EPOCH_FILE}.tmp.");
+        names.extend(
+            entries
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with(&prefix)),
+        );
+    }
+    for name in names {
         match fs::remove_file(directory.join(&name)) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

@@ -214,6 +214,22 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
                 f"certificate is for {certified}, Hello claims {hello.node_id}",
             )
             return
+        if hello.known_epoch > self.hub.epoch:
+            # The node has already obeyed a newer control plane than this one:
+            # this one was superseded, or restored from an older state. Refuse
+            # before anything attaches, so there is no flapping and nothing is
+            # queued for a node that would refuse it all.
+            message = (
+                f"this control plane's epoch {self.hub.epoch} is older than "
+                f"the node's {hello.known_epoch}; it was superseded or restored "
+                "from an older state; reset with `spark-pulse-agent "
+                "--reset-epoch` on the node"
+            )
+            if certified not in self.hub.epoch_refusals:
+                self.hub.epoch_refusals.add(certified)
+                logger.warning("refusing agent %s: %s", certified, message)
+            await context.abort(grpc.StatusCode.FAILED_PRECONDITION, message)
+            return
         verdict = self.ledger.authorize(
             certified,
             public_key_fingerprint=ident.public_key_fingerprint(cert),
@@ -246,20 +262,6 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
             reader.cancel()
             self.hub.detach(connection)
             logger.info("agent %s disconnected", certified)
-            if connection.last_seen == connection.connected_at:
-                # The protocol has no goodbye message, so this is how a refusal
-                # by the agent shows up here: a session that said Hello and
-                # never spoke again. The agent's own log names the reason; one
-                # known cause is a Welcome epoch older than the highest the
-                # node has stored.
-                logger.warning(
-                    "agent %s ended its session before sending anything after "
-                    "Hello; if its log reports a stale welcome epoch, this "
-                    "control plane (epoch %s) is older than one it has served "
-                    "before",
-                    certified,
-                    self.hub.epoch,
-                )
 
     async def _drain(self, connection: AgentConnection):
         """Yield queued control messages until the stream closes."""
