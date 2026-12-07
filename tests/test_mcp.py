@@ -273,7 +273,13 @@ class TestDiscover:
         assert result["resultType"] == "complete"
         assert result["supportedVersions"][0] == MODERN
         assert "2025-11-25" in result["supportedVersions"]
-        assert result["capabilities"] == {"tools": {"listChanged": False}}
+        assert result["capabilities"] == {
+            "tools": {"listChanged": False},
+            "resources": {"subscribe": True, "listChanged": False},
+            "prompts": {"listChanged": False},
+            "completions": {},
+            "extensions": {"io.modelcontextprotocol/tasks": {}},
+        }
         assert result["instructions"]
         assert result["ttlMs"] >= 0 and result["cacheScope"] == "public"
         info = result["_meta"]["io.modelcontextprotocol/serverInfo"]
@@ -309,10 +315,10 @@ class TestModernLists:
             ("prompts/list", "prompts"),
         ],
     )
-    def test_resources_and_prompts_are_empty(self, client, method, key):
+    def test_resources_and_prompts_are_listed_and_cacheable(self, client, method, key):
         result = modern(client, method).json()["result"]
-        assert result[key] == []
-        assert result["ttlMs"] >= 0
+        assert result[key]
+        assert result["ttlMs"] >= 0 and result["cacheScope"] == "public"
 
 
 class TestModernValidation:
@@ -457,7 +463,7 @@ class TestModernToolCalls:
     def test_a_plain_text_answer_is_returned_as_text(self, client, monkeypatch):
         import httpx
 
-        async def text_response(app, tool, args):
+        async def text_response(app, tool, args, principal=None):
             return httpx.Response(200, text="plain words")
 
         monkeypatch.setattr(mcp_http, "_rest", text_response)
@@ -466,7 +472,7 @@ class TestModernToolCalls:
         assert "structuredContent" not in result
 
     def test_an_app_that_raises_is_a_tool_error(self, client, monkeypatch):
-        async def boom(app, tool, args):
+        async def boom(app, tool, args, principal=None):
             raise RuntimeError("kaboom")
 
         monkeypatch.setattr(mcp_http, "_rest", boom)
@@ -483,7 +489,7 @@ class TestModernToolCalls:
 
         finished = asyncio.Event()
 
-        async def slow(app, tool, args):
+        async def slow(app, tool, args, principal=None):
             await asyncio.sleep(0.05)
             finished.set()
             return httpx.Response(200, json={"done": True})
@@ -527,7 +533,14 @@ class TestLegacy:
         result = response.json()["result"]
         assert result["protocolVersion"] == version
         assert result["serverInfo"]["name"] == "spark-pulse"
-        assert result["capabilities"] == {"tools": {"listChanged": False}}
+        # Subscriptions come through subscriptions/listen, which 2025 has not;
+        # the Tasks extension is 2026's.
+        assert result["capabilities"] == {
+            "tools": {"listChanged": False},
+            "resources": {"subscribe": False, "listChanged": False},
+            "prompts": {"listChanged": False},
+            "completions": {},
+        }
         assert "mcp-session-id" not in response.headers
 
     def test_initialize_offers_the_newest_legacy_version_otherwise(self, client):
@@ -673,26 +686,34 @@ class TestTransport:
 
 @pytest.fixture
 def guarded(monkeypatch):
-    """Auth on (flipped after the app is built, which skips the start-up OIDC
-    completeness check) and an MCP token configured. The environment variable,
-    not settings: it wins over settings, and another module leaves it set."""
-    monkeypatch.setitem(config._data, "mcp_api_token", "s3cret")
+    """Auth on, flipped after the app is built (which skips the start-up OIDC
+    completeness check). The environment variable, not settings: it wins over
+    settings, and another module leaves it set."""
     with TestClient(create_app()) as test_client:
         monkeypatch.setenv("SPARK_PULSE_AUTH_ENABLED", "true")
         yield test_client
 
 
+def oauth_token(resource: str = "http://testserver/mcp", sub: str = "op-1") -> str:
+    from spark_pulse import oauth_store
+
+    return oauth_store.issue_tokens(
+        client_id="sp-test",
+        scope="mcp",
+        resource=resource,
+        user={"sub": sub, "email": f"{sub}@example.test"},
+    )["access_token"]
+
+
 class TestAuth:
-    def test_the_token_gets_past_auth_and_the_tools_work(self, guarded):
-        """With auth on, the middleware wanted a cookie before the endpoint
-        looked at the token, and each tool's inner REST call went out with no
-        credential the API accepted — so nothing worked at all."""
+    def test_an_oauth_token_gets_past_auth_and_the_tools_work(self, guarded):
+        """The inner REST call carries the internal token, never the caller's."""
         response = modern(
             guarded,
             "tools/call",
             {"name": "list_deployments", "arguments": {}},
             name="list_deployments",
-            headers={"Authorization": "Bearer s3cret"},
+            headers={"Authorization": f"Bearer {oauth_token()}"},
         )
         assert response.status_code == 200
         assert response.json()["result"]["isError"] is False
@@ -702,18 +723,34 @@ class TestAuth:
             guarded, "tools/list", headers={"Authorization": "Bearer wrong"}
         )
         assert response.status_code == 401
-        assert response.headers["www-authenticate"].startswith("Bearer")
+        assert 'error="invalid_token"' in response.headers["www-authenticate"]
 
-    def test_without_a_token_configured_the_session_governs(self, monkeypatch):
-        with TestClient(create_app()) as test_client:
-            monkeypatch.setenv("SPARK_PULSE_AUTH_ENABLED", "true")
-            response = modern(test_client, "tools/list")
+    def test_a_token_for_another_resource_is_refused(self, guarded):
+        token = oauth_token("https://elsewhere.example/mcp")
+        response = modern(
+            guarded, "tools/list", headers={"Authorization": f"Bearer {token}"}
+        )
         assert response.status_code == 401
-        assert response.headers["www-authenticate"].startswith("Bearer")
+
+    def test_no_credential_is_401_naming_the_metadata(self, guarded):
+        response = modern(guarded, "tools/list")
+        assert response.status_code == 401
+        assert "resource_metadata=" in response.headers["www-authenticate"]
+
+    def test_the_session_cookie_does_not_open_mcp(self, guarded):
+        """OAuth only: the UI reads the catalogue from /api/mcp/tools."""
+        import time
+
+        from spark_pulse import sessions
+
+        guarded.cookies.set(
+            "token", sessions.create(expires_at=time.time() + 60, user={"sub": "x"})
+        )
+        assert modern(guarded, "tools/list").status_code == 401
 
     def test_the_token_opens_only_the_mcp_endpoint(self, guarded):
         response = guarded.get(
-            "/api/deployments", headers={"Authorization": "Bearer s3cret"}
+            "/api/deployments", headers={"Authorization": f"Bearer {oauth_token()}"}
         )
         assert response.status_code == 401
 
@@ -725,7 +762,29 @@ class TestAuth:
         assert refused.status_code == 401
         assert allowed.status_code == 200
 
-    def test_helpers_without_headers(self):
+    def test_a_principal_header_counts_only_beside_the_internal_token(self, guarded):
+        forged = guarded.get(
+            "/api/deployments",
+            headers={mcp_auth.PRINCIPAL_HEADER: '{"sub": "admin"}'},
+        )
+        assert forged.status_code == 401
+
+    def test_helpers(self):
         assert mcp_auth.is_internal(None) is False
-        assert mcp_auth.bearer_matches(None) is False
+        assert mcp_auth.internal_principal(None) == mcp_auth.MCP_PRINCIPAL
+        headers = mcp_auth.internal_headers({"sub": "op-1"})
+        assert mcp_auth.internal_principal(headers) == {"sub": "op-1"}
+        broken = {mcp_auth.PRINCIPAL_HEADER: "not json"}
+        assert mcp_auth.internal_principal(broken) == mcp_auth.MCP_PRINCIPAL
+        assert mcp_auth.subject(None) == "anonymous"
+        assert mcp_auth.subject({"sub": "op-1"}) == "op-1"
         assert mcp_auth.mcp_path() == "/" + config.mcp_path.strip("/")
+
+
+class TestCatalogueForTheUi:
+    def test_the_settings_page_reads_the_same_definitions(self, client):
+        listed = client.get("/api/mcp/tools").json()["tools"]
+        assert listed == [tool.definition() for tool in TOOLS]
+
+    def test_it_is_the_session_that_opens_it_not_a_bearer(self, guarded):
+        assert guarded.get("/api/mcp/tools").status_code == 401

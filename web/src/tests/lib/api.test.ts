@@ -195,6 +195,7 @@ const CASES: Case[] = [
   },
 
   // ── MCP clients ───────────────────────────────────────────────────────────
+  { name: "fetchMcpTools", call: () => api.fetchMcpTools(), path: "/api/mcp/tools", method: "GET" },
   { name: "fetchMcpGrants", call: () => api.fetchMcpGrants(), path: "/api/oauth/grants", method: "GET" },
   {
     name: "revokeMcpGrant escapes a metadata-document client id",

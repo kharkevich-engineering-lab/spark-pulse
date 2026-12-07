@@ -16,23 +16,23 @@
  * operator an endpoint that answers 404 and no way to find out why.
  *
  * Who may connect follows authentication. Off, `/mcp` is as open as the rest
- * of the API and the snippets carry no credential. On, an HTTP client signs
- * in through OAuth — it opens the browser, the operator signs in and approves
- * it — and appears under *Connected clients*, where it can be disconnected;
- * only the stdio bridge, which cannot open a browser, needs `mcp_api_token`.
+ * of the API and the snippets carry no credential. On, every client signs in
+ * through OAuth — an HTTP client and the stdio bridge alike open the browser,
+ * the operator signs in and approves it — and appears under *Connected
+ * clients*, where it can be disconnected. There is no static token.
  *
- * The tool list is **asked of the server**, over the same `tools/list` call a
- * client makes. It used to be a nine-entry array in this file; the server has
+ * The tool list is **asked of the server** (`/api/mcp/tools`, the definitions
+ * `tools/list` answers). It used to be a nine-entry array in this file; the server has
  * offered more than twice that for a while, so the page was quietly
  * documenting a subset and nothing could notice. A list that cannot go stale
  * is the only kind worth showing next to "how to connect".
  */
 
-import { useCallback, useState } from "react";
-import { Check, ChevronDown, Copy, Globe, Key, Lock, Plug } from "lucide-react";
+import { useState } from "react";
+import { Check, ChevronDown, Copy, Globe, Lock, Plug } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { useQuery } from "@/hooks/useQuery";
-import { fetchMcpGrants, revokeMcpGrant, type McpGrant } from "@/lib/api";
+import { fetchMcpGrants, fetchMcpTools, revokeMcpGrant, type McpGrant } from "@/lib/api";
 import { Button, Code, EmptyState, ErrorLine, Spinner } from "@/ui";
 import SettingsSection from "@/components/SettingsSection";
 
@@ -43,56 +43,6 @@ const VITE_DEV_PORTS = new Set(["3000", "5173"]);
 
 /** The protocol revision this page speaks, and the newest the server does. */
 export const MCP_PROTOCOL_VERSION = "2026-07-28";
-
-/** One tool, as `tools/list` reports it. */
-export interface McpTool {
-  name: string;
-  title?: string;
-  description?: string;
-  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
-}
-
-/** Ask the MCP endpoint for its own tool list.
- *
- * Not through `lib/api.ts`: that wrapper prefixes `/api` and this is the
- * JSON-RPC endpoint mounted beside it. `origin` is the *backend's* — the same
- * one the snippets carry — so this works from the dev server too, which the
- * default CORS list already allows. It is a 2026-07-28 request: the version
- * and capabilities in `_meta`, mirrored into the headers the server checks —
- * exactly what a modern client sends.
- */
-export async function fetchMcpTools(origin: string, signal?: AbortSignal): Promise<McpTool[]> {
-  const res = await fetch(`${origin}/mcp`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json, text/event-stream",
-      "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
-      "Mcp-Method": "tools/list",
-    },
-    credentials: "include",
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/list",
-      params: {
-        _meta: {
-          "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
-          "io.modelcontextprotocol/clientCapabilities": {},
-          "io.modelcontextprotocol/clientInfo": { name: "spark-pulse-ui", version: "1" },
-        },
-      },
-    }),
-    signal,
-  });
-  if (!res.ok) throw new Error(`MCP ${res.status}`);
-  const body = (await res.json()) as {
-    result?: { tools?: McpTool[] };
-    error?: { message?: string };
-  };
-  if (body.error) throw new Error(body.error.message ?? "MCP error");
-  return body.result?.tools ?? [];
-}
 
 function CodeBlock({ code, label }: { code: string; label: string }) {
   const { t } = useI18n();
@@ -246,15 +196,7 @@ export default function SettingsMcp({ enabled, authEnabled = false, port }: Sett
     ? `${browserUrl?.protocol ?? "http:"}//${browserUrl?.hostname ?? "127.0.0.1"}:${port}`
     : (browserUrl?.origin ?? `http://127.0.0.1:${port}`);
   const endpoint = `${backendOrigin}/mcp`;
-  // curl cannot sign in through a browser, so with auth on it carries the
-  // static token, as the stdio bridge does.
-  const bearer = authEnabled ? `\n  -H "Authorization: Bearer YOUR_TOKEN" \\` : "";
-
-  const loadTools = useCallback(
-    (signal?: AbortSignal) => fetchMcpTools(backendOrigin, signal),
-    [backendOrigin],
-  );
-  const { data: tools, loading: toolsLoading, error: toolsError } = useQuery(loadTools);
+  const { data: tools, loading: toolsLoading, error: toolsError } = useQuery(fetchMcpTools);
 
   return (
     <div>
@@ -291,11 +233,6 @@ export default function SettingsMcp({ enabled, authEnabled = false, port }: Sett
               icon={Lock}
               label={t("mcp.security")}
               value={authEnabled ? t("mcp.securityOAuth") : t("mcp.securityOpen")}
-            />
-            <Row
-              icon={Key}
-              label={t("mcp.apiToken")}
-              value={authEnabled ? t("settingsPage.apiTokenValue") : t("mcp.apiTokenNotNeeded")}
             />
           </div>
         ) : (
@@ -392,7 +329,7 @@ export default function SettingsMcp({ enabled, authEnabled = false, port }: Sett
             <SetupSection title={t("mcp.stdio")}>
               <p className="text-[13px] text-muted">
                 {t("mcp.stdioBody")} <Code>claude_desktop_config.json</Code>
-                {authEnabled && <> {t("mcp.stdioToken")}</>}
+                {authEnabled && <> {t("mcp.stdioSignIn")}</>}
               </p>
               <CodeBlock
                 label="claude_desktop_config.json"
@@ -402,9 +339,7 @@ export default function SettingsMcp({ enabled, authEnabled = false, port }: Sett
       "command": "spark-pulse",
       "args": ["mcp"],
       "env": {
-        "SPARK_PULSE_URL": "${backendOrigin}"${
-          authEnabled ? `,\n        "SPARK_PULSE_MCP_TOKEN": "YOUR_TOKEN"` : ""
-        }
+        "SPARK_PULSE_URL": "${backendOrigin}"
       }
     }
   }
@@ -412,27 +347,30 @@ export default function SettingsMcp({ enabled, authEnabled = false, port }: Sett
               />
             </SetupSection>
 
-            <SetupSection title={t("mcp.curl")}>
-              <CodeBlock
-                label={t("settingsPage.discoverLabel")}
-                code={`curl -X POST ${endpoint} \\
+            {/* curl cannot sign in, so it is offered only while nothing is asked. */}
+            {!authEnabled && (
+              <SetupSection title={t("mcp.curl")}>
+                <CodeBlock
+                  label={t("settingsPage.discoverLabel")}
+                  code={`curl -X POST ${endpoint} \\
   -H "Content-Type: application/json" \\
   -H "Accept: application/json, text/event-stream" \\
   -H "MCP-Protocol-Version: ${MCP_PROTOCOL_VERSION}" \\
-  -H "Mcp-Method: server/discover" \\${bearer}
+  -H "Mcp-Method: server/discover" \\
   -d '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"${MCP_PROTOCOL_VERSION}","io.modelcontextprotocol/clientCapabilities":{}}}}'`}
-              />
-              <CodeBlock
-                label={t("settingsPage.callToolLabel")}
-                code={`curl -X POST ${endpoint} \\
+                />
+                <CodeBlock
+                  label={t("settingsPage.callToolLabel")}
+                  code={`curl -X POST ${endpoint} \\
   -H "Content-Type: application/json" \\
   -H "Accept: application/json, text/event-stream" \\
   -H "MCP-Protocol-Version: ${MCP_PROTOCOL_VERSION}" \\
   -H "Mcp-Method: tools/call" \\
-  -H "Mcp-Name: get_memory" \\${bearer}
+  -H "Mcp-Name: get_memory" \\
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_memory","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"${MCP_PROTOCOL_VERSION}","io.modelcontextprotocol/clientCapabilities":{}}}}'`}
-              />
-            </SetupSection>
+                />
+              </SetupSection>
+            )}
           </div>
         </SettingsSection>
       )}

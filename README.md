@@ -66,7 +66,7 @@ Common runtime commands:
 
 ```bash
 # Serve MCP on stdio for assistants, bridged to a control plane
-spark-pulse mcp --url http://spark-01:8100 --token "$TOKEN"
+spark-pulse mcp --url http://spark-01:8100
 
 # Install and manage the app as a systemd service
 spark-pulse install
@@ -101,7 +101,6 @@ The full table lives in the [configuration reference](https://kharkevich-enginee
 | `cors_allowed_origins` | list | `[]` | Browser origins allowed to call this API. Never `*`. |
 | `mcp_enabled` | bool | `true` | Enable the MCP endpoint. |
 | `mcp_path` | string | `/mcp` | Where it is mounted. |
-| `mcp_api_token` | string | *(empty)* | With sign-in on, a bearer token `/mcp` also accepts, for clients that cannot sign in through OAuth. |
 | `auth_enabled` | bool | `false` | Enable OIDC authentication. |
 | `oidc_provider_url` | string | *(empty)* | OIDC provider URL. |
 | `oidc_client_id` | string | *(empty)* | OIDC client ID. |
@@ -117,7 +116,6 @@ The following environment variables override their corresponding config keys:
 | `SPARK_PULSE_DATABASE_URL` | `database_url` | Override the database URL. |
 | `SPARK_PULSE_AUTH_ENABLED` | `auth_enabled` | Turn OIDC on or off. |
 | `SPARK_PULSE_MCP_ENABLED` | `mcp_enabled` | Turn the MCP endpoint on or off. |
-| `SPARK_PULSE_MCP_API_TOKEN` | `mcp_api_token` | The static bearer token for `/mcp` (sign-in on). |
 | `SIMULATION_MODE` | — | Run everything against a simulated cluster: no Docker, no GPU. |
 
 ### File Locations

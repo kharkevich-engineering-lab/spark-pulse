@@ -6,7 +6,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from spark_pulse.agent import runtime as agent_runtime
 from spark_pulse.config import config, assert_safe_startup
@@ -44,7 +44,9 @@ from spark_pulse.tools.oci_registry import (
     stop_background_updater,
 )
 from spark_pulse.version import get_version
-from spark_pulse.mcp_http import handle_http, MCP_PATH
+from spark_pulse.mcp_http import MCP_PATH, handle_http, sse_event
+from spark_pulse.mcp_http import Stream as McpStream
+from spark_pulse.mcp_tools import TOOLS as MCP_TOOLS
 
 
 def agent_state_dir() -> Path:
@@ -384,20 +386,40 @@ def create_app() -> FastAPI:
     def version():
         return {"version": get_version()}
 
+    # The MCP catalogue for the Settings page. /mcp itself takes only an OAuth
+    # token while sign-in is on, so the page — signed in with its cookie —
+    # reads the same definitions here, whether or not MCP is mounted.
+    @app.get("/api/mcp/tools")
+    def mcp_tools_catalogue():
+        return {"tools": [tool.definition() for tool in MCP_TOOLS]}
+
     # MCP over Streamable HTTP (same port, inherits the auth middleware).
     if config.mcp_enabled:
 
         @app.post(f"/{MCP_PATH}", include_in_schema=False)
         async def mcp_endpoint(request: Request):
             # Who may call this is the auth middleware's decision: nobody is
-            # asked anything with auth off, and with it on an OAuth access
-            # token for this endpoint, the `mcp_api_token` or the session
-            # cookie gets here (see `auth.AuthMiddleware`).
+            # asked anything with auth off, and with it on only an OAuth
+            # access token issued for this endpoint gets here.
             status, payload = await handle_http(
-                await request.body(), request.headers, request.app
+                await request.body(),
+                request.headers,
+                request.app,
+                principal=getattr(request.state, "user", None),
             )
             if payload is None:
                 return Response(status_code=202)
+            if isinstance(payload, McpStream):
+
+                async def events():
+                    async for message in payload.messages():
+                        yield sse_event(message)
+
+                return StreamingResponse(
+                    events(),
+                    media_type="text/event-stream",
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                )
             return JSONResponse(payload, status_code=status)
 
         @app.api_route(

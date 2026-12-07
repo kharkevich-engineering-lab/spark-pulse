@@ -222,22 +222,17 @@ def start_service(use_user):
     default=None,
     help="The control plane, e.g. http://spark-01:8100 (default: this machine).",
 )
-@click.option(
-    "--token",
-    envvar="SPARK_PULSE_MCP_TOKEN",
-    default=None,
-    help="The control plane's mcp_api_token, when it has one.",
-)
-def mcp(url, token):
-    """Serve MCP on stdio, bridged to a control plane's /mcp endpoint."""
+def mcp(url):
+    """Serve MCP on stdio, bridged to a control plane's /mcp endpoint.
+
+    When the control plane has sign-in on, the bridge signs in with OAuth the
+    first time: it opens your browser, you approve it, and it keeps the
+    tokens (refreshed as they expire) in ~/.config/spark-pulse.
+    """
     from spark_pulse.config import config
     from spark_pulse.mcp_server import main as mcp_main
 
-    if not url:
-        # This machine: its own settings already say the port and the token.
-        url = f"http://127.0.0.1:{config.webui_port}"
-        token = token or config.mcp_api_token or None
-    mcp_main(url, token)
+    mcp_main(url or f"http://127.0.0.1:{config.webui_port}")
 
 
 def load_env(env_file: str):

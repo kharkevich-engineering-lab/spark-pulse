@@ -163,6 +163,17 @@ export async function deleteSecret(key: string): Promise<void> { await json(`/se
 
 // ── MCP clients (OAuth grants) ───────────────────────────────────────────────
 
+/** One MCP tool, as `tools/list` reports it. */
+export interface McpTool {
+  name: string;
+  title?: string;
+  description?: string;
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+}
+/** The MCP catalogue — the same definitions `tools/list` answers. Read here,
+ *  with the session, because `/mcp` takes only an OAuth token while sign-in is
+ *  on. */
+export async function fetchMcpTools(signal?: AbortSignal): Promise<McpTool[]> { return (await json<{ tools?: McpTool[] }>("/mcp/tools", { signal })).tools ?? []; }
 export interface McpGrant { client_id: string; client_name: string; user: string; last_used: number; scope: string }
 export async function fetchMcpGrants(signal?: AbortSignal): Promise<{ enabled: boolean; grants: McpGrant[] }> { return json("/oauth/grants", { signal }); }
 export async function revokeMcpGrant(clientId: string): Promise<void> { await json(`/oauth/grants/${encodeURIComponent(clientId)}`, { method: "DELETE" }); }

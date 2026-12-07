@@ -22,7 +22,6 @@ model_sources:
     token_secret: hf_token
 mcp_enabled: true
 mcp_path: /mcp
-mcp_api_token: ""
 oidc_client_id: ""
 oidc_client_secret: ""
 oidc_provider_url: ""

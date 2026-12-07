@@ -44,7 +44,6 @@ def pkce() -> tuple[str, str]:
 def app_client(monkeypatch):
     """Auth on, flipped after the app is built (which skips the start-up OIDC
     completeness check), no static MCP token."""
-    monkeypatch.setitem(config._data, "mcp_api_token", "")
     oauth._pending.clear()
     with TestClient(create_app(), follow_redirects=False) as client:
         monkeypatch.setenv("SPARK_PULSE_AUTH_ENABLED", "true")
@@ -189,7 +188,6 @@ class TestDiscovery:
         assert resource["resource"] == "https://spark.example/mcp"
 
     def test_with_auth_off_none_of_it_exists_and_mcp_is_open(self, monkeypatch):
-        monkeypatch.setitem(config._data, "mcp_api_token", "ignored")
         with TestClient(create_app()) as client:
             assert (
                 client.get("/.well-known/oauth-authorization-server").status_code == 404
@@ -888,21 +886,14 @@ class TestMetadataDocuments:
 # ── The static token and the cookie still work beside OAuth ─────────────────
 
 
-class TestOtherCredentials:
-    def test_the_static_token_still_opens_mcp(self, app_client, monkeypatch):
-        monkeypatch.setitem(config._data, "mcp_api_token", "s3cret")
-        assert mcp(app_client, "s3cret").status_code == 200
-
-    def test_the_browsers_cookie_opens_mcp(self, signed_in):
-        """Settings → MCP lists the tools from the browser."""
+class TestOnlyOAuth:
+    def test_the_browsers_cookie_does_not_open_mcp(self, signed_in):
+        """OAuth is the one way in; the UI reads the catalogue elsewhere."""
         response = signed_in.post("/mcp", json=TOOLS_LIST, headers=LEGACY)
-        assert response.status_code == 200
+        assert response.status_code == 401
 
-    def test_a_stale_cookie_is_401(self, app_client):
-        app_client.cookies.set("token", "gone")
-        assert (
-            app_client.post("/mcp", json=TOOLS_LIST, headers=LEGACY).status_code == 401
-        )
+    def test_nothing_static_opens_mcp(self, app_client):
+        assert mcp(app_client, "s3cret").status_code == 401
 
 
 class TestPkce:

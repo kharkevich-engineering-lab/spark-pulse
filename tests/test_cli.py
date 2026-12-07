@@ -273,29 +273,23 @@ def _fake_bridge(monkeypatch):
     return fake
 
 
-def test_mcp_bridges_to_this_machine_with_its_own_token(runner, monkeypatch):
+def test_mcp_bridges_to_this_machine(runner, monkeypatch):
     from spark_pulse.config import config
 
     fake = _fake_bridge(monkeypatch)
-    monkeypatch.setitem(config._data, "mcp_api_token", "local-token")
     monkeypatch.delenv("SPARK_PULSE_URL", raising=False)
-    monkeypatch.delenv("SPARK_PULSE_MCP_TOKEN", raising=False)
     result = runner.invoke(main, ["mcp"])
     assert result.exit_code == 0
-    fake.main.assert_called_once_with(
-        f"http://127.0.0.1:{config.webui_port}", "local-token"
-    )
+    fake.main.assert_called_once_with(f"http://127.0.0.1:{config.webui_port}")
 
 
 def test_mcp_bridges_to_a_remote_control_plane(runner, monkeypatch):
     fake = _fake_bridge(monkeypatch)
     result = runner.invoke(
-        main,
-        ["mcp"],
-        env={"SPARK_PULSE_URL": "http://spark-01:8100", "SPARK_PULSE_MCP_TOKEN": "t"},
+        main, ["mcp"], env={"SPARK_PULSE_URL": "http://spark-01:8100"}
     )
     assert result.exit_code == 0
-    fake.main.assert_called_once_with("http://spark-01:8100", "t")
+    fake.main.assert_called_once_with("http://spark-01:8100")
 
 
 # ── recipes validate (the empty-target case) ─────────────────────────────────

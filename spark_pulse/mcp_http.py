@@ -32,11 +32,20 @@ import base64
 import binascii
 import json
 import logging
-from typing import Any, Mapping
+import time
+from dataclasses import dataclass, field
+from typing import Any, AsyncIterator, Awaitable, Callable, Mapping
 
 import httpx
 
-from spark_pulse import mcp_auth
+from spark_pulse import (
+    mcp_auth,
+    mcp_confirm,
+    mcp_listen,
+    mcp_prompts,
+    mcp_resources,
+    mcp_tasks,
+)
 from spark_pulse.config import config
 from spark_pulse.mcp_tools import TOOLS, TOOLS_BY_NAME, Tool, validate_arguments
 from spark_pulse.version import get_version
@@ -75,6 +84,7 @@ METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
 HEADER_MISMATCH = -32020
+MISSING_CLIENT_CAPABILITY = -32021
 UNSUPPORTED_PROTOCOL_VERSION = -32022
 
 #: The HTTP status the modern transport gives each error.
@@ -83,6 +93,7 @@ _MODERN_STATUS = {
     INVALID_REQUEST: 400,
     INVALID_PARAMS: 400,
     HEADER_MISMATCH: 400,
+    MISSING_CLIENT_CAPABILITY: 400,
     UNSUPPORTED_PROTOCOL_VERSION: 400,
     METHOD_NOT_FOUND: 404,
     INTERNAL_ERROR: 500,
@@ -113,12 +124,29 @@ def _unsupported(requested: Any) -> McpError:
 
 # ── What this server is ──────────────────────────────────────────────────────
 
-#: How long a client may treat the tool list as fresh. It changes with an
-#: upgrade and nothing else, and ``listChanged`` is false, so this is the
-#: only refresh signal a client gets.
+#: How long a client may treat a list as fresh. The tools, prompts and
+#: resources change with an upgrade and nothing else, and no ``listChanged``
+#: is offered, so this is the only refresh signal a client gets.
 TOOLS_TTL_MS = 300_000
 
-CAPABILITIES: dict[str, Any] = {"tools": {"listChanged": False}}
+
+def capabilities(*, modern: bool) -> dict[str, Any]:
+    """What this server offers, as each era can use it.
+
+    Resource subscriptions arrive through ``subscriptions/listen``, which only
+    the modern revision has (a 2025 client would send ``resources/subscribe``,
+    which is not served), and the Tasks extension is defined for 2026 alone.
+    """
+    caps: dict[str, Any] = {
+        "tools": {"listChanged": False},
+        "resources": {"subscribe": modern, "listChanged": False},
+        "prompts": {"listChanged": False},
+        "completions": {},
+    }
+    if modern:
+        caps["extensions"] = {mcp_tasks.EXTENSION: {}}
+    return caps
+
 
 INSTRUCTIONS = (
     "Spark Pulse runs inference engines on a cluster of NVIDIA DGX Spark nodes. "
@@ -131,12 +159,65 @@ INSTRUCTIONS = (
     "and model_download_status. Multi-node runs take node addresses from "
     "list_nodes, head first. stop_deployment stops a live run and removes a "
     "finished one. A refused call returns the REST API's own reason as the "
-    "tool error; read it before retrying."
+    "tool error; read it before retrying. The state is also readable as "
+    "spark-pulse:// resources, and the prompts cover deploying, diagnosing, "
+    "checking the cluster and benchmarking."
 )
 
 
 def server_info() -> dict[str, str]:
     return {"name": "spark-pulse", "title": "Spark Pulse", "version": get_version()}
+
+
+# ── One request ──────────────────────────────────────────────────────────────
+
+Emit = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+@dataclass
+class Call:
+    """What one request is: who sent it, under which revision, able to
+    receive what, and where its notifications go."""
+
+    app: Any
+    version: str
+    modern: bool
+    capabilities: dict[str, Any] = field(default_factory=dict)
+    principal: dict[str, Any] | None = None
+    progress_token: Any = None
+    #: Sends a notification on this request's stream; None without one.
+    emit: Emit | None = None
+    _progress: float = 0.0
+
+    @property
+    def subject(self) -> str:
+        return mcp_auth.subject(self.principal)
+
+    @property
+    def has_tasks(self) -> bool:
+        extensions = self.capabilities.get("extensions")
+        return (
+            self.modern
+            and isinstance(extensions, dict)
+            and isinstance(extensions.get(mcp_tasks.EXTENSION), dict)
+        )
+
+    async def progress(self, message: str, total: float | None = None) -> None:
+        """One progress notification, if the client asked for them. The
+        value only ever increases, as the spec requires."""
+        if self.emit is None or self.progress_token is None:
+            return
+        self._progress += 1
+        params: dict[str, Any] = {
+            "progressToken": self.progress_token,
+            "progress": self._progress,
+            "message": message,
+        }
+        if total is not None:
+            params["total"] = total
+        await self.emit(
+            {"jsonrpc": "2.0", "method": "notifications/progress", "params": params}
+        )
 
 
 # ── Tool calls ───────────────────────────────────────────────────────────────
@@ -145,14 +226,19 @@ def server_info() -> dict[str, str]:
 #: held so the event loop does not collect them half-done.
 _BACKGROUND: set[asyncio.Task] = set()
 
+#: Between two "still running" notes for a call that reports nothing else.
+HEARTBEAT_SECONDS = 5.0
 
-async def _rest(app: Any, tool: Tool, args: dict[str, Any]) -> httpx.Response:
+
+async def _rest(
+    app: Any, tool: Tool, args: dict[str, Any], principal: dict[str, Any] | None = None
+) -> httpx.Response:
     method, path, query, body = tool.request(args)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(
         transport=transport,
         base_url="http://spark-pulse.internal",
-        headers=mcp_auth.internal_headers(),
+        headers=mcp_auth.internal_headers(principal),
     ) as client:
         return await client.request(
             method,
@@ -180,24 +266,79 @@ def _tool_result(data: Any, *, is_error: bool, structured: bool) -> dict[str, An
     return result
 
 
-async def call_tool(app: Any, name: str, args: Any, *, version: str) -> dict[str, Any]:
-    """Run one tool. Raises :class:`McpError` only for an unknown tool.
+async def _read(call: Call, name: str, args: dict[str, Any]) -> tuple[int, Any]:
+    """A read-only tool, as the follower and the resources use it."""
+    response = await _rest(call.app, TOOLS_BY_NAME[name], args, call.principal)
+    return response.status_code, _decode(response)
+
+
+def _refusal(response: httpx.Response, data: Any) -> dict[str, Any]:
+    detail = data.get("detail", data) if isinstance(data, dict) else data
+    return {"status": response.status_code, "detail": detail}
+
+
+async def _start(call: Call, tool: Tool, args: dict[str, Any]) -> asyncio.Task:
+    return asyncio.ensure_future(_rest(call.app, tool, args, call.principal))
+
+
+async def _wait_with_heartbeat(
+    call: Call, name: str, task: asyncio.Task, budget: float
+) -> httpx.Response:
+    """Wait for the REST call (shielded), noting progress while it runs.
+    Raises ``asyncio.TimeoutError`` past ``budget``."""
+    started = time.monotonic()
+    deadline = started + budget
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise asyncio.TimeoutError
+        wait = min(remaining, HEARTBEAT_SECONDS) if call.emit else remaining
+        try:
+            return await asyncio.wait_for(asyncio.shield(task), wait)
+        except asyncio.CancelledError:
+            # The client closed the stream. That cancels the wait; the work
+            # finishes, held so it is not collected half-done.
+            _BACKGROUND.add(task)
+            task.add_done_callback(_BACKGROUND.discard)
+            raise
+        except asyncio.TimeoutError:
+            if time.monotonic() >= deadline:
+                raise
+            await call.progress(f"{name} running ({time.monotonic() - started:.0f}s)")
+
+
+async def call_tool(
+    app: Any,
+    name: str,
+    args: Any,
+    *,
+    version: str,
+    call: Call | None = None,
+    params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Run one tool. Raises :class:`McpError` only for an unknown tool or a
+    ``requestState`` that fails verification.
 
     Everything else — bad arguments, a refusal from the REST API, a call
     that outlives its timeout — is a *tool execution* error, returned with
     ``isError`` so the model reads the reason and can correct itself.
     """
+    if call is None:
+        call = Call(app=app, version=version, modern=version in MODERN_VERSIONS)
+    params = params or {}
     tool = TOOLS_BY_NAME.get(name)
     if tool is None:
         raise McpError(INVALID_PARAMS, f"Unknown tool: {name}")
     args = {} if args is None else args
     # Modern results may carry any JSON value as structured content; the
     # revisions that introduced it allowed only an object.
-    modern = version in MODERN_VERSIONS
     structured_ok = version >= _STRUCTURED_SINCE
 
     def structured_for(data: Any) -> bool:
-        return structured_ok and (modern or isinstance(data, dict))
+        return structured_ok and (call.modern or isinstance(data, dict))
+
+    def result(data: Any, *, is_error: bool) -> dict[str, Any]:
+        return _tool_result(data, is_error=is_error, structured=structured_for(data))
 
     problem = validate_arguments(tool, args)
     if problem:
@@ -205,12 +346,63 @@ async def call_tool(app: Any, name: str, args: Any, *, version: str) -> dict[str
             f"Invalid arguments: {problem}", is_error=True, structured=False
         )
 
-    task = asyncio.ensure_future(_rest(app, tool, args))
+    # A destructive call is confirmed first, by a client that can ask.
+    if mcp_confirm.applies(tool, call.capabilities, modern=call.modern):
+        verdict = mcp_confirm.answer(params)
+        if "requestState" in params or verdict is not None:
+            try:
+                state = mcp_confirm.read_state(
+                    params.get("requestState"),
+                    tool=tool,
+                    args=args,
+                    subject=call.subject,
+                )
+            except mcp_confirm.StateError as exc:
+                raise McpError(INVALID_PARAMS, f"Invalid requestState: {exc}")
+            if verdict is None:
+                return mcp_confirm.ask(tool, args, subject=call.subject)
+            mcp_confirm.consume(state)
+            if verdict != "yes":
+                reason = verdict.split(": ", 1)[1]
+                return result(
+                    f"{name} was not run: the operator {reason}. Nothing changed.",
+                    is_error=False,
+                )
+        else:
+            return mcp_confirm.ask(tool, args, subject=call.subject)
+
+    spec = mcp_tasks.FOLLOWS.get(tool.name)
+
+    # A client with the Tasks extension gets a handle for anything long.
+    if call.has_tasks and (spec or tool.timeout > mcp_tasks.LONG_CALL_SECONDS):
+
+        async def work(report: mcp_tasks.Report) -> dict[str, Any]:
+            task = await _start(call, tool, args)
+            # Shielded: cancelling the task stops the following, not the work.
+            response = await asyncio.shield(task)
+            data = _decode(response)
+            if response.status_code >= 400:
+                return result(_refusal(response, data), is_error=True)
+            if spec is None:
+                return result(data, is_error=False)
+            outcome, _ended, failed = await mcp_tasks.follow(
+                spec,
+                data,
+                read=lambda n, a: _read(call, n, a),
+                report=report,
+            )
+            return result(mcp_tasks.followed_result(data, outcome), is_error=failed)
+
+        record = mcp_tasks.start(call.subject, work, message=f"{name} started")
+        return {"resultType": "task", **record.wire()}
+
+    task = await _start(call, tool, args)
+    started = time.monotonic()
     try:
         # Shielded: a timeout ends the *wait*, not the work. A deploy or an
         # agent install cancelled halfway would leave the nodes in a state
         # nobody asked for, so it finishes and the caller is told so.
-        response = await asyncio.wait_for(asyncio.shield(task), tool.timeout)
+        response = await _wait_with_heartbeat(call, name, task, tool.timeout)
     except asyncio.TimeoutError:
         _BACKGROUND.add(task)
         task.add_done_callback(_BACKGROUND.discard)
@@ -228,11 +420,140 @@ async def call_tool(app: Any, name: str, args: Any, *, version: str) -> dict[str
 
     data = _decode(response)
     if response.status_code >= 400:
-        detail = data.get("detail", data) if isinstance(data, dict) else data
         logger.info("MCP tool %s refused: %s", name, response.status_code)
-        error = {"status": response.status_code, "detail": detail}
-        return _tool_result(error, is_error=True, structured=structured_for(error))
-    return _tool_result(data, is_error=False, structured=structured_for(data))
+        return result(_refusal(response, data), is_error=True)
+
+    # A client watching progress sees a started operation through to its end,
+    # within what is left of the tool's budget.
+    if spec is not None and call.emit is not None and call.progress_token is not None:
+        remaining = tool.timeout - (time.monotonic() - started)
+        outcome, ended, failed = await mcp_tasks.follow(
+            spec,
+            data,
+            read=lambda n, a: _read(call, n, a),
+            report=call.progress,
+            deadline=time.monotonic() + max(0.0, remaining),
+        )
+        followed = mcp_tasks.followed_result(data, outcome)
+        if not ended:
+            followed["note"] = (
+                f"still in progress after {tool.timeout:g}s; read it with "
+                f"{spec.tool}"
+            )
+        return result(followed, is_error=failed)
+    return result(data, is_error=False)
+
+
+# ── Resources, prompts, completion ───────────────────────────────────────────
+
+
+async def read_resource(call: Call, uri: Any) -> dict[str, Any]:
+    """``resources/read``: the tool behind the URI, as JSON contents."""
+    resolved = mcp_resources.resolve(uri)
+    if resolved is None:
+        raise McpError(INVALID_PARAMS, "Resource not found", {"uri": uri})
+    resource, variables = resolved
+    status, data = await _read(call, resource.tool, resource.tool_arguments(variables))
+    if status == 404:
+        raise McpError(INVALID_PARAMS, "Resource not found", {"uri": uri})
+    if status >= 400:
+        detail = data.get("detail", data) if isinstance(data, dict) else data
+        raise McpError(
+            INTERNAL_ERROR, "Resource could not be read", {"uri": uri, "detail": detail}
+        )
+    return {
+        "contents": [
+            {
+                "uri": uri,
+                "mimeType": "application/json",
+                "text": json.dumps(data, default=str),
+            }
+        ],
+        "ttlMs": resource.ttl_ms,
+        "cacheScope": "private",
+    }
+
+
+async def get_prompt(call: Call, params: dict[str, Any]) -> dict[str, Any]:
+    name = params.get("name")
+    prompt = mcp_prompts.PROMPTS_BY_NAME.get(name) if isinstance(name, str) else None
+    if prompt is None:
+        raise McpError(INVALID_PARAMS, f"Unknown prompt: {name}")
+    args = params.get("arguments") or {}
+    if not isinstance(args, dict) or not all(isinstance(v, str) for v in args.values()):
+        raise McpError(INVALID_PARAMS, "Prompt arguments must be strings")
+    missing = prompt.missing(args)
+    if missing:
+        raise McpError(
+            INVALID_PARAMS, f"Missing required arguments: {', '.join(missing)}"
+        )
+    messages: list[dict[str, Any]] = []
+    if prompt.embed:
+        uri = mcp_resources.uri_for(prompt.embed, **args)
+        try:
+            read = await read_resource(call, uri)
+        except McpError as exc:
+            raise McpError(
+                INVALID_PARAMS, f"{name}: cannot read {uri}: {exc.message}"
+            ) from None
+        messages.append(
+            {
+                "role": "user",
+                "content": {"type": "resource", "resource": read["contents"][0]},
+            }
+        )
+    messages.append(
+        {"role": "user", "content": {"type": "text", "text": prompt.render(args)}}
+    )
+    return {"description": prompt.description, "messages": messages}
+
+
+async def complete(call: Call, params: dict[str, Any]) -> dict[str, Any]:
+    """``completion/complete`` for a prompt argument or a template variable."""
+    ref = params.get("ref") if isinstance(params.get("ref"), dict) else {}
+    argument = (
+        params.get("argument") if isinstance(params.get("argument"), dict) else {}
+    )
+    variable = argument.get("name")
+    typed = argument.get("value") or ""
+    if not isinstance(variable, str) or not isinstance(typed, str):
+        raise McpError(INVALID_PARAMS, "completion needs argument.name and .value")
+    template = None
+    if ref.get("type") == "ref/prompt":
+        prompt = mcp_prompts.PROMPTS_BY_NAME.get(ref.get("name"))
+        if prompt is None or variable not in {a.name for a in prompt.arguments}:
+            raise McpError(INVALID_PARAMS, "Unknown prompt or argument")
+    elif ref.get("type") == "ref/resource":
+        template = ref.get("uri")
+        known = {r.uri: r for r in mcp_resources.TEMPLATES}
+        if template not in known or variable not in known[template].variables():
+            raise McpError(INVALID_PARAMS, "Unknown resource template or variable")
+    else:
+        raise McpError(INVALID_PARAMS, "ref.type must be ref/prompt or ref/resource")
+    source = mcp_resources.completion_source(variable, template)
+    values: list[str] = []
+    if source is not None:
+        tool_name, take = source
+        status, data = await _read(call, tool_name, {})
+        if status < 400:
+            values = take(data)
+    return {"completion": mcp_resources.rank(values, typed)}
+
+
+# ── Tasks ────────────────────────────────────────────────────────────────────
+
+
+def _task_for(call: Call, params: dict[str, Any]) -> mcp_tasks.TaskRecord:
+    if not call.has_tasks:
+        raise McpError(
+            MISSING_CLIENT_CAPABILITY,
+            "Missing required client capability",
+            {"requiredCapabilities": {"extensions": {mcp_tasks.EXTENSION: {}}}},
+        )
+    record = mcp_tasks.get(params.get("taskId"), call.subject)
+    if record is None:
+        raise McpError(INVALID_PARAMS, "Unknown task", {"taskId": params.get("taskId")})
+    return record
 
 
 # ── Requests ─────────────────────────────────────────────────────────────────
@@ -246,6 +567,17 @@ def _decode_header_value(value: str) -> str | None:
         except (binascii.Error, UnicodeDecodeError):
             return None
     return value
+
+
+#: The body field each method mirrors into ``Mcp-Name``.
+NAME_FIELD = {
+    "tools/call": "name",
+    "prompts/get": "name",
+    "resources/read": "uri",
+    "tasks/get": "taskId",
+    "tasks/update": "taskId",
+    "tasks/cancel": "taskId",
+}
 
 
 def _check_modern_headers(
@@ -270,12 +602,11 @@ def _check_modern_headers(
             f"Header mismatch: Mcp-Method '{header_method}' does not match "
             f"body method '{method}'",
         )
-    name_field = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}
-    if method in name_field:
+    if method in NAME_FIELD:
         raw = headers.get("mcp-name")
         if raw is None:
             raise McpError(HEADER_MISMATCH, "Missing Mcp-Name header")
-        expected = params.get(name_field[method])
+        expected = params.get(NAME_FIELD[method])
         decoded = _decode_header_value(raw)
         if decoded != expected:
             raise McpError(
@@ -283,6 +614,10 @@ def _check_modern_headers(
                 f"Header mismatch: Mcp-Name '{raw}' does not match body value "
                 f"'{expected}'",
             )
+
+
+def _meta_of(params: dict) -> dict:
+    return params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
 
 
 def _era(
@@ -293,7 +628,7 @@ def _era(
     ``headers`` is ``None`` when there is no HTTP layer (a direct call), in
     which case there is nothing to cross-check.
     """
-    meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+    meta = _meta_of(params)
     meta_version = meta.get(META_VERSION)
     if method == "initialize":
         return False, ""  # the handshake negotiates its own version
@@ -322,57 +657,189 @@ def _initialize(params: dict) -> dict[str, Any]:
     version = requested if requested in LEGACY_VERSIONS else LEGACY_VERSIONS[0]
     return {
         "protocolVersion": version,
-        "capabilities": CAPABILITIES,
+        "capabilities": capabilities(modern=False),
         "serverInfo": server_info(),
         "instructions": INSTRUCTIONS,
     }
 
 
-async def _dispatch(
-    method: str, params: dict, *, modern: bool, version: str, app: Any
-) -> dict[str, Any]:
-    cacheable = {"ttlMs": TOOLS_TTL_MS, "cacheScope": "public"} if modern else {}
-    if method == "initialize" and not modern:
+def _no_cursor(params: dict) -> None:
+    # One page. A cursor can only have come from somewhere else.
+    if params.get("cursor") is not None:
+        raise McpError(INVALID_PARAMS, "Invalid cursor")
+
+
+#: Methods only the modern revision has.
+_MODERN_ONLY = {"subscriptions/listen", "tasks/get", "tasks/update", "tasks/cancel"}
+
+
+async def _dispatch(call: Call, method: str, params: dict) -> dict[str, Any]:
+    cacheable = {"ttlMs": TOOLS_TTL_MS, "cacheScope": "public"} if call.modern else {}
+    if method in _MODERN_ONLY and not call.modern:
+        raise McpError(METHOD_NOT_FOUND, f"Method not found: {method}")
+    if method == "initialize" and not call.modern:
         return _initialize(params)
-    if method == "ping" and not modern:
+    if method == "ping" and not call.modern:
         return {}
     if method == "server/discover":
         return {
             "supportedVersions": list(SUPPORTED_VERSIONS),
-            "capabilities": CAPABILITIES,
+            "capabilities": capabilities(modern=True),
             "instructions": INSTRUCTIONS,
             "ttlMs": TOOLS_TTL_MS,
             "cacheScope": "public",
         }
     if method == "tools/list":
-        # One page. A cursor can only have come from somewhere else.
-        if params.get("cursor") is not None:
-            raise McpError(INVALID_PARAMS, "Invalid cursor")
+        _no_cursor(params)
         return {"tools": [tool.definition() for tool in TOOLS], **cacheable}
     if method == "tools/call":
         name = params.get("name")
         if not isinstance(name, str):
             raise McpError(INVALID_PARAMS, "tools/call needs a tool name")
-        return await call_tool(app, name, params.get("arguments"), version=version)
-    # No resources or prompts are offered, and no capability says otherwise;
-    # an empty answer still beats an error to a client that asks anyway.
-    if method in ("resources/list", "resources/templates/list", "prompts/list"):
-        key = {
-            "resources/list": "resources",
-            "resources/templates/list": "resourceTemplates",
-            "prompts/list": "prompts",
-        }[method]
-        return {key: [], **cacheable}
+        return await call_tool(
+            call.app,
+            name,
+            params.get("arguments"),
+            version=call.version,
+            call=call,
+            params=params,
+        )
+    if method == "resources/list":
+        _no_cursor(params)
+        return {
+            "resources": [r.definition() for r in mcp_resources.RESOURCES],
+            **cacheable,
+        }
+    if method == "resources/templates/list":
+        _no_cursor(params)
+        return {
+            "resourceTemplates": [r.definition() for r in mcp_resources.TEMPLATES],
+            **cacheable,
+        }
+    if method == "resources/read":
+        result = await read_resource(call, params.get("uri"))
+        if not call.modern:
+            result.pop("ttlMs", None)
+            result.pop("cacheScope", None)
+        return result
+    if method == "prompts/list":
+        _no_cursor(params)
+        return {"prompts": [p.definition() for p in mcp_prompts.PROMPTS], **cacheable}
+    if method == "prompts/get":
+        return await get_prompt(call, params)
+    if method == "completion/complete":
+        return await complete(call, params)
+    if method == "tasks/get":
+        return _task_for(call, params).wire()
+    if method == "tasks/update":
+        _task_for(call, params)
+        # No task here ever asks for input — a destructive call is confirmed
+        # before its task exists — so any response is to a key not
+        # outstanding, which the extension says to ignore.
+        return {}
+    if method == "tasks/cancel":
+        mcp_tasks.cancel(_task_for(call, params))
+        return {}
     raise McpError(METHOD_NOT_FOUND, f"Method not found: {method}")
 
 
+def _wrap(call: Call, method: str, req_id: Any, result: dict[str, Any]) -> dict:
+    if call.modern:
+        result = {
+            "resultType": "complete",
+            **result,
+            "_meta": {**result.get("_meta", {}), META_SERVER_INFO: server_info()},
+        }
+    elif method == "server/discover":
+        result = {
+            "resultType": "complete",
+            **result,
+            "_meta": {META_SERVER_INFO: server_info()},
+        }
+    return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+
+def _error_status(call: Call | None, exc: McpError) -> int:
+    modern = call is not None and call.modern
+    if modern or _is_modern_error(exc):
+        return _MODERN_STATUS.get(exc.code, 400)
+    return 200
+
+
+class Stream:
+    """A request answered as an SSE stream: its notifications as they happen,
+    then the response. Closing it (the client going away) is cancellation."""
+
+    #: Between two keep-alive comments while nothing else is said.
+    KEEPALIVE_SECONDS = 15.0
+
+    def __init__(
+        self,
+        call: Call,
+        req_id: Any,
+        method: str,
+        run: Callable[[], Awaitable[dict[str, Any]]],
+    ) -> None:
+        self.call, self.req_id, self.method, self._run = call, req_id, method, run
+
+    async def _final(self) -> dict[str, Any]:
+        try:
+            result = await self._run()
+        except McpError as exc:
+            return exc.payload(self.req_id)
+        except Exception as exc:  # a stream cannot answer with a 500
+            logger.exception("MCP %s failed mid-stream", self.method)
+            return McpError(INTERNAL_ERROR, f"Internal error: {exc}").payload(
+                self.req_id
+            )
+        return _wrap(self.call, self.method, self.req_id, result)
+
+    async def messages(self) -> AsyncIterator[dict[str, Any] | None]:
+        """Each message to send; ``None`` is a keep-alive."""
+        queue: asyncio.Queue = asyncio.Queue()
+        self.call.emit = queue.put
+        worker = asyncio.ensure_future(self._final())
+        try:
+            while True:
+                getter = asyncio.ensure_future(queue.get())
+                done, _ = await asyncio.wait(
+                    {getter, worker},
+                    timeout=self.KEEPALIVE_SECONDS,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if getter in done:
+                    yield getter.result()
+                    continue
+                getter.cancel()
+                if worker in done:
+                    while not queue.empty():
+                        yield queue.get_nowait()
+                    yield worker.result()
+                    return
+                yield None
+        finally:
+            worker.cancel()
+
+
+def _wants_stream(call: Call, method: str, params: dict) -> bool:
+    if method == "subscriptions/listen":
+        return True
+    return method == "tools/call" and call.progress_token is not None
+
+
 async def handle_message(
-    message: Any, *, headers: Mapping[str, str] | None = None, app: Any = None
-) -> tuple[int, dict[str, Any] | None]:
+    message: Any,
+    *,
+    headers: Mapping[str, str] | None = None,
+    app: Any = None,
+    principal: dict[str, Any] | None = None,
+    accepts_stream: bool = False,
+) -> tuple[int, dict[str, Any] | Stream | None]:
     """Serve one JSON-RPC message: ``(http_status, body)``.
 
     ``body`` is ``None`` for a notification or a response, which the
-    transport acknowledges with ``202`` and nothing else.
+    transport acknowledges with ``202`` and nothing else, and a
+    :class:`Stream` when the answer is an SSE stream.
     """
     if app is None:
         from spark_pulse.app import app as default_app
@@ -386,7 +853,7 @@ async def handle_message(
         return 202, None  # a response; this server never asks for one
     if "id" not in message:
         return 202, None  # a notification: initialized, cancelled, …
-    modern = False
+    call: Call | None = None
     try:
         if req_id is None or not isinstance(method, str):
             raise McpError(INVALID_REQUEST, "Invalid Request")
@@ -394,29 +861,59 @@ async def handle_message(
         if not isinstance(params, dict):
             raise McpError(INVALID_PARAMS, "params must be an object")
         modern, version = _era(method, params, headers)
-        result = await _dispatch(
-            method, params, modern=modern, version=version, app=app
+        meta = _meta_of(params)
+        call = Call(
+            app=app,
+            version=version,
+            modern=modern,
+            capabilities=meta.get(META_CAPABILITIES) or {},
+            principal=principal,
+            progress_token=meta.get("progressToken"),
         )
+        if method == "subscriptions/listen":
+            if not modern:
+                raise McpError(METHOD_NOT_FOUND, f"Method not found: {method}")
+            if not accepts_stream:
+                raise McpError(
+                    INVALID_REQUEST,
+                    "subscriptions/listen is answered as a stream; send "
+                    "Accept: text/event-stream",
+                )
+            try:
+                accepted = mcp_listen.accepted_filter(
+                    params, subject=call.subject, has_tasks=call.has_tasks
+                )
+            except mcp_listen.ListenError as exc:
+                raise McpError(exc.code, exc.message, exc.data) from None
+            listening = call
+
+            async def listen() -> dict[str, Any]:
+                return await mcp_listen.run(
+                    req_id,
+                    accepted,
+                    subject=listening.subject,
+                    emit=listening.emit,
+                    read_resource=lambda uri: _contents(listening, uri),
+                )
+
+            return 200, Stream(call, req_id, method, listen)
+        if accepts_stream and _wants_stream(call, method, params):
+            streaming = call
+            return 200, Stream(
+                call, req_id, method, lambda: _dispatch(streaming, method, params)
+            )
+        result = await _dispatch(call, method, params)
     except McpError as exc:
-        status = (
-            _MODERN_STATUS.get(exc.code, 400)
-            if modern or _is_modern_error(exc)
-            else 200
-        )
-        return status, exc.payload(req_id)
-    if modern:
-        result = {
-            "resultType": "complete",
-            **result,
-            "_meta": {**result.get("_meta", {}), META_SERVER_INFO: server_info()},
-        }
-    elif method == "server/discover":
-        result = {
-            "resultType": "complete",
-            **result,
-            "_meta": {META_SERVER_INFO: server_info()},
-        }
-    return 200, {"jsonrpc": "2.0", "id": req_id, "result": result}
+        return _error_status(call, exc), exc.payload(req_id)
+    return 200, _wrap(call, method, req_id, result)
+
+
+async def _contents(call: Call, uri: str) -> Any:
+    """What a watched resource holds now; an error reading it is a reading."""
+    try:
+        return (await read_resource(call, uri))["contents"]
+    except McpError as exc:
+        return {"error": exc.message, "data": exc.data}
 
 
 def _is_modern_error(exc: McpError) -> bool:
@@ -427,10 +924,17 @@ def _is_modern_error(exc: McpError) -> bool:
     )
 
 
+def _accepts_stream(headers: Mapping[str, str]) -> bool:
+    return "text/event-stream" in headers.get("accept", "")
+
+
 async def handle_http(
-    raw: bytes, headers: Mapping[str, str], app: Any
+    raw: bytes,
+    headers: Mapping[str, str],
+    app: Any,
+    principal: dict[str, Any] | None = None,
 ) -> tuple[int, Any]:
-    """Serve one POST body: ``(http_status, body or None)``."""
+    """Serve one POST body: ``(http_status, body, a Stream, or None)``."""
     lowered = {k.lower(): v for k, v in headers.items()}
     try:
         message = json.loads(raw)
@@ -444,8 +948,23 @@ async def handle_http(
             ).payload(None)
         replies = []
         for item in message:
-            _status, reply = await handle_message(item, headers=lowered, app=app)
+            _status, reply = await handle_message(
+                item, headers=lowered, app=app, principal=principal
+            )
             if reply is not None:
                 replies.append(reply)
         return (200, replies) if replies else (202, None)
-    return await handle_message(message, headers=lowered, app=app)
+    return await handle_message(
+        message,
+        headers=lowered,
+        app=app,
+        principal=principal,
+        accepts_stream=_accepts_stream(lowered),
+    )
+
+
+def sse_event(message: dict[str, Any] | None) -> bytes:
+    """One SSE event for ``message``; a comment line for a keep-alive."""
+    if message is None:
+        return b":\n\n"
+    return f"event: message\ndata: {json.dumps(message, default=str)}\n\n".encode()

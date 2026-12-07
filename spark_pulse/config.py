@@ -315,26 +315,6 @@ class _Config:
     def mcp_path(self) -> str:
         return str(self._data.get("mcp_path", "/mcp"))
 
-    @property
-    def mcp_api_token(self) -> str:
-        """A bearer token the ``/mcp`` endpoint requires, when one is set.
-
-        Empty — the default — means the endpoint is governed by the session
-        cookie like every other route, which is right for an MCP client
-        running in the operator's own browser session and useless for one
-        running as a program, because a program cannot complete an OIDC
-        redirect. Setting this gives that program a credential of its own.
-
-        This was declared here and in ``config.yaml`` from the start and read
-        by nothing at all, so an operator who set it got no protection and no
-        warning that they had not.
-        """
-        return str(
-            os.environ.get(
-                "SPARK_PULSE_MCP_API_TOKEN", self._data.get("mcp_api_token", "")
-            )
-        )
-
     # ── OCI Registry Settings ──────────────────────────────────────────────
 
     @property

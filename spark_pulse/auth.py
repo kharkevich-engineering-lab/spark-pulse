@@ -346,31 +346,28 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # A tool call's request against this app's own API, minted per
         # process (see `mcp_auth`): the caller was authenticated at /mcp.
         if mcp_auth.is_internal(request.headers):
-            request.state.user = dict(mcp_auth.MCP_PRINCIPAL)
+            request.state.user = mcp_auth.internal_principal(request.headers)
             return await call_next(request)
 
-        # At the MCP endpoint, a bearer: an OAuth access token this server
-        # issued for /mcp, or the static `mcp_api_token` for a client that
-        # cannot run a browser sign-in. Either opens /mcp only, never /api/*.
+        # The MCP endpoint takes one credential: an OAuth access token this
+        # server issued for it. Not the session cookie (the UI reads the
+        # catalogue from /api/mcp/tools) and nothing static. The token opens
+        # /mcp only, never /api/*.
         if path == mcp_auth.mcp_path():
             principal = await run_in_threadpool(oauth.bearer_principal, request)
             if principal is not None:
                 request.state.user = principal
                 return await call_next(request)
-            if mcp_auth.bearer_matches(request.headers):
-                request.state.user = dict(mcp_auth.MCP_PRINCIPAL)
-                return await call_next(request)
-            if not request.cookies.get("token"):
-                presented = request.headers.get("authorization", "")
-                return JSONResponse(
-                    status_code=401,
-                    content={"detail": "Not authenticated"},
-                    headers={
-                        "WWW-Authenticate": oauth.challenge(
-                            request, "invalid_token" if presented else None
-                        )
-                    },
-                )
+            presented = request.headers.get("authorization", "")
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Not authenticated"},
+                headers={
+                    "WWW-Authenticate": oauth.challenge(
+                        request, "invalid_token" if presented else None
+                    )
+                },
+            )
 
         # Require session cookie
         token = request.cookies.get("token")

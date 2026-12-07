@@ -1603,6 +1603,10 @@ TOOLS_BY_NAME: dict[str, Tool] = {tool.name: tool for tool in TOOLS}
 #: REST routes with no tool, and why. The coverage test fails on a route that
 #: is in neither place.
 EXCLUDED_ROUTES: dict[str, str] = {
+    "GET /api/mcp/tools": (
+        "the Settings page's copy of this catalogue; a client reads it with "
+        "tools/list"
+    ),
     "GET /api/oauth/grants": (
         "the credentials MCP clients hold are the operator's to manage, from "
         "Settings → MCP, not something a client lists about the others"

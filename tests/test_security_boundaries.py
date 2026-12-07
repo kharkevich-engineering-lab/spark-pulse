@@ -270,10 +270,9 @@ def test_mcp_is_open_when_no_token_is_configured(client):
     assert "result" in response.json()
 
 
-def test_mcp_asks_for_nothing_while_auth_is_off(monkeypatch):
+def test_mcp_asks_for_nothing_while_auth_is_off():
     """With auth off the operator's browser is the boundary for the whole API,
-    and /mcp is part of it: a configured ``mcp_api_token`` is not asked for."""
-    monkeypatch.setitem(config._data, "mcp_api_token", "s3cret-token")
+    and /mcp is part of it."""
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
     with TestClient(create_app()) as client:
         response = client.post("/mcp", json=body)
@@ -281,13 +280,10 @@ def test_mcp_asks_for_nothing_while_auth_is_off(monkeypatch):
         assert "result" in response.json()
 
 
-def test_mcp_requires_a_credential_while_auth_is_on(monkeypatch):
-    """With auth on, the static token is one way in at /mcp (OAuth is the
-    other, see test_oauth.py), and its absence is a 401 naming where to sign in.
-
-    It matters because an MCP client running as a program cannot complete an
-    OIDC redirect, so without a bearer there is no way for it in at all."""
-    monkeypatch.setitem(config._data, "mcp_api_token", "s3cret-token")
+def test_mcp_requires_an_oauth_token_while_auth_is_on(monkeypatch):
+    """With auth on, /mcp takes an OAuth access token issued for it and
+    nothing else, and its absence is a 401 naming where to get one
+    (test_oauth.py walks the flow)."""
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
     app = create_app()
     monkeypatch.setenv("SPARK_PULSE_AUTH_ENABLED", "true")
@@ -301,8 +297,3 @@ def test_mcp_requires_a_credential_while_auth_is_on(monkeypatch):
             ).status_code
             == 401
         )
-        allowed = guarded.post(
-            "/mcp", json=body, headers={"Authorization": "Bearer s3cret-token"}
-        )
-        assert allowed.status_code == 200
-        assert "result" in allowed.json()

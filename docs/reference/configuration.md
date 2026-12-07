@@ -84,7 +84,6 @@ image_registry:
 |---|---|---|
 | `mcp_enabled` | `true` | Mounts the MCP JSON-RPC endpoint. |
 | `mcp_path` | `/mcp` | Where it is mounted. |
-| `mcp_api_token` | *(empty)* | With auth on, a bearer token `/mcp` accepts beside OAuth, for clients that cannot open a browser. Ignored with auth off, when `/mcp` is open. See [MCP](mcp.md#authentication). |
 | `auth_enabled` | `false` | Turns on OIDC login and session cookies. |
 | `oidc_provider_url`, `oidc_client_id` | *(empty)* | Your provider. |
 | `oidc_client_secret` | *(empty)* | Stored in `secrets.json`, never returned by the API. |
@@ -98,13 +97,12 @@ image_registry:
 | `SPARK_PULSE_DATABASE_URL` | `database_url` |
 | `SPARK_PULSE_AUTH_ENABLED` | `auth_enabled` |
 | `SPARK_PULSE_MCP_ENABLED` | `mcp_enabled` |
-| `SPARK_PULSE_MCP_API_TOKEN` | `mcp_api_token` |
 | `SPARK_PULSE_BENCHMARKING_ENABLED` | `benchmarking_enabled` |
 | `SIMULATION_MODE` | Runs everything against the simulated cluster. |
 
 ## What the API will and will not change
 
-`PUT /api/settings` writes into `settings.json`, and that file is where `auth_enabled`, `oidc_client_secret` and `mcp_api_token` are read from — so the editable set is an **allowlist**, not a filter. Without one, `{"auth_enabled": false}` would be the way past every other check.
+`PUT /api/settings` writes into `settings.json`, and that file is where `auth_enabled` and `oidc_client_secret` are read from — so the editable set is an **allowlist**, not a filter. Without one, `{"auth_enabled": false}` would be the way past every other check.
 
 Three kinds, kept apart:
 

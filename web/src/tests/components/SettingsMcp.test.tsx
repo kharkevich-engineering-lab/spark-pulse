@@ -10,11 +10,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import SettingsMcp, { type McpTool } from "@/components/SettingsMcp";
-import { fetchMcpGrants, revokeMcpGrant } from "@/lib/api";
+import SettingsMcp from "@/components/SettingsMcp";
+import { fetchMcpGrants, fetchMcpTools, revokeMcpGrant, type McpTool } from "@/lib/api";
 
 vi.mock("@/lib/api", () => ({
   fetchMcpGrants: vi.fn(),
+  fetchMcpTools: vi.fn(),
   revokeMcpGrant: vi.fn(),
 }));
 
@@ -24,13 +25,7 @@ vi.mock("@/lib/api", () => ({
 const ENDPOINT = "http://localhost:8100/mcp";
 
 function stubTools(tools: McpTool[]) {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ jsonrpc: "2.0", id: 1, result: { tools } }),
-    }),
-  );
+  vi.mocked(fetchMcpTools).mockResolvedValue(tools);
 }
 
 describe("SettingsMcp when the endpoint is mounted", () => {
@@ -45,23 +40,6 @@ describe("SettingsMcp when the endpoint is mounted", () => {
     expect(await screen.findByText("Active")).toBeInTheDocument();
     expect(screen.getByText("Streamable HTTP · MCP 2026-07-28 and 2025")).toBeInTheDocument();
     expect(screen.getByText(ENDPOINT)).toBeInTheDocument();
-  });
-
-  /** The page asks the way a 2026-07-28 client does — version and
-   *  capabilities in `_meta`, mirrored into the headers the server checks —
-   *  so a server that refuses modern requests would show up here first. */
-  it("asks for the tools as a modern client", async () => {
-    render(<SettingsMcp enabled port={8100} />);
-    await screen.findByText("get_memory");
-
-    const [url, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit];
-    expect(url).toBe(ENDPOINT);
-    const headers = init.headers as Record<string, string>;
-    expect(headers["MCP-Protocol-Version"]).toBe("2026-07-28");
-    expect(headers["Mcp-Method"]).toBe("tools/list");
-    const body = JSON.parse(init.body as string);
-    expect(body.params._meta["io.modelcontextprotocol/protocolVersion"]).toBe("2026-07-28");
-    expect(body.params._meta["io.modelcontextprotocol/clientCapabilities"]).toEqual({});
   });
 
   it("marks read-only and destructive tools", async () => {
@@ -114,7 +92,6 @@ describe("SettingsMcp when the endpoint is mounted", () => {
     await screen.findByText("Active");
 
     expect(screen.getByText("Open while sign-in is off")).toBeInTheDocument();
-    expect(screen.getByText("Not needed while sign-in is off")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /^Claude Code/ }));
 
     const snippet = screen.getByText(
@@ -159,8 +136,8 @@ describe("SettingsMcp when the endpoint is mounted", () => {
   });
 });
 
-/** Sign-in on: an HTTP client signs in through OAuth and shows up under
- *  *Connected clients*; only the stdio bridge and curl carry the token. */
+/** Sign-in on: every client signs in through OAuth and shows up under
+ *  *Connected clients*. Nothing static is offered. */
 describe("SettingsMcp while sign-in is on", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -194,17 +171,15 @@ describe("SettingsMcp while sign-in is on", () => {
     expect(snippet.textContent).not.toMatch(/Authorization/);
   });
 
-  it("gives the stdio bridge and curl the token, since neither can sign in", async () => {
+  it("has the stdio bridge sign in too, and offers no curl, which cannot", async () => {
     const user = userEvent.setup();
     render(<SettingsMcp enabled authEnabled port={8100} />);
     await screen.findByText("Active");
 
     await user.click(screen.getByRole("button", { name: /stdio/ }));
-    expect(screen.getByText(/"SPARK_PULSE_MCP_TOKEN": "YOUR_TOKEN"/)).toBeInTheDocument();
-    expect(screen.getByText(/cannot sign in through a browser/)).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: /curl — quick test/ }));
-    expect(screen.getAllByText(/Authorization: Bearer YOUR_TOKEN/).length).toBe(2);
+    expect(screen.getByText(/opens your browser to sign in/)).toBeInTheDocument();
+    expect(screen.queryByText(/TOKEN/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /curl — quick test/ })).toBeNull();
   });
 
   it("lists the connected clients and disconnects one", async () => {
@@ -292,26 +267,15 @@ describe("SettingsMcp when the endpoint is not mounted", () => {
 describe("SettingsMcp tool list", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  /** A JSON-RPC error is a 200 with an `error` member, so "the response was
-   *  OK" is not the same as "the call worked". */
-  it("treats a JSON-RPC error as a failure rather than an empty list", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({ jsonrpc: "2.0", id: 1, error: { code: -32001, message: "Unauthorized" } }),
-      }),
-    );
+  it("says the list could not be read rather than showing an empty one", async () => {
+    vi.mocked(fetchMcpTools).mockRejectedValue(new Error("503"));
     render(<SettingsMcp enabled port={8100} />);
 
     expect(await screen.findByText(`Could not read the tool list from ${ENDPOINT}.`)).toBeInTheDocument();
   });
 
   it("reports an empty list as empty rather than as a failure", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue({ ok: true, json: async () => ({ jsonrpc: "2.0", id: 1, result: {} }) }),
-    );
+    stubTools([]);
     render(<SettingsMcp enabled port={8100} />);
 
     expect(await screen.findByRole("heading", { name: "Tools (0)" })).toBeInTheDocument();
