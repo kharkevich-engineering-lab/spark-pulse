@@ -126,21 +126,17 @@ struct Profile {
     interface: Option<String>,
 }
 
-/// Parse `nmcli -t -e no -f NAME,UUID,DEVICE[,connection.interface-name]
-/// connection show`. With `-e no` nothing is escaped, so the name is everything
-/// before the last colons (a UUID, a device and an interface name hold none).
-fn parse_connections(listing: &str, with_interface: bool) -> Vec<Profile> {
-    let fields = if with_interface { 4 } else { 3 };
+/// Parse `nmcli -t -e no -f NAME,UUID,DEVICE connection show`. With `-e no`
+/// nothing is escaped, so the name is everything before the last two colons (a
+/// UUID and a device hold none). The same parser is in the helper
+/// (`helper/src/catalogue.rs`); both read
+/// `spark_pulse/agent/nmcli_listing_vectors.tsv` in their tests.
+fn parse_connections(listing: &str) -> Vec<Profile> {
     listing
         .lines()
         .filter(|line| !line.trim().is_empty())
         .filter_map(|line| {
-            let mut parts = line.rsplitn(fields, ':');
-            let interface = if with_interface {
-                Some(parts.next()?.to_string())
-            } else {
-                None
-            };
+            let mut parts = line.rsplitn(3, ':');
             let device = parts.next()?;
             let uuid = parts.next()?;
             let name = parts.next()?;
@@ -148,29 +144,17 @@ fn parse_connections(listing: &str, with_interface: bool) -> Vec<Profile> {
                 name: name.to_string(),
                 uuid: uuid.to_string(),
                 device: device.to_string(),
-                interface,
+                interface: None,
             })
         })
         .collect()
 }
 
-/// Every profile with where it is bound, and notes for what could not be read.
-/// One `nmcli` call asks for the interface-name beside the rest; should this
-/// `nmcli` refuse that field, the inactive profiles are asked one by one, and a
+/// Every profile with where it is bound, and notes for what could not be read:
+/// one listing, then the interface-name of each *inactive* profile by uuid. A
 /// lookup that fails leaves that profile's binding unknown (never "bound to
 /// nothing").
 fn read_profiles() -> (Vec<Profile>, Vec<String>) {
-    if let Ok(text) = nmcli(&[
-        "-t",
-        "-e",
-        "no",
-        "-f",
-        "NAME,UUID,DEVICE,connection.interface-name",
-        "connection",
-        "show",
-    ]) {
-        return (parse_connections(&text, true), Vec::new());
-    }
     let Ok(listing) = nmcli(&[
         "-t",
         "-e",
@@ -182,7 +166,7 @@ fn read_profiles() -> (Vec<Profile>, Vec<String>) {
     ]) else {
         return (Vec::new(), Vec::new());
     };
-    let mut profiles = parse_connections(&listing, false);
+    let mut profiles = parse_connections(&listing);
     let mut notes = Vec::new();
     for profile in &mut profiles {
         if !profile.device.is_empty() {
@@ -264,9 +248,11 @@ fn ping(netdev: &str, address: &str) -> bool {
 /// the agent's own either way, and `via` says which path ran.
 ///
 /// * Every port is validated by the helper before any is changed.
-/// * Only a request that provably never reached the helper (the connect
-///   failed), with nothing changed, falls back to sudo. A refusal in validation
-///   is final and never retried over sudo.
+/// * Validation that fails for any reason but `INVALID_ARGUMENT` (the helper
+///   cannot work here, is busy, or could not be reached) falls back to sudo;
+///   `INVALID_ARGUMENT` is final and never retried over sudo. After validation,
+///   only a request that provably never reached the helper, or one it failed
+///   before changing anything, with nothing changed anywhere, falls back.
 /// * Any failure after validation (a refusal, a timeout, a lost reply, even on
 ///   the first port) is not an error return: the port may be half-configured,
 ///   so the result is read back as it now stands, `changed` names the ports
@@ -399,19 +385,17 @@ fn configure_through_helper(request: &ConfigureFabric, paths: &helper::Paths) ->
     // has changed. It also proves the helper can work here (its availability and
     // a read-only listing from NetworkManager): a helper that cannot run `nmcli`
     // fails (FAILED) or is unsupported, and that is not a verdict on the request,
-    // so sudo is used. Only a refusal of the request itself is final.
+    // so sudo is used. `REFUSED` is the helper's own policy (it is busy; the
+    // peer check closes the connection without a reply instead), not a verdict
+    // on the request either. Only `INVALID_ARGUMENT` is final.
     for (index, interface) in request.interfaces.iter().enumerate() {
         match call_helper(paths, index as u64 + 1, interface, true) {
             Call::Done(_) => {}
-            Call::Refused { kind, message }
-                if kind_is(kind, hp::FailureKind::Failed)
-                    || kind_is(kind, hp::FailureKind::Unsupported) =>
-            {
-                return HelperRun::Unavailable(message)
-            }
-            Call::Refused { message, .. } => {
+            // Only a verdict on the request itself is final.
+            Call::Refused { kind, message } if kind_is(kind, hp::FailureKind::InvalidArgument) => {
                 return HelperRun::Refused(OpError::new("HelperRefused", message))
             }
+            Call::Refused { message, .. } => return HelperRun::Unavailable(message),
             Call::NotReached(why) | Call::Transport(why) => return HelperRun::Unavailable(why),
         }
     }
@@ -435,25 +419,35 @@ fn configure_through_helper(request: &ConfigureFabric, paths: &helper::Paths) ->
                 (message, true)
             }
             // Any other refusal came before the helper changed anything: say
-            // so without marking the port, and if nothing has changed anywhere
-            // a FAILED is the helper being unable, so sudo does it.
+            // so without marking the port. If nothing has changed anywhere,
+            // only INVALID_ARGUMENT is final; the helper being unable (FAILED,
+            // UNSUPPORTED, REFUSED while busy) leaves sudo to do it.
             Call::Refused { kind, message } if changed.is_empty() => {
-                return if kind_is(kind, hp::FailureKind::Failed) {
-                    HelperRun::Unavailable(message)
-                } else {
+                return if kind_is(kind, hp::FailureKind::InvalidArgument) {
                     HelperRun::Refused(OpError::new("HelperRefused", message))
+                } else {
+                    HelperRun::Unavailable(message)
                 };
             }
             Call::Refused { message, .. } => (message, false),
             // Delivered, and no usable answer: it may have acted.
             Call::Transport(message) => (message, true),
         };
+        let unattempted: Vec<&str> = request.interfaces[index + 1..]
+            .iter()
+            .map(|i| i.netdev.as_str())
+            .collect();
         let mut error = format!(
-            "{message}; ports changed before it: {}",
+            "{message}; ports changed before it: {}; not attempted: {}",
             if changed.is_empty() {
                 "none".to_string()
             } else {
                 changed.join(", ")
+            },
+            if unattempted.is_empty() {
+                "none".to_string()
+            } else {
+                unattempted.join(", ")
             }
         );
         if half {
@@ -620,22 +614,34 @@ mod tests {
     use std::os::unix::net::UnixListener;
     use std::sync::{Arc, Mutex};
 
+    /// The vectors the helper's parser reads too.
+    const VECTORS: &str = include_str!("../../../spark_pulse/agent/nmcli_listing_vectors.tsv");
+
     #[test]
-    fn a_connection_name_may_itself_contain_a_colon() {
-        let parsed = parse_connections(
-            "Wired connection 1:u1:enp1s0f1np1:\nspark:pulse:u2::eth9\n",
-            true,
-        );
-        assert_eq!(parsed[0].name, "Wired connection 1");
-        assert_eq!(parsed[0].interface.as_deref(), Some(""));
-        assert_eq!(parsed[1].name, "spark:pulse");
-        assert_eq!(parsed[1].uuid, "u2");
-        assert_eq!(parsed[1].device, "");
-        assert_eq!(parsed[1].interface.as_deref(), Some("eth9"));
-        let plain = parse_connections("lo:u0:lo\nunbound:u1:\n", false);
-        assert_eq!(plain.len(), 2);
-        assert_eq!(plain[1].device, "");
-        assert_eq!(plain[1].interface, None);
+    fn the_listing_parser_reads_the_shared_vectors() {
+        let mut seen = 0;
+        for line in VECTORS
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+        {
+            let cols: Vec<&str> = line.split('\t').collect();
+            let parsed = parse_connections(cols[0]);
+            assert_eq!(parsed.len(), 1, "{line}");
+            let device = if cols[3] == "<none>" { "" } else { cols[3] };
+            assert_eq!(
+                (
+                    parsed[0].name.as_str(),
+                    parsed[0].uuid.as_str(),
+                    parsed[0].device.as_str()
+                ),
+                (cols[1], cols[2], device),
+                "{line}"
+            );
+            assert_eq!(parsed[0].interface, None);
+            seen += 1;
+        }
+        assert!(seen >= 4);
+        assert_eq!(parse_connections("\n  \nx:u:d\n\n").len(), 1);
     }
 
     #[test]
@@ -889,6 +895,45 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_partway_names_the_ports_never_attempted() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        fake_actions(
+            &paths.actions,
+            Box::new(|port, _| {
+                if !port.validate_only && port.netdev == "enp1s0f1np1" {
+                    fail(hp::FailureKind::Partial, "nmcli connection up: timed out")
+                } else {
+                    done(&["up"])
+                }
+            }),
+        );
+        let three = ConfigureFabric {
+            interfaces: vec![
+                interface("enp1s0f0np0"),
+                interface("enp1s0f1np1"),
+                interface("enP2p1s0f0np0"),
+            ],
+            peers: vec![],
+        };
+        match configure_through_helper(&three, &paths) {
+            HelperRun::Partial { error, .. } => {
+                assert!(error.contains("not attempted: enP2p1s0f0np0"), "{error}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn is_unavailable_covers_a_connect_that_failed_and_a_close_with_no_reply() {
+        assert!(helper::is_unavailable(helper::NOT_DELIVERED));
+        assert!(helper::is_unavailable(helper::UNAVAILABLE));
+        for kind in [helper::TIMEOUT, helper::PROTOCOL, "ValueError"] {
+            assert!(!helper::is_unavailable(kind), "{kind}");
+        }
+    }
+
+    #[test]
     fn only_a_partial_failure_marks_the_first_port_half_configured() {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths_in(dir.path());
@@ -981,7 +1026,13 @@ mod tests {
 
     #[test]
     fn a_helper_that_cannot_run_nmcli_fails_validation_and_sudo_is_used() {
-        for kind in [hp::FailureKind::Failed, hp::FailureKind::Unsupported] {
+        // REFUSED is the helper's own policy (busy), not a verdict on the
+        // request, so it falls back too.
+        for kind in [
+            hp::FailureKind::Failed,
+            hp::FailureKind::Unsupported,
+            hp::FailureKind::Refused,
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let paths = paths_in(dir.path());
             fake_actions(&paths.actions, Box::new(move |_, _| fail(kind, "no nmcli")));

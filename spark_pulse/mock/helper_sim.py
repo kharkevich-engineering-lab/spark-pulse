@@ -337,6 +337,14 @@ def _configure_fabric_port(request: Any, node: Any) -> Any:
 
     name = f"spark-pulse-{netdev}"
     steps: list[str] = []
+    # Our own profile bound to another port is not ours to change: the real
+    # helper checks this by uuid before quieting anything, at validation too.
+    own = (node.nm_profiles or {}).get(name) if node is not None else None
+    if own is not None and own["device"] != netdev:
+        return refuse(
+            f"the profile {name!r} is bound to {own['device'] or 'no port'!r}, "
+            f"not {netdev}; it is not ours to change"
+        )
     if request.validate_only:
         return helper_pb2.FabricPortConfigured(connection_name=name)
     if node is not None and node.nm_profiles is not None:

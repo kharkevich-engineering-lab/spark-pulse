@@ -64,6 +64,14 @@ pub const NOT_DELIVERED: &str = "HelperNotDelivered";
 pub fn never_reached(error: &OpError) -> bool {
     error.kind == NOT_DELIVERED
 }
+
+/// Is the helper unavailable, by this error kind: either it could not be
+/// connected to (`HelperNotDelivered`) or it closed without a reply
+/// (`HelperUnavailable`)? The one predicate for "use another way, or say so";
+/// a timeout or a protocol error is not it (the outcome is unknown).
+pub fn is_unavailable(kind: &str) -> bool {
+    kind == UNAVAILABLE || kind == NOT_DELIVERED
+}
 pub const TIMEOUT: &str = "HelperTimeout";
 pub const PROTOCOL: &str = "HelperProtocolError";
 

@@ -91,6 +91,31 @@ def test_it_configures_the_named_port_and_names_the_connection_itself(tmp_path):
     assert any("modified connection" in step for step in again.steps)
 
 
+@pytest.mark.parametrize("validate_only", [True, False])
+def test_our_own_profile_bound_to_another_port_is_refused_before_a_change(
+    tmp_path, validate_only
+):
+    node = SimulatedNode(ADDRESS, tmp_path)
+    node.nm_profiles = {
+        "Wired connection 1": {
+            "device": "enp1s0f1np1",
+            "autoconnect": True,
+            "active": True,
+        },
+        "spark-pulse-enp1s0f1np1": {
+            "device": "enp1s0f0np0",
+            "autoconnect": True,
+            "active": False,
+        },
+    }
+    helper_sim.bind_node(ADDRESS, node)
+    with pytest.raises(helper.HelperRefused, match="not ours to change"):
+        configure(service(), validate_only=validate_only)
+    # Nothing was quieted.
+    assert node.nm_profiles["Wired connection 1"]["autoconnect"] is True
+    assert "enp1s0f1np1" not in node.addresses
+
+
 @pytest.mark.parametrize(
     "fields",
     [
@@ -217,7 +242,10 @@ def test_the_fabric_wait_covers_every_port_validated_changed_and_read_back():
     # A validation that times out falls back to sudo: one wait, then its calls.
     sudo = (
         per_call
-        + 2 * sync_service.FABRIC_NMCLI_SECONDS
+        + sync_service.FABRIC_NMCLI_SECONDS
+        + sync_service.FABRIC_ASSUMED_PROFILES
+        * sync_service.FABRIC_SUDO_CALLS_PER_PROFILE
+        * sync_service.FABRIC_NMCLI_SECONDS
         + 4
         * sync_service.FABRIC_SUDO_CALLS_PER_PORT
         * sync_service.FABRIC_NMCLI_SECONDS

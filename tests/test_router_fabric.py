@@ -558,7 +558,7 @@ class TestHelperPath:
             if not port.validate_only:
                 applied.append(port.netdev)
                 if len(applied) == 2:
-                    raise NodeOperationError("x", "HelperRefused", "nmcli: it broke")
+                    raise NodeOperationError("x", "HelperTimeout", "nmcli: it broke")
             return real(unit, request, timeout)
 
         monkeypatch.setattr(service, "invoke_helper", flaky)

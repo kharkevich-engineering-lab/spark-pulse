@@ -135,10 +135,12 @@ impl ViaHelper {
     /// A request that did not come back with a reply: written and unanswered
     /// is unknown, not written and not failed; anything else never reached it.
     fn from_error(error: &super::OpError) -> Self {
-        if error.kind == helper::TIMEOUT {
-            ViaHelper::Silent(format!("helper: {}", error.message))
-        } else {
-            ViaHelper::Unavailable(format!("helper: {}", error.message))
+        match error.kind.as_str() {
+            kind if helper::is_unavailable(kind) => {
+                ViaHelper::Unavailable(format!("helper: {}", error.message))
+            }
+            helper::TIMEOUT => ViaHelper::Silent(format!("helper: {}", error.message)),
+            _ => ViaHelper::Unavailable(format!("helper: {}", error.message)),
         }
     }
 }

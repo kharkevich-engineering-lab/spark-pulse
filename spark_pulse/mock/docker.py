@@ -1036,9 +1036,20 @@ class MockDockerService(DockerService):
                 reply = helper_pb2.HelperReply.FromString(answer.reply)
                 if reply.WhichOneof("outcome") == "failure":
                     kind = helper_pb2.FailureKind.Name(reply.failure.kind)
+                    # Only INVALID_ARGUMENT is a verdict on the request; every
+                    # other kind is the helper being unable (as the agent reads
+                    # it), PARTIAL being one that changed something first.
                     raise NodeOperationError(
                         self.address or "simulated",
-                        "HelperRefused",
+                        (
+                            "HelperRefused"
+                            if reply.failure.kind == helper_pb2.INVALID_ARGUMENT
+                            else (
+                                "HelperPartial"
+                                if reply.failure.kind == helper_pb2.PARTIAL
+                                else "HelperUnable"
+                            )
+                        ),
                         f"the helper refused {netdev} ({kind}): {reply.failure.detail}",
                     )
                 return reply.fabric_port
@@ -1061,11 +1072,15 @@ class MockDockerService(DockerService):
             if via == "helper":
                 steps = []
                 applied = []
-                for netdev, _name, cidr, mtu in interfaces:
+                for index, (netdev, _name, cidr, mtu) in enumerate(interfaces):
                     try:
                         steps.extend(call(netdev, cidr, mtu, False).steps)
                     except NodeOperationError as exc:
-                        if never_reached(exc) and not changed:
+                        if exc.error_type == "HelperRefused" and not changed:
+                            raise
+                        if (
+                            never_reached(exc) or exc.error_type == "HelperUnable"
+                        ) and not changed:
                             via = "sudo"
                             steps = [
                                 f"configured {len(interfaces)} port(s) via nmcli (simulated)"
@@ -1073,12 +1088,22 @@ class MockDockerService(DockerService):
                             applied = [i[0] for i in interfaces]
                             break
                         # Past validation: this port may be half-configured.
+                        unattempted = [i[0] for i in interfaces[index + 1 :]]
                         error = (
                             f"{exc.error_message}; ports changed before it: "
-                            f"{', '.join(changed) or 'none'}; {netdev} may be "
-                            "half-configured"
+                            f"{', '.join(changed) or 'none'}; not attempted: "
+                            f"{', '.join(unattempted) or 'none'}"
                         )
-                        changed.append(netdev)
+                        # Only a PARTIAL failure or a transport loss after
+                        # delivery marks the port; a refusal before any change
+                        # (or a connect that failed) does not.
+                        if exc.error_type not in (
+                            "HelperNotDelivered",
+                            "HelperUnable",
+                            "HelperRefused",
+                        ):
+                            error += f"; {netdev} may be half-configured"
+                            changed.append(netdev)
                         break
                     changed.append(netdev)
                     applied.append(netdev)
