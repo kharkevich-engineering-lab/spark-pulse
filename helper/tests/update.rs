@@ -367,3 +367,14 @@ fn a_failure_after_the_repoint_rolls_the_link_back() {
     // update stricter.
     assert_eq!(min_serial(&f), "4");
 }
+
+#[test]
+fn a_fifo_in_the_stage_is_refused_and_does_not_block() {
+    let f = fixture(Offer::default());
+    let sig = f.env.stage_dir.join(update::SIG_NAME);
+    std::fs::remove_file(&sig).unwrap();
+    let c = std::ffi::CString::new(sig.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    // Without O_NONBLOCK the open would wait for a writer forever.
+    refusal(&f, "staged file unreadable");
+}

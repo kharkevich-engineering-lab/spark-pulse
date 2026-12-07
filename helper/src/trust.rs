@@ -33,7 +33,10 @@ const ROOTS_TEXT: &str = include_str!("../trust/test-roots.pub");
 pub type Key = [u8; 32];
 
 pub fn compiled_roots() -> Vec<Key> {
-    parse_roots(ROOTS_TEXT).expect("the compiled-in roots file is malformed")
+    // `build.rs` refuses a malformed roots file, so this cannot fail; if it
+    // somehow did, an empty set refuses every update rather than panicking a
+    // root service.
+    parse_roots(ROOTS_TEXT).unwrap_or_default()
 }
 
 /// A roots file: one 64-hex-digit public key per line; `#` starts a comment.

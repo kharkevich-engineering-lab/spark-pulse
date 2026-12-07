@@ -32,6 +32,18 @@ fn trust_roots() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         String::new()
     };
+    // A malformed roots file fails the build: shipping a helper that trusts
+    // nothing by accident is worse than not shipping one.
+    for (n, raw) in text.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if !line.is_empty() && !(line.len() == 64 && line.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Err(format!(
+                "trust/roots.pub line {}: not a 64-digit hex public key: {raw:?}",
+                n + 1
+            )
+            .into());
+        }
+    }
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR")?);
     std::fs::write(out.join("roots.pub"), text)?;
     Ok(())

@@ -372,7 +372,7 @@ class TestHelperUpdate:
             running,
             state,
             helper_staged_sha256="",
-            helper_stage_reason="the stage directory /var/lib/x does not exist",
+            helper_stage_reason="the stage is incomplete (missing x.sig)",
         )
         first = au.update_helper(self.node())
         assert first["state"] == "pending" and calls["pushed"] == [PEER_ID]
@@ -381,8 +381,71 @@ class TestHelperUpdate:
         assert calls["pushed"] == [PEER_ID], "the bundle is pushed once per digest"
         assert calls["invoked"] == []
         assert report["state"] == (
-            "unavailable: could not stage: the stage directory /var/lib/x does not exist"
+            "unavailable: could not stage: the stage is incomplete (missing x.sig)"
         )
+
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "the stage directory /var/lib/x does not exist",
+            "the stage directory /var/lib/x is not writable by the agent",
+        ],
+    )
+    async def test_a_stage_directory_a_push_cannot_fix_is_never_pushed(
+        self, running, helper, reason
+    ):
+        au, calls, state = helper
+        self.attach(running, state, helper_stage_reason=reason)
+        report = au.update_helper(self.node())
+        assert calls == {"invoked": [], "pushed": []}
+        assert report["state"] == f"unavailable: could not stage: {reason}"
+
+    async def test_a_stage_being_checked_is_pending_not_failed(self, running, helper):
+        au, calls, state = helper
+        self.attach(
+            running, state, helper_stage_reason="the staged helper is being checked"
+        )
+        assert au.update_helper(self.node())["state"] == "pending"
+        assert calls == {"invoked": [], "pushed": []}
+
+    async def test_current_clears_what_an_earlier_pass_remembered(
+        self, running, helper
+    ):
+        au, calls, state = helper
+        state["restage"] = False
+        self.attach(running, state)
+        au.update_helper(self.node())
+        assert au._restaged
+        state["running"] = self.PACKAGED
+        assert au.update_helper(self.node())["state"] == "current"
+        assert not au._restaged and not au._helper_final
+
+    async def test_one_nodes_failure_does_not_stop_the_sweep(
+        self, running, helper, monkeypatch
+    ):
+        au, calls, state = helper
+        self.attach(running, state)
+        monkeypatch.setattr(au, "stale_peers", lambda: [])
+        monkeypatch.setattr(au, "_connected_peers", lambda: [self.node()])
+
+        def boom(node, **_):
+            raise RuntimeError("the agent exploded")
+
+        monkeypatch.setattr(au, "update_helper", boom)
+        au.sweep_once()
+        assert au.helper_update_state(PEER_ID) == (
+            "unavailable: RuntimeError: the agent exploded"
+        )
+
+    async def test_the_update_route_reports_the_helper_state_on_demand(
+        self, client, running, helper, monkeypatch
+    ):
+        au, calls, state = helper
+        patch(monkeypatch)
+        self.attach(running, state)
+        monkeypatch.setattr(au, "update_node", lambda node: {"updated": True})
+        body = (await client.post(f"/api/nodes/{PEER_ID}/update")).json()
+        assert body["helper_update"] == "pending"
 
     async def test_a_new_packaged_digest_may_be_pushed_again(self, running, helper):
         au, calls, state = helper

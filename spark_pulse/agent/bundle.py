@@ -68,6 +68,7 @@ __all__ = [
     "HELPER_TARGETS",
     "helper_target_for_agent_target",
     "helper_binary",
+    "HelperSignatureError",
     "helper_signatures",
     "helper_digests",
     "is_helper_current",
@@ -141,6 +142,62 @@ def target_for_platform(platform: str) -> str:
 #: gitignored, because a build artifact does not belong in the source tree.
 def binary_dir() -> Path:
     return Path(__file__).resolve().parent / "bin"
+
+
+class HelperSignatureError(RuntimeError):
+    """The helper's ``.sig``/``.cert`` do not verify against the bytes being
+    packed (a stale signature beside a rebuilt binary, say). Shipping it would
+    have a node refuse the update at the other end; the build fails instead."""
+
+
+def _trust_roots() -> list[bytes]:
+    """The roots of a source checkout (``helper/trust/roots.pub``), or none: an
+    installed package has no roots file, and until the key ceremony (#297) a
+    checkout has none either."""
+    from spark_pulse.agent import helper_trust
+
+    path = Path(__file__).resolve().parents[2] / "helper" / "trust" / "roots.pub"
+    try:
+        return helper_trust.parse_roots(path.read_text())
+    except OSError:
+        return []
+
+
+def _verify_helper_signature(
+    target: str,
+    payload: bytes,
+    source: Path,
+    signatures: tuple[bytes, bytes],
+    roots: list[bytes],
+) -> None:
+    """The checks ``helper-trust.py verify`` makes, over the payload that is
+    about to ship. With no roots to check against nothing is verified here (the
+    helper still refuses what it cannot verify on the node)."""
+    from spark_pulse.agent import helper_trust
+
+    if not roots:
+        return
+    version = helper_version_of(source)
+    if not version:
+        raise HelperSignatureError(
+            f"{source.name} has a signature but no recorded version to verify it for"
+        )
+    try:
+        helper_trust.verify_bundle(
+            roots,
+            0,
+            helper_target_for_agent_target(target),
+            HELPER_PROTOCOL_VERSION,
+            hashlib.sha256(payload).digest(),
+            version,
+            signatures[0],
+            signatures[1],
+        )
+    except helper_trust.Refusal as refusal:
+        raise HelperSignatureError(
+            f"the signature beside {source.name} does not verify: "
+            f"{refusal.reason} ({refusal})"
+        ) from None
 
 
 class MissingAgentBinary(RuntimeError):
@@ -379,6 +436,7 @@ def build_bundle(
     binary: Path | None = None,
     cache_dir: Path | None = None,
     helper: Path | None = None,
+    roots: list[bytes] | None = None,
 ) -> AgentBundle:
     """Build (or reuse) the bundle for this control plane's version.
 
@@ -397,6 +455,17 @@ def build_bundle(
     # binary (a test, a host build) is not asking for the packaged helper.
     helper_source = helper or (helper_binary(target) if binary is None else None)
     helper_payload = helper_source.read_bytes() if helper_source else None
+    signatures = (
+        helper_signatures(target) if helper is None and helper_payload else None
+    )
+    if signatures is not None and helper_source is not None:
+        _verify_helper_signature(
+            target,
+            helper_payload,
+            helper_source,
+            signatures,
+            _trust_roots() if roots is None else roots,
+        )
 
     buffer = io.BytesIO()
     # Every member's mtime is zero *and* so is the gzip header's, which is the
@@ -421,7 +490,6 @@ def build_bundle(
                 recorded["helper_size"] = len(helper_payload)
                 recorded["helper_protocol"] = HELPER_PROTOCOL_VERSION
                 recorded["helper_target"] = helper_target_for_agent_target(target)
-                signatures = helper_signatures(target) if helper is None else None
                 if signatures is not None:
                     _add_bytes(tar, "bin/spark-pulse-helper.sig", signatures[0], 0o644)
                     _add_bytes(tar, "bin/spark-pulse-helper.cert", signatures[1], 0o644)

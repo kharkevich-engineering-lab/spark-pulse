@@ -607,56 +607,118 @@ pub fn binary_sha256() -> String {
 /// can take seconds) and answers `("", false)`; the next heartbeat has the
 /// result. A self-update restarts the agent, which is when it is read again.
 pub fn helper_staged() -> (String, bool, String) {
-    static STAGED: OnceLock<(String, bool, String)> = OnceLock::new();
-    static STARTED: std::sync::Once = std::sync::Once::new();
-    STARTED.call_once(|| {
-        std::thread::spawn(|| {
-            let exe = std::env::current_exe().unwrap_or_default();
-            let _ = STAGED.set(stage_state(Path::new(HELPER_STAGE_DIR), &exe));
-        });
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::Mutex;
+
+    type Stamp = Vec<(u64, i64, i64)>;
+    struct Cache {
+        stamp: Stamp,
+        value: Option<(String, bool)>,
+        computing: bool,
+    }
+    static CACHE: Mutex<Cache> = Mutex::new(Cache {
+        stamp: Vec::new(),
+        value: None,
+        computing: false,
     });
-    STAGED.get().cloned().unwrap_or_default()
+
+    let exe = std::env::current_exe().unwrap_or_default();
+    let stage = Path::new(HELPER_STAGE_DIR);
+    // The cheap part, read every time: a stage directory created (or a set
+    // completed) after the agent started is seen on the next heartbeat.
+    if let Err(reason) = stage_problem(stage, &exe) {
+        return (String::new(), false, reason);
+    }
+    let stamp: Stamp = [HELPER_NAME.to_string(), format!("{HELPER_NAME}.meta")]
+        .iter()
+        .filter_map(|n| stage.join(n).metadata().ok())
+        .map(|m| (m.len(), m.mtime(), m.mtime_nsec()))
+        .collect();
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.stamp == stamp {
+        if let Some((sha, runs)) = &cache.value {
+            return (sha.clone(), *runs, String::new());
+        }
+    }
+    if !cache.computing {
+        // Hashing the binary and running `--version` can take seconds, so it
+        // stays off the heartbeat path and reruns only when the files change.
+        cache.computing = true;
+        cache.stamp = stamp.clone();
+        cache.value = None;
+        let binary = stage.join(HELPER_NAME);
+        std::thread::spawn(move || {
+            let found = inspect_helper(&binary);
+            let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.stamp == stamp {
+                cache.value = Some(found);
+            }
+            cache.computing = false;
+        });
+    }
+    (
+        String::new(),
+        false,
+        "the staged helper is being checked".to_string(),
+    )
 }
 
 /// Where `UpdateHelper` reads from (#250 creates it, owned by the agent user,
 /// mode 0700). The fixed names inside are `helper/src/update.rs`'s.
 pub const HELPER_STAGE_DIR: &str = "/var/lib/spark-pulse/helper-stage";
 
-/// What the stage directory holds: `(sha256, runs, reason)`. The digest is of
-/// the staged binary and is reported only for a complete set (binary,
-/// `.sig`, `.cert`, `.meta`); otherwise it is empty and `reason` says why.
-/// `exe` is the agent's own executable, whose bundle sibling tells "the bundle
-/// carries no signed helper" from "the stage is broken".
-pub fn stage_state(stage: &Path, exe: &Path) -> (String, bool, String) {
-    let names = [
-        HELPER_NAME.to_string(),
-        format!("{HELPER_NAME}.sig"),
-        format!("{HELPER_NAME}.cert"),
-        format!("{HELPER_NAME}.meta"),
-    ];
+/// Why the stage cannot hold a usable set right now, or `Ok`: the directory is
+/// missing or not writable by the agent, or the set is incomplete. `exe` is the
+/// agent's own executable, whose bundle sibling tells "the bundle carries no
+/// signed helper" from "the stage is broken".
+pub fn stage_problem(stage: &Path, exe: &Path) -> Result<(), String> {
+    let signed = bundle_has_signed_helper(exe);
+    let unsigned = || "the bundle carries no signed helper".to_string();
     if !stage.is_dir() {
-        let reason = if bundle_has_signed_helper(exe) {
+        return Err(if signed {
             format!("the stage directory {} does not exist", stage.display())
         } else {
-            "the bundle carries no signed helper".to_string()
-        };
-        return (String::new(), false, reason);
+            unsigned()
+        });
     }
-    let missing: Vec<&str> = names
+    let writable = std::ffi::CString::new(stage.as_os_str().as_encoded_bytes())
+        // SAFETY: a valid C string for the duration of the call.
+        .map(|c| unsafe { libc::access(c.as_ptr(), libc::W_OK | libc::X_OK) } == 0)
+        .unwrap_or(false);
+    if !writable {
+        return Err(format!(
+            "the stage directory {} is not writable by the agent",
+            stage.display()
+        ));
+    }
+    let missing: Vec<String> = ["", ".sig", ".cert", ".meta"]
         .iter()
+        .map(|ext| format!("{HELPER_NAME}{ext}"))
         .filter(|n| !stage.join(n).is_file())
-        .map(String::as_str)
         .collect();
-    if !missing.is_empty() {
-        let reason = if bundle_has_signed_helper(exe) {
-            format!("the stage is incomplete (missing {})", missing.join(", "))
-        } else {
-            "the bundle carries no signed helper".to_string()
-        };
-        return (String::new(), false, reason);
+    if missing.is_empty() {
+        Ok(())
+    } else if signed {
+        Err(format!(
+            "the stage is incomplete (missing {})",
+            missing.join(", ")
+        ))
+    } else {
+        Err(unsigned())
     }
-    let (sha, runs) = inspect_helper(&stage.join(HELPER_NAME));
-    (sha, runs, String::new())
+}
+
+/// What the stage directory holds: `(sha256, runs, reason)`, computed inline
+/// (the heartbeat path uses [`helper_staged`], which caches the expensive
+/// part). The digest is of the staged binary, reported only for a complete set.
+pub fn stage_state(stage: &Path, exe: &Path) -> (String, bool, String) {
+    match stage_problem(stage, exe) {
+        Err(reason) => (String::new(), false, reason),
+        Ok(()) => {
+            let (sha, runs) = inspect_helper(&stage.join(HELPER_NAME));
+            (sha, runs, String::new())
+        }
+    }
 }
 
 fn bundle_has_signed_helper(exe: &Path) -> bool {
@@ -664,27 +726,6 @@ fn bundle_has_signed_helper(exe: &Path) -> bool {
         dir.join(format!("{HELPER_NAME}.sig")).is_file()
             && dir.join(format!("{HELPER_NAME}.cert")).is_file()
     })
-}
-
-/// Where the helper may sit relative to the agent executable `exe`, in order:
-/// the bundle layout (`bin/spark-pulse-helper` beside `bin/spark-pulse-agent`)
-/// and the wheel's layout, which the control node's own agent runs from
-/// (`spark-pulse-agent-<arch>-unknown-linux-musl` beside
-/// `spark-pulse-helper-<arch>-unknown-linux-gnu`). Pure.
-pub fn helper_candidates(exe: &Path) -> Vec<std::path::PathBuf> {
-    let Some(dir) = exe.parent() else {
-        return Vec::new();
-    };
-    let mut found = vec![dir.join(HELPER_NAME)];
-    if let Some(arch) = exe
-        .file_name()
-        .and_then(|n| n.to_str())
-        .and_then(|n| n.strip_prefix("spark-pulse-agent-"))
-        .and_then(|n| n.strip_suffix("-unknown-linux-musl"))
-    {
-        found.push(dir.join(format!("{HELPER_NAME}-{arch}-unknown-linux-gnu")));
-    }
-    found
 }
 
 /// The file name the helper has in a bundle's `bin/`.

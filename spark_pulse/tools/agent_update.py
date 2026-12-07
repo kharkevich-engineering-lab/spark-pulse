@@ -30,6 +30,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "helper_after_update",
     "helper_update_state",
     "start_updater",
     "note_bundle_pushed",
@@ -168,14 +169,14 @@ _helper_state: dict[str, str] = {}
 #: plane run per reason.
 _reported_unavailable: set[str] = set()
 
-#: ``(node id, packaged helper digest)`` pairs the agent bundle was already
-#: pushed for. The bundle is pushed at most once per pair: a stage that is
+#: ``(node id, packaged helper digest, packaged agent digest)`` the agent
+#: bundle was already pushed for: one release, one node. The bundle is pushed at most once per pair: a stage that is
 #: still wrong afterwards is reported, not pushed again.
-_restaged: set[tuple[str, str]] = set()
+_restaged: set[tuple[str, str, str]] = set()
 
-#: ``(node id, packaged helper digest)`` -> a reason that retrying cannot fix
+#: The same key -> a reason that retrying cannot fix
 #: (a protocol change needs a reinstall); not asked again for that digest.
-_helper_final: dict[tuple[str, str], str] = {}
+_helper_final: dict[tuple[str, str, str], str] = {}
 
 _PROTOCOL = re.compile(r"protocol (\d+), this one (\d+)")
 
@@ -200,9 +201,11 @@ def _pending(node: Any, **extra: Any) -> dict[str, Any]:
     return {"node_id": node.id, "state": "pending", "pushed": False, **extra}
 
 
-def _packaged_helper(node: Any) -> tuple[str, str] | str:
-    """``(agent target, packaged helper digest)`` for ``node``, or the reason
-    there is none."""
+def _packaged_helper(node: Any) -> tuple[str, str, tuple[str, str, str]] | str:
+    """``(agent target, packaged helper digest, key)`` for ``node``, or the
+    reason there is none. The key names this release for this node: the helper
+    and agent digests this control plane ships (not what the node runs now, so
+    the marker survives the agent restart the push causes)."""
     from spark_pulse.agent import bundle as agent_bundle
 
     platform = _platform(node)
@@ -219,7 +222,19 @@ def _packaged_helper(node: Any) -> tuple[str, str] | str:
     packaged = agent_bundle.helper_digests().get(helper_target, "")
     if not packaged:
         return "this release ships no helper"
-    return agent_target, packaged
+    agent_digest = agent_bundle.packaged_digests().get(agent_target, "")
+    return agent_target, packaged, (node.id, packaged, agent_digest)
+
+
+def _forget(key: tuple[str, str, str]) -> None:
+    _helper_final.pop(key, None)
+    _restaged.discard(key)
+
+
+def _cannot_restage(reason: str) -> bool:
+    """Whether pushing the agent bundle again cannot fix what the agent says is
+    wrong: the stage directory is missing or not writable by the agent."""
+    return "does not exist" in reason or "not writable" in reason
 
 
 def _units_verdict(node: Any, packaged: str) -> str | None:
@@ -254,7 +269,7 @@ def note_bundle_pushed(node: Any) -> None:
     helper pass does not push it a second time."""
     plan = _packaged_helper(node)
     if not isinstance(plan, str):
-        _restaged.add((node.id, plan[1]))
+        _restaged.add(plan[2])
         _pending(node)
 
 
@@ -280,28 +295,35 @@ def update_helper(node: Any, *, bundle_pushed: bool = False) -> dict[str, Any]:
     plan = _packaged_helper(node)
     if isinstance(plan, str):
         return _helper_unavailable(node, plan)
-    agent_target, packaged = plan
-    if agent_bundle.helper_signatures(agent_target) is None:
-        return _helper_unavailable(
-            node, "unsigned release", log_once=f"unsigned:{packaged}"
-        )
-    key = (node.id, packaged)
-    if key in _helper_final:
-        return _helper_unavailable(node, _helper_final[key])
+    agent_target, packaged, key = plan
+    # The units first: both on the packaged digest is current, whatever an
+    # earlier pass remembered, and clears it.
     verdict = _units_verdict(node, packaged)
     if verdict == "current":
+        _forget(key)
         _helper_state[node.id] = "current"
         return {"node_id": node.id, "state": "current", "pushed": False}
     if verdict is not None:
         _helper_state[node.id] = verdict
         return {"node_id": node.id, "state": verdict, "pushed": False}
+    if agent_bundle.helper_signatures(agent_target) is None:
+        return _helper_unavailable(
+            node, "unsigned release", log_once=f"unsigned:{packaged}"
+        )
+    if key in _helper_final:
+        return _helper_unavailable(node, _helper_final[key])
 
     pushed_now = bundle_pushed
     if bundle_pushed:
         _restaged.add(key)
     if _staged_digest(node) != packaged:
-        if key in _restaged and not pushed_now:
-            return _helper_unavailable(node, f"could not stage: {_stage_reason(node)}")
+        reason = _stage_reason(node)
+        if "being checked" in reason:
+            return _pending(node, detail=reason)
+        # What the agent says is wrong comes before any push: a stage
+        # directory that is missing or not writable is not fixed by a bundle.
+        if _cannot_restage(reason) or (key in _restaged and not pushed_now):
+            return _helper_unavailable(node, f"could not stage: {reason}")
         if not pushed_now:
             report = update_node(node)
             if not report.get("updated"):
@@ -344,6 +366,20 @@ def update_helper(node: Any, *, bundle_pushed: bool = False) -> dict[str, Any]:
         return {"node_id": node.id, "state": verdict, "pushed": True}
     _helper_state[node.id] = "pending"
     return {"node_id": node.id, "state": "pending", "pushed": True}
+
+
+def helper_after_update(node: Any, report: dict[str, Any]) -> str | None:
+    """The helper's state after ``POST /api/nodes/{id}/update``, on demand: the
+    bundle just pushed carries the helper (``pending``), otherwise the helper is
+    looked at now. ``None`` when it could not be asked."""
+    try:
+        if report.get("updated"):
+            note_bundle_pushed(node)
+            return helper_update_state(node.id)
+        return str(update_helper(node)["state"])
+    except Exception as exc:
+        logger.warning("helper state of %s could not be read: %s", node.id, exc)
+        return None
 
 
 def _facts(node: Any) -> Any | None:
@@ -423,7 +459,11 @@ def sweep_once() -> None:
     """
     pushed: set[str] = set()
     for node in stale_peers():
-        report = update_node(node)
+        try:
+            report = update_node(node)
+        except Exception as exc:  # one node never stops the sweep
+            logger.warning("agent update of %s failed: %s", node.id, exc)
+            continue
         if report.get("updated"):
             pushed.add(node.id)
             logger.info("auto-updated agent on %s", report["name"])
@@ -432,10 +472,14 @@ def sweep_once() -> None:
                 "auto-update skipped %s: %s", report["name"], report.get("detail")
             )
     for node in _connected_peers():
-        if node.id in pushed:
-            note_bundle_pushed(node)
-        else:
-            update_helper(node)
+        try:
+            if node.id in pushed:
+                note_bundle_pushed(node)
+            else:
+                update_helper(node)
+        except Exception as exc:
+            logger.warning("helper update of %s failed: %s", node.id, exc)
+            _helper_state[node.id] = f"unavailable: {type(exc).__name__}: {exc}"
 
 
 def _run() -> None:

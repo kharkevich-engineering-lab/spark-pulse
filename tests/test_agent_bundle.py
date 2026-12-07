@@ -467,3 +467,53 @@ def test_signature_files_are_not_helper_binaries(fake_binaries, monkeypatch):
     (fake_binaries / f"{base}.cert").write_bytes(b"c")
     monkeypatch.setattr("spark_pulse.agent.bundle._HELPER_DIGESTS", None)
     assert list(helper_digests()) == ["x86_64-unknown-linux-gnu"]
+
+
+# --- the packer verifies the signature it ships (#302) -------------------------
+
+
+def _signed_helper(directory, payload: bytes, version: str = "1.2.3"):
+    """A helper beside a signature and certificate made with test keys."""
+    import hashlib
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from spark_pulse.agent import helper_trust as ht
+
+    root, release = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+
+    def raw(key):
+        return key.public_key().public_bytes_raw()
+
+    base = directory / "spark-pulse-helper-aarch64-unknown-linux-gnu"
+    base.write_bytes(payload)
+    (directory / f"{base.name}.version").write_text(version)
+    cert = ht.encode_cert(5, raw(release), ht.SCOPE, 1_800_000_000, 4)
+    (directory / f"{base.name}.cert").write_bytes(cert + root.sign(cert))
+    message = ht.bundle_message(
+        "aarch64-unknown-linux-gnu", version, 1, hashlib.sha256(payload).digest()
+    )
+    (directory / f"{base.name}.sig").write_bytes(release.sign(message))
+    return base, [raw(root)]
+
+
+def test_a_matching_signature_is_packed(fake_binaries):
+    _, roots = _signed_helper(fake_binaries, b"helper")
+    bundle = build_bundle(target="aarch64-unknown-linux-musl", roots=roots)
+    assert "bin/spark-pulse-helper.sig" in names(bundle)
+
+
+def test_a_signature_that_does_not_match_the_payload_fails_the_build(fake_binaries):
+    from spark_pulse.agent.bundle import HelperSignatureError
+
+    base, roots = _signed_helper(fake_binaries, b"helper")
+    base.write_bytes(b"a rebuilt helper")  # the signature is for the old bytes
+    with pytest.raises(HelperSignatureError, match="bad_signature"):
+        build_bundle(target="aarch64-unknown-linux-musl", roots=roots)
+
+
+def test_without_roots_nothing_is_verified_at_build(fake_binaries):
+    base, _ = _signed_helper(fake_binaries, b"helper")
+    base.write_bytes(b"a rebuilt helper")
+    bundle = build_bundle(target="aarch64-unknown-linux-musl", roots=[])
+    assert manifest(bundle)["helper_signed"] is True
