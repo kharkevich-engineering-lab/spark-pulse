@@ -196,6 +196,11 @@ def isolate_the_legacy_import_sources(tmp_path, tmp_path_factory, monkeypatch):
     monkeypatch.setattr(
         mock_benchmarking, "_BENCHMARKS_LOCK", FileLock(f"{mock_file}.lock")
     )
+    yield
+    # ~20 KB of canned history per test added up to ~70 MB of directories (#339).
+    import shutil
+
+    shutil.rmtree(mock_file.parent, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)
@@ -406,10 +411,11 @@ def a_runnable_agent_binary():
     """Skip unless this machine has an agent binary it can execute.
 
     ``host_binary`` finds a packaged binary for this triple or a local cargo
-    build, and on a runner with neither it raises. Tests that only need the
-    *bundle* already skip through ``agent_bundle``; these are the ones that
-    reach for the binary directly, and without this they reported "no agent
-    binary" as a failure of the code under test rather than of the machine.
+    build, and on a runner with neither it raises. Only tests that need the
+    *real* binary (to run it, or to bundle its bytes) take this fixture; the
+    bundle and installer suites use ``agent_bundle``, built around a stand-in
+    that never skips. Without this a missing binary was reported as a failure
+    of the code under test rather than of the machine.
     """
     from spark_pulse.agent.bundle import MissingAgentBinary, host_binary
 

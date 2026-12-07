@@ -76,6 +76,23 @@ def test_the_digest_names_the_directory_and_the_bytes_are_reproducible(
     assert first.name == f"{__version__}-{first.digest[:12]}"
 
 
+def test_a_real_binary_bundles_with_its_digest_and_executable_bit(
+    tmp_path, a_runnable_agent_binary
+):
+    """The one test that bundles the real agent: the stand-in covers layout,
+    this covers the bytes a release actually ships."""
+    import hashlib
+
+    real = build_bundle(target=host_target(), binary=a_runnable_agent_binary)
+    unpack_for_test(real, tmp_path)
+    binary = tmp_path / "bin" / "spark-pulse-agent"
+    assert binary.stat().st_mode & 0o111
+    assert (
+        manifest(real)["binary_sha256"]
+        == hashlib.sha256(a_runnable_agent_binary.read_bytes()).hexdigest()
+    )
+
+
 def test_the_manifest_records_what_a_node_is_being_given(agent_bundle):
     recorded = manifest(agent_bundle)
     assert recorded["version"] == __version__
