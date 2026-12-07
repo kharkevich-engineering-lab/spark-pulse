@@ -37,11 +37,13 @@ const STATE_LABEL: Record<HelperUnitState, string> = {
 const UNIT_LABEL: Record<HelperUnit["unit"], string> = {
   SERVE: "helper.unit.serve",
   ACTIONS: "helper.unit.actions",
+  CACHES: "helper.unit.caches",
 };
 
 const LOSES: Record<HelperUnit["unit"], string> = {
   SERVE: "helper.loses.serve",
   ACTIONS: "helper.loses.actions",
+  CACHES: "helper.loses.caches",
 };
 
 function CopyCommand({ command }: { command: string }) {

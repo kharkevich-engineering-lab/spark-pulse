@@ -478,7 +478,9 @@ def test_the_removable_pieces_are_still_here_until_the_fallback_goes():
     from spark_pulse.agent import bootstrap
 
     assert callable(bootstrap.render_memory_sudoers)
-    assert callable(bootstrap._write_memory_sudoers)
+    # The three drop-in writers are one table-driven writer now (#266).
+    assert callable(bootstrap._write_dropin)
+    assert "memory" in {d.name for d in bootstrap.SUDOERS_DROPINS}
 
 
 def test_a_helper_that_never_answered_is_unknown_not_a_failure_or_a_success():

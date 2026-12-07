@@ -10,6 +10,7 @@ pub mod catalogue;
 pub mod client;
 pub mod config;
 pub mod proto;
+pub mod repairs;
 pub mod server;
 pub mod trust;
 pub mod update;
@@ -34,7 +35,7 @@ pub fn version_line() -> String {
     format!("spark-pulse-helper {VERSION}")
 }
 
-const USAGE: &str = "usage: spark-pulse-helper --version | serve | actions | list-actions --json | dry-run <name> [--infiniband-dir D] [--nmcli P] | hello <socket> | trust-status | gpu-sensor";
+const USAGE: &str = "usage: spark-pulse-helper --version | serve | actions | caches | list-actions --json | dry-run <name> [--infiniband-dir D] [--nmcli P] | hello <socket> | trust-status | gpu-sensor";
 
 /// Run one invocation; returns the process exit code.
 pub fn run(args: &[String]) -> i32 {
@@ -45,6 +46,7 @@ pub fn run(args: &[String]) -> i32 {
         }
         Some("serve") => serve(Unit::Serve),
         Some("actions") => serve(Unit::Actions),
+        Some("caches") => serve(Unit::Caches),
         Some("list-actions") => list_actions(args.get(1).map(String::as_str) == Some("--json")),
         Some("dry-run") => match args.get(1) {
             Some(name) => match dry_run_env(&args[2..]) {
@@ -99,7 +101,7 @@ fn serve(unit: Unit) -> i32 {
         return match server::Server::from_activation(
             unit,
             config.agent_uid,
-            catalogue::Env::default(),
+            catalogue::Env::for_agent(config.agent_uid),
         ) {
             Ok(s) => {
                 eprintln!(
@@ -122,7 +124,12 @@ fn serve(unit: Unit) -> i32 {
         Some(d) if !d.is_empty() && config::overrides_allowed() => std::path::PathBuf::from(d),
         _ => server::default_runtime_dir(unit),
     };
-    match server::Server::bind(unit, &dir, config.agent_uid, catalogue::Env::default()) {
+    match server::Server::bind(
+        unit,
+        &dir,
+        config.agent_uid,
+        catalogue::Env::for_agent(config.agent_uid),
+    ) {
         Ok(s) => {
             if unit == Unit::Serve {
                 server::publish_digest(&dir);
@@ -212,12 +219,21 @@ fn list_actions(json: bool) -> i32 {
     0
 }
 
+/// The host a `dry-run` looks at: the agent the config names when it can be
+/// read (the sandbox harness runs under the unit's own properties), else the
+/// bare defaults, which leaves the actions that need an agent unavailable.
+///
 /// The host a dry run looks at. `--infiniband-dir` and `--nmcli` point it at
 /// stand-ins, which is how the sandbox harness exercises an action on a runner
 /// with no ConnectX port or NetworkManager. Only `dry-run` reads them: `serve`
 /// and `actions` never take a path from their command line or environment.
 pub fn dry_run_env(flags: &[String]) -> Result<catalogue::Env, String> {
-    let mut env = catalogue::Env::default();
+    // The agent's user comes from the config, as `serve` reads it, so a repair
+    // action that acts on that user can be dry-run.
+    let mut env = match config::load(&config::config_path()) {
+        Ok(c) => catalogue::Env::for_agent(c.agent_uid),
+        Err(_) => catalogue::Env::default(),
+    };
     let mut flags = flags.iter();
     while let Some(flag) = flags.next() {
         let value = flags

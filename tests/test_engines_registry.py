@@ -89,6 +89,8 @@ SIMULATED = {
     "trtllm/default",
     "modular-max/default",
     "atlas/default",
+    # The one engine with no class of its own whose spec claims a kind.
+    "vllm-omni/default",
 }
 
 

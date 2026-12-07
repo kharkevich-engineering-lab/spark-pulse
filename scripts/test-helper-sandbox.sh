@@ -32,9 +32,9 @@ AGENT_USER="$(id -un)"
 AGENT_UID="$(id -u)"
 AGENT_GROUP="$(id -gn)"
 INSTALLED=/usr/local/lib/spark-pulse/spark-pulse-helper
-UNITS=(spark-pulse-helper.service spark-pulse-actions.service)
-SOCKET_UNITS=(spark-pulse-helper.socket spark-pulse-actions.socket)
-SOCKETS=(/run/spark-pulse-helper/helper.sock /run/spark-pulse-actions/actions.sock)
+UNITS=(spark-pulse-helper.service spark-pulse-actions.service spark-pulse-caches.service)
+SOCKET_UNITS=(spark-pulse-helper.socket spark-pulse-actions.socket spark-pulse-caches.socket)
+SOCKETS=(/run/spark-pulse-helper/helper.sock /run/spark-pulse-actions/actions.sock /run/spark-pulse-caches/caches.sock)
 
 if [ -n "${HELPER_BINARY:-}" ]; then
   BUILT="$HELPER_BINARY"
@@ -64,13 +64,38 @@ sudo chmod 0755 "$STUBS/bin/nmcli"
 # Set only if this script put `nobody` in the agent's group, so cleanup never
 # removes a membership that was already there.
 ADDED_NOBODY=0
-RUN_DIRS=(/run/spark-pulse-helper /run/spark-pulse-actions)
+# A helper config this script did not write is put back, not deleted.
+HELPER_TOML=/etc/spark-pulse/helper.toml
+HELPER_TOML_BACKUP=""
+if [ -e "$HELPER_TOML" ]; then
+  HELPER_TOML_BACKUP="$(mktemp)"
+  sudo cp -p "$HELPER_TOML" "$HELPER_TOML_BACKUP"
+fi
+# What this script makes on a runner that lacked it, so cleanup puts back
+# exactly that and nothing else.
+CREATED_PWD_LOCK=0
+CREATED_DOCKER_GROUP=0
+CREATED_CACHE_DIR=0
+CACHE_OWNER_BEFORE=""
+RUN_DIRS=(/run/spark-pulse-helper /run/spark-pulse-actions /run/spark-pulse-caches)
 
 cleanup() {
   if [ "$ADDED_NOBODY" = 1 ]; then sudo gpasswd -d nobody "$AGENT_GROUP" >/dev/null 2>&1 || true; fi
   sudo systemctl stop "${SOCKET_UNITS[@]}" "${UNITS[@]}" 2>/dev/null || true
   for unit in "${UNITS[@]}" "${SOCKET_UNITS[@]}"; do sudo rm -f "/etc/systemd/system/$unit"; done
-  sudo rm -f /etc/spark-pulse/helper.toml "$INSTALLED"
+  sudo rm -f "$INSTALLED"
+  if [ "$CREATED_PWD_LOCK" = 1 ]; then sudo rm -f /etc/.pwd.lock; fi
+  if [ "$CREATED_DOCKER_GROUP" = 1 ]; then sudo groupdel docker >/dev/null 2>&1 || true; fi
+  if [ "$CREATED_CACHE_DIR" = 1 ]; then
+    sudo rmdir "$AGENT_HOME/.cache" 2>/dev/null || true
+  elif [ -n "$CACHE_OWNER_BEFORE" ]; then
+    sudo chown "$CACHE_OWNER_BEFORE" "$AGENT_HOME/.cache" 2>/dev/null || true
+  fi
+  if [ -n "$HELPER_TOML_BACKUP" ]; then
+    sudo cp -p "$HELPER_TOML_BACKUP" "$HELPER_TOML" && rm -f "$HELPER_TOML_BACKUP"
+  else
+    sudo rm -f "$HELPER_TOML"
+  fi
   sudo rm -rf "$STUBS"
   sudo rm -rf "${RUN_DIRS[@]}"
   sudo systemctl daemon-reload || true
@@ -88,6 +113,29 @@ trap diagnose ERR
 
 failures=0
 
+# The repair actions act for the agent's user, which the helper learns from its
+# config (#265): the dry runs read it the way the units do.
+sudo mkdir -p /etc/spark-pulse
+"$PYTHON" -c '
+import sys
+from spark_pulse.agent.bootstrap import render_helper_config
+print(render_helper_config(int(sys.argv[1])), end="")
+' "$AGENT_UID" | sudo tee /etc/spark-pulse/helper.toml >/dev/null
+
+# The group repair takes the shadow tools' lock file and may not create it; the
+# tools make it on first use, a fresh runner may not have run them yet.
+if [ ! -e /etc/.pwd.lock ]; then sudo touch /etc/.pwd.lock; CREATED_PWD_LOCK=1; fi
+# What the repair actions act on, made where a runner lacks it: a docker group,
+# and the agent's ~/.cache (the only part of its home the unit may see).
+if ! getent group docker >/dev/null; then sudo groupadd docker; CREATED_DOCKER_GROUP=1; fi
+if [ -d "$AGENT_HOME/.cache" ]; then
+  CACHE_OWNER_BEFORE="$(stat -c '%u:%g' "$AGENT_HOME/.cache")"
+else
+  sudo mkdir "$AGENT_HOME/.cache"
+  CREATED_CACHE_DIR=1
+fi
+sudo chown "$AGENT_UID" "$AGENT_HOME/.cache"
+
 echo "== dry-run of every registered action under its unit's sandbox"
 mapfile -t ACTIONS < <("$INSTALLED" list-actions --json | "$PYTHON" -c '
 import json, sys
@@ -101,6 +149,7 @@ for entry in "${ACTIONS[@]}"; do
   case "$unit_kind" in
     SERVE) unit=spark-pulse-helper.service ;;
     ACTIONS) unit=spark-pulse-actions.service ;;
+    CACHES) unit=spark-pulse-caches.service ;;
     *) echo "FAIL $name: hosted by $unit_kind, which has no unit of its own"; failures=$((failures + 1)); continue ;;
   esac
   mapfile -t PROPERTIES < <("$PYTHON" -c '
@@ -172,15 +221,15 @@ wait_for_socket() {
 }
 
 # The first connection activates each service.
-for index in 0 1; do
+for index in 0 1 2; do
   wait_for_socket "${SOCKETS[$index]}" || { echo "FAIL ${SOCKET_UNITS[$index]} did not answer Hello"; failures=$((failures + 1)); }
   if [ "$(stat -c '%a %U %G' "${SOCKETS[$index]}")" != "660 root $AGENT_GROUP" ]; then
     echo "FAIL ${SOCKETS[$index]} is $(stat -c '%a %U %G' "${SOCKETS[$index]}"), not 660 root $AGENT_GROUP"
     failures=$((failures + 1))
   fi
 done
-for index in 0 1; do
-  other=$((1 - index))
+for index in 0 1 2; do
+  other=$(((index + 1) % 3))
   # A socket unit cannot start while its service runs ("already active,
   # refusing"), so restarting the pair is stop both, start the socket.
   sudo systemctl stop "${SOCKET_UNITS[$index]}" "${UNITS[$index]}"

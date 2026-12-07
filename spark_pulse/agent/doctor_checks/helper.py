@@ -31,7 +31,11 @@ CATEGORY = "agent"
 TIER = "light"
 
 #: The finding ids, by unit name.
-CHECK_IDS = {"SERVE": "helper-serve", "ACTIONS": "helper-actions"}
+CHECK_IDS = {
+    "SERVE": "helper-serve",
+    "ACTIONS": "helper-actions",
+    "CACHES": "helper-caches",
+}
 
 #: What a node gives up while the unit is not running.
 LOSES = {
@@ -39,6 +43,7 @@ LOSES = {
     "checks rely on",
     "ACTIONS": "memory compaction through the helper and the root repairs "
     "it performs",
+    "CACHES": "giving the engine caches back to the operator through the helper",
 }
 
 #: The state the agent reports, in words.
@@ -206,7 +211,7 @@ def evaluate_helper(
 
 
 def unknown_findings(reason: str) -> list[Finding]:
-    """Both units ``unknown`` with the reason: nothing could be read."""
+    """Every unit ``unknown` with the reason: nothing could be read."""
     return [
         Finding(
             check,

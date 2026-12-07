@@ -225,7 +225,7 @@ def install(host, port, service_user, use_user, no_start, control_only, with_age
             sys.exit(1)
     try:
         try:
-            install_systemd(
+            notes = install_systemd(
                 host=host,
                 port=port,
                 user=service_user,
@@ -248,6 +248,8 @@ def install(host, port, service_user, use_user, no_start, control_only, with_age
                     click.echo(f"Warning: {exc}", err=True)
             raise
         click.echo(f"Installed systemd service '{SERVICE_NAME}'.")
+        for note in notes or ():
+            click.echo(note, err=True)
         if no_start:
             click.echo(
                 "Service installed but not started. Run 'spark-pulse start-service' to start."
@@ -425,8 +427,10 @@ def uninstall(use_user):
     """Remove the systemd service."""
     scope = "user" if use_user else "system"
     try:
-        uninstall_systemd(scope=scope)
+        notes = uninstall_systemd(scope=scope)
         click.echo(f"Removed systemd service '{SERVICE_NAME}'.")
+        for note in notes or ():
+            click.echo(note, err=True)
     except PermissionError:
         if use_user:
             click.echo(

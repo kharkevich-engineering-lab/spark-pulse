@@ -57,9 +57,11 @@ V1_ENGINES = ["vllm"]
 #: What a recipe serves: the kind of endpoint its engine exposes. One value,
 #: not a list — a ``vllm serve`` process is started as one runner, so a recipe
 #: that wanted both chat and embeddings would be two recipes and two runs
-#: anyway. The set is wider than what renders today (``embedding``, on vLLM):
-#: ``image``, ``video`` and ``speech`` are reserved for the vllm-omni engine
-#: so that it reuses this field rather than adding a second one.
+#: anyway. The set is wider than what is served today: ``embedding`` on vLLM,
+#: and ``image`` on an engine whose spec claims it (``capabilities.serves``,
+#: as vllm-omni and sglang-diffusion do). ``video`` and ``speech`` are
+#: reserved, so that an engine serving them reuses this field rather than
+#: adding a second one.
 Serves = Literal["chat", "embedding", "image", "video", "speech"]
 SERVES: tuple[str, ...] = get_args(Serves)
 

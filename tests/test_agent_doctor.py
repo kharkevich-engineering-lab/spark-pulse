@@ -60,8 +60,23 @@ def _simulated_helper(monkeypatch):
     profiles.reset()
     helper_sim.reset()
 
+    # A helper that predates the repair actions (#265): it runs and reads, but
+    # offers no repair, so every repair here goes the way it always did (SSH
+    # with sudo, or a line). The helper's own repairs are tests/test_doctor_repairs.py.
+    from dataclasses import replace
+
+    legacy = replace(
+        profiles.SPARK_WITH_HELPER,
+        helper_capabilities=(
+            "protocol.hello",
+            "protocol.ping",
+            "events.poll",
+            "action.write_kernel_knobs",
+        ),
+    )
+
     async def get_helper_status(self):
-        profiles.use("10.9.8.7", profiles.SPARK_WITH_HELPER)
+        profiles.use("10.9.8.7", legacy)
         service = MockDockerService()
         service.address = "10.9.8.7"
         return service.get_helper_status()
@@ -714,7 +729,7 @@ async def test_root_owned_engine_caches_are_named_and_given_back(
     )
     repair = next(r for r in treated.repairs if r.check == ENGINE_CACHE_CHECK)
     assert repair.applied, repair.detail
-    assert "chown -R alex:alex" in repair.action
+    assert "chown -hR alex:alex" in repair.action
     # Exactly the two that were foreign, not every cache the engine binds.
     assert '"$HOME/.cache/vllm"' in repair.action
     assert '"$HOME/.triton"' in repair.action
@@ -938,7 +953,13 @@ async def test_a_docker_group_added_after_the_agent_started_says_so(
     assert socket.status == "broken"
     assert "agent has not been restarted" in socket.detail
     assert "systemctl restart user@" in socket.remedy
-    assert socket.verdict == FIXABLE
+    # No SSH was offered and the helper offers no repair: nothing here can act,
+    # so it is a line for a person, not a promise (#264).
+    assert socket.verdict == NEEDS_HUMAN
+    with_login = await diagnose(
+        agent_server, report.node_id, access=access(), connector=agent_fleet
+    )
+    assert with_login.get("docker-socket").verdict == FIXABLE
 
 
 async def test_the_to_dict_keeps_its_keys_and_gains_category_and_tier(
@@ -1030,7 +1051,16 @@ async def test_the_control_node_is_diagnosed_by_the_same_function(
         others = [
             f
             for f in found.problems
-            if f.check not in (daemon, "gpu-access", "podman-socket", "subuid")
+            if f.check
+            not in (
+                daemon,
+                "gpu-access",
+                "podman-socket",
+                "subuid",
+                # What drop-ins the machine running the tests holds is the
+                # host's, not this test's (#266).
+                "agent-privilege",
+            )
             # The agent is real and reads this machine's own fabric: a CI
             # runner with a 100 Gb/s mlx5 NIC is not a Spark, and what it
             # reports is the host's, not this test's.

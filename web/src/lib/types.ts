@@ -208,6 +208,9 @@ export interface EngineMetricSample {
   prompt_tokens_total: number | null;
   generation_tokens_total: number | null;
   preemptions_total: number | null;
+  /** Requests finished since the engine started. An image engine publishes
+   *  this in place of token counters; absent from an older server. */
+  completed_total?: number | null;
   prompt_tokens_per_second: number | null;
   generation_tokens_per_second: number | null;
   preemptions_per_second: number | null;
@@ -769,6 +772,9 @@ export interface EngineCapabilities {
   solo?: boolean;
   cluster?: boolean;
   mesh?: boolean;
+  /** The kinds the engine serves: its spec's claim when it makes one, its
+   *  renderer's otherwise. Absent from an older server. */
+  serves?: string[];
 }
 
 export interface EngineVerification {
@@ -1696,7 +1702,7 @@ export interface FabricApplyResponse {
 export type HelperUnitState = "RUNNING" | "STOPPED" | "ABSENT" | "INCOMPATIBLE" | "REFUSED" | "UNKNOWN";
 
 export interface HelperUnit {
-  unit: "SERVE" | "ACTIONS";
+  unit: "SERVE" | "ACTIONS" | "CACHES";
   state: HelperUnitState;
   version: string;
   binary_sha256: string;

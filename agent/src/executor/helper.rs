@@ -81,6 +81,7 @@ pub const PROTOCOL: &str = "HelperProtocolError";
 pub struct Paths {
     pub serve: PathBuf,
     pub actions: PathBuf,
+    pub caches: PathBuf,
     pub binary: PathBuf,
 }
 
@@ -91,6 +92,8 @@ impl Default for Paths {
                 .join(server::socket_name(hp::Unit::Serve)),
             actions: server::default_runtime_dir(hp::Unit::Actions)
                 .join(server::socket_name(hp::Unit::Actions)),
+            caches: server::default_runtime_dir(hp::Unit::Caches)
+                .join(server::socket_name(hp::Unit::Caches)),
             binary: PathBuf::from(INSTALLED_BINARY),
         }
     }
@@ -103,6 +106,7 @@ impl Paths {
         match unit {
             hp::Unit::Serve => Some(&self.serve),
             hp::Unit::Actions => Some(&self.actions),
+            hp::Unit::Caches => Some(&self.caches),
             hp::Unit::Unspecified => None,
         }
     }
@@ -298,7 +302,7 @@ pub fn probe(paths: &Paths, unit: hp::Unit) -> UnitStatus {
 /// Both units, each probed and classified on its own.
 pub fn status(paths: &Paths) -> HelperStatus {
     HelperStatus {
-        units: [hp::Unit::Serve, hp::Unit::Actions]
+        units: [hp::Unit::Serve, hp::Unit::Actions, hp::Unit::Caches]
             .into_iter()
             .map(|unit| probe(paths, unit))
             .collect(),
@@ -311,7 +315,7 @@ pub fn invoke(paths: &Paths, req: &InvokeHelper) -> Result<HelperAnswer, OpError
     let Some(socket) = paths.socket(unit) else {
         return Err(OpError::new(
             "ValueError",
-            "invoke_helper names no unit: it is SERVE or ACTIONS",
+            "invoke_helper names no unit: it is SERVE, ACTIONS or CACHES",
         ));
     };
     if req.request.len() > server::MAX_FRAME {
@@ -514,6 +518,7 @@ mod tests {
         let paths = Paths {
             serve: dir.path().join("helper.sock"),
             actions: dir.path().join("actions.sock"),
+            caches: dir.path().join("caches.sock"),
             binary: dir.path().join("spark-pulse-helper"),
         };
         Fixture {
@@ -650,11 +655,13 @@ mod tests {
         );
         // `actions` has nothing: the two states differ and nothing merges them.
         let both = status(&f.paths);
-        assert_eq!(both.units.len(), 2);
+        assert_eq!(both.units.len(), 3);
         assert_eq!(both.units[0].unit, hp::Unit::Serve as i32);
         assert_eq!(state_of(&both.units[0]), State::Running);
         assert_eq!(both.units[1].unit, hp::Unit::Actions as i32);
         assert_eq!(state_of(&both.units[1]), State::Absent);
+        assert_eq!(both.units[2].unit, hp::Unit::Caches as i32);
+        assert_eq!(state_of(&both.units[2]), State::Absent);
     }
 
     #[test]
@@ -759,7 +766,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert_eq!(units.len(), 2);
+        assert_eq!(units.len(), 3);
         assert_eq!(state_of(&units[0]), State::Running);
         assert_eq!(units[0].version, "1.2.3");
         assert!(units[0].capabilities.is_empty());

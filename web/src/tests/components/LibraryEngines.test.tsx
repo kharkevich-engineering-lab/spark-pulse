@@ -379,6 +379,19 @@ describe("Library — engines", () => {
     expect(screen.getByText(/never verified on hardware/)).toBeInTheDocument();
   });
 
+  /** `serves` is a list of kinds; a truthy test listed it among the switches,
+   *  for every engine, the moment the API carried it. */
+  it("lists the switches as capabilities, not the kinds a spec claims", async () => {
+    const user = userEvent.setup();
+    const claimed = { mods: true, pr_mods: false, solo: true, cluster: false, mesh: false, serves: [] };
+    vi.mocked(fetchEngines).mockResolvedValue({ default_engine: "vllm", engines: [engine({ capabilities: claimed })] });
+    renderPage();
+
+    await user.click(await screen.findByRole("button", { name: `Details for ${PRESENT}` }));
+
+    expect(await screen.findByText("mods, solo")).toBeInTheDocument();
+  });
+
   it("asks the nodes what they hold, once, when a row is opened", async () => {
     const user = userEvent.setup();
     vi.mocked(fetchImagePresence).mockResolvedValue({

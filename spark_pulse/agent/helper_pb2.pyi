@@ -13,6 +13,7 @@ class Unit(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     UNIT_UNSPECIFIED: _ClassVar[Unit]
     SERVE: _ClassVar[Unit]
     ACTIONS: _ClassVar[Unit]
+    CACHES: _ClassVar[Unit]
 
 class FailureKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -25,6 +26,7 @@ class FailureKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
 UNIT_UNSPECIFIED: Unit
 SERVE: Unit
 ACTIONS: Unit
+CACHES: Unit
 FAILURE_KIND_UNSPECIFIED: FailureKind
 INVALID_ARGUMENT: FailureKind
 REFUSED: FailureKind
@@ -49,13 +51,16 @@ class ActionSpec(_message.Message):
     def __init__(self, capability: _Optional[str] = ..., unit: _Optional[_Union[Unit, str]] = ..., capabilities: _Optional[_Iterable[str]] = ..., write_paths: _Optional[_Iterable[str]] = ..., disruptive: _Optional[bool] = ...) -> None: ...
 
 class HelperRequest(_message.Message):
-    __slots__ = ("id", "hello", "ping", "poll_events", "write_kernel_knobs", "update_helper", "configure_fabric_port")
+    __slots__ = ("id", "hello", "ping", "poll_events", "write_kernel_knobs", "update_helper", "chown_engine_caches", "enable_linger", "add_agent_user_to_group", "configure_fabric_port")
     ID_FIELD_NUMBER: _ClassVar[int]
     HELLO_FIELD_NUMBER: _ClassVar[int]
     PING_FIELD_NUMBER: _ClassVar[int]
     POLL_EVENTS_FIELD_NUMBER: _ClassVar[int]
     WRITE_KERNEL_KNOBS_FIELD_NUMBER: _ClassVar[int]
     UPDATE_HELPER_FIELD_NUMBER: _ClassVar[int]
+    CHOWN_ENGINE_CACHES_FIELD_NUMBER: _ClassVar[int]
+    ENABLE_LINGER_FIELD_NUMBER: _ClassVar[int]
+    ADD_AGENT_USER_TO_GROUP_FIELD_NUMBER: _ClassVar[int]
     CONFIGURE_FABRIC_PORT_FIELD_NUMBER: _ClassVar[int]
     id: int
     hello: Hello
@@ -63,11 +68,14 @@ class HelperRequest(_message.Message):
     poll_events: PollEvents
     write_kernel_knobs: WriteKernelKnobs
     update_helper: UpdateHelper
+    chown_engine_caches: ChownEngineCaches
+    enable_linger: EnableLinger
+    add_agent_user_to_group: AddAgentUserToGroup
     configure_fabric_port: ConfigureFabricPort
-    def __init__(self, id: _Optional[int] = ..., hello: _Optional[_Union[Hello, _Mapping]] = ..., ping: _Optional[_Union[Ping, _Mapping]] = ..., poll_events: _Optional[_Union[PollEvents, _Mapping]] = ..., write_kernel_knobs: _Optional[_Union[WriteKernelKnobs, _Mapping]] = ..., update_helper: _Optional[_Union[UpdateHelper, _Mapping]] = ..., configure_fabric_port: _Optional[_Union[ConfigureFabricPort, _Mapping]] = ...) -> None: ...
+    def __init__(self, id: _Optional[int] = ..., hello: _Optional[_Union[Hello, _Mapping]] = ..., ping: _Optional[_Union[Ping, _Mapping]] = ..., poll_events: _Optional[_Union[PollEvents, _Mapping]] = ..., write_kernel_knobs: _Optional[_Union[WriteKernelKnobs, _Mapping]] = ..., update_helper: _Optional[_Union[UpdateHelper, _Mapping]] = ..., chown_engine_caches: _Optional[_Union[ChownEngineCaches, _Mapping]] = ..., enable_linger: _Optional[_Union[EnableLinger, _Mapping]] = ..., add_agent_user_to_group: _Optional[_Union[AddAgentUserToGroup, _Mapping]] = ..., configure_fabric_port: _Optional[_Union[ConfigureFabricPort, _Mapping]] = ...) -> None: ...
 
 class HelperReply(_message.Message):
-    __slots__ = ("id", "failure", "hello", "pong", "events", "knobs", "updated", "fabric_port")
+    __slots__ = ("id", "failure", "hello", "pong", "events", "knobs", "updated", "caches_chowned", "linger_enabled", "group_added", "fabric_port")
     ID_FIELD_NUMBER: _ClassVar[int]
     FAILURE_FIELD_NUMBER: _ClassVar[int]
     HELLO_FIELD_NUMBER: _ClassVar[int]
@@ -75,6 +83,9 @@ class HelperReply(_message.Message):
     EVENTS_FIELD_NUMBER: _ClassVar[int]
     KNOBS_FIELD_NUMBER: _ClassVar[int]
     UPDATED_FIELD_NUMBER: _ClassVar[int]
+    CACHES_CHOWNED_FIELD_NUMBER: _ClassVar[int]
+    LINGER_ENABLED_FIELD_NUMBER: _ClassVar[int]
+    GROUP_ADDED_FIELD_NUMBER: _ClassVar[int]
     FABRIC_PORT_FIELD_NUMBER: _ClassVar[int]
     id: int
     failure: Failure
@@ -83,8 +94,11 @@ class HelperReply(_message.Message):
     events: HelperEvents
     knobs: KnobsWritten
     updated: HelperUpdated
+    caches_chowned: CachesChowned
+    linger_enabled: LingerEnabled
+    group_added: GroupAdded
     fabric_port: FabricPortConfigured
-    def __init__(self, id: _Optional[int] = ..., failure: _Optional[_Union[Failure, _Mapping]] = ..., hello: _Optional[_Union[HelloReply, _Mapping]] = ..., pong: _Optional[_Union[Pong, _Mapping]] = ..., events: _Optional[_Union[HelperEvents, _Mapping]] = ..., knobs: _Optional[_Union[KnobsWritten, _Mapping]] = ..., updated: _Optional[_Union[HelperUpdated, _Mapping]] = ..., fabric_port: _Optional[_Union[FabricPortConfigured, _Mapping]] = ...) -> None: ...
+    def __init__(self, id: _Optional[int] = ..., failure: _Optional[_Union[Failure, _Mapping]] = ..., hello: _Optional[_Union[HelloReply, _Mapping]] = ..., pong: _Optional[_Union[Pong, _Mapping]] = ..., events: _Optional[_Union[HelperEvents, _Mapping]] = ..., knobs: _Optional[_Union[KnobsWritten, _Mapping]] = ..., updated: _Optional[_Union[HelperUpdated, _Mapping]] = ..., caches_chowned: _Optional[_Union[CachesChowned, _Mapping]] = ..., linger_enabled: _Optional[_Union[LingerEnabled, _Mapping]] = ..., group_added: _Optional[_Union[GroupAdded, _Mapping]] = ..., fabric_port: _Optional[_Union[FabricPortConfigured, _Mapping]] = ...) -> None: ...
 
 class Hello(_message.Message):
     __slots__ = ()
@@ -196,6 +210,62 @@ class KnobsWritten(_message.Message):
     drop_caches_written: bool
     compact_memory_written: bool
     def __init__(self, drop_caches_written: _Optional[bool] = ..., compact_memory_written: _Optional[bool] = ...) -> None: ...
+
+class ChownEngineCaches(_message.Message):
+    __slots__ = ("dirs",)
+    DIRS_FIELD_NUMBER: _ClassVar[int]
+    dirs: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, dirs: _Optional[_Iterable[str]] = ...) -> None: ...
+
+class CachesChowned(_message.Message):
+    __slots__ = ("chowned", "missing", "entries_changed", "refused", "skipped", "skipped_total")
+    CHOWNED_FIELD_NUMBER: _ClassVar[int]
+    MISSING_FIELD_NUMBER: _ClassVar[int]
+    ENTRIES_CHANGED_FIELD_NUMBER: _ClassVar[int]
+    REFUSED_FIELD_NUMBER: _ClassVar[int]
+    SKIPPED_FIELD_NUMBER: _ClassVar[int]
+    SKIPPED_TOTAL_FIELD_NUMBER: _ClassVar[int]
+    chowned: _containers.RepeatedScalarFieldContainer[str]
+    missing: _containers.RepeatedScalarFieldContainer[str]
+    entries_changed: int
+    refused: _containers.RepeatedCompositeFieldContainer[CacheRefusal]
+    skipped: _containers.RepeatedCompositeFieldContainer[CacheRefusal]
+    skipped_total: int
+    def __init__(self, chowned: _Optional[_Iterable[str]] = ..., missing: _Optional[_Iterable[str]] = ..., entries_changed: _Optional[int] = ..., refused: _Optional[_Iterable[_Union[CacheRefusal, _Mapping]]] = ..., skipped: _Optional[_Iterable[_Union[CacheRefusal, _Mapping]]] = ..., skipped_total: _Optional[int] = ...) -> None: ...
+
+class CacheRefusal(_message.Message):
+    __slots__ = ("dir", "reason", "partial")
+    DIR_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    PARTIAL_FIELD_NUMBER: _ClassVar[int]
+    dir: str
+    reason: str
+    partial: bool
+    def __init__(self, dir: _Optional[str] = ..., reason: _Optional[str] = ..., partial: _Optional[bool] = ...) -> None: ...
+
+class EnableLinger(_message.Message):
+    __slots__ = ("user",)
+    USER_FIELD_NUMBER: _ClassVar[int]
+    user: str
+    def __init__(self, user: _Optional[str] = ...) -> None: ...
+
+class LingerEnabled(_message.Message):
+    __slots__ = ("changed",)
+    CHANGED_FIELD_NUMBER: _ClassVar[int]
+    changed: bool
+    def __init__(self, changed: _Optional[bool] = ...) -> None: ...
+
+class AddAgentUserToGroup(_message.Message):
+    __slots__ = ("group",)
+    GROUP_FIELD_NUMBER: _ClassVar[int]
+    group: str
+    def __init__(self, group: _Optional[str] = ...) -> None: ...
+
+class GroupAdded(_message.Message):
+    __slots__ = ("changed",)
+    CHANGED_FIELD_NUMBER: _ClassVar[int]
+    changed: bool
+    def __init__(self, changed: _Optional[bool] = ...) -> None: ...
 
 class ConfigureFabricPort(_message.Message):
     __slots__ = ("netdev", "cidr", "mtu", "validate_only")

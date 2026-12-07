@@ -640,6 +640,7 @@ mod tests {
         Paths {
             serve: dir.join("helper.sock"),
             actions: dir.join("actions.sock"),
+            caches: dir.join("caches.sock"),
             binary: dir.join("spark-pulse-helper"),
         }
     }
