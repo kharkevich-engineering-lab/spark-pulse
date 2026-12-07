@@ -17,7 +17,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed={}", proto.display());
     println!("cargo:rerun-if-changed=../spark_pulse/agent/helper.proto");
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_TEST_SERVER");
     println!("cargo:rerun-if-changed=../pyproject.toml");
 
     // The agent reports *spark-pulse's* version, not the crate's.

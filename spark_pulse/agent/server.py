@@ -107,6 +107,11 @@ class ControlPlaneServer:
         #: Installs (``enrollment_window``) using the listener right now. A
         #: hold's timer never closes it under one; the last to leave does.
         self._window_users = 0
+        #: The one release timer and the task it last started: re-arming
+        #: cancels the timer, and the task is referenced so it is not
+        #: collected mid-flight.
+        self._release_timer: asyncio.TimerHandle | None = None
+        self._release_task: asyncio.Future | None = None
         #: A window opened the listener, or a release was skipped for one:
         #: the last window out closes it if nothing wants it.
         self._close_after_windows = False
@@ -279,9 +284,20 @@ class ControlPlaneServer:
         until = time.time() + seconds
         self._enrollment_hold_until = max(self._enrollment_hold_until, until)
         await self.start_enrollment()
-        asyncio.get_running_loop().call_later(
-            seconds + 1.0, lambda: asyncio.ensure_future(self._release_hold())
+        self._arm_release(seconds + 1.0)
+
+    def _arm_release(self, delay: float) -> None:
+        """(Re)arm the one timer that looks again whether anything holds the
+        listener: whatever fires early re-arms itself for the latest expiry."""
+        if self._release_timer is not None:
+            self._release_timer.cancel()
+        self._release_timer = asyncio.get_running_loop().call_later(
+            delay, self._fire_release
         )
+
+    def _fire_release(self) -> None:
+        self._release_timer = None
+        self._release_task = asyncio.ensure_future(self.release_if_idle())
 
     @property
     def enrollment_wanted(self) -> bool:
@@ -310,9 +326,7 @@ class ControlPlaneServer:
 
     def release_soon(self) -> None:
         """A join token was spent: look again once its answer has gone out."""
-        asyncio.get_running_loop().call_later(
-            1.5, lambda: asyncio.ensure_future(self.release_if_idle())
-        )
+        self._arm_release(1.5)
 
     async def release_if_idle(self) -> None:
         """Close the listener if no live join token wants it any more.
@@ -335,9 +349,7 @@ class ControlPlaneServer:
         if remaining > 0:
             # A token minted since (or a longer hold) keeps it open: look again
             # when the last of them is due, not never.
-            asyncio.get_running_loop().call_later(
-                remaining + 1.0, lambda: asyncio.ensure_future(self._release_hold())
-            )
+            self._arm_release(remaining + 1.0)
             return
         if self._window_users > 0:
             # An install is using it: the last window out closes it.

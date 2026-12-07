@@ -129,17 +129,23 @@ def register_joined(ledger: EnrollmentLedger, node_id: str, address: str) -> boo
     made (the address is another node's) raises :class:`ValueError`, which the
     caller turns into a refused enrolment. Returns ``True``: this call made
     the row, which is what :func:`forget_registered` is handed to take it back.
+
+    A row already at the address is *taken over* when no live identity stands
+    behind it: it was registered by hand (no ledger entry) or its identity was
+    denied (the machine is back after a reimage). It is kept as a snapshot,
+    its settings are carried onto the new row, and it is restored on any
+    failure after it was removed, a later :func:`forget_registered` included.
     """
     from spark_pulse import tools
+    from spark_pulse.tools import is_simulation
 
     entry = ledger.get(node_id)
     awaiting = entry is not None and entry.state == "awaiting_approval"
-    adopted = _agentless_row_at(ledger, address)
-    if adopted is not None:
-        # A node registered by hand (or over SSH) with no agent yet: the join
-        # is that machine arriving, so its row is replaced rather than the
-        # join refused for an address it was always going to have.
-        tools.node_registry.remove_node(adopted.id)
+    if is_simulation() and _is_loopback(address):
+        address = _simulated_address()
+    taken = _row_to_take_over(ledger, address)
+    if taken is not None:
+        tools.node_registry.remove_node(taken.id)
     try:
         tools.node_registry.register_joined(
             node_id=node_id,
@@ -147,46 +153,78 @@ def register_joined(ledger: EnrollmentLedger, node_id: str, address: str) -> boo
             address=address,
             state="awaiting_approval" if awaiting else "unknown",
         )
+        if taken is not None:
+            _ADOPTED[node_id] = taken
+            carried = {
+                key: getattr(taken, key)
+                for key in _CARRIED
+                if getattr(taken, key) != getattr(type(taken)(id=""), key)
+            }
+            if carried:
+                tools.node_registry.update_node(node_id, **carried)
     except Exception:
-        if adopted is not None:
-            _restore_row(adopted)
+        if taken is not None:
+            forget_registered(node_id, True)
         raise
-    if adopted is not None:
-        carried = {
-            key: getattr(adopted, key)
-            for key in ("ssh_user", "ssh_key_path")
-            if getattr(adopted, key, "")
-        }
-        if carried:
-            tools.node_registry.update_node(node_id, **carried)
     return True
 
 
-def _agentless_row_at(ledger: EnrollmentLedger, address: str):
-    """The row already holding ``address`` when it is safe to take over: not the
-    control plane's, and no enrolled identity behind it. An enrolled one is a
-    different machine's, and the join is refused (the registry says so)."""
+#: What a joining machine keeps of the row it replaces: everything but its id
+#: (a new identity), its name (the token's) and its state (awaiting).
+_CARRIED = (
+    "ssh_user",
+    "ssh_key_path",
+    "ethernet_interface",
+    "infiniband_interfaces",
+    "fabric_addresses",
+    "fabric_mode",
+    "schedulable",
+    "machine_id",
+)
+
+#: ``{new node id: the row it took over}`` until the join is final.
+_ADOPTED: dict[str, Any] = {}
+
+
+def _is_loopback(address: str) -> bool:
+    try:
+        return ipaddress.ip_address(address).is_loopback
+    except ValueError:
+        return address == "localhost"
+
+
+def _simulated_address() -> str:
+    """A distinct loopback address per simulated join, so the registry's
+    one-address-one-node rule holds in simulation exactly as in production."""
+    from spark_pulse import tools
+
+    # registry-all: every row's address, whatever its state.
+    used = {n.address for n in tools.node_registry.list_nodes()}
+    for index in range(2, 255):
+        candidate = f"127.0.0.{index}"
+        if candidate not in used:
+            return candidate
+    return "127.0.0.1"
+
+
+def _row_to_take_over(ledger: EnrollmentLedger, address: str):
+    """The row already holding ``address`` when it may be taken over: not the
+    control plane's, and no live identity behind it (none at all, or a denied
+    one). An awaiting, pending or accepted identity is another machine's and
+    the join is refused (the registry says so)."""
     from spark_pulse import tools
 
     # registry-all: looking for whoever holds this address, whatever its state.
     for row in tools.node_registry.list_nodes():
         if getattr(row, "address", "") != address:
             continue
-        if getattr(row, "is_control_plane", False) or ledger.get(row.id) is not None:
+        if getattr(row, "is_control_plane", False):
+            return None
+        held = ledger.get(row.id)
+        if held is not None and held.state != "denied":
             return None
         return row
     return None
-
-
-def _restore_row(row) -> None:
-    from spark_pulse import tools
-
-    try:
-        tools.node_registry.register_joined(
-            node_id=row.id, name=row.name, address=row.address, state=row.state
-        )
-    except Exception:  # noqa: BLE001 — a rollback never raises
-        logger.exception("could not put back the registry row of %s", row.id)
 
 
 def forget_registered(node_id: str, created: bool) -> None:
@@ -194,7 +232,8 @@ def forget_registered(node_id: str, created: bool) -> None:
 
     ``created`` is what :func:`register_joined` returned: a pre-approved join's
     row is not awaiting, and an SSH token's enrolment made none, so the state
-    says nothing about whose row it is. Best effort.
+    says nothing about whose row it is. A row the join took over is put back
+    as it was. Best effort.
     """
     from spark_pulse import tools
 
@@ -204,6 +243,12 @@ def forget_registered(node_id: str, created: bool) -> None:
         tools.node_registry.remove_node(node_id)
     except Exception:  # noqa: BLE001 — a rollback never raises
         logger.exception("could not take back the registry row of %s", node_id)
+    taken = _ADOPTED.pop(node_id, None)
+    if taken is not None:
+        try:
+            tools.node_registry.restore_node(taken)
+        except Exception:  # noqa: BLE001 — a rollback never raises
+            logger.exception("could not put back the registry row of %s", taken.id)
 
 
 # ── What the web port serves ─────────────────────────────────────────────────

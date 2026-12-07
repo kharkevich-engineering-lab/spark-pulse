@@ -578,6 +578,19 @@ def register_joined(
     return node
 
 
+def restore_node(node: NodeRecord) -> NodeRecord:
+    """Put back a record exactly as it was (the rollback of a join that took
+    the row over). Refuses a taken id or address like any other write."""
+    with _transaction():
+        _migrate_from_json()
+        with session_scope() as db:
+            if _get(db, node.id) is not None:
+                raise ValueError(f"node {node.id} is already registered")
+            _refuse_duplicate_address(db, node.address)
+            _upsert(db, node)
+    return node
+
+
 #: Fields :func:`update_node` will change, ``schedulable`` (a boolean: the taint
 #: of a dedicated control node) among them. ``id`` and ``is_control_plane`` are
 #: absent on purpose: identity does not move, and which machine we are running

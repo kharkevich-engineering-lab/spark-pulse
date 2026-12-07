@@ -136,6 +136,10 @@ def sandbox(tmp_path, target):
             "exit 0\n"
         )
         path.chmod(0o755)
+    # The passwd database says where the account lives (a Mac has no getent).
+    getent = shims / "getent"
+    getent.write_text(f'#!/bin/sh\necho "$2:x:1000:1000::{home}:/bin/sh"\n')
+    getent.chmod(0o755)
     if sys.platform == "darwin":
         # macOS ships a sha256sum without -c; a Linux node has GNU's.
         path = shims / "sha256sum"
@@ -657,3 +661,19 @@ def test_an_already_enrolled_node_is_told_the_new_token_was_not_used(sandbox, ta
     finally:
         server.close()
     assert "new token was not used" in second.stdout
+
+
+def test_a_home_the_account_does_not_own_is_refused_before_anything_is_spent(
+    sandbox, target
+):
+    other = sandbox["tmp"] / "elsewhere"
+    other.mkdir()
+    sandbox["env"]["HOME"] = str(other)
+    server = serve(sandbox, target)
+    try:
+        result = run(command_for(server, sandbox["bundle"], target), sandbox)
+    finally:
+        server.close()
+    assert result.returncode != 0
+    assert "is not" in result.stderr and "home" in result.stderr
+    assert not (sandbox["record"] / "args").exists()

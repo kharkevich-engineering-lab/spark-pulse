@@ -681,10 +681,21 @@ async def install_node_agent(node_id: str, body: dict[str, Any] = Body(...)):
     return report
 
 
+def _refuse_awaiting(node: Any) -> None:
+    """An awaiting node has no standing yet: nothing is done to it but admit
+    or deny (an install would hand an unadmitted identity a second way in)."""
+    if getattr(node, "state", "") == "awaiting_approval":
+        raise HTTPException(
+            status_code=409,
+            detail="awaiting approval: admit or deny it first",
+        )
+
+
 def _peer_or_404(node_id: str) -> Any:
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    _refuse_awaiting(node)
     if node.is_control_plane:
         raise HTTPException(
             status_code=400,
@@ -828,6 +839,7 @@ async def update_node_agent(node_id: str):
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    _refuse_awaiting(node)
     if node.is_control_plane:
         raise HTTPException(
             status_code=400,
@@ -859,6 +871,7 @@ def probe_node_outbound(node_id: str):
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    _refuse_awaiting(node)
     try:
         return tools.outbound.probe_node(node)
     except Exception as exc:  # noqa: BLE001 — the transport's own words
@@ -883,6 +896,7 @@ async def diagnose_node(node_id: str):
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    _refuse_awaiting(node)
     runtime = agent_runtime.current()
     if runtime is None:
         raise HTTPException(
@@ -918,6 +932,7 @@ async def treat_node(node_id: str, body: dict[str, Any] = Body(default={})):
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    _refuse_awaiting(node)
     if node.is_control_plane:
         raise HTTPException(
             status_code=400,

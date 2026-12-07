@@ -902,3 +902,105 @@ async def test_a_join_does_not_take_over_a_row_with_an_enrolled_identity(
     with pytest.raises(ValueError):
         join.register_joined(agent_server.ledger, "m" * 32, "10.9.8.21")
     assert mock_registry.get_node(enrolled) is not None
+
+
+# ── Review seven ─────────────────────────────────────────────────────────────
+
+
+async def test_a_machine_back_after_a_reimage_takes_over_its_denied_row(agent_server):
+    secret = agent_server.mint_token("old", join=True)
+    old_id = agent_server.ledger.redeem_token(secret)
+    agent_server.ledger.deny(old_id, "hardware fingerprint changed")
+    mock_registry.register_joined(
+        node_id=old_id, name="old", address="10.9.8.30", state="unknown"
+    )
+    mock_registry.update_node(
+        old_id, ssh_user="alex", schedulable=False, fabric_mode="direct"
+    )
+    created = join.register_joined(agent_server.ledger, "r" * 32, "10.9.8.30")
+    assert created is True
+    assert mock_registry.get_node(old_id) is None
+    row = mock_registry.get_node("r" * 32)
+    assert (row.ssh_user, row.schedulable, row.fabric_mode) == (
+        "alex",
+        False,
+        "direct",
+    )
+
+
+async def test_a_rolled_back_join_puts_the_old_row_back_as_it_was(agent_server):
+    mock_registry.add_node(
+        name="by-hand", address="10.9.8.31", ssh_user="alex", state="unknown"
+    )
+    before = [n for n in mock_registry.list_nodes() if n.address == "10.9.8.31"][0]
+    join.register_joined(agent_server.ledger, "q" * 32, "10.9.8.31")
+    join.forget_registered("q" * 32, True)
+    assert mock_registry.get_node("q" * 32) is None
+    assert mock_registry.get_node(before.id) == before
+
+
+async def test_a_failure_after_the_row_was_taken_restores_it(agent_server, monkeypatch):
+    mock_registry.add_node(
+        name="by-hand", address="10.9.8.32", ssh_user="alex", state="unknown"
+    )
+    before = [n for n in mock_registry.list_nodes() if n.address == "10.9.8.32"][0]
+
+    def broken(*_a, **_k):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(mock_registry, "update_node", broken)
+    with pytest.raises(RuntimeError):
+        join.register_joined(agent_server.ledger, "p" * 32, "10.9.8.32")
+    assert mock_registry.get_node("p" * 32) is None
+    assert mock_registry.get_node(before.id) == before
+
+
+async def test_simulated_joins_get_distinct_addresses(agent_server, tmp_path):
+    one = await join_node(agent_server, tmp_path, join_token(agent_server), "a")
+    two = await join_node(agent_server, tmp_path, join_token(agent_server), "b")
+    addresses = {
+        mock_registry.get_node(one.node_id).address,
+        mock_registry.get_node(two.node_id).address,
+    }
+    assert len(addresses) == 2
+
+
+async def test_every_action_on_an_awaiting_node_is_refused_until_it_is_decided(
+    client, running, agent_server, tmp_path
+):
+    node_id = await awaiting_node(agent_server, tmp_path)
+    for method, path, body in (
+        ("post", f"/api/nodes/{node_id}/install", {"ssh_user": "a"}),
+        ("post", f"/api/nodes/{node_id}/update", None),
+        ("post", f"/api/nodes/{node_id}/outbound-probe", None),
+        ("get", f"/api/nodes/{node_id}/doctor", None),
+        ("post", f"/api/nodes/{node_id}/doctor", {}),
+        ("get", f"/api/nodes/{node_id}/host-key", None),
+    ):
+        response = await getattr(client, method)(
+            path, **({"json": body} if body is not None else {})
+        )
+        assert response.status_code == 409, (path, response.text)
+        assert "awaiting approval" in response.json()["detail"]
+    assert agent_server.ledger.get(node_id).state == "awaiting_approval"
+    assert mock_registry.get_node(node_id).state == "awaiting_approval"
+
+
+async def test_a_token_cannot_overwrite_an_awaiting_identity(agent_server, tmp_path):
+    from spark_pulse.agent.errors import EnrollmentRejected
+
+    identity = await join_node(agent_server, tmp_path, join_token(agent_server))
+    node_id = identity.node_id
+    secret = agent_server.mint_token("again", node_id=node_id)
+    with pytest.raises(EnrollmentRejected):
+        agent_server.ledger.redeem_token(secret)
+    assert agent_server.ledger.get(node_id).state == "awaiting_approval"
+    assert agent_server.ledger.live_tokens() == 1
+
+
+async def test_re_arming_the_hold_keeps_one_timer(agent_server):
+    await agent_server.hold_enrollment(30)
+    first = agent_server._release_timer
+    await agent_server.hold_enrollment(60)
+    assert first.cancelled()
+    assert agent_server._release_timer is not first

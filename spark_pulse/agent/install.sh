@@ -113,8 +113,13 @@ sha256_of() {
 AGENT_USER=$(id -un)
 AGENT_GROUP=$(id -gn)
 AGENT_UID=$(id -u)
-AGENT_HOME=${HOME:-}
-[ -n "$AGENT_HOME" ] || die "HOME is not set"
+# The home directory is the account's, from the passwd database, never taken
+# from the environment: a unit written for another home would run as nobody.
+AGENT_HOME=$(getent passwd "$AGENT_USER" 2>/dev/null | cut -d: -f6)
+[ -n "$AGENT_HOME" ] || die "no home directory is recorded for $AGENT_USER"
+if [ -n "${HOME:-}" ] && [ "$HOME" != "$AGENT_HOME" ]; then
+    die "HOME ($HOME) is not $AGENT_USER's home ($AGENT_HOME); run this as the account that will own the agent"
+fi
 case "$AGENT_USER" in
     *[!A-Za-z0-9_.\$-]*) die "user name $AGENT_USER holds characters this installer will not write into a unit" ;;
 esac
@@ -219,7 +224,7 @@ if [ -f "$IDENTITY/identity.json" ] && [ -f "$IDENTITY/node.crt" ] && [ -f "$IDE
             say "this node is already enrolled here ($STANDING); finishing the install. The new token was not used."
             ENROLLED=1
             ;;
-        unknown|denied|expired)
+        unknown|denied|expired|none)
             BACKUP="$IDENTITY.$(date +%Y%m%d%H%M%S).bak"
             mv "$IDENTITY" "$BACKUP" || die "could not move the old identity aside"
             say "the control plane no longer accepts this node's identity ($STANDING); moved it to $BACKUP and enrolling again"

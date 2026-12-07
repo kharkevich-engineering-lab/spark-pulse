@@ -504,6 +504,13 @@ class EnrollmentLedger:
                     f"{int(now - grant.expires_at)}s ago"
                 )
             node_id = grant.assign_node_id or mint_node_id()
+            held = self._state.nodes.get(node_id)
+            if held is not None and held.state == NodeState.AWAITING_APPROVAL.value:
+                # An identity awaiting a human decision is not replaced by a
+                # token: admit or deny it first.
+                raise EnrollmentRejected(
+                    f"{grant.name!r} is awaiting approval; admit or deny it first"
+                )
             grant.used_at = now
             grant.node_id = node_id
             # Without ``preapproved`` a join token lands the node awaiting
