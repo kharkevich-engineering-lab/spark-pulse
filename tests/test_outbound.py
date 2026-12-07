@@ -295,7 +295,7 @@ class TestBackground:
             def probe_outbound(self, registries, periodic, endpoints, stop):
                 if self.address == peer.address and not failed_once:
                     failed_once.append(1)
-                    raise RuntimeError("agent unreachable")
+                    raise OSError("agent unreachable")
                 calls.append((self.address, bool(stop)))
 
         monkeypatch.setattr(
@@ -323,6 +323,8 @@ class TestBackground:
             (lambda: _unreachable("disconnected"), True),
             (lambda: _unreachable("timed_out"), True),
             (lambda: OSError("connection reset"), True),
+            (lambda: TimeoutError("slow"), True),
+            (lambda: RuntimeError("a bug"), False),
         ],
     )
     def test_only_transient_failures_are_retried(self, monkeypatch, make, retried):
@@ -350,6 +352,48 @@ class TestBackground:
         outbound.apply_settings_change(off, outbound.current_probe(), failed=failed)
         assert (peer.id in failed) is retried
         assert len(attempts) == 1
+
+    def test_a_save_during_a_backoff_is_sent_promptly(self, monkeypatch):
+        import threading
+
+        monkeypatch.setattr(outbound, "_BACKOFF", (30.0,))
+        peer = _peer()
+        sent: list[tuple[str, tuple[str, ...]]] = []
+        second = threading.Event()
+
+        class Service:
+            def __init__(self, address):
+                self.address = address
+
+            def probe_outbound(self, registries, periodic, endpoints, stop):
+                if self.address != peer.address:
+                    return
+                sent.append((self.address, tuple(endpoints)))
+                if len(sent) == 1:
+                    raise OSError("down")  # the first send fails: 30s backoff
+                second.set()
+
+        monkeypatch.setattr(
+            tools.node_service,
+            "NodeServices",
+            lambda: (lambda node: Service(node.address)),
+        )
+        off = outbound.current_probe()
+        monkeypatch.setitem(config._data, "models", {"download_on": "auto"})
+        outbound.apply_in_background(off, outbound.current_probe())
+        for _ in range(200):  # wait until the worker is in its backoff
+            if sent:
+                break
+            time.sleep(0.01)
+        time.sleep(0.1)
+        before = time.monotonic()
+        monkeypatch.setitem(
+            config._data, "model_sources", [{"type": "hf_hub", "endpoint": "https://m"}]
+        )
+        outbound.apply_in_background(off, outbound.current_probe())
+        assert second.wait(5)
+        assert time.monotonic() - before < 5  # not the 30 seconds of the backoff
+        assert sent[-1][1] == ("https://m",)
 
     def test_a_changed_mirror_reaches_the_agents(self, client, monkeypatch):
         monkeypatch.setitem(config._data, "models", {"download_on": "auto"})
@@ -412,6 +456,27 @@ class TestEndpoints:
             "https://hf.example",
             "https://mirror.example",
         ]
+
+    def test_an_empty_endpoint_is_the_public_hub_before_de_duplicating(
+        self, monkeypatch
+    ):
+        monkeypatch.setitem(config._data, "models", {"download_on": "auto"})
+        monkeypatch.setattr(
+            type(config),
+            "model_sources",
+            property(
+                lambda self: [
+                    {"name": "a", "type": "hf_hub", "endpoint": ""},
+                    {
+                        "name": "b",
+                        "type": "hf_hub",
+                        "endpoint": "https://huggingface.co",
+                    },
+                    {"name": "c", "type": "hf_hub"},
+                ]
+            ),
+        )
+        assert outbound.welcome_fields()["hf_endpoints"] == ["https://huggingface.co"]
 
     def test_the_line_reports_each_endpoint_and_the_detail(self):
         facts = pb.NodeFacts(

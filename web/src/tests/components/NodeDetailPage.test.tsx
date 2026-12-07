@@ -7,7 +7,7 @@
  * the node leaves its page for the list.
  */
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -268,6 +268,61 @@ describe("NodeDetailPage", () => {
     expect(probeNodeOutbound).toHaveBeenCalledWith("peer");
     await waitFor(() => expect(line).toHaveTextContent("Hugging Face: unreachable"));
     expect(line).toHaveTextContent("ghcr.io: reachable");
+  });
+
+  describe("a reading made here", () => {
+    const FOUND = {
+      huggingface: "reachable" as const,
+      registries: [{ host: "ghcr.io", state: "reachable" as const }],
+      checked_unix: 1_700_000_000,
+    };
+    const NEVER = { huggingface: "unknown" as const, registries: [], checked_unix: 0 };
+
+    afterEach(() => vi.useRealTimers());
+
+    // Check now, then have the node re-read (Update reloads after the agent
+    // restarts, 4s on), returning `refetched` as the node's own reading.
+    async function checkThenRefetch(refetched: object) {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      vi.mocked(probeNodeOutbound).mockResolvedValue(FOUND);
+      vi.mocked(updateNodeAgent).mockResolvedValue({ updated: true, needs_reinstall: false, detail: "" } as never);
+      renderAt("/cluster/peer");
+      const line = await screen.findByTestId("node-reach-peer");
+      await user.click(screen.getByRole("button", { name: "Check now" }));
+      await waitFor(() => expect(line).toHaveTextContent("Hugging Face: reachable"));
+      vi.mocked(fetchNodes).mockClear();
+      vi.mocked(fetchNodes).mockResolvedValue([CONTROL, { ...PEER, outbound: refetched as never }]);
+      const again = async () => {
+        await user.click(screen.getByRole("button", { name: "Update" }));
+        await vi.advanceTimersByTimeAsync(4100);
+      };
+      await again();
+      await waitFor(() => expect(fetchNodes).toHaveBeenCalledTimes(1));
+      return { line, again };
+    }
+
+    it("still shows when the node refetches with no reading of its own", async () => {
+      const { line } = await checkThenRefetch(NEVER);
+      expect(line).toHaveTextContent("Hugging Face: reachable");
+    });
+
+    it("gives way to a reading the node reports that is older than it", async () => {
+      const { line } = await checkThenRefetch({
+        huggingface: "unreachable",
+        registries: [],
+        checked_unix: 1_600_000_000,
+      });
+      await waitFor(() => expect(line).toHaveTextContent("Hugging Face: unreachable"));
+    });
+
+    it("is dropped once it is past the twenty minute window", async () => {
+      const { line, again } = await checkThenRefetch(NEVER);
+      expect(line).toHaveTextContent("Hugging Face: reachable");
+      await vi.advanceTimersByTimeAsync(21 * 60 * 1000);
+      await again();
+      await waitFor(() => expect(line).toHaveTextContent("Not checked yet."));
+    });
   });
 
   it("lists each Hub endpoint, with why a reachable one is not trusted", async () => {

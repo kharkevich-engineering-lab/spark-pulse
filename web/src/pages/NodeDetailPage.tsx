@@ -52,16 +52,16 @@ const REACH_STALE_MS = 20 * 60 * 1000;
  *  that asks its agent now. A node never asked says so — unknown is not down. */
 function NodeReach({ node }: { node: ClusterNode }) {
   const { t } = useI18n();
-  const [local, setLocal] = useState<{ reading: NodeOutbound; at: number; base: ClusterNode["outbound"] } | null>(null);
+  const [local, setLocal] = useState<{ reading: NodeOutbound; at: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Whichever reading is newer: the agent's own periodic one can overtake a
   // manual check made a while ago.
-  // The local reading is dropped once it is older than the stale window (on
-  // this browser's clock, from when it arrived), or once the node has been
-  // refreshed since and its own reading is unknown: the agent has forgotten it,
-  // so it is no longer a fact. Until that refresh a fresh check stands.
-  const nodeForgot = !!local && node.outbound !== local.base && (node.outbound?.checked_unix ?? 0) === 0;
+  // The local reading is dropped once it is past the stale window (this
+  // browser's clock, from when it arrived), or once the node reports a reading
+  // of its own that is older than it. A node reporting none (checked_unix 0)
+  // has not contradicted it: a fresh check stands until the node says more.
+  const nodeForgot = !!local && (node.outbound?.checked_unix ?? 0) > 0 && node.outbound!.checked_unix < local.reading.checked_unix;
   const checked = local && Date.now() - local.at <= REACH_STALE_MS && !nodeForgot ? local.reading : null;
   const reach =
     checked && checked.checked_unix >= (node.outbound?.checked_unix ?? 0) ? checked : node.outbound;
@@ -78,7 +78,7 @@ function NodeReach({ node }: { node: ClusterNode }) {
     setBusy(true);
     setError(null);
     probeNodeOutbound(node.id)
-      .then((reading) => setLocal({ reading, at: Date.now(), base: node.outbound }))
+      .then((reading) => setLocal({ reading, at: Date.now() }))
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
       .finally(() => setBusy(false));
   };

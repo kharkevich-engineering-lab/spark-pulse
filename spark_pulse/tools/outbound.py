@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from urllib.parse import urlparse
@@ -92,8 +91,9 @@ def _hf_endpoints() -> tuple[str, ...]:
     for source in config.model_sources:
         if source.get("type", "hf_hub") != "hf_hub":
             continue
-        endpoint = str(source.get("endpoint") or "").strip()
-        if endpoint and endpoint not in seen:
+        # An empty endpoint is the public Hub, before de-duplicating.
+        endpoint = str(source.get("endpoint") or "").strip() or DEFAULT_HF_ENDPOINT
+        if endpoint not in seen:
             seen.append(endpoint)
     return tuple(seen) or (DEFAULT_HF_ENDPOINT,)
 
@@ -251,6 +251,7 @@ def apply_in_background(before: Probe, after: Probe) -> None:
         return
     with _worker_lock:
         _dirty = True
+        _wake.set()
         if _running:
             return
         _running = True
@@ -268,6 +269,7 @@ def _worker() -> None:
                 _running = False
                 return
             _dirty = False
+            _wake.clear()  # only a save from here on cuts a backoff short
             told, retry = _told, set(_failed)
         now = current_probe()
         failed: set[str] = set()
@@ -294,8 +296,13 @@ def _worker() -> None:
             attempts = 0  # settled, or out of attempts: no more waiting
 
 
+#: Set by a save so a worker waiting out a backoff gets on with it at once.
+_wake = threading.Event()
+
+
 def _sleep(seconds: float) -> None:
-    time.sleep(seconds)
+    """Wait out a backoff, but return the moment a new save arrives."""
+    _wake.wait(seconds)
 
 
 def _is_transient(exc: Exception) -> bool:
@@ -307,7 +314,6 @@ def _is_transient(exc: Exception) -> bool:
     error are.
     """
     from spark_pulse.agent.errors import (
-        NodeOperationError,
         NodeUnreachable,
         UnreachableReason,
     )
@@ -317,9 +323,9 @@ def _is_transient(exc: Exception) -> bool:
             UnreachableReason.DISCONNECTED,
             UnreachableReason.TIMED_OUT,
         )
-    if isinstance(exc, NodeOperationError):
-        return False  # the node answered: asking again changes nothing
-    return True
+    # Transport errors only; anything else (a node that answered, a bug) is
+    # logged once and not asked again.
+    return isinstance(exc, (OSError, TimeoutError))
 
 
 def apply_settings_change(
