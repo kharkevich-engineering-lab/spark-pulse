@@ -1700,3 +1700,53 @@ async def test_the_agent_says_where_its_identity_stands(
     assert await standing() == "denied"
     agent_server.ledger.remove(node_id)
     assert await standing() == "unknown"
+
+
+async def test_asking_the_standing_leaves_a_live_session_alone(
+    rust_agent, agent_server, tmp_path
+):
+    """``--check-identity`` is a read: it must not displace the node's own
+    connected session, so the hub keeps the same connection throughout."""
+    from spark_pulse.agent import join
+
+    secret = agent_server.mint_token("lab", join=True)
+    token = join.format_token(agent_server.trust_bundle_pin, secret)
+    result = await enroll_with_rust(rust_agent, agent_server, tmp_path, token=token)
+    assert result.returncode == 0, result.stderr
+    node_id = result.stdout.strip()
+    agent_server.ledger.admit(node_id)
+
+    process = await asyncio.create_subprocess_exec(
+        str(rust_agent),
+        "--control",
+        agent_server.session_target(),
+        "--dir",
+        str(tmp_path / "identity"),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    agent = RunningAgent(process, node_id)
+    try:
+        for _ in range(200):
+            if agent_server.hub.is_connected(node_id):
+                break
+            await asyncio.sleep(0.05)
+        if process.returncode is not None or not agent_server.hub.is_connected(node_id):
+            process.terminate()
+            _, err = await process.communicate()
+            pytest.fail(f"the agent never connected:\n{err.decode()[-3000:]}")
+        held = agent_server.hub.get(node_id)
+        probe = await run_agent(
+            rust_agent,
+            "--check-identity",
+            "--control",
+            agent_server.session_target(),
+            "--dir",
+            str(tmp_path / "identity"),
+        )
+        assert probe.returncode == 0, probe.stderr
+        assert probe.stdout.strip() == "accepted"
+        assert agent_server.hub.is_connected(node_id)
+        assert agent_server.hub.get(node_id) is held
+    finally:
+        await agent.stop()

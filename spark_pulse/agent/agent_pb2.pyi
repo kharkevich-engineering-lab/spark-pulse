@@ -95,16 +95,18 @@ class NotLeader(_message.Message):
     def __init__(self, leader: _Optional[str] = ..., endpoints: _Optional[_Iterable[str]] = ..., term: _Optional[int] = ...) -> None: ...
 
 class Hello(_message.Message):
-    __slots__ = ("node_id", "agent_version", "facts", "known_epoch")
+    __slots__ = ("node_id", "agent_version", "facts", "known_epoch", "probe")
     NODE_ID_FIELD_NUMBER: _ClassVar[int]
     AGENT_VERSION_FIELD_NUMBER: _ClassVar[int]
     FACTS_FIELD_NUMBER: _ClassVar[int]
     KNOWN_EPOCH_FIELD_NUMBER: _ClassVar[int]
+    PROBE_FIELD_NUMBER: _ClassVar[int]
     node_id: str
     agent_version: str
     facts: NodeFacts
     known_epoch: int
-    def __init__(self, node_id: _Optional[str] = ..., agent_version: _Optional[str] = ..., facts: _Optional[_Union[NodeFacts, _Mapping]] = ..., known_epoch: _Optional[int] = ...) -> None: ...
+    probe: bool
+    def __init__(self, node_id: _Optional[str] = ..., agent_version: _Optional[str] = ..., facts: _Optional[_Union[NodeFacts, _Mapping]] = ..., known_epoch: _Optional[int] = ..., probe: _Optional[bool] = ...) -> None: ...
 
 class Welcome(_message.Message):
     __slots__ = ("cluster_id", "epoch", "server_time_unix", "probe_outbound", "hf_endpoints", "probe_registries", "endpoints")

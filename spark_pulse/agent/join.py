@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import ipaddress
 import logging
 import shlex
 from pathlib import Path
@@ -81,8 +82,14 @@ def peer_address(peer: str) -> str:
         return rest.rpartition(":")[0]
     if kind == "ipv6":
         # gRPC percent-encodes the peer string (``ipv6:%5Bfe80::1%5D:4242``).
-        host = unquote(rest).rpartition(":")[0]
-        return host.strip("[]")
+        host = unquote(rest).rpartition(":")[0].strip("[]")
+        try:
+            mapped = ipaddress.ip_address(host).ipv4_mapped
+        except ValueError:
+            return host
+        # A dual-stack listener reports an IPv4 peer as ``::ffff:a.b.c.d``; the
+        # registry holds it dotted, as every other path writes it.
+        return str(mapped) if mapped is not None else host
     return ""
 
 
@@ -127,13 +134,59 @@ def register_joined(ledger: EnrollmentLedger, node_id: str, address: str) -> boo
 
     entry = ledger.get(node_id)
     awaiting = entry is not None and entry.state == "awaiting_approval"
-    tools.node_registry.register_joined(
-        node_id=node_id,
-        name=entry.name if entry is not None else "",
-        address=address,
-        state="awaiting_approval" if awaiting else "unknown",
-    )
+    adopted = _agentless_row_at(ledger, address)
+    if adopted is not None:
+        # A node registered by hand (or over SSH) with no agent yet: the join
+        # is that machine arriving, so its row is replaced rather than the
+        # join refused for an address it was always going to have.
+        tools.node_registry.remove_node(adopted.id)
+    try:
+        tools.node_registry.register_joined(
+            node_id=node_id,
+            name=entry.name if entry is not None else "",
+            address=address,
+            state="awaiting_approval" if awaiting else "unknown",
+        )
+    except Exception:
+        if adopted is not None:
+            _restore_row(adopted)
+        raise
+    if adopted is not None:
+        carried = {
+            key: getattr(adopted, key)
+            for key in ("ssh_user", "ssh_key_path")
+            if getattr(adopted, key, "")
+        }
+        if carried:
+            tools.node_registry.update_node(node_id, **carried)
     return True
+
+
+def _agentless_row_at(ledger: EnrollmentLedger, address: str):
+    """The row already holding ``address`` when it is safe to take over: not the
+    control plane's, and no enrolled identity behind it. An enrolled one is a
+    different machine's, and the join is refused (the registry says so)."""
+    from spark_pulse import tools
+
+    # registry-all: looking for whoever holds this address, whatever its state.
+    for row in tools.node_registry.list_nodes():
+        if getattr(row, "address", "") != address:
+            continue
+        if getattr(row, "is_control_plane", False) or ledger.get(row.id) is not None:
+            return None
+        return row
+    return None
+
+
+def _restore_row(row) -> None:
+    from spark_pulse import tools
+
+    try:
+        tools.node_registry.register_joined(
+            node_id=row.id, name=row.name, address=row.address, state=row.state
+        )
+    except Exception:  # noqa: BLE001 — a rollback never raises
+        logger.exception("could not put back the registry row of %s", row.id)
 
 
 def forget_registered(node_id: str, created: bool) -> None:

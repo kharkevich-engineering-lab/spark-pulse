@@ -154,14 +154,19 @@ impl Standing {
             return Standing::Accepted;
         }
         if status.code() == tonic::Code::PermissionDenied {
-            let message = status.message();
-            if message.contains("awaiting approval") {
-                return Standing::Awaiting;
-            }
-            if message.contains("not enrolled") {
-                return Standing::Unknown;
-            }
-            return Standing::Denied(message.to_string());
+            // The ledger's own verdict travels as a stable code; a refusal
+            // without one (a claimed id that is not the certificate's, a
+            // control plane that predates the code) is not a standing.
+            let code = status
+                .metadata()
+                .get("x-spark-pulse-standing")
+                .and_then(|value| value.to_str().ok());
+            return match code {
+                Some("awaiting") => Standing::Awaiting,
+                Some("not-enrolled") => Standing::Unknown,
+                Some("denied") => Standing::Denied(status.message().to_string()),
+                _ => Standing::Unreachable(status.to_string()),
+            };
         }
         Standing::of_failure(status.to_string())
     }
@@ -294,6 +299,8 @@ impl Agent {
                 agent_version: crate::facts::AGENT_VERSION.to_string(),
                 facts: Some(self.executor.collect_facts().await),
                 known_epoch: self.executor.epoch(),
+                // Read-only: never attaches, so a connected node stays so.
+                probe: true,
             })),
         };
         if outbox.send(hello).await.is_err() {
@@ -442,6 +449,7 @@ impl Agent {
                     agent_version: crate::facts::AGENT_VERSION.to_string(),
                     facts: Some(self.executor.collect_facts().await),
                     known_epoch: self.executor.epoch(),
+                    probe: false,
                 })),
             })
             .await
@@ -905,6 +913,31 @@ mod tests {
                 "unreachable",
                 "{text}"
             );
+        }
+    }
+
+    fn refusal(code: Option<&str>) -> tonic::Status {
+        let mut status = tonic::Status::permission_denied("refused");
+        if let Some(code) = code {
+            status
+                .metadata_mut()
+                .insert("x-spark-pulse-standing", code.parse().unwrap());
+        }
+        status
+    }
+
+    #[test]
+    fn only_the_ledgers_own_code_makes_a_refusal_a_standing() {
+        for (code, word) in [
+            (Some("awaiting"), "awaiting"),
+            (Some("not-enrolled"), "unknown"),
+            (Some("denied"), "denied"),
+            // A refusal that is no verdict (a claimed id that is not the
+            // certificate's, an older control plane) is never "denied".
+            (None, "unreachable"),
+            (Some("something-new"), "unreachable"),
+        ] {
+            assert_eq!(Standing::of_status(&refusal(code)).word(), word, "{code:?}");
         }
     }
 

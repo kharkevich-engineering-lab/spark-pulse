@@ -593,6 +593,7 @@ async def test_minting_is_refused_when_no_agent_is_packaged(
     client, running, monkeypatch
 ):
     monkeypatch.setattr(join, "bundle_hashes", lambda: {})
+    monkeypatch.setattr("spark_pulse.tools.is_simulation", lambda: False)
     response = await mint(client)
     assert response.status_code == 503
     assert "agent binary" in response.json()["detail"]
@@ -748,3 +749,156 @@ async def test_an_unredeemed_join_token_can_be_revoked(client, running):
     assert (
         await client.delete("/api/nodes/join-tokens/nonexistent0000")
     ).status_code == 404
+
+
+# ── Review six ───────────────────────────────────────────────────────────────
+
+
+async def test_minting_works_in_simulation_with_no_packaged_agent(
+    client, running, monkeypatch
+):
+    monkeypatch.setattr(join, "bundle_hashes", lambda: {})
+    response = await mint(client)
+    assert response.status_code == 200, response.text
+    assert response.json()["bundles"]
+
+
+async def test_the_command_carries_the_port_the_operator_reached(running):
+    transport = httpx.ASGITransport(app=create_app())
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://10.9.8.7:9123"
+    ) as direct:
+        body = (await mint(direct)).json()
+    assert "http://10.9.8.7:9123/agent/install.sh" in body["command"]
+
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://10.9.8.7",
+        headers={"x-forwarded-proto": "https", "x-forwarded-port": "8443"},
+    ) as proxied:
+        body = (await mint(proxied)).json()
+    assert "https://10.9.8.7:8443/agent/install.sh" in body["command"]
+
+
+async def test_another_name_in_the_browser_falls_back_to_the_configured_port(
+    client, running
+):
+    from spark_pulse.config import config
+
+    body = (await mint(client)).json()  # reached as http://test
+    assert f"http://10.9.8.7:{config.webui_port}/agent/install.sh" in body["command"]
+
+
+async def test_a_refusal_carries_the_standing_only_where_the_ledger_decided(
+    agent_server, tmp_path
+):
+    identity = await join_node(agent_server, tmp_path, join_token(agent_server))
+    verdict = agent_server.ledger.authorize(identity.node_id)
+    assert (verdict.ok, verdict.standing) == (False, "awaiting")
+    agent_server.ledger.admit(identity.node_id)
+    assert agent_server.ledger.authorize(identity.node_id).ok
+    agent_server.ledger.deny(identity.node_id, "no")
+    assert agent_server.ledger.authorize(identity.node_id).standing == "denied"
+    agent_server.ledger.remove(identity.node_id)
+    assert agent_server.ledger.authorize(identity.node_id).standing == "not-enrolled"
+
+
+async def test_revoking_the_last_join_token_closes_the_listener(client, running):
+    body = (await mint(client)).json()
+    assert running.server.enrollment_open
+    response = await client.delete(f"/api/nodes/join-tokens/{body['id']}")
+    assert response.status_code == 200, response.text
+    assert not running.server.enrollment_open
+
+
+async def test_a_redeemed_join_closes_the_listener_when_nothing_else_wants_it(
+    agent_server, tmp_path
+):
+    await agent_server.stop_enrollment()
+    token = join_token(agent_server)
+    await agent_server.hold_enrollment(600)
+    await join_node(agent_server, tmp_path, token)
+    for _ in range(60):
+        if not agent_server.enrollment_open:
+            break
+        await asyncio.sleep(0.1)
+    assert not agent_server.enrollment_open
+
+
+async def test_a_hold_that_runs_out_under_an_install_is_closed_by_the_install(
+    agent_server,
+):
+    from spark_pulse.agent import bootstrap
+
+    await agent_server.stop_enrollment()
+    await agent_server.hold_enrollment(0.2)
+    async with bootstrap.enrollment_window(agent_server):
+        async with bootstrap.enrollment_window(agent_server):
+            await asyncio.sleep(1.5)  # the hold's timer fires here and skips
+        assert agent_server.enrollment_open, "the outer install still uses it"
+    assert not agent_server.enrollment_open
+
+
+async def test_a_failed_deny_puts_the_row_back_and_a_retry_finishes(
+    client, running, agent_server, tmp_path, monkeypatch
+):
+    node_id = await awaiting_node(agent_server, tmp_path)
+    real = agent_server.ledger.deny
+    calls = []
+
+    def flaky(node, reason):
+        calls.append(node)
+        if len(calls) == 1:
+            raise RuntimeError("database is locked")
+        return real(node, reason)
+
+    monkeypatch.setattr(agent_server.ledger, "deny", flaky)
+    with pytest.raises(RuntimeError):
+        await client.post(f"/api/nodes/{node_id}/deny")
+    assert mock_registry.get_node(node_id).state == "awaiting_approval"
+    assert agent_server.ledger.get(node_id).state == "awaiting_approval"
+    response = await client.post(f"/api/nodes/{node_id}/deny")
+    assert response.status_code == 200, response.text
+    assert mock_registry.get_node(node_id) is None
+    assert agent_server.ledger.get(node_id).state == "denied"
+
+
+async def test_a_denied_identity_with_an_awaiting_row_is_repaired_by_a_deny(
+    client, running, agent_server, tmp_path
+):
+    node_id = await awaiting_node(agent_server, tmp_path)
+    agent_server.ledger.deny(node_id, "denied by an operator")  # the half
+    response = await client.post(f"/api/nodes/{node_id}/deny")
+    assert response.status_code == 200, response.text
+    assert mock_registry.get_node(node_id) is None
+
+
+def test_an_ipv4_mapped_peer_is_the_dotted_address():
+    assert join.peer_address("ipv6:[::ffff:10.0.0.5]:4242") == "10.0.0.5"
+    assert join.peer_address("ipv6:%5B::ffff:10.0.0.5%5D:4242") == "10.0.0.5"
+    assert join.peer_address("ipv6:[::1]:4242") == "::1"
+
+
+async def test_a_join_adopts_a_row_that_has_no_agent_yet(agent_server):
+    old = mock_registry.add_node(
+        name="by-hand", address="10.9.8.20", ssh_user="alex", state="unknown"
+    )
+    created = join.register_joined(agent_server.ledger, "n" * 32, "10.9.8.20")
+    assert created is True
+    assert mock_registry.get_node(old.id) is None
+    row = mock_registry.get_node("n" * 32)
+    assert row.address == "10.9.8.20"
+    assert row.ssh_user == "alex"
+
+
+async def test_a_join_does_not_take_over_a_row_with_an_enrolled_identity(
+    agent_server,
+):
+    secret = agent_server.mint_token("other")
+    enrolled = agent_server.ledger.redeem_token(secret)
+    mock_registry.register_joined(
+        node_id=enrolled, name="other", address="10.9.8.21", state="unknown"
+    )
+    with pytest.raises(ValueError):
+        join.register_joined(agent_server.ledger, "m" * 32, "10.9.8.21")
+    assert mock_registry.get_node(enrolled) is not None

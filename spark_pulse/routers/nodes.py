@@ -303,7 +303,16 @@ def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
                 "on the control plane's own entry (Nodes, the control node)"
             ),
         )
+    from spark_pulse.tools import is_simulation
+
     bundles = agent_join.bundle_hashes()
+    if not bundles and is_simulation():
+        # Simulation packages no agent binary and runs no installer: the
+        # command is shown, never run, so stub hashes keep Join usable.
+        bundles = {
+            "aarch64-unknown-linux-musl": "0" * 64,
+            "x86_64-unknown-linux-musl": "1" * 64,
+        }
     if not bundles:
         raise HTTPException(
             status_code=503,
@@ -330,7 +339,7 @@ def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
             server.hold_enrollment(ttl), runtime.loop
         ).result(timeout=15)
         command = agent_join.join_command(
-            web_url=f"http://{agent_join.host_port(host, config.webui_port)}",
+            web_url=_web_url(request, host),
             token=token,
             control=agent_join.host_port(host, server.session_port),
             enroll_targets=agent_join.host_port(host, server.enrollment_port),
@@ -345,8 +354,6 @@ def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
         raise HTTPException(
             status_code=503, detail="the join command could not be prepared"
         ) from exc
-    from spark_pulse.tools import is_simulation
-
     if is_simulation() and name.startswith("sim-"):
         from spark_pulse.mock import agent_node as sim_node
 
@@ -386,6 +393,11 @@ def revoke_join_token(token_id: str):
         raise HTTPException(
             status_code=409, detail="that join token is already used or expired"
         )
+    # The hold set at minting would keep the listener open until the token's
+    # expiry: look again now that it is gone.
+    asyncio.run_coroutine_threadsafe(
+        runtime.server.release_if_idle(), runtime.loop
+    ).result(timeout=15)
     return {"revoked": True}
 
 
@@ -692,6 +704,25 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
+def _web_url(request: Request, host: str) -> str:
+    """Where a node fetches ``install.sh``: the control address, on the scheme
+    and port the operator reached this control plane by (forwarded headers
+    first), so a proxy or a non-default port lands in the command. When the
+    operator used some other name, only the configured port is known."""
+    reached = (request.url.hostname or "").lower()
+    if reached == host.lower():
+        scheme = (
+            request.headers.get("x-forwarded-proto", "").split(",")[0].strip()
+            or request.url.scheme
+        )
+        forwarded = request.headers.get("x-forwarded-port", "").split(",")[0].strip()
+        port = int(forwarded) if forwarded.isdigit() else request.url.port
+        if scheme in ("http", "https"):
+            default = 443 if scheme == "https" else 80
+            return f"{scheme}://{agent_join.host_port(host, port or default)}"
+    return f"http://{agent_join.host_port(host, config.webui_port)}"
+
+
 def _control_address(peer: str = "") -> str:
     """The address peers dial.
 
@@ -964,12 +995,15 @@ def _doctor_access(node: Any) -> Any | None:
     return NodeAccess(host=node.address, username=node.ssh_user)
 
 
-def _awaiting_or_error(node_id: str, *, repair: bool = False):
+def _awaiting_or_error(
+    node_id: str, *, repair: bool = False, repair_denied: bool = False
+):
     """The runtime and node of one awaiting approval.
 
     With ``repair`` a half-finished admit also passes: the ledger already
     accepts it but its row still says awaiting (the second step of an earlier
-    admit never landed), which the caller finishes.
+    admit never landed), which the caller finishes. ``repair_denied`` is the
+    same for a deny: the ledger already refuses it and its row remains.
     """
     runtime = agent_runtime.current()
     if runtime is None:
@@ -983,7 +1017,10 @@ def _awaiting_or_error(node_id: str, *, repair: bool = False):
     half_admitted = (
         repair and entry.state == "accepted" and node.state == "awaiting_approval"
     )
-    if entry.state != "awaiting_approval" and not half_admitted:
+    half_denied = (
+        repair_denied and entry.state == "denied" and node.state == "awaiting_approval"
+    )
+    if entry.state != "awaiting_approval" and not (half_admitted or half_denied):
         raise HTTPException(
             status_code=409,
             detail=f"{node.label} is {entry.state}, not awaiting approval",
@@ -1024,9 +1061,24 @@ def deny_node(node_id: str):
     and its row leaves the node list; a node wanting back in joins again with
     a new token.
     """
-    runtime, _node = _awaiting_or_error(node_id)
-    runtime.server.ledger.deny(node_id, "denied by an operator")
+    runtime, _node = _awaiting_or_error(node_id, repair_denied=True)
+    # The row first, then the ledger, and the row back if the ledger refuses:
+    # a node still listed awaiting after it was denied is never the outcome of
+    # one failure (and one left by a crash is finished by retrying).
     removed = tools.node_registry.remove_node(node_id)
+    try:
+        if runtime.server.ledger.get(node_id).state != "denied":
+            runtime.server.ledger.deny(node_id, "denied by an operator")
+    except Exception as exc:
+        tools.node_registry.register_joined(
+            node_id=removed.id,
+            name=removed.name,
+            address=removed.address,
+            state="awaiting_approval",
+        )
+        if isinstance(exc, (KeyError, ValueError)):
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise
     return {"denied": True, "node": {**removed.to_dict(), "state": "denied"}}
 
 

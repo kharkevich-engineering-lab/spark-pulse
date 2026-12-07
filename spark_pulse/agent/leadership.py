@@ -61,6 +61,11 @@ TERM_METADATA = "x-spark-pulse-term"
 #: request went out may have been acted on.
 REFUNDED_METADATA = "x-spark-pulse-refunded"
 
+#: Trailing metadata on a `PERMISSION_DENIED` Hello that carries the ledger's
+#: own verdict (`not-enrolled` · `awaiting` · `denied`). A refusal without it is
+#: not a standing: the node reads it as unreachable, never as denied.
+STANDING_METADATA = "x-spark-pulse-standing"
+
 
 def trailing_metadata(info: NotLeaderInfo) -> tuple[tuple[str, str], ...]:
     """The hint as gRPC trailing metadata (comma-separated endpoints)."""

@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 
 import grpc
 from sqlalchemy.exc import SQLAlchemyError
@@ -45,6 +46,7 @@ from spark_pulse.agent.leadership import (
     NotLeaderInfo,
     NOT_LEADER_DETAIL,
     REFUNDED_METADATA,
+    STANDING_METADATA,
     EndpointsSource,
     LeaderCheck,
     trailing_metadata,
@@ -140,11 +142,14 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
         ledger: EnrollmentLedger,
         hub: AgentHub,
         leader_check: LeaderCheck | None = None,
+        on_spent: Callable[[], None] | None = None,
     ):
         self.ca = ca
         self.ledger = ledger
         self.hub = hub
         self.leader_check = leader_check
+        #: Called when a token was redeemed and the node enrolled.
+        self.on_spent = on_spent
 
     async def _refuse_if_standby(self, context: grpc.aio.ServicerContext) -> None:
         """Only the leader issues node certificates (#283).
@@ -315,6 +320,8 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
             summary=join.summary_of(request.facts),
         )
         logger.info("enrolled node %s as %s", request.requested_name, node_id)
+        if self.on_spent is not None:
+            self.on_spent()
         return self._identity(node_id, issued)
 
     async def GetTrustBundle(  # noqa: N802 — the generated name
@@ -439,7 +446,22 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
             facts=facts_dict(hello.facts),
         )
         if not verdict:
+            if verdict.standing:
+                context.set_trailing_metadata(((STANDING_METADATA, verdict.standing),))
             await context.abort(grpc.StatusCode.PERMISSION_DENIED, verdict.reason)
+            return
+
+        if hello.probe:
+            # Only the standing was asked: accepted, and nothing attached,
+            # so a node that is connected stays connected.
+            yield pb.ControlMessage(
+                welcome=pb.Welcome(
+                    cluster_id=self.hub.cluster_id,
+                    epoch=self.hub.epoch,
+                    server_time_unix=int(time.time()),
+                    **_outbound_fields(),
+                )
+            )
             return
 
         standby = await leader_info(self.leader_check, context)

@@ -103,6 +103,11 @@ class IdentityVerdict:
 
     ok: bool
     reason: str = ""
+    #: A stable word for where the identity stands, set only where the ledger
+    #: itself decided: ``not-enrolled`` · ``awaiting`` · ``denied``. Carried to
+    #: the node as trailing metadata, so a reader never infers it from the
+    #: wording of ``reason``. Empty is "no standing was decided".
+    standing: str = ""
 
     def __bool__(self) -> bool:
         return self.ok
@@ -773,12 +778,16 @@ class EnrollmentLedger:
         with self._lock:
             entry = self._state.nodes.get(node_id)
             if entry is None:
-                return IdentityVerdict(False, "node is not enrolled")
+                return IdentityVerdict(False, "node is not enrolled", "not-enrolled")
             if entry.state == NodeState.DENIED.value:
-                return IdentityVerdict(False, entry.denied_reason or "node is denied")
+                return IdentityVerdict(
+                    False, entry.denied_reason or "node is denied", "denied"
+                )
             if entry.state == NodeState.AWAITING_APPROVAL.value:
                 return IdentityVerdict(
-                    False, "node is awaiting approval; an operator must admit it"
+                    False,
+                    "node is awaiting approval; an operator must admit it",
+                    "awaiting",
                 )
             if entry.state != NodeState.ACCEPTED.value:
                 return IdentityVerdict(False, f"node is {entry.state}")
@@ -791,7 +800,7 @@ class EnrollmentLedger:
                 entry.state = NodeState.DENIED.value
                 entry.denied_reason = reason
                 self._write(nodes=(entry,))
-                return IdentityVerdict(False, reason)
+                return IdentityVerdict(False, reason, "denied")
             # The stable print when the agent sends one, and then only that:
             # the legacy one moves when the kernel reports a page more memory
             # after a reboot, and comparing it as well would keep the bug.
@@ -826,7 +835,7 @@ class EnrollmentLedger:
                     entry.state = NodeState.DENIED.value
                     entry.denied_reason = reason
                     self._write(nodes=(entry,))
-                    return IdentityVerdict(False, reason)
+                    return IdentityVerdict(False, reason, "denied")
                 else:
                     return IdentityVerdict(True)
             stable = facts.get("stable_fingerprint") or ""
@@ -851,7 +860,7 @@ class EnrollmentLedger:
                 entry.state = NodeState.DENIED.value
                 entry.denied_reason = reason
                 self._write(nodes=(entry,))
-                return IdentityVerdict(False, reason)
+                return IdentityVerdict(False, reason, "denied")
             if pending_v2:
                 logger.info("node %s: recording its v2 fingerprint", node_id)
                 entry.fingerprint_v2 = pending_v2

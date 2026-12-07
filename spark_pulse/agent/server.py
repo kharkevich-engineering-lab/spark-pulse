@@ -104,6 +104,12 @@ class ControlPlaneServer:
         #: Until when a live join token wants the enrolment listener open
         #: (#282), as ``time.time()``. Zero when nothing does.
         self._enrollment_hold_until = 0.0
+        #: Installs (``enrollment_window``) using the listener right now. A
+        #: hold's timer never closes it under one; the last to leave does.
+        self._window_users = 0
+        #: A window opened the listener, or a release was skipped for one:
+        #: the last window out closes it if nothing wants it.
+        self._close_after_windows = False
 
     # ── Credentials ──────────────────────────────────────────────────────
 
@@ -188,7 +194,13 @@ class ControlPlaneServer:
             return
         server = grpc.aio.server(options=keepalive.server_options())
         pb_grpc.add_EnrollmentServicer_to_server(
-            EnrollmentServicer(self.ca, self.ledger, self.hub, self.leader_check),
+            EnrollmentServicer(
+                self.ca,
+                self.ledger,
+                self.hub,
+                self.leader_check,
+                on_spent=self.release_soon,
+            ),
             server,
         )
         self._enrollment_port = server.add_secure_port(
@@ -276,6 +288,45 @@ class ControlPlaneServer:
         """Whether a hold or a live token still wants the listener open."""
         return self.enrollment_held or self.ledger.live_tokens(join_only=True) > 0
 
+    async def window_enter(self) -> None:
+        """An install begins using the listener (opening it if need be)."""
+        if not self.enrollment_open:
+            await self.start_enrollment()
+            self._close_after_windows = True
+        elif self.enrollment_wanted:
+            # Open for a join: if that runs out meanwhile, the timer will have
+            # skipped it, so the last window out must look again.
+            self._close_after_windows = True
+        self._window_users += 1
+
+    async def window_exit(self) -> None:
+        """An install is done; the last one out closes what nothing wants."""
+        self._window_users = max(0, self._window_users - 1)
+        if self._window_users == 0 and self._close_after_windows:
+            if self.enrollment_wanted:
+                return  # a join still wants it: its release timer will close it
+            self._close_after_windows = False
+            await self.stop_enrollment(grace=0.5)
+
+    def release_soon(self) -> None:
+        """A join token was spent: look again once its answer has gone out."""
+        asyncio.get_running_loop().call_later(
+            1.5, lambda: asyncio.ensure_future(self.release_if_idle())
+        )
+
+    async def release_if_idle(self) -> None:
+        """Close the listener if no live join token wants it any more.
+
+        Run after a token is revoked or redeemed: the timer set at minting is
+        for the token's expiry, and would leave the listener open until then
+        for a join that has already ended.
+        """
+        if self._enrollment_hold_until == 0.0:
+            return  # no join was holding it: whoever opened it keeps it
+        if self.ledger.live_tokens(join_only=True) == 0:
+            self._enrollment_hold_until = 0.0
+        await self._release_hold()
+
     async def _release_hold(self) -> None:
         remaining = max(
             self.ledger.longest_live_ttl(join_only=True),
@@ -288,6 +339,11 @@ class ControlPlaneServer:
                 remaining + 1.0, lambda: asyncio.ensure_future(self._release_hold())
             )
             return
+        if self._window_users > 0:
+            # An install is using it: the last window out closes it.
+            self._close_after_windows = True
+            return
+        self._enrollment_hold_until = 0.0
         await self.stop_enrollment(grace=0.5)
 
     def revoke_token(self, secret: str) -> bool:
