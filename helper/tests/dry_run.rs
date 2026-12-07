@@ -1,0 +1,91 @@
+//! The sandbox harness's contract: `dry-run` fails for an action whose
+//! `dry_run` needs something its unit does not grant.
+
+use spark_pulse_helper::catalogue::{self, registered, Action, Env};
+use spark_pulse_helper::proto::{helper_reply::Outcome, helper_request, Failure, FailureKind};
+use std::time::Duration;
+
+/// A deliberately under-granted action: it declares no capability and needs
+/// `CAP_CHOWN` (handing a file to root).
+struct UnderGranted;
+
+impl Action for UnderGranted {
+    type Req = ();
+    type Rep = ();
+    const NAME: &'static str = "UnderGranted";
+    const TIMEOUT: Duration = Duration::from_secs(1);
+    fn available(_: &Env) -> Result<(), String> {
+        Ok(())
+    }
+    fn validate(_: &()) -> Result<(), String> {
+        Ok(())
+    }
+    fn run(_: &(), _: &Env) -> Result<(), Failure> {
+        Err(Failure::new(FailureKind::Failed, "not run"))
+    }
+    fn sample() {}
+    fn dry_run(_: &(), env: &Env) -> Result<(), String> {
+        let path = env.vm_dir.join("probe");
+        std::fs::write(&path, "x").map_err(|e| e.to_string())?;
+        let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        // Needs CAP_CHOWN unless the file is already root's.
+        if unsafe { libc::chown(c.as_ptr(), 0, 0) } != 0 {
+            return Err(format!(
+                "chown needs CAP_CHOWN, which this unit does not grant: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+    fn pick(_: &helper_request::Action) -> Option<&()> {
+        None
+    }
+    fn outcome(_: ()) -> Outcome {
+        Outcome::Pong(Default::default())
+    }
+}
+
+#[test]
+fn dry_run_fails_for_an_action_that_needs_a_capability_its_unit_lacks() {
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root holds CAP_CHOWN here; the sandbox is what removes it
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env {
+        vm_dir: dir.path().to_path_buf(),
+    };
+    let registry = vec![registered::<UnderGranted>()];
+    assert_eq!(
+        spark_pulse_helper::dry_run("UnderGranted", &registry, &env),
+        1
+    );
+    assert_eq!(spark_pulse_helper::dry_run("Missing", &registry, &env), 2);
+}
+
+#[test]
+fn dry_run_passes_for_write_kernel_knobs_over_files_it_can_open() {
+    let dir = tempfile::tempdir().unwrap();
+    for knob in ["drop_caches", "compact_memory"] {
+        std::fs::write(dir.path().join(knob), "").unwrap();
+    }
+    let env = Env {
+        vm_dir: dir.path().to_path_buf(),
+    };
+    assert_eq!(
+        spark_pulse_helper::dry_run("WriteKernelKnobs", &catalogue::registry(), &env),
+        0
+    );
+    // A dry run writes nothing.
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("drop_caches")).unwrap(),
+        ""
+    );
+}
+
+#[test]
+fn list_actions_json_names_every_declaration() {
+    let json = spark_pulse_helper::registry_json();
+    assert!(json.contains("\"WriteKernelKnobs\""));
+    assert!(json.contains("\"/proc/sys/vm/drop_caches\""));
+    assert!(json.contains("\"unit\":\"ACTIONS\""));
+}

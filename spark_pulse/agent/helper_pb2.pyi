@@ -1,0 +1,186 @@
+from google.protobuf import descriptor_pb2 as _descriptor_pb2
+from google.protobuf.internal import containers as _containers
+from google.protobuf.internal import enum_type_wrapper as _enum_type_wrapper
+from google.protobuf import descriptor as _descriptor
+from google.protobuf import message as _message
+from collections.abc import Iterable as _Iterable, Mapping as _Mapping
+from typing import ClassVar as _ClassVar, Optional as _Optional, Union as _Union
+
+DESCRIPTOR: _descriptor.FileDescriptor
+
+class Unit(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    UNIT_UNSPECIFIED: _ClassVar[Unit]
+    SERVE: _ClassVar[Unit]
+    ACTIONS: _ClassVar[Unit]
+
+class FailureKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    FAILURE_KIND_UNSPECIFIED: _ClassVar[FailureKind]
+    INVALID_ARGUMENT: _ClassVar[FailureKind]
+    REFUSED: _ClassVar[FailureKind]
+    UNSUPPORTED: _ClassVar[FailureKind]
+    FAILED: _ClassVar[FailureKind]
+UNIT_UNSPECIFIED: Unit
+SERVE: Unit
+ACTIONS: Unit
+FAILURE_KIND_UNSPECIFIED: FailureKind
+INVALID_ARGUMENT: FailureKind
+REFUSED: FailureKind
+UNSUPPORTED: FailureKind
+FAILED: FailureKind
+ACTION_FIELD_NUMBER: _ClassVar[int]
+action: _descriptor.FieldDescriptor
+
+class ActionSpec(_message.Message):
+    __slots__ = ("capability", "unit", "capabilities", "write_paths", "disruptive")
+    CAPABILITY_FIELD_NUMBER: _ClassVar[int]
+    UNIT_FIELD_NUMBER: _ClassVar[int]
+    CAPABILITIES_FIELD_NUMBER: _ClassVar[int]
+    WRITE_PATHS_FIELD_NUMBER: _ClassVar[int]
+    DISRUPTIVE_FIELD_NUMBER: _ClassVar[int]
+    capability: str
+    unit: Unit
+    capabilities: _containers.RepeatedScalarFieldContainer[str]
+    write_paths: _containers.RepeatedScalarFieldContainer[str]
+    disruptive: bool
+    def __init__(self, capability: _Optional[str] = ..., unit: _Optional[_Union[Unit, str]] = ..., capabilities: _Optional[_Iterable[str]] = ..., write_paths: _Optional[_Iterable[str]] = ..., disruptive: _Optional[bool] = ...) -> None: ...
+
+class HelperRequest(_message.Message):
+    __slots__ = ("id", "hello", "ping", "poll_events", "write_kernel_knobs")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    HELLO_FIELD_NUMBER: _ClassVar[int]
+    PING_FIELD_NUMBER: _ClassVar[int]
+    POLL_EVENTS_FIELD_NUMBER: _ClassVar[int]
+    WRITE_KERNEL_KNOBS_FIELD_NUMBER: _ClassVar[int]
+    id: int
+    hello: Hello
+    ping: Ping
+    poll_events: PollEvents
+    write_kernel_knobs: WriteKernelKnobs
+    def __init__(self, id: _Optional[int] = ..., hello: _Optional[_Union[Hello, _Mapping]] = ..., ping: _Optional[_Union[Ping, _Mapping]] = ..., poll_events: _Optional[_Union[PollEvents, _Mapping]] = ..., write_kernel_knobs: _Optional[_Union[WriteKernelKnobs, _Mapping]] = ...) -> None: ...
+
+class HelperReply(_message.Message):
+    __slots__ = ("id", "failure", "hello", "pong", "events", "knobs")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    FAILURE_FIELD_NUMBER: _ClassVar[int]
+    HELLO_FIELD_NUMBER: _ClassVar[int]
+    PONG_FIELD_NUMBER: _ClassVar[int]
+    EVENTS_FIELD_NUMBER: _ClassVar[int]
+    KNOBS_FIELD_NUMBER: _ClassVar[int]
+    id: int
+    failure: Failure
+    hello: HelloReply
+    pong: Pong
+    events: HelperEvents
+    knobs: KnobsWritten
+    def __init__(self, id: _Optional[int] = ..., failure: _Optional[_Union[Failure, _Mapping]] = ..., hello: _Optional[_Union[HelloReply, _Mapping]] = ..., pong: _Optional[_Union[Pong, _Mapping]] = ..., events: _Optional[_Union[HelperEvents, _Mapping]] = ..., knobs: _Optional[_Union[KnobsWritten, _Mapping]] = ...) -> None: ...
+
+class Hello(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class HelloReply(_message.Message):
+    __slots__ = ("protocol_version", "helper_version", "binary_sha256", "unit", "capabilities", "unavailable")
+    PROTOCOL_VERSION_FIELD_NUMBER: _ClassVar[int]
+    HELPER_VERSION_FIELD_NUMBER: _ClassVar[int]
+    BINARY_SHA256_FIELD_NUMBER: _ClassVar[int]
+    UNIT_FIELD_NUMBER: _ClassVar[int]
+    CAPABILITIES_FIELD_NUMBER: _ClassVar[int]
+    UNAVAILABLE_FIELD_NUMBER: _ClassVar[int]
+    protocol_version: int
+    helper_version: str
+    binary_sha256: str
+    unit: Unit
+    capabilities: _containers.RepeatedScalarFieldContainer[str]
+    unavailable: _containers.RepeatedCompositeFieldContainer[Unavailable]
+    def __init__(self, protocol_version: _Optional[int] = ..., helper_version: _Optional[str] = ..., binary_sha256: _Optional[str] = ..., unit: _Optional[_Union[Unit, str]] = ..., capabilities: _Optional[_Iterable[str]] = ..., unavailable: _Optional[_Iterable[_Union[Unavailable, _Mapping]]] = ...) -> None: ...
+
+class Unavailable(_message.Message):
+    __slots__ = ("capability", "reason")
+    CAPABILITY_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    capability: str
+    reason: str
+    def __init__(self, capability: _Optional[str] = ..., reason: _Optional[str] = ...) -> None: ...
+
+class Ping(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class Pong(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class Failure(_message.Message):
+    __slots__ = ("kind", "detail")
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    DETAIL_FIELD_NUMBER: _ClassVar[int]
+    kind: FailureKind
+    detail: str
+    def __init__(self, kind: _Optional[_Union[FailureKind, str]] = ..., detail: _Optional[str] = ...) -> None: ...
+
+class HostEvent(_message.Message):
+    __slots__ = ("time_unix_ms", "source", "kind", "severity", "pid", "comm", "container_id", "cgroup_id", "detail")
+    class DetailEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: str
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
+    TIME_UNIX_MS_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    SEVERITY_FIELD_NUMBER: _ClassVar[int]
+    PID_FIELD_NUMBER: _ClassVar[int]
+    COMM_FIELD_NUMBER: _ClassVar[int]
+    CONTAINER_ID_FIELD_NUMBER: _ClassVar[int]
+    CGROUP_ID_FIELD_NUMBER: _ClassVar[int]
+    DETAIL_FIELD_NUMBER: _ClassVar[int]
+    time_unix_ms: int
+    source: str
+    kind: str
+    severity: int
+    pid: int
+    comm: str
+    container_id: str
+    cgroup_id: int
+    detail: _containers.ScalarMap[str, str]
+    def __init__(self, time_unix_ms: _Optional[int] = ..., source: _Optional[str] = ..., kind: _Optional[str] = ..., severity: _Optional[int] = ..., pid: _Optional[int] = ..., comm: _Optional[str] = ..., container_id: _Optional[str] = ..., cgroup_id: _Optional[int] = ..., detail: _Optional[_Mapping[str, str]] = ...) -> None: ...
+
+class PollEvents(_message.Message):
+    __slots__ = ("after_cursor", "max")
+    AFTER_CURSOR_FIELD_NUMBER: _ClassVar[int]
+    MAX_FIELD_NUMBER: _ClassVar[int]
+    after_cursor: int
+    max: int
+    def __init__(self, after_cursor: _Optional[int] = ..., max: _Optional[int] = ...) -> None: ...
+
+class HelperEvents(_message.Message):
+    __slots__ = ("events", "next_cursor", "epoch", "gap")
+    EVENTS_FIELD_NUMBER: _ClassVar[int]
+    NEXT_CURSOR_FIELD_NUMBER: _ClassVar[int]
+    EPOCH_FIELD_NUMBER: _ClassVar[int]
+    GAP_FIELD_NUMBER: _ClassVar[int]
+    events: _containers.RepeatedCompositeFieldContainer[HostEvent]
+    next_cursor: int
+    epoch: int
+    gap: bool
+    def __init__(self, events: _Optional[_Iterable[_Union[HostEvent, _Mapping]]] = ..., next_cursor: _Optional[int] = ..., epoch: _Optional[int] = ..., gap: _Optional[bool] = ...) -> None: ...
+
+class WriteKernelKnobs(_message.Message):
+    __slots__ = ("drop_caches", "compact_memory")
+    DROP_CACHES_FIELD_NUMBER: _ClassVar[int]
+    COMPACT_MEMORY_FIELD_NUMBER: _ClassVar[int]
+    drop_caches: int
+    compact_memory: bool
+    def __init__(self, drop_caches: _Optional[int] = ..., compact_memory: _Optional[bool] = ...) -> None: ...
+
+class KnobsWritten(_message.Message):
+    __slots__ = ("drop_caches_written", "compact_memory_written")
+    DROP_CACHES_WRITTEN_FIELD_NUMBER: _ClassVar[int]
+    COMPACT_MEMORY_WRITTEN_FIELD_NUMBER: _ClassVar[int]
+    drop_caches_written: bool
+    compact_memory_written: bool
+    def __init__(self, drop_caches_written: _Optional[bool] = ..., compact_memory_written: _Optional[bool] = ...) -> None: ...

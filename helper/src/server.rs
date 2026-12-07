@@ -1,0 +1,466 @@
+//! The unix-socket server both units run.
+//!
+//! One request, one reply per connection. The framing is a 4-byte big-endian
+//! length and then one prost message, 1 MiB at most. The caller is checked
+//! with `SO_PEERCRED` before a byte is read: any uid but the agent's is closed
+//! without a reply.
+
+use crate::catalogue::{self, Env, Registered};
+use crate::proto::{
+    helper_reply::Outcome, helper_request, Failure, FailureKind, HelloReply, HelperEvents,
+    HelperReply, HelperRequest, Pong, Unavailable, Unit,
+};
+use prost::Message;
+use std::io::{Read, Write};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// A frame larger than this is refused unread.
+pub const MAX_FRAME: usize = 1 << 20;
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CONNECTIONS: usize = 32;
+/// Actions running at once. `Hello`, `Ping` and `PollEvents` never take a slot,
+/// so a slow action cannot block them.
+const MAX_ACTIONS: usize = 4;
+
+/// The directory override; the units use their own default and never set it.
+pub const RUNTIME_DIR_ENV: &str = "SPARK_PULSE_HELPER_RUNTIME_DIR";
+
+/// Each unit has its own runtime directory: systemd removes a unit's runtime
+/// directory when it stops, so a shared one would delete the other's socket.
+pub fn default_runtime_dir(unit: Unit) -> PathBuf {
+    match unit {
+        Unit::Actions => PathBuf::from("/run/spark-pulse-actions"),
+        _ => PathBuf::from("/run/spark-pulse-helper"),
+    }
+}
+
+pub fn socket_name(unit: Unit) -> &'static str {
+    match unit {
+        Unit::Actions => "actions.sock",
+        _ => "helper.sock",
+    }
+}
+
+/// The caller check, on its own so it is testable without a second uid.
+pub fn peer_allowed(peer_uid: u32, agent_uid: u32) -> bool {
+    peer_uid == agent_uid
+}
+
+#[cfg(target_os = "linux")]
+fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut cred as *mut _ as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(cred.uid)
+}
+
+/// The helper ships for Linux only; this keeps the tests runnable on a
+/// developer's Mac.
+#[cfg(not(target_os = "linux"))]
+fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
+    let (mut uid, mut gid) = (0, 0);
+    if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(uid)
+}
+
+/// The primary group of `uid`, which owns the sockets.
+pub fn primary_gid(uid: u32) -> std::io::Result<u32> {
+    let mut buf = vec![0u8; 4096];
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    let rc = unsafe {
+        libc::getpwuid_r(
+            uid,
+            &mut pwd,
+            buf.as_mut_ptr() as *mut libc::c_char,
+            buf.len(),
+            &mut result,
+        )
+    };
+    if rc != 0 || result.is_null() {
+        return Err(std::io::Error::other(format!(
+            "no passwd entry for uid {uid}"
+        )));
+    }
+    Ok(pwd.pw_gid)
+}
+
+fn executable_sha256() -> &'static str {
+    static DIGEST: OnceLock<String> = OnceLock::new();
+    DIGEST.get_or_init(|| {
+        use sha2::{Digest, Sha256};
+        std::fs::read("/proc/self/exe")
+            .map(|bytes| {
+                Sha256::digest(bytes)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+fn pool() -> &'static prost_reflect::DescriptorPool {
+    static POOL: OnceLock<prost_reflect::DescriptorPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        prost_reflect::DescriptorPool::decode(crate::proto::DESCRIPTOR_SET)
+            .expect("the embedded descriptor set decodes")
+    })
+}
+
+/// Does the message, or anything inside it, carry a field the proto does not
+/// name? The typed decode drops those silently; the action set is closed, so
+/// here they are refused.
+fn has_unknown(message: &prost_reflect::DynamicMessage) -> bool {
+    use prost_reflect::Value;
+    fn value(v: &Value) -> bool {
+        match v {
+            Value::Message(m) => has_unknown(m),
+            Value::List(items) => items.iter().any(value),
+            Value::Map(map) => map.values().any(value),
+            _ => false,
+        }
+    }
+    message.unknown_fields().next().is_some() || message.fields().any(|(_, v)| value(v))
+}
+
+/// Decode one request, refusing unknown fields and unknown oneof members.
+pub fn decode_request(bytes: &[u8]) -> Result<HelperRequest, String> {
+    let descriptor = pool()
+        .get_message_by_name("sparkpulse.helper.v1.HelperRequest")
+        .expect("HelperRequest is in the descriptor set");
+    let dynamic = prost_reflect::DynamicMessage::decode(descriptor, bytes)
+        .map_err(|e| format!("malformed request: {e}"))?;
+    if has_unknown(&dynamic) {
+        return Err("request carries a field this protocol does not define".to_string());
+    }
+    HelperRequest::decode(bytes).map_err(|e| format!("malformed request: {e}"))
+}
+
+pub fn reply_failure(id: u64, kind: FailureKind, detail: impl Into<String>) -> HelperReply {
+    HelperReply {
+        id,
+        outcome: Some(Outcome::Failure(Failure::new(kind, detail))),
+    }
+}
+
+/// A counter that gives back its slot when dropped.
+struct Slot(Arc<AtomicUsize>);
+
+impl Slot {
+    fn take(counter: &Arc<AtomicUsize>, max: usize) -> Option<Slot> {
+        let mut current = counter.load(Ordering::SeqCst);
+        loop {
+            if current >= max {
+                return None;
+            }
+            match counter.compare_exchange(current, current + 1, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return Some(Slot(counter.clone())),
+                Err(seen) => current = seen,
+            }
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub struct Server {
+    listener: UnixListener,
+    socket_path: PathBuf,
+    unit: Unit,
+    agent_uid: u32,
+    env: Env,
+    epoch: u64,
+}
+
+impl Server {
+    /// Bind the unit's socket in `dir`: mode 0660, root-owned (the process's
+    /// own user when not root), group the agent user's primary group.
+    pub fn bind(unit: Unit, dir: &Path, agent_uid: u32, env: Env) -> std::io::Result<Server> {
+        let gid = primary_gid(agent_uid)?;
+        Self::bind_with_group(unit, dir, agent_uid, gid, env)
+    }
+
+    /// As [`Server::bind`] with the socket's group given. The tests use it to
+    /// name a caller uid other than their own without needing to be root.
+    pub fn bind_with_group(
+        unit: Unit,
+        dir: &Path,
+        agent_uid: u32,
+        gid: u32,
+        env: Env,
+    ) -> std::io::Result<Server> {
+        std::fs::create_dir_all(dir)?;
+        let socket_path = dir.join(socket_name(unit));
+        if let Ok(meta) = std::fs::symlink_metadata(&socket_path) {
+            // Only a stale socket is removed; anything else is somebody's file.
+            if meta.file_type().is_socket() {
+                std::fs::remove_file(&socket_path)?;
+            } else {
+                return Err(std::io::Error::other(format!(
+                    "{} exists and is not a socket",
+                    socket_path.display()
+                )));
+            }
+        }
+        // The unit's `UMask=0077` leaves the new socket 0600 until the chmod
+        // below, and the peer check refuses every other uid whatever the mode
+        // says. (No umask juggling here: it is process-global.)
+        let listener = UnixListener::bind(&socket_path)?;
+        let c_path = std::ffi::CString::new(socket_path.as_os_str().as_encoded_bytes())
+            .map_err(std::io::Error::other)?;
+        // uid -1 leaves the owner as it is; the group is the agent user's.
+        if unsafe { libc::chown(c_path.as_ptr(), u32::MAX, gid) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o660))?;
+        let epoch = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        Ok(Server {
+            listener,
+            socket_path,
+            unit,
+            agent_uid,
+            env,
+            epoch,
+        })
+    }
+
+    pub fn socket_path(&self) -> &Path {
+        &self.socket_path
+    }
+
+    /// Accept forever; one thread per connection, bounded.
+    pub fn run(self) {
+        let connections = Arc::new(AtomicUsize::new(0));
+        let actions = Arc::new(AtomicUsize::new(0));
+        let shared = Arc::new(self);
+        loop {
+            let stream = match shared.listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(e) => {
+                    eprintln!("spark-pulse-helper: accept failed: {e}");
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+            };
+            let Some(slot) = Slot::take(&connections, MAX_CONNECTIONS) else {
+                continue; // dropped: closed with no reply
+            };
+            let server = shared.clone();
+            let actions = actions.clone();
+            std::thread::spawn(move || {
+                let _slot = slot;
+                server.handle(stream, &actions);
+            });
+        }
+    }
+
+    fn handle(&self, mut stream: UnixStream, actions: &Arc<AtomicUsize>) {
+        // The caller is checked before anything is read.
+        match peer_uid(&stream) {
+            Ok(uid) if peer_allowed(uid, self.agent_uid) => {
+                self.exchange(&mut stream, uid, actions);
+            }
+            _ => {}
+        }
+    }
+
+    fn exchange(&self, stream: &mut UnixStream, peer: u32, actions: &Arc<AtomicUsize>) {
+        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+        let mut len = [0u8; 4];
+        if stream.read_exact(&mut len).is_err() {
+            return;
+        }
+        let len = u32::from_be_bytes(len) as usize;
+        if len > MAX_FRAME {
+            let _ = write_frame(
+                stream,
+                &reply_failure(0, FailureKind::InvalidArgument, "frame too large"),
+            );
+            return;
+        }
+        let mut body = vec![0u8; len];
+        if stream.read_exact(&mut body).is_err() {
+            return;
+        }
+        let reply = match decode_request(&body) {
+            Err(detail) => reply_failure(0, FailureKind::InvalidArgument, detail),
+            Ok(request) => self.dispatch(request, peer, actions),
+        };
+        let _ = write_frame(stream, &reply);
+    }
+
+    /// Answer one decoded request.
+    pub fn dispatch(
+        &self,
+        request: HelperRequest,
+        peer: u32,
+        actions: &Arc<AtomicUsize>,
+    ) -> HelperReply {
+        let id = request.id;
+        let Some(action) = request.action else {
+            return reply_failure(id, FailureKind::InvalidArgument, "no action in the request");
+        };
+        let name = catalogue::action_name(&action);
+        let Some(spec) = catalogue::spec_named(name) else {
+            return reply_failure(id, FailureKind::Unsupported, "unknown action");
+        };
+        if !catalogue::hosts(self.unit, spec) {
+            return reply_failure(
+                id,
+                FailureKind::Unsupported,
+                format!("{name} is not hosted by this unit"),
+            );
+        }
+        let outcome = match &action {
+            helper_request::Action::Hello(_) => Outcome::Hello(self.hello()),
+            helper_request::Action::Ping(_) => Outcome::Pong(Pong {}),
+            helper_request::Action::PollEvents(poll) => Outcome::Events(HelperEvents {
+                events: Vec::new(),
+                next_cursor: poll.after_cursor,
+                epoch: self.epoch,
+                gap: false,
+            }),
+            other => return self.run_action(id, name, other, peer, actions),
+        };
+        HelperReply {
+            id,
+            outcome: Some(outcome),
+        }
+    }
+
+    fn run_action(
+        &self,
+        id: u64,
+        name: &'static str,
+        action: &helper_request::Action,
+        peer: u32,
+        actions: &Arc<AtomicUsize>,
+    ) -> HelperReply {
+        let started = Instant::now();
+        let reply = self.run_registered(id, name, action, actions);
+        let outcome = match &reply.outcome {
+            Some(Outcome::Failure(f)) => FailureKind::try_from(f.kind)
+                .map(|k| k.as_str_name())
+                .unwrap_or("FAILED"),
+            _ => "ok",
+        };
+        // One structured journal line per action call.
+        eprintln!(
+            "{{\"action\":{name:?},\"peer_uid\":{peer},\"outcome\":{outcome:?},\"duration_ms\":{}}}",
+            started.elapsed().as_millis()
+        );
+        reply
+    }
+
+    fn run_registered(
+        &self,
+        id: u64,
+        name: &'static str,
+        action: &helper_request::Action,
+        actions: &Arc<AtomicUsize>,
+    ) -> HelperReply {
+        let Some(registered) = catalogue::registry().into_iter().find(|r| r.name == name) else {
+            return reply_failure(id, FailureKind::Unsupported, "action is not registered");
+        };
+        if let Err(reason) = (registered.available)(&self.env) {
+            return reply_failure(id, FailureKind::Unsupported, reason);
+        }
+        let Some(slot) = Slot::take(actions, MAX_ACTIONS) else {
+            return reply_failure(id, FailureKind::Refused, "the helper is busy");
+        };
+        let timeout = registered.timeout;
+        let (tx, rx) = mpsc::channel();
+        let action = *action;
+        let env = self.env.clone();
+        std::thread::spawn(move || {
+            let _slot = slot; // held until the action ends, even past its timeout
+            let Registered { invoke, .. } = registered;
+            let _ = tx.send(invoke(&action, &env));
+        });
+        match rx.recv_timeout(timeout) {
+            Ok(Some(Ok(outcome))) => HelperReply {
+                id,
+                outcome: Some(outcome),
+            },
+            Ok(Some(Err(failure))) => HelperReply {
+                id,
+                outcome: Some(Outcome::Failure(failure)),
+            },
+            Ok(None) => reply_failure(id, FailureKind::Unsupported, "no handler"),
+            Err(_) => reply_failure(id, FailureKind::Failed, "the action timed out"),
+        }
+    }
+
+    fn hello(&self) -> HelloReply {
+        let mut capabilities = Vec::new();
+        let mut unavailable = Vec::new();
+        let registry = catalogue::registry();
+        for spec in catalogue::SPECS
+            .iter()
+            .filter(|s| catalogue::hosts(self.unit, s))
+        {
+            let status = match registry.iter().find(|r| r.name == spec.name) {
+                Some(r) => (r.available)(&self.env),
+                // Protocol plumbing is always there; an action the registry has
+                // not been given yet is reported, not hidden.
+                None if ["Hello", "Ping", "PollEvents"].contains(&spec.name) => Ok(()),
+                None => Err("not implemented in this build".to_string()),
+            };
+            match status {
+                Ok(()) => capabilities.push(spec.capability.to_string()),
+                Err(reason) => unavailable.push(Unavailable {
+                    capability: spec.capability.to_string(),
+                    reason,
+                }),
+            }
+        }
+        HelloReply {
+            protocol_version: crate::PROTOCOL_VERSION,
+            helper_version: crate::VERSION.to_string(),
+            binary_sha256: executable_sha256().to_string(),
+            unit: self.unit as i32,
+            capabilities,
+            unavailable,
+        }
+    }
+}
+
+fn write_frame(stream: &mut UnixStream, reply: &HelperReply) -> std::io::Result<()> {
+    let body = reply.encode_to_vec();
+    stream.write_all(&(body.len() as u32).to_be_bytes())?;
+    stream.write_all(&body)?;
+    stream.flush()
+}

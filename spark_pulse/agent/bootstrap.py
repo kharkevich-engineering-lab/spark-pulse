@@ -101,8 +101,10 @@ __all__ = [
     "install_agent",
     "open_node_session",
     "paths_for",
+    "helper_unit_properties",
     "reenroll_node",
     "remove_node_and_identity",
+    "render_helper_units",
     "render_sudoers",
     "render_unit",
     "trust_host_key_for",
@@ -514,6 +516,147 @@ def render_tuning_sudoers(user: str) -> str:
         "# wildcard, so no other unit, no other file and no other sysctl.\n"
         f"{lines}"
     )
+
+
+#: The helper's two units and the subcommand each runs (#248). Each has its own
+#: runtime directory: systemd removes a unit's runtime directory when the unit
+#: stops, so one shared directory would delete the other's socket on every
+#: restart.
+HELPER_UNITS = {
+    "spark-pulse-helper.service": ("SERVE", "serve", "spark-pulse-helper"),
+    "spark-pulse-actions.service": ("ACTIONS", "actions", "spark-pulse-actions"),
+}
+
+#: Where the installer (#250) puts the helper binary. Only ``ExecStart`` reads it.
+HELPER_BINARY = "/usr/local/lib/spark-pulse/spark-pulse-helper"
+
+
+def _helper_write_path(path: str, home: str) -> str:
+    """A declared write path as the unit names it: ``~/`` is the agent user's home."""
+    if path.startswith("~/"):
+        return home.rstrip("/") + "/" + path[2:]
+    if not path.startswith("/"):
+        raise BootstrapError(f"a helper write path must be absolute or ~/: {path!r}")
+    return path
+
+
+def render_helper_units(
+    user: str, uid: int, home: str, *, binary: str = HELPER_BINARY
+) -> dict[str, str]:
+    """The helper's two systemd units, keyed by unit name (#248).
+
+    ``spark-pulse-helper.service`` runs ``serve`` (eBPF and read actions) and
+    ``spark-pulse-actions.service`` runs ``actions`` (repairs and writes). Both
+    are rendered from the actions' own declarations in ``helper.proto`` (see
+    :mod:`spark_pulse.agent.helper_registry`): a unit's capability set is the
+    union of what the actions it hosts declare, and the actions unit's
+    ``ReadWritePaths=`` the union of their write paths, so granting something
+    new is declaring it on the request message and nowhere else. An empty
+    union renders an empty ``CapabilityBoundingSet=``, which systemd reads as
+    *no capabilities*, not as the default of all.
+
+    ``user`` and ``uid`` name the agent the helper serves (the helper reads its
+    own copy of the uid from ``/etc/spark-pulse/helper.toml``); ``home`` is
+    where a ``~/`` write path lands. Every interpolated value is checked for a
+    newline, since a unit file is line-oriented.
+    """
+    from spark_pulse.agent import helper_registry
+
+    if not _POSIX_USERNAME.fullmatch(user):
+        raise BootstrapError(f"{user!r} is not a username a helper unit can name")
+    if not isinstance(uid, int) or isinstance(uid, bool) or uid < 0:
+        raise BootstrapError(f"{uid!r} is not a uid")
+    _single_line(home, "a home directory")
+    _single_line(binary, "a helper binary path")
+    if not home.startswith("/"):
+        raise BootstrapError(f"a home directory must be absolute: {home!r}")
+
+    units: dict[str, str] = {}
+    for name, (unit, subcommand, runtime_dir) in HELPER_UNITS.items():
+        hosted = helper_registry.hosted_by(unit)
+        capabilities = sorted({c for a in hosted for c in a.capabilities})
+        write_paths = sorted(
+            {_helper_write_path(p, home) for a in hosted for p in a.write_paths}
+        )
+        for path in write_paths:
+            _single_line(path, "a write path")
+        socket = "helper.sock" if unit == "SERVE" else "actions.sock"
+        lines = [
+            "[Unit]",
+            f"Description=spark-pulse privileged helper ({subcommand}) for {user}",
+            "Documentation=https://github.com/kharkevich-engineering-lab/spark-pulse",
+            "After=local-fs.target",
+            "",
+            "[Service]",
+            "Type=simple",
+            f"ExecStart={binary} {subcommand}",
+            "User=root",
+            # The socket is created 0600 and then opened to the agent's group.
+            "UMask=0077",
+            "NoNewPrivileges=yes",
+            "PrivateTmp=yes",
+            "ProtectKernelModules=yes",
+            "ProtectControlGroups=yes",
+            "RestrictAddressFamilies=AF_UNIX AF_NETLINK",
+            # A capability set, or nothing at all: empty is `none`, not `all`.
+            f"CapabilityBoundingSet={' '.join(capabilities)}".rstrip(),
+            f"AmbientCapabilities={' '.join(capabilities)}".rstrip(),
+            "ProtectSystem=strict",
+            f"# {socket} lives in this unit's own runtime directory; see HELPER_UNITS.",
+            f"RuntimeDirectory={runtime_dir}",
+            "RuntimeDirectoryMode=0755",
+        ]
+        if unit == "SERVE":
+            lines += [
+                "ProtectHome=yes",
+                "SystemCallFilter=@system-service bpf perf_event_open",
+                "Restart=on-failure",
+            ]
+        else:
+            home_writes = any(p.startswith(home.rstrip("/") + "/") for p in write_paths)
+            lines += [
+                "StateDirectory=spark-pulse",
+                # A write under the home needs it visible, read-only except
+                # for the named paths.
+                f"ProtectHome={'read-only' if home_writes else 'yes'}",
+            ]
+            # `-` so a knob this kernel lacks does not stop the unit; the
+            # action reports itself unavailable instead.
+            lines += [f"ReadWritePaths=-{path}" for path in write_paths]
+            # `actions` ends by exiting (#302), and must come back.
+            lines += ["Restart=always"]
+        lines += [
+            "RestartSec=2",
+            "",
+            "[Install]",
+            "WantedBy=multi-user.target",
+            "",
+        ]
+        units[name] = "\n".join(lines)
+    return units
+
+
+#: Directives that are about running a unit, not about sandboxing it.
+_NOT_SANDBOX = ("ExecStart=", "Restart=", "RestartSec=", "Type=")
+
+
+def helper_unit_properties(unit_name: str, home: str, user: str = "spark") -> list[str]:
+    """A unit's sandboxing as ``KEY=VALUE`` lines for ``systemd-run -p``.
+
+    ``scripts/test-helper-sandbox.sh`` runs each registered action's
+    ``dry-run`` under exactly these, so an action that needs more than its unit
+    grants fails in CI instead of on a node.
+    """
+    text = render_helper_units(user, 0, home)[unit_name]
+    in_service = False
+    properties = []
+    for line in text.splitlines():
+        if line.startswith("["):
+            in_service = line == "[Service]"
+        elif in_service and line and not line.startswith("#"):
+            if not line.startswith(_NOT_SANDBOX):
+                properties.append(line)
+    return properties
 
 
 def render_sudoers(user: str, *, unit: str = UNIT_NAME) -> str:

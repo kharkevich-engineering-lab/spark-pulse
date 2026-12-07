@@ -138,7 +138,7 @@ spark_pulse = [
 # happens to be committed so an install needs no protoc.
 
 [tool.black]
-force-exclude = "spark_pulse/agent/agent_pb2(_grpc)?\\.pyi?$"
+force-exclude = "spark_pulse/agent/(agent|helper)_pb2(_grpc)?\\.pyi?$"
 
 [tool.ruff]
-extend-exclude = ["spark_pulse/agent/agent_pb2.py", "spark_pulse/agent/agent_pb2_grpc.py", "spark_pulse/agent/agent_pb2.pyi"]
+extend-exclude = ["spark_pulse/agent/agent_pb2.py", "spark_pulse/agent/agent_pb2_grpc.py", "spark_pulse/agent/agent_pb2.pyi", "spark_pulse/agent/helper_pb2.py", "spark_pulse/agent/helper_pb2.pyi"]

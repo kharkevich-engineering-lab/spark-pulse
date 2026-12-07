@@ -1,0 +1,179 @@
+// The spark-pulse privileged helper protocol (#248).
+//
+// Two root services run from the one `spark-pulse-helper` binary: `serve`
+// (eBPF and read actions) and `actions` (repairs and writes). The agent talks
+// to each over a unix socket: a 4-byte big-endian length, then one
+// HelperRequest; one HelperReply comes back. The action set is closed: every
+// request is a member of the HelperRequest oneof, and a field this file does
+// not name is refused rather than ignored.
+//
+// Every request message declares itself with the `action` option below. That
+// one declaration is the single source of the unit that hosts the action, the
+// Linux capabilities it needs, the paths it writes and whether it is
+// disruptive. Python (`render_helper_units`, `tools/helper.py`) reads it from
+// the generated descriptors and the helper's build.rs reads it from the same
+// file, so nothing is declared twice.
+syntax = "proto3";
+
+package sparkpulse.helper.v1;
+
+import "google/protobuf/descriptor.proto";
+
+enum Unit {
+  // Hosted by either unit. Only `Hello`, `Ping` and the like say this.
+  UNIT_UNSPECIFIED = 0;
+  SERVE = 1;
+  ACTIONS = 2;
+}
+
+message ActionSpec {
+  // The capability name the helper reports in `HelloReply.capabilities` once
+  // the action is available, e.g. `action.write_kernel_knobs`.
+  string capability = 1;
+  // The unit that hosts the action.
+  Unit unit = 2;
+  // Linux capabilities the action needs, e.g. `CAP_CHOWN`. The unit's
+  // capability set is the union of its actions'.
+  repeated string capabilities = 3;
+  // Paths the action writes. `~/` is the agent user's home, rendered by
+  // `render_helper_units`. The unit's `ReadWritePaths=` is the union.
+  repeated string write_paths = 4;
+  // The action interrupts running work or changes network or boot
+  // configuration, so the doctor gates it behind a confirmation.
+  bool disruptive = 5;
+}
+
+// An absent `capabilities` or `write_paths` is the empty list: the action
+// needs no capability or writes nothing. `capability`, `unit` and `disruptive`
+// are always stated.
+extend google.protobuf.MessageOptions {
+  ActionSpec action = 50248;
+}
+
+message HelperRequest {
+  uint64 id = 1;
+  // Later issues add their actions here.
+  oneof action {
+    Hello hello = 2;
+    Ping ping = 3;
+    PollEvents poll_events = 4;
+    WriteKernelKnobs write_kernel_knobs = 5;
+  }
+}
+
+message HelperReply {
+  uint64 id = 1;
+  // One reply per action.
+  oneof outcome {
+    Failure failure = 2;
+    HelloReply hello = 3;
+    Pong pong = 4;
+    HelperEvents events = 5;
+    KnobsWritten knobs = 6;
+  }
+}
+
+message Hello {
+  option (action) = {
+    capability: "protocol.hello"
+    unit: UNIT_UNSPECIFIED
+    disruptive: false
+  };
+}
+
+message HelloReply {
+  uint32 protocol_version = 1;
+  string helper_version = 2;
+  // SHA-256 of the running executable, hex.
+  string binary_sha256 = 3;
+  Unit unit = 4;
+  repeated string capabilities = 5;
+  repeated Unavailable unavailable = 6;
+}
+
+// A capability the helper knows and cannot offer here, and why.
+message Unavailable {
+  string capability = 1;
+  string reason = 2;
+}
+
+message Ping {
+  option (action) = {
+    capability: "protocol.ping"
+    unit: UNIT_UNSPECIFIED
+    disruptive: false
+  };
+}
+
+message Pong {}
+
+enum FailureKind {
+  FAILURE_KIND_UNSPECIFIED = 0;
+  INVALID_ARGUMENT = 1;
+  REFUSED = 2;
+  UNSUPPORTED = 3;
+  FAILED = 4;
+}
+
+message Failure {
+  FailureKind kind = 1;
+  string detail = 2;
+}
+
+message HostEvent {
+  int64 time_unix_ms = 1;
+  // A label: `sensor` or `helper`.
+  string source = 2;
+  string kind = 3;
+  uint32 severity = 4;
+  uint32 pid = 5;
+  string comm = 6;
+  string container_id = 7;
+  uint64 cgroup_id = 8;
+  map<string, string> detail = 9;
+}
+
+// Pages the helper's own event ring. The agent's ring (#254) assigns the one
+// `seq` and `boot_epoch` the control plane sees for every source.
+//
+// It carries the `serve` unit's capability set: the three measured on both
+// Sparks for loading eBPF under Secure Boot's integrity lockdown (#246). The
+// probes (#255-#257) are what use them; until they register their own actions
+// this is where the unit's set is declared, so the unit renders from the proto
+// like every other.
+message PollEvents {
+  option (action) = {
+    capability: "events.poll"
+    unit: SERVE
+    capabilities: ["CAP_BPF", "CAP_PERFMON", "CAP_DAC_READ_SEARCH"]
+    disruptive: false
+  };
+  uint64 after_cursor = 1;
+  uint32 max = 2;
+}
+
+message HelperEvents {
+  repeated HostEvent events = 1;
+  uint64 next_cursor = 2;
+  uint64 epoch = 3;
+  bool gap = 4;
+}
+
+// Fold free memory back into large blocks: write `drop_caches` then
+// `compact_memory`. The replacement for `sudo -n tee` (#259 wires it).
+message WriteKernelKnobs {
+  option (action) = {
+    capability: "action.write_kernel_knobs"
+    unit: ACTIONS
+    write_paths: ["/proc/sys/vm/drop_caches", "/proc/sys/vm/compact_memory"]
+    disruptive: false
+  };
+  // 0 leaves it alone; 1 page cache, 2 slab, 3 both.
+  uint32 drop_caches = 1;
+  bool compact_memory = 2;
+}
+
+message KnobsWritten {
+  bool drop_caches_written = 1;
+  bool compact_memory_written = 2;
+}

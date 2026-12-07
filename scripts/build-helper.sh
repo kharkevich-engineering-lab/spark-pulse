@@ -55,7 +55,7 @@ echo "build-helper: building $TARGET natively on $HOST_ARCH with $ENGINE"
   bash -euc '
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq >/dev/null
-    apt-get install -y -qq --no-install-recommends curl ca-certificates gcc libc6-dev binutils >/dev/null
+    apt-get install -y -qq --no-install-recommends curl ca-certificates gcc libc6-dev binutils protobuf-compiler libprotobuf-dev >/dev/null
     # The toolchain lives outside the mounted cache and is installed fresh each
     # run, so a cached build never pins an old stable; only build output is
     # cached, and cargo fingerprints that by rustc version.

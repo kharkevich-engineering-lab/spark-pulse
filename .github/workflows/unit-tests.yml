@@ -394,6 +394,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+      - name: Install protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -408,6 +410,30 @@ jobs:
       - name: Run Rust tests
         run: cargo test
         working-directory: helper
+
+  helper-sandbox:
+    name: Run the helper's actions under their units' sandbox
+    # A runner VM, not a container: systemd-run needs systemd as PID 1.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Install protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Install spark-pulse
+        run: pip install -e .
+      - name: Run every registered action's dry run in its unit
+        run: ./scripts/test-helper-sandbox.sh
 
   helper-release-build:
     name: Build the node helper (${{ matrix.target }})
