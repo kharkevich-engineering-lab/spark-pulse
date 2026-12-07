@@ -9,7 +9,7 @@ module samples them from every node, through its agent, every five seconds.
 
 It is the pattern of :mod:`engine_metrics`: a bounded in-memory ring per node
 (``RING_SIZE`` readings, an hour), a sampler started by ``lifespan``, nothing
-persisted, a restart empties the window and the API says so (``since``).
+persisted, a restart empties the window and the API says so (``started_at``).
 
 **The idle cost is one ``/proc`` read per node per tick and no process.** The
 request carries ``include: ["proc_pressure"]`` and the agent then reads two
@@ -33,6 +33,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from collections import deque
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -54,6 +55,16 @@ INCLUDE = ("proc_pressure",)
 REASON_UNREACHABLE = "unreachable"
 REASON_NO_PSI = "no_psi"
 REASON_NO_SAMPLE = "no_sample"
+REASON_AGENT_OLD = "agent_old"
+
+#: Nodes asked at once, and how long one answer may take before the sweep
+#: moves on. A slow node never delays the others; its own late answer is still
+#: recorded when it arrives, against its own clock.
+MAX_PARALLEL_NODES = 8
+CALL_TIMEOUT_SECONDS = 3.0
+
+#: An agent that ignores the field mask is asked once a minute, not every tick.
+OLD_AGENT_BACKOFF_SECONDS = 60.0
 
 REASON_DETAIL: dict[str, str] = {
     REASON_UNREACHABLE: (
@@ -64,6 +75,10 @@ REASON_DETAIL: dict[str, str] = {
         "because it was booted with psi=0. The reclaim counters are still read."
     ),
     REASON_NO_SAMPLE: "No sample has been taken from this node yet.",
+    REASON_AGENT_OLD: (
+        "This node's agent is too old to honour the stats mask; update it. "
+        "Pressure is not sampled from it until it answers correctly."
+    ),
 }
 
 #: Counter name -> reading field, for the plain (single counter) rates.
@@ -173,6 +188,21 @@ def reading_from(
     return Reading(**fields)
 
 
+def _ignored_the_mask(stats: Any) -> bool:
+    """Whether a reply to ``include: [proc_pressure]`` carries anything else.
+
+    A current agent reads only what is named, so GPUs, memory, disks or a CPU
+    count in the answer mean the agent never looked at the mask.
+    """
+    return bool(
+        stats.gpus
+        or stats.disks
+        or stats.processes
+        or stats.cpu_count
+        or stats.HasField("memory")
+    )
+
+
 def _psi_pair(stats: Any) -> tuple[Any, Any] | None:
     """``((avg10, avg60), (avg10, avg60))`` from a ``NodeStats``, or ``None``."""
     if not stats.HasField("pressure"):
@@ -228,7 +258,10 @@ class SignalSampler:
         self._thread: threading.Thread | None = None
         #: When this window began. A restart makes a new sampler, so this is
         #: how the API says the series is not older than the process.
-        self.since = time.time()
+        self.started_at = time.time()
+        self._pool: ThreadPoolExecutor | None = None
+        self._inflight: set[str] = set()
+        self._backoff: dict[str, float] = {}
 
     # -- lifecycle ------------------------------------------------------------
 
@@ -252,6 +285,9 @@ class SignalSampler:
             thread, self._thread = self._thread, None
         if thread is not None:
             thread.join(timeout=5)
+        if self._pool is not None:
+            self._pool.shutdown(wait=False, cancel_futures=True)
+            self._pool = None
 
     def _loop(self) -> None:
         while not self._stop.is_set():
@@ -264,21 +300,62 @@ class SignalSampler:
     # -- sampling -------------------------------------------------------------
 
     def sample_once(self, services: Any | None = None) -> None:
-        """Ask every registered node once; forget the ones that are gone."""
+        """Ask every registered node at once; forget the ones that are gone.
+
+        Each ask runs on a bounded pool and is waited for at most
+        ``CALL_TIMEOUT_SECONDS``: a node that is slow is reported as such for
+        this tick while the rest are read on time. A call still running at the
+        next tick is not started again.
+        """
         records = tools.node_stats._registry_nodes()
         resolve = tools.node_stats._services(services)
         keep: set[str] = set()
+        started: dict[Any, str] = {}
+        now = time.time()
+        with self._lock:
+            if self._pool is None:
+                self._pool = ThreadPoolExecutor(
+                    max_workers=MAX_PARALLEL_NODES, thread_name_prefix="host-signals"
+                )
+            pool = self._pool
         for record in records:
             node_id = str(getattr(record, "id", "") or "")
             if not node_id:
                 continue
             keep.add(node_id)
-            self.sample_node(node_id, tools.node_stats._node_for(record), resolve)
+            with self._lock:
+                if node_id in self._inflight or self._backoff.get(node_id, 0) > now:
+                    continue
+                self._inflight.add(node_id)
+            node = tools.node_stats._node_for(record)
+            future = pool.submit(self._ask, node_id, node, resolve)
+            started[future] = node_id
+        _done, late = wait(started, timeout=CALL_TIMEOUT_SECONDS)
+        for future in late:
+            self._set_status(
+                started[future],
+                (
+                    REASON_UNREACHABLE,
+                    f"the node did not answer within {CALL_TIMEOUT_SECONDS:g}s",
+                ),
+            )
         with self._lock:
             for gone in [k for k in self._rings if k not in keep]:
                 del self._rings[gone]
             for gone in [k for k in self._status if k not in keep]:
                 del self._status[gone]
+            for gone in [k for k in self._backoff if k not in keep]:
+                del self._backoff[gone]
+
+    def _ask(self, node_id: str, node: Any, resolve: Any) -> Reading | None:
+        try:
+            return self.sample_node(node_id, node, resolve)
+        except Exception as exc:  # noqa: BLE001 — never lose the thread to one node
+            logger.debug("host signals: %s failed: %s", node_id, exc)
+            return None
+        finally:
+            with self._lock:
+                self._inflight.discard(node_id)
 
     def sample_node(self, node_id: str, node: Any, resolve: Any) -> Reading | None:
         try:
@@ -287,6 +364,15 @@ class SignalSampler:
             logger.debug("host signals: %s not asked: %s", node_id, exc)
             self._set_status(node_id, (REASON_UNREACHABLE, str(exc)[:200]))
             return None
+        if _ignored_the_mask(stats):
+            # An agent that predates ``include`` answers in full, and a full
+            # answer carries no pressure: that is not psi=0, and not a sample.
+            self._set_status(node_id, (REASON_AGENT_OLD, ""))
+            with self._lock:
+                self._backoff[node_id] = time.time() + OLD_AGENT_BACKOFF_SECONDS
+            return None
+        with self._lock:
+            self._backoff.pop(node_id, None)
         pressure = _psi_pair(stats)
         counters = {k: int(v) for k, v in stats.vm_counters.items()}
         self._set_status(node_id, None if pressure is not None else (REASON_NO_PSI, ""))
@@ -308,7 +394,9 @@ class SignalSampler:
 
     # -- reading --------------------------------------------------------------
 
-    def snapshot(self, node_id: str, window: float | None = None) -> dict[str, Any]:
+    def snapshot(
+        self, node_id: str, window: float | None = None, since: float | None = None
+    ) -> dict[str, Any]:
         """Everything the API says about one node's signals window."""
         with self._lock:
             ring = self._rings.get(node_id)
@@ -318,6 +406,8 @@ class SignalSampler:
         if window is not None and window > 0:
             floor = time.time() - window
             readings = [r for r in readings if r.t >= floor]
+        if since is not None:
+            readings = [r for r in readings if r.t > since]
         if not known:
             available, reason, detail = False, REASON_NO_SAMPLE, None
         elif status is None:
@@ -333,7 +423,7 @@ class SignalSampler:
             "window_seconds": self._interval * self._ring_size,
             # In memory only: said out loud so the page can.
             "volatile": True,
-            "since": self.since,
+            "started_at": self.started_at,
             "series": [r.to_dict() for r in readings],
         }
 
@@ -367,5 +457,7 @@ def stop_sampler() -> None:
         sampler.stop()
 
 
-def snapshot(node_id: str, window: float | None = None) -> dict[str, Any]:
-    return get_sampler().snapshot(node_id, window)
+def snapshot(
+    node_id: str, window: float | None = None, since: float | None = None
+) -> dict[str, Any]:
+    return get_sampler().snapshot(node_id, window, since)

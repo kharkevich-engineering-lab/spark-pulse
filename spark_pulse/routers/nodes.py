@@ -271,17 +271,22 @@ def get_node_signals(
         le=3600,
         description="Seconds of history to return, at most an hour",
     ),
+    since: float | None = Query(
+        None, description="Unix seconds: return only readings newer than this"
+    ),
 ) -> dict[str, Any]:
     """Memory pressure on one node: PSI and the reclaim counters.
 
     ``{available, reason, detail, series}`` — the shape of the engine metrics
     route. The series is in this process's memory and is empty after a
-    restart; ``since`` says when it began.
+    restart; ``started_at`` says when it began. ``since`` returns only the
+    readings newer than it, so a page loads the window once and then polls
+    for the difference.
     """
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
-    return tools.host_signals.snapshot(node_id, float(window))
+    return tools.host_signals.snapshot(node_id, float(window), since)
 
 
 @router.post("/{node_id}/install")

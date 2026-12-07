@@ -258,8 +258,8 @@ export interface NodeSignalsWindow {
   window_seconds: number;
   /** Always true: in memory, emptied by a control plane restart. */
   volatile: boolean;
-  /** Epoch seconds when this window began. */
-  since: number;
+  /** Epoch seconds when this window began; it moves when the control plane restarts. */
+  started_at: number;
   series: NodeSignalSample[];
 }
 

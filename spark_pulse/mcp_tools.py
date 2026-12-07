@@ -1502,11 +1502,17 @@ TOOLS: list[Tool] = [
             "node_id": NODE_ID,
             "window": {
                 "type": "integer",
-                "description": "Seconds of history, at most 3600",
+                "minimum": 10,
+                "maximum": 3600,
+                "description": "Seconds of history (10 to 3600)",
+            },
+            "since": {
+                "type": "number",
+                "description": "Unix seconds; return only readings newer than this",
             },
         },
         required=("node_id",),
-        query=("window",),
+        query=("window", "since"),
         read_only=True,
     ),
     Tool(

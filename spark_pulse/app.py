@@ -280,10 +280,7 @@ async def lifespan(app: FastAPI):
         print(f"Warning: could not start the footprint sampler: {e}")
 
     # Host pressure (PSI and the reclaim counters) from every node's agent,
-    # every five seconds into an hour of memory. HOOK (#284): when
-    # `leadership.register_loop` exists, register this loop with it instead of
-    # starting it here, so only the leader samples; a single replica runs it
-    # as it does today.
+    # every five seconds into an hour of memory.
     try:
         tools.host_signals.start_sampler()
     except Exception as e:

@@ -378,8 +378,10 @@ message GetFacts {}
 message GetNodeStats {
   // Which sections to read: `gpus` (the GPUs and their processes), `memory`,
   // `buddy`, `disks`, `load` and `proc_pressure` (PSI and the vmstat
-  // counters). Empty means everything, as before. A sampler that wants only
-  // the cheap /proc files names them and the agent starts no process for it.
+  // counters). Empty means what the call always returned, which does not
+  // include `proc_pressure`: that is read, and its failures reported, only
+  // when named. A sampler that wants only the cheap /proc files names them
+  // and the agent starts no process for it.
   repeated string include = 1;
 }
 

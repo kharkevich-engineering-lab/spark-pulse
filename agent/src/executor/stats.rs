@@ -131,7 +131,10 @@ pub fn collect(include: &[String]) -> NodeStats {
         None
     };
 
-    let (pressure, vm_counters) = if wants(include, "proc_pressure") {
+    // Only a request that names it reads (or reports on) these two files: an
+    // empty mask is the stats call as it was before they existed, and a node
+    // with psi=0 must not gain an `unavailable` line for it.
+    let (pressure, vm_counters) = if include.iter().any(|s| s == "proc_pressure") {
         let pressure = match fs::read_to_string("/proc/pressure/memory") {
             Ok(text) => parse_psi(&text),
             Err(error) => {
@@ -560,6 +563,17 @@ mod tests {
     #[test]
     fn vmstat_skips_a_line_that_does_not_parse() {
         assert!(parse_vmstat("oom_kill lots\noom_kill\n").is_empty());
+    }
+
+    #[test]
+    fn an_empty_mask_reads_no_pressure_and_reports_nothing_about_it() {
+        let stats = collect(&[]);
+        assert!(stats.pressure.is_none());
+        assert!(stats.vm_counters.is_empty());
+        assert!(!stats
+            .unavailable
+            .iter()
+            .any(|u| u.starts_with("pressure") || u.starts_with("reclaim")));
     }
 
     #[test]

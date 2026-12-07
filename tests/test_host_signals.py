@@ -8,6 +8,9 @@ keeps the agent from starting ``nvidia-smi``.
 
 from __future__ import annotations
 
+import threading
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -138,7 +141,7 @@ def test_a_node_with_psi_is_available_and_carries_both_lines(sampler, monkeypatc
     assert shown["available"] is True and shown["reason"] is None
     assert shown["series"][0]["psi_some_avg10"] == 2.5
     assert shown["series"][0]["psi_full_avg10"] == 0.5
-    assert shown["volatile"] is True and shown["since"] == sampler.since
+    assert shown["volatile"] is True and shown["started_at"] == sampler.started_at
 
 
 def test_the_ring_holds_an_hour_and_no_more(monkeypatch):
@@ -201,6 +204,98 @@ def test_the_simulated_node_answers_the_mask_and_carries_a_sample():
     assert len(stats.gpus) == 0 and not stats.HasField("memory")
 
 
+def test_an_empty_mask_adds_no_pressure_to_the_simulated_node():
+    from spark_pulse.mock.docker import MockDockerClient, MockDockerService
+
+    stats = MockDockerService(MockDockerClient()).get_node_stats()
+    assert not stats.HasField("pressure") and len(stats.vm_counters) == 0
+    assert not any(u.startswith("pressure") for u in stats.unavailable)
+
+
+def test_an_agent_that_ignores_the_mask_is_named_and_backed_off(sampler, monkeypatch):
+    """A full answer to a masked ask is an old agent, never psi=0."""
+    full = _stats({"oom_kill": 0})
+    full.cpu_count = 20
+    full.memory.total_bytes = 1
+    service = Service([full, _stats({"oom_kill": 0}, some=1.0)])
+    monkeypatch.setattr(host_signals.time, "time", lambda: 1000.0)
+
+    assert sampler.sample_node("n1", object(), lambda _n: service) is None
+    shown = sampler.snapshot("n1")
+    assert shown["reason"] == host_signals.REASON_AGENT_OLD
+    assert "update it" in shown["detail"] and shown["series"] == []
+
+    # Within the back-off the sweep does not ask again; after it, it does.
+    from spark_pulse import tools as _tools
+
+    class Rec:
+        id = "n1"
+        address = "a"
+        is_control_plane = False
+        ssh_user = ""
+
+    monkeypatch.setattr(_tools.node_stats, "_registry_nodes", lambda: [Rec()])
+    monkeypatch.setattr(host_signals.time, "time", lambda: 1030.0)
+    sampler.sample_once(services=lambda _n: service)
+    assert len(service.includes) == 1
+    monkeypatch.setattr(host_signals.time, "time", lambda: 1061.0)
+    sampler.sample_once(services=lambda _n: service)
+    assert len(service.includes) == 2
+    assert sampler.snapshot("n1")["available"] is True
+
+
+def test_a_slow_node_delays_nobody_and_each_node_keeps_its_own_clock(monkeypatch):
+    monkeypatch.setattr(host_signals, "CALL_TIMEOUT_SECONDS", 0.3)
+    sampler = host_signals.SignalSampler(interval=5.0, ring_size=10)
+    release = threading.Event()
+
+    class Slow:
+        def get_node_stats(self, include=()):
+            release.wait(5)
+            return _stats({"oom_kill": 0}, some=1.0)
+
+    fast = Service([_stats({"oom_kill": 0}, some=2.0)])
+
+    class Rec:
+        def __init__(self, id_):
+            self.id = id_
+            self.address = id_
+            self.is_control_plane = False
+            self.ssh_user = ""
+
+    from spark_pulse import tools as _tools
+
+    monkeypatch.setattr(
+        _tools.node_stats, "_registry_nodes", lambda: [Rec("slow"), Rec("fast")]
+    )
+    services = {"slow": Slow(), "fast": fast}
+    monkeypatch.setattr(_tools.node_stats, "_node_for", lambda rec: rec.id)
+
+    began = time.monotonic()
+    sampler.sample_once(services=lambda node: services[node])
+    took = time.monotonic() - began
+
+    try:
+        assert took < 2.0
+        assert len(sampler.snapshot("fast")["series"]) == 1
+        slow = sampler.snapshot("slow")
+        assert slow["reason"] == host_signals.REASON_UNREACHABLE
+        assert "within" in slow["detail"] and slow["series"] == []
+    finally:
+        release.set()
+        sampler.stop()
+
+
+def test_since_returns_only_newer_readings(sampler, monkeypatch):
+    service = Service([_stats({"oom_kill": i}, some=1.0) for i in range(3)])
+    for at in (100.0, 105.0, 110.0):
+        _sample(sampler, service, monkeypatch, at=at)
+    monkeypatch.setattr(host_signals.time, "time", lambda: 111.0)
+    shown = sampler.snapshot("n1", window=3600, since=105.0)
+    assert [r["t"] for r in shown["series"]] == [110.0]
+    assert sampler.snapshot("n1", since=110.0)["series"] == []
+
+
 # ── The route ────────────────────────────────────────────────────────────────
 
 
@@ -217,7 +312,7 @@ def test_the_route_answers_the_triple_and_the_series(client):
     host_signals.get_sampler().sample_once()
     shown = client.get(f"/api/nodes/{node_id}/signals?window=600").json()
     assert shown["available"] is True
-    assert {"available", "reason", "detail", "series", "since"} <= set(shown)
+    assert {"available", "reason", "detail", "series", "started_at"} <= set(shown)
     assert shown["series"] and "psi_some_avg10" in shown["series"][-1]
 
 
@@ -228,3 +323,12 @@ def test_the_route_404s_an_unknown_node(client):
 def test_the_route_refuses_a_window_over_an_hour(client):
     node_id = client.get("/api/nodes").json()[0]["id"]
     assert client.get(f"/api/nodes/{node_id}/signals?window=99999").status_code == 422
+
+
+def test_the_route_returns_only_what_is_newer_than_since(client):
+    node_id = client.get("/api/nodes").json()[0]["id"]
+    host_signals.get_sampler().sample_once()
+    full = client.get(f"/api/nodes/{node_id}/signals").json()
+    newest = full["series"][-1]["t"]
+    after = client.get(f"/api/nodes/{node_id}/signals?since={newest}").json()
+    assert after["series"] == [] and after["available"] is True

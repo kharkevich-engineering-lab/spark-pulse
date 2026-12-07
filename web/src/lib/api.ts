@@ -115,12 +115,15 @@ export async function cancelScheduledDeploy(id: string, keepDownload = false): P
   return json<ScheduledDeploy>(`/scheduled-deploys/${id}?cancel_download=${keepDownload ? "false" : "true"}`, { method: "DELETE" });
 }
 export async function fetchLogs(id: string, n = 200): Promise<{ logs: string }> { return json(`/deployments/${id}/logs?lines=${n}`); }
+/** A node's memory pressure (PSI, reclaim) for the last `window` seconds;
+ *  with `since` (unix seconds), only the readings newer than that. */
+export async function fetchNodeSignals(id: string, window = 3600, since?: number): Promise<NodeSignalsWindow> {
+  const tail = since === undefined ? "" : `&since=${since}`;
+  return json<NodeSignalsWindow>(`/nodes/${encodeURIComponent(id)}/signals?window=${window}${tail}`);
+}
+
 /** The engine's own metrics window for one deployment. Empty with a stated
  *  reason whenever the engine publishes nothing — see `EngineMetricsWindow`. */
-/** A node's memory pressure (PSI, reclaim) for the last `window` seconds. */
-export async function fetchNodeSignals(id: string, window = 3600): Promise<NodeSignalsWindow> {
-  return json<NodeSignalsWindow>(`/nodes/${encodeURIComponent(id)}/signals?window=${window}`);
-}
 export async function fetchEngineMetrics(id: string): Promise<EngineMetricsWindow> { return json<EngineMetricsWindow>(`/deployments/${id}/metrics`); }
 
 /** One run's stored event timeline, newest first.

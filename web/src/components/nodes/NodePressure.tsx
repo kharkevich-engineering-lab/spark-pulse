@@ -19,6 +19,23 @@ function points(samples: NodeSignalSample[], pick: (s: NodeSignalSample) => numb
     .map((s) => ({ t: s.t * 1000, value: pick(s) as number }));
 }
 
+/** Fold an incremental answer (`?since=`) into the window already held.
+ *
+ * The status fields come from the newest answer; the readings are appended and
+ * capped at what the control plane keeps. A different `started_at` means the
+ * control plane restarted, so the old readings are not this window's: the
+ * caller is told to load it afresh (`null`). */
+export function mergeSignals(
+  prev: NodeSignalsWindow,
+  next: NodeSignalsWindow,
+): NodeSignalsWindow | null {
+  if (prev.started_at !== next.started_at) return null;
+  const cap = Math.max(1, Math.round(next.window_seconds / next.sample_interval_seconds));
+  const lastT = prev.series.length ? prev.series[prev.series.length - 1].t : -Infinity;
+  const fresh = next.series.filter((s) => s.t > lastT);
+  return { ...next, series: [...prev.series, ...fresh].slice(-cap) };
+}
+
 export function pressureSeries(w: NodeSignalsWindow, t: Translator["t"]): HealthSeries[] {
   const s = w.series;
   const breaks = s.filter((x) => x.counter_reset).map((x) => x.t * 1000);

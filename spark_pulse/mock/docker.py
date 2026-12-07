@@ -623,7 +623,11 @@ class MockDockerService(DockerService):
         for name, value in profile.vm_counters:
             grows = name in ("allocstall_normal", "pgmajfault")
             stats.vm_counters[name] = value + (elapsed * 3 if grows else 0)
-        if include:
+        if not include:
+            # No mask is the call as it was: no pressure, no counters.
+            stats.ClearField("pressure")
+            stats.vm_counters.clear()
+        else:
             # The agent reads only what is named; the simulator answers in full
             # and drops the rest, which is the same answer.
             if "gpus" not in include:

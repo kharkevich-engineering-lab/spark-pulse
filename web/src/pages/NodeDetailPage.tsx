@@ -24,7 +24,7 @@ import { Button, DetailHeader, EmptyState, ErrorLine, NodeState as NodeStateBadg
 import { FindingLine, NodeActions, STATE_CONDITION, interfaceSummary, useNodeActions } from "@/components/NodeRegistry";
 import { NodeCharts, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
 import { NodeFabricPorts } from "@/components/FabricCard";
-import NodePressure from "@/components/nodes/NodePressure";
+import NodePressure, { mergeSignals } from "@/components/nodes/NodePressure";
 import NodeDoctor from "@/components/NodeDoctor";
 
 /** Two things side by side at a wide width, or the one that is there across
@@ -66,18 +66,35 @@ export default function NodeDetailPage() {
   const [signalsLoading, setSignalsLoading] = useState(true);
   useEffect(() => {
     let alive = true;
+    let held: NodeSignalsWindow | null = null;
     setSignals(null);
     setSignalsLoading(true);
-    const load = () =>
-      fetchNodeSignals(id)
+    // The window once, then only what is newer than the last reading held.
+    const load = (): Promise<void> => {
+      const last = held && held.series.length ? held.series[held.series.length - 1].t : undefined;
+      const incremental = held !== null && last !== undefined;
+      return fetchNodeSignals(id, 3600, incremental ? last : undefined)
         .then((w) => {
           if (!alive) return;
-          setSignals(w && w.node_id === id ? w : null);
+          if (!w || w.node_id !== id) {
+            held = null;
+          } else if (incremental && held) {
+            const merged = mergeSignals(held, w);
+            if (merged === null) {
+              held = null;
+              return load();
+            }
+            held = merged;
+          } else {
+            held = w;
+          }
+          setSignals(held);
           setSignalsLoading(false);
         })
         .catch(() => {
           if (alive) setSignalsLoading(false);
         });
+    };
     load();
     const timer = setInterval(load, 10_000);
     return () => {
