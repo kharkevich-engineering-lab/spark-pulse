@@ -14,17 +14,22 @@ control plane polls with that cursor.
 
 Load-bearing rules:
 
-* **Stored once.** Rows are unique on ``(node_id, boot_epoch, seq)``. The
-  cursor is written in the same transaction as the rows it covers, so polling
-  twice, or a restart between a poll and the next, repeats nothing and drops
-  nothing. A write that fails advances nothing: the next poll asks for the same
-  events again.
+* **Stored once, by the source's identity.** Every event carries its source's
+  own name, epoch and position (the helper's epoch and cursor, for the helper)
+  end to end, and rows are unique on ``(node_id, origin, origin_epoch,
+  origin_seq)``. The agent's ``seq`` restarts with the agent; the source's
+  identity does not, so an agent restart that reads the helper's ring again
+  stores nothing twice. The cursor is written in the same transaction as the
+  rows it covers, so polling twice, or a restart between a poll and the next,
+  repeats nothing and drops nothing. A write that fails advances nothing: the
+  next poll asks for the same events again.
 * **An epoch change is not an error.** The cursor names the epoch it was taken
-  under; the agent answers a cursor from another epoch from its oldest event,
-  so an agent restart neither drops nor repeats what its new ring holds.
-* **A gap is a row.** When the ring dropped events this side never read (or a
-  source said it dropped some) a ``gap`` row sits in the timeline where they
-  were lost; the page says events were missed rather than hiding it.
+  under; the agent answers a cursor from another epoch from its oldest event.
+* **A gap is a row.** When the ring dropped events this side never read, a
+  source said it dropped some (the helper restarted), or the agent moved to a
+  new ``boot_epoch`` while this side held a position in the old one, a ``gap``
+  row sits in the timeline where they were lost; the page says events were
+  missed rather than hiding it.
 * **Unreachable is not empty.** A node that cannot be asked stores nothing,
   and the read says ``reachable: false`` with the reason, so the page can say
   "not reachable" instead of "no events".
@@ -65,7 +70,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from spark_pulse import tools
 from spark_pulse.db import Base, session_scope
-from spark_pulse.tools import event_log, host_signals
+from spark_pulse.tools import host_signals
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +102,7 @@ GAP_KIND = "gap"
 REASON_UNREACHABLE = "unreachable"
 REASON_AGENT_OLD = "agent_old"
 REASON_NO_POLL = "no_poll"
+REASON_STORE_FAILED = "store_failed"
 
 _sweep_lock = threading.Lock()
 _last_sweep = 0.0
@@ -112,12 +118,21 @@ class NodeEventRow(Base):
 
     ``id`` is the arrival order, which is the timeline: two events in the same
     millisecond have no ties. ``(node_id, boot_epoch, seq)`` is unique for a
-    real event; a gap marker has no ``seq`` (``NULL``s do not collide).
+    real event is unique on its **source's** identity (``origin``,
+    ``origin_epoch``, ``origin_seq``), which an agent restart does not change;
+    a gap marker has none (``NULL``s do not collide). ``boot_epoch`` and ``seq``
+    are the agent's own position, kept for the cursor and for reading.
     """
 
     __tablename__ = "node_events"
     __table_args__ = (
-        UniqueConstraint("node_id", "boot_epoch", "seq", name="uq_node_events_key"),
+        UniqueConstraint(
+            "node_id",
+            "origin",
+            "origin_epoch",
+            "origin_seq",
+            name="uq_node_events_origin",
+        ),
         Index("ix_node_events_node_id_id", "node_id", "id"),
     )
 
@@ -125,6 +140,11 @@ class NodeEventRow(Base):
     node_id: Mapped[str] = mapped_column(String(128), index=True)
     boot_epoch: Mapped[int] = mapped_column(BigInteger, default=0)
     seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    #: The source the agent read it from (``helper``) and that source's own
+    #: epoch and position.
+    origin: Mapped[str] = mapped_column(String(32), default="")
+    origin_epoch: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    origin_seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     #: ``gpu.xid`` and the like: a short stable string, never a sentence.
     kind: Mapped[str] = mapped_column(String(64), default="", index=True)
     #: A label (``sensor`` or ``helper``); never part of a key.
@@ -170,6 +190,9 @@ def _row_of(node_id: str, stamped: Any, run_id: str, now: float) -> NodeEventRow
     return NodeEventRow(
         node_id=node_id,
         seq=int(stamped.seq),
+        origin=stamped.source[:32],
+        origin_epoch=int(stamped.source_epoch) if stamped.source_seq else None,
+        origin_seq=int(stamped.source_seq) or None,
         kind=event.kind[:64],
         source=event.source[:32],
         severity=int(event.severity),
@@ -202,7 +225,10 @@ def record(node_id: str, answer: Any, owners: dict[str, str] | None = None) -> i
             written = 0
             # An answer from another epoch is a new ring: its seqs start over.
             same_epoch = held_epoch == int(answer.boot_epoch)
-            if answer.gap:
+            # Moving to a new agent epoch while holding a position in the old
+            # one: whatever the old ring held past it may never have been read.
+            restarted = held_epoch != 0 and held_seq != 0 and not same_epoch
+            if answer.gap or restarted:
                 db.add(
                     NodeEventRow(
                         node_id=node_id,
@@ -219,6 +245,18 @@ def record(node_id: str, answer: Any, owners: dict[str, str] | None = None) -> i
             for stamped in answer.events:
                 if same_epoch and stamped.seq <= held_seq:
                     continue  # already stored
+                if (
+                    stamped.source_seq
+                    and db.execute(
+                        select(NodeEventRow.id).where(
+                            NodeEventRow.node_id == node_id,
+                            NodeEventRow.origin == stamped.source,
+                            NodeEventRow.origin_epoch == int(stamped.source_epoch),
+                            NodeEventRow.origin_seq == int(stamped.source_seq),
+                        )
+                    ).first()
+                ):
+                    continue  # the same event, read again from its source
                 if (
                     stamped.event.time_unix_ms
                     and stamped.event.time_unix_ms < cutoff_ms
@@ -340,18 +378,18 @@ def frame_of(row: NodeEventRow) -> dict[str, Any]:
 def history(
     node_id: str,
     limit: int = DEFAULT_LIMIT,
-    before: str | None = None,
+    before_id: int | None = None,
     kind: str | None = None,
 ) -> dict[str, Any]:
     """One node's stored events, newest first, with how many are held.
 
-    ``before`` is an ISO-8601 instant (events strictly older come back, which
-    is how the page walks back; one that is not an instant is ignored, as in
-    the deployment log). ``kind`` narrows to one kind. Gap markers are always
-    included in an unfiltered read and left out of a filtered one.
+    Paged by row id, which is the arrival order and has no ties: ``before_id``
+    returns only rows with a smaller id, and ``next_before_id`` is the value to
+    send for the next page (``None`` when this was the last). ``kind`` narrows
+    to one kind; gap markers are always in an unfiltered read and left out of a
+    filtered one.
     """
     capped = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
-    cutoff = event_log._parse(before) if before else None
     with session_scope() as db:
         base = select(NodeEventRow).where(NodeEventRow.node_id == node_id)
         counted = (
@@ -362,19 +400,22 @@ def history(
         if kind:
             base = base.where(NodeEventRow.kind == kind)
             counted = counted.where(NodeEventRow.kind == kind)
-        if cutoff is not None:
-            base = base.where(NodeEventRow.time_unix_ms < int(cutoff * 1000))
         total = db.execute(counted).scalar() or 0
+        if before_id is not None:
+            base = base.where(NodeEventRow.id < int(before_id))
         rows = (
-            db.execute(base.order_by(NodeEventRow.id.desc()).limit(capped))
+            db.execute(base.order_by(NodeEventRow.id.desc()).limit(capped + 1))
             .scalars()
             .all()
         )
+        more = len(rows) > capped
+        rows = rows[:capped]
         return {
             "node_id": node_id,
             "events": [frame_of(r) for r in rows],
             "total": int(total),
             "limit": capped,
+            "next_before_id": rows[-1].id if more and rows else None,
         }
 
 
@@ -522,8 +563,9 @@ class EventSampler:
             written = record(node_id, answer, owners)
             if written < 0:
                 # Answered, but the store would not take it: nothing moved, so
-                # the same events are asked for again next time.
-                self._set_status(node_id, None)
+                # the same events are asked for again next time. Said out
+                # loud: an empty list here would read as "nothing happened".
+                self._set_status(node_id, (REASON_STORE_FAILED, STORE_FAILED_DETAIL))
                 return total
             total += written
             self._set_status(node_id, None)
@@ -555,6 +597,12 @@ class EventSampler:
             "reason": status[0],
             "detail": status[1] or None,
         }
+
+
+STORE_FAILED_DETAIL = (
+    "The node answered but its events could not be stored; they are asked "
+    "for again on the next poll."
+)
 
 
 def _status_of(exc: BaseException) -> tuple[str, str]:
@@ -610,11 +658,11 @@ def stop_sampler() -> None:
 def snapshot(
     node_id: str,
     limit: int = DEFAULT_LIMIT,
-    before: str | None = None,
+    before_id: int | None = None,
     kind: str | None = None,
 ) -> dict[str, Any]:
     """What the API says about one node: its stored events and whether it can
     be asked right now."""
-    answer = history(node_id, limit, before, kind)
+    answer = history(node_id, limit, before_id, kind)
     answer.update(get_sampler().status(node_id))
     return answer

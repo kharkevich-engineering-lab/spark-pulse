@@ -294,6 +294,8 @@ export interface NodeEventsWindow {
   events: NodeEvent[];
   total: number;
   limit: number;
+  /** Send as `before_id` for the next (older) page; `null` on the last. */
+  next_before_id: number | null;
   /** `null` until the control plane has asked once. */
   reachable: boolean | null;
   reason: string | null;

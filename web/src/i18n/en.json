@@ -434,7 +434,8 @@
     "where": "Container",
     "detail": "Detail",
     "gap": "Events were missed here: the node's ring filled before they were read.",
-    "older": "Show older"
+    "older": "Show older",
+    "storeFailed": "The node answered but its events could not be stored. They are asked for again on the next poll."
   },
   "customFiles": {
     "files": "Files",

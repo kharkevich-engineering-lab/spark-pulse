@@ -65,7 +65,7 @@ def could_not_drop_caches(result: Any) -> str | None:
     if getattr(result, "dropped_caches", True):
         return None
     detail = (getattr(result, "detail", "") or "").strip()
-    if via_of(result) == VIA_NONE or "sudo rule missing" in detail:
+    if "sudo rule missing" in detail:
         return f"could not drop the page cache: {NO_PATH_REMEDY}"
     return "could not drop the page cache" + (f" ({detail})" if detail else "")
 
@@ -108,7 +108,7 @@ def describe(label: str, result: Any) -> tuple[str, dict[str, Any]]:
         meta["after_free_bytes"] = after["free_bytes"]
 
     detail = (result.detail or "").strip()
-    if via_of(result) == VIA_NONE or "sudo rule missing" in detail:
+    if "sudo rule missing" in detail:
         return (
             f"{label}: memory was not compacted; {NO_PATH_REMEDY}",
             meta,

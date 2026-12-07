@@ -39,6 +39,7 @@ function win(events: NodeEvent[], over: Partial<NodeEventsWindow> = {}): NodeEve
     events,
     total: events.length,
     limit: 50,
+    next_before_id: null,
     reachable: true,
     reason: null,
     detail: null,
@@ -117,6 +118,15 @@ describe("NodeEvents", () => {
     expect(await screen.findByTestId("node-events-note")).toHaveTextContent(/too old/);
   });
 
+  it("says the events could not be stored instead of saying there are none", async () => {
+    vi.mocked(fetchNodeEvents).mockResolvedValue(
+      win([], { reason: "store_failed", detail: "The node answered but its events could not be stored." }),
+    );
+    renderList();
+    expect(await screen.findByTestId("node-events-store-failed")).toHaveTextContent(/could not be stored/i);
+    expect(screen.queryByText("No events reported.")).not.toBeInTheDocument();
+  });
+
   it("shows a read failure as an error line", async () => {
     vi.mocked(fetchNodeEvents).mockRejectedValue(new Error("boom"));
     renderList();
@@ -124,19 +134,26 @@ describe("NodeEvents", () => {
   });
 
   it("reads, then loads older events before the oldest one held", async () => {
-    const newest = [event(1), event(2)];
+    const newest = [event(5), event(4)];
     vi.mocked(fetchNodeEvents).mockImplementation((_id, opts) =>
-      Promise.resolve(opts?.before ? win([event(3), event(4)], { total: 4 }) : win(newest, { total: 4 })),
+      Promise.resolve(
+        opts?.before_id === 4
+          ? win([event(3), event(2)], { total: 5, next_before_id: 2 })
+          : opts?.before_id === 2
+            ? win([event(1)], { total: 5, next_before_id: null })
+            : win(newest, { total: 5, next_before_id: 4 }),
+      ),
     );
     renderList();
     expect(screen.getByText("Reading the node's events…")).toBeInTheDocument();
     await screen.findAllByTestId("node-event");
     await userEvent.click(screen.getByRole("button", { name: "Show older" }));
     await waitFor(() => expect(screen.getAllByTestId("node-event")).toHaveLength(4));
-    expect(vi.mocked(fetchNodeEvents)).toHaveBeenLastCalledWith("n1", {
-      limit: 50,
-      before: newest[1].timestamp,
-    });
+    expect(vi.mocked(fetchNodeEvents)).toHaveBeenLastCalledWith("n1", { limit: 50, before_id: 4 });
+    // The next page follows the cursor the last one returned, and the last page ends it.
+    await userEvent.click(screen.getByRole("button", { name: "Show older" }));
+    await waitFor(() => expect(screen.getAllByTestId("node-event")).toHaveLength(5));
+    expect(vi.mocked(fetchNodeEvents)).toHaveBeenLastCalledWith("n1", { limit: 50, before_id: 2 });
     expect(screen.queryByRole("button", { name: "Show older" })).not.toBeInTheDocument();
   });
 

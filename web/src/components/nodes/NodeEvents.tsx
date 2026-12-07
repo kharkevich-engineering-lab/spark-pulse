@@ -35,6 +35,8 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
   const { t } = useI18n();
   const [win, setWin] = useState<NodeEventsWindow | null>(null);
   const [older, setOlder] = useState<NodeEvent[]>([]);
+  // The cursor of the last older page loaded; `undefined` until one is.
+  const [olderCursor, setOlderCursor] = useState<number | null | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [more, setMore] = useState(false);
@@ -59,6 +61,7 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
     alive.current = true;
     setWin(null);
     setOlder([]);
+    setOlderCursor(undefined);
     setLoading(true);
     void load();
     const tick = () => {
@@ -86,14 +89,19 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
 
   // The newest page is replaced on every poll; older pages are appended once.
   const events = [...win.events, ...older.filter((o) => !win.events.some((e) => e.id === o.id))];
-  const oldest = events[events.length - 1];
-  const showOlder = win.total > events.length && oldest !== undefined;
+  // Paged by the server's own cursor, never by guessing from a timestamp.
+  const cursor = olderCursor === undefined ? win.next_before_id : olderCursor;
+  const showOlder = cursor !== null;
+  const failed = win.reason === "store_failed";
 
   const loadOlder = () => {
-    if (!oldest) return;
+    if (cursor === null) return;
     setMore(true);
-    fetchNodeEvents(nodeId, { limit: PAGE, before: oldest.timestamp })
-      .then((w) => setOlder((prev) => [...prev, ...w.events]))
+    fetchNodeEvents(nodeId, { limit: PAGE, before_id: cursor })
+      .then((w) => {
+        setOlder((prev) => [...prev, ...w.events]);
+        setOlderCursor(w.next_before_id);
+      })
       .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
       .finally(() => setMore(false));
   };
@@ -111,7 +119,12 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
           {events.length > 0 && <p>{t("nodeEvents.storedBefore")}</p>}
         </div>
       )}
-      {win.reachable !== false && win.detail && (
+      {failed && (
+        <p data-testid="node-events-store-failed" className="text-[12.5px] text-danger">
+          {t("nodeEvents.storeFailed")}
+        </p>
+      )}
+      {win.reachable !== false && !failed && win.detail && (
         <p data-testid="node-events-note" className="text-[12.5px] text-muted">
           {win.detail}
         </p>
@@ -125,7 +138,7 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
             <Th>{t("nodeEvents.detail")}</Th>
           </THead>
           <tbody>
-            {events.length === 0 && win.reachable !== false && (
+            {events.length === 0 && win.reachable !== false && !failed && (
               <EmptyRow colSpan={COLUMNS}>{t("nodeEvents.none")}</EmptyRow>
             )}
             {events.map((e) =>

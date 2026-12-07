@@ -1143,12 +1143,18 @@ class HelperStatus(_message.Message):
     def __init__(self, units: _Optional[_Iterable[_Union[UnitStatus, _Mapping]]] = ...) -> None: ...
 
 class StampedHostEvent(_message.Message):
-    __slots__ = ("seq", "event")
+    __slots__ = ("seq", "event", "source", "source_epoch", "source_seq")
     SEQ_FIELD_NUMBER: _ClassVar[int]
     EVENT_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_EPOCH_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_SEQ_FIELD_NUMBER: _ClassVar[int]
     seq: int
     event: _helper_pb2.HostEvent
-    def __init__(self, seq: _Optional[int] = ..., event: _Optional[_Union[_helper_pb2.HostEvent, _Mapping]] = ...) -> None: ...
+    source: str
+    source_epoch: int
+    source_seq: int
+    def __init__(self, seq: _Optional[int] = ..., event: _Optional[_Union[_helper_pb2.HostEvent, _Mapping]] = ..., source: _Optional[str] = ..., source_epoch: _Optional[int] = ..., source_seq: _Optional[int] = ...) -> None: ...
 
 class GetHostEvents(_message.Message):
     __slots__ = ("after_seq", "max", "boot_epoch")

@@ -33,7 +33,9 @@ BASE_MS = int(time.time() * 1000)
 def _fresh():
     mock_node_service.reset()
     # The control node's simulated service is shared by the whole process.
-    mock_docker._get_service().restart_host_ring()
+    shared = mock_docker._get_service()
+    shared.restart_host_ring()
+    shared.restart_helper()
     node_events.stop_sampler()
     node_events._last_sweep = 0.0
     yield
@@ -46,10 +48,18 @@ def _service(address: str = "10.0.0.5") -> MockDockerService:
     return service
 
 
-def _answer(events, next_seq, epoch=7, gap=False) -> pb.HostEvents:
+def _answer(events, next_seq, epoch=7, gap=False, source_epoch=None) -> pb.HostEvents:
+    """An agent answer. Each event carries its source's identity; by default a
+    source whose epoch follows the agent's, so two agent epochs are two sources.
+    Pass ``source_epoch`` to say it is the same source read again."""
     answer = pb.HostEvents(next_seq=next_seq, boot_epoch=epoch, gap=gap)
     for seq, kind in events:
-        stamped = answer.events.add(seq=seq)
+        stamped = answer.events.add(
+            seq=seq,
+            source="helper",
+            source_epoch=epoch if source_epoch is None else source_epoch,
+            source_seq=seq,
+        )
         stamped.event.CopyFrom(
             helper_pb2.HostEvent(
                 kind=kind,
@@ -92,10 +102,11 @@ def test_a_new_epoch_starts_over_without_dropping_or_repeating():
     # The agent restarted: its ring is epoch 8 and its seqs are 1 again.
     node_events.record("n1", _answer([(1, "c")], 1, epoch=8))
     assert node_events.cursor_of("n1") == (8, 1)
-    assert _kinds("n1") == ["c", "b", "a"]
+    # The agent's restart with a position held is a gap, said in the timeline.
+    assert _kinds("n1") == ["c", "gap", "b", "a"]
     # ... and the same answer again is still stored once.
     node_events.record("n1", _answer([(1, "c")], 1, epoch=8))
-    assert node_events.history("n1")["total"] == 3
+    assert node_events.history("n1")["total"] == 4
 
 
 def test_a_gap_is_a_row_and_is_not_hidden():
@@ -181,14 +192,56 @@ def test_a_failed_write_is_swallowed_and_moves_nothing(monkeypatch):
     assert _kinds("n1") == ["b", "a"]
 
 
-def test_history_pages_backwards_with_before():
+def test_history_pages_backwards_by_row_id():
     node_events.record("n1", _answer([(i, f"k{i}") for i in range(1, 6)], 5))
-    newest = node_events.history("n1", limit=2)["events"]
-    assert [e["kind"] for e in newest] == ["k5", "k4"]
-    older = node_events.history("n1", limit=2, before=newest[-1]["timestamp"])
-    assert [e["kind"] for e in older["events"]] == ["k3", "k2"]
-    # A cursor that is not an instant is ignored, not an error.
-    assert len(node_events.history("n1", limit=2, before="junk")["events"]) == 2
+    first = node_events.history("n1", limit=2)
+    assert [e["kind"] for e in first["events"]] == ["k5", "k4"]
+    second = node_events.history("n1", limit=2, before_id=first["next_before_id"])
+    assert [e["kind"] for e in second["events"]] == ["k3", "k2"]
+    last = node_events.history("n1", limit=2, before_id=second["next_before_id"])
+    assert [e["kind"] for e in last["events"]] == ["k1"]
+    assert last["next_before_id"] is None, "the last page names no next one"
+
+
+def test_events_in_the_same_millisecond_are_not_skipped_by_paging():
+    # A timestamp cursor would drop siblings; the id has no ties.
+    answer = _answer([(i, f"k{i}") for i in range(1, 5)], 4)
+    for stamped in answer.events:
+        stamped.event.time_unix_ms = BASE_MS
+    node_events.record("n1", answer)
+    seen, cursor = [], None
+    while True:
+        page = node_events.history("n1", limit=1, before_id=cursor)
+        seen += [e["kind"] for e in page["events"]]
+        cursor = page["next_before_id"]
+        if cursor is None:
+            break
+    assert seen == ["k4", "k3", "k2", "k1"]
+
+
+def test_the_same_source_event_read_again_by_a_new_agent_is_stored_once():
+    node_events.record("n1", _answer([(1, "a"), (2, "b")], 2, epoch=7, source_epoch=5))
+    # A restarted agent: new boot epoch, new seqs, the helper's same events.
+    node_events.record("n1", _answer([(1, "a"), (2, "b")], 2, epoch=8, source_epoch=5))
+    assert node_events.cursor_of("n1") == (8, 2)
+    real = [e for e in node_events.history("n1")["events"] if not e["gap"]]
+    assert [e["kind"] for e in real] == ["b", "a"]
+
+
+def test_moving_to_a_new_agent_epoch_while_holding_a_position_is_a_gap():
+    node_events.record("n1", _answer([(1, "a")], 1, epoch=7))
+    node_events.record("n1", _answer([(1, "b")], 1, epoch=8))
+    gaps = [e for e in node_events.history("n1")["events"] if e["gap"]]
+    assert len(gaps) == 1
+    # A first poll under a new epoch with nothing held is not a restart.
+    node_events.record("n2", _answer([(1, "a")], 1, epoch=8))
+    assert not any(e["gap"] for e in node_events.history("n2")["events"])
+
+
+def test_an_answer_that_is_both_a_gap_and_a_restart_stores_one_gap_row():
+    node_events.record("n1", _answer([(1, "a")], 1, epoch=7))
+    node_events.record("n1", _answer([(1, "b")], 1, epoch=8, gap=True))
+    assert len([e for e in node_events.history("n1")["events"] if e["gap"]]) == 1
 
 
 def test_forgetting_a_node_takes_its_timeline_and_cursor():
@@ -262,9 +315,62 @@ def test_an_agent_restart_neither_drops_nor_repeats():
     _poll(sampler, service)
     service.restart_host_ring()
     service.emit_host_event("c")
-    assert _poll(sampler, service) == 1
-    assert _kinds("n1") == ["c", "b", "a"]
-    assert _poll(sampler, service) == 0
+    _poll(sampler, service)
+    real = [e["kind"] for e in node_events.history("n1")["events"] if not e["gap"]]
+    assert real == ["c", "b", "a"]
+    _poll(sampler, service)
+    assert len(node_events.history("n1")["events"]) == 4  # three events, one gap
+
+
+def test_an_agent_restart_that_reads_the_helpers_ring_again_stores_nothing_twice():
+    """The simulated helper's ring is the helper's: the agent's restart does
+    not empty it, so the new agent is handed the same events again."""
+    service, sampler = _service(), node_events.EventSampler()
+    service.emit_host_event("a")
+    service.emit_host_event("b")
+    _poll(sampler, service)
+    service.restart_host_ring()
+    assert service.helper_ring, "the helper's ring survives the agent's restart"
+    _poll(sampler, service)
+    real = [e["kind"] for e in node_events.history("n1")["events"] if not e["gap"]]
+    assert real == ["b", "a"]
+
+
+def test_a_helper_restart_is_a_gap_and_changes_nothing_about_the_cursor():
+    service, sampler = _service(), node_events.EventSampler()
+    service.emit_host_event("a")
+    _poll(sampler, service)
+    held = node_events.cursor_of("n1")
+    service.restart_helper()
+    service.emit_host_event("b")
+    _poll(sampler, service)
+    shown = node_events.history("n1")["events"]
+    assert [e["kind"] for e in shown if not e["gap"]] == ["b", "a"]
+    assert any(e["gap"] for e in shown)
+    assert node_events.cursor_of("n1")[0] == held[0], "the agent's epoch is unchanged"
+
+
+def test_a_gap_is_still_reported_after_a_failed_store(monkeypatch):
+    service, sampler = _service(), node_events.EventSampler()
+    service.emit_host_event("a")
+    _poll(sampler, service)
+    service.restart_helper()
+    service.emit_host_event("b")
+    real = node_events.session_scope
+
+    def broken(*_a, **_k):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(node_events, "session_scope", broken)
+    _poll(sampler, service)
+    monkeypatch.setattr(node_events, "session_scope", real)
+    _poll(sampler, service)
+    shown = node_events.history("n1")["events"]
+    assert any(e["gap"] for e in shown), "the retry was told about the gap again"
+    assert [e["kind"] for e in shown if not e["gap"]] == ["b", "a"]
+    # ... and once stored, it is not reported again.
+    _poll(sampler, service)
+    assert len([e for e in node_events.history("n1")["events"] if e["gap"]]) == 1
 
 
 def test_a_ring_that_overflowed_between_polls_stores_a_gap(monkeypatch):
@@ -323,8 +429,11 @@ def test_a_write_that_fails_leaves_the_cursor_to_ask_again(monkeypatch):
 
     monkeypatch.setattr(node_events, "session_scope", broken)
     assert _poll(sampler, service) == 0
+    status = sampler.status("n1")
+    assert status["reason"] == "store_failed" and status["reachable"] is True
     monkeypatch.setattr(node_events, "session_scope", real)
     assert _poll(sampler, service) == 1
+    assert sampler.status("n1")["reason"] is None
     assert _kinds("n1") == ["a"]
 
 
@@ -414,6 +523,27 @@ def test_the_route_filters_and_limits(client):
     assert [e["kind"] for e in only["events"]] == ["gpu.xid"]
     one = client.get(f"/api/nodes/{node['id']}/events?limit=1").json()
     assert len(one["events"]) == 1 and one["total"] == 2
+
+
+def test_the_route_pages_by_id(client):
+    node = client.get("/api/nodes").json()[0]
+    node_events.record(node["id"], _answer([(i, f"k{i}") for i in range(1, 5)], 4))
+    first = client.get(f"/api/nodes/{node['id']}/events?limit=2").json()
+    assert first["next_before_id"] is not None
+    second = client.get(
+        f"/api/nodes/{node['id']}/events?limit=2&before_id={first['next_before_id']}"
+    ).json()
+    assert [e["kind"] for e in second["events"]] == ["k2", "k1"]
+    assert second["next_before_id"] is None
+
+
+def test_removing_a_node_forgets_its_events(client):
+    peer = client.get("/api/nodes").json()[1]
+    node_events.record(peer["id"], _answer([(1, "a")], 1))
+    assert node_events.cursor_of(peer["id"]) != (0, 0)
+    assert client.delete(f"/api/nodes/{peer['id']}").status_code == 200
+    assert node_events.history(peer["id"])["total"] == 0
+    assert node_events.cursor_of(peer["id"]) == (0, 0)
 
 
 def test_the_route_says_not_reachable_rather_than_no_events(client):

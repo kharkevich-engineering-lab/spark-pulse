@@ -25,6 +25,7 @@ things about the shape are deliberate:
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timezone
 from typing import Any
 
@@ -46,6 +47,8 @@ from spark_pulse.agent.bootstrap_transport import (
     Unreachable,
     UnusableKey,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/nodes", tags=["nodes"])
 
@@ -317,8 +320,11 @@ def get_node_signals(
 def get_node_events(
     node_id: str,
     limit: int = Query(200, ge=1, le=1000, description="Events to return"),
-    before: str | None = Query(
-        None, description="ISO-8601 instant: only events strictly older come back"
+    before_id: int | None = Query(
+        None,
+        ge=1,
+        description="Page cursor: only events with a smaller id come back "
+        "(`next_before_id` of the previous page)",
     ),
     kind: str | None = Query(
         None, description="Only this kind, e.g. gpu.xid or mem.oom_kill"
@@ -326,7 +332,8 @@ def get_node_events(
 ) -> dict[str, Any]:
     """What the node's host reported, newest first: Xid, OOM kills, stalls.
 
-    ``{node_id, events, total, limit, reachable, reason, detail}``. Each event
+    ``{node_id, events, total, limit, next_before_id, reachable, reason,
+    detail}``; send ``next_before_id`` back as ``before_id`` for the next page. Each event
     is ``{id, seq, boot_epoch, kind, source, severity, pid, comm,
     container_id, run_id, detail, time_unix_ms, timestamp, gap}``; a ``gap`` row
     says events were missed there. Stored durably (at most 1000 per node, 30
@@ -336,7 +343,7 @@ def get_node_events(
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
-    return tools.node_events.snapshot(node_id, limit, before, kind)
+    return tools.node_events.snapshot(node_id, limit, before_id, kind)
 
 
 @router.get("/{node_id}/helper")
@@ -649,4 +656,10 @@ def remove_node(node_id: str):
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        # Its timeline and cursor go with it: a node enrolled again later is
+        # a new machine, not a continuation of this one's history.
+        tools.node_events.forget(node_id)
+    except Exception:  # noqa: BLE001 — forgetting history must not undo the removal
+        logger.exception("could not forget the events of node %s", node_id)
     return {"removed": True, "node": _node_payload(node)}

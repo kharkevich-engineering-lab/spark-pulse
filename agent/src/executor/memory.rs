@@ -193,13 +193,21 @@ fn compact_with(
                 if want_compaction && !written.compact_memory_written {
                     notes.push("compact_memory: the helper did not write it");
                 }
+                let dropped = request.drop_caches && written.drop_caches_written;
+                let compacted = want_compaction && written.compact_memory_written;
                 return MemoryCompaction {
                     before,
                     after: read_buddy(),
-                    dropped_caches: request.drop_caches && written.drop_caches_written,
-                    compacted: want_compaction && written.compact_memory_written,
+                    dropped_caches: dropped,
+                    compacted,
                     detail: notes.join("; "),
-                    via: VIA_HELPER.to_string(),
+                    // What actually wrote: nothing written is `none`.
+                    via: if dropped || compacted {
+                        VIA_HELPER
+                    } else {
+                        VIA_NONE
+                    }
+                    .to_string(),
                 };
             }
             ViaHelper::Said(detail) => {
@@ -209,7 +217,9 @@ fn compact_with(
                     dropped_caches: false,
                     compacted: false,
                     detail,
-                    via: VIA_HELPER.to_string(),
+                    // It answered no, or went quiet: nothing is known to have
+                    // been written, and the detail says why.
+                    via: VIA_NONE.to_string(),
                 };
             }
             // Raced to stopped between the Hello and the request.
@@ -243,16 +253,17 @@ fn compact_via_sudo(
     } else {
         asked = true;
         let outcome = sudo_write("1", COMPACT_MEMORY);
-        refused |= outcome == Write::NoSudoRule;
         notes.extend(describe("compact_memory", &outcome));
         outcome == Write::Done
     };
 
-    // Neither path: no helper, and sudo has no rule for it.
-    let via = if refused {
-        VIA_NONE
-    } else if asked {
+    // What actually wrote: sudo when a sudo write landed, `none` when
+    // something was asked and nothing was written (no helper, and sudo
+    // refused or failed; the detail says which), empty when nothing was asked.
+    let via = if dropped || compacted {
         VIA_SUDO
+    } else if asked {
+        VIA_NONE
     } else {
         ""
     };
@@ -317,6 +328,8 @@ mod tests {
         Refusing,
         /// A `Hello` that claims to be the `serve` unit.
         Mislabelled,
+        /// Answers `KnobsWritten` with neither knob written.
+        Nothing,
     }
 
     fn unit_for(socket: &std::path::Path, behaviour: Unit) -> Arc<Mutex<Vec<(u32, bool)>>> {
@@ -353,6 +366,10 @@ mod tests {
                             Unit::Refusing => hp::helper_reply::Outcome::Failure(hp::Failure {
                                 kind: hp::FailureKind::Refused as i32,
                                 detail: "not for this user".into(),
+                            }),
+                            Unit::Nothing => hp::helper_reply::Outcome::Knobs(hp::KnobsWritten {
+                                drop_caches_written: false,
+                                compact_memory_written: false,
                             }),
                             _ => hp::helper_reply::Outcome::Knobs(hp::KnobsWritten {
                                 drop_caches_written: w.drop_caches != 0,
@@ -446,7 +463,7 @@ mod tests {
             *calls.borrow_mut() += 1;
             Write::Done
         });
-        assert_eq!(result.via, VIA_HELPER);
+        assert_eq!(result.via, VIA_NONE, "nothing was written");
         assert!(!result.dropped_caches && !result.compacted);
         assert!(
             result.detail.contains("not for this user"),
@@ -466,13 +483,37 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_sudo_write_is_still_sudo() {
+    fn a_failed_sudo_write_wrote_nothing_and_keeps_its_words() {
         let (_dir, paths) = scratch();
         let result = compact_with(&asked(true, true), &paths, &|_, _| {
             Write::Failed("Read-only file system".into())
         });
-        assert_eq!(result.via, VIA_SUDO);
+        assert_eq!(result.via, VIA_NONE);
         assert!(result.detail.contains("Read-only"));
+    }
+
+    #[test]
+    fn a_sudo_write_that_landed_is_sudo_even_if_the_next_is_refused() {
+        let (_dir, paths) = scratch();
+        let result = compact_with(&asked(true, false), &paths, &|_, path| {
+            if path.ends_with("drop_caches") {
+                Write::Done
+            } else {
+                Write::NoSudoRule
+            }
+        });
+        assert_eq!(result.via, VIA_SUDO);
+        assert!(result.dropped_caches && !result.compacted);
+    }
+
+    #[test]
+    fn a_helper_that_wrote_nothing_is_none_not_helper() {
+        let (_dir, paths) = scratch();
+        let writes = unit_for(&paths.actions, Unit::Nothing);
+        let result = compact_with(&asked(true, false), &paths, &|_, _| Write::Done);
+        assert_eq!(result.via, VIA_NONE);
+        assert!(!writes.lock().unwrap().is_empty());
+        assert!(result.detail.contains("did not write"));
     }
 
     #[test]

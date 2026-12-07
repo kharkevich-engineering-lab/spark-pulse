@@ -434,7 +434,8 @@
     "where": "Conteneur",
     "detail": "Détail",
     "gap": "Des événements ont été manqués ici : l'anneau du nœud s'est rempli avant leur lecture.",
-    "older": "Afficher les plus anciens"
+    "older": "Afficher les plus anciens",
+    "storeFailed": "Le nœud a répondu mais ses événements n'ont pas pu être enregistrés. Ils sont redemandés à la prochaine interrogation."
   },
   "customFiles": {
     "files": "Fichiers",

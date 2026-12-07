@@ -1037,6 +1037,14 @@ message HelperStatus {
 message StampedHostEvent {
   uint64 seq = 1;
   sparkpulse.helper.v1.HostEvent event = 2;
+  // Where the event came from, end to end: the source's name, its own epoch
+  // and its own position (the helper's epoch and cursor, for the helper).
+  // `seq` is this agent's and restarts with it; the source's identity does
+  // not, so an agent restart that reads a source's ring again is recognisably
+  // the same events and the control plane stores them once.
+  string source = 3;
+  uint64 source_epoch = 4;
+  uint64 source_seq = 5;
 }
 
 // Events after `after_seq`, oldest first, at most `max` (0 is the agent's

@@ -1539,9 +1539,10 @@ TOOLS: list[Tool] = [
                 "maximum": 1000,
                 "description": "Events to return (default 200)",
             },
-            "before": {
-                "type": "string",
-                "description": "ISO-8601 instant; only events older than it",
+            "before_id": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Page cursor: `next_before_id` of the previous page",
             },
             "kind": {
                 "type": "string",
@@ -1549,7 +1550,7 @@ TOOLS: list[Tool] = [
             },
         },
         required=("node_id",),
-        query=("limit", "before", "kind"),
+        query=("limit", "before_id", "kind"),
         read_only=True,
     ),
     Tool(
