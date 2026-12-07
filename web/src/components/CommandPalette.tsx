@@ -90,7 +90,7 @@ export function buildItems(
       href: `/jobs/${encodeURIComponent(run.id)}`,
     });
   }
-  for (const n of nodes) {
+  for (const n of nodes.filter((x) => x.state !== "awaiting_approval")) {
     items.push({ id: `node:${n.id}`, group: "nodes", label: n.name, hint: n.address, href: "/cluster" });
   }
   for (const p of PAGES) items.push({ id: `page:${p.href}`, group: "pages", label: t(p.key), href: p.href });

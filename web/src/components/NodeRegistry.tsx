@@ -68,6 +68,8 @@ import {
 } from "@/ui";
 import { UsageBar } from "@/components/nodes/NodeLive";
 import NodeRole from "@/components/nodes/NodeRole";
+import AwaitingNodes from "@/components/AwaitingNodes";
+import JoinNodeDialog from "@/components/JoinNodeDialog";
 import { formatMb, type MemoryLayout } from "@/lib/memoryLayout";
 import type {
   ClusterNode,
@@ -97,6 +99,7 @@ export const STATE_CONDITION: Record<NodeState, NodeCondition> = {
   healthy: "ok",
   unknown: "unknown",
   dead: "bad",
+  awaiting_approval: "warn",
 };
 
 export function interfaceSummary(node: ClusterNode): string {
@@ -810,6 +813,9 @@ export interface NodeRegistryProps {
    *  gets. */
   addOpen?: boolean;
   onAddOpenChange?: (open: boolean) => void;
+  /** The join dialog, controlled the same way. */
+  joinOpen?: boolean;
+  onJoinOpenChange?: (open: boolean) => void;
   /** Each node's own live stats, from the page. Absent, the live columns say
    *  nothing rather than zero. */
   stats?: NodeStats[];
@@ -1008,7 +1014,18 @@ export function useNodeActions({ reload, onForgotten }: { reload: () => void; on
   return { actionsFor, dialogs, error, openInstall: setInstalling };
 }
 
-export default function NodeRegistry({ addOpen, onAddOpenChange, stats, layouts }: NodeRegistryProps = {}) {
+/** How often the list is read again after a join command was made. It stops
+ *  when the token expires or a node shows up. */
+const JOIN_POLL_MS = 4000;
+
+export default function NodeRegistry({
+  addOpen,
+  onAddOpenChange,
+  joinOpen,
+  onJoinOpenChange,
+  stats,
+  layouts,
+}: NodeRegistryProps = {}) {
   const { t } = useI18n();
   const { data: nodes, loading, error, refetch } = useQuery<ClusterNode[]>(fetchNodes);
   const [findings, setFindings] = useState<NodeFinding[]>([]);
@@ -1019,6 +1036,9 @@ export default function NodeRegistry({ addOpen, onAddOpenChange, stats, layouts 
   const controlled = addOpen !== undefined;
   const showAdd = addOpen ?? ownAdd;
   const setShowAdd = onAddOpenChange ?? setOwnAdd;
+  const [ownJoin, setOwnJoin] = useState(false);
+  const showJoin = joinOpen ?? ownJoin;
+  const setShowJoin = onJoinOpenChange ?? setOwnJoin;
 
   const loadDiagnostics = useCallback(() => {
     fetchNodeDiagnostics()
@@ -1035,6 +1055,24 @@ export default function NodeRegistry({ addOpen, onAddOpenChange, stats, layouts 
     loadDiagnostics();
   }, [refetch, loadDiagnostics]);
 
+  // After a join command was made, the node arrives whenever somebody pastes
+  // it: look again every few seconds for as long as a token could be live.
+  const [watch, setWatch] = useState<{ until: number; known: number } | null>(null);
+  useEffect(() => {
+    if (!watch) return;
+    const poll = setInterval(refetch, JOIN_POLL_MS);
+    const stop = setTimeout(() => setWatch(null), Math.max(0, watch.until - Date.now()));
+    return () => {
+      clearInterval(poll);
+      clearTimeout(stop);
+    };
+  }, [watch, refetch]);
+  // A node appeared (awaiting or admitted): the join this was watching for.
+  const nodeCount = nodes?.length ?? 0;
+  useEffect(() => {
+    if (watch && nodeCount > watch.known) setWatch(null);
+  }, [watch, nodeCount]);
+
   const { actionsFor, dialogs, error: actionError, openInstall } = useNodeActions({ reload });
 
   /** A finding that names no node, or several, is about the fleet: said once
@@ -1042,6 +1080,9 @@ export default function NodeRegistry({ addOpen, onAddOpenChange, stats, layouts 
    *  marked on its row. */
   const fleetFindings = findings.filter((f) => f.node_ids.length !== 1);
   const findingsFor = (id: string) => findings.filter((f) => f.node_ids.length === 1 && f.node_ids[0] === id);
+  // A node waiting at the door is decided on above the list, not run on.
+  const awaiting = (nodes ?? []).filter((n) => n.state === "awaiting_approval");
+  const listed = (nodes ?? []).filter((n) => n.state !== "awaiting_approval");
   const statsFor = (id: string) => stats?.find((s) => s.id === id);
 
   return (
@@ -1057,23 +1098,30 @@ export default function NodeRegistry({ addOpen, onAddOpenChange, stats, layouts 
       <ErrorLine>{error}</ErrorLine>
       <ErrorLine>{actionError}</ErrorLine>
 
+      <AwaitingNodes nodes={awaiting} onChanged={reload} />
+
       <Section
         flush
         title={t("nodes.heading")}
-        meta={nodes ? String(nodes.length) : undefined}
+        meta={nodes ? String(listed.length) : undefined}
         actions={
           !controlled && (
-            <Button size="sm" icon={Plus} onClick={() => setShowAdd(true)}>
-              {t("nodes.addNode")}
-            </Button>
+            <>
+              <Button size="sm" icon={KeyRound} onClick={() => setShowJoin(true)}>
+                {t("nodes.join.action")}
+              </Button>
+              <Button size="sm" icon={Plus} onClick={() => setShowAdd(true)}>
+                {t("nodes.addNode")}
+              </Button>
+            </>
           )
         }
       >
         {loading && (
           <Skeleton variant="table" label={t("common.loading")} />
         )}
-        {nodes && nodes.length === 0 && <EmptyState icon={Server}>{t("nodes.none")}</EmptyState>}
-        {nodes && nodes.length > 0 && (
+        {nodes && listed.length === 0 && <EmptyState icon={Server}>{t("nodes.none")}</EmptyState>}
+        {nodes && listed.length > 0 && (
           <Table>
             <THead>
               <Th>{t("nodesPage.colNode")}</Th>
@@ -1087,7 +1135,7 @@ export default function NodeRegistry({ addOpen, onAddOpenChange, stats, layouts 
               <Th srOnly>{t("runs.actions")}</Th>
             </THead>
             <tbody>
-              {nodes.map((node) => {
+              {listed.map((node) => {
                 const live = statsFor(node.id);
                 const gpu = live?.reachable ? live.gpu[0] : undefined;
                 const nodeFindings = findingsFor(node.id);
@@ -1140,6 +1188,16 @@ export default function NodeRegistry({ addOpen, onAddOpenChange, stats, layouts 
             reload();
             // Registering is half of it: the install follows without another click.
             if (!added.is_control_plane) openInstall(added);
+          }}
+        />
+      )}
+
+      {showJoin && (
+        <JoinNodeDialog
+          onClose={(minted) => {
+            setShowJoin(false);
+            if (minted) setWatch({ until: new Date(minted.expires_at).getTime(), known: nodeCount });
+            reload();
           }}
         />
       )}

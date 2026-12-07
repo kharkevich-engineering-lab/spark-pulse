@@ -115,6 +115,11 @@ __all__ = [
     "write_agent_dropins",
     "remove_agent_dropins",
     "render_unit",
+    "render_unit_template",
+    "render_helper_templates",
+    "render_sudoers_templates",
+    "SUDOERS_SENTINEL_USER",
+    "substitute_unit_template",
     "trust_host_key_for",
     "uninstall_agent_keep_identity",
 ]
@@ -309,14 +314,14 @@ async def enrollment_window(server: ControlPlaneServer):
     that for free: if the listener was already running it is left running, and
     if it was not, it is closed again on the way out.
     """
-    already_open = server.enrollment_open
-    if not already_open:
-        await server.start_enrollment()
+    await server.window_enter()
     try:
         yield server
     finally:
-        if not already_open:
-            await server.stop_enrollment(grace=0.5)
+        # A listener a join token is holding open (#282) is not this install's
+        # to close while that hold or a live token remains, and the hold's
+        # timer never closes it under an install: the last window out does.
+        await server.window_exit()
 
 
 # ── Sessions ────────────────────────────────────────────────────────────────
@@ -410,6 +415,79 @@ TimeoutStopSec=30
 [Install]
 WantedBy={paths.wanted_by}
 """
+
+
+#: The placeholders in the unit template a join bundle carries (#311). Each is
+#: replaced by the installer script with a fixed ``sed``; none is ever a value
+#: the node did not measure or the operator's command did not carry.
+UNIT_PLACEHOLDERS = ("@AGENT_USER@", "@AGENT_UID@", "@AGENT_HOME@", "@CONTROL@")
+
+
+#: Stand-ins for the agent's uid, primary group and home in the helper
+#: templates a join bundle carries (#311); the script replaces them with
+#: ``sed`` and a test holds the result equal to ``render_helper_units``.
+HELPER_SENTINEL_UID = 4294967294
+HELPER_SENTINEL_GROUP = "SPARKPULSE_AGENT_GROUP"
+HELPER_SENTINEL_HOME = "/SPARKPULSE_AGENT_HOME"
+
+
+def render_helper_templates() -> dict[str, str]:
+    """``helper.toml`` and the helper's four units, for the sentinel agent.
+
+    From :func:`render_helper_units` and :func:`render_helper_config`, so the
+    join script installs what the SSH installer installs.
+    """
+    return {
+        "helper.toml": render_helper_config(HELPER_SENTINEL_UID),
+        **render_helper_units(
+            HELPER_SENTINEL_UID, HELPER_SENTINEL_GROUP, HELPER_SENTINEL_HOME
+        ),
+    }
+
+
+def render_unit_template() -> str:
+    """The user-scope unit with ``@...@`` placeholders for the join script.
+
+    Rendered by :func:`render_unit` itself, so the unit a script writes and the
+    unit the SSH installer writes for the same user are one text (a test holds
+    them equal). ``@AGENT_USER@`` and ``@AGENT_UID@`` are substituted wherever
+    they occur; the user-scope layout names the home directory only.
+    """
+    caps = NodeCapabilities(user="@AGENT_USER@", uid=0, home="@AGENT_HOME@")
+    return render_unit(paths_for("user", caps), "@CONTROL@")
+
+
+#: A valid user name the sudoers renderers accept, standing for the agent
+#: user in the drop-in templates a join bundle carries. The script replaces it
+#: with ``sed``; a test holds the result equal to the renderer's own output.
+SUDOERS_SENTINEL_USER = "SPARKPULSE_AGENT_USER"
+
+
+def render_sudoers_templates() -> dict[str, str]:
+    """The three sudoers drop-ins ``--sudoers`` installs, for the sentinel user.
+
+    From the same renderers the SSH installer uses, so the two paths cannot
+    drift: ``nmcli`` (fabric), ``tuning`` (node clean-ups) and ``memory``
+    (compaction).
+    """
+    user = SUDOERS_SENTINEL_USER
+    return {
+        "nmcli": render_network_sudoers(user),
+        "tuning": render_tuning_sudoers(user),
+        "memory": render_memory_sudoers(user),
+    }
+
+
+def substitute_unit_template(
+    template: str, *, user: str, uid: int, home: str, control: str
+) -> str:
+    """What the script's ``sed`` does, for the test that holds it to the SSH path."""
+    return (
+        template.replace("@AGENT_USER@", user)
+        .replace("@AGENT_UID@", str(uid))
+        .replace("@AGENT_HOME@", home)
+        .replace("@CONTROL@", control)
+    )
 
 
 def render_network_sudoers(user: str) -> str:
@@ -1814,15 +1892,19 @@ async def _enrol(
                 ),
                 timeout=120,
             )
+            # Spent or not, this install's token ends before the window does.
+            server.revoke_token(token)
     finally:
         # Whatever happened, the token stops being usable and stops existing on
-        # the node. §3.1 step 8, and it runs on the failure path too.
+        # the node. §3.1 step 8, and it runs on the failure path too. The
+        # revoke comes first: a node that cannot run the shred must not leave
+        # the token live.
+        server.revoke_token(token)
         await session.run(
             f"shred -u {shlex.quote(token_file)} 2>/dev/null || "
             f"rm -f {shlex.quote(token_file)}",
             timeout=30,
         )
-        server.revoke_token(token)
 
     if result.returncode == 2:
         # The agent's own loud refusal, surfaced rather than retried.

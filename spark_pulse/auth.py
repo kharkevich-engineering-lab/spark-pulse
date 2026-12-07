@@ -25,6 +25,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from spark_pulse import mcp_auth, oauth, sessions
 from spark_pulse.config import config
+from spark_pulse.routers import agent_public
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -336,6 +337,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         path = request.url.path
         if (
             path in self.PUBLIC_PATHS
+            or path in agent_public.PUBLIC_PATHS
             or path.startswith("/auth/")
             or path.startswith("/assets/")
             or path.startswith("/static/")

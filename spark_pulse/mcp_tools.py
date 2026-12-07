@@ -1729,6 +1729,22 @@ TOOLS_BY_NAME: dict[str, Tool] = {tool.name: tool for tool in TOOLS}
 #: REST routes with no tool, and why. The coverage test fails on a route that
 #: is in neither place.
 EXCLUDED_ROUTES: dict[str, str] = {
+    "POST /api/nodes/join-tokens": (
+        "a join token is a credential that lets a machine enrol; it is minted "
+        "by the operator, in the browser or `spark-pulse node join-token`, "
+        "never by a tool call"
+    ),
+    "DELETE /api/nodes/join-tokens/{token_id}": (
+        "revoking a join token is the operator's half of minting one; the "
+        "credential is never in a tool's reach, so neither is ending it"
+    ),
+    "POST /api/nodes/{node_id}/admit": (
+        "admitting a node that joined with a token is the human approval the "
+        "token flow exists to require; a client must not approve its own join"
+    ),
+    "POST /api/nodes/{node_id}/deny": (
+        "the other half of the operator's approval decision, kept with admit"
+    ),
     "GET /api/mcp/tools": (
         "the Settings page's copy of this catalogue; a client reads it with "
         "tools/list"

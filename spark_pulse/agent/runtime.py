@@ -107,7 +107,7 @@ class ControlPlaneRuntime:
         try:
             from spark_pulse.tools import node_registry
 
-            # inert-control: only maps an address to the id it enrolled under
+            # registry-all: only maps an address to the id it enrolled under
             for record in node_registry.list_nodes():
                 if record.address == address:
                     return record.id
@@ -263,6 +263,17 @@ async def start_runtime(
     if leadership is not None and leadership.ha:
         leadership.set_agent_port(server.session_port)
     logger.info("listener certificate issued for %s", ", ".join(server.names))
+    # A join command printed before a restart is still good until its token
+    # expires (#282): reopen the enrolment listener, on its stable port, for
+    # the longest remaining life.
+    remaining = await asyncio.to_thread(
+        lambda: server.ledger.longest_live_ttl(join_only=True)
+    )
+    if remaining > 0:
+        await server.hold_enrollment(remaining)
+        logger.info(
+            "held the enrolment listener open for %ds (live join tokens)", remaining
+        )
     runtime = ControlPlaneRuntime(server, asyncio.get_running_loop())
     if install:
         set_current(runtime)

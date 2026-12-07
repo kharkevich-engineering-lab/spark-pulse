@@ -1337,3 +1337,36 @@ async def test_a_database_error_while_raising_is_a_retryable_refusal(
         assert server.hub.epoch == 3
     finally:
         await server.stop(grace=0)
+
+
+async def test_a_probe_on_a_standby_gets_the_not_leader_answer(
+    agent_server, join_agent, tmp_path
+):
+    from spark_pulse.agent.leadership import NotLeaderInfo
+
+    node = await join_agent("spark-a", connect=False)
+    node.probe = True
+    info = NotLeaderInfo(leader="", endpoints=("x:1",), term=7)
+    standby = await _standby(agent_server, tmp_path, lambda: info)
+    try:
+        node.endpoints = [standby.session_target()]
+        node.target = node.endpoints[0]
+        with pytest.raises(agent_stub.NotLeaderError):
+            await node.connect()
+    finally:
+        await standby.stop(grace=0)
+
+
+async def test_a_probe_leaves_the_live_session_attached(agent_server, join_agent):
+    node = await join_agent("spark-a")
+    held = agent_server.hub.get(node.node_id)
+    probe = agent_stub.AgentStub(
+        node.identity, agent_server.session_target(), probe=True
+    )
+    try:
+        await probe.connect()
+        assert probe.welcome is not None
+    finally:
+        await probe.close()
+    assert agent_server.hub.is_connected(node.node_id)
+    assert agent_server.hub.get(node.node_id) is held

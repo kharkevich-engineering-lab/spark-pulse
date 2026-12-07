@@ -44,6 +44,10 @@ jobs:
       - name: Build the node agent
         run: cargo build --release
         working-directory: agent
+      # The join installer runs as a user on a node nobody here has seen: it is
+      # held to shellcheck as a POSIX sh script (#311).
+      - name: Shellcheck the join installer
+        run: shellcheck -s sh spark_pulse/agent/install.sh
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip

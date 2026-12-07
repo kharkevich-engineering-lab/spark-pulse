@@ -5,8 +5,11 @@
 //! *Already enrolled* — the identity directory holds a complete identity and
 //! the agent simply runs. No token is needed and none may be given.
 //!
-//! *Not yet enrolled* — a token, a trust bundle and its pin are required; the
-//! agent enrols once, writes the identity out, and then runs.
+//! *Not yet enrolled* — a token and the bundle's pin are required (the pin may
+//! be the one a `sp-join-v1.<pin>.<secret>` token embeds). With
+//! `--trust-bundle` the bundle is read from disk; without it the agent fetches
+//! it from the enrolment listener, checks it against the pin and only then
+//! sends the token. It enrols once, writes the identity out, and then runs.
 //!
 //! **An existing identity plus a token is refused, loudly.** Converging is not
 //! possible: a second enrolment mints a second uuid and orphans the first, so
@@ -103,6 +106,12 @@ struct Args {
     #[arg(long)]
     enroll_only: bool,
 
+    /// Ask the control plane where the identity on disk stands and print one
+    /// word: accepted, awaiting, unknown, denied, expired or unreachable. What the join
+    /// installer asks before it reuses an identity (it needs --control).
+    #[arg(long)]
+    check_identity: bool,
+
     /// Log at DEBUG rather than INFO.
     #[arg(long)]
     verbose: bool,
@@ -124,13 +133,18 @@ impl std::error::Error for ConfigError {}
 
 fn main() -> ExitCode {
     let args = Args::parse();
-    tracing_subscriber::fmt()
+    let builder = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| if args.verbose { "debug" } else { "info" }.into()),
         )
-        .with_target(false)
-        .init();
+        .with_target(false);
+    if args.enroll_only || args.check_identity {
+        // stdout is the node id the installer reads; logs must not mix into it.
+        builder.with_writer(std::io::stderr).init();
+    } else {
+        builder.init();
+    }
 
     // rustls 0.23 wants one process-wide provider chosen explicitly. Doing it
     // here rather than lazily means a build that somehow linked two providers
@@ -188,6 +202,38 @@ fn read_token(args: &Args) -> Result<String> {
     Ok(args.token.trim().to_string())
 }
 
+/// `--check-identity`: print where the identity in `directory` stands.
+async fn check_identity(args: &Args, directory: &std::path::Path) -> Result<()> {
+    let Some(control) = args.control.clone() else {
+        return Err(ConfigError("--control is required to check an identity".into()).into());
+    };
+    let Some(identity) = identity::AgentIdentity::load(directory)? else {
+        println!("none");
+        return Ok(());
+    };
+    let mut targets = spark_pulse_agent::endpoints::parse_list(&control);
+    for held in &identity.meta.control_endpoints {
+        if !targets.contains(held) {
+            targets.push(held.clone());
+        }
+    }
+    let executor = Arc::new(
+        executor::Executor::connect()
+            .await
+            .with_epoch_dir(directory)?,
+    );
+    let agent = session::Agent::new(identity, control, executor);
+    let standing = agent.standing(&targets).await;
+    if let session::Standing::Denied(reason)
+    | session::Standing::Expired(reason)
+    | session::Standing::Unreachable(reason) = &standing
+    {
+        eprintln!("{reason}");
+    }
+    println!("{}", standing.word());
+    Ok(())
+}
+
 async fn run(args: Args) -> Result<()> {
     let directory = args
         .dir
@@ -197,6 +243,9 @@ async fn run(args: Args) -> Result<()> {
         identity::reset_epoch(&directory).context("removing the epoch file")?;
         println!("epoch reset in {}", directory.display());
         return Ok(());
+    }
+    if args.check_identity {
+        return check_identity(&args, &directory).await;
     }
     let token = read_token(&args)?;
     if let Some(control) = &args.control {
@@ -264,17 +313,29 @@ async fn run(args: Args) -> Result<()> {
             } else {
                 args.enroll_target.clone()
             };
-            let bundle_path = args
-                .trust_bundle
-                .clone()
-                .context("--trust-bundle is required to enrol")?;
-            let bundle = std::fs::read(&bundle_path)
-                .with_context(|| format!("reading {}", bundle_path.display()))?;
+            let pin = enroll::resolve_pin(&args.pin, &token)
+                .map_err(|message| anyhow::Error::new(ConfigError(message)))?;
+            let bundle = match (&args.trust_bundle, &pin) {
+                (Some(path), _) => {
+                    std::fs::read(path).with_context(|| format!("reading {}", path.display()))?
+                }
+                // No bundle on disk: fetch it from the enrolment listener and
+                // hold it to the pin before anything is sent.
+                (None, Some(pin)) => enroll::fetch_trust_bundle(&target, pin).await?,
+                (None, None) => {
+                    return Err(ConfigError(
+                        "--pin is required to enrol without --trust-bundle (or a \
+                         join token that embeds it)"
+                            .into(),
+                    )
+                    .into())
+                }
+            };
             enroll::enroll(enroll::Enrolment {
                 target: &target,
                 token: &token,
                 trust_bundle_pem: &bundle,
-                trust_bundle_pin: &args.pin,
+                trust_bundle_pin: pin.as_deref().unwrap_or(""),
                 directory: &directory,
                 requested_name: &args.name,
                 docker_version: String::new(),
@@ -334,4 +395,20 @@ async fn run(args: Args) -> Result<()> {
 
     agent.run_forever(rx).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enrolment_flags_parse_with_and_without_a_trust_bundle() {
+        let base = ["agent", "--control", "a:1", "--enroll-target", "a:2,b:2"];
+        let without = Args::try_parse_from(base).expect("no --trust-bundle");
+        assert!(without.trust_bundle.is_none());
+        let with = Args::try_parse_from(base.iter().copied().chain(["--trust-bundle", "ca.pem"]))
+            .expect("--trust-bundle");
+        assert_eq!(with.trust_bundle, Some(PathBuf::from("ca.pem")));
+        assert_eq!(with.enroll_target, "a:2,b:2");
+    }
 }

@@ -87,6 +87,12 @@ class NodeState(str, Enum):
     """
 
     PENDING = "pending"
+    #: Enrolled by a join token that was not ``preapproved`` (#282): the
+    #: identity exists (the ledger needs it to bind a fingerprint) but the node
+    #: is not admitted. It is not ``pending``, which already means "token
+    #: minted, not redeemed". An operator moves it to ``accepted`` (admit) or
+    #: ``denied``; until then every surface refuses it.
+    AWAITING_APPROVAL = "awaiting_approval"
     ACCEPTED = "accepted"
     DENIED = "denied"
 
@@ -97,6 +103,11 @@ class IdentityVerdict:
 
     ok: bool
     reason: str = ""
+    #: A stable word for where the identity stands, set only where the ledger
+    #: itself decided: ``not-enrolled`` · ``awaiting`` · ``denied``. Carried to
+    #: the node as trailing metadata, so a reader never infers it from the
+    #: wording of ``reason``. Empty is "no standing was decided".
+    standing: str = ""
 
     def __bool__(self) -> bool:
         return self.ok
@@ -132,6 +143,10 @@ class LedgerEntry:
     fingerprint_v2: str = ""
     cert_not_after: float = 0.0
     denied_reason: str = ""
+    #: What the node said about itself when it enrolled (hostname, platform,
+    #: kernel, cpu, memory), for the operator deciding whether to admit it.
+    #: Descriptive only: nothing keys on it.
+    summary: dict[str, Any] = field(default_factory=dict)
     #: Certificates issued so far. A renewal bumps it; a jump means something
     #: is re-enrolling in a loop.
     issued: int = 0
@@ -162,6 +177,13 @@ class TokenGrant:
     #: node registry has already minted one by the time an install starts, and
     #: a second uuid for the same machine is a join waiting to go wrong.
     assign_node_id: str = ""
+    #: A join token (#282) minted ``preapproved`` skips the awaiting state: the
+    #: operator who minted it already decided. Absent on a token written
+    #: before the field, which reads ``False`` and so is never preapproved.
+    preapproved: bool = False
+    #: Whether this is a join token, whose node row the *redemption* creates
+    #: (the SSH path registers the machine first and names the id).
+    join: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -429,7 +451,13 @@ class EnrollmentLedger:
     # ── Tokens ───────────────────────────────────────────────────────────
 
     def mint_token(
-        self, name: str, *, ttl: int = TOKEN_TTL_SECONDS, node_id: str = ""
+        self,
+        name: str,
+        *,
+        ttl: int = TOKEN_TTL_SECONDS,
+        node_id: str = "",
+        preapproved: bool = False,
+        join: bool = False,
     ) -> str:
         """Mint a single-use token scoped to one node, and return the secret.
 
@@ -449,6 +477,8 @@ class EnrollmentLedger:
                 created_at=now,
                 expires_at=now + ttl,
                 assign_node_id=node_id,
+                preapproved=preapproved,
+                join=join,
             )
             self._state.tokens[grant.token_hash] = grant
             self._write(tokens=(grant,), drop_tokens=stale)
@@ -484,12 +514,26 @@ class EnrollmentLedger:
                     f"{int(now - grant.expires_at)}s ago"
                 )
             node_id = grant.assign_node_id or mint_node_id()
+            held = self._state.nodes.get(node_id)
+            if held is not None and held.state == NodeState.AWAITING_APPROVAL.value:
+                # An identity awaiting a human decision is not replaced by a
+                # token: admit or deny it first.
+                raise EnrollmentRejected(
+                    f"{grant.name!r} is awaiting approval; admit or deny it first"
+                )
             grant.used_at = now
             grant.node_id = node_id
+            # Without ``preapproved`` a join token lands the node awaiting
+            # approval; ``record_issue`` leaves that state alone, so the
+            # identity is issued and nothing else is allowed.
             entry = LedgerEntry(
                 node_id=node_id,
                 name=grant.name,
-                state=NodeState.PENDING.value,
+                state=(
+                    NodeState.AWAITING_APPROVAL.value
+                    if grant.join and not grant.preapproved
+                    else NodeState.PENDING.value
+                ),
                 enrolled_at=now,
             )
             self._state.nodes[node_id] = entry
@@ -514,7 +558,10 @@ class EnrollmentLedger:
             grant.node_id = ""
             entry = self._state.nodes.get(node_id)
             drop: tuple[str, ...] = ()
-            if entry is not None and entry.state == NodeState.PENDING.value:
+            if entry is not None and entry.state in (
+                NodeState.PENDING.value,
+                NodeState.AWAITING_APPROVAL.value,
+            ):
                 self._state.nodes.pop(node_id, None)
                 drop = (node_id,)
             self._write(tokens=(grant,), drop_nodes=drop)
@@ -554,8 +601,13 @@ class EnrollmentLedger:
         public_key_fingerprint: str,
         not_after: float,
         facts: dict[str, str] | None = None,
+        summary: dict[str, Any] | None = None,
     ) -> LedgerEntry:
-        """Record a certificate issued to a node and accept it."""
+        """Record a certificate issued to a node and accept it.
+
+        A node awaiting approval keeps that state: the certificate is issued
+        (the identity has to exist) but issuing is not admitting.
+        """
         facts = facts or {}
         with self._lock:
             # The stored row, not only the working copy: enrolment is rare
@@ -565,7 +617,10 @@ class EnrollmentLedger:
             entry = (
                 self._state.nodes.get(node_id) or stored or LedgerEntry(node_id=node_id)
             )
-            entry.state = NodeState.ACCEPTED.value
+            if entry.state != NodeState.AWAITING_APPROVAL.value:
+                entry.state = NodeState.ACCEPTED.value
+            if summary:
+                entry.summary = dict(summary)
             entry.public_key_fingerprint = public_key_fingerprint
             entry.cert_not_after = not_after
             # A counter is the one field a narrow write can silently roll
@@ -597,6 +652,92 @@ class EnrollmentLedger:
     def nodes(self) -> list[LedgerEntry]:
         with self._lock:
             return list(self._state.nodes.values())
+
+    def admit(self, node_id: str) -> LedgerEntry:
+        """Admit a node that is awaiting approval; it may connect from now on.
+
+        Only an awaiting node: admitting a denied one would undo a decision
+        made for a reason (a reimage), and an accepted one has nothing to
+        admit. Raises :class:`KeyError` for an unknown node and
+        :class:`ValueError` naming the state otherwise.
+        """
+        with self._lock:
+            entry = self._state.nodes.get(node_id)
+            if entry is None:
+                raise KeyError(node_id)
+            if entry.state != NodeState.AWAITING_APPROVAL.value:
+                raise ValueError(
+                    f"node {node_id} is {entry.state}, not awaiting approval"
+                )
+            entry.state = NodeState.ACCEPTED.value
+            entry.denied_reason = ""
+            self._write(nodes=(entry,))
+        logger.info("node %s admitted", node_id)
+        return entry
+
+    def awaiting(self) -> list[LedgerEntry]:
+        """Every node waiting for an operator's decision."""
+        with self._lock:
+            return [
+                e
+                for e in self._state.nodes.values()
+                if e.state == NodeState.AWAITING_APPROVAL.value
+            ]
+
+    def live_tokens(self, *, now: float | None = None, join_only: bool = False) -> int:
+        """Tokens that are neither used nor expired. ``join_only`` counts only
+        those minted for a join (#282): they are what keeps the enrolment
+        listener open; an SSH install opens it for its own call."""
+        now = now if now is not None else time.time()
+        with self._lock:
+            return sum(
+                1
+                for g in self._state.tokens.values()
+                if not g.used_at and now < g.expires_at and (g.join or not join_only)
+            )
+
+    def longest_live_ttl(
+        self, *, now: float | None = None, join_only: bool = False
+    ) -> float:
+        """Seconds until the last live token expires; zero when none is live."""
+        now = now if now is not None else time.time()
+        with self._lock:
+            return max(
+                (
+                    g.expires_at - now
+                    for g in self._state.tokens.values()
+                    if not g.used_at
+                    and now < g.expires_at
+                    and (g.join or not join_only)
+                ),
+                default=0.0,
+            )
+
+    @staticmethod
+    def token_id_of(secret: str) -> str:
+        """A short public name for a token: part of its hash, which opens
+        nothing (the secret is what redeems)."""
+        return _hash(secret)[:16]
+
+    def revoke_join_token(self, token_id: str) -> bool | None:
+        """End an unredeemed join token by its id. ``None`` when no join token
+        has it, ``False`` when it was already used or expired."""
+        with self._lock:
+            grant = next(
+                (
+                    g
+                    for h, g in self._state.tokens.items()
+                    if g.join and h.startswith(token_id) and len(token_id) >= 8
+                ),
+                None,
+            )
+            if grant is None:
+                return None
+            if grant.used_at or time.time() >= grant.expires_at:
+                return False
+            grant.used_at = time.time()
+            self._write(tokens=(grant,))
+            return True
 
     def deny(self, node_id: str, reason: str) -> None:
         """Mark a node denied. Takes effect on its next connection."""
@@ -654,9 +795,17 @@ class EnrollmentLedger:
         with self._lock:
             entry = self._state.nodes.get(node_id)
             if entry is None:
-                return IdentityVerdict(False, "node is not enrolled")
+                return IdentityVerdict(False, "node is not enrolled", "not-enrolled")
             if entry.state == NodeState.DENIED.value:
-                return IdentityVerdict(False, entry.denied_reason or "node is denied")
+                return IdentityVerdict(
+                    False, entry.denied_reason or "node is denied", "denied"
+                )
+            if entry.state == NodeState.AWAITING_APPROVAL.value:
+                return IdentityVerdict(
+                    False,
+                    "node is awaiting approval; an operator must admit it",
+                    "awaiting",
+                )
             if entry.state != NodeState.ACCEPTED.value:
                 return IdentityVerdict(False, f"node is {entry.state}")
             if (
@@ -668,7 +817,7 @@ class EnrollmentLedger:
                 entry.state = NodeState.DENIED.value
                 entry.denied_reason = reason
                 self._write(nodes=(entry,))
-                return IdentityVerdict(False, reason)
+                return IdentityVerdict(False, reason, "denied")
             # The stable print when the agent sends one, and then only that:
             # the legacy one moves when the kernel reports a page more memory
             # after a reboot, and comparing it as well would keep the bug.
@@ -703,7 +852,7 @@ class EnrollmentLedger:
                     entry.state = NodeState.DENIED.value
                     entry.denied_reason = reason
                     self._write(nodes=(entry,))
-                    return IdentityVerdict(False, reason)
+                    return IdentityVerdict(False, reason, "denied")
                 else:
                     return IdentityVerdict(True)
             stable = facts.get("stable_fingerprint") or ""
@@ -728,7 +877,7 @@ class EnrollmentLedger:
                 entry.state = NodeState.DENIED.value
                 entry.denied_reason = reason
                 self._write(nodes=(entry,))
-                return IdentityVerdict(False, reason)
+                return IdentityVerdict(False, reason, "denied")
             if pending_v2:
                 logger.info("node %s: recording its v2 fingerprint", node_id)
                 entry.fingerprint_v2 = pending_v2

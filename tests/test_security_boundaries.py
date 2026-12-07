@@ -297,3 +297,101 @@ def test_mcp_requires_an_oauth_token_while_auth_is_on(monkeypatch):
             ).status_code
             == 401
         )
+
+
+# ── Joining without SSH (#282) ───────────────────────────────────────────────
+
+
+def test_only_the_installer_and_the_bundle_are_public_under_agent(monkeypatch):
+    """With auth on, two paths under ``/agent/`` answer without a session and
+    nothing else does; the routes that mint, admit or deny need one."""
+    app = create_app()
+    monkeypatch.setenv("SPARK_PULSE_AUTH_ENABLED", "true")
+    with TestClient(app) as guarded:
+        assert guarded.get("/agent/install.sh").status_code == 200
+        # Plain GET with no Accept header, as curl sends it.
+        assert guarded.get("/agent/bundle?platform=plan9").status_code == 400
+        for path in ("/agent/", "/agent/token", "/agent/install.sh/x", "/agent/other"):
+            assert guarded.get(path).status_code == 401, path
+        for path in (
+            "/api/nodes/join-tokens",
+            "/api/nodes/abc/admit",
+            "/api/nodes/abc/deny",
+        ):
+            assert guarded.post(path, json={}).status_code == 401, path
+
+
+def test_a_minted_token_is_in_the_one_response_and_nowhere_else_on_the_web_port(
+    monkeypatch,
+):
+    """The token is returned once, to the operator who minted it. It is in no
+    URL, no header and no other body the web port serves."""
+    import asyncio
+    import tempfile
+    from pathlib import Path
+
+    from spark_pulse.agent import join as agent_join
+
+    monkeypatch.setattr(
+        agent_join, "bundle_hashes", lambda: {"aarch64-unknown-linux-musl": "ab" * 32}
+    )
+
+    import httpx
+
+    from spark_pulse.agent import identity as ident
+    from spark_pulse.agent import runtime as agent_runtime
+    from spark_pulse.agent.hub import AgentHub
+    from spark_pulse.agent.runtime import ControlPlaneRuntime
+    from spark_pulse.agent.server import ControlPlaneServer
+    from spark_pulse.mock import node_registry as mock_registry
+
+    async def scenario():
+        directory = Path(tempfile.mkdtemp())
+        ca = ident.CertificateAuthority.load_or_create(directory / "ca")
+        server = ControlPlaneServer(
+            ca=ca,
+            directory=directory,
+            host="127.0.0.1",
+            session_port=0,
+            enrollment_port=0,
+            ip_addresses=["10.9.8.7"],
+            hub=AgentHub(cluster_id=ca.cluster_id, epoch=1),
+        )
+        await server.start()
+        mock_registry.reset()
+        mock_registry.update_node(
+            "c0ntr01plane00000000000000000001", address="10.9.8.7"
+        )
+        try:
+            runtime = ControlPlaneRuntime(server, asyncio.get_running_loop())
+            with agent_runtime.use(runtime):
+                transport = httpx.ASGITransport(app=create_app())
+                async with httpx.AsyncClient(
+                    transport=transport, base_url="http://test"
+                ) as web:
+                    minted = await web.post(
+                        "/api/nodes/join-tokens",
+                        json={"name": "lab", "ttl_seconds": 600},
+                    )
+                    token = minted.json()["token"]
+                    secret = token.rsplit(".", 1)[1]
+                    seen = [
+                        await web.get("/api/nodes"),
+                        await web.get("/agent/install.sh"),
+                        await web.get("/api/config"),
+                    ]
+                    for response in seen:
+                        assert secret not in response.text
+                        assert secret not in str(response.headers)
+                        assert secret not in str(response.url)
+                    command = minted.json()["command"]
+                    # In the command once, as the environment word; the URL the
+                    # script is fetched from carries no query at all.
+                    assert command.count(secret) == 1
+                    fetched = command.split("curl -fsS ")[1].split(" ")[0]
+                    assert "?" not in fetched and secret not in fetched
+        finally:
+            await server.stop(grace=0)
+            mock_registry.reset()
+
+    asyncio.run(scenario())

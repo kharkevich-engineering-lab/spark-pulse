@@ -531,7 +531,12 @@ export default function DeployOptions({
   // In a control-only deployment a control row is a leftover of an earlier
   // run: never a node to pick, count or list as switched off.
   const offered = useMemo(
-    () => (controlOnly ? allNodes.filter((n) => !n.is_control_plane) : allNodes),
+    () =>
+      allNodes.filter(
+        // A node awaiting approval is not offered or counted; neither is a
+        // control-only deployment's leftover control row.
+        (n) => n.state !== "awaiting_approval" && !(controlOnly && n.is_control_plane),
+      ),
     [allNodes, controlOnly],
   );
   const nodes = offered;

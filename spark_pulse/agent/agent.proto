@@ -40,6 +40,18 @@ import "spark_pulse/agent/helper.proto";
 service Enrollment {
   rpc Enroll(EnrollRequest) returns (Identity);
   rpc Renew(RenewRequest) returns (Identity);
+  // The public trust bundle, for an agent joining without SSH (#311). Reached
+  // before the agent trusts anything: it carries no token and no secret, and
+  // the agent checks the bundle against the pin the operator's command carried
+  // before it opens the enrolment connection.
+  rpc GetTrustBundle(TrustBundleRequest) returns (TrustBundle);
+}
+
+message TrustBundleRequest {}
+
+message TrustBundle {
+  // The CA certificates, PEM. Public by construction.
+  bytes trust_bundle_pem = 1;
 }
 
 // The command and liveness channel. mTLS only; the servicer rejects any
@@ -130,6 +142,10 @@ message Hello {
   string agent_version = 2;
   NodeFacts facts = 3;
   uint64 known_epoch = 4;
+  // A read-only question, not a session (`--check-identity`): the control
+  // plane authorises the identity, answers with a Welcome and closes, and
+  // attaches nothing, so asking never displaces a live session of the node.
+  bool probe = 5;
 }
 
 message Welcome {
