@@ -44,6 +44,8 @@ pub struct UpdateEnv {
     pub restart: bool,
     /// Called once the staged files are copied, before anything is verified.
     pub after_copy: Option<fn(&Path)>,
+    /// The digests of the binaries the helper's units are running now.
+    pub running_digests: fn() -> Vec<[u8; 32]>,
 }
 
 impl Default for UpdateEnv {
@@ -61,8 +63,44 @@ impl Default for UpdateEnv {
             running_version: crate::VERSION.to_string(),
             restart: true,
             after_copy: None,
+            running_digests: real_running_digests,
         }
     }
+}
+
+/// What the two units run: this process's own executable and `serve`'s main
+/// process (asked of systemd). A unit that cannot be read is left out.
+fn real_running_digests() -> Vec<[u8; 32]> {
+    let mut found = Vec::new();
+    if let Ok(bytes) = std::fs::read("/proc/self/exe") {
+        found.push(trust::sha256(&bytes));
+    }
+    let systemctl = if Path::new("/usr/bin/systemctl").exists() {
+        "/usr/bin/systemctl"
+    } else {
+        "systemctl"
+    };
+    if let Ok(out) = std::process::Command::new(systemctl)
+        .args([
+            "show",
+            "-p",
+            "MainPID",
+            "--value",
+            "spark-pulse-helper.service",
+        ])
+        .output()
+    {
+        let pid: u32 = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        if pid > 0 {
+            if let Ok(bytes) = std::fs::read(format!("/proc/{pid}/exe")) {
+                found.push(trust::sha256(&bytes));
+            }
+        }
+    }
+    found
 }
 
 fn refused(name: &str, detail: impl std::fmt::Display) -> Failure {
@@ -180,29 +218,69 @@ fn replace_file(path: &Path, bytes: &[u8], mode: u32) -> Result<(), Failure> {
         .map_err(|e| failed(format!("cannot replace {}: {e}", path.display())))
 }
 
-/// `(numbers, is_release)`: a dotted version with an optional `-pre` suffix.
-fn version_key(v: &str) -> Option<(Vec<u64>, bool)> {
+/// A pre-release identifier. Derived ordering is semver's: numeric
+/// identifiers rank below alphanumeric ones, and compare as numbers.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Ident {
+    Num(u64),
+    Alpha(String),
+}
+
+/// `(numbers, pre-release identifiers)` of a dotted version with an optional
+/// `-pre.release` suffix (build metadata after `+` is ignored).
+fn version_key(v: &str) -> Option<(Vec<u64>, Option<Vec<Ident>>)> {
     let v = v.trim().trim_start_matches('v');
     let v = v.split('+').next().unwrap_or(v);
     let (core, pre) = match v.split_once('-') {
-        Some((core, _)) => (core, true),
-        None => (v, false),
+        Some((core, pre)) => (core, Some(pre)),
+        None => (v, None),
     };
-    let nums: Option<Vec<u64>> = core.split('.').map(|p| p.parse().ok()).collect();
-    nums.filter(|n| !n.is_empty()).map(|n| (n, !pre))
+    let nums: Vec<u64> = core
+        .split('.')
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    if nums.is_empty() {
+        return None;
+    }
+    let pre = match pre {
+        None => None,
+        Some(text) => {
+            let idents: Vec<Ident> = text
+                .split('.')
+                .map(|p| match p.parse::<u64>() {
+                    Ok(n) => Ident::Num(n),
+                    Err(_) => Ident::Alpha(p.to_string()),
+                })
+                .collect();
+            if text.is_empty() || text.split('.').any(str::is_empty) {
+                return None;
+            }
+            Some(idents)
+        }
+    };
+    Some((nums, pre))
 }
 
-/// Whether `candidate` is at least `installed`. Unparsable versions are not.
+/// Whether `candidate` is at least `installed`, in semver order: a release is
+/// above its own pre-releases, and pre-releases of one version order by their
+/// identifiers (`rc.2` is above `rc.1`, `rc.10` above `rc.2`). Unparsable
+/// versions are not.
 pub fn version_at_least(candidate: &str, installed: &str) -> bool {
-    match (version_key(candidate), version_key(installed)) {
-        (Some(mut a), Some(mut b)) => {
-            let len = a.0.len().max(b.0.len());
-            a.0.resize(len, 0);
-            b.0.resize(len, 0);
-            a >= b
-        }
-        _ => false,
-    }
+    use std::cmp::Ordering;
+    let (Some((mut a, ap)), Some((mut b, bp))) = (version_key(candidate), version_key(installed))
+    else {
+        return false;
+    };
+    let len = a.len().max(b.len());
+    a.resize(len, 0);
+    b.resize(len, 0);
+    let order = a.cmp(&b).then_with(|| match (&ap, &bp) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(x), Some(y)) => x.cmp(y),
+    });
+    order != Ordering::Less
 }
 
 fn parse_meta(text: &str) -> Result<(String, u32, String), Failure> {
@@ -253,8 +331,11 @@ pub struct Installed {
     pub serial: u64,
     pub min_serial: u64,
     /// False when the staged binary is the one already installed: nothing was
-    /// written and nothing needs a restart.
+    /// written.
     pub changed: bool,
+    /// A unit still runs something other than the installed binary, so the
+    /// units restart even though nothing changed on disk.
+    pub restart_needed: bool,
 }
 
 /// Everything but the restart. Refusals change nothing outside `work_dir`.
@@ -278,11 +359,15 @@ pub fn apply(env: &UpdateEnv) -> Result<Installed, Failure> {
     // Already the installed binary: success, and nothing to restart. (Reading
     // the link follows it to the versioned file the units run.)
     if std::fs::read(&env.link).is_ok_and(|installed| installed == binary) {
+        let installed = trust::sha256(&binary);
         return Ok(Installed {
             version: env.running_version.clone(),
             serial: 0,
             min_serial: read_min_serial(&env.min_serial_path)?,
             changed: false,
+            // A unit left on an older build (a restart that did not happen)
+            // is brought along; nothing is written for it.
+            restart_needed: (env.running_digests)().iter().any(|d| *d != installed),
         });
     }
 
@@ -393,6 +478,10 @@ fn verify_and_install(
             Some(old) => point_link(&env.link, old).is_ok(),
             None => false,
         };
+        if rolled_back && previous.as_deref() != Some(name.as_str()) {
+            // The new binary is not referenced by anything now.
+            let _ = std::fs::remove_file(env.install_dir.join(&name));
+        }
         return Err(failed(format!(
             "{}; the link was {}",
             failure.detail,
@@ -409,6 +498,7 @@ fn verify_and_install(
         serial: verified.serial,
         min_serial: raised,
         changed: true,
+        restart_needed: false,
     })
 }
 
@@ -428,7 +518,9 @@ fn prune(dir: &Path, keep: &str, previous: Option<&str>) {
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if is_versioned(&name) && name != keep && Some(name.as_str()) != previous {
+        // A temporary a crashed update left behind.
+        let leftover = name.starts_with(BINARY_NAME) && name.ends_with(".new");
+        if leftover || (is_versioned(&name) && name != keep && Some(name.as_str()) != previous) {
             let _ = std::fs::remove_file(entry.path());
         }
     }

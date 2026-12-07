@@ -104,6 +104,7 @@ fn fixture(offer: Offer) -> Fixture {
         running_version: "1.0.0".into(),
         restart: false,
         after_copy: None,
+        running_digests: Vec::new,
     };
     Fixture { dir, env }
 }
@@ -377,4 +378,69 @@ fn a_fifo_in_the_stage_is_refused_and_does_not_block() {
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
     // Without O_NONBLOCK the open would wait for a writer forever.
     refusal(&f, "staged file unreadable");
+}
+
+#[test]
+fn pre_releases_order_by_semver() {
+    use spark_pulse_helper::update::version_at_least as at_least;
+    assert!(at_least("1.2.3-rc.2", "1.2.3-rc.1"));
+    assert!(!at_least("1.2.3-rc.1", "1.2.3-rc.2"));
+    assert!(at_least("1.2.3-rc.10", "1.2.3-rc.2"));
+    assert!(at_least("1.2.3-rc.1", "1.2.3-alpha.9"));
+    assert!(at_least("1.2.3", "1.2.3-rc.9"));
+    assert!(!at_least("1.2.3-rc.9", "1.2.3"));
+    assert!(!at_least("1.2.3-", "1.2.3"));
+}
+
+#[test]
+fn a_failed_install_leaves_no_new_binary_and_prune_clears_leftovers() {
+    let mut f = fixture(Offer::default());
+    f.env.version_file = f.dir.path().join("nowhere/helper.version");
+    let before = std::fs::read_dir(&f.env.install_dir).unwrap().count();
+    update::apply(&f.env).err().unwrap();
+    assert_eq!(
+        std::fs::read_dir(&f.env.install_dir).unwrap().count(),
+        before
+    );
+
+    let f = fixture(Offer::default());
+    std::fs::write(
+        f.env
+            .install_dir
+            .join("spark-pulse-helper-abcdefabcdef.new"),
+        b"x",
+    )
+    .unwrap();
+    std::fs::write(f.env.install_dir.join("spark-pulse-helper.new"), b"x").unwrap();
+    update::apply(&f.env).unwrap();
+    let left: Vec<String> = std::fs::read_dir(&f.env.install_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".new"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_unit_on_another_build_restarts_even_when_nothing_changed() {
+    let mut f = fixture(Offer::default());
+    std::fs::write(
+        f.env.install_dir.join("spark-pulse-helper-000000000000"),
+        script("9.9.9"),
+    )
+    .unwrap();
+    f.env.running_digests = || vec![[7u8; 32]];
+    let done = update::apply(&f.env).unwrap();
+    assert!(!done.changed && done.restart_needed);
+    // Every unit already on the installed binary: nothing to restart.
+    let installed: [u8; 32] = Sha256::digest(script("9.9.9")).into();
+    assert!(installed != [7u8; 32]);
+    let mut g = fixture(Offer::default());
+    std::fs::write(
+        g.env.install_dir.join("spark-pulse-helper-000000000000"),
+        script("9.9.9"),
+    )
+    .unwrap();
+    g.env.running_digests = Vec::new;
+    assert!(!update::apply(&g.env).unwrap().restart_needed);
 }

@@ -257,7 +257,7 @@ impl Action for UpdateHelper {
 
     fn run(_req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
         let done = crate::update::apply(&env.update)?;
-        let restarting = env.update.restart && done.changed;
+        let restarting = env.update.restart && (done.changed || done.restart_needed);
         if restarting {
             crate::update::schedule_restart();
         }

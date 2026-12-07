@@ -124,18 +124,26 @@ def issue_cert(
     issued_unix: int,
     scope: str = SCOPE,
 ) -> bytes:
+    if min_serial_ratchet > serial:
+        raise ValueError(
+            f"min_serial_ratchet {min_serial_ratchet} exceeds serial {serial}: "
+            "the certificate would revoke itself"
+        )
     encoded = encode_cert(serial, release_pub, scope, issued_unix, min_serial_ratchet)
     return encoded + root.sign(encoded)
 
 
 def cmd_issue_cert(args) -> int:
-    cert = issue_cert(
-        load_private(args.root_key),
-        load_public(args.release_pub),
-        args.serial,
-        args.min_serial_ratchet,
-        args.issued_unix if args.issued_unix is not None else int(time.time()),
-    )
+    try:
+        cert = issue_cert(
+            load_private(args.root_key),
+            load_public(args.release_pub),
+            args.serial,
+            args.min_serial_ratchet,
+            args.issued_unix if args.issued_unix is not None else int(time.time()),
+        )
+    except ValueError as exc:
+        raise SystemExit(f"issue-cert: {exc}") from None
     Path(args.out).write_bytes(cert)
     return 0
 
@@ -301,6 +309,13 @@ def build_vectors() -> tuple[str, dict]:
             "untrusted_root",
             roots=[identity.hex()],
             cert=(lambda body: (body + identity + bytes(32)).hex())(good_cert[:-64]),
+        ),
+        case(
+            "ratchet-above-serial",
+            "invalid_ratchet",
+            cert=(lambda body: (body + root_a.sign(body)).hex())(
+                encode_cert(5, _public_bytes(release), SCOPE, issued, 6)
+            ),
         ),
         case("truncated-certificate", "malformed_cert", cert=good_cert[:50].hex()),
         case(

@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+import time
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -174,6 +175,15 @@ _reported_unavailable: set[str] = set()
 #: still wrong afterwards is reported, not pushed again.
 _restaged: set[tuple[str, str, str]] = set()
 
+#: Keys whose helper was last read as ``current``: a later push for the same
+#: release leaves that reading alone.
+_current_for: set[tuple[str, str, str]] = set()
+
+#: How long ``POST /api/nodes/{id}/update`` waits for the agent to come back on
+#: the pushed bundle before reading the helper (bounded; a timeout leaves the
+#: recorded state, it never guesses).
+RECONNECT_WAIT_SECONDS = 60.0
+
 #: The same key -> a reason that retrying cannot fix
 #: (a protocol change needs a reinstall); not asked again for that digest.
 _helper_final: dict[tuple[str, str, str], str] = {}
@@ -265,15 +275,21 @@ def _units_verdict(node: Any, packaged: str) -> str | None:
 
 
 def note_bundle_pushed(node: Any) -> None:
-    """Record that this sweep pushed the agent bundle to ``node``, so the
-    helper pass does not push it a second time."""
+    """Record that the agent bundle was pushed to ``node``, so the helper pass
+    does not push it a second time. The node reads ``pending`` only for a
+    release it has not been through: a push for one already seen ``current`` or
+    already pushed leaves what is recorded."""
     plan = _packaged_helper(node)
-    if not isinstance(plan, str):
-        _restaged.add(plan[2])
+    if isinstance(plan, str):
+        return
+    key = plan[2]
+    first = key not in _restaged and key not in _current_for
+    _restaged.add(key)
+    if first:
         _pending(node)
 
 
-def update_helper(node: Any, *, bundle_pushed: bool = False) -> dict[str, Any]:
+def update_helper(node: Any) -> dict[str, Any]:
     """Bring a peer's running helper to the one this control plane ships (#302).
 
     One model: "out of date" is the *running* helper's digest (each unit's own
@@ -285,13 +301,17 @@ def update_helper(node: Any, *, bundle_pushed: bool = False) -> dict[str, Any]:
     with the agent's reason, never pushed again. Only a RUNNING actions unit is
     asked; a stopped or absent helper is a finding (#303), never an
     auto-install. Nothing is sent for a release without a signature for the
-    node's target. Never raises for an expected failure.
+    node's target. The control node is never a target: its helper moves with
+    the package (``spark-pulse install-helper`` is the route), so it reads
+    ``not applicable``. Never raises for an expected failure.
     """
     from spark_pulse import tools
     from spark_pulse.agent import bundle as agent_bundle
     from spark_pulse.agent import helper_pb2
     from spark_pulse.agent.errors import NodeUnreachable
 
+    if node.is_control_plane:
+        return {"node_id": node.id, "state": "not applicable", "pushed": False}
     plan = _packaged_helper(node)
     if isinstance(plan, str):
         return _helper_unavailable(node, plan)
@@ -301,6 +321,7 @@ def update_helper(node: Any, *, bundle_pushed: bool = False) -> dict[str, Any]:
     verdict = _units_verdict(node, packaged)
     if verdict == "current":
         _forget(key)
+        _current_for.add(key)
         _helper_state[node.id] = "current"
         return {"node_id": node.id, "state": "current", "pushed": False}
     if verdict is not None:
@@ -313,9 +334,7 @@ def update_helper(node: Any, *, bundle_pushed: bool = False) -> dict[str, Any]:
     if key in _helper_final:
         return _helper_unavailable(node, _helper_final[key])
 
-    pushed_now = bundle_pushed
-    if bundle_pushed:
-        _restaged.add(key)
+    pushed_now = False
     if _staged_digest(node) != packaged:
         reason = _stage_reason(node)
         if "being checked" in reason:
@@ -368,14 +387,32 @@ def update_helper(node: Any, *, bundle_pushed: bool = False) -> dict[str, Any]:
     return {"node_id": node.id, "state": "pending", "pushed": True}
 
 
+def _wait_for_agent(node: Any, agent_digest: str) -> bool:
+    """Wait, bounded, for ``node``'s agent to report the pushed build."""
+    deadline = time.monotonic() + RECONNECT_WAIT_SECONDS
+    while True:
+        facts = _facts(node)
+        if facts is not None and getattr(facts, "binary_sha256", "") == agent_digest:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(1.0)
+
+
 def helper_after_update(node: Any, report: dict[str, Any]) -> str | None:
-    """The helper's state after ``POST /api/nodes/{id}/update``, on demand: the
-    bundle just pushed carries the helper (``pending``), otherwise the helper is
-    looked at now. ``None`` when it could not be asked."""
+    """The helper's state after ``POST /api/nodes/{id}/update``, which runs the
+    helper pass itself whatever ``agent_auto_update`` says: after a bundle push
+    it waits (bounded) for the agent to come back, then reads the helper and
+    returns the real verdict; a node that did not come back keeps what was
+    recorded. ``None`` when it could not be asked."""
+    if node.is_control_plane:
+        return None
     try:
         if report.get("updated"):
             note_bundle_pushed(node)
-            return helper_update_state(node.id)
+            plan = _packaged_helper(node)
+            if not isinstance(plan, str) and not _wait_for_agent(node, plan[2][2]):
+                return helper_update_state(node.id)
         return str(update_helper(node)["state"])
     except Exception as exc:
         logger.warning("helper state of %s could not be read: %s", node.id, exc)

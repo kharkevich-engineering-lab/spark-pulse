@@ -24,6 +24,7 @@ REASONS = {
     "malformed_cert": "the certificate is malformed",
     "untrusted_root": "the certificate is not signed by a trusted root",
     "unsupported_scope": "the certificate is not scoped to helper releases",
+    "invalid_ratchet": "the certificate raises the minimum serial above its own serial",
     "revoked": "the certificate's serial is below the minimum accepted serial",
     "malformed_signature": "the bundle signature is malformed",
     "bad_signature": "the bundle signature does not match this target, version, protocol and binary",
@@ -186,6 +187,8 @@ def verify_bundle(
     serial, public_key, scope, _issued, ratchet = parsed
     if not any(_check(root, encoded, root_sig) for root in roots):
         raise Refusal("untrusted_root")
+    if ratchet > serial:
+        raise Refusal("invalid_ratchet")
     if scope != SCOPE:
         raise Refusal("unsupported_scope")
     if serial < min_serial:

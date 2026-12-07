@@ -271,6 +271,7 @@ class TestHelperUpdate:
             au._reported_unavailable,
             au._restaged,
             au._helper_final,
+            au._current_for,
         ):
             table.clear()
         calls = {"invoked": [], "pushed": []}
@@ -442,10 +443,36 @@ class TestHelperUpdate:
     ):
         au, calls, state = helper
         patch(monkeypatch)
-        self.attach(running, state)
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
         monkeypatch.setattr(au, "update_node", lambda node: {"updated": True})
+        monkeypatch.setattr(au, "_wait_for_agent", lambda node, digest: True)
         body = (await client.post(f"/api/nodes/{PEER_ID}/update")).json()
+        # The helper pass ran itself and returned its real verdict.
         assert body["helper_update"] == "pending"
+        assert calls["invoked"] == [PEER_ID]
+
+    async def test_a_node_that_does_not_come_back_keeps_its_recorded_state(
+        self, client, running, helper, monkeypatch
+    ):
+        au, calls, state = helper
+        patch(monkeypatch)
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        au._helper_state[PEER_ID] = "current"
+        au._current_for.add(au._packaged_helper(self.node())[2])
+        monkeypatch.setattr(au, "update_node", lambda node: {"updated": True})
+        monkeypatch.setattr(au, "_wait_for_agent", lambda node, digest: False)
+        body = (await client.post(f"/api/nodes/{PEER_ID}/update")).json()
+        assert body["helper_update"] == "current" and calls["invoked"] == []
+
+    async def test_the_update_route_runs_the_helper_pass_without_a_push(
+        self, client, running, helper, monkeypatch
+    ):
+        au, calls, state = helper
+        patch(monkeypatch)
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        monkeypatch.setattr(au, "update_node", lambda node: {"updated": False})
+        body = (await client.post(f"/api/nodes/{PEER_ID}/update")).json()
+        assert body["helper_update"] == "pending" and calls["invoked"] == [PEER_ID]
 
     async def test_a_new_packaged_digest_may_be_pushed_again(self, running, helper):
         au, calls, state = helper

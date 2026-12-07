@@ -435,6 +435,7 @@ def test_a_signed_helper_brings_its_signature_and_certificate(fake_binaries):
     (fake_binaries / base).write_bytes(b"helper-arm")
     (fake_binaries / f"{base}.sig").write_bytes(b"S" * 64)
     (fake_binaries / f"{base}.cert").write_bytes(b"C" * 100)
+    (fake_binaries / f"{base}.version").write_text("1.2.3")
     bundle = build_bundle(target="aarch64-unknown-linux-musl")
     assert names(bundle) == [
         "BUNDLE.json",
@@ -517,3 +518,47 @@ def test_without_roots_nothing_is_verified_at_build(fake_binaries):
     base.write_bytes(b"a rebuilt helper")
     bundle = build_bundle(target="aarch64-unknown-linux-musl", roots=[])
     assert manifest(bundle)["helper_signed"] is True
+
+
+def test_a_signed_helper_without_a_version_is_a_build_error_even_with_no_roots(
+    fake_binaries,
+):
+    from spark_pulse.agent.bundle import HelperSignatureError
+
+    base = "spark-pulse-helper-aarch64-unknown-linux-gnu"
+    (fake_binaries / base).write_bytes(b"helper-arm")
+    (fake_binaries / f"{base}.sig").write_bytes(b"S" * 64)
+    (fake_binaries / f"{base}.cert").write_bytes(b"C" * 100)
+    with pytest.raises(HelperSignatureError, match="no recorded version"):
+        build_bundle(target="aarch64-unknown-linux-musl", roots=[])
+
+
+def test_a_malformed_roots_file_fails_instead_of_reading_as_no_roots(
+    tmp_path, monkeypatch
+):
+    import spark_pulse.agent.bundle as b
+    from spark_pulse.agent.bundle import HelperSignatureError
+
+    (tmp_path / "pyproject.toml").write_text("")
+    (tmp_path / "helper" / "trust").mkdir(parents=True)
+    (tmp_path / "helper" / "trust" / "roots.pub").write_text("not hex\n")
+    pkg = tmp_path / "spark_pulse" / "agent"
+    pkg.mkdir(parents=True)
+    monkeypatch.setattr(b, "__file__", str(pkg / "bundle.py"))
+    with pytest.raises(HelperSignatureError, match="malformed"):
+        b._trust_roots()
+    # An installed package (no pyproject beside it) never reads the directory.
+    (tmp_path / "pyproject.toml").unlink()
+    assert b._trust_roots() == []
+
+
+def test_the_release_guard_checks_every_signed_helper(fake_binaries):
+    from spark_pulse.agent.bundle import HelperSignatureError, verify_packaged_helpers
+
+    base, roots = _signed_helper(fake_binaries, b"helper-arm")
+    assert verify_packaged_helpers(roots) == [base.name]
+    with pytest.raises(HelperSignatureError):
+        verify_packaged_helpers([b"\x01" * 32])
+    (fake_binaries / f"{base.name}.cert").unlink()
+    with pytest.raises(HelperSignatureError, match="only one"):
+        verify_packaged_helpers(roots)

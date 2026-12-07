@@ -722,10 +722,25 @@ pub fn stage_state(stage: &Path, exe: &Path) -> (String, bool, String) {
 }
 
 fn bundle_has_signed_helper(exe: &Path) -> bool {
-    exe.parent().is_some_and(|dir| {
-        dir.join(format!("{HELPER_NAME}.sig")).is_file()
-            && dir.join(format!("{HELPER_NAME}.cert")).is_file()
-    })
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    // The bundle layout (`bin/spark-pulse-helper` beside the agent) and the
+    // wheel's, which the control node's own agent runs from
+    // (`spark-pulse-agent-<arch>-unknown-linux-musl` beside
+    // `spark-pulse-helper-<arch>-unknown-linux-gnu`).
+    let mut bases = vec![HELPER_NAME.to_string()];
+    if let Some(arch) = exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix("spark-pulse-agent-"))
+        .and_then(|n| n.strip_suffix("-unknown-linux-musl"))
+    {
+        bases.push(format!("{HELPER_NAME}-{arch}-unknown-linux-gnu"));
+    }
+    bases
+        .iter()
+        .any(|b| dir.join(format!("{b}.sig")).is_file() && dir.join(format!("{b}.cert")).is_file())
 }
 
 /// The file name the helper has in a bundle's `bin/`.

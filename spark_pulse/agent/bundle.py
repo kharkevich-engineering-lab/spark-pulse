@@ -69,6 +69,7 @@ __all__ = [
     "helper_target_for_agent_target",
     "helper_binary",
     "HelperSignatureError",
+    "verify_packaged_helpers",
     "helper_signatures",
     "helper_digests",
     "is_helper_current",
@@ -150,17 +151,62 @@ class HelperSignatureError(RuntimeError):
     have a node refuse the update at the other end; the build fails instead."""
 
 
+def verify_packaged_helpers(roots: list[bytes] | None = None) -> list[str]:
+    """Verify every signed helper in the packaged binary directory: the guard the
+    release runs before the wheel is built (``scripts/release.sh``). Returns the
+    names checked; raises :class:`HelperSignatureError` on a mismatch, on a
+    signature without its certificate (or the reverse), and on a malformed
+    roots file. With no roots to check against, only the structure is."""
+    found = []
+    trust_roots = _trust_roots() if roots is None else roots
+    directory = binary_dir()
+    if not directory.is_dir():
+        return found
+    for binary in sorted(directory.glob("spark-pulse-helper-*")):
+        if binary.suffix in HELPER_SIDECARS or not binary.is_file():
+            continue
+        sig, cert = Path(f"{binary}.sig"), Path(f"{binary}.cert")
+        if sig.is_file() != cert.is_file():
+            raise HelperSignatureError(
+                f"{binary.name} has only one of its .sig and .cert"
+            )
+        if not sig.is_file():
+            continue
+        triple = binary.name.removeprefix("spark-pulse-helper-")
+        agent_target = f"{triple.split('-')[0]}-unknown-linux-musl"
+        _verify_helper_signature(
+            agent_target,
+            binary.read_bytes(),
+            binary,
+            (sig.read_bytes(), cert.read_bytes()),
+            trust_roots,
+        )
+        found.append(binary.name)
+    return found
+
+
 def _trust_roots() -> list[bytes]:
-    """The roots of a source checkout (``helper/trust/roots.pub``), or none: an
-    installed package has no roots file, and until the key ceremony (#297) a
-    checkout has none either."""
+    """The roots of a source checkout (``helper/trust/roots.pub``), or none.
+
+    Only a checkout is looked in (the directory above the package holds
+    ``pyproject.toml``): from an installed package that directory is
+    ``site-packages``, which this must never read. Until the key ceremony
+    (#297) a checkout has no roots file either. A file that is there and
+    malformed fails the build rather than being read as "no roots"."""
     from spark_pulse.agent import helper_trust
 
-    path = Path(__file__).resolve().parents[2] / "helper" / "trust" / "roots.pub"
+    checkout = Path(__file__).resolve().parents[2]
+    if not (checkout / "pyproject.toml").is_file():
+        return []
+    path = checkout / "helper" / "trust" / "roots.pub"
     try:
-        return helper_trust.parse_roots(path.read_text())
+        text = path.read_text()
     except OSError:
         return []
+    try:
+        return helper_trust.parse_roots(text)
+    except ValueError as exc:
+        raise HelperSignatureError(f"{path} is malformed: {exc}") from None
 
 
 def _verify_helper_signature(
@@ -175,13 +221,16 @@ def _verify_helper_signature(
     helper still refuses what it cannot verify on the node)."""
     from spark_pulse.agent import helper_trust
 
-    if not roots:
-        return
+    # A signed helper must say which version it is, roots or no roots: the
+    # signature covers it, and the node cannot verify without it.
     version = helper_version_of(source)
     if not version:
         raise HelperSignatureError(
-            f"{source.name} has a signature but no recorded version to verify it for"
+            f"{source.name} has a signature but no recorded version "
+            f"({source.name}.version) to verify it for"
         )
+    if not roots:
+        return
     try:
         helper_trust.verify_bundle(
             roots,

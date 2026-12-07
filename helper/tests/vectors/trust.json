@@ -247,6 +247,21 @@
       "expect": "untrusted_root"
     },
     {
+      "name": "ratchet-above-serial",
+      "roots": [
+        "ef5649df7402a13ece0fe4c66a874ad671ea1ae3bc0e352e9c96009c14a5b863",
+        "1e8706cd3c627fcca3d48662a0819af70b9ede919c26c4e63256201b67566a87"
+      ],
+      "min_serial": 1,
+      "target": "aarch64-unknown-linux-gnu",
+      "version": "1.2.3",
+      "protocol": 1,
+      "binary_sha256": "7bbf69d9a6882f0f8066163ee8ce0083e75ee6f9cb4973fec72b107260eae24d",
+      "sig": "c0f8dd576f23ffee63aad0f7aa44f4c64b1b7e81b07a04fca610f1e42b43d10280868325bc7fac39a2087c6cb07bb0fd81aa694b53f158485dbf8de87e24fa06",
+      "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000000000005c50b5bd2beb5b0c3f85f4d5c5861a8e9b3013622c390d3435354dae7600d0cc40000000e68656c7065722d72656c65617365000000006b49d200000000000000000633fa8e721f4cf80140ee3f671c2a818d7fc2e46953f7a35460aa6b11bd87967bf9c590afcaef9f106c7a942d1bf849a9eb1384b1320e7323f3910e0a20acdc04",
+      "expect": "invalid_ratchet"
+    },
+    {
       "name": "truncated-certificate",
       "roots": [
         "ef5649df7402a13ece0fe4c66a874ad671ea1ae3bc0e352e9c96009c14a5b863",

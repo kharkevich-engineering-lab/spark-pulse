@@ -69,6 +69,7 @@ pub enum Reason {
     MalformedCert,
     UntrustedRoot,
     UnsupportedScope,
+    InvalidRatchet,
     Revoked,
     MalformedSignature,
     BadSignature,
@@ -82,6 +83,7 @@ impl Reason {
             Reason::MalformedCert => "malformed_cert",
             Reason::UntrustedRoot => "untrusted_root",
             Reason::UnsupportedScope => "unsupported_scope",
+            Reason::InvalidRatchet => "invalid_ratchet",
             Reason::Revoked => "revoked",
             Reason::MalformedSignature => "malformed_signature",
             Reason::BadSignature => "bad_signature",
@@ -94,6 +96,9 @@ impl Reason {
             Reason::MalformedCert => "the certificate is malformed",
             Reason::UntrustedRoot => "the certificate is not signed by a trusted root",
             Reason::UnsupportedScope => "the certificate is not scoped to helper releases",
+            Reason::InvalidRatchet => {
+                "the certificate raises the minimum serial above its own serial"
+            }
             Reason::Revoked => "the certificate's serial is below the minimum accepted serial",
             Reason::MalformedSignature => "the bundle signature is malformed",
             Reason::BadSignature => {
@@ -232,6 +237,10 @@ pub fn verify_bundle(
     let parsed = Certificate::decode(encoded).ok_or(refuse(Reason::MalformedCert))?;
     if !roots.iter().any(|root| verify(root, encoded, root_sig)) {
         return Err(refuse(Reason::UntrustedRoot));
+    }
+    // An authentic certificate that would lock out its own release.
+    if parsed.min_serial_ratchet > parsed.serial {
+        return Err(refuse(Reason::InvalidRatchet));
     }
     if parsed.scope != SCOPE {
         return Err(refuse(Reason::UnsupportedScope));

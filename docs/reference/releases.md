@@ -40,3 +40,11 @@ when both helper units run the shipped build. If a release changes the helper
 protocol, the old helper cannot be updated in place: the node reads
 `unavailable: needs a reinstall (protocol N→M)` and stays that way until
 `spark-pulse install-helper --force` is run on it (root, over SSH or sudo).
+
+The control node's helper is never updated this way: it moves with the package,
+and `spark-pulse install-helper` is the route. `POST /api/nodes/{id}/update`
+runs the helper pass for a peer itself, whatever `agent_auto_update` says: it
+waits (bounded) for the agent to come back on the pushed bundle, then returns
+the helper's real verdict. The release script verifies every signed helper in
+the wheel against `helper/trust/roots.pub` before building it, and a signed
+helper with no recorded version fails the build.
