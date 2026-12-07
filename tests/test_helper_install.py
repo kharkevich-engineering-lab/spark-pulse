@@ -174,7 +174,10 @@ async def test_an_unrecorded_installed_version_proceeds_and_says_so(
     report = await install(agent_server, agent_fleet, node, agent_bundle)
 
     assert report.helper["status"] == "installed"
-    assert "downgrade check skipped: no recorded version" in "\n".join(report.steps)
+    assert any(
+        "downgrade check skipped: no recorded version" in c.detail
+        for c in report.concessions
+    )
 
 
 async def test_the_helper_install_never_raises_on_a_transport_error(
@@ -311,16 +314,78 @@ async def test_a_writable_helper_path_fails_the_post_check_not_the_onboarding(
     assert "force_helper" not in hint
 
 
-async def test_a_replaceable_parent_directory_fails_the_check(
+async def test_a_replaceable_parent_directory_writes_nothing(
     agent_server, agent_fleet, agent_bundle, tmp_path, helper_build
 ):
     node = sudoer(tmp_path)
+    await install(agent_server, agent_fleet, node, agent_bundle)  # a running helper
+    toml = node.read("/etc/spark-pulse/helper.toml")
+    helper_build.write_bytes(BINARY + b" v2")
     node.owners["/usr/local/lib"] = USER  # the agent user owns a parent
+    mark = len(node.commands)
     report = await install(agent_server, agent_fleet, node, agent_bundle)
 
     assert report.helper["status"] == "failed"
     assert "/usr/local/lib" in report.helper["reason"]
-    assert not any("enable --now" in e["command"] for e in node.commands)
+    assert "nothing was written" in report.helper["reason"]
+    later = [e["command"] for e in node.commands[mark:]]
+    writes = [
+        c
+        for c in later
+        if ("helper" in c or "mktemp" in c)
+        and not c.startswith(("stat", "cat", "readlink", "systemctl is-", "rm -f"))
+    ]
+    assert writes == [], writes
+    assert node.read("/etc/spark-pulse/helper.toml") == toml
+    assert node.units["spark-pulse-helper.socket"].active  # left running
+
+
+async def test_a_failed_post_check_restores_the_previous_link_then_stops(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build
+):
+    node = sudoer(tmp_path)
+    await install(agent_server, agent_fleet, node, agent_bundle)
+    before = node.path(bootstrap.HELPER_BINARY, USER).readlink().name
+    helper_build.write_bytes(BINARY + b" v2")
+    node.owners["/etc/spark-pulse/helper.toml"] = USER  # a file, not a parent
+    mark = len(node.commands)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+
+    assert report.helper["status"] == "failed"
+    assert "link restored" in report.helper["reason"]
+    assert node.path(bootstrap.HELPER_BINARY, USER).readlink().name == before
+    later = [e["command"] for e in node.commands[mark:]]
+    restore = next(i for i, c in enumerate(later) if "ln -sfn spark-pulse-helper-" in c)
+    stop = next(i for i, c in enumerate(later) if "disable --now" in c)
+    assert restore < stop
+
+
+async def test_an_operator_owned_state_directory_is_repaired_and_passes(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build
+):
+    node = sudoer(tmp_path)
+    await install(agent_server, agent_fleet, node, agent_bundle)
+    node.owners["/var/lib/spark-pulse"] = USER
+    node.path("/var/lib/spark-pulse", USER).chmod(0o775)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+
+    assert report.helper["status"] == "installed", report.helper
+    assert "/var/lib/spark-pulse" not in node.owners
+    assert node.path("/var/lib/spark-pulse", USER).stat().st_mode & 0o777 == 0o755
+
+
+async def test_a_skipped_downgrade_check_is_a_concession(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build
+):
+    node = sudoer(tmp_path)
+    await install(agent_server, agent_fleet, node, agent_bundle)
+    node.path("/etc/spark-pulse/helper.version", USER).unlink()
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+
+    assert any(
+        c.capability == "helper" and "no recorded version" in c.detail
+        for c in report.concessions
+    )
 
 
 async def test_a_changed_agent_uid_restarts_the_units(
@@ -595,10 +660,9 @@ def test_the_shipped_version_is_read_from_the_file_beside_the_build(tmp_path):
 def test_every_distinct_command_shape_is_checked_up_front():
     shapes = [c for c in plan_for().root_commands()]
     assert any(c.startswith("install -d") for c in shapes)  # a directory install
+    assert not any(c.startswith("mkdir") for c in shapes)  # the state dir is root's
     assert any(c.startswith("install -m") for c in shapes)  # a file install
-    assert any(
-        c.startswith(("mktemp", "sha256sum", "ln", "mkdir", "rm")) for c in shapes
-    )
+    assert any(c.startswith(("mktemp", "sha256sum", "ln", "rm")) for c in shapes)
     assert len(shapes) == len(set(shapes))
     verbs = {c.split()[1] for c in shapes if c.startswith("systemctl")}
     assert {"daemon-reload", "enable", "try-restart", "disable"} <= verbs
@@ -649,3 +713,30 @@ def test_stage_securely_makes_a_fresh_private_directory_with_every_file():
         )
     finally:
         shutil.rmtree(stage)
+
+
+def test_the_apply_command_quotes_the_executable(monkeypatch):
+    monkeypatch.setattr(
+        helper_install.shutil, "which", lambda _n: "/opt/my env/bin/spark-pulse"
+    )
+    command = helper_install.apply_command("alex")
+    assert "'/opt/my env/bin/spark-pulse' install-helper --apply" in command
+
+
+def test_the_control_agents_user_comes_from_its_unit():
+    from unittest.mock import Mock
+
+    ran = Mock(return_value=Mock(returncode=0, stdout="spark\n"))
+    assert helper_install.control_agent_user(ran) == "spark"
+    assert ran.call_args.kwargs["timeout"] == helper_install.LOCAL_TIMEOUT
+
+
+def test_the_directories_checked_before_writing():
+    paths = plan_for().preflight_paths()
+    assert "/etc/systemd/system" in paths and "/usr/local/lib" in paths
+    assert "/usr/local/lib/spark-pulse" not in paths  # repaired by install -d
+    assert "/var/lib/spark-pulse" not in paths
+    assert helper_install.unsafe_before_writing(
+        plan_for(), {"/usr/local": (0o777, 0, 0)}
+    )
+    assert not helper_install.unsafe_before_writing(plan_for(), {})  # all missing

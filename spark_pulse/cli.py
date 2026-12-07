@@ -169,7 +169,7 @@ def install(host, port, service_user, use_user, no_start):
 @click.option(
     "--agent-user",
     default=None,
-    help="The account this machine's agent runs as (default: you, or SUDO_USER)",
+    help="The account this machine's agent runs as (default: read from its service)",
 )
 @click.option(
     "--binary",
@@ -196,9 +196,19 @@ def install_helper(apply_, force, agent_user, binary):
     from spark_pulse.agent.bootstrap import HelperUnitError
     from spark_pulse.agent.bundle import helper_binary, target_for_machine
 
+    detected = helper_install.control_agent_user()
     name = (
-        agent_user or os.environ.get("SUDO_USER") or pwd.getpwuid(os.getuid()).pw_name
+        agent_user
+        or detected
+        or os.environ.get("SUDO_USER")
+        or pwd.getpwuid(os.getuid()).pw_name
     )
+    if detected and name != detected:
+        click.echo(
+            f"Warning: this machine's agent runs as {detected!r}, not {name!r}; "
+            "the helper answers exactly one agent uid.",
+            err=True,
+        )
     try:
         account = pwd.getpwnam(name)
     except KeyError:

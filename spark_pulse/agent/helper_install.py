@@ -45,7 +45,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 from spark_pulse.agent import bootstrap
@@ -214,7 +214,8 @@ class HelperPlan:
             )
         steps += [
             Step(
-                "create the state directory", ("mkdir", "-p", "-m", "0755", STATE_DIR)
+                "create the root-owned state directory",
+                ("install", "-d", "-m", "0755", *root, STATE_DIR),
             ),
             Step(
                 "create the agent's staging directory",
@@ -249,7 +250,10 @@ class HelperPlan:
         ]
 
     def after_check(
-        self, stats: "Stats", agent_gids: frozenset[int] = frozenset()
+        self,
+        stats: "Stats",
+        agent_gids: frozenset[int] = frozenset(),
+        previous_link: str = "",
     ) -> "tuple[list[Step], HelperUnsafe | None]":
         """The one place that decides what follows the safety check, for both
         executors: ``(activate_steps, None)`` when it passes, else
@@ -257,9 +261,26 @@ class HelperPlan:
         failed deactivation is best effort) and raises the error if any."""
         problems = unsafe_paths(self, stats, agent_gids)
         if problems:
-            return self.deactivate_steps(), HelperUnsafe(
+            # Put the link back on the binary that was running before this
+            # install, then stop: never leave the new, unchecked one reachable.
+            restore = (
+                [
+                    Step(
+                        "restore the previous helper binary",
+                        ("ln", "-sfn", previous_link, bootstrap.HELPER_BINARY),
+                    )
+                ]
+                if previous_link
+                else []
+            )
+            return [*restore, *self.deactivate_steps()], HelperUnsafe(
                 "; ".join(problems[:3])
                 + "; the files were left in place, with the helper disabled"
+                + (
+                    f" and the link restored to {previous_link}"
+                    if previous_link
+                    else ""
+                )
             )
         return self.activate_steps(), None
 
@@ -339,6 +360,26 @@ class HelperPlan:
 
     def stat_targets(self) -> list[str]:
         return [*self.checked_paths(), STAGE_DIR]
+
+    def preflight_paths(self) -> list[str]:
+        """The directories the install writes into that it does *not* itself
+        create or repair as root, and every ancestor of the ones it does: the
+        unit directory and its parents, and the parents of the binary, config
+        and state directories (``install -d -o root`` fixes those three, not
+        what they hang from). Checked before anything is written."""
+        found: dict[str, None] = {}
+        own = [
+            str(PurePosixPath(bootstrap.HELPER_BINARY).parent),
+            str(PurePosixPath(CONFIG_PATH).parent),
+            STATE_DIR,
+        ]
+        for start in own:
+            for parent in PurePosixPath(start).parents:
+                found[str(parent)] = None
+        found[UNIT_DIR] = None
+        for parent in PurePosixPath(UNIT_DIR).parents:
+            found[str(parent)] = None
+        return list(found)
 
 
 def plan_install(
@@ -456,6 +497,32 @@ def unsafe_paths(
     return problems
 
 
+def unsafe_before_writing(
+    plan: HelperPlan, stats: Stats, agent_gids: frozenset[int] = frozenset()
+) -> list[str]:
+    """Reasons to write *nothing*: a directory the install writes into, or one
+    of their ancestors, that the agent user could replace. Pure. A path that does
+    not exist yet is skipped (the install creates it as root); one that exists
+    and is not root's, other-writable, or group-writable by a group the agent
+    user is in, is a problem."""
+    problems: list[str] = []
+    for path in plan.preflight_paths():
+        got = stats.get(path)
+        if got is None:
+            continue
+        mode, uid, gid = got
+        if uid != 0:
+            problems.append(f"{path} is owned by uid {uid}, not root")
+        elif mode & 0o002:
+            problems.append(f"{path} is other-writable (mode {mode:o})")
+        elif mode & 0o020 and gid in agent_gids:
+            problems.append(
+                f"{path} is writable by group {gid}, which {plan.user} is in "
+                f"(mode {mode:o})"
+            )
+    return problems
+
+
 def assess(plan: HelperPlan, facts: Facts, *, force: bool = False) -> Decision:
     """The one decision both executors make.
 
@@ -551,13 +618,15 @@ async def _read(session: Any, path: str) -> str | None:
     return got.stdout if got.ok else None
 
 
-async def _stats(session: Any, plan: HelperPlan) -> Stats:
+async def _stats(
+    session: Any, plan: HelperPlan, targets: list[str] | None = None
+) -> Stats:
+    targets = plan.stat_targets() if targets is None else targets
     seen = await session.run(
-        f"stat -L -c {STAT_FORMAT} -- "
-        + " ".join(shlex.quote(p) for p in plan.stat_targets())
+        f"stat -L -c {STAT_FORMAT} -- " + " ".join(shlex.quote(p) for p in targets)
     )
     parsed = _parse_stat(seen.stdout)
-    return {p: parsed.get(p) for p in plan.stat_targets()}
+    return {p: parsed.get(p) for p in targets}
 
 
 async def _gather(session: Any, plan: HelperPlan) -> Facts:
@@ -628,6 +697,19 @@ async def install_over_session(
             result.update(status="unchanged", reason="already installed and healthy")
             return result
 
+        before = unsafe_before_writing(
+            plan,
+            await _stats(session, plan, plan.preflight_paths()),
+            facts.agent_gids,
+        )
+        if before:
+            result.update(
+                status="failed",
+                reason="nothing was written, and a running helper was left as it "
+                "was: " + "; ".join(before[:3]),
+            )
+            return result
+
         async def root(step: Step) -> Any:
             done = await runner.run(step.command, why=step.why, timeout=120)
             if not done.ok:
@@ -675,7 +757,9 @@ async def install_over_session(
         for step in plan.install_steps(root_stage):
             await root(step)
 
-        steps, unsafe = plan.after_check(await _stats(session, plan), facts.agent_gids)
+        steps, unsafe = plan.after_check(
+            await _stats(session, plan), facts.agent_gids, facts.link
+        )
         if unsafe is not None:
             for step in steps:
                 try:
@@ -831,11 +915,44 @@ def assess_locally(
     return assess(plan, gather_locally(plan, run), force=force)
 
 
+def control_agent_user(run: Callable[..., Any] | None = None) -> str:
+    """The account the control node's agent runs as: the system unit's
+    ``User=`` (``systemctl show``), else the invoking account when the user
+    unit is installed, else ``""`` (unknown). Every subprocess has a timeout."""
+    run = run or subprocess.run
+    try:
+        shown = run(
+            ["systemctl", "show", "spark-pulse.service", "-p", "User", "--value"],
+            capture_output=True,
+            text=True,
+            timeout=LOCAL_TIMEOUT,
+        )
+        name = (shown.stdout or "").strip() if shown.returncode == 0 else ""
+        if name:
+            return name
+    except (OSError, subprocess.SubprocessError):
+        pass
+    import pwd
+
+    try:
+        invoker = os.environ.get("SUDO_USER") or pwd.getpwuid(os.getuid()).pw_name
+        home = pwd.getpwnam(invoker).pw_dir
+    except KeyError:
+        return ""
+    unit = Path(home) / ".config" / "systemd" / "user" / "spark-pulse.service"
+    return invoker if unit.exists() else ""
+
+
 def apply_command(user: str, *, force: bool = False, binary: str | None = None) -> str:
     """The one command to run as root, spelled so it works under ``sudo`` (the
     absolute path of the executable, since a virtualenv is not on root's PATH)."""
-    exe = shutil.which("spark-pulse") or shlex.join(
-        [sys.executable, "-c", "from spark_pulse.cli import main; main()"]
+    found = shutil.which("spark-pulse")
+    exe = (
+        shlex.quote(found)
+        if found
+        else shlex.join(
+            [sys.executable, "-c", "from spark_pulse.cli import main; main()"]
+        )
     )
     parts = [exe, "install-helper", "--apply", "--agent-user", shlex.quote(user)]
     if force:
@@ -878,6 +995,17 @@ def apply_locally(
         )
         return str(getattr(done, "stdout", "") or "") if capture else ""
 
+    before = unsafe_before_writing(
+        plan,
+        {p: _stat_local(p) for p in plan.preflight_paths()},
+        facts.agent_gids,
+    )
+    if before:
+        raise HelperUnsafe(
+            "nothing was written, and a running helper was left as it was: "
+            + "; ".join(before[:3])
+        )
+
     stage = stage_securely(plan)
     root_stage = ""
     try:
@@ -905,7 +1033,9 @@ def apply_locally(
         for step in plan.install_steps(root_stage):
             sudo(step.argv)
         steps, unsafe = plan.after_check(
-            {p: _stat_local(p) for p in plan.stat_targets()}, facts.agent_gids
+            {p: _stat_local(p) for p in plan.stat_targets()},
+            facts.agent_gids,
+            facts.link,
         )
         if unsafe is not None:
             for step in steps:

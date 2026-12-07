@@ -682,6 +682,7 @@ class TestInstallHelper:
         state = {
             "link": "",
             "recorded": "",
+            "unit_user": "",
             "swap": False,
             "calls": [],
             "healthy": False,
@@ -725,7 +726,9 @@ class TestInstallHelper:
                 str(binary),
                 bootstrap.HELPER_BINARY,
             ), "a helper binary was executed"
-            if argv[0] == "systemctl":
+            if argv[:2] == ["systemctl", "show"]:
+                out = state["unit_user"]
+            elif argv[0] == "systemctl":
                 out = ("enabled" if argv[1] == "is-enabled" else "active") + "\n"
             elif argv[0] == "sudo" and argv[1] == "mktemp":
                 out = "/var/lib/spark-pulse-stage.t00001\n"
@@ -845,6 +848,27 @@ class TestInstallHelper:
         assert "not the file the control plane sent" in result.stderr
         assert not any(c[:2] == ["systemctl", "enable"] for c in self.sudo_calls(env))
 
+    def test_the_default_agent_user_is_the_one_the_unit_runs_as(self, runner, env):
+        import pwd
+
+        other = next(a.pw_name for a in pwd.getpwall() if a.pw_uid != 0)
+        env.state["unit_user"] = f"{other}\n"
+        result = runner.invoke(main, ["install-helper", "--binary", str(env.binary)])
+        assert result.exit_code == 0, result.output
+        assert f"--agent-user {other}" in result.output
+        assert "Warning" not in result.stderr
+
+    def test_a_different_account_than_the_units_warns(self, runner, env):
+        import pwd
+
+        other = next(a.pw_name for a in pwd.getpwall() if a.pw_name not in ("root", ""))
+        env.state["unit_user"] = "root\n"
+        result = runner.invoke(
+            main,
+            ["install-helper", "--agent-user", other, "--binary", str(env.binary)],
+        )
+        assert "agent runs as 'root'" in result.stderr
+
     def test_an_unrecorded_installed_version_is_unknown_and_says_so(self, runner, env):
         env.state["link"] = "old"  # installed, but no helper.version on record
         result = self.invoke(runner, env, "--apply")
@@ -883,8 +907,17 @@ class TestInstallHelper:
         # The private staging directory, binary included, is gone afterwards.
         assert not any(os.path.exists(s) for s in sources)
 
-    def test_an_unsafe_path_deactivates_like_a_peer_does(self, runner, env):
+    def test_an_unsafe_parent_writes_nothing(self, runner, env):
         env.state["unsafe"] = "/usr/local/lib"
+        result = self.invoke(runner, env, "--apply")
+        assert result.exit_code == 1
+        assert "nothing was written" in result.stderr
+        assert self.sudo_calls(env) == []
+
+    def test_an_unsafe_path_deactivates_like_a_peer_does(self, runner, env):
+        from spark_pulse.agent import helper_install
+
+        env.state["unsafe"] = helper_install.CONFIG_PATH
         result = self.invoke(runner, env, "--apply")
         assert result.exit_code == 1
         assert "other-writable" in result.stderr

@@ -1223,6 +1223,8 @@ class SimulatedSession:
                 made.chmod(mode)
                 if owner and owner != "root":
                     node.owners[expanded] = owner
+                elif owner == "root":  # install -d -o root repairs a handed-over one
+                    node.owners.pop(expanded, None)
             return RunResult(0, "", "")
         if len(positional) != 2:
             return RunResult(1, "", "install: unsupported invocation")

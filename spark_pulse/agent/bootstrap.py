@@ -1127,8 +1127,13 @@ async def _install_helper(
             cost + (force_hint if outcome.get("refused") == "downgrade" else ""),
         )
     else:
-        suffix = f" ({outcome['note']})" if outcome.get("note") else ""
-        report.note(f"helper: {outcome['status']} ({plan.sha12}){suffix}")
+        report.note(f"helper: {outcome['status']} ({plan.sha12})")
+        if outcome.get("note"):
+            report.concede(
+                "helper",
+                f"helper: {outcome['note']}",
+                "an older helper would not be refused over a newer one here",
+            )
 
 
 def _choose_scope(caps: NodeCapabilities, requested: str) -> tuple[str, str]:
