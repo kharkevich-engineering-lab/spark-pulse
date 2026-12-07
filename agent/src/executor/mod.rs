@@ -298,7 +298,7 @@ impl Executor {
 
     /// Whether a command epoch is older than the one on record. Epoch 0 is
     /// "no epoch", which only a node that has seen none accepts.
-    fn is_stale(&self, epoch: u64) -> bool {
+    pub fn is_stale(&self, epoch: u64) -> bool {
         epoch < self.epoch()
     }
 

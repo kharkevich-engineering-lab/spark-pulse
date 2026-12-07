@@ -132,6 +132,9 @@ message Heartbeat {
 
 message Cancel {
   string command_id = 1;
+  // The controller's epoch, fenced like a command's: a cancel from a superseded
+  // control plane is ignored.
+  uint64 epoch = 2;
 }
 
 // Out-of-band progress for a command still running. Never an outcome.

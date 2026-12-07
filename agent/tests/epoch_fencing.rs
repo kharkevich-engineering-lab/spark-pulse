@@ -142,7 +142,6 @@ fn clearing_takes_overlapping_staging_files_too() {
         .unwrap()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|name| name != "epoch.lock")
         .collect();
     assert!(left.is_empty(), "{left:?}");
 }
@@ -167,4 +166,21 @@ async fn reloading_takes_the_files_value_even_when_lower() {
     clear_epoch(dir.path()).unwrap();
     executor.reload_epoch().await;
     assert_eq!(executor.epoch(), 0);
+}
+
+#[test]
+fn the_lock_file_is_private_and_cleared_with_the_epoch() {
+    let dir = tempfile::tempdir().unwrap();
+    store_epoch(dir.path(), 2).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir.path().join("epoch.lock"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    clear_epoch(dir.path()).unwrap();
+    assert!(!dir.path().join("epoch.lock").exists());
 }

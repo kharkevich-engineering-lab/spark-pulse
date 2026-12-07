@@ -1110,8 +1110,18 @@ async def test_a_damaged_epoch_file_stops_the_agent_and_names_the_remedy(
         str(directory),
     )
 
-    assert result.returncode != 0
+    # 2 is the unit's RestartPreventExitStatus: restarting cannot fix a file.
+    assert result.returncode == 2
     assert "--reset-epoch" in result.stderr
+
+
+async def test_a_missing_control_address_exits_with_the_usage_status(
+    rust_agent, tmp_path
+):
+    result = await run_agent(rust_agent, "--dir", str(tmp_path / "identity"))
+
+    assert result.returncode == 2
+    assert "--control" in result.stderr
 
 
 async def test_reset_epoch_reaches_a_running_agent(rust_agent, agent_server, tmp_path):

@@ -47,8 +47,12 @@ use spark_pulse_agent::{enroll, executor, identity, session};
 )]
 struct Args {
     /// The control plane's session listener (mTLS).
-    #[arg(long, value_name = "HOST:PORT", default_value = "")]
-    control: String,
+    #[arg(
+        long,
+        value_name = "HOST:PORT",
+        required_unless_present_any = ["reset_epoch", "enroll_only"]
+    )]
+    control: Option<String>,
 
     /// The control plane's enrolment listener; required to enrol.
     #[arg(long, value_name = "HOST:PORT", default_value = "")]
@@ -101,6 +105,20 @@ struct Args {
     verbose: bool,
 }
 
+/// Something an operator has to fix by hand, which a restart cannot. Exits 2,
+/// the status the unit's `RestartPreventExitStatus` names, so systemd does not
+/// loop on it.
+#[derive(Debug)]
+struct ConfigError(String);
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
 fn main() -> ExitCode {
     let args = Args::parse();
     tracing_subscriber::fmt()
@@ -135,6 +153,9 @@ fn main() -> ExitCode {
             // failed install wants "the trust bundle does not match the pin"
             // and the call that produced it, not just the innermost io error.
             eprintln!("spark-pulse-agent: {error:#}");
+            if error.downcast_ref::<ConfigError>().is_some() {
+                return ExitCode::from(2);
+            }
             ExitCode::FAILURE
         }
     }
@@ -163,9 +184,6 @@ async fn run(args: Args) -> Result<()> {
         identity::clear_epoch(&directory).context("removing the epoch file")?;
         println!("epoch reset in {}", directory.display());
         return Ok(());
-    }
-    if args.control.is_empty() && !args.enroll_only {
-        bail!("--control is required to run the agent");
     }
     let token = read_token(&args)?;
 
@@ -244,13 +262,19 @@ async fn run(args: Args) -> Result<()> {
         return Ok(());
     }
 
+    // `required_unless_present_any` makes this unreachable without --control;
+    // it is `Option` only because --reset-epoch and --enroll-only need none.
+    let Some(control) = args.control.clone() else {
+        return Err(ConfigError("--control is required to run the agent".into()).into());
+    };
     let executor = Arc::new(
         executor::Executor::connect()
             .await
-            .with_epoch_dir(&directory)?,
+            .with_epoch_dir(&directory)
+            .map_err(|error| ConfigError(format!("{error:#}")))?,
     );
-    let agent = session::Agent::new(identity, args.control.clone(), executor);
-    tracing::info!(node = %agent.node_id(), control = %args.control, "agent starting");
+    let agent = session::Agent::new(identity, control.clone(), executor);
+    tracing::info!(node = %agent.node_id(), control = %control, "agent starting");
 
     // SIGTERM is what systemd sends on `stop` and on a restart during an
     // upgrade, so it is handled rather than left to kill the process: an agent

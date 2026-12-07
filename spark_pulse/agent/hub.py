@@ -150,10 +150,11 @@ class AgentConnection:
         self.outbox.put_nowait(pb.ControlMessage(command=command))
         return future
 
-    def cancel_command(self, command_id: str) -> None:
-        """Ask the agent to stop a command that is still running."""
+    def cancel_command(self, command_id: str, epoch: int) -> None:
+        """Ask the agent to stop a command that is still running. The epoch is
+        the control plane's, so a node fences a cancel as it fences a command."""
         self.outbox.put_nowait(
-            pb.ControlMessage(cancel=pb.Cancel(command_id=command_id))
+            pb.ControlMessage(cancel=pb.Cancel(command_id=command_id, epoch=epoch))
         )
 
     def deliver(self, result: pb.CommandResult) -> None:
@@ -330,7 +331,7 @@ class AgentHub:
         try:
             return await asyncio.wait_for(future, timeout=deadline)
         except asyncio.TimeoutError:
-            connection.cancel_command(command.command_id)
+            connection.cancel_command(command.command_id, self.epoch)
             # The command may still be running on the node. That is the point:
             # a deadline bounds our waiting, not the node's working, so the
             # outcome is unknown rather than failed.
@@ -340,7 +341,7 @@ class AgentHub:
                 f"no result within {deadline:g}s",
             ) from None
         except asyncio.CancelledError:
-            connection.cancel_command(command.command_id)
+            connection.cancel_command(command.command_id, self.epoch)
             raise
         finally:
             connection.discard(command.command_id)
@@ -356,7 +357,7 @@ class AgentHub:
         """
         connection = self._connections.get(node_id)
         if connection is not None:
-            connection.cancel_command(command_id)
+            connection.cancel_command(command_id, self.epoch)
 
     async def shutdown(self) -> None:
         """Abandon every connection, reporting every in-flight call unknown."""

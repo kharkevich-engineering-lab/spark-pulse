@@ -560,3 +560,17 @@ async def test_a_hub_epoch_below_one_is_refused():
 
     with pytest.raises(ValueError):
         AgentHub(epoch=0)
+
+
+async def test_a_cancel_carries_the_epoch_and_a_stale_one_is_ignored(
+    agent_server, agent_node
+):
+    hub = agent_server.hub
+    hub.cancel_command(agent_node.node_id, "current")
+    hub._connections[agent_node.node_id].cancel_command("stale", hub.epoch - 1)
+    for _ in range(100):
+        if agent_node.cancels:
+            break
+        await asyncio.sleep(0.05)
+    await asyncio.sleep(0.2)
+    assert agent_node.cancels == ["current"]

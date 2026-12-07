@@ -214,6 +214,15 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
                 f"certificate is for {certified}, Hello claims {hello.node_id}",
             )
             return
+        verdict = self.ledger.authorize(
+            certified,
+            public_key_fingerprint=ident.public_key_fingerprint(cert),
+            facts=facts_dict(hello.facts),
+        )
+        if not verdict:
+            await context.abort(grpc.StatusCode.PERMISSION_DENIED, verdict.reason)
+            return
+
         if hello.known_epoch > self.hub.epoch:
             # The node has already obeyed a newer control plane than this one:
             # this one was superseded, or restored from an older state. Refuse
@@ -230,15 +239,6 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
                 logger.warning("refusing agent %s: %s", certified, message)
             await context.abort(grpc.StatusCode.FAILED_PRECONDITION, message)
             return
-        verdict = self.ledger.authorize(
-            certified,
-            public_key_fingerprint=ident.public_key_fingerprint(cert),
-            facts=facts_dict(hello.facts),
-        )
-        if not verdict:
-            await context.abort(grpc.StatusCode.PERMISSION_DENIED, verdict.reason)
-            return
-
         connection = AgentConnection(
             certified, agent_version=hello.agent_version, facts=hello.facts
         )

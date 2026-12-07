@@ -180,6 +180,7 @@ pub fn default_identity_dir() -> PathBuf {
 }
 
 const EPOCH_FILE: &str = "epoch";
+const EPOCH_LOCK: &str = "epoch.lock";
 
 /// The highest controller epoch this node has seen: 0 when there is no file,
 /// an error when there is one that cannot be read or parsed. Failing closed
@@ -217,12 +218,7 @@ pub fn load_epoch(directory: &Path) -> Result<u64> {
 /// mark. The only sanctioned way a mark goes down is `--reset-epoch`.
 pub fn store_epoch(directory: &Path, epoch: u64) -> Result<()> {
     fs::create_dir_all(directory)?;
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(directory.join("epoch.lock"))
-        .context("opening the epoch lock")?;
+    let lock = open_lock(directory).context("opening the epoch lock")?;
     lock_exclusive(&lock)?;
     if epoch <= load_epoch(directory)? {
         return Ok(());
@@ -245,6 +241,18 @@ pub fn store_epoch(directory: &Path, epoch: u64) -> Result<()> {
     // The lock is released when `lock` is dropped.
 }
 
+/// `epoch.lock`, created 0600.
+fn open_lock(directory: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(directory.join(EPOCH_LOCK))
+}
+
 #[cfg(unix)]
 fn lock_exclusive(file: &fs::File) -> Result<()> {
     use std::os::unix::io::AsRawFd;
@@ -262,6 +270,16 @@ fn lock_exclusive(_file: &fs::File) -> Result<()> {
 
 /// Forget the high-water mark: a new identity starts it again.
 pub fn clear_epoch(directory: &Path) -> Result<()> {
+    // Under the lock, so it cannot land between a writer's check and rename;
+    // a directory that does not exist has nothing to clear.
+    let lock = match open_lock(directory) {
+        Ok(lock) => Some(lock),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).context("opening the epoch lock"),
+    };
+    if let Some(lock) = &lock {
+        lock_exclusive(lock)?;
+    }
     let mut names = vec![EPOCH_FILE.to_string()];
     if let Ok(entries) = fs::read_dir(directory) {
         let prefix = format!("{EPOCH_FILE}.tmp.");
@@ -278,6 +296,13 @@ pub fn clear_epoch(directory: &Path) -> Result<()> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e).with_context(|| format!("removing {name}")),
         }
+    }
+    // Released first, then the lock file itself goes.
+    drop(lock);
+    match fs::remove_file(directory.join(EPOCH_LOCK)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).context("removing the epoch lock"),
     }
     Ok(())
 }

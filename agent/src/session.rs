@@ -301,26 +301,32 @@ impl Agent {
             };
             match message.body {
                 Some(ControlBody::Welcome(welcome)) => {
-                    if let Err(reason) = self.executor.accept_welcome(welcome.epoch).await {
-                        let stored = self.executor.epoch();
-                        tracing::warn!(
-                            node = %self.node_id,
-                            welcome_epoch = welcome.epoch,
-                            stored_epoch = stored,
-                            "refusing the control plane: welcome epoch {} older than stored {}",
-                            welcome.epoch,
-                            stored
-                        );
-                        if reason.starts_with(crate::executor::EPOCH_PERSIST) {
-                            // Not the control plane's fault: this node cannot
-                            // write down what it was told. Loud, and slow.
+                    match self.executor.accept_welcome(welcome.epoch).await {
+                        Ok(()) => {}
+                        Err(reason) if reason.starts_with(crate::executor::STALE_EPOCH) => {
+                            let stored = self.executor.epoch();
+                            tracing::warn!(
+                                node = %self.node_id,
+                                welcome_epoch = welcome.epoch,
+                                stored_epoch = stored,
+                                "refusing the control plane: welcome epoch {} older than stored {}",
+                                welcome.epoch,
+                                stored
+                            );
+                            return Err(EpochRefused(reason).into());
+                        }
+                        Err(reason) => {
+                            // This node cannot write down what it was told. The
+                            // session is kept, so the node stays visible and its
+                            // heartbeats flow; a command carrying the new epoch is
+                            // refused with `EpochPersistError`, and each one tries
+                            // the write again, so it recovers when the disk does.
                             tracing::error!(
                                 directory = ?self.executor.epoch_dir(),
-                                "{reason}"
+                                "{reason}; keeping the session, commands carrying the \
+                                 new epoch are refused until it can be written"
                             );
                         }
-                        // Either way retrying faster cannot help.
-                        return Err(EpochRefused(reason).into());
                     }
                     tracing::info!(
                         cluster = %welcome.cluster_id,
@@ -333,14 +339,7 @@ impl Agent {
                     self.start_command(command, outbox.clone());
                 }
                 Some(ControlBody::Cancel(cancel)) => {
-                    // Only for a command actually running here. A cancel for
-                    // one that already finished is dropped rather than
-                    // remembered, so nothing accumulates for the life of the
-                    // process.
-                    if let Some(flag) = lock(&self.running).get(&cancel.command_id) {
-                        tracing::debug!(command = %cancel.command_id, "cancelled");
-                        flag.store(true, Ordering::SeqCst);
-                    }
+                    apply_cancel(&self.executor, &self.running, &cancel);
                 }
                 None => {}
             }
@@ -523,9 +522,53 @@ fn renewal_delay(not_before: f64, not_after: f64) -> Duration {
     Duration::from_secs_f64((renew_at - now).max(0.0))
 }
 
+/// Cancel a command that is running here, unless the cancel comes from a
+/// superseded control plane (its epoch is fenced like a command's).
+///
+/// Only for a command actually running here. A cancel for one that already
+/// finished is dropped rather than remembered, so nothing accumulates for the
+/// life of the process.
+fn apply_cancel(
+    executor: &Executor,
+    running: &Mutex<HashMap<String, CancelFlag>>,
+    cancel: &crate::proto::Cancel,
+) {
+    if executor.is_stale(cancel.epoch) {
+        tracing::warn!(
+            command = %cancel.command_id,
+            epoch = cancel.epoch,
+            "ignoring a cancel from a superseded control plane"
+        );
+        return;
+    }
+    if let Some(flag) = lock(running).get(&cancel.command_id) {
+        tracing::debug!(command = %cancel.command_id, "cancelled");
+        flag.store(true, Ordering::SeqCst);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_stale_cancel_is_ignored_and_a_current_one_applies() {
+        let executor = Executor::connect().await;
+        executor.note_epoch(5).await.unwrap();
+        let flag: CancelFlag = Arc::new(AtomicBool::new(false));
+        let running = Mutex::new(HashMap::from([("c".to_string(), Arc::clone(&flag))]));
+        let cancel = |epoch| crate::proto::Cancel {
+            command_id: "c".into(),
+            epoch,
+        };
+
+        apply_cancel(&executor, &running, &cancel(4));
+        apply_cancel(&executor, &running, &cancel(0));
+        assert!(!flag.load(Ordering::SeqCst));
+
+        apply_cancel(&executor, &running, &cancel(5));
+        assert!(flag.load(Ordering::SeqCst));
+    }
 
     #[test]
     fn renewal_lands_inside_the_certificates_life() {

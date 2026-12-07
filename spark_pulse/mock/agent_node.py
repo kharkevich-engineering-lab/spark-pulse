@@ -303,7 +303,10 @@ class AgentStub:
                     if reply is not None:
                         self._outbox.put_nowait(pb.AgentMessage(result=reply))
                 elif body == "cancel":
-                    self.cancels.append(message.cancel.command_id)
+                    # Fenced like a command: a cancel from a superseded control
+                    # plane is ignored.
+                    if message.cancel.epoch >= self.epoch:
+                        self.cancels.append(message.cancel.command_id)
         except asyncio.CancelledError:
             raise
         except BaseException as exc:  # noqa: BLE001 — replayed to the caller
