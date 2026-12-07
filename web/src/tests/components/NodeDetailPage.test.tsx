@@ -166,6 +166,20 @@ describe("NodeDetailPage", () => {
     expect(within(chip).getByTestId("helper-unit-actions")).toHaveAttribute("data-state", "STOPPED");
   });
 
+  it("reads the helper again once the doctor has run", async () => {
+    const user = userEvent.setup();
+    const unit = (name: string, state: string) => ({
+      unit: name, state, version: "", binary_sha256: "", protocol_version: 1, capabilities: [], unavailable: [], detail: "",
+    });
+    vi.mocked(fetchNodeHelper)
+      .mockResolvedValueOnce({ units: [unit("SERVE", "ABSENT"), unit("ACTIONS", "ABSENT")], reason: "" } as never)
+      .mockResolvedValue({ units: [unit("SERVE", "RUNNING"), unit("ACTIONS", "RUNNING")], reason: "" } as never);
+    renderAt("/cluster/peer");
+    expect(await screen.findByTestId("helper-unit-serve")).toHaveAttribute("data-state", "ABSENT");
+    await user.click(screen.getByRole("button", { name: "Run checks" }));
+    await waitFor(() => expect(screen.getByTestId("helper-unit-serve")).toHaveAttribute("data-state", "RUNNING"));
+  });
+
   it("shows the fabric at once, and asks the doctor only when checks are run", async () => {
     const user = userEvent.setup();
     renderAt("/cluster/peer");

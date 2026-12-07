@@ -1506,7 +1506,6 @@
       "serve": "Sans lui, ce nœud renonce aux événements eBPF et aux lectures privilégiées derrière les contrôles de mémoire et de noyau.",
       "actions": "Sans lui, ce nœud renonce à la compaction mémoire par l'assistant et aux réparations root."
     },
-    "unknownWhy": "L'agent du nœud n'a pas pu être interrogé : {reason}",
     "installHere": "Lancez ceci sur le nœud de contrôle pour l'installer.",
     "installJoined": "Relancez la commande join du nœud avec --helper pour l'installer.",
     "installDoctor": "Le médecin peut relancer l'installation par SSH.",

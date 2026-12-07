@@ -1506,7 +1506,6 @@
       "serve": "Without it this node gives up eBPF events and the privileged reads behind the memory and kernel checks.",
       "actions": "Without it this node gives up memory compaction through the helper and the root repairs."
     },
-    "unknownWhy": "The node's agent could not be asked: {reason}",
     "installHere": "Run this on the control node to install it.",
     "installJoined": "Re-run the node's join command with --helper to install it.",
     "installDoctor": "The doctor can re-run the install over SSH.",

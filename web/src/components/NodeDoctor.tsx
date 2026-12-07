@@ -245,9 +245,11 @@ interface Props {
   node: ClusterNode;
   /** A repair changes the machine, so whoever holds the node list reloads it. */
   onChanged: () => void;
+  /** The diagnosis came back: what it read of the helper is current. */
+  onDiagnosed?: () => void;
 }
 
-export default function NodeDoctor({ node, onChanged }: Props) {
+export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   const { t } = useI18n();
   const [report, setReport] = useState<DoctorReport | null>(null);
   const [loading, setLoading] = useState(true);
@@ -261,6 +263,7 @@ export default function NodeDoctor({ node, onChanged }: Props) {
     setError(null);
     try {
       setReport(await fetchNodeDoctor(node.id));
+      onDiagnosed?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : t("nodes.doctor.diagnoseFailed"));
     } finally {

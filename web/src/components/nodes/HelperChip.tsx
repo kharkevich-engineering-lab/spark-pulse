@@ -7,7 +7,7 @@
  * command that installs it is here, with a copy button.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -48,11 +48,14 @@ const LOSES: Record<HelperUnit["unit"], string> = {
 function CopyCommand({ command }: { command: string }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(command);
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => setCopied(false), 2000);
     } catch {
       // Clipboard refused: the command is on screen to select.
     }
@@ -101,7 +104,7 @@ export default function HelperChip({ node, helper, error }: HelperChipProps) {
           {unit.state !== "RUNNING" && unit.state !== "UNKNOWN" && <p className="text-muted">{t(LOSES[unit.unit])}</p>}
         </div>
       ))}
-      {helper.reason && <p className="text-muted">{t("helper.unknownWhy", { reason: helper.reason })}</p>}
+      {helper.reason && <p className="text-muted">{helper.reason}</p>}
       {missing.length > 0 &&
         (node.is_control_plane ? (
           <div className="space-y-1">

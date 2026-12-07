@@ -47,6 +47,31 @@ from tests.agent_bootstrap_fixtures import (
 
 pytestmark = pytest.mark.asyncio
 
+
+@pytest.fixture(autouse=True)
+def _simulated_helper(monkeypatch):
+    """What a node's helper says is the host's, not this suite's: pin it to the
+    simulated helper with both units running, so the doctor's helper findings
+    are expected values rather than filtered ones."""
+    from spark_pulse.agent.operations import NodeOperations
+    from spark_pulse.mock import helper_sim, profiles
+    from spark_pulse.mock.docker import MockDockerService
+
+    profiles.reset()
+    helper_sim.reset()
+
+    async def get_helper_status(self):
+        profiles.use("10.9.8.7", profiles.SPARK_WITH_HELPER)
+        service = MockDockerService()
+        service.address = "10.9.8.7"
+        return service.get_helper_status()
+
+    monkeypatch.setattr(NodeOperations, "get_helper_status", get_helper_status)
+    yield
+    profiles.reset()
+    helper_sim.reset()
+
+
 #: Every verb the doctor is allowed to use. Anything outside this set is a
 #: mutation, and a diagnosis that mutates is not a diagnosis.
 READ_ONLY = {
@@ -149,6 +174,10 @@ async def test_a_healthy_node_reports_healthy_and_changes_nothing(
         agent_server, report.node_id, access=access(), connector=agent_fleet
     )
     assert verdict.healthy, [f for f in verdict.problems]
+    assert [verdict.get(c).status for c in ("helper-serve", "helper-actions")] == [
+        "ok",
+        "ok",
+    ]
     assert verdict.channels == ["agent", "ssh"]
     assert mutations(node, mark) == []
     assert verdict.repairs == []
@@ -1006,11 +1035,11 @@ async def test_the_control_node_is_diagnosed_by_the_same_function(
             # runner with a 100 Gb/s mlx5 NIC is not a Spark, and what it
             # reports is the host's, not this test's.
             and f.category != "fabric"
-            # Nor does it have the helper this machine's operator may never
-            # have installed.
-            and not f.check.startswith("helper-")
         ]
         assert not others, others
+        # Pinned, not filtered: the helper read is the simulated one below.
+        assert found.get("helper-serve").status == "ok"
+        assert found.get("helper-actions").status == "ok"
     finally:
         if me is not None:
             tools.node_registry.update_node(me.id, **before)

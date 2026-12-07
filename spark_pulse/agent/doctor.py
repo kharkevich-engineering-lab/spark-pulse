@@ -512,7 +512,9 @@ def _agent_did_not_answer(
     )
     from spark_pulse.agent.doctor_checks import CHECKS
 
-    return {
+    from spark_pulse.agent.doctor_checks import unknown_helper_findings
+
+    found = {
         c.id: Finding(
             c.id,
             "unknown",
@@ -526,6 +528,9 @@ def _agent_did_not_answer(
         and c.applies(ctx)
         and not (skip_fabric and c.category == "fabric")
     }
+    for finding in unknown_helper_findings("the agent did not answer"):
+        found[finding.check] = finding
+    return found
 
 
 async def _check_catalogue(
@@ -598,29 +603,54 @@ async def _check_helper(
     is ``unknown`` with the reason, never ``absent``."""
     from spark_pulse import tools
     from spark_pulse.agent import bundle
-    from spark_pulse.agent.doctor_checks import evaluate_helper
+    from spark_pulse.agent.doctor_checks import evaluate_helper, unknown_helper_findings
     from spark_pulse.agent.operations import NodeOperations
 
-    ops = NodeOperations(server.hub, node_id, timeout=RUNTIME_PROBE_TIMEOUT)
     try:
-        helper = tools.helper.report_of(await ops.get_helper_status())
-    except Exception as exc:  # noqa: BLE001 - unreadable() decides what is a bug
-        helper = tools.helper.unreadable(exc)
-    platform = str(getattr(facts, "platform", "") or "")
-    # Nothing packaged (a source checkout) is nothing to be out of date from.
-    current = (
-        (lambda unit: bundle.is_helper_current(unit.binary_sha256, platform))
-        if bundle.helper_digests()
-        else None
-    )
-    for finding in evaluate_helper(
-        helper.units,
-        control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME,
-        ssh=ssh,
-        reason=helper.reason,
-        current=current,
-    ):
+        ops = NodeOperations(server.hub, node_id, timeout=RUNTIME_PROBE_TIMEOUT)
+        try:
+            helper = tools.helper.report_of(await ops.get_helper_status())
+        except Exception as exc:  # noqa: BLE001 - unreadable() decides what is a bug
+            helper = tools.helper.unreadable(exc)
+        platform = str(getattr(facts, "platform", "") or "")
+        # Nothing packaged (a source checkout) is nothing to be out of date from.
+        packaged = bundle.helper_digests()
+        current = (
+            (lambda unit: bundle.is_helper_current(unit.binary_sha256, platform))
+            if packaged
+            else None
+        )
+        found = evaluate_helper(
+            helper.units,
+            control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME,
+            ssh=ssh,
+            reason=helper.reason,
+            current=current,
+            shipped_version=_shipped_helper_version(platform) if packaged else "",
+            installable=_shipped_helper_path(platform) is not None,
+        )
+    except Exception as exc:  # noqa: BLE001 - a bug here must not end the doctor
+        logger.exception("doctor: reading the helper failed for %s", node_id)
+        found = unknown_helper_findings(
+            f"the helper could not be read: {str(exc)[:160] or type(exc).__name__}"
+        )
+    for finding in found:
         report.add(finding)
+
+
+def _shipped_helper_path(platform: str) -> Any:
+    """The helper build this control plane ships for ``platform``, or ``None``."""
+    from spark_pulse.agent import bundle
+
+    target = bundle.target_for_platform(platform) if platform else ""
+    return bundle.helper_binary(target or bundle.host_target())
+
+
+def _shipped_helper_version(platform: str) -> str:
+    from spark_pulse.agent import bundle
+
+    path = _shipped_helper_path(platform)
+    return bundle.helper_version_of(path) if path is not None else ""
 
 
 def _check_connection(
@@ -1734,10 +1764,26 @@ async def treat(
         fresh = await diagnose(
             server, node_id, access=access, connector=connector, tunings=named
         )
-        fresh.repairs = report.repairs
+        fresh.repairs = [_judged(r, fresh) for r in report.repairs]
         fresh.channels = report.channels
         return fresh
     return report
+
+
+def _judged(repair: Repair, fresh: DoctorReport) -> Repair:
+    """A helper repair counts as applied only if its finding cleared on the
+    re-verify: an install that reported success with the finding still present
+    changed nothing that mattered."""
+    if repair.check not in HELPER_IDS or not repair.applied:
+        return repair
+    now = fresh.get(repair.check)
+    if now is None or now.status not in ("warn", "broken"):
+        return repair
+    return replace(
+        repair,
+        applied=False,
+        detail=f"{repair.detail}; the finding is still present after re-checking",
+    )
 
 
 async def _repair_helper(
@@ -1751,9 +1797,15 @@ async def _repair_helper(
     """Both units are one install, so it is run once however many units name
     it: a second finding finds the first one's work already done."""
     check = finding.check
-    if any(r.check in HELPER_IDS and r.applied for r in report.repairs):
+    earlier = next((r for r in report.repairs if r.check in HELPER_IDS), None)
+    if earlier is not None:
         report.repairs.append(
-            Repair(check, "none", True, "repaired with the other unit's install")
+            Repair(
+                check,
+                "none",
+                earlier.applied,
+                f"the other unit's install already ran: {earlier.detail}",
+            )
         )
         return
     from spark_pulse.agent.bootstrap import InstallReport, _install_helper
@@ -1761,7 +1813,9 @@ async def _repair_helper(
     install = InstallReport(host=report.host, username=caps.user)
     await _install_helper(session, runner, caps, paths, install, None, "")
     outcome = install.helper or {"status": "failed", "reason": "no outcome"}
-    ok = outcome.get("status") in ("installed", "unchanged")
+    # `unchanged` is a helper that is already installed and healthy: whatever
+    # made the finding is not something this install changes.
+    ok = outcome.get("status") == "installed"
     report.repairs.append(
         Repair(
             check,

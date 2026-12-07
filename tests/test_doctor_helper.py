@@ -146,7 +146,9 @@ def test_a_digest_is_judged_against_the_packaged_one_for_the_nodes_platform(
 
 # ── Through the doctor, on a node with an agent ─────────────────────────────
 
-from spark_pulse.agent import bootstrap  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from spark_pulse.agent import bootstrap, doctor  # noqa: E402
 from spark_pulse.agent.doctor import diagnose, treat  # noqa: E402
 from spark_pulse.agent.operations import NodeOperations  # noqa: E402
 from tests.agent_bootstrap_fixtures import make_node  # noqa: E402
@@ -163,6 +165,10 @@ def _helper_says(monkeypatch, profile=profiles.SPARK_WITH_HELPER, **units):
         return svc.get_helper_status()
 
     monkeypatch.setattr(NodeOperations, "get_helper_status", get_helper_status)
+    # A helper build is shipped for the node, so an install can change it.
+    monkeypatch.setattr(
+        doctor, "_shipped_helper_path", lambda platform: Path("/shipped")
+    )
 
 
 @pytest.mark.asyncio
@@ -266,3 +272,173 @@ async def test_a_failed_helper_install_is_reported_not_raised(
     )
     (repair,) = [r for r in treated.repairs if r.check == "helper-serve"]
     assert not repair.applied and "no root" in repair.detail
+
+
+# ── Review fixes ────────────────────────────────────────────────────────────
+
+
+def test_a_running_unit_with_no_digest_is_not_called_out_of_date():
+    report = read()
+    unit = report.unit("SERVE")
+    from dataclasses import replace
+
+    blank = replace(unit, binary_sha256="")
+    (found,) = evaluate_helper([blank], current=lambda u: False, ssh=True)
+    assert found.status == "ok"
+    assert "digest was not reported" in found.detail
+    assert "()" not in found.detail
+
+
+def test_a_helper_newer_than_the_shipped_one_is_for_a_person_to_force():
+    from dataclasses import replace
+
+    unit = replace(read().unit("SERVE"), version="9.9.9")
+    (found,) = evaluate_helper(
+        [unit], current=lambda u: False, ssh=True, shipped_version="1.2.3"
+    )
+    assert found.status == "warn" and found.verdict == NEEDS_HUMAN
+    assert "force_helper" in found.remedy
+    (control,) = evaluate_helper(
+        [unit],
+        current=lambda u: False,
+        control_node=True,
+        shipped_version="1.2.3",
+    )
+    assert "install-helper --force" in control.remedy
+    # Older than shipped: an install changes it, so it is fixable.
+    (older,) = evaluate_helper(
+        [replace(unit, version="1.0.0")],
+        current=lambda u: False,
+        ssh=True,
+        shipped_version="1.2.3",
+    )
+    assert older.verdict == FIXABLE
+
+
+def test_unknown_findings_name_both_units():
+    from spark_pulse.agent.doctor_checks import unknown_helper_findings
+
+    found = unknown_helper_findings("nope")
+    assert [f.check for f in found] == ["helper-serve", "helper-actions"]
+    assert {f.status for f in found} == {"unknown"}
+
+
+@pytest.mark.asyncio
+async def test_a_failure_reading_the_helper_never_ends_the_doctor(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+
+    async def boom(self):
+        raise KeyError("an unexpected bug")
+
+    monkeypatch.setattr(NodeOperations, "get_helper_status", boom)
+    found = await diagnose(
+        agent_server, report.node_id, access=access(), connector=agent_fleet
+    )
+    for check in ("helper-serve", "helper-actions"):
+        finding = found.get(check)
+        assert finding.status == "unknown"
+        assert "could not be read" in finding.detail
+    assert found.get("membership").status == "ok"
+
+
+@pytest.mark.asyncio
+async def test_a_node_whose_agent_is_not_connected_reads_both_unknown(agent_server):
+    found = await diagnose(agent_server, "00000000-0000-4000-8000-000000000000")
+    for check in ("helper-serve", "helper-actions"):
+        assert found.get(check).status == "unknown"
+        assert found.get(check).detail == "the agent did not answer"
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_install_is_not_counted_as_a_repair(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    _helper_says(monkeypatch, serve="STOPPED", actions="RUNNING")
+
+    async def fake_install(session, runner, caps, paths, install_report, *args):
+        install_report.helper = {"status": "unchanged", "reason": "healthy"}
+
+    monkeypatch.setattr(bootstrap, "_install_helper", fake_install)
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=access(),
+        connector=agent_fleet,
+        reverify=False,
+    )
+    (repair,) = [r for r in treated.repairs if r.check == "helper-serve"]
+    assert not repair.applied
+
+
+@pytest.mark.asyncio
+async def test_a_repair_counts_only_if_the_finding_clears_on_reverify(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    _helper_says(monkeypatch, serve="STOPPED", actions="RUNNING")
+
+    async def fake_install(session, runner, caps, paths, install_report, *args):
+        install_report.helper = {"status": "installed", "reason": ""}
+
+    monkeypatch.setattr(bootstrap, "_install_helper", fake_install)
+    # The helper still says STOPPED afterwards: the install did not help.
+    treated = await treat(
+        agent_server, report.node_id, access=access(), connector=agent_fleet
+    )
+    (repair,) = [r for r in treated.repairs if r.check == "helper-serve"]
+    assert not repair.applied
+    assert "still present" in repair.detail
+
+    # It says RUNNING afterwards: the same install now counts.
+    async def fake_install_then_fixed(session, runner, caps, paths, rep, *args):
+        rep.helper = {"status": "installed", "reason": ""}
+        _helper_says(monkeypatch, serve="RUNNING", actions="RUNNING")
+
+    monkeypatch.setattr(bootstrap, "_install_helper", fake_install_then_fixed)
+    _helper_says(monkeypatch, serve="STOPPED", actions="RUNNING")
+    treated = await treat(
+        agent_server, report.node_id, access=access(), connector=agent_fleet
+    )
+    (repair,) = [r for r in treated.repairs if r.check == "helper-serve"]
+    assert repair.applied
+
+
+def test_no_shipped_build_means_nothing_a_treat_could_do():
+    report = read(serve="ABSENT", actions="RUNNING")
+    (serve, _) = evaluate_helper(report.units, ssh=True, installable=False)
+    assert serve.verdict == NEEDS_HUMAN
+    assert "no helper build" in serve.remedy
+
+
+@pytest.mark.asyncio
+async def test_a_failed_install_is_not_attempted_a_second_time_for_the_other_unit(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    _helper_says(monkeypatch, serve="ABSENT", actions="ABSENT")
+    calls: list[int] = []
+
+    async def failing(session, runner, caps, paths, install_report, *args):
+        calls.append(1)
+        install_report.helper = {"status": "failed", "reason": "no root"}
+
+    monkeypatch.setattr(bootstrap, "_install_helper", failing)
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=access(),
+        connector=agent_fleet,
+        reverify=False,
+    )
+    assert len(calls) == 1
+    assert [r.applied for r in treated.repairs if r.check.startswith("helper-")] == [
+        False,
+        False,
+    ]

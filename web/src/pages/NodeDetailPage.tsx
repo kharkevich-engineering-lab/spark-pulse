@@ -174,19 +174,8 @@ export default function NodeDetailPage() {
   const [fabric, setFabric] = useState<FabricResponse | null>(null);
   const [fabricError, setFabricError] = useState<string | null>(null);
   // The helper is one cheap read of what the node's agent finds.
-  const [helper, setHelper] = useState<NodeHelper | null>(null);
-  const [helperError, setHelperError] = useState<string | null>(null);
-  useEffect(() => {
-    let alive = true;
-    setHelper(null);
-    setHelperError(null);
-    fetchNodeHelper(id)
-      .then((h) => alive && setHelper(h))
-      .catch((e) => alive && setHelperError(e instanceof Error ? e.message : String(e)));
-    return () => {
-      alive = false;
-    };
-  }, [id]);
+  const readHelper = useCallback(() => fetchNodeHelper(id), [id]);
+  const { data: helper, error: helperError, refetch: refetchHelper } = useQuery<NodeHelper>(readHelper);
   // The doctor is asked when somebody asks: it logs into the machine.
   const [checksRun, setChecksRun] = useState(0);
 
@@ -260,10 +249,12 @@ export default function NodeDetailPage() {
   }, []);
   useEffect(loadDiagnostics, [loadDiagnostics]);
 
+  // A repair can install the helper, so it is read again with the node.
   const reload = useCallback(() => {
     refetch();
     loadDiagnostics();
-  }, [refetch, loadDiagnostics]);
+    refetchHelper();
+  }, [refetch, loadDiagnostics, refetchHelper]);
 
   const actions = useNodeActions({ reload, onForgotten: () => navigate("/cluster") });
 
@@ -385,7 +376,7 @@ export default function NodeDetailPage() {
           }
         >
           {checksRun > 0 ? (
-            <NodeDoctor key={checksRun} node={node} onChanged={reload} />
+            <NodeDoctor key={checksRun} node={node} onChanged={reload} onDiagnosed={refetchHelper} />
           ) : (
             <p className="text-[12.5px] text-muted">{t("nodesPage.checksIdle")}</p>
           )}

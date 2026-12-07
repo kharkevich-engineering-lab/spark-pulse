@@ -53,13 +53,27 @@ JOIN_REMEDY = "re-run the node's join command with --helper"
 SSH_REMEDY = "re-run the helper install over SSH"
 
 
-def _remedy(control_node: bool, ssh: bool) -> tuple[str, str]:
+def _remedy(control_node: bool, ssh: bool, installable: bool = True) -> tuple[str, str]:
     """``(verdict, remedy)`` for a unit that has to be (re)installed."""
     if control_node:
         return NEEDS_HUMAN, f"run `{CONTROL_REMEDY}` on the control node"
+    if ssh and not installable:
+        return (
+            NEEDS_HUMAN,
+            "this control plane ships no helper build for this node's platform",
+        )
     if ssh:
         return FIXABLE, SSH_REMEDY
     return NEEDS_HUMAN, f"on the node, {JOIN_REMEDY}"
+
+
+def _newer(running: str, shipped: str) -> bool:
+    """Whether the running helper is a newer release than the shipped one, so
+    an install would be refused as a downgrade."""
+    from spark_pulse.agent.helper_install import parse_version
+
+    have, want = parse_version(running), parse_version(shipped)
+    return have is not None and want is not None and have > want
 
 
 def evaluate_helper(
@@ -69,27 +83,55 @@ def evaluate_helper(
     ssh: bool = False,
     reason: str = "",
     current: Callable[[Any], bool] | None = None,
+    shipped_version: str = "",
+    installable: bool = True,
 ) -> list[Finding]:
     """One finding per unit, from the units as ``tools.helper`` read them.
 
     ``ssh`` says whether the doctor can log in to treat; ``current`` is whether
-    a unit runs the helper this control plane ships (``None`` when
-    nothing is packaged to compare against, so no judgement is made).
+    a unit runs the helper this control plane ships (``None`` when nothing is
+    packaged to compare against, so no judgement is made); ``shipped_version``
+    is that helper's version. A unit that reports no digest cannot be judged and
+    is not called out of date. FIXABLE is offered only when the install would
+    change something (``installable``: a helper build is shipped for the node's
+    platform): a helper newer than the shipped one is refused as a
+    downgrade, so that one is for a person to force.
     """
     findings: list[Finding] = []
     for unit in units:
         name = unit.unit
         label = name.lower()
         state = unit.state
+        version = f" ({unit.version})" if unit.version else ""
         if state == "RUNNING":
-            if current is not None and not current(unit):
-                verdict, remedy = _remedy(control_node, ssh)
+            if not unit.binary_sha256:
+                finding = Finding(
+                    CHECK_IDS[name],
+                    "ok",
+                    f"the {label} helper unit is running{version}; "
+                    "its digest was not reported",
+                )
+            elif current is not None and not current(unit):
+                if _newer(unit.version, shipped_version):
+                    verdict, remedy = (
+                        NEEDS_HUMAN,
+                        f"this node's helper ({unit.version}) is newer than the "
+                        f"one shipped ({shipped_version}); to replace it anyway "
+                        + (
+                            "run `spark-pulse install-helper --force` on the "
+                            "control node"
+                            if control_node
+                            else "reinstall with force_helper"
+                        ),
+                    )
+                else:
+                    verdict, remedy = _remedy(control_node, ssh, installable)
                 finding = Finding(
                     CHECK_IDS[name],
                     "warn",
                     f"the {label} helper unit is out of date: it runs "
                     f"{unit.version or 'an unknown version'} "
-                    f"({unit.binary_sha256[:12]}), not the helper this control "
+                    f"[{unit.binary_sha256[:12]}], not the helper this control "
                     "plane ships",
                     verdict=verdict,
                     remedy=remedy,
@@ -98,8 +140,7 @@ def evaluate_helper(
                 finding = Finding(
                     CHECK_IDS[name],
                     "ok",
-                    f"the {label} helper unit is running"
-                    + (f" ({unit.version})" if unit.version else ""),
+                    f"the {label} helper unit is running{version}",
                 )
         elif state == "UNKNOWN":
             finding = Finding(
@@ -112,7 +153,7 @@ def evaluate_helper(
                 verdict=NOTHING_TO_DO,
             )
         else:
-            verdict, remedy = _remedy(control_node, ssh)
+            verdict, remedy = _remedy(control_node, ssh, installable)
             finding = Finding(
                 CHECK_IDS[name],
                 "warn",
@@ -124,3 +165,18 @@ def evaluate_helper(
             )
         findings.append(replace(finding, channel="agent", category=CATEGORY, tier=TIER))
     return findings
+
+
+def unknown_findings(reason: str) -> list[Finding]:
+    """Both units ``unknown`` with the reason: nothing could be read."""
+    return [
+        Finding(
+            check,
+            "unknown",
+            reason,
+            channel="agent",
+            category=CATEGORY,
+            tier=TIER,
+        )
+        for check in CHECK_IDS.values()
+    ]

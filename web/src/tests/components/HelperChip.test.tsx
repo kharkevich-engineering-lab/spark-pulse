@@ -80,7 +80,7 @@ describe("HelperChip", () => {
 
   it("says why a node could not be asked, and offers no install for it", () => {
     show({ helper: helper("UNKNOWN", "UNKNOWN", "the node's agent is older than the helper protocol") });
-    expect(screen.getByText(/could not be asked: the node's agent is older/)).toBeInTheDocument();
+    expect(screen.getByText("the node's agent is older than the helper protocol")).toBeInTheDocument();
     expect(screen.queryByText(/doctor can re-run/)).toBeNull();
   });
 
