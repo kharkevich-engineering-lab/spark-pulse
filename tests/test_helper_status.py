@@ -465,5 +465,10 @@ def test_the_route_says_how_each_running_unit_stands_against_the_shipped_helper(
         t: "0" * 64 for t in ("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu")
     }
     monkeypatch.setattr(bundle, "helper_digests", lambda: digests)
+    # A build is shipped for this platform, at a version nothing runs ahead of.
+    monkeypatch.setattr(
+        bundle, "helper_binary", lambda target: __import__("pathlib").Path("/built")
+    )
+    monkeypatch.setattr(bundle, "helper_version_of", lambda path: "99.0.0")
     units = client.get(f"/api/nodes/{node['id']}/helper").json()["units"]
     assert {u["currency"] for u in units} == {"out_of_date"}

@@ -660,9 +660,14 @@ def helper_standing(platform: str) -> tuple[Any, str]:
     nothing is judged out of date."""
     if not bundle.helper_digests():
         return None, ""
+    # No build for this node's platform, or a platform nobody reported, is
+    # nothing to compare against: not out of date, and no install to offer.
+    version = _shipped_helper_version(platform)
+    if not version:
+        return None, ""
     return (
         lambda unit: bundle.is_helper_current(unit.binary_sha256, platform),
-        _shipped_helper_version(platform),
+        version,
     )
 
 
@@ -1758,7 +1763,19 @@ async def treat(
     changes += [
         (f, "restore") for i in restore if (f := report.get(node_tuning.check_name(i)))
     ]
+    offered = any(f.check in HELPER_IDS and f.install for f in report.findings)
+    if install_helper and not offered:
+        # Decided before any session is opened: nothing to install, so no SSH
+        # login and no sudo prompt, and the helper says why once.
+        reason = next(
+            (f.remedy for f in report.findings if f.check in HELPER_IDS and f.remedy),
+            "no helper install is offered for this node",
+        )
+        report.repairs.append(Repair("helper", "none", False, reason))
+        install_helper = False
     for finding in report.problems:
+        if finding.check in HELPER_IDS:
+            continue  # the finding says it; the helper's own line says the rest
         if finding.verdict in (NEEDS_DECISION, NEEDS_HUMAN):
             report.repairs.append(
                 Repair(
@@ -1781,10 +1798,7 @@ async def treat(
         runner = PrivilegedRunner(session, caps, prompt=sudo_password_prompt)
         needs_elevation = (
             bool(changes)
-            or (
-                install_helper
-                and any(f.check in HELPER_IDS and f.install for f in report.findings)
-            )
+            or install_helper
             or any(
                 f.check in ("linger", "docker-socket", ENGINE_CACHE_CHECK)
                 for f in actionable
@@ -1823,9 +1837,7 @@ async def treat(
                 if not _helper_pending(fresh):
                     break
                 await _sleep(HELPER_RECHECK_SECONDS)
-                fresh = await diagnose(
-                    server, node_id, access=access, connector=connector, tunings=named
-                )
+                fresh = await _reread_helper(server, node_id, fresh)
             report.repairs.extend(_rechecked(fresh))
         fresh.repairs = report.repairs
         fresh.channels = report.channels
@@ -1834,6 +1846,27 @@ async def treat(
         return fresh
     if skipped:
         _gate_helper(report, skipped)
+    return report
+
+
+async def _reread_helper(
+    server: ControlPlaneServer, node_id: str, report: DoctorReport
+) -> DoctorReport:
+    """Read only the helper again, in place of the report's helper findings
+    (the install is over SSH, so the SSH channel is a given)."""
+    connection = server.hub.get(node_id)
+    fresh = DoctorReport(node_id=node_id)
+    await _check_helper(
+        server,
+        node_id,
+        server.ledger.get(node_id),
+        fresh,
+        facts=connection.facts if connection is not None else None,
+        ssh=True,
+    )
+    report.findings = [
+        f for f in report.findings if f.check not in HELPER_IDS
+    ] + fresh.findings
     return report
 
 
@@ -1865,13 +1898,6 @@ async def _install_helper_on_request(
     it. Returns ``(status, skipped_reason)``: the install's status (empty when
     none ran) and, when it was ``skipped`` (the node cannot take it), the
     reason, so those findings can be handed to a person."""
-    if not any(f.check in HELPER_IDS and f.install for f in report.findings):
-        reason = next(
-            (f.remedy for f in report.findings if f.check in HELPER_IDS and f.remedy),
-            "no helper install is offered for this node",
-        )
-        report.repairs.append(Repair("helper", "none", False, reason))
-        return "", ""
     from spark_pulse.agent.bootstrap import InstallReport, _install_helper
 
     install = InstallReport(host=report.host, username=caps.user)

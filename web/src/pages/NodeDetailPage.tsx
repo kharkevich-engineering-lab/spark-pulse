@@ -174,8 +174,11 @@ export default function NodeDetailPage() {
   const [fabric, setFabric] = useState<FabricResponse | null>(null);
   const [fabricError, setFabricError] = useState<string | null>(null);
   // The helper is one cheap read of what the node's agent finds.
-  const readHelper = useCallback(() => fetchNodeHelper(id), [id]);
-  const { data: helper, error: helperError, refetch: refetchHelper } = useQuery<NodeHelper>(readHelper);
+  // The reading carries its node, so a page that moves to another node never
+  // shows the last one's units under the new heading.
+  const readHelper = useCallback(async () => ({ id, helper: await fetchNodeHelper(id) }), [id]);
+  const { data: helperRead, error: helperError, refetch: refetchHelper } = useQuery<{ id: string; helper: NodeHelper }>(readHelper);
+  const helper = helperRead?.id === id ? helperRead.helper : null;
   // The doctor is asked when somebody asks: it logs into the machine.
   const [checksRun, setChecksRun] = useState(0);
 

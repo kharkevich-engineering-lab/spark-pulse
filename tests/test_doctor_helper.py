@@ -231,6 +231,31 @@ def test_a_platform_is_judged_by_its_own_builds_never_the_control_planes(monkeyp
     assert doctor._shipped_helper_version("") == ""
 
 
+def test_no_packaged_helper_for_the_platform_is_no_currency_judgement(monkeypatch):
+    digest = "a" * 64
+    monkeypatch.setattr(
+        bundle, "helper_digests", lambda: {"aarch64-unknown-linux-gnu": digest}
+    )
+    monkeypatch.setattr(
+        bundle,
+        "helper_binary",
+        lambda target: Path("/built") if target.startswith("aarch64") else None,
+    )
+    monkeypatch.setattr(bundle, "helper_version_of", lambda path: "9.9.9")
+    unit = replace(read().unit("SERVE"), version="1.0.0", binary_sha256="b" * 64)
+    # An x86 peer, an aarch64-only shipment: nothing to compare against.
+    current, shipped = doctor.helper_standing("linux/amd64")
+    assert (current, shipped) == (None, "")
+    found = findings(read(), ssh=True, current=current, shipped_version=shipped)
+    assert found["helper-serve"].status == "ok"
+    assert not found["helper-serve"].install
+    # A platform nobody reported: a newer helper is still not "out of date".
+    assert doctor.helper_standing("") == (None, "")
+    # The arm64 peer is judged as before.
+    current, shipped = doctor.helper_standing("linux/arm64")
+    assert helper_currency(unit, current, shipped) == "out_of_date"
+
+
 def test_versions_are_compared_with_the_installs_own_padded_rule():
     unit = replace(read().unit("SERVE"), version="1.30.0")
     # 1.30.0 and 1.30 are the same release: only the digest differs.
@@ -273,6 +298,7 @@ def _helper_says(monkeypatch, profile=profiles.SPARK_WITH_HELPER, **units):
     monkeypatch.setattr(NodeOperations, "get_helper_status", get_helper_status)
     # A helper build is shipped for the node, so an install can change it.
     monkeypatch.setattr(doctor, "_shipped_helper_path", lambda platform: Path("/built"))
+    monkeypatch.setattr(doctor, "_shipped_helper_version", lambda platform: "99.0.0")
     # Nobody waits for a re-check in a test.
     monkeypatch.setattr(doctor, "HELPER_RECHECK_SECONDS", 0)
 
@@ -597,6 +623,54 @@ async def test_naming_the_helper_where_none_is_offered_says_why(
     assert calls == []
     (note,) = [r for r in treated.repairs if r.check == "helper"]
     assert not note.applied
+
+
+@pytest.mark.asyncio
+async def test_naming_the_helper_where_none_is_offered_opens_no_session(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    node_id = await _node(agent_server, agent_fleet, agent_bundle, tmp_path)
+    _helper_says(monkeypatch, serve="RUNNING", actions="RUNNING")
+
+    opened: list[int] = []
+    real_open = doctor.open_node_session
+
+    async def counting(*args, **kwargs):
+        opened.append(1)
+        return await real_open(*args, **kwargs)
+
+    monkeypatch.setattr(doctor, "open_node_session", counting)
+    real = doctor.diagnose
+
+    async def only_the_helper_matters(*args, **kwargs):
+        # Whatever else the node has is not what this test is about.
+        report = await real(*args, **kwargs)
+        report.findings = [f for f in report.findings if f.status == "ok"]
+        return report
+
+    monkeypatch.setattr(doctor, "diagnose", only_the_helper_matters)
+    treated = await treat(
+        agent_server,
+        node_id,
+        access=access(),
+        connector=agent_fleet,
+        install_helper=True,
+        reverify=False,
+    )
+    # The diagnosis opened one; the treat itself opened none.
+    assert len(opened) == 1
+    assert [r.check for r in treated.repairs if r.check.startswith("helper")] == [
+        "helper"
+    ]
+
+
+def test_a_timeout_from_the_transport_reads_as_unknown_on_every_python():
+    import asyncio
+
+    from spark_pulse.tools import helper as helper_tools
+
+    report = helper_tools.unreadable(asyncio.TimeoutError())
+    assert {u.state for u in report.units} == {"UNKNOWN"}
 
 
 def test_a_treat_names_the_helper_in_apply_beside_the_tunings():

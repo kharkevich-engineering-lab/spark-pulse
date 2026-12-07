@@ -21,6 +21,7 @@ Two rules from the rest of the system apply here:
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import logging
 from dataclasses import dataclass, field
@@ -228,7 +229,7 @@ def unreadable(exc: BaseException) -> HelperReport:
                 f"({_NO_OP}); update it"
             )
         return _unknown(f"{exc.error_type}: {exc.error_message}")
-    if isinstance(exc, (AgentError, OSError, TimeoutError)):
+    if isinstance(exc, (AgentError, OSError, TimeoutError, asyncio.TimeoutError)):
         # The transport's own failures: the node could not be asked.
         return _unknown(f"the node could not be asked: {exc}")
     raise exc
