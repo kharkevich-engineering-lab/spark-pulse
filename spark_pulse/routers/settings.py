@@ -195,7 +195,14 @@ def _leader_block() -> dict:
 
     lease = leadership.current()
     if lease is None:
-        return {"mode": "single", "role": "leader", "holder": "", "url": "", "term": 0}
+        return {
+            "mode": "single",
+            "role": "leader",
+            "holder": "",
+            "url": "",
+            "term": 0,
+            "this_replica": "",
+        }
     return lease.holder_summary()
 
 

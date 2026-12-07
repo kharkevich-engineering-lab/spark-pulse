@@ -76,7 +76,8 @@ def test_the_default_process_leads_at_start_and_starts_every_loop_once(counted):
     assert counted["stop:reconciler"] >= 1  # the lease stopped it on shutdown
 
 
-def test_a_graceful_shutdown_releases_the_lease(counted):
+def test_a_graceful_shutdown_releases_the_lease(counted, monkeypatch):
+    monkeypatch.setenv("SPARK_PULSE_ENFORCE_LEASE", "1")
     with TestClient(create_app()):
         pass
     with db.session_scope() as session:
@@ -92,6 +93,7 @@ def db_now(session):
 
 def test_a_second_process_on_one_database_refuses_to_start(counted, monkeypatch):
     monkeypatch.setattr("spark_pulse.app.STARTUP_LEASE_WAIT_SECONDS", 0.0)
+    monkeypatch.setenv("SPARK_PULSE_ENFORCE_LEASE", "1")
     other = leadership.Leadership(holder="elsewhere:999:zz", ha=False)
     other.tick()
     with pytest.raises(leadership.LeaseHeldElsewhere):
@@ -249,6 +251,7 @@ def test_a_refused_start_stops_the_agent_runtime(counted, monkeypatch):
     from spark_pulse.agent import runtime as agent_runtime
 
     monkeypatch.setattr("spark_pulse.app.STARTUP_LEASE_WAIT_SECONDS", 0.0)
+    monkeypatch.setenv("SPARK_PULSE_ENFORCE_LEASE", "1")
     leadership.Leadership(holder="elsewhere:999:zz", ha=False).tick()
     with pytest.raises(leadership.LeaseHeldElsewhere):
         with TestClient(create_app()):
@@ -335,3 +338,84 @@ def test_a_standby_on_an_old_schema_waits_without_touching_the_stores(ha, monkey
         assert asyncio.run(run())
     finally:
         lease.stop()
+
+
+def test_simulation_shares_one_database_between_processes(counted, monkeypatch):
+    """Dev, e2e and screenshot runs use one simulation file on purpose: a
+    second process runs without the lease instead of refusing."""
+    monkeypatch.setattr("spark_pulse.app.STARTUP_LEASE_WAIT_SECONDS", 0.0)
+    monkeypatch.delenv("SPARK_PULSE_ENFORCE_LEASE", raising=False)
+    leadership.Leadership(holder="elsewhere:999:zz", ha=False).tick()
+    with TestClient(create_app()) as client:
+        assert client.get("/health?role=leader").status_code == 200
+        assert counted["start:reconciler"] == 1
+
+
+def test_a_failed_migration_never_starts_the_runtime(ha, monkeypatch):
+    import asyncio
+
+    from spark_pulse import app as app_module
+
+    monkeypatch.setattr(db, "schema_status", lambda: (1, 2))
+    lease = leadership.Leadership(
+        holder="a:1:aa",
+        ha=True,
+        background_gain=False,
+        prepare=lambda term: (_ for _ in ()).throw(RuntimeError("migrate failed")),
+    )
+
+    async def run():
+        task = asyncio.create_task(app_module._acquire_before_runtime(lease))
+        await asyncio.sleep(1.5)
+        waiting = not task.done()
+        monkeypatch.setattr(db, "schema_status", lambda: (2, 2))
+        await asyncio.wait_for(task, 10)
+        return waiting
+
+    try:
+        assert asyncio.run(run())  # kept waiting: the schema is still old
+        assert "migrate failed" in lease.prepare_error
+        assert not lease.wait_prepared(0)
+    finally:
+        lease.stop()
+
+
+def test_a_runtime_that_fails_to_start_gives_the_lease_up(ha, monkeypatch):
+    from spark_pulse.agent import runtime as agent_runtime
+
+    async def boom(**kwargs):
+        raise RuntimeError("no listener")
+
+    monkeypatch.setattr(agent_runtime, "start_runtime", boom)
+    with pytest.raises(RuntimeError, match="no listener"):
+        with TestClient(create_app()):
+            pass
+    assert leadership.current() is None
+    other = leadership.Leadership(holder="b:2:bb", ha=True, background_gain=False)
+    other.tick()
+    assert other.is_leader()  # released, not waited out
+
+
+def test_not_leader_is_a_503_with_the_leader_hint_and_retry_after(ha):
+    import asyncio
+    import json
+
+    from spark_pulse import app as app_module
+
+    holder = leadership.Leadership(
+        holder="leader:1:aa", url="https://a.example", ha=True, background_gain=False
+    )
+    holder.tick()
+    with TestClient(create_app()) as client:
+        assert leadership.NotLeader in client.app.exception_handlers
+        response = asyncio.run(
+            client.app.exception_handlers[leadership.NotLeader](
+                None, leadership.NotLeader("not the leader")
+            )
+        )
+        assert response.status_code == 503
+        assert response.headers["retry-after"] == "3"
+        assert response.headers["x-spark-pulse-leader"] == "https://a.example"
+        body = json.loads(response.body)
+        assert body["leader"] == "https://a.example" and body["term"] == 1
+    assert app_module._not_leader_response is not None

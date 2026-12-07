@@ -70,6 +70,7 @@ from sqlalchemy import (
     select,
     update,
 )
+from sqlalchemy import event, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
@@ -185,6 +186,23 @@ def process_identity() -> str:
 _IMPORTED_AT = repr(time.time())
 
 
+def _timeout_statements(dialect: str, fence_after: float) -> list[str]:
+    """Bound one renew's database work below the self-fence window.
+
+    A renew that hangs on a lock or a stalled server would otherwise outlast
+    ``fence_after`` and keep the thread from ever seeing its own answer.
+    PostgreSQL: ``SET LOCAL`` timeouts of half the window, scoped to the
+    transaction. SQLite already waits at most its connection's busy timeout.
+    """
+    if dialect != "postgresql":
+        return []
+    millis = max(100, int(fence_after * 1000 / 2))
+    return [
+        f"SET LOCAL statement_timeout = {millis}",
+        f"SET LOCAL lock_timeout = {millis}",
+    ]
+
+
 def new_holder_id() -> str:
     """Unique per process: host, pid, the process-start identity and a nonce.
     Everything but the nonce identifies the process; the nonce, the lease."""
@@ -276,6 +294,7 @@ class Leadership:
         #: Set by a self-fence: the next renew of our own row is a new
         #: acquisition and raises the term by one.
         self._bump = False
+        self._unleased = False
         self._prepared = threading.Event()
         #: HA: the process's agent runtime must be up before this process
         #: goes ready (its settle pass and the hub need it). Born set;
@@ -309,6 +328,11 @@ class Leadership:
 
     def role(self) -> str:
         return "leader" if self.is_leader() else "standby"
+
+    def leader_hint(self) -> dict:
+        """Who leads, as far as this process knows (never read from the database)."""
+        seen = self._observed
+        return {"leader": seen.url, "holder": seen.holder, "term": self.term_seen}
 
     def holder_summary(self) -> dict:
         """What ``/api/settings`` reports about the lease."""
@@ -367,6 +391,10 @@ class Leadership:
         floor = literal(self._floor, BigInteger)
         try:
             with db.session_scope() as session:
+                for statement in _timeout_statements(
+                    session.get_bind().dialect.name, self.fence_after
+                ):
+                    session.execute(text(statement))
                 now = _db_now(session)
                 renewed = session.execute(
                     update(_T)
@@ -454,6 +482,8 @@ class Leadership:
         No lock is held across a database call, a join or a callback: state
         flips happen under ``_lock`` and everything slow runs after it.
         """
+        if self._unleased:
+            return
         self._finish_pending()
         with self._lock:
             now = self._clock()
@@ -556,7 +586,8 @@ class Leadership:
                     failed = True
                 else:
                     failed = False
-            self._prepared.set()
+            # Not ``_prepared``: a waiter must never take a failed migration
+            # for a migrated schema.
             if failed:
                 self._release_quietly()
             return
@@ -570,6 +601,11 @@ class Leadership:
                 return  # lost the lease while preparing: abandon
             self._ready = True
         self._settle_and_start(generation)
+
+    @property
+    def prepare_error(self) -> str:
+        """Why the last on-acquire preparation failed, or ""."""
+        return self._prepare_error
 
     def hold_for_runtime(self) -> None:
         """HA start-up acquires the lease before the runtime exists: do not go
@@ -656,14 +692,16 @@ class Leadership:
 
     # ── Start and stop ───────────────────────────────────────────────────
 
-    def start(self, *, wait_for_holder: float = 0.0) -> None:
+    def start(self, *, wait_for_holder: float = 0.0, refuse: bool = True) -> None:
         """Make the first attempt now, then renew in the background.
 
         Outside HA a live holder is a second process on the same database and
         raises :class:`LeaseHeldElsewhere` after waiting ``wait_for_holder``
         (a crashed one lapses within the TTL). A process that was a previous
         incarnation of this one (same host and pid) is not "live": the lease
-        is taken over.
+        is taken over. With ``refuse=False`` (simulation, where dev and e2e
+        runs share one database file on purpose) a held lease is not an error:
+        this process runs *without* the lease, as it did before there was one.
         """
         deadline = self._clock() + wait_for_holder
         while True:
@@ -672,6 +710,14 @@ class Leadership:
             except LeaseHeldElsewhere:
                 if self.ha:
                     break
+                if not refuse:
+                    logger.warning(
+                        "another process holds the lease on this database; "
+                        "running without it (simulation)"
+                    )
+                    self._unleased = True
+                    self._start_unleased()
+                    return
                 if self._clock() >= deadline:
                     raise
                 time.sleep(min(1.0, self.ttl / 3))
@@ -682,6 +728,16 @@ class Leadership:
             target=self._run, name="leader-lease", daemon=True
         )
         self._thread.start()
+
+    def _start_unleased(self) -> None:
+        with self._lock:
+            self._holds = True
+            self._term = 0
+            self._renewed_at = self._clock()
+            self._ready = True
+            self._gain_generation += 1
+            generation = self._gain_generation
+        self._settle_and_start(generation)
 
     def _tick_or_raise(self) -> None:
         self.tick()
@@ -714,12 +770,8 @@ class Leadership:
         # Nothing readable at all: not a verdict that someone else leads. A
         # single-process install carries on exactly as it did before the lease.
         logger.warning("the leader lease could not be read; running without it")
-        self._holds = True
-        self._term = 0
-        self._renewed_at = self._clock()
-        self._ready = True
-        self._gain_generation += 1
-        self._settle_and_start(self._gain_generation)
+        self._unleased = True
+        self._start_unleased()
 
     def _same_process_earlier(self, holder: str) -> bool:
         mine = self.holder.rsplit(":", 1)[0]
@@ -744,7 +796,7 @@ class Leadership:
             pending = self._flip_lost() if held else None
         if pending is not None:
             self._finish_lost(*pending, "shutting down")
-        if release and held:
+        if release and held and not self._unleased:
             self._release_quietly()
 
     # ── The fence on writes ──────────────────────────────────────────────
@@ -770,13 +822,24 @@ class Leadership:
             term = int(row[1])
             adopted = None
             with self._lock:
-                if term == self._term:
+                if term <= self._term:
+                    # Equal, or a snapshot older than a term this process has
+                    # itself already committed: the holder is still us, which
+                    # is all a fence asks. Only another holder is deposed.
                     return
                 if term > self._term:
                     self._term = adopted = term
             if adopted is not None:
                 if self._on_term is not None:
-                    self._on_term(adopted)
+                    # Not while this transaction holds the lease row FOR SHARE:
+                    # the callback takes the hub's lock, and the thread holding
+                    # that lock may be waiting on this very row. After commit.
+                    event.listen(
+                        session,
+                        "after_commit",
+                        lambda _session, term=adopted: self._on_term(term),
+                        once=True,
+                    )
                 return
         # Deposed: stop believing at once (a flag flip under the lock), and
         # leave stopping the loops to the lease thread. This writer may be one

@@ -767,3 +767,71 @@ def test_same_process_detection_uses_the_start_identity_not_the_pid():
     me = Leadership(holder="h:1:idA:nn", ha=False)
     assert me._same_process_earlier("h:1:idA:oo")
     assert not me._same_process_earlier("h:1:idB:oo")  # pid reused after a restart
+
+
+# ── Review round 3 ───────────────────────────────────────────────────────────
+
+
+def test_an_adopted_term_notifies_after_the_commit_not_under_the_row_lock(held_lease):
+    seen: list[str] = []
+
+    def on_term(term: int) -> None:
+        # By now the writer's transaction is over: the row is not locked, so
+        # taking a lock another thread holds while it waits on this row is safe.
+        with db.session_scope() as session:
+            row = session.execute(
+                select(ControlLease.term).with_for_update(nowait=False)
+            ).scalar()
+        seen.append(f"{term}/{row}")
+
+    held_lease._on_term = on_term
+    with db.session_scope() as session:
+        session.execute(update(ControlLease).values(term=5))
+    deployment_records.upsert(dict(RECORD))
+    assert seen == ["5/5"]
+
+
+def test_a_raise_term_and_a_fenced_write_that_adopts_cannot_deadlock(held_lease):
+    from spark_pulse.agent.hub import AgentHub
+
+    hub = AgentHub(cluster_id="c", epoch=1, term_source=held_lease.raise_floor)
+    held_lease._on_term = hub.set_epoch
+    errors: list[BaseException] = []
+
+    def raiser():
+        try:
+            for floor in (3, 6, 9, 12):
+                hub.raise_term(floor, f"node-{floor}")
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    def writer():
+        try:
+            for index in range(40):
+                deployment_records.upsert({**RECORD, "id": f"d{index}"})
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=raiser), threading.Thread(target=writer)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(20)
+    assert not any(t.is_alive() for t in threads), "deadlocked"
+    assert errors == []
+    assert hub.epoch == held_lease.term == 13
+
+
+def test_renew_statements_are_bounded_below_the_fence_window():
+    statements = leadership._timeout_statements("postgresql", 10.0)
+    assert statements == [
+        "SET LOCAL statement_timeout = 5000",
+        "SET LOCAL lock_timeout = 5000",
+    ]
+    assert leadership._timeout_statements("sqlite", 10.0) == []
+
+
+def test_the_single_fallback_names_this_replica():
+    from spark_pulse.routers.settings import _leader_block
+
+    assert "this_replica" in _leader_block()

@@ -115,6 +115,10 @@ async def configure_thread_pool() -> int:
 #: before it concludes another process really is running on the database.
 STARTUP_LEASE_WAIT_SECONDS = leadership.TTL_SECONDS + 2.0
 
+#: Simulation skips the one-process-per-database refusal; tests of the refusal
+#: set this to get it back.
+ENFORCE_LEASE_ENV = "SPARK_PULSE_ENFORCE_LEASE"
+
 
 def _register_leader_loops() -> None:
     """The loops only the lease holder runs (#284). Looked up at call time so a
@@ -168,6 +172,20 @@ def _register_leader_loops() -> None:
     )
 
 
+def _not_leader_response(exc: Exception) -> JSONResponse:
+    """A write this replica may not make: 503, who leads, and when to retry."""
+    lease = leadership.current()
+    hint = lease.leader_hint() if lease is not None else {}
+    headers = {"Retry-After": str(int(leadership.RENEW_INTERVAL_SECONDS))}
+    if hint.get("leader"):
+        headers["X-Spark-Pulse-Leader"] = hint["leader"]
+    return JSONResponse(
+        {"detail": str(exc) or "not the leader", **hint},
+        status_code=503,
+        headers=headers,
+    )
+
+
 async def _acquire_before_runtime(lease: leadership.Leadership) -> None:
     """HA start-up: acquire or stand by, and wait until the stores are readable.
 
@@ -182,6 +200,7 @@ async def _acquire_before_runtime(lease: leadership.Leadership) -> None:
 
     def wait() -> None:
         announced = False
+        announced_error = ""
         while True:
             if lease.wait_prepared(1.0):
                 return
@@ -193,6 +212,14 @@ async def _acquire_before_runtime(lease: leadership.Leadership) -> None:
                 print(
                     f"Database schema is version {stored}, this build needs "
                     f"{required}: waiting for the leader to migrate it"
+                )
+            error = lease.prepare_error
+            if error and error != announced_error:
+                announced_error = error
+                print(
+                    f"Warning: the migration failed ({error}); the runtime "
+                    "does not start on an unmigrated schema, so this process "
+                    "keeps waiting and retrying"
                 )
 
     await asyncio.to_thread(wait)
@@ -418,6 +445,12 @@ async def lifespan(app: FastAPI):
         app.state.control_plane = None
         print(f"FATAL: could not start the agent transport: {e}")
         print("FATAL: without it no node — including this one — can be reached.")
+        # The lease was taken before the runtime (HA): give it up, so a standby
+        # leads instead of waiting out the TTL behind a process that is dying.
+        try:
+            await asyncio.to_thread(lease.stop)
+        finally:
+            leadership.uninstall(lease)
         raise
 
     # Everything below this line that is a singleton (the reconciler, the
@@ -429,7 +462,11 @@ async def lifespan(app: FastAPI):
     try:
         if not lease.ha:
             await asyncio.to_thread(
-                lease.start, wait_for_holder=STARTUP_LEASE_WAIT_SECONDS
+                lease.start,
+                wait_for_holder=STARTUP_LEASE_WAIT_SECONDS,
+                # Simulation shares one database file between a dev server, an
+                # e2e run on another port and the screenshot flow, on purpose.
+                refuse=not is_simulation() or bool(os.environ.get(ENFORCE_LEASE_ENV)),
             )
         lease.runtime_started()
     except BaseException as e:
@@ -546,6 +583,10 @@ def create_app() -> FastAPI:
     app.include_router(scheduled_deploys_router.router)
     app.include_router(auth_router)
     app.include_router(sse_router)
+
+    @app.exception_handler(leadership.NotLeader)
+    async def not_leader_handler(request: Request, exc: leadership.NotLeader):
+        return _not_leader_response(exc)
 
     # Health check
     @app.get("/health")
