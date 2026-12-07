@@ -60,6 +60,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -515,17 +516,42 @@ def _env_args(settings: RegistrySettings) -> list[str]:
     return env
 
 
+#: Why the registry and image sync are off in a control-only deployment.
+CONTROL_ONLY_REASON = (
+    "control-only: this control plane runs no Docker of its own, so it keeps no "
+    "image registry; nodes pull images from upstream"
+)
+
+
+def unavailable_reason() -> str:
+    """Why the registry cannot run here, or "" when it can (#279)."""
+    from spark_pulse.config import config
+
+    return "" if config.control_agent_enabled else CONTROL_ONLY_REASON
+
+
 def status(
     settings: RegistrySettings | None = None,
     runner: CommandRunner | None = None,
+    inspect: bool | None = None,
 ) -> dict[str, Any]:
-    """What the registry is, where it listens, and whether it is up."""
+    """What the registry is, where it listens, and whether it is up.
+
+    ``inspect`` says whether to ask Docker about the container. By default it
+    does, except in control-only, where there is no Docker to ask; ``stop``
+    asks anyway, to remove a container an earlier run left.
+    """
     settings = settings or load_settings()
-    try:
-        record = _inspect_container(settings, runner)
-        error: str | None = None
-    except RegistryError as exc:
-        record, error = None, str(exc)
+    reason = unavailable_reason()
+    if reason and not inspect:
+        # Control-only has no Docker to ask unless the caller says so.
+        record, error = None, None
+    else:
+        try:
+            record = _inspect_container(settings, runner)
+            error = None
+        except RegistryError as exc:
+            record, error = None, str(exc)
     user, password = upstream_credentials()
     serving = _serving(record, settings)
     if error is None and _is_running(record) and not serving:
@@ -534,7 +560,7 @@ def status(
             f"{', '.join(sorted(_expected(settings) - _published(record)))}; "
             "starting it again recreates it with the right bindings"
         )
-    return {
+    out = {
         "mode": settings.mode,
         "default_mode": DEFAULT_MODE,
         # Reachable, not merely up: see `_serving`.
@@ -556,6 +582,23 @@ def status(
         "credentials_on_control_node": bool(user or password),
         "error": error,
     }
+    if reason:
+        # Control-only: nothing here serves, whatever a leftover container
+        # says. The container is still inspected (`exists`, `container_running`)
+        # so it can be seen and stopped; what cannot apply is null.
+        out.update(
+            available=False,
+            reason_code="control_only",
+            running=False,
+            error=None,  # reason_code says it; this is not a failure
+            address=None,
+            port=None,
+            base=None,
+            url=None,
+            upstream="",
+            proxy_ttl="",
+        )
+    return out
 
 
 def start(
@@ -629,13 +672,22 @@ def stop(
 ) -> dict[str, Any]:
     """Stop and remove the registry container, idempotently."""
     settings = settings or load_settings()
-    record = _inspect_container(settings, runner)
-    if record is None:
+    if unavailable_reason() and runner is None and not shutil.which("docker"):
+        # Control-only with no Docker CLI: there is no container to remove.
         return status(settings, runner)
+    try:
+        record = _inspect_container(settings, runner)
+    except RegistryError:
+        if unavailable_reason():
+            # Control-only: a daemon that is down or closed to us is no container.
+            return status(settings, runner)
+        raise
+    if record is None:
+        return status(settings, runner, inspect=True)
     result = _run(runner)(["docker", "rm", "-f", settings.container_name], 120)
     if not result.ok:
         raise RegistryError(f"could not stop the registry: {result.message}")
-    return status(settings, runner)
+    return status(settings, runner, inspect=True)
 
 
 def ensure_running(
@@ -979,6 +1031,7 @@ __all__ = [
     "RegistryError",
     "RegistrySettings",
     "SeedError",
+    "CONTROL_ONLY_REASON",
     "SKOPEO_CONTAINER",
     "SKOPEO_IMAGE",
     "cluster_address",
@@ -1001,5 +1054,6 @@ __all__ = [
     "status",
     "stop",
     "subprocess_runner",
+    "unavailable_reason",
     "upstream_credentials",
 ]

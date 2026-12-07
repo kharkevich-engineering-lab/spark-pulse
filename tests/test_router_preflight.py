@@ -229,3 +229,27 @@ class TestTheDeployGate:
         # minutes of apparent silence after a deploy starts.
         assert "preflight" in body
         assert body["preflight"]["verdict"] in ("ready", "slow")
+
+
+class TestControlOnly:
+    """`control_plane.agent: off`: a run is planned and checked on a peer (#279)."""
+
+    @pytest.fixture(autouse=True)
+    def off(self, monkeypatch):
+        from spark_pulse.mock import node_registry
+
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+        node_registry.reset()
+        yield
+        monkeypatch.delenv("SPARK_PULSE_CONTROL_AGENT")
+        node_registry.reset()
+
+    def test_a_plan_with_no_nodes_lands_on_a_peer(self, client):
+        plan = client.post("/api/deployments/plan", json={"recipe_id": RECIPE})
+        assert plan.status_code == 200, plan.text
+        addresses = {n["address"] for n in client.get("/api/nodes").json()}
+        assert set(plan.json()["nodes"]) <= addresses
+
+    def test_the_preflight_runs_on_a_peer(self, client):
+        peer = client.get("/api/nodes").json()[0]["address"]
+        assert post(client, nodes=[peer]).status_code == 200

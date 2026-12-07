@@ -152,7 +152,12 @@ class TestInstall:
             )
         assert result.exit_code == 0
         assert install.call_args == call(
-            host="127.0.0.1", port=8123, user="alice", start=True, scope="system"
+            host="127.0.0.1",
+            port=8123,
+            user="alice",
+            start=True,
+            scope="system",
+            control_only=False,
         )
         assert f"Installed systemd service '{cli.SERVICE_NAME}'." in result.output
         assert "Service started." in result.output
@@ -950,6 +955,24 @@ class TestInstallHelper:
         assert result.exit_code == 0, result.output
         timed = [t for prog, t in env.state["timeouts"] if prog == "systemctl"]
         assert timed and all(t for t in timed)
+
+
+class TestControlOnlyFlag:
+    def test_dry_run_prints_the_env_var(self, runner):
+        result = runner.invoke(main, ["start", "--control-only", "--dry-run"])
+        assert result.exit_code == 0
+        assert "SPARK_PULSE_CONTROL_AGENT=off uvicorn" in result.output
+
+    def test_install_passes_it_to_the_unit(self, runner):
+        with (
+            patch.object(cli, "install_systemd") as install,
+            patch.object(cli.config, "update"),
+            patch.object(cli, "persist_control_only"),
+            patch.object(cli, "read_control_only", return_value=False),
+        ):
+            result = runner.invoke(main, ["install", "--control-only"])
+        assert result.exit_code == 0
+        assert install.call_args.kwargs["control_only"] is True
 
 
 # ── cluster ─────────────────────────────────────────────────────────────────

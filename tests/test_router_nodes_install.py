@@ -973,3 +973,65 @@ async def test_force_helper_is_read_from_the_request_and_passed_to_the_installer
         f"/api/nodes/{PEER_ID}/install", json={**body, "force_helper": True}
     )
     assert seen["force_helper"] is True
+
+
+async def test_a_control_only_install_dials_the_advertised_address(
+    client, agent_server, fleet_hooks, tmp_path, monkeypatch
+):
+    """With no control row (#279) the node dials the address this machine advertises."""
+    from spark_pulse import tools
+
+    monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+    mock_registry.reset()
+    assert mock_registry.self_node() is None
+    monkeypatch.setattr(tools.discovery, "detect_local_ip", lambda: "127.0.0.1")
+
+    seen = {}
+    real = onboarding.onboard
+
+    async def spy(*args, **kwargs):
+        seen["control_host"] = kwargs.get("control_host")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(onboarding, "onboard", spy)
+    runtime = ControlPlaneRuntime(agent_server, asyncio.get_running_loop())
+    with agent_runtime.use(runtime):
+        fleet_hooks.add(peer_node(tmp_path, sudo_password=SUDO_PASSWORD))
+        fingerprint = await host_key(client)
+        response = await client.post(
+            f"/api/nodes/{PEER_ID}/install",
+            json={
+                "username": USER,
+                "auth": "password",
+                "password": PASSWORD,
+                "sudo_password": SUDO_PASSWORD,
+                "host_key_fingerprint": fingerprint,
+            },
+        )
+    assert response.status_code == 200, response.text
+    assert seen["control_host"] == "127.0.0.1"
+
+
+async def test_a_control_only_install_with_no_address_at_all_is_a_400(
+    client, agent_server, fleet_hooks, tmp_path, monkeypatch
+):
+    from spark_pulse import tools
+
+    monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+    mock_registry.reset()
+    monkeypatch.setattr(tools.discovery, "detect_local_ip", lambda: None)
+    runtime = ControlPlaneRuntime(agent_server, asyncio.get_running_loop())
+    with agent_runtime.use(runtime):
+        fleet_hooks.add(peer_node(tmp_path))
+        fingerprint = await host_key(client)
+        response = await client.post(
+            f"/api/nodes/{PEER_ID}/install",
+            json={
+                "username": USER,
+                "auth": "password",
+                "password": PASSWORD,
+                "host_key_fingerprint": fingerprint,
+            },
+        )
+    assert response.status_code == 400
+    assert "no address" in response.json()["detail"]

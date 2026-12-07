@@ -26,6 +26,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from spark_pulse import tools
+from spark_pulse.config import config
 from spark_pulse.engines import (
     Engine,
     EngineError,
@@ -252,7 +253,7 @@ def resolve_intent(
         engine_name,
         resolved_variant,
         registry.get(engine_name, resolved_variant).arch,
-        recipe_fit.platforms_of(node_list),
+        recipe_fit.platforms_of(node_list, recipe_fit.nodes_needed(recipe)),
     )
     if refusal:
         raise NativeRuntimeError(f"recipe '{recipe_id}' cannot run here: {refusal}")
@@ -534,6 +535,15 @@ def _apply_schedulable(
             ),
             None,
         )
+        if not config.control_agent_enabled and (
+            (record is not None and tools.node_registry.is_inert_control(record))
+            or (record is None and _is_local(address))
+        ):
+            raise NativeRuntimeError(
+                f"'{address}' is this machine, which runs no agent of its own "
+                "(control-only), so no run is placed on it. Name a node that "
+                "does, or name none and the peers are used"
+            )
         if record is None and control is not None and _is_local(address):
             record = control  # an alias of this machine is the control node
         if record is not None and not record.schedulable:
@@ -543,27 +553,37 @@ def _apply_schedulable(
                 '(PATCH /api/nodes/{id} with {"schedulable": true}, or the '
                 "update_node tool) or name another node"
             )
-    if node_list or control is None or control.schedulable:
+    # Without an agent of its own (control-only) this machine runs nothing,
+    # whether or not a stale control row is still in the registry.
+    runs_here = config.control_agent_enabled and (
+        control is None or control.schedulable
+    )
+    if node_list or runs_here:
         return node_list
     needed = recipe_fit.nodes_needed(recipe)
     candidates = [n for n in schedulable if n.address]
+    if not config.control_agent_enabled:
+        what = "this control plane runs no agent of its own"
+    else:
+        what = f"the control node '{control.label}' is not schedulable"
     if not candidates:
         raise NativeRuntimeError(
-            f"no schedulable node: the control node '{control.label}' is not "
-            "schedulable and no other node is registered and schedulable"
+            f"no schedulable node: {what} and no other node is registered "
+            "and schedulable"
         )
     if len(candidates) < needed:
         raise NativeRuntimeError(
-            f"the control node '{control.label}' is not schedulable and "
-            f"{len(candidates)} schedulable node(s) are registered; this run "
-            f"needs {needed}. Name {needed} nodes to run on"
+            f"{what} and {len(candidates)} schedulable node(s) are registered; "
+            f"this run needs {needed}. Name {needed} nodes to run on"
         )
-    chosen = node_choice.default_nodes(candidates, needed)
+    chosen = node_choice.default_placement(candidates, needed)
     names = ", ".join(n.label for n in chosen)
-    warnings.append(
-        f"the control node is not schedulable; running on {names} "
-        "(lowest id). Name nodes to choose."
-    )
+    # Control-only is the normal configuration, not a caveat: nothing to warn of.
+    if config.control_agent_enabled:
+        warnings.append(
+            f"the control node is not schedulable; running on {names} "
+            "(lowest id). Name nodes to choose."
+        )
     return [n.address for n in chosen]
 
 
@@ -582,6 +602,8 @@ def _registry_by_address() -> dict[str, Any]:
     registry we cannot read is not "no interfaces", it is "we do not know".
     """
     try:
+        # inert-control: an address lookup for interface names; placement has
+        # already refused this machine in control-only (_apply_schedulable).
         nodes = list(tools.node_registry.list_nodes())
     except Exception as exc:
         raise NativeRuntimeError(

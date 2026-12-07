@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 
 SERVICE_NAME = "spark-pulse.service"
@@ -23,16 +23,15 @@ ServiceScope = Literal["system", "user"]
 _SYSTEM_SERVICE_TEMPLATE = """\
 [Unit]
 Description=Spark Pulse Web UI
-After=network.target docker.service
-Requires=docker.service
-
+After=network.target{docker_after}
+{docker_requires}
 [Service]
 Type=simple
 User={user}
 WorkingDirectory={work_dir}
 EnvironmentFile={env_file}
 Environment=SPARK_PULSE_BIND_HOST={host}
-ExecStart={python_exe} -m uvicorn spark_pulse.app:app --host {host} --port {port} --workers 1
+{control_env}ExecStart={python_exe} -m uvicorn spark_pulse.app:app --host {host} --port {port} --workers 1
 Restart=on-failure
 RestartSec=5
 StandardOutput=journal
@@ -48,14 +47,14 @@ WantedBy=multi-user.target
 _USER_SERVICE_TEMPLATE = """\
 [Unit]
 Description=Spark Pulse Web UI
-After=network.target docker.service
+After=network.target{docker_after}
 
 [Service]
 Type=simple
 WorkingDirectory={work_dir}
 EnvironmentFile={env_file}
 Environment=SPARK_PULSE_BIND_HOST={host}
-ExecStart={python_exe} -m uvicorn spark_pulse.app:app --host {host} --port {port} --workers 1
+{control_env}ExecStart={python_exe} -m uvicorn spark_pulse.app:app --host {host} --port {port} --workers 1
 Restart=on-failure
 RestartSec=5
 StandardOutput=journal
@@ -82,6 +81,148 @@ def _get_service_dir(scope: ServiceScope = "system") -> Path:
     if scope == "user":
         return Path.home() / ".local" / "share" / "spark-pulse"
     return Path("/var/lib/spark-pulse")
+
+
+def default_service_user() -> str:
+    """The service user when none is named: the invoking user, else ``spark``."""
+    return os.environ.get("USER", "spark")
+
+
+def _home_of(user: str | None) -> Path:
+    """The home of ``user``; the invoking user's is ``Path.home()``, as everywhere else."""
+    if not user:
+        return Path.home()
+    try:
+        import getpass
+
+        if user == getpass.getuser():
+            return Path.home()
+    except Exception:  # noqa: BLE001 — fall through to the account database
+        pass
+    try:
+        import pwd
+
+        return Path(pwd.getpwnam(user).pw_dir)
+    except (ImportError, KeyError) as exc:
+        # Never the invoking user's home: that would write another account's
+        # settings under the wrong owner.
+        raise SettingsFileError(
+            f"cannot find the account '{user}' to locate its settings.json; "
+            "name an existing --service-user"
+        ) from exc
+
+
+def _settings_path(user: str | None) -> Path:
+    """``settings.json`` in the service user's home, else this user's."""
+    return _home_of(user) / ".config" / "spark-pulse" / "settings.json"
+
+
+class SettingsFileError(RuntimeError):
+    """A settings.json this module will not overwrite."""
+
+
+def read_control_only(user: str | None) -> bool:
+    """Whether the service user's settings.json says ``control_plane.agent: off``.
+
+    Read with config's own parser, so every spelling it accepts means the same
+    here. A missing or unreadable file is not control-only.
+    """
+    import json
+
+    from spark_pulse.config import parse_control_agent
+
+    try:
+        data = json.loads(_settings_path(user).read_text())
+    except (OSError, ValueError):
+        return False
+    block = data.get("control_plane") if isinstance(data, dict) else None
+    agent = block.get("agent") if isinstance(block, dict) else None
+    return parse_control_agent(agent) == "off"
+
+
+def persist_control_only(user: str | None, on: bool) -> None:
+    """Write (or clear) ``control_plane.agent`` in the service user's settings.json.
+
+    Starts from an empty document only when the file does not exist. A file
+    that cannot be read or parsed raises :class:`SettingsFileError` naming it,
+    because rewriting it would discard every other setting. The write is
+    atomic (temp file, ``os.replace``), keeping an existing file's mode and
+    owner; a new one is 0600 and the service user's, as are any directories
+    this had to create.
+    """
+    import json
+    import tempfile
+
+    path = _settings_path(user)
+    if path.is_symlink():
+        path = path.resolve()  # replace the target, never the link
+    existing = None
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        data: Any = {}
+    except OSError as exc:
+        raise SettingsFileError(f"cannot read {path}: {exc}") from exc
+    else:
+        existing = path.stat()
+        try:
+            data = json.loads(text)
+        except ValueError as exc:
+            raise SettingsFileError(
+                f"{path} is not valid JSON ({exc}); fix or remove it, then retry"
+            ) from exc
+        if not isinstance(data, dict):
+            raise SettingsFileError(
+                f"{path} does not hold a JSON object; fix or remove it, then retry"
+            )
+    block = (
+        data.get("control_plane") if isinstance(data.get("control_plane"), dict) else {}
+    )
+    if on:
+        block["agent"] = "off"
+        data["control_plane"] = block
+    else:
+        block.pop("agent", None)
+        if block:
+            data["control_plane"] = block
+        else:
+            data.pop("control_plane", None)
+    created: list[Path] = []
+    directory = path.parent
+    while not directory.exists():
+        created.append(directory)
+        directory = directory.parent
+    owner: tuple[int, int] | None = None
+    if existing is not None:
+        owner = (existing.st_uid, existing.st_gid)
+    elif user:
+        try:
+            import pwd
+
+            entry = pwd.getpwnam(user)
+            owner = (entry.pw_uid, entry.pw_gid)
+        except (ImportError, KeyError):
+            owner = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".settings-")
+        try:
+            with os.fdopen(fd, "w") as handle:
+                handle.write(json.dumps(data, indent=2))
+            os.chmod(tmp, (existing.st_mode & 0o777) if existing else 0o600)
+            if owner is not None:
+                try:
+                    for made in created:
+                        os.chown(made, *owner)
+                    os.chown(tmp, *owner)
+                except PermissionError:
+                    pass
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+    except OSError as exc:
+        raise SettingsFileError(f"cannot write {path}: {exc}") from exc
 
 
 def _get_env_file(scope: ServiceScope = "system") -> Path:
@@ -116,11 +257,21 @@ def _render_service_content(
     host: str,
     port: int,
     data_dir: Path,
+    control_only: bool = False,
 ) -> str:
-    """Render systemd unit content for system or user scope."""
+    """Render systemd unit content for system or user scope.
+
+    ``control_only`` writes ``SPARK_PULSE_CONTROL_AGENT=off`` into the unit and
+    drops the dependency on Docker, which that machine need not have.
+    """
     template = _USER_SERVICE_TEMPLATE if scope == "user" else _SYSTEM_SERVICE_TEMPLATE
     return template.format(
         user=user,
+        docker_after="" if control_only else " docker.service",
+        docker_requires="" if control_only else "Requires=docker.service\n",
+        control_env=(
+            "Environment=SPARK_PULSE_CONTROL_AGENT=off\n" if control_only else ""
+        ),
         work_dir=str(work_dir),
         python_exe=sys.executable,
         host=host,
@@ -136,6 +287,7 @@ def install_systemd(
     user: str | None = None,
     start: bool = True,
     scope: ServiceScope = "system",
+    control_only: bool = False,
 ) -> list[str]:
     """Install the systemd service unit file and environment file.
 
@@ -143,12 +295,13 @@ def install_systemd(
     sudoers drop-ins (fabric, memory, node clean-ups) a peer's install writes
     (:func:`spark_pulse.agent.bootstrap.write_agent_dropins`), validated with
     ``visudo`` before they are moved into place. A user-scope install has no
-    root to write them, and says which features that costs. Returns what the
-    operator should be told: one line per drop-in not installed, or per feature
-    a user-scope install cannot offer.
+    root to write them, and says which features that costs; a control-only
+    install runs no agent here, so it writes none. Returns what the operator
+    should be told: one line per drop-in not installed, or per feature a
+    user-scope install cannot offer.
     """
     if user is None:
-        user = os.environ.get("USER", "spark")
+        user = default_service_user()
 
     package_dir = _get_package_dir()
     work_dir = _get_service_dir(scope)
@@ -164,6 +317,10 @@ def install_systemd(
 
     # Create env file
     env_content = ENV_TEMPLATE.format(port=port)
+    if control_only:
+        # The EnvironmentFile is read after Environment=, so it is the file that
+        # has to say it for a hand-edited unit or a later reinstall to agree.
+        env_content += "SPARK_PULSE_CONTROL_AGENT=off\n"
     env_file.write_text(env_content)
     if scope == "system":
         env_file.chmod(0o644)
@@ -177,6 +334,7 @@ def install_systemd(
         host=host,
         port=port,
         data_dir=data_dir,
+        control_only=control_only,
     )
     service_file = unit_dir / SERVICE_NAME
     service_file.write_text(service_content)
@@ -187,7 +345,7 @@ def install_systemd(
     _run_cmd(_systemctl_cmd(["daemon-reload"], scope=scope))
     _run_cmd(_systemctl_cmd(["enable", SERVICE_NAME], scope=scope))
 
-    notes = _agent_privilege_notes(user, scope)
+    notes = [] if control_only else _agent_privilege_notes(user, scope)
 
     if start:
         _run_cmd(_systemctl_cmd(["start", SERVICE_NAME], scope=scope))

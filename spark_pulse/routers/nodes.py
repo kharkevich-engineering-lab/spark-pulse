@@ -25,7 +25,9 @@ things about the shape are deliberate:
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
+import socket
 from datetime import datetime, timezone
 from typing import Any
 
@@ -62,6 +64,14 @@ def _node_payload(node: Any) -> dict[str, Any]:
     all — which is the difference between "add one" and "it is down".
     """
     data = node.to_dict()
+    if tools.node_registry.is_inert_control(node):
+        # Control-only with a control row left by an earlier run: it is neither
+        # schedulable nor connected, so no page needs a case for it.
+        data["schedulable"] = False
+        data["state"] = "unknown"
+        data["outbound"] = tools.outbound.reach_payload(None)
+        data["agent"] = {"enrolled": False, "connected": False}
+        return data
     # Whether the node reaches the Hub and the registries, as its agent last
     # reported; ``unknown`` throughout for an older agent or one never asked.
     data["outbound"] = tools.outbound.reach_payload(
@@ -161,8 +171,22 @@ def discover(timeout: float = Query(3.0, ge=0.1, le=15.0)):
     ever run Spark Pulse. ``registered`` marks the peers already in the
     registry so the UI does not offer to add them twice.
     """
-    known = {node.address for node in tools.node_registry.list_nodes()}
+    # inert-control: only marks addresses already registered; own addresses
+    # are filtered separately below when the control agent is off.
+    nodes = tools.node_registry.list_nodes()
+    known = {node.address for node in nodes}
     peers = tools.discovery.browse_peers(timeout=timeout)
+    if not config.control_agent_enabled:
+        # Control-only: this machine's own announcement is not a node to add,
+        # whatever a stale control row from an earlier run says.
+        peers = [
+            peer
+            for peer in peers
+            if not any(
+                tools.node_service.is_local_address(a)
+                for a in (getattr(peer, "addresses", ()) or [peer.address])
+            )
+        ]
     return {
         "mdns_available": tools.discovery.mdns_available(),
         "peers": [
@@ -196,6 +220,7 @@ def diagnostics():
 @router.get("")
 def list_nodes():
     """Every registered node, control plane first."""
+    # inert-control: _node_payload reports it as not connected, not schedulable.
     return [_node_payload(node) for node in tools.node_registry.list_nodes()]
 
 
@@ -400,7 +425,10 @@ async def install_node_agent(node_id: str, body: dict[str, Any] = Body(...)):
         request = onboarding.parse_request(body)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    control_host = request.control_host or _control_address()
+    # Discovery, a DNS lookup and an interface scan: off the event loop.
+    control_host = request.control_host or await asyncio.to_thread(
+        _control_address, node.address
+    )
     if not control_host:
         raise HTTPException(
             status_code=400,
@@ -468,10 +496,96 @@ def _peer_or_404(node_id: str) -> Any:
     return node
 
 
-def _control_address() -> str:
-    """The address peers dial: the control plane's own registry entry."""
-    control = tools.node_registry.self_node()
-    return str(getattr(control, "address", "") or "")
+def _control_address(peer: str = "") -> str:
+    """The address peers dial.
+
+    The control plane's own registry entry when it has an agent of its own.
+    With none (control-only) there is no such row, or a stale one, so it is
+    the address discovery reports for this machine's route to the LAN when the
+    listener certificate covers it, else a certificate name on the same /24 as
+    ``peer``, the node being installed. Nothing else is guessed: with no match
+    the answer is empty and the caller asks the operator. The choice and where
+    it came from are logged.
+    """
+    address, source = _choose_control_address(peer)
+    if address:
+        logger.info("control address for an install: %s (%s)", address, source)
+    return address
+
+
+def _choose_control_address(peer: str = "") -> tuple[str, str]:
+    if config.control_agent_enabled:
+        control = tools.node_registry.self_node()
+        address = str(getattr(control, "address", "") or "")
+        if address:
+            return address, "the control node's registry entry"
+    # The address the route to the LAN uses is what a node can dial, and wins
+    # when the listener certificate covers it (a node verifies the name it
+    # dialled). Otherwise a certificate name on the peer's own subnet; an
+    # address the certificate does not cover would fail the handshake.
+    try:
+        detected = str(tools.discovery.detect_local_ip() or "")
+    except Exception:  # noqa: BLE001 — no address is a 400 for the caller
+        detected = ""
+    if ":" in detected:  # an IPv6 literal is no address to hand a node as-is
+        detected = ""
+    runtime = agent_runtime.current()
+    names = [
+        str(n) for n in getattr(getattr(runtime, "server", None), "names", ()) or ()
+    ]
+    if detected and detected in names:
+        return detected, "the address discovery reports, covered by the certificate"
+    peer_net = _subnet_of(peer)
+    bridges: set[str] | None = None  # asked only if a name passes the cheap tests
+    for name in names:
+        try:
+            ip = ipaddress.ip_address(name)
+        except ValueError:
+            continue
+        if (
+            ip.version == 4
+            and peer_net is not None
+            and ip in peer_net
+            and not ip.is_loopback
+            and not ip.is_link_local
+            and ip not in _DOCKER_BRIDGE_NET
+        ):
+            if bridges is None:
+                bridges = _bridge_addresses()
+            if str(ip) not in bridges:
+                return str(ip), "a listener certificate name on the node's subnet"
+    return "", "no address found"
+
+
+_DOCKER_BRIDGE_NET = ipaddress.ip_network("172.17.0.0/16")
+
+
+def _subnet_of(peer: str) -> ipaddress.IPv4Network | None:
+    """The /24 around ``peer``, an IPv4 literal or a hostname that resolves to one."""
+    if not peer:
+        return None
+    try:
+        address = ipaddress.ip_address(peer)
+    except ValueError:
+        try:
+            address = ipaddress.ip_address(socket.gethostbyname(peer))
+        except (OSError, ValueError):
+            return None
+    if address.version != 4:
+        return None
+    return ipaddress.ip_network(f"{address}/24", strict=False)  # type: ignore[return-value]
+
+
+def _bridge_addresses() -> set[str]:
+    """Addresses on docker0, br-* and veth interfaces: the containers' side."""
+    try:
+        return {
+            str(i.ip)
+            for i in tools.discovery.detect_network_interfaces()
+            if i.ip and str(i.name).startswith(("docker", "br-", "veth"))
+        }
+    except Exception:  # noqa: BLE001 — a courtesy filter, never a failure
+        return set()
 
 
 @router.post("/{node_id}/update")
@@ -543,6 +657,14 @@ async def diagnose_node(node_id: str):
         raise HTTPException(
             status_code=503, detail="the agent transport is not running"
         )
+    if tools.node_registry.is_inert_control(node):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "not connected: this control plane runs no agent of its own "
+                "(control-only), so there is nothing to diagnose on it"
+            ),
+        )
     target = runtime.control_node_id if node.is_control_plane else node.id
     report = await node_doctor.diagnose(
         runtime.server,
@@ -571,6 +693,14 @@ async def treat_node(node_id: str, body: dict[str, Any] = Body(default={})):
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    if tools.node_registry.is_inert_control(node):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "not connected: this control plane runs no agent of its own "
+                "(control-only), so there is nothing to treat on it"
+            ),
+        )
     access = _doctor_access(node)
     runtime = agent_runtime.current()
     if runtime is None:

@@ -36,6 +36,13 @@ import {
 } from "@/lib/api";
 
 /** The node names are links to each node's page, so the table needs a router. */
+// What /api/config says about the control agent; auto unless a test says off.
+let controlAgent: "auto" | "off" = "auto";
+vi.mock("@/lib/config", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/config")>();
+  return { ...real, getConfig: () => ({ ...real.getConfig(), control_agent: controlAgent }) };
+});
+
 function render(ui: React.ReactElement) {
   return renderRTL(<MemoryRouter>{ui}</MemoryRouter>);
 }
@@ -82,6 +89,7 @@ function mockApi({
 describe("NodeRegistry", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    controlAgent = "auto";
     mockApi();
   });
 
@@ -131,6 +139,13 @@ describe("NodeRegistry", () => {
 
     expect(screen.getByRole("button", { name: "Forget spark-02" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Forget spark-01" })).toBeNull();
+  });
+
+  it("lets a stale control row be forgotten when the control plane is control-only", async () => {
+    controlAgent = "off";
+    render(<NodeRegistry />);
+    await screen.findByRole("row", { name: /spark-01/ });
+    expect(screen.getByRole("button", { name: "Forget spark-01" })).toBeInTheDocument();
   });
 
   it("adds a node by address without any discovery at all", async () => {

@@ -172,6 +172,7 @@ def _environment_block() -> dict:
         "cors_allowed_origins": config.cors_allowed_origins,
         "auth_enabled": config.auth_enabled,
         "oidc_provider_url": config.oidc_provider_url,
+        "control_agent": config.control_agent,
         "mcp_enabled": config.mcp_enabled,
         "mcp_path": config.mcp_path,
         "thread_pool_size": config.thread_pool_size,
@@ -190,6 +191,9 @@ def _image_registry() -> dict:
     try:
         from spark_pulse.tools import registry
 
+        reason = registry.unavailable_reason()
+        if reason:
+            return {"available": False, "reason": "control_only"}
         resolved = registry.load_settings()
     except Exception:  # pragma: no cover - the report must not fail the page
         return {}
@@ -220,6 +224,7 @@ def _cluster_block() -> dict:
     """
     try:
         nodes = tools.node_registry.list_nodes()
+        # schedulable_of drops an inert control row, so it is never counted.
         live = tools.node_registry.schedulable_of(nodes)
     except Exception:
         # The report must not fail the page: a settings screen that 500s
@@ -229,7 +234,11 @@ def _cluster_block() -> dict:
     control = next((n for n in nodes if n.is_control_plane), None)
     # The control row counts unless it is marked unschedulable; its state is
     # not consulted, since this process is running on it.
-    control_counts = control is None or control.schedulable
+    # With no agent of its own (control-only) this machine runs nothing, so it
+    # never counts, whatever a stale control row from an earlier run says.
+    control_counts = config.control_agent_enabled and (
+        control is None or control.schedulable
+    )
     node_count = len(peers) + (1 if control_counts else 0)
     return {
         "available": node_count >= 2 or config.cluster_enabled,

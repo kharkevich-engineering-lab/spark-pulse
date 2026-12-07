@@ -242,6 +242,7 @@ running.
 ./scripts/run-e2e-tests.sh --debug                        # step through it
 ./scripts/run-e2e-tests.sh --project mobile               # one viewport
 ./scripts/run-e2e-tests.sh --port 8111                    # a different port
+./scripts/run-e2e-tests.sh --control-only                 # simulation with SPARK_PULSE_CONTROL_AGENT=off
 ./scripts/run-e2e-tests.sh --help
 ```
 

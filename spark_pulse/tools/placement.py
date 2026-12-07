@@ -165,7 +165,11 @@ def _claimed_fraction(
 def _node_labels() -> tuple[dict[str, str], str]:
     """Registered names by address, and the control node's, for the budget."""
     try:
-        records = list(tools.node_registry.list_nodes())
+        records = [
+            r
+            for r in tools.node_registry.list_nodes()
+            if not tools.node_registry.is_inert_control(r)
+        ]
     except Exception:  # noqa: BLE001 — a name is a courtesy, not a fact we need
         return {}, "this machine"
     control = next((r for r in records if r.is_control_plane), None)

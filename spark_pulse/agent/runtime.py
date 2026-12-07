@@ -107,6 +107,7 @@ class ControlPlaneRuntime:
         try:
             from spark_pulse.tools import node_registry
 
+            # inert-control: only maps an address to the id it enrolled under
             for record in node_registry.list_nodes():
                 if record.address == address:
                     return record.id
@@ -123,7 +124,14 @@ class ControlPlaneRuntime:
         own docker daemon for a node we cannot reach is the exact bug
         ``docs/transport-reexamined.md`` §5.1 recorded thirteen instances of.
         """
+        from spark_pulse.config import config
+
         node_id = self.node_id_for(node)
+        if not node_id and node.is_self and not config.control_agent_enabled:
+            raise LookupError(
+                "this control plane runs no agent of its own (control-only), "
+                "so this machine cannot be asked anything"
+            )
         if not node_id:
             raise LookupError(
                 f"{node.label} has no enrolled agent, so there is no way to "
@@ -235,7 +243,7 @@ async def start_runtime(
     if install:
         set_current(runtime)
     if not local_agent:
-        logger.info("not starting an agent for this machine (simulation)")
+        logger.info("not starting an agent for this machine")
         return runtime
     try:
         runtime.local = await start_local_agent(

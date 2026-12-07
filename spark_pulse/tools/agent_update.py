@@ -166,6 +166,7 @@ def stale_peers() -> list[Any]:
     if current is None:
         return []
     stale: list[Any] = []
+    # inert-control: the control row is skipped outright, inert or not.
     for node in node_registry.list_nodes():
         if node.is_control_plane:
             continue

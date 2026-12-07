@@ -88,3 +88,22 @@ def test_get_status_user_scope_uses_systemctl_user(monkeypatch):
 
     assert service.get_status(scope="user") == "active"
     assert seen == [(["systemctl", "--user", "is-active", service.SERVICE_NAME], False)]
+
+
+def test_a_control_only_unit_sets_the_env_and_needs_no_docker(monkeypatch, tmp_path):
+    monkeypatch.setattr(service.sys, "executable", "/tmp/venv/bin/python")
+    kwargs = dict(
+        user="alice",
+        work_dir=tmp_path,
+        env_file=tmp_path / "e.env",
+        host="127.0.0.1",
+        port=8100,
+        data_dir=tmp_path / "data",
+    )
+    for scope in ("system", "user"):
+        plain = service._render_service_content(scope=scope, **kwargs)
+        only = service._render_service_content(scope=scope, control_only=True, **kwargs)
+        assert "SPARK_PULSE_CONTROL_AGENT" not in plain
+        assert "docker.service" in plain
+        assert "Environment=SPARK_PULSE_CONTROL_AGENT=off\n" in only
+        assert "docker.service" not in only
