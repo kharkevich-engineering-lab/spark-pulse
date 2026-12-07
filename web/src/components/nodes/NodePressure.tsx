@@ -38,7 +38,7 @@ export function mergeSignals(
 
 export function pressureSeries(w: NodeSignalsWindow, t: Translator["t"]): HealthSeries[] {
   const s = w.series;
-  const breaks = s.filter((x) => x.counter_reset).map((x) => x.t * 1000);
+  const breaks = s.filter((x) => x.counter_reset || x.gap).map((x) => x.t * 1000);
   return [
     {
       label: t("pressure.someAvg10"),
@@ -92,6 +92,11 @@ export default function NodePressure({ window: w, loading = false }: NodePressur
       )}
       {series.length > 0 && (
         <HealthHistoryChart bare series={series} caption={t("pressure.volatileCaption")} />
+      )}
+      {!reason && w.detail && (
+        <p data-testid="node-pressure-note" className="text-[12.5px] text-muted">
+          {w.detail}
+        </p>
       )}
       {!reason && series.length === 0 && (
         <p className="text-[12.5px] text-muted">{t("pressure.noneYet")}</p>

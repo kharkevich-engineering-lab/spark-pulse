@@ -416,3 +416,45 @@ def test_a_no_psi_profile_with_an_empty_mask_adds_no_unavailable_line(monkeypatc
     named = service.get_node_stats(["proc_pressure"])
     assert any(u.startswith("pressure") for u in named.unavailable)
     assert not named.HasField("pressure")
+
+
+def test_a_silence_of_more_than_three_intervals_is_a_gap_with_no_rates(
+    sampler, monkeypatch
+):
+    service = Service(
+        [
+            _stats({"pgmajfault": 0, "pswpin": 0}),
+            _stats({"pgmajfault": 5000, "pswpin": 90}),
+            _stats({"pgmajfault": 5010, "pswpin": 91}),
+        ]
+    )
+    _sample(sampler, service, monkeypatch, at=0.0)
+    after_gap = _sample(sampler, service, monkeypatch, at=16.0)  # > 3 x 5 s
+    next_ = _sample(sampler, service, monkeypatch, at=21.0)
+
+    assert after_gap.gap is True and after_gap.counter_reset is False
+    assert after_gap.major_faults_per_second is None
+    assert after_gap.swap_in_per_second is None
+    assert next_.gap is False
+    assert next_.major_faults_per_second == pytest.approx(2.0)
+
+
+def test_a_reading_is_stamped_when_the_call_was_issued(sampler, monkeypatch):
+    clock = iter([100.0, 107.0])
+    monkeypatch.setattr(host_signals, "_now", lambda: next(clock))
+    reading = sampler.sample_node(
+        "n1", object(), lambda _n: Service([_stats({"oom_kill": 0}, some=1.0)])
+    )
+    assert reading.t == 100.0
+
+
+def test_a_stopped_sampler_sweeps_nothing(sampler, monkeypatch):
+    service = Service([_stats({"oom_kill": 0}, some=1.0)])
+    from spark_pulse import tools as _tools
+
+    monkeypatch.setattr(
+        _tools.node_stats, "_registry_nodes", lambda: pytest.fail("asked")
+    )
+    sampler.stop()
+    sampler.sample_once(services=lambda _n: service)
+    assert sampler._pool is None

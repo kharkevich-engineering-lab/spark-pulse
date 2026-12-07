@@ -74,6 +74,9 @@ CALL_TIMEOUT_SECONDS = 3.0
 #: An agent that ignores the field mask is asked once a minute, not every tick.
 OLD_AGENT_BACKOFF_SECONDS = 60.0
 
+#: A silence longer than this many sample intervals is a gap, not a slow tick.
+GAP_FACTOR = 3
+
 REASON_DETAIL: dict[str, str] = {
     REASON_UNREACHABLE: (
         "The node's agent did not answer, so nothing is being sampled from it."
@@ -130,6 +133,9 @@ class Reading:
     oom_kills_total: float | None = None
     #: A counter went backwards since the previous reading: the node rebooted.
     counter_reset: bool = False
+    #: More than ``GAP_FACTOR`` intervals passed since the previous reading, so
+    #: no rate is claimed across it; the chart breaks the line here.
+    gap: bool = False
     #: The raw cumulative counters this reading was differenced from.
     counters: dict[str, int] = field(default_factory=dict)
 
@@ -165,7 +171,11 @@ def _rate(
 
 
 def reading_from(
-    t: float, counters: dict[str, int], pressure: Any | None, previous: Reading | None
+    t: float,
+    counters: dict[str, int],
+    pressure: Any | None,
+    previous: Reading | None,
+    max_gap: float | None = None,
 ) -> Reading:
     """Build a reading from one node answer and the reading before it."""
     fields: dict[str, Any] = {"t": t, "counters": dict(counters)}
@@ -179,7 +189,10 @@ def reading_from(
         fields["oom_kills_total"] = float(counters["oom_kill"])
 
     reset = False
-    if previous is not None:
+    if previous is not None and max_gap is not None and t - previous.t > max_gap:
+        # Too long since the last reading for a rate to mean anything.
+        fields["gap"] = True
+    elif previous is not None:
         dt = t - previous.t
         before = previous.counters
         rate, was_reset = _rate(
@@ -236,10 +249,16 @@ class SignalRing:
         self._readings: deque[Reading] = deque(maxlen=size)
         self._lock = threading.Lock()
 
-    def append(self, t: float, counters: dict[str, int], pressure: Any) -> Reading:
+    def append(
+        self,
+        t: float,
+        counters: dict[str, int],
+        pressure: Any,
+        max_gap: float | None = None,
+    ) -> Reading:
         with self._lock:
             previous = self._readings[-1] if self._readings else None
-            reading = reading_from(t, counters, pressure, previous)
+            reading = reading_from(t, counters, pressure, previous, max_gap)
             self._readings.append(reading)
             return reading
 
@@ -298,17 +317,21 @@ class SignalSampler:
             thread, self._thread = self._thread, None
         if thread is not None:
             thread.join(timeout=5)
-        if self._pool is not None:
-            self._pool.shutdown(wait=False, cancel_futures=True)
-            self._pool = None
+        with self._lock:
+            pool, self._pool = self._pool, None
+            self._pool_size = 0
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     def _loop(self) -> None:
         while not self._stop.is_set():
+            began = time.monotonic()
             try:
                 self.sample_once()
             except Exception as exc:  # noqa: BLE001 — one bad sweep is not the last
                 logger.warning("Host signals sweep failed: %s", exc)
-            self._stop.wait(self._interval)
+            # The cadence is the interval from one sweep's start to the next's.
+            self._stop.wait(max(0.0, self._interval - (time.monotonic() - began)))
 
     # -- sampling -------------------------------------------------------------
 
@@ -320,6 +343,8 @@ class SignalSampler:
         this tick while the rest are read on time. A call still running at the
         next tick is not started again.
         """
+        if self._stop.is_set():
+            return
         records = tools.node_stats._registry_nodes()
         resolve = tools.node_stats._services(services)
         keep: set[str] = set()
@@ -389,6 +414,9 @@ class SignalSampler:
                 self._slow.discard(node_id)
 
     def sample_node(self, node_id: str, node: Any, resolve: Any) -> Reading | None:
+        # The reading is as of the moment the question was asked, not of a
+        # reply that may have been slow: that is the t its rates difference by.
+        issued = _now()
         try:
             stats = resolve(node).get_node_stats(include=list(INCLUDE))
         except Exception as exc:  # noqa: BLE001 — a silent node contributes nothing
@@ -413,7 +441,9 @@ class SignalSampler:
             self._set_status(node_id, (REASON_NO_DATA, said))
             return None
         self._set_status(node_id, None if pressure is not None else (REASON_NO_PSI, ""))
-        return self._ring(node_id).append(_now(), counters, pressure)
+        return self._ring(node_id).append(
+            issued, counters, pressure, GAP_FACTOR * self._interval
+        )
 
     def _ring(self, node_id: str) -> SignalRing:
         with self._lock:

@@ -246,6 +246,8 @@ export interface NodeSignalSample {
   oom_kills_total: number | null;
   /** A counter went backwards (a reboot): the rates across it are null. */
   counter_reset: boolean;
+  /** More than three intervals since the previous reading: no rates across it. */
+  gap: boolean;
 }
 
 /** A node's memory-pressure window, in the engine metrics' triple shape. */

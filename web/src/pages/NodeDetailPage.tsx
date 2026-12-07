@@ -64,11 +64,13 @@ export default function NodeDetailPage() {
   // keeps the last window.
   const [signals, setSignals] = useState<NodeSignalsWindow | null>(null);
   const [signalsLoading, setSignalsLoading] = useState(true);
+  const [signalsError, setSignalsError] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
     let held: NodeSignalsWindow | null = null;
     setSignals(null);
     setSignalsLoading(true);
+    setSignalsError(null);
     // The window once, then only what is newer than the last reading held.
     const load = (): Promise<void> => {
       const last = held && held.series.length ? held.series[held.series.length - 1].t : undefined;
@@ -90,16 +92,25 @@ export default function NodeDetailPage() {
           }
           setSignals(held);
           setSignalsLoading(false);
+          setSignalsError(null);
         })
-        .catch(() => {
-          if (alive) setSignalsLoading(false);
+        .catch((e: unknown) => {
+          if (!alive) return;
+          setSignalsLoading(false);
+          setSignalsError(e instanceof Error ? e.message : String(e));
         });
     };
     load();
-    const timer = setInterval(load, 10_000);
+    // A hidden tab asks for nothing; it catches up when it is shown again.
+    const tick = () => {
+      if (!document.hidden) void load();
+    };
+    const timer = setInterval(tick, 10_000);
+    document.addEventListener("visibilitychange", tick);
     return () => {
       alive = false;
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
     };
   }, [id]);
 
@@ -186,6 +197,7 @@ export default function NodeDetailPage() {
         {live && <NodeCharts stats={live} history={history} />}
 
         <Section title={t("pressure.heading")}>
+          <ErrorLine>{signalsError}</ErrorLine>
           <NodePressure window={signals} loading={signalsLoading} />
         </Section>
 

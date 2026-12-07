@@ -25,6 +25,7 @@ function sample(i: number, over: Partial<NodeSignalSample> = {}): NodeSignalSamp
     swap_out_per_second: null,
     oom_kills_total: 0,
     counter_reset: false,
+    gap: false,
     ...over,
   };
 }
@@ -89,6 +90,18 @@ describe("NodePressure", () => {
     const reclaim = pressureSeries(w, T).find((s) => s.label.startsWith("Reclaim"));
     expect(reclaim?.samples).toHaveLength(1);
     expect(reclaim?.breaks).toEqual([(T0 + 5) * 1000]);
+  });
+
+  it("breaks the reclaim line across a gap too", () => {
+    const w = win({ series: [sample(0), sample(1, { gap: true, reclaim_stalls_per_minute: null })] });
+    const reclaim = pressureSeries(w, T).find((s) => s.label.startsWith("Reclaim"));
+    expect(reclaim?.breaks).toEqual([(T0 + 5) * 1000]);
+  });
+
+  it("shows a detail note on an available window, such as a slow node", () => {
+    render(<NodePressure window={win({ detail: "slow to answer" })} />);
+    expect(screen.getByTestId("node-pressure-note")).toHaveTextContent("slow to answer");
+    expect(screen.queryByTestId("node-pressure-unavailable")).toBeNull();
   });
 
   it("says nothing was sampled when an available window is empty", () => {
