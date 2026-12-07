@@ -1097,7 +1097,8 @@ async def test_what_the_helper_refused_is_never_retried_with_sudo(
         sudo_password_prompt=password_prompt(PASSWORD),
     )
     repair = next(r for r in treated.repairs if r.check == ENGINE_CACHE_CHECK)
-    assert repair.via == "helper" and repair.applied
+    # Nothing was changed and one directory was refused: not a done repair.
+    assert repair.via == "helper" and not repair.applied
     assert "the helper refused ~/.cache/vllm" in repair.detail
     assert "symlink" in repair.detail
     assert not any("chown" in m for m in mutations(node, mark))

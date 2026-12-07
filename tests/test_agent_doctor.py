@@ -729,7 +729,7 @@ async def test_root_owned_engine_caches_are_named_and_given_back(
     )
     repair = next(r for r in treated.repairs if r.check == ENGINE_CACHE_CHECK)
     assert repair.applied, repair.detail
-    assert "chown -R alex:alex" in repair.action
+    assert "chown -hR alex:alex" in repair.action
     # Exactly the two that were foreign, not every cache the engine binds.
     assert '"$HOME/.cache/vllm"' in repair.action
     assert '"$HOME/.triton"' in repair.action
