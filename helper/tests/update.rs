@@ -93,7 +93,6 @@ fn fixture(offer: Offer) -> Fixture {
     let roots = trust::parse_roots(include_str!("../trust/test-roots.pub")).unwrap();
     let env = UpdateEnv {
         stage_dir: stage,
-        work_dir: p("state/work"),
         min_serial_path: p("state/min-serial"),
         install_dir: p("install"),
         link: p("install/link"),
@@ -115,7 +114,6 @@ fn assert_untouched(f: &Fixture) {
     assert_eq!(link.to_str().unwrap(), "spark-pulse-helper-000000000000");
     assert!(!f.env.version_file.exists());
     assert!(!f.env.min_serial_path.exists());
-    assert!(!f.env.work_dir.exists());
 }
 
 fn refusal(f: &Fixture, expected: &str) {
@@ -155,7 +153,6 @@ fn a_good_update_installs_repoints_and_ratchets() {
         "9.9.9\n"
     );
     assert_eq!(min_serial(&f), "4");
-    assert!(!f.env.work_dir.exists());
 }
 
 #[test]
@@ -316,7 +313,6 @@ fn a_staged_binary_equal_to_the_installed_one_succeeds_without_a_restart() {
     let done = update::apply(&f.env).unwrap();
     assert!(!done.changed);
     assert!(!f.env.version_file.exists());
-    assert!(!f.env.work_dir.exists());
     // Through the action: restarting is false, so nothing is scheduled.
     let env = Env {
         update: UpdateEnv {
@@ -484,4 +480,18 @@ fn a_plain_file_link_is_kept_under_a_versioned_name() {
         .filter(|n| n.starts_with("spark-pulse-helper-"))
         .collect();
     assert_eq!(kept.len(), 2, "{kept:?}");
+}
+
+fn vanish(stage: &Path) {
+    std::fs::remove_dir_all(stage).unwrap();
+}
+
+#[test]
+fn the_verified_bytes_run_without_any_path_being_consulted() {
+    // Whatever the staged path held is gone before the version check: the check
+    // runs the bytes that were verified, not a file looked up again.
+    let mut f = fixture(Offer::default());
+    f.env.after_copy = Some(vanish);
+    let done = update::apply(&f.env).unwrap();
+    assert!(done.changed);
 }

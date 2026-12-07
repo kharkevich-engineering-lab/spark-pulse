@@ -964,8 +964,8 @@ message NodeFacts {
   // Whether that staged helper answered `--version`. False when absent or when
   // it will not run (glibc below 2.35, say); advisory, never fails an update.
   bool helper_staged_runs = 26;
-  // The helper's two units as the agent last found them (unit, state and
-  // version only; `GetHelperStatus` has the rest). Refreshed from a cached
+  // The helper's two units as the agent last found them (unit, state,
+  // version and the digest of the binary running; `GetHelperStatus` has the rest). Refreshed from a cached
   // status at most once per heartbeat interval. Empty from an agent older than
   // the field, which is unknown, never absent.
   repeated UnitStatus helper_units = 27;

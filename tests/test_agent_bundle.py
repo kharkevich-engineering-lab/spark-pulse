@@ -510,7 +510,11 @@ def test_a_signature_that_does_not_match_the_payload_fails_the_build(fake_binari
     base, roots = _signed_helper(fake_binaries, b"helper")
     base.write_bytes(b"a rebuilt helper")  # the signature is for the old bytes
     with pytest.raises(HelperSignatureError, match="bad_signature"):
-        build_bundle(target="aarch64-unknown-linux-musl", roots=roots)
+        build_bundle(target="aarch64-unknown-linux-musl", roots=roots, strict=True)
+    # By default the agent still ships: the helper is left out, with the reason.
+    bundle = build_bundle(target="aarch64-unknown-linux-musl", roots=roots)
+    assert "bad_signature" in bundle.helper_error
+    assert names(bundle) == ["BUNDLE.json", "bin/spark-pulse-agent"]
 
 
 def test_without_roots_nothing_is_verified_at_build(fake_binaries):
@@ -530,7 +534,9 @@ def test_a_signed_helper_without_a_version_is_a_build_error_even_with_no_roots(
     (fake_binaries / f"{base}.sig").write_bytes(b"S" * 64)
     (fake_binaries / f"{base}.cert").write_bytes(b"C" * 100)
     with pytest.raises(HelperSignatureError, match="no recorded version"):
-        build_bundle(target="aarch64-unknown-linux-musl", roots=[])
+        build_bundle(target="aarch64-unknown-linux-musl", roots=[], strict=True)
+    degraded = build_bundle(target="aarch64-unknown-linux-musl", roots=[])
+    assert "no recorded version" in degraded.helper_error
 
 
 def test_a_malformed_roots_file_fails_instead_of_reading_as_no_roots(
@@ -564,11 +570,7 @@ def test_the_release_guard_checks_every_signed_helper(fake_binaries):
         verify_packaged_helpers(roots)
 
 
-def test_a_bundle_can_be_built_without_the_helper(fake_binaries):
+def test_a_verified_helper_is_in_the_bundle_and_carries_no_error(fake_binaries):
     base, roots = _signed_helper(fake_binaries, b"helper-arm")
-    with_helper = build_bundle(target="aarch64-unknown-linux-musl", roots=roots)
-    without = build_bundle(
-        target="aarch64-unknown-linux-musl", roots=roots, with_helper=False
-    )
-    assert "bin/spark-pulse-helper" in names(with_helper)
-    assert names(without) == ["BUNDLE.json", "bin/spark-pulse-agent"]
+    bundle = build_bundle(target="aarch64-unknown-linux-musl", roots=roots)
+    assert "bin/spark-pulse-helper" in names(bundle) and bundle.helper_error == ""

@@ -467,6 +467,10 @@ class AgentBundle:
     data: bytes
     target: str
     binary_size: int = 0
+    #: Why the helper was left out of this bundle (its signature did not
+    #: verify), or empty. The agent still ships; callers say why the helper
+    #: did not.
+    helper_error: str = ""
 
     @property
     def name(self) -> str:
@@ -486,7 +490,7 @@ def build_bundle(
     cache_dir: Path | None = None,
     helper: Path | None = None,
     roots: list[bytes] | None = None,
-    with_helper: bool = True,
+    strict: bool = False,
 ) -> AgentBundle:
     """Build (or reuse) the bundle for this control plane's version.
 
@@ -497,28 +501,35 @@ def build_bundle(
     ``helper`` is the glibc helper to pack as ``bin/spark-pulse-helper``;
     omitted, the packaged one for the target's architecture is used when there
     is one *and* ``binary`` is also omitted; otherwise the bundle is the agent
-    alone. ``with_helper=False`` leaves the packaged helper out (the agent
-    still updates when the helper's signature cannot be verified).
+    alone. A helper whose signature does not verify is **left out** and the
+    reason is on ``helper_error``, so no caller can forget the fallback and an
+    agent update is never blocked by it; ``strict=True`` raises
+    :class:`HelperSignatureError` instead (the release guard).
     """
     source = binary or agent_binary(target)
     payload = source.read_bytes()
     # Auto-pick only for a packaged agent: a caller handing in its own agent
     # binary (a test, a host build) is not asking for the packaged helper.
-    helper_source = helper or (
-        helper_binary(target) if binary is None and with_helper else None
-    )
+    helper_source = helper or (helper_binary(target) if binary is None else None)
     helper_payload = helper_source.read_bytes() if helper_source else None
     signatures = (
         helper_signatures(target) if helper is None and helper_payload else None
     )
+    helper_error = ""
     if signatures is not None and helper_source is not None:
-        _verify_helper_signature(
-            target,
-            helper_payload,
-            helper_source,
-            signatures,
-            _trust_roots() if roots is None else roots,
-        )
+        try:
+            _verify_helper_signature(
+                target,
+                helper_payload,
+                helper_source,
+                signatures,
+                _trust_roots() if roots is None else roots,
+            )
+        except HelperSignatureError as exc:
+            if strict:
+                raise
+            helper_error = str(exc)
+            helper_payload = signatures = None
 
     buffer = io.BytesIO()
     # Every member's mtime is zero *and* so is the gzip header's, which is the
@@ -563,6 +574,7 @@ def build_bundle(
         data=data,
         target=target,
         binary_size=len(payload),
+        helper_error=helper_error,
     )
     if cache_dir is not None:
         cache_dir.mkdir(parents=True, exist_ok=True)

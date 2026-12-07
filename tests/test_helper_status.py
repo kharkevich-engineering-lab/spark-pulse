@@ -133,8 +133,8 @@ def test_a_profile_reports_helper_units_in_its_facts_and_spark_reports_none():
         "ACTIONS": pb.UnitStatus.RUNNING,
     }
     assert all(u.version for u in facts.helper_units)
-    # Facts carry unit, state and version only.
-    assert all(not u.capabilities and not u.binary_sha256 for u in facts.helper_units)
+    # Facts carry unit, state, version and the running digest, not the rest.
+    assert all(not u.capabilities and u.binary_sha256 for u in facts.helper_units)
     assert list(profiles.WORKSTATION.facts().helper_units) == []
 
 

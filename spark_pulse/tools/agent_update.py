@@ -64,13 +64,13 @@ def _is_unknown_op(exc: Any) -> bool:
     )
 
 
-def _bundle_for(target: str, *, with_helper: bool = True):
+def _bundle_for(target: str):
     from spark_pulse.agent.bundle import build_bundle
     from spark_pulse.agent import runtime as agent_runtime
 
     current = agent_runtime.current()
     cache = current.server.directory / "bundles" if current is not None else None
-    return build_bundle(target=target, cache_dir=cache, with_helper=with_helper)
+    return build_bundle(target=target, cache_dir=cache)
 
 
 def _platform(node: Any) -> str:
@@ -94,7 +94,6 @@ def update_node(node: Any) -> dict[str, Any]:
     from spark_pulse.agent.bundle import (
         DEFAULT_TARGET,
         TARGETS,
-        HelperSignatureError,
         MissingAgentBinary,
         target_for_platform,
     )
@@ -120,18 +119,25 @@ def update_node(node: Any) -> dict[str, Any]:
             f"{', '.join(sorted(TARGETS))}"
         )
         return base
-    helper_note = ""
     try:
-        try:
-            bundle = _bundle_for(target)
-        except HelperSignatureError as exc:
-            # The agent still updates; the bundle ships without the helper.
-            helper_note = f"; the bundle ships without the helper: {exc}"
-            logger.warning("the helper is left out of the bundle: %s", exc)
-            bundle = _bundle_for(target, with_helper=False)
+        bundle = _bundle_for(target)
     except MissingAgentBinary as exc:
         base["detail"] = str(exc)
         return base
+    helper_error = getattr(bundle, "helper_error", "")
+    helper_note = ""
+    if helper_error:
+        # The agent still updates; `build_bundle` left the helper out and said
+        # why. The reason is the helper's state until a release verifies.
+        helper_note = f"; the bundle ships without the helper: {helper_error}"
+        base["helper_error"] = (
+            f"the bundle ships without the helper: {helper_error}"
+        )
+        plan = _packaged_helper(node)
+        with _lock:
+            _helper_state[node.id] = f"unavailable: {base['helper_error']}"
+            if not isinstance(plan, str):
+                _helper_final[plan[2]] = base["helper_error"]
     try:
         target = node_service.node_for(node.address, ssh_user=node.ssh_user)
         service = node_service.service_for(target)
@@ -169,6 +175,10 @@ def update_node(node: Any) -> dict[str, Any]:
         "detail": "staged and restarting onto the new binary" + helper_note,
     }
 
+
+#: One lock around every write of the helper state below: the sweep thread,
+#: the update route and the node listing all touch it.
+_lock = threading.RLock()
 
 #: The last verdict on each node's helper, by node id: ``current``,
 #: ``pending`` or ``unavailable: <reason>`` (``/api/nodes`` reports it).
@@ -216,7 +226,8 @@ def helper_update_state(node_id: str) -> str | None:
 def _helper_unavailable(
     node: Any, reason: str, *, log_once: str = ""
 ) -> dict[str, Any]:
-    _helper_state[node.id] = f"unavailable: {reason}"
+    with _lock:
+        _helper_state[node.id] = f"unavailable: {reason}"
     if log_once and log_once not in _reported_unavailable:
         _reported_unavailable.add(log_once)
         logger.warning("helper update unavailable: %s", reason)
@@ -224,7 +235,8 @@ def _helper_unavailable(
 
 
 def _pending(node: Any, **extra: Any) -> dict[str, Any]:
-    _helper_state[node.id] = "pending"
+    with _lock:
+        _helper_state[node.id] = "pending"
     return {"node_id": node.id, "state": "pending", "pushed": False, **extra}
 
 
@@ -254,8 +266,10 @@ def _packaged_helper(node: Any) -> tuple[str, str, tuple[str, str, str]] | str:
 
 
 def _forget(key: tuple[str, str, str]) -> None:
-    _helper_final.pop(key, None)
-    _restaged.discard(key)
+    with _lock:
+        _helper_final.pop(key, None)
+    with _lock:
+        _restaged.discard(key)
 
 
 def _cannot_restage(reason: str) -> bool:
@@ -275,7 +289,12 @@ def _units_verdict(
     reported as a manual step only once ``after_update`` says one has run."""
     from spark_pulse import tools
 
-    report = tools.helper.status(node)
+    return _verdict_of(tools.helper.status(node), packaged, after_update=after_update)
+
+
+def _verdict_of(
+    report: Any, packaged: str, *, after_update: bool = False
+) -> str | None:
     actions, serve = report.unit("ACTIONS"), report.unit("SERVE")
     if actions.state != "RUNNING":
         return f"unavailable: the actions unit is {actions.state}: {actions.detail}".rstrip(
@@ -297,23 +316,55 @@ def _units_verdict(
     return "current"
 
 
+class _HeartbeatUnits:
+    """The two units as the node's last heartbeat carried them (`helper_units`),
+    shaped like a ``tools.helper.status`` report for :func:`_verdict_of`."""
+
+    def __init__(self, units: Any) -> None:
+        from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.agent import helper_pb2
+
+        self._by_name = {
+            helper_pb2.Unit.Name(u.unit): type(
+                "Unit",
+                (),
+                {
+                    "state": pb.UnitStatus.State.Name(u.state),
+                    "binary_sha256": u.binary_sha256,
+                    "detail": u.detail,
+                },
+            )()
+            for u in units
+        }
+
+    def unit(self, name: str) -> Any:
+        return self._by_name[name]
+
+
 def helper_state_now(node: Any) -> str | None:
-    """``node``'s helper state read from the live units, so a ``pending`` that
-    the units have since settled is never reported. Only the reason a helper is
-    ``unavailable`` for (it was never the units' digests) comes from the last
-    look; a node that cannot be asked keeps what was recorded."""
+    """``node``'s helper state for the listing, read from the units its last
+    heartbeat reported (no call to the node), so a ``pending`` the units have
+    since settled is never shown. Only the reason a helper is ``unavailable``
+    for comes from the last look; a node with no heartbeat reading keeps what
+    was recorded."""
     if node.is_control_plane:
         return None
     recorded = _helper_state.get(node.id)
     plan = _packaged_helper(node)
-    if isinstance(plan, str):
+    facts = _facts(node)
+    units = list(getattr(facts, "helper_units", []) or []) if facts else []
+    if isinstance(plan, str) or not units:
         return recorded
     try:
-        verdict = _units_verdict(node, plan[1])
+        report = _HeartbeatUnits(units)
+        if report.unit("ACTIONS").state == "UNKNOWN":
+            return recorded
+        verdict = _verdict_of(report, plan[1])
     except Exception:
         return recorded
     if verdict == "current":
-        _helper_state[node.id] = "current"
+        with _lock:
+            _helper_state[node.id] = "current"
         return "current"
     if verdict is not None:
         return verdict
@@ -346,6 +397,17 @@ def _settle(node: Any, packaged: str, *, restarting: bool) -> str:
     )
 
 
+def forget_node(node_id: str) -> None:
+    """Drop everything remembered about ``node_id`` (it was removed)."""
+    with _lock:
+        _helper_state.pop(node_id, None)
+        for keyed in (_restaged, _current_for, _repushed):
+            for key in [k for k in keyed if k[0] == node_id]:
+                keyed.discard(key)
+        for key in [k for k in _helper_final if k[0] == node_id]:
+            _helper_final.pop(key, None)
+
+
 def note_bundle_pushed(node: Any) -> None:
     """Record that the agent bundle was pushed to ``node``, so the helper pass
     does not push it a second time. The node reads ``pending`` only for a
@@ -356,7 +418,8 @@ def note_bundle_pushed(node: Any) -> None:
         return
     key = plan[2]
     first = key not in _restaged and key not in _current_for
-    _restaged.add(key)
+    with _lock:
+        _restaged.add(key)
     if first:
         _pending(node)
 
@@ -393,11 +456,14 @@ def update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
     verdict = _units_verdict(node, packaged)
     if verdict == "current":
         _forget(key)
-        _current_for.add(key)
-        _helper_state[node.id] = "current"
+        with _lock:
+            _current_for.add(key)
+        with _lock:
+            _helper_state[node.id] = "current"
         return {"node_id": node.id, "state": "current", "pushed": False}
     if verdict is not None:
-        _helper_state[node.id] = verdict
+        with _lock:
+            _helper_state[node.id] = verdict
         return {"node_id": node.id, "state": verdict, "pushed": False}
     if agent_bundle.helper_signatures(agent_target) is None:
         return _helper_unavailable(
@@ -406,7 +472,6 @@ def update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
     if key in _helper_final:
         return _helper_unavailable(node, _helper_final[key])
 
-    pushed_now = False
     if _staged_digest(node) != packaged:
         reason = _stage_reason(node)
         if "being checked" in reason:
@@ -426,16 +491,20 @@ def update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
         if _cannot_restage(reason) or (key in _restaged and not extra):
             return _helper_unavailable(node, f"could not stage: {reason}")
         if extra:
-            _repushed.add(key)
-        if not pushed_now:
-            report = update_node(node)
-            if not report.get("updated"):
-                return _helper_unavailable(
-                    node,
-                    "could not push the agent bundle: "
-                    f"{report.get('detail') or 'unknown'}",
-                )
+            with _lock:
+                _repushed.add(key)
+        report = update_node(node)
+        if not report.get("updated"):
+            return _helper_unavailable(
+                node,
+                "could not push the agent bundle: "
+                f"{report.get('detail') or 'unknown'}",
+            )
+        with _lock:
             _restaged.add(key)
+        if report.get("helper_error"):
+            # The bundle went without the helper: nothing will be staged.
+            return _helper_unavailable(node, str(report["helper_error"]))
         # The agent restarts onto the new bundle; the stage is read again, and
         # until facts arrive from the new process the node is pending.
         if _staged_digest(node) != packaged:
@@ -447,14 +516,16 @@ def update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
         if exc.detail.startswith("protocol mismatch") and found:
             staged, this = found.groups()
             reason = f"needs a reinstall (protocol {this}→{staged})"
-            _helper_final[key] = reason
+            with _lock:
+                _helper_final[key] = reason
             return _helper_unavailable(node, reason)
         if exc.detail.startswith("nothing staged"):
             return _helper_unavailable(node, f"could not stage: {exc.detail}")
         return _helper_unavailable(node, f"refused: {exc.detail}")
     except tools.helper.HelperOutcomeUnknown:
         # The units restart as part of the update; no answer is not failure.
-        _helper_state[node.id] = "pending"
+        with _lock:
+            _helper_state[node.id] = "pending"
         return {"node_id": node.id, "state": "pending", "pushed": True}
     except (tools.helper.HelperUnavailable, NodeUnreachable) as exc:
         return _helper_unavailable(node, str(exc))
@@ -463,8 +534,10 @@ def update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
     )
     if verdict == "current":
         _forget(key)
-        _current_for.add(key)
-    _helper_state[node.id] = verdict
+        with _lock:
+            _current_for.add(key)
+    with _lock:
+        _helper_state[node.id] = verdict
     return {"node_id": node.id, "state": verdict, "pushed": True}
 
 
@@ -605,7 +678,8 @@ def sweep_once() -> None:
                 update_helper(node)
         except Exception as exc:
             logger.warning("helper update of %s failed: %s", node.id, exc)
-            _helper_state[node.id] = f"unavailable: {type(exc).__name__}: {exc}"
+            with _lock:
+                _helper_state[node.id] = f"unavailable: {type(exc).__name__}: {exc}"
 
 
 def _run() -> None:

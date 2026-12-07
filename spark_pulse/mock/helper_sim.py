@@ -129,7 +129,7 @@ _DETAIL = {
 def unit_status(unit: str, state: str, profile: Any) -> Any:
     """One unit as its agent reports it: the single place a simulated unit's
     version, digest, capabilities and detail are decided, so ``GetHelperStatus``
-    and ``NodeFacts.helper_units`` (which keeps unit, state and version) cannot
+    and ``NodeFacts.helper_units`` (which keeps unit, state, version and digest) cannot
     disagree."""
     from spark_pulse.agent import agent_pb2 as pb
     from spark_pulse.version import __version__
@@ -162,14 +162,19 @@ def unavailable_for(profile: Any) -> list[Any]:
 
 def unit_facts(profile: Any) -> list[Any]:
     """The ``NodeFacts.helper_units`` a profile's agent would send: unit, state
-    and version only (an unnamed unit is ``UNKNOWN``)."""
+    version and running digest only (an unnamed unit is ``UNKNOWN``)."""
     from spark_pulse.agent import agent_pb2 as pb
 
     units = []
     for name in ("SERVE", "ACTIONS"):
         full = unit_status(name, profile.helper_units.get(name, "UNKNOWN"), profile)
         units.append(
-            pb.UnitStatus(unit=full.unit, state=full.state, version=full.version)
+            pb.UnitStatus(
+                unit=full.unit,
+                state=full.state,
+                version=full.version,
+                binary_sha256=full.binary_sha256,
+            )
         )
     return units
 

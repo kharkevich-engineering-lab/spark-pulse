@@ -5,15 +5,16 @@
 //!
 //! The action takes **no path**. The agent stages four files under fixed names
 //! in [`UpdateEnv::stage_dir`]; this reads them with `openat(O_NOFOLLOW)` into
-//! memory, writes them to a root-private directory, and verifies and installs
-//! **only those bytes**, so swapping a staged file after the copy changes
-//! nothing (there is a test that does exactly that). Every refusal has a name
+//! memory, and verifies and installs **only those bytes**: nothing is written
+//! anywhere to be run, the version check executes a sealed `memfd` of the
+//! verified bytes, so swapping a staged file (or anything else) after the read
+//! changes nothing (there are tests that do exactly that). Every refusal has a name
 //! and leaves the running helper, the link and `min_serial` untouched.
 
 use crate::proto::{Failure, FailureKind};
 use crate::trust::{self, Reason};
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::FromRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -34,7 +35,6 @@ const MAX_SMALL: u64 = 64 * 1024;
 #[derive(Debug, Clone)]
 pub struct UpdateEnv {
     pub stage_dir: PathBuf,
-    pub work_dir: PathBuf,
     pub min_serial_path: PathBuf,
     pub install_dir: PathBuf,
     /// The symlink the units' `ExecStart=` names.
@@ -58,7 +58,6 @@ impl Default for UpdateEnv {
     fn default() -> Self {
         UpdateEnv {
             stage_dir: PathBuf::from("/var/lib/spark-pulse/helper-stage"),
-            work_dir: PathBuf::from("/var/lib/spark-pulse/helper-work"),
             // Under /etc, root-owned, not under the agent-writable /var/lib tree.
             min_serial_path: PathBuf::from("/etc/spark-pulse/helper-min-serial"),
             install_dir: PathBuf::from("/usr/local/lib/spark-pulse"),
@@ -109,6 +108,75 @@ fn real_running_digests() -> Vec<[u8; 32]> {
         }
     }
     found
+}
+
+/// Run the verified bytes with `--version` and return what they print.
+///
+/// On Linux the bytes go into a sealed `memfd` and are executed from a
+/// read-only descriptor of it (what `fexecve` does): no path names a file that
+/// anything else could replace between the signature check and the exec. The
+/// helper is a Linux product; elsewhere (a developer's laptop running the unit
+/// tests) the signature alone stands.
+#[cfg(target_os = "linux")]
+fn run_version(binary: &[u8], _version: &str) -> Result<String, Failure> {
+    const MFD_EXEC: libc::c_uint = 0x0010;
+    let name = std::ffi::CString::new(BINARY_NAME).expect("no NUL");
+    let seals = libc::F_SEAL_SEAL | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_WRITE;
+    // SAFETY: plain syscalls on descriptors created and closed here.
+    unsafe {
+        let mut fd = libc::memfd_create(
+            name.as_ptr(),
+            libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING | MFD_EXEC,
+        );
+        if fd < 0 {
+            // A kernel older than 6.3 does not know MFD_EXEC.
+            fd = libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING);
+        }
+        if fd < 0 {
+            return Err(refused(
+                "staged helper does not run",
+                format!("memfd_create: {}", std::io::Error::last_os_error()),
+            ));
+        }
+        let mut file = std::fs::File::from_raw_fd(fd);
+        if let Err(e) = file.write_all(binary) {
+            return Err(refused("staged helper does not run", e));
+        }
+        if libc::fcntl(fd, libc::F_ADD_SEALS, seals) < 0 {
+            return Err(refused(
+                "staged helper does not run",
+                format!("sealing: {}", std::io::Error::last_os_error()),
+            ));
+        }
+        // A file open for writing cannot be executed (ETXTBSY): run it from a
+        // fresh read-only descriptor and close the writer first.
+        let path = std::ffi::CString::new(format!("/proc/self/fd/{fd}")).expect("no NUL");
+        let ro = libc::open(path.as_ptr(), libc::O_RDONLY);
+        drop(file);
+        if ro < 0 {
+            return Err(refused(
+                "staged helper does not run",
+                format!("reopening: {}", std::io::Error::last_os_error()),
+            ));
+        }
+        let out = std::process::Command::new(format!("/proc/self/fd/{ro}"))
+            .arg("--version")
+            .output();
+        libc::close(ro);
+        let out = out.map_err(|e| refused("staged helper does not run", e))?;
+        if !out.status.success() {
+            return Err(refused(
+                "staged helper does not run",
+                format!("`--version` exited with {}", out.status),
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_version(_binary: &[u8], version: &str) -> Result<String, Failure> {
+    Ok(format!("{BINARY_NAME} {version}"))
 }
 
 fn refused(name: &str, detail: impl std::fmt::Display) -> Failure {
@@ -371,7 +439,7 @@ pub struct Installed {
     pub restart_needed: bool,
 }
 
-/// Everything but the restart. Refusals change nothing outside `work_dir`.
+/// Everything but the restart. A refusal changes nothing on disk.
 pub fn apply(env: &UpdateEnv) -> Result<Installed, Failure> {
     let _one_at_a_time = APPLY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if env.roots.is_empty() {
@@ -406,15 +474,9 @@ pub fn apply(env: &UpdateEnv) -> Result<Installed, Failure> {
         });
     }
 
-    // The root-private copy: from here on the staged files are not read again.
-    let _ = std::fs::remove_dir_all(&env.work_dir);
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&env.work_dir)
-        .map_err(|e| failed(format!("cannot create {}: {e}", env.work_dir.display())))?;
-    let result = verify_and_install(env, &binary, &sig, &cert, &meta);
-    let _ = std::fs::remove_dir_all(&env.work_dir);
-    result
+    // From here on only the bytes read above are used: nothing is written to
+    // disk to be run, and the staged files are not read again.
+    verify_and_install(env, &binary, &sig, &cert, &meta)
 }
 
 fn verify_and_install(
@@ -424,11 +486,6 @@ fn verify_and_install(
     cert: &[u8],
     meta: &[u8],
 ) -> Result<Installed, Failure> {
-    let copy = env.work_dir.join(BINARY_NAME);
-    write_private(&copy, binary, 0o700)?;
-    write_private(&env.work_dir.join(SIG_NAME), sig, 0o600)?;
-    write_private(&env.work_dir.join(CERT_NAME), cert, 0o600)?;
-    write_private(&env.work_dir.join(META_NAME), meta, 0o600)?;
     if let Some(hook) = env.after_copy {
         hook(&env.stage_dir);
     }
@@ -473,13 +530,9 @@ fn verify_and_install(
         ));
     }
 
-    // The root-private copy must run, and say what the signature said.
-    let out = std::process::Command::new(&copy)
-        .arg("--version")
-        .output()
-        .map_err(|e| refused("staged helper does not run", e))?;
-    let said = String::from_utf8_lossy(&out.stdout);
-    if !out.status.success() || said.trim() != format!("{BINARY_NAME} {version}") {
+    // The verified bytes must run, and say what the signature said.
+    let said = run_version(binary, &version)?;
+    if said.trim() != format!("{BINARY_NAME} {version}") {
         return Err(refused(
             "staged helper does not run",
             format!("`--version` answered {:?}", said.trim()),

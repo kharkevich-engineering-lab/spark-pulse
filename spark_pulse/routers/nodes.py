@@ -609,4 +609,5 @@ def remove_node(node_id: str):
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    tools.agent_update.forget_node(node_id)
     return {"removed": True, "node": _node_payload(node)}

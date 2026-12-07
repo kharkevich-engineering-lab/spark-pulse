@@ -476,22 +476,72 @@ class TestHelperUpdate:
         monkeypatch.setattr(au, "update_node", lambda node: {"updated": False})
         body = (await client.post(f"/api/nodes/{PEER_ID}/update")).json()
         assert calls == {"invoked": [], "pushed": []}
-        assert body["helper_update"] == "pending"  # read live, never pushed
+        # No heartbeat reading of the units yet: nothing recorded either.
+        assert body["helper_update"] is None
 
     async def test_pending_is_never_stale_it_is_read_from_the_units(
         self, running, helper
     ):
         au, calls, state = helper
-        self.attach(running, state)
+        from spark_pulse.agent import helper_pb2
+
+        def units(digest):
+            return [
+                pb.UnitStatus(
+                    unit=helper_pb2.Unit.Value(name),
+                    state=pb.UnitStatus.RUNNING,
+                    binary_sha256=digest,
+                )
+                for name in ("SERVE", "ACTIONS")
+            ]
+
+        connection = self.attach(running, state)
         au._helper_state[PEER_ID] = "pending"
+        # No units in the heartbeat yet: what was recorded.
         assert au.helper_state_now(self.node()) == "pending"
-        state["running"] = state["serve_running"] = self.PACKAGED
+        connection.facts.helper_units.extend(units(self.PACKAGED))
         assert au.helper_state_now(self.node()) == "current"
         assert au.helper_update_state(PEER_ID) == "current"
-        # The reason a helper cannot be updated is the one recorded thing kept.
-        state["running"] = "old"
+        # No call to the node is made for the listing.
+        del connection.facts.helper_units[:]
+        connection.facts.helper_units.extend(units("old"))
         au._helper_state[PEER_ID] = "unavailable: could not stage: x"
         assert au.helper_state_now(self.node()) == "unavailable: could not stage: x"
+        au._helper_state[PEER_ID] = "pending"
+        assert au.helper_state_now(self.node()) == "pending"
+
+    async def test_a_removed_node_is_forgotten(self, running, helper):
+        au, calls, state = helper
+        au._helper_state[PEER_ID] = "pending"
+        key = (PEER_ID, "h", "a")
+        au._restaged.add(key)
+        au._current_for.add(key)
+        au._helper_final[key] = "x"
+        au._restaged.add(("other", "h", "a"))
+        au.forget_node(PEER_ID)
+        assert au.helper_update_state(PEER_ID) is None
+        assert not au._current_for and not au._helper_final
+        assert au._restaged == {("other", "h", "a")}
+
+    async def test_a_bundle_built_without_the_helper_records_why(self, monkeypatch):
+        from spark_pulse.tools import node_service
+
+        au = real_agent_update()
+        au._helper_state.clear()
+
+        class B:
+            helper_error = "bad_signature"
+            data, name, version = b"x", "n", "1"
+
+        monkeypatch.setattr(au, "_bundle_for", lambda target: B())
+        monkeypatch.setattr(
+            node_service,
+            "service_for",
+            lambda target: (_ for _ in ()).throw(node_service.NoAgent("stop here")),
+        )
+        report = au.update_node(self.node())
+        assert "bad_signature" in report["helper_error"]
+        assert "bad_signature" in au.helper_update_state(PEER_ID)
 
     async def test_an_agent_on_the_new_build_with_an_empty_stage_is_pushed_once_more(
         self, running, helper, monkeypatch
