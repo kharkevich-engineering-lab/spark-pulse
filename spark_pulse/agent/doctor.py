@@ -309,15 +309,22 @@ def _repair_env(
 ) -> doctor_repairs.RepairEnv:
     """Which transports exist on this node, from what the diagnosis read."""
     helper = inventory.get("helper")
-    actions = helper.unit(doctor_repairs.ACTIONS_UNIT) if helper is not None else None
-    running = actions is not None and actions.state == "RUNNING"
+    # Every unit that answers: the repairs are hosted by two of them (the
+    # engine-cache repair has its own), and a row is offered by its own.
+    answering = [
+        unit
+        for name in (doctor_repairs.ACTIONS_UNIT, doctor_repairs.CACHES_UNIT)
+        if helper is not None
+        and (unit := helper.unit(name)) is not None
+        and unit.state == "RUNNING"
+    ]
+    running = bool(answering)
     caps = inventory.get("caps")
     return doctor_repairs.RepairEnv(
         helper_running=running,
-        helper_capabilities=frozenset(actions.capabilities) if running else frozenset(),
-        helper_unavailable=(
-            frozenset(c for c, _ in actions.unavailable) if running else frozenset()
-        ),
+        helper_units_running=frozenset(u.unit for u in answering),
+        helper_capabilities=frozenset(c for u in answering for c in u.capabilities),
+        helper_unavailable=frozenset(c for u in answering for c, _ in u.unavailable),
         auth_enabled=auth_enabled,
         ssh=caps is not None,
         sudo=caps is not None and _has_sudo_path(caps),
@@ -1981,10 +1988,14 @@ async def treat(
                         f"the repair stopped on an error: {exc}",
                     )
                 )
+        # A clean-up runs privileged commands: the gate is asked with the
+        # password offered, never read for whatever step an earlier repair
+        # left (which may have been opened without it).
+        tuning_step = await gate.open(elevate=True) if changes else None
         for finding, direction in changes:
             try:
                 await _change_tuning(
-                    gate.step.runner if gate.step else None,
+                    tuning_step.runner if tuning_step else None,
                     finding,
                     direction,
                     report,
@@ -1996,8 +2007,9 @@ async def treat(
                 report.repairs.append(
                     Repair(finding.check, "none", False, f"stopped on an error: {exc}")
                 )
+        install_step = await gate.open(elevate=True) if install_helper else None
         if install_helper:
-            if gate.step is None:
+            if install_step is None:
                 report.repairs.append(
                     Repair(
                         "helper",
@@ -2010,10 +2022,10 @@ async def treat(
             else:
                 try:
                     helper_status, skipped = await _install_helper_on_request(
-                        gate.step.session,
-                        gate.step.runner,
-                        gate.step.caps,
-                        gate.step.paths,
+                        install_step.session,
+                        install_step.runner,
+                        install_step.caps,
+                        install_step.paths,
                         report,
                     )
                 except asyncio.CancelledError:
@@ -2478,15 +2490,16 @@ async def _caches_outcome(
     that happened, with what was refused, skipped or left named beside it;
     nothing changed is not a repair."""
     sent = set(arguments.get("dirs", ()))
-    refused = {r.dir: r.reason for r in reply.refused}
+    refused = {r.dir: r.reason for r in reply.refused if not r.partial}
+    partial = {r.dir: r.reason for r in reply.refused if r.partial}
     # Unsent: outside the helper's rule. Refused: the helper would not walk it
     # (a link in its path, the hub included). The first may go to SSH; the
     # second never does, because the helper said no for a reason.
     unsent = [d for d in facts.foreign_dirs if d not in sent]
     parts: list[str] = []
     over_ssh = False
-    if unsent or refused:
-        text, over_ssh = await _finish_caches(gate, unsent, refused)
+    if unsent or refused or partial:
+        text, over_ssh = await _finish_caches(gate, unsent, refused, partial)
         parts.append(text)
     if reply.skipped:
         shown = ", ".join(f"{e.dir} ({e.reason})" for e in reply.skipped[:5])
@@ -2497,7 +2510,9 @@ async def _caches_outcome(
             + "; they are shared with other names, so check them before "
             "changing their owner"
         )
-    complete = not refused and not reply.skipped and (not unsent or over_ssh)
+    complete = (
+        not refused and not partial and not reply.skipped and (not unsent or over_ssh)
+    )
     changed = reply.entries_changed > 0 or over_ssh
     if complete and changed:
         head = (
@@ -2518,7 +2533,10 @@ async def _caches_outcome(
 
 
 async def _finish_caches(
-    gate: _SshGate, unsent: list[str], refused: dict[str, str]
+    gate: _SshGate,
+    unsent: list[str],
+    refused: dict[str, str],
+    partial: dict[str, str],
 ) -> tuple[str, bool]:
     """What the helper left, and whether SSH did the part outside its rule.
     Directories outside the rule are chowned over SSH when there is a login that
@@ -2551,10 +2569,21 @@ async def _finish_caches(
             else f"{', '.join(unsent)} is outside what the helper repairs: {line}"
         )
     if refused:
+        # Not walked at all: a link in the path. Nothing was changed there and
+        # no line is offered, because following the link is what the helper
+        # refuses and a person should look at where it points first.
         listed = "; ".join(f"{d} ({reason})" for d, reason in refused.items())
         parts.append(
-            f"the helper refused {listed}: check where it points, then run "
-            f"sudo chown -hR $USER {' '.join(refused)}"
+            f"the helper would not walk {listed}: nothing was changed there; "
+            "check where the link points before giving it back by hand"
+        )
+    if partial:
+        # Walked, with some entries the kernel refused to change: the rest is
+        # done, and the line is what finishes it.
+        listed = "; ".join(f"{d}: {reason}" for d, reason in partial.items())
+        parts.append(
+            f"some entries could not be changed ({listed}); run "
+            f"sudo chown -hR $USER {' '.join(partial)}"
         )
     return ". ".join(parts), done
 

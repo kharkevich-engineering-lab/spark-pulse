@@ -32,9 +32,9 @@ AGENT_USER="$(id -un)"
 AGENT_UID="$(id -u)"
 AGENT_GROUP="$(id -gn)"
 INSTALLED=/usr/local/lib/spark-pulse/spark-pulse-helper
-UNITS=(spark-pulse-helper.service spark-pulse-actions.service)
-SOCKET_UNITS=(spark-pulse-helper.socket spark-pulse-actions.socket)
-SOCKETS=(/run/spark-pulse-helper/helper.sock /run/spark-pulse-actions/actions.sock)
+UNITS=(spark-pulse-helper.service spark-pulse-actions.service spark-pulse-caches.service)
+SOCKET_UNITS=(spark-pulse-helper.socket spark-pulse-actions.socket spark-pulse-caches.socket)
+SOCKETS=(/run/spark-pulse-helper/helper.sock /run/spark-pulse-actions/actions.sock /run/spark-pulse-caches/caches.sock)
 
 if [ -n "${HELPER_BINARY:-}" ]; then
   BUILT="$HELPER_BINARY"
@@ -71,13 +71,26 @@ if [ -e "$HELPER_TOML" ]; then
   HELPER_TOML_BACKUP="$(mktemp)"
   sudo cp -p "$HELPER_TOML" "$HELPER_TOML_BACKUP"
 fi
-RUN_DIRS=(/run/spark-pulse-helper /run/spark-pulse-actions)
+# What this script makes on a runner that lacked it, so cleanup puts back
+# exactly that and nothing else.
+CREATED_PWD_LOCK=0
+CREATED_DOCKER_GROUP=0
+CREATED_CACHE_DIR=0
+CACHE_OWNER_BEFORE=""
+RUN_DIRS=(/run/spark-pulse-helper /run/spark-pulse-actions /run/spark-pulse-caches)
 
 cleanup() {
   if [ "$ADDED_NOBODY" = 1 ]; then sudo gpasswd -d nobody "$AGENT_GROUP" >/dev/null 2>&1 || true; fi
   sudo systemctl stop "${SOCKET_UNITS[@]}" "${UNITS[@]}" 2>/dev/null || true
   for unit in "${UNITS[@]}" "${SOCKET_UNITS[@]}"; do sudo rm -f "/etc/systemd/system/$unit"; done
   sudo rm -f "$INSTALLED"
+  if [ "$CREATED_PWD_LOCK" = 1 ]; then sudo rm -f /etc/.pwd.lock; fi
+  if [ "$CREATED_DOCKER_GROUP" = 1 ]; then sudo groupdel docker >/dev/null 2>&1 || true; fi
+  if [ "$CREATED_CACHE_DIR" = 1 ]; then
+    sudo rmdir "$AGENT_HOME/.cache" 2>/dev/null || true
+  elif [ -n "$CACHE_OWNER_BEFORE" ]; then
+    sudo chown "$CACHE_OWNER_BEFORE" "$AGENT_HOME/.cache" 2>/dev/null || true
+  fi
   if [ -n "$HELPER_TOML_BACKUP" ]; then
     sudo cp -p "$HELPER_TOML_BACKUP" "$HELPER_TOML" && rm -f "$HELPER_TOML_BACKUP"
   else
@@ -111,11 +124,16 @@ print(render_helper_config(int(sys.argv[1])), end="")
 
 # The group repair takes the shadow tools' lock file and may not create it; the
 # tools make it on first use, a fresh runner may not have run them yet.
-[ -e /etc/.pwd.lock ] || sudo touch /etc/.pwd.lock
+if [ ! -e /etc/.pwd.lock ]; then sudo touch /etc/.pwd.lock; CREATED_PWD_LOCK=1; fi
 # What the repair actions act on, made where a runner lacks it: a docker group,
 # and the agent's ~/.cache (the only part of its home the unit may see).
-getent group docker >/dev/null || sudo groupadd docker
-sudo mkdir -p "$AGENT_HOME/.cache"
+if ! getent group docker >/dev/null; then sudo groupadd docker; CREATED_DOCKER_GROUP=1; fi
+if [ -d "$AGENT_HOME/.cache" ]; then
+  CACHE_OWNER_BEFORE="$(stat -c '%u:%g' "$AGENT_HOME/.cache")"
+else
+  sudo mkdir "$AGENT_HOME/.cache"
+  CREATED_CACHE_DIR=1
+fi
 sudo chown "$AGENT_UID" "$AGENT_HOME/.cache"
 
 echo "== dry-run of every registered action under its unit's sandbox"
@@ -131,6 +149,7 @@ for entry in "${ACTIONS[@]}"; do
   case "$unit_kind" in
     SERVE) unit=spark-pulse-helper.service ;;
     ACTIONS) unit=spark-pulse-actions.service ;;
+    CACHES) unit=spark-pulse-caches.service ;;
     *) echo "FAIL $name: hosted by $unit_kind, which has no unit of its own"; failures=$((failures + 1)); continue ;;
   esac
   mapfile -t PROPERTIES < <("$PYTHON" -c '
@@ -202,15 +221,15 @@ wait_for_socket() {
 }
 
 # The first connection activates each service.
-for index in 0 1; do
+for index in 0 1 2; do
   wait_for_socket "${SOCKETS[$index]}" || { echo "FAIL ${SOCKET_UNITS[$index]} did not answer Hello"; failures=$((failures + 1)); }
   if [ "$(stat -c '%a %U %G' "${SOCKETS[$index]}")" != "660 root $AGENT_GROUP" ]; then
     echo "FAIL ${SOCKETS[$index]} is $(stat -c '%a %U %G' "${SOCKETS[$index]}"), not 660 root $AGENT_GROUP"
     failures=$((failures + 1))
   fi
 done
-for index in 0 1; do
-  other=$((1 - index))
+for index in 0 1 2; do
+  other=$(((index + 1) % 3))
   # A socket unit cannot start while its service runs ("already active,
   # refusing"), so restarting the pair is stop both, start the socket.
   sudo systemctl stop "${SOCKET_UNITS[$index]}" "${UNITS[$index]}"

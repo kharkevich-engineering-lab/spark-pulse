@@ -57,8 +57,8 @@ __all__ = [
     "unit_of",
 ]
 
-#: The helper's two units, by the ``Unit`` enum's names.
-UNITS = ("SERVE", "ACTIONS")
+#: The helper's units, by the ``Unit`` enum's names.
+UNITS = ("SERVE", "ACTIONS", "CACHES")
 
 #: The states a unit reports, by the ``UnitStatus.State`` enum's names.
 STATES = tuple(pb.UnitStatus.State.keys())

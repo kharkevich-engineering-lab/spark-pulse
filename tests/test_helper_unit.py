@@ -22,6 +22,7 @@ from spark_pulse.agent.bootstrap import (
 HOME = "/home/spark"
 SERVE = "spark-pulse-helper.service"
 ACTIONS = "spark-pulse-actions.service"
+CACHES = "spark-pulse-caches.service"
 REPO = Path(__file__).resolve().parent.parent
 
 
@@ -30,7 +31,7 @@ def all_units() -> dict[str, str]:
 
 
 def units() -> dict[str, str]:
-    """The two services."""
+    """The services."""
     return {k: v for k, v in all_units().items() if k.endswith(".service")}
 
 
@@ -74,12 +75,15 @@ def test_each_service_is_socket_activated_by_its_own_socket_unit():
     assert sorted(rendered) == [
         "spark-pulse-actions.service",
         "spark-pulse-actions.socket",
+        "spark-pulse-caches.service",
+        "spark-pulse-caches.socket",
         "spark-pulse-helper.service",
         "spark-pulse-helper.socket",
     ]
     for name, path in (
         ("spark-pulse-helper.socket", "/run/spark-pulse-helper/helper.sock"),
         ("spark-pulse-actions.socket", "/run/spark-pulse-actions/actions.sock"),
+        ("spark-pulse-caches.socket", "/run/spark-pulse-caches/caches.sock"),
     ):
         text = rendered[name]
         assert directives(text, "ListenStream") == [path]
@@ -91,28 +95,35 @@ def test_each_service_is_socket_activated_by_its_own_socket_unit():
     for service, socket in (
         (SERVE, "spark-pulse-helper.socket"),
         (ACTIONS, "spark-pulse-actions.socket"),
+        (CACHES, "spark-pulse-caches.socket"),
     ):
         runtime = directives(rendered[service], "RuntimeDirectory")[0]
         assert directives(rendered[socket], "ListenStream")[0].startswith(
             f"/run/{runtime}/"
         )
         assert directives(rendered[service], "RuntimeDirectoryPreserve") == ["yes"]
-    # No socket unit holds a capability; the actions service holds CAP_CHOWN
-    # for the cache repair alone (#265), which is not the right to chown a socket.
+    # No socket unit holds a capability, and CAP_CHOWN is the `caches` unit's
+    # alone: neither the unit that hosts the fabric and the self-update nor the
+    # one that reads for the agent may chown (#265).
     assert "CAP_CHOWN" not in "".join(
         text for name, text in rendered.items() if name.endswith(".socket")
     )
     assert "CAP_CHOWN" not in rendered["spark-pulse-helper.service"]
+    assert "CAP_CHOWN" not in rendered[ACTIONS]
+    assert "CAP_FOWNER" not in rendered[ACTIONS]
+    assert "CAP_CHOWN" in rendered[CACHES]
 
 
 def test_restart_policies():
     assert directives(units()[SERVE], "Restart") == ["on-failure"]
     assert directives(units()[ACTIONS], "Restart") == ["always"]
+    assert directives(units()[CACHES], "Restart") == ["always"]
 
 
 def test_exec_start_names_the_subcommand():
     assert directives(units()[SERVE], "ExecStart")[0].endswith(" serve")
     assert directives(units()[ACTIONS], "ExecStart")[0].endswith(" actions")
+    assert directives(units()[CACHES], "ExecStart")[0].endswith(" caches")
 
 
 def declared_for(unit: str) -> list[helper_registry.ActionDecl]:
@@ -120,15 +131,19 @@ def declared_for(unit: str) -> list[helper_registry.ActionDecl]:
 
 
 def test_capabilities_are_exactly_the_union_the_hosted_actions_declare():
-    for name, unit in ((SERVE, "SERVE"), (ACTIONS, "ACTIONS")):
+    for name, unit in ((SERVE, "SERVE"), (ACTIONS, "ACTIONS"), (CACHES, "CACHES")):
         want = {c for a in declared_for(unit) for c in a.capabilities}
         for key in ("CapabilityBoundingSet", "AmbientCapabilities"):
             (value,) = directives(units()[name], key)
             assert set(value.split()) == want, (name, key)
     # `serve` holds nothing until the probes declare their set (#255-#257);
-    # `actions` holds what UpdateHelper (#302) and the cache repair (#265) need.
+    # `actions` holds only what UpdateHelper (#302) needs to read the agent's
+    # stage; the cache repair's three are the `caches` unit's alone (#265).
     assert directives(units()[SERVE], "CapabilityBoundingSet") == [""]
     assert directives(units()[ACTIONS], "CapabilityBoundingSet") == [
+        "CAP_DAC_READ_SEARCH"
+    ]
+    assert directives(units()[CACHES], "CapabilityBoundingSet") == [
         "CAP_CHOWN CAP_DAC_READ_SEARCH CAP_FOWNER"
     ]
 
@@ -138,7 +153,6 @@ def test_read_write_paths_are_exactly_the_union_the_actions_declare():
     assert want == {
         "/proc/sys/vm/drop_caches",
         "/proc/sys/vm/compact_memory",
-        "~/.cache",
         "/var/lib/systemd/linger",
         "/etc/group",
         "/etc/group-",
@@ -157,11 +171,35 @@ def test_read_write_paths_are_exactly_the_union_the_actions_declare():
     }
     assert got == {p.replace("~", HOME) for p in want}
     assert directives(units()[SERVE], "ReadWritePaths") == []
+    # No home is visible to the actions unit at all.
+    assert directives(units()[ACTIONS], "ProtectHome") == ["yes"]
+    assert directives(units()[ACTIONS], "BindPaths") == []
+    assert directives(units()[SERVE], "ProtectHome") == ["yes"]
+
+
+def test_the_caches_unit_sees_only_the_agents_cache_directory():
+    assert {p for a in declared_for("CACHES") for p in a.write_paths} == {"~/.cache"}
     # A write under the home hides every home but binds that path back in,
     # read-write: nothing else of any user's is readable.
-    assert directives(units()[ACTIONS], "ProtectHome") == ["tmpfs"]
-    assert directives(units()[ACTIONS], "BindPaths") == [f"-{HOME}/.cache"]
-    assert directives(units()[SERVE], "ProtectHome") == ["yes"]
+    assert directives(units()[CACHES], "ProtectHome") == ["tmpfs"]
+    assert directives(units()[CACHES], "BindPaths") == [f"-{HOME}/.cache"]
+    assert directives(units()[CACHES], "ReadWritePaths") == []
+
+
+def test_every_action_is_hosted_by_exactly_the_unit_that_holds_what_it_needs():
+    """The unit file, the declarations and the registry agree: an action's
+    capabilities are held by its unit and by no other."""
+    holders: dict[str, set[str]] = {}
+    for name, unit in ((SERVE, "SERVE"), (ACTIONS, "ACTIONS"), (CACHES, "CACHES")):
+        (bounding,) = directives(units()[name], "CapabilityBoundingSet") or [""]
+        for capability in bounding.split():
+            holders.setdefault(capability, set()).add(unit)
+    for decl in helper_registry.actions():
+        for capability in decl.capabilities:
+            assert decl.unit in holders[capability], decl.name
+    # CAP_CHOWN and CAP_FOWNER belong to the cache repair's unit only.
+    assert holders["CAP_CHOWN"] == {"CACHES"}
+    assert holders["CAP_FOWNER"] == {"CACHES"}
 
 
 def test_a_home_write_path_is_rendered_against_the_home(monkeypatch):
@@ -278,7 +316,12 @@ def test_every_request_in_the_oneof_declares_all_four_fields():
     ]
     for decl in helper_registry.actions():
         assert decl.capability, decl.name
-        assert decl.unit in ("SERVE", "ACTIONS", "UNIT_UNSPECIFIED"), decl.name
+        assert decl.unit in (
+            "SERVE",
+            "ACTIONS",
+            "CACHES",
+            "UNIT_UNSPECIFIED",
+        ), decl.name
         assert isinstance(decl.capabilities, tuple)
         assert isinstance(decl.write_paths, tuple)
         assert isinstance(decl.disruptive, bool)

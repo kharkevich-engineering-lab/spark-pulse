@@ -35,7 +35,7 @@ pub fn version_line() -> String {
     format!("spark-pulse-helper {VERSION}")
 }
 
-const USAGE: &str = "usage: spark-pulse-helper --version | serve | actions | list-actions --json | dry-run <name> [--infiniband-dir D] [--nmcli P] | hello <socket> | trust-status | gpu-sensor";
+const USAGE: &str = "usage: spark-pulse-helper --version | serve | actions | caches | list-actions --json | dry-run <name> [--infiniband-dir D] [--nmcli P] | hello <socket> | trust-status | gpu-sensor";
 
 /// Run one invocation; returns the process exit code.
 pub fn run(args: &[String]) -> i32 {
@@ -46,6 +46,7 @@ pub fn run(args: &[String]) -> i32 {
         }
         Some("serve") => serve(Unit::Serve),
         Some("actions") => serve(Unit::Actions),
+        Some("caches") => serve(Unit::Caches),
         Some("list-actions") => list_actions(args.get(1).map(String::as_str) == Some("--json")),
         Some("dry-run") => match args.get(1) {
             Some(name) => match dry_run_env(&args[2..]) {
@@ -82,9 +83,6 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-/// The host a `dry-run` looks at: the agent the config names when it can be
-/// read (the sandbox harness runs under the unit's own properties), else the
-/// bare defaults, which leaves the actions that need an agent unavailable.
 fn usage() -> i32 {
     eprintln!("{USAGE}");
     2
@@ -221,6 +219,10 @@ fn list_actions(json: bool) -> i32 {
     0
 }
 
+/// The host a `dry-run` looks at: the agent the config names when it can be
+/// read (the sandbox harness runs under the unit's own properties), else the
+/// bare defaults, which leaves the actions that need an agent unavailable.
+///
 /// The host a dry run looks at. `--infiniband-dir` and `--nmcli` point it at
 /// stand-ins, which is how the sandbox harness exercises an action on a runner
 /// with no ConnectX port or NetworkManager. Only `dry-run` reads them: `serve`

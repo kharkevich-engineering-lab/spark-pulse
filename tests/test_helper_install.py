@@ -30,6 +30,8 @@ UNITS = (
     "spark-pulse-helper.socket",
     "spark-pulse-actions.service",
     "spark-pulse-actions.socket",
+    "spark-pulse-caches.service",
+    "spark-pulse-caches.socket",
 )
 
 

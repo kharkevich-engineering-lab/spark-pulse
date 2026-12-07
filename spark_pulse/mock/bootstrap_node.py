@@ -1540,7 +1540,9 @@ class SimulatedSession:
             return RunResult(
                 1, "", f"Failed to enable unit: Unit file {unit_name} does not exist."
             )
-        if unit_name.startswith(("spark-pulse-helper.", "spark-pulse-actions.")):
+        if unit_name.startswith(
+            ("spark-pulse-helper.", "spark-pulse-actions.", "spark-pulse-caches.")
+        ):
             # The helper's units are root services, not an agent that dials
             # home: track their state and run nothing (#250).
             held = node.units.setdefault(unit_name, UnitState(unit_name, scope=scope))

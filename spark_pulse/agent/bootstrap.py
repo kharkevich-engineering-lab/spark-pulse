@@ -759,13 +759,16 @@ def remove_agent_dropins(
     return results
 
 
-#: The helper's two units and the subcommand each runs (#248). Each has its own
+#: The helper's three units and the subcommand each runs (#248; ``caches`` so the
+#: three Linux capabilities the engine-cache repair needs are held by a unit
+#: that hosts nothing else). Each has its own
 #: runtime directory: systemd removes a unit's runtime directory when the unit
 #: stops, so one shared directory would delete the other's socket on every
 #: restart.
 HELPER_UNITS = {
     "spark-pulse-helper.service": ("SERVE", "serve", "spark-pulse-helper"),
     "spark-pulse-actions.service": ("ACTIONS", "actions", "spark-pulse-actions"),
+    "spark-pulse-caches.service": ("CACHES", "caches", "spark-pulse-caches"),
 }
 
 #: Where the installer (#250) puts the helper binary. Only ``ExecStart`` reads it.
@@ -858,7 +861,7 @@ def render_helper_units(
         )
         for path in write_paths:
             _unit_value(path, "a write path")
-        socket = "helper.sock" if unit == "SERVE" else "actions.sock"
+        socket = "helper.sock" if unit == "SERVE" else f"{subcommand}.sock"
         lines = [
             "[Unit]",
             f"Description=spark-pulse privileged helper ({subcommand}) for uid {uid}",

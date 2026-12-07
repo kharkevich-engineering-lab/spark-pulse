@@ -88,6 +88,8 @@ const MAX_SKIPPED: usize = 20;
 
 struct Walk<'a> {
     agent: &'a AgentUser,
+    /// Set when the caller gave up: the walk stops between entries.
+    cancelled: &'a AtomicBool,
     /// False counts what would change and changes nothing.
     apply: bool,
     dev: u64,
@@ -194,6 +196,9 @@ impl Walk<'_> {
             let shown = label.join(name.to_string_lossy().as_ref());
             if skip_hub && name.to_bytes() == b"hub" {
                 continue;
+            }
+            if self.cancelled.load(Ordering::SeqCst) {
+                return self.note("stopped: the caller gave up".to_string());
             }
             self.entry(fd, &name, &shown);
         }
@@ -318,7 +323,12 @@ fn open_root(home: &Path, parts: &[String]) -> Result<Option<OwnedFd>, String> {
 
 /// Walk one directory, changing (or with `apply` false, counting) the entries
 /// the agent user does not own. `Ok(None)`: not there.
-pub fn walk_cache(agent: &AgentUser, dir: &str, apply: bool) -> Result<Option<WalkStats>, String> {
+pub fn walk_cache(
+    agent: &AgentUser,
+    dir: &str,
+    apply: bool,
+    cancelled: &AtomicBool,
+) -> Result<Option<WalkStats>, String> {
     let parts = confine(dir)?;
     let Some(root) = open_root(&agent.home, &parts)? else {
         return Ok(None);
@@ -326,6 +336,7 @@ pub fn walk_cache(agent: &AgentUser, dir: &str, apply: bool) -> Result<Option<Wa
     let st = fstat(root.as_raw_fd()).map_err(|e| format!("{dir}: {e}"))?;
     let mut walk = Walk {
         agent,
+        cancelled,
         apply,
         dev: st.st_dev as u64,
         stats: WalkStats::default(),
@@ -391,6 +402,10 @@ impl Action for ChownEngineCaches {
 
     fn run(req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
         let agent = agent_of(env).map_err(failed)?;
+        // Each request is served by a fresh process (see `Env::restart_when_idle`).
+        if env.restart_when_idle {
+            env.restart.store(true, Ordering::SeqCst);
+        }
         // A directory outside the rule refuses the whole list (the caller
         // sent something it should never send); one the helper merely cannot
         // walk is refused alone, below.
@@ -399,15 +414,19 @@ impl Action for ChownEngineCaches {
         }
         let mut rep = proto::CachesChowned::default();
         for dir in &req.dirs {
+            if env.cancelled.load(Ordering::SeqCst) {
+                break;
+            }
             // A directory the helper will not walk (a link in its path, a
             // component that is not a plain directory) is refused alone and
             // the rest are still done; the caller routes it elsewhere.
-            let walked = match walk_cache(agent, dir, true) {
+            let walked = match walk_cache(agent, dir, true, &env.cancelled) {
                 Ok(walked) => walked,
                 Err(reason) => {
                     rep.refused.push(proto::CacheRefusal {
                         dir: dir.clone(),
                         reason,
+                        partial: false,
                     });
                     continue;
                 }
@@ -417,7 +436,11 @@ impl Action for ChownEngineCaches {
                 Some(stats) => {
                     for (entry, reason) in stats.skipped {
                         if rep.skipped.len() < MAX_SKIPPED {
-                            rep.skipped.push(proto::CacheRefusal { dir: entry, reason });
+                            rep.skipped.push(proto::CacheRefusal {
+                                dir: entry,
+                                reason,
+                                partial: false,
+                            });
                         }
                     }
                     rep.skipped_total += stats.skipped_total;
@@ -434,6 +457,7 @@ impl Action for ChownEngineCaches {
                                 "{} entries could not be changed, the first: {}",
                                 stats.errors, stats.error
                             ),
+                            partial: true,
                         });
                     }
                 }
@@ -452,7 +476,7 @@ impl Action for ChownEngineCaches {
     fn dry_run(req: &Self::Req, env: &Env) -> Result<(), String> {
         let agent = agent_of(env)?;
         for dir in &req.dirs {
-            walk_cache(agent, dir, false)?;
+            walk_cache(agent, dir, false, &env.cancelled)?;
         }
         Ok(())
     }
@@ -667,14 +691,21 @@ fn is_stale(file: &std::fs::File) -> bool {
     file.metadata().map(|m| m.nlink() == 0).unwrap_or(false)
 }
 
-/// Exit after the reply is on the wire. The units are socket-activated, so the
-/// next connection starts a fresh process, in a fresh mount namespace, which
-/// sees the files as they are now. Detached.
-fn exit_after_reply() {
-    std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_millis(500));
-        std::process::exit(0);
-    });
+/// The backup of a file: created `0600` (so a `gshadow` copy is never
+/// readable between its creation and a later chmod), then given the source's
+/// own mode with `fchmod`, whatever the umask or a pre-existing backup had.
+fn write_backup(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 /// How bytes reach the file: `write_all_at` in production; a test swaps in one
@@ -712,7 +743,7 @@ fn add_member(
     if is_stale(&file) {
         return Err(format!(
             "this unit's view of {} is stale (the file was replaced since the unit \
-             started); the unit restarts so the next try sees the current file",
+             started); the unit restarts when idle so the next try sees the current file",
             path.display()
         ));
     }
@@ -738,7 +769,7 @@ fn add_member(
             path.file_name().and_then(|n| n.to_str()).unwrap_or("group")
         ),
     );
-    std::fs::write(&backup, text.as_bytes())
+    write_backup(&backup, text.as_bytes(), identity.mode() & 0o7777)
         .map_err(|e| format!("cannot write the backup {}: {e}", backup.display()))?;
     let put = |bytes: &[u8]| -> std::io::Result<()> {
         write(&file, bytes, 0)?;
@@ -849,8 +880,10 @@ impl Action for AddAgentUserToGroup {
             add_member(&env.group_file, &req.group, &agent.name, false, &write_at)
         })();
         // Whatever happened, the next group repair starts from a fresh view.
-        if env.restart_after_group {
-            exit_after_reply();
+        // Asked for, not done: the server exits once the reply is out and no
+        // other action is in flight.
+        if env.restart_when_idle {
+            env.restart.store(true, Ordering::SeqCst);
         }
         let changed = outcome.map_err(failed)?;
         Ok(proto::GroupAdded { changed })
@@ -1037,7 +1070,9 @@ mod tests {
         fs::write(home.path().join(".cache/vllm/lone"), "x").unwrap();
         let agent = agent_in(home.path());
         // Counting walk: the lone file counts, the two links are skipped.
-        let stats = walk_cache(&agent, "~/.cache/vllm", false).unwrap().unwrap();
+        let stats = walk_cache(&agent, "~/.cache/vllm", false, &AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
         assert_eq!(stats.skipped_total, 2);
         assert!(stats.skipped[0].1.contains("hard links"));
         let before = fs::metadata(home.path().join(".cache/vllm/a"))
@@ -1105,7 +1140,9 @@ mod tests {
         fs::write(outside.path().join("victim"), "x").unwrap();
         symlink(outside.path(), cache.join("link")).unwrap();
         let agent = agent_in(home.path());
-        let stats = walk_cache(&agent, "~/.cache/vllm", false).unwrap().unwrap();
+        let stats = walk_cache(&agent, "~/.cache/vllm", false, &AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
         // The directory itself, a, b, file, deep and the link (changed with
         // `-h`, never entered): six.
         assert_eq!(stats.entries, 6, "{stats:?}");
@@ -1128,6 +1165,7 @@ mod tests {
             .unwrap();
         let mut walk = Walk {
             agent: &agent,
+            cancelled: &AtomicBool::new(false),
             apply: false,
             dev: fstat(root.as_raw_fd()).unwrap().st_dev as u64,
             stats: WalkStats::default(),
@@ -1173,6 +1211,63 @@ mod tests {
         env.loginctl = dir.path().join("no-loginctl");
         let skip = (registered::<EnableLinger>().dry_run_sample)(&env).unwrap_err();
         assert!(skip.starts_with(UNAVAILABLE_HERE), "{skip}");
+    }
+
+    #[test]
+    fn a_walk_stops_between_entries_once_the_caller_gave_up() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = home.path().join(".cache/vllm");
+        fs::create_dir_all(&cache).unwrap();
+        for n in 0..5 {
+            fs::write(cache.join(format!("f{n}")), "x").unwrap();
+        }
+        let agent = agent_in(home.path());
+        let cancelled = AtomicBool::new(true);
+        let stats = walk_cache(&agent, "~/.cache/vllm", false, &cancelled)
+            .unwrap()
+            .unwrap();
+        // Only the directory itself: not one of its entries was visited.
+        assert_eq!(stats.entries, 1, "{stats:?}");
+        assert!(stats.error.contains("gave up"), "{stats:?}");
+    }
+
+    #[test]
+    fn the_backup_has_the_source_mode_never_the_umask_default() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let backup = dir.path().join("gshadow-");
+        // A backup left by something else, world-readable.
+        fs::write(&backup, "old").unwrap();
+        fs::set_permissions(&backup, fs::Permissions::from_mode(0o644)).unwrap();
+        write_backup(&backup, b"secret", 0o640).unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), b"secret");
+        assert_eq!(fs::metadata(&backup).unwrap().mode() & 0o7777, 0o640);
+        let fresh = dir.path().join("group-");
+        write_backup(&fresh, b"x", 0o600).unwrap();
+        assert_eq!(fs::metadata(&fresh).unwrap().mode() & 0o7777, 0o600);
+    }
+
+    #[test]
+    fn the_cache_repair_is_declared_on_its_own_unit_holding_the_three_capabilities() {
+        use crate::catalogue::spec_named;
+        use crate::proto::Unit;
+        let chown = spec_named("ChownEngineCaches").unwrap();
+        assert_eq!(chown.unit, Unit::Caches as i32);
+        assert_eq!(chown.capabilities.len(), 3);
+        // No other action asks for CAP_CHOWN or CAP_FOWNER.
+        for spec in crate::catalogue::SPECS
+            .iter()
+            .filter(|s| s.name != chown.name)
+        {
+            assert!(
+                !spec
+                    .capabilities
+                    .iter()
+                    .any(|c| *c == "CAP_CHOWN" || *c == "CAP_FOWNER"),
+                "{} holds a cache capability",
+                spec.name
+            );
+        }
     }
 
     #[test]
@@ -1226,14 +1321,24 @@ mod tests {
         fs::write(hf.join("hub/models--x/blobs/b"), "x").unwrap();
         fs::write(hf.join("stray"), "x").unwrap();
         let agent = agent_in(home.path());
-        let around = walk_cache(&agent, "~/.cache/huggingface", false)
-            .unwrap()
-            .unwrap();
+        let around = walk_cache(
+            &agent,
+            "~/.cache/huggingface",
+            false,
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+        .unwrap();
         // The directory, `stray` and the `hub` directory is skipped whole.
         assert_eq!(around.entries, 2, "{around:?}");
-        let named = walk_cache(&agent, "~/.cache/huggingface/hub", false)
-            .unwrap()
-            .unwrap();
+        let named = walk_cache(
+            &agent,
+            "~/.cache/huggingface/hub",
+            false,
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+        .unwrap();
         // hub, models--x, blobs, b.
         assert_eq!(named.entries, 4, "{named:?}");
     }

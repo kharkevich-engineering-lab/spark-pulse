@@ -84,14 +84,19 @@ pub struct Env {
     /// The `nmcli` the fabric action runs. A bare name is looked up on `PATH`.
     pub nmcli: PathBuf,
     pub update: crate::update::UpdateEnv,
-    /// Exit the process after a group repair has replied, so the next request
-    /// starts in a fresh mount namespace (the unit sees `/etc/group` as a
-    /// single-file bind that goes stale when the shadow tools replace it).
+    /// Replace the process after an action that rewrites host files has
+    /// replied (and nothing else is running), so the next request starts in a
+    /// fresh mount namespace and on the installed binary: `/etc/group` is a
+    /// single-file bind that goes stale when the shadow tools replace it, and
+    /// the `caches` unit would otherwise idle on the build it started as.
     /// Off by default so a test is never ended by it; on for the real host.
-    pub restart_after_group: bool,
+    pub restart_when_idle: bool,
     /// Set by the server when the caller's timeout passed: a worker that
     /// outlives it must not write afterwards.
     pub cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Set by an action that wants this process replaced once it has replied
+    /// and nothing else is running (see `server::exit_when_idle`).
+    pub restart: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for Env {
@@ -105,8 +110,9 @@ impl Default for Env {
             infiniband_dir: PathBuf::from("/sys/class/infiniband"),
             nmcli: PathBuf::from("nmcli"),
             update: crate::update::UpdateEnv::default(),
-            restart_after_group: false,
+            restart_when_idle: false,
             cancelled: Default::default(),
+            restart: Default::default(),
         }
     }
 }
@@ -116,7 +122,7 @@ impl Env {
     pub fn for_agent(agent_uid: u32) -> Env {
         Env {
             agent: lookup_user(agent_uid),
-            restart_after_group: true,
+            restart_when_idle: true,
             ..Env::default()
         }
     }
@@ -125,29 +131,41 @@ impl Env {
 /// The password entry for `uid`.
 pub fn lookup_user(uid: u32) -> Option<AgentUser> {
     use std::ffi::CStr;
-    let mut buf = vec![0u8; 4096];
-    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
-    let mut result: *mut libc::passwd = std::ptr::null_mut();
-    let rc = unsafe {
-        libc::getpwuid_r(
+    // A large group or gecos entry can need more than the usual buffer:
+    // `ERANGE` says so, and the buffer is doubled up to 1 MiB.
+    let mut size = 4096usize;
+    loop {
+        let mut buf = vec![0u8; size];
+        let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut result: *mut libc::passwd = std::ptr::null_mut();
+        let rc = unsafe {
+            libc::getpwuid_r(
+                uid,
+                &mut pwd,
+                buf.as_mut_ptr() as *mut libc::c_char,
+                buf.len(),
+                &mut result,
+            )
+        };
+        if rc == libc::ERANGE && size < MAX_PASSWD_BUFFER {
+            size *= 2;
+            continue;
+        }
+        if rc != 0 || result.is_null() {
+            return None;
+        }
+        let text =
+            |p: *const libc::c_char| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
+        return Some(AgentUser {
             uid,
-            &mut pwd,
-            buf.as_mut_ptr() as *mut libc::c_char,
-            buf.len(),
-            &mut result,
-        )
-    };
-    if rc != 0 || result.is_null() {
-        return None;
+            gid: pwd.pw_gid,
+            name: text(pwd.pw_name),
+            home: PathBuf::from(text(pwd.pw_dir)),
+        });
     }
-    let text = |p: *const libc::c_char| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
-    Some(AgentUser {
-        uid,
-        gid: pwd.pw_gid,
-        name: text(pwd.pw_name),
-        home: PathBuf::from(text(pwd.pw_dir)),
-    })
 }
+
+const MAX_PASSWD_BUFFER: usize = 1 << 20;
 
 pub(crate) fn agent_of(env: &Env) -> Result<&AgentUser, String> {
     env.agent

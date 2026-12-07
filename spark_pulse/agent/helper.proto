@@ -26,6 +26,10 @@ enum Unit {
   UNIT_UNSPECIFIED = 0;
   SERVE = 1;
   ACTIONS = 2;
+  // The engine-cache repair, alone: it is the only action that holds
+  // CAP_CHOWN, CAP_FOWNER and CAP_DAC_READ_SEARCH, so the unit that hosts
+  // the fabric and the self-update never does.
+  CACHES = 3;
 }
 
 message ActionSpec {
@@ -216,7 +220,7 @@ message KnobsWritten {
 message ChownEngineCaches {
   option (action) = {
     capability: "action.chown_engine_caches"
-    unit: ACTIONS
+    unit: CACHES
     capabilities: ["CAP_CHOWN", "CAP_FOWNER", "CAP_DAC_READ_SEARCH"]
     write_paths: ["~/.cache"]
     disruptive: false
@@ -246,6 +250,10 @@ message CachesChowned {
 message CacheRefusal {
   string dir = 1;
   string reason = 2;
+  // True when the directory was walked and some entries could not be changed
+  // (a chown the kernel refused): the rest of it was done. False when the
+  // helper would not walk the directory at all (a link in its path).
+  bool partial = 3;
 }
 
 // `loginctl enable-linger` for the agent's own user: a user unit survives the

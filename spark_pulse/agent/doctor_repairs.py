@@ -52,6 +52,7 @@ TRANSPORTS = (HELPER, SSH, HUMAN)
 
 #: The helper unit the doctor's repairs are hosted by.
 ACTIONS_UNIT = "ACTIONS"
+CACHES_UNIT = "CACHES"
 
 
 @dataclass(frozen=True)
@@ -248,6 +249,10 @@ class RepairEnv:
 
     #: The helper's ``actions`` unit is running and offers these capabilities.
     helper_running: bool = False
+    #: Which of the helper's units answer (``SERVE``, ``ACTIONS``, ``CACHES``);
+    #: ``None`` says every unit does, which is what ``helper_running`` alone
+    #: means. A row is offered only by the unit that hosts its action.
+    helper_units_running: frozenset[str] | None = None
     helper_capabilities: frozenset[str] = frozenset()
     helper_unavailable: frozenset[str] = frozenset()
     #: Sign-in is on: a disruptive helper repair has a human in front of it.
@@ -266,8 +271,12 @@ class RepairEnv:
     def offers(self, row: RepairAction) -> bool:
         """Whether the helper offers this row's action here."""
         decl = _declaration(row.helper_action)
+        hosted = decl is not None and (
+            self.helper_units_running is None or decl.unit in self.helper_units_running
+        )
         return (
             self.helper_running
+            and hosted
             and decl is not None
             and decl.capability in self.helper_capabilities
             and decl.capability not in self.helper_unavailable

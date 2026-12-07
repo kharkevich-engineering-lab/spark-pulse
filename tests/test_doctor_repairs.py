@@ -34,6 +34,13 @@ from tests.agent_bootstrap_fixtures import (
 )
 from tests.test_agent_doctor import access, install, make_caches, mutations
 
+#: The unit that hosts each repair's helper action.
+EXPECTED_UNIT = {
+    "ChownEngineCaches": "CACHES",
+    "EnableLinger": "ACTIONS",
+    "AddAgentUserToGroup": "ACTIONS",
+}
+
 ADDRESS = "10.0.0.7"
 
 
@@ -242,7 +249,7 @@ def declaration(name):
 def test_a_rows_helper_action_and_arguments_exist_and_its_flag_agrees(row):
     decl = declaration(row.helper_action)
     request = getattr(helper_pb2, row.helper_action).DESCRIPTOR
-    assert decl.unit == "ACTIONS"
+    assert decl.unit == EXPECTED_UNIT[row.helper_action]
     for argument in row.helper_args:
         assert argument in request.fields_by_name, (row.id, argument)
     # What the row builds is what it declares.
@@ -289,10 +296,13 @@ def test_every_row_is_well_formed():
             assert all(r.disruptive for r in rows)
 
 
-def test_every_helper_action_the_doctor_uses_is_hosted_by_the_actions_unit():
+def test_every_helper_action_the_doctor_uses_is_hosted_by_its_own_unit():
     for row in REPAIRS:
         if row.helper_action:
-            assert helper_registry.unit_for(row.helper_action) == "ACTIONS"
+            assert (
+                helper_registry.unit_for(row.helper_action)
+                == EXPECTED_UNIT[row.helper_action]
+            )
 
 
 # ── The rules the helper enforces, as Python states them ────────────────────
@@ -454,9 +464,13 @@ def test_the_docker_group_is_the_only_group_added_to(tmp_path):
     assert USER not in node.docker_socket_users or True
 
 
-def test_each_action_is_declared_on_the_actions_unit_with_its_capabilities():
+def test_each_action_is_declared_on_its_unit_with_its_capabilities():
     chown = declaration("ChownEngineCaches")
-    assert chown.unit == "ACTIONS"
+    # Its own unit: nothing else the helper does may hold CAP_CHOWN.
+    assert chown.unit == "CACHES"
+    for other in helper_registry.actions():
+        if other.name != "ChownEngineCaches":
+            assert "CAP_CHOWN" not in other.capabilities, other.name
     assert set(chown.capabilities) == {"CAP_CHOWN", "CAP_FOWNER", "CAP_DAC_READ_SEARCH"}
     assert chown.write_paths == ("~/.cache",)
     assert not chown.disruptive
@@ -554,7 +568,7 @@ async def test_a_peer_with_a_helper_is_repaired_with_no_ssh_and_no_password(
     # Not assumed from the reply: the check is read again.
     assert treated.get(ENGINE_CACHE_CHECK).status == "ok"
     assert not any("chown" in m for m in mutations(node, mark))
-    assert helper_fleet.service.helper_calls == [("ACTIONS", "chown_engine_caches")]
+    assert helper_fleet.service.helper_calls == [("CACHES", "chown_engine_caches")]
 
 
 @pytest.mark.asyncio
@@ -1069,7 +1083,8 @@ async def test_a_symlinked_cache_is_refused_alone_and_the_rest_are_done(
     repair = next(r for r in treated.repairs if r.check == ENGINE_CACHE_CHECK)
     assert repair.via == "helper" and repair.applied, repair.detail
     assert "symlink" in repair.detail
-    assert "sudo chown -hR $USER ~/.cache/vllm" in repair.detail
+    assert "the helper would not walk ~/.cache/vllm" in repair.detail
+    assert "sudo chown" not in repair.detail
     # The directory the helper could walk is done; the link is left for a person.
     assert node.foreign_owned == {"~/.cache/vllm": 3}
 
@@ -1099,7 +1114,9 @@ async def test_what_the_helper_refused_is_never_retried_with_sudo(
     repair = next(r for r in treated.repairs if r.check == ENGINE_CACHE_CHECK)
     # Nothing was changed and one directory was refused: not a done repair.
     assert repair.via == "helper" and not repair.applied
-    assert "the helper refused ~/.cache/vllm" in repair.detail
+    assert "the helper would not walk ~/.cache/vllm" in repair.detail
+    # A path refusal offers no chown line: the link is for a person to read.
+    assert "sudo chown" not in repair.detail
     assert "symlink" in repair.detail
     assert not any("chown" in m for m in mutations(node, mark))
     assert node.foreign_owned == {"~/.cache/vllm": 3}
@@ -1120,8 +1137,8 @@ async def test_a_symlinked_hub_is_reported_not_swallowed(
     node.foreign_owned.update({"~/.cache/huggingface": 2})
     treated = await treat(agent_server, report.node_id, access=None)
     repair = next(r for r in treated.repairs if r.check == ENGINE_CACHE_CHECK)
-    assert "the helper refused ~/.cache/huggingface/hub" in repair.detail
-    assert "sudo chown -hR $USER ~/.cache/huggingface/hub" in repair.detail
+    assert "the helper would not walk ~/.cache/huggingface/hub" in repair.detail
+    assert "sudo chown" not in repair.detail
 
 
 @pytest.mark.asyncio
@@ -1611,12 +1628,13 @@ class _NoLogin:
 async def test_the_cache_detail_is_built_from_what_happened():
     reply = helper_pb2.CachesChowned(entries_changed=0)
     reply.refused.add(dir="~/.cache/x", reason="is a symlink")
-    facts = doctor_repairs.RepairFacts(user="alex", foreign_dirs=["~/.cache/x"])
+    facts = doctor_repairs.RepairFacts(user="alex")
     applied, detail = await doctor._caches_outcome(
         reply, facts, {"dirs": []}, _NoLogin()
     )
     assert not applied
-    assert "refused" in detail and "the helper changed nothing" in detail
+    assert "would not walk" in detail and "the helper changed nothing" in detail
+    assert "sudo chown" not in detail
     assert "are the operator's again" not in detail
     clean = helper_pb2.CachesChowned(entries_changed=3)
     plain = doctor_repairs.RepairFacts(user="alex")
@@ -1656,3 +1674,40 @@ async def test_progress_on_some_directories_is_a_repair_with_the_rest_listed():
     assert applied
     assert "~/.cache/a" in detail and "~/.cache/b" in detail
     assert "the rest is still not the operator's" in detail
+
+
+@pytest.mark.asyncio
+async def test_entries_the_kernel_refused_get_the_line_and_a_path_refusal_does_not():
+    reply = helper_pb2.CachesChowned(entries_changed=4, chowned=["~/.cache/a"])
+    reply.refused.add(
+        dir="~/.cache/a",
+        reason="2 entries could not be changed, the first: x",
+        partial=True,
+    )
+    reply.refused.add(dir="~/.cache/b", reason="is a symlink")
+    applied, detail = await doctor._caches_outcome(
+        reply, doctor_repairs.RepairFacts(user="alex"), {"dirs": []}, _NoLogin()
+    )
+    assert applied
+    assert "sudo chown -hR $USER ~/.cache/a" in detail
+    assert "would not walk ~/.cache/b" in detail
+    assert "sudo chown -hR $USER ~/.cache/b" not in detail
+
+
+def test_a_row_is_offered_only_by_the_unit_that_hosts_its_action():
+    everything = frozenset(a.capability for a in helper_registry.actions())
+    caches_down = RepairEnv(
+        helper_running=True,
+        helper_units_running=frozenset({"SERVE", "ACTIONS"}),
+        helper_capabilities=everything,
+    )
+    by_id = {r.id: r for r in REPAIRS}
+    assert not caches_down.offers(by_id["chown-engine-caches"])
+    assert caches_down.offers(by_id["enable-linger"])
+    actions_down = RepairEnv(
+        helper_running=True,
+        helper_units_running=frozenset({"CACHES"}),
+        helper_capabilities=everything,
+    )
+    assert actions_down.offers(by_id["chown-engine-caches"])
+    assert not actions_down.offers(by_id["enable-linger"])

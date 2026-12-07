@@ -135,8 +135,10 @@ def unit_status(unit: str, state: str, profile: Any) -> Any:
     from spark_pulse.version import __version__
 
     number = helper_pb2.Unit.Value(unit)
-    socket = "helper.sock" if unit == "SERVE" else "actions.sock"
-    directory = "spark-pulse-helper" if unit == "SERVE" else "spark-pulse-actions"
+    socket = "helper.sock" if unit == "SERVE" else f"{unit.lower()}.sock"
+    directory = (
+        "spark-pulse-helper" if unit == "SERVE" else f"spark-pulse-{unit.lower()}"
+    )
     status = pb.UnitStatus(
         unit=number,
         state=pb.UnitStatus.State.Value(state),
@@ -166,7 +168,7 @@ def unit_facts(profile: Any) -> list[Any]:
     from spark_pulse.agent import agent_pb2 as pb
 
     units = []
-    for name in ("SERVE", "ACTIONS"):
+    for name in ("SERVE", "ACTIONS", "CACHES"):
         full = unit_status(name, profile.helper_units.get(name, "UNKNOWN"), profile)
         units.append(
             pb.UnitStatus(

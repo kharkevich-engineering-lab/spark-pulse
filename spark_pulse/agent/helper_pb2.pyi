@@ -13,6 +13,7 @@ class Unit(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     UNIT_UNSPECIFIED: _ClassVar[Unit]
     SERVE: _ClassVar[Unit]
     ACTIONS: _ClassVar[Unit]
+    CACHES: _ClassVar[Unit]
 
 class FailureKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -25,6 +26,7 @@ class FailureKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
 UNIT_UNSPECIFIED: Unit
 SERVE: Unit
 ACTIONS: Unit
+CACHES: Unit
 FAILURE_KIND_UNSPECIFIED: FailureKind
 INVALID_ARGUMENT: FailureKind
 REFUSED: FailureKind
@@ -232,12 +234,14 @@ class CachesChowned(_message.Message):
     def __init__(self, chowned: _Optional[_Iterable[str]] = ..., missing: _Optional[_Iterable[str]] = ..., entries_changed: _Optional[int] = ..., refused: _Optional[_Iterable[_Union[CacheRefusal, _Mapping]]] = ..., skipped: _Optional[_Iterable[_Union[CacheRefusal, _Mapping]]] = ..., skipped_total: _Optional[int] = ...) -> None: ...
 
 class CacheRefusal(_message.Message):
-    __slots__ = ("dir", "reason")
+    __slots__ = ("dir", "reason", "partial")
     DIR_FIELD_NUMBER: _ClassVar[int]
     REASON_FIELD_NUMBER: _ClassVar[int]
+    PARTIAL_FIELD_NUMBER: _ClassVar[int]
     dir: str
     reason: str
-    def __init__(self, dir: _Optional[str] = ..., reason: _Optional[str] = ...) -> None: ...
+    partial: bool
+    def __init__(self, dir: _Optional[str] = ..., reason: _Optional[str] = ..., partial: _Optional[bool] = ...) -> None: ...
 
 class EnableLinger(_message.Message):
     __slots__ = ("user",)
