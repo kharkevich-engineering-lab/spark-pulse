@@ -744,6 +744,7 @@ class TestDoctor:
             tunings=(),
             apply=(),
             restore=(),
+            install_helper=False,
         ):
             seen["node_id"] = node_id
             seen["named"] = (list(apply), list(restore))
@@ -792,6 +793,28 @@ class TestDoctor:
         assert seen["apply"] == ["desktop"]
         assert seen["restore"] == ["bluetooth"]
         assert seen["tunings"] == ["desktop"]
+
+    async def test_treat_installs_the_helper_only_when_apply_names_it(
+        self, client, running, monkeypatch
+    ):
+        from spark_pulse.agent import doctor as node_doctor
+
+        seen = {}
+
+        async def fake_treat(server, node_id, *, access, **kwargs):
+            seen.update(kwargs)
+            return node_doctor.DoctorReport(node_id=node_id)
+
+        monkeypatch.setattr(node_doctor, "treat", fake_treat)
+        await client.post(f"/api/nodes/{PEER_ID}/doctor", json={})
+        assert seen["install_helper"] is False
+        response = await client.post(
+            f"/api/nodes/{PEER_ID}/doctor", json={"apply": ["helper"]}
+        )
+        assert response.status_code == 200, response.text
+        assert seen["install_helper"] is True
+        # It is the helper, not a clean-up: no tuning is applied by naming it.
+        assert seen["apply"] == []
 
     async def test_treat_refuses_a_clean_up_it_does_not_know(self, client, running):
         response = await client.post(

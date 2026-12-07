@@ -532,6 +532,12 @@ class NodeService(Protocol):
         """A ``Hello`` to each of the node's helper units (#249)."""
         ...
 
+    def get_host_events(
+        self, after_seq: int = 0, max_events: int = 0, boot_epoch: int = 0
+    ) -> Any:
+        """Host events after a cursor, from the node agent's ring (#254)."""
+        ...
+
 
 #: The method names the three implementations must agree on.
 NODE_SERVICE_METHODS: tuple[str, ...] = (
@@ -578,6 +584,7 @@ NODE_MACHINE_METHODS: tuple[str, ...] = (
     "probe_outbound",
     "invoke_helper",
     "get_helper_status",
+    "get_host_events",
 )
 
 

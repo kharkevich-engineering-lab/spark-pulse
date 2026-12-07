@@ -133,6 +133,12 @@ message HostEvent {
   string container_id = 7;
   uint64 cgroup_id = 8;
   map<string, string> detail = 9;
+  // The event's position in the helper's own ring (`PollEvents.after_cursor`
+  // of a reader that has consumed it), assigned by the helper and stable for
+  // as long as `HelperEvents.epoch` is. It is the event's identity at its
+  // source: the agent carries it end to end so a re-read is recognisable.
+  // 0 is "the helper did not say", and such an event has no identity.
+  uint64 seq = 10;
 }
 
 // Pages the helper's own event ring. The agent's ring (#254) assigns the one

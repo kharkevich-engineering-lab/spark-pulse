@@ -265,6 +265,46 @@ export interface NodeSignalsWindow {
   series: NodeSignalSample[];
 }
 
+/** One thing a node's host reported, or a marker that some were missed. */
+export interface NodeEvent {
+  id: number;
+  node_id: string;
+  boot_epoch: number;
+  seq: number | null;
+  /** The reporter's short stable identifier: `gpu.xid`, `mem.oom_kill`… */
+  kind: string;
+  source: string;
+  severity: number;
+  pid: number;
+  comm: string;
+  container_id: string;
+  /** The run that container belongs to, when this control plane started it. */
+  run_id: string;
+  detail: Record<string, string>;
+  time_unix_ms: number;
+  timestamp: string;
+  /** Events were missed here. */
+  gap: boolean;
+}
+
+/** A node's stored events. `reachable: false` is a node that could not be
+ *  asked, which is not the same as having nothing to report. */
+export interface NodeEventsWindow {
+  node_id: string;
+  events: NodeEvent[];
+  total: number;
+  limit: number;
+  /** The oldest id the server still holds; a list kept by a reader drops
+   *  anything older, because retention removed it. */
+  oldest_id: number | null;
+  /** Send as `before_id` for the next (older) page; `null` on the last. */
+  next_before_id: number | null;
+  /** `null` until the control plane has asked once. */
+  reachable: boolean | null;
+  reason: string | null;
+  detail: string | null;
+}
+
 export interface GPUStats {
   index: number;
   gpu: string;
@@ -1379,6 +1419,8 @@ export interface DoctorFinding {
   remedy: string;
   /** Set only on a node clean-up (`tuning-*`). */
   tuning?: DoctorTuning | null;
+  /** Set only on a helper finding: a treat that names `helper` can install it here. */
+  install?: boolean;
 }
 
 /** What one node clean-up reads as on one node. */
@@ -1648,3 +1690,30 @@ export interface FabricApplyResponse {
   pinned?: Record<string, { ethernet_interface: string; infiniband_interfaces: string[]; fabric_addresses?: string[]; fabric_mode: string }>;
 }
 
+
+/** A helper unit's state, as the node's agent reports it. `UNKNOWN` is an
+ *  agent too old to ask, or a node that could not be asked: never absent. */
+export type HelperUnitState = "RUNNING" | "STOPPED" | "ABSENT" | "INCOMPATIBLE" | "REFUSED" | "UNKNOWN";
+
+export interface HelperUnit {
+  unit: "SERVE" | "ACTIONS";
+  state: HelperUnitState;
+  version: string;
+  binary_sha256: string;
+  protocol_version: number;
+  capabilities: string[];
+  unavailable: { capability: string; reason: string }[];
+  detail: string;
+  /** How a running unit stands against the helper this control plane ships:
+   *  `current`, `out_of_date`, `newer`, `unreported`, or empty. Absent from an older control plane. */
+  currency?: "current" | "out_of_date" | "newer" | "unreported" | "";
+}
+
+/** `GET /api/nodes/{id}/helper`: both units, each on its own. */
+export interface NodeHelper {
+  units: HelperUnit[];
+  /** Why the units read UNKNOWN, when they do. */
+  reason: string;
+  /** The command to run on the node itself (the control node only), else empty. */
+  install_command: string;
+}

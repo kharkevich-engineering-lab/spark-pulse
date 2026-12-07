@@ -12,7 +12,7 @@ import { Children, useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Globe, RefreshCw, Server, Stethoscope } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { fetchFabric, fetchNodeDiagnostics, fetchNodeSignals, fetchNodes, probeNodeOutbound, updateNode } from "@/lib/api";
+import { fetchFabric, fetchNodeDiagnostics, fetchNodeHelper, fetchNodeSignals, fetchNodes, probeNodeOutbound, updateNode } from "@/lib/api";
 import { isSchedulable } from "@/lib/nodeRole";
 import { useQuery } from "@/hooks/useQuery";
 import { useNodeStats } from "@/hooks/useNodeStats";
@@ -20,14 +20,16 @@ import { useGpuHistory } from "@/hooks/useGpuHistory";
 import { isLiveRun, useDeployments } from "@/hooks/useDeployments";
 import { memoryLayout, runColors } from "@/lib/memoryLayout";
 import { cn } from "@/lib/utils";
-import type { ClusterNode, FabricResponse, NodeFinding, NodeOutbound, NodeSignalsWindow, NodeStats } from "@/lib/types";
+import type { ClusterNode, FabricResponse, NodeHelper, NodeFinding, NodeOutbound, NodeSignalsWindow, NodeStats } from "@/lib/types";
 import { Button, DetailHeader, EmptyState, ErrorLine, NodeState as NodeStateBadge, Section, Spinner, Skeleton, Toggle } from "@/ui";
 import { FindingLine, NodeActions, STATE_CONDITION, interfaceSummary, useNodeActions } from "@/components/NodeRegistry";
 import { NodeCharts, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
 import { NodeFabricPorts } from "@/components/FabricCard";
+import NodeEvents from "@/components/nodes/NodeEvents";
 import NodePressure, { mergeSignals } from "@/components/nodes/NodePressure";
 import NodeDoctor from "@/components/NodeDoctor";
 import NodeRole from "@/components/nodes/NodeRole";
+import HelperChip from "@/components/nodes/HelperChip";
 
 /** Two things side by side at a wide width, or the one that is there across
  *  all of it — never a half-width section beside a hole. */
@@ -172,6 +174,12 @@ export default function NodeDetailPage() {
   const [findings, setFindings] = useState<NodeFinding[]>([]);
   const [fabric, setFabric] = useState<FabricResponse | null>(null);
   const [fabricError, setFabricError] = useState<string | null>(null);
+  // The helper is one cheap read of what the node's agent finds.
+  // The reading carries its node, so a page that moves to another node never
+  // shows the last one's units under the new heading.
+  const readHelper = useCallback(async () => ({ id, helper: await fetchNodeHelper(id) }), [id]);
+  const { data: helperRead, error: helperError, refetch: refetchHelper } = useQuery<{ id: string; helper: NodeHelper }>(readHelper);
+  const helper = helperRead?.id === id ? helperRead.helper : null;
   // The doctor is asked when somebody asks: it logs into the machine.
   const [checksRun, setChecksRun] = useState(0);
 
@@ -245,10 +253,12 @@ export default function NodeDetailPage() {
   }, []);
   useEffect(loadDiagnostics, [loadDiagnostics]);
 
+  // A repair can install the helper, so it is read again with the node.
   const reload = useCallback(() => {
     refetch();
     loadDiagnostics();
-  }, [refetch, loadDiagnostics]);
+    refetchHelper();
+  }, [refetch, loadDiagnostics, refetchHelper]);
 
   const actions = useNodeActions({ reload, onForgotten: () => navigate("/cluster") });
 
@@ -317,6 +327,10 @@ export default function NodeDetailPage() {
           <NodePressure window={signals} loading={signalsLoading} />
         </Section>
 
+        <Section title={t("nodeEvents.heading")}>
+          <NodeEvents nodeId={node.id} />
+        </Section>
+
         {live && reachable && (
           <Row wide>
             <NodeProcesses stats={live} onChanged={stats.refresh} />
@@ -349,6 +363,10 @@ export default function NodeDetailPage() {
           </Section>
         </Row>
 
+        <Section title={t("helper.title")}>
+          <HelperChip node={node} helper={helper} error={helperError} />
+        </Section>
+
         <NodeScheduling node={node} onChanged={reload} />
 
         <NodeReach key={node.id} node={node} />
@@ -366,7 +384,7 @@ export default function NodeDetailPage() {
           }
         >
           {checksRun > 0 ? (
-            <NodeDoctor key={checksRun} node={node} onChanged={reload} />
+            <NodeDoctor key={checksRun} node={node} onChanged={reload} onDiagnosed={refetchHelper} />
           ) : (
             <p className="text-[12.5px] text-muted">{t("nodesPage.checksIdle")}</p>
           )}

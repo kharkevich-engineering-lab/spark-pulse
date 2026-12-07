@@ -174,6 +174,14 @@ class StaleEpochError(Exception):
     """A Welcome from a control plane older than one already seen."""
 
 
+class NotLeaderError(Exception):
+    """A control plane answered the session with ``NotLeader`` (#281)."""
+
+    def __init__(self, hint: pb.NotLeader):
+        super().__init__(f"not the leader; leader {hint.leader!r}, term {hint.term}")
+        self.hint = hint
+
+
 class AgentStub:
     """One session, held open, answering whatever the test tells it to."""
 
@@ -188,7 +196,14 @@ class AgentStub:
         known_epoch: int = 0,
     ):
         self.identity = identity
-        self.target = target
+        #: One address or a comma-separated list, as ``--control`` takes. The
+        #: list is what the Rust agent keeps in its identity: ``connect`` tries
+        #: the last good one first, then a hinted leader, then list order, and
+        #: merges a ``Welcome``'s endpoints in.
+        self.endpoints = [t.strip() for t in target.split(",") if t.strip()]
+        self.target = self.endpoints[0] if self.endpoints else target
+        self.last_good: str | None = None
+        self.hints: list[pb.NotLeader] = []
         self.handler = handler
         #: What the Hello claims. Differing from the certificate is how the
         #: "a certificate entitles its holder to exactly one identity" rule is
@@ -232,6 +247,44 @@ class AgentStub:
         )
 
     async def connect(self, timeout: float = 10.0) -> AgentStub:
+        """Open a session on the first endpoint that welcomes this node."""
+        tried: list[str] = []
+        queue = ([self.last_good] if self.last_good else []) + list(self.endpoints)
+        last: BaseException | None = None
+        while queue:
+            address = queue.pop(0)
+            if address in tried:
+                continue
+            tried.append(address)
+            self.target = address
+            try:
+                await self._connect_one(timeout)
+            except NotLeaderError as exc:
+                self.hints.append(exc.hint)
+                last = exc
+                # A hinted leader is dialled next, but only listed once a
+                # Welcome from it succeeds.
+                if exc.hint.leader and (
+                    exc.hint.term == 0 or exc.hint.term >= self.epoch
+                ):
+                    queue.insert(0, exc.hint.leader)
+                continue
+            except (
+                grpc.aio.AioRpcError,
+                asyncio.TimeoutError,
+                TimeoutError,
+                OSError,
+            ) as exc:
+                last = exc
+                continue
+            self.last_good = address
+            for endpoint in list(self.welcome.endpoints) + [address]:
+                if endpoint and endpoint not in self.endpoints:
+                    self.endpoints.append(endpoint)
+            return self
+        raise last or TimeoutError("no control endpoint welcomed the node")
+
+    async def _connect_one(self, timeout: float = 10.0) -> AgentStub:
         """Open the session and wait for the Welcome."""
         # A refused session can be dialled again; the epoch mark is kept. The
         # previous channel and reader are closed first, so nothing is leaked.
@@ -287,6 +340,8 @@ class AgentStub:
                     self.epoch = message.welcome.epoch
                     self.welcome = message.welcome
                     self._connected.set()
+                elif body == "not_leader":
+                    raise NotLeaderError(message.not_leader)
                 elif body == "command":
                     self.commands.append(message.command)
                     if message.command.epoch < self.epoch:

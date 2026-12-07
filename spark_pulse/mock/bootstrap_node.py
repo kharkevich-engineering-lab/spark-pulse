@@ -526,6 +526,9 @@ class SimulatedSession:
         node.commands.append(
             {"user": self.user.name, "command": command, "stdin": stdin}
         )
+        scripted = node_signals.scripted(node, command)
+        if scripted is not None:
+            return RunResult(*scripted)
         return await self._sequence(command, stdin, as_root=self.user.uid == 0)
 
     # ── The shell ────────────────────────────────────────────────────────
@@ -1694,6 +1697,9 @@ def _probe_answer(node: "SimulatedNode", user: str, command: str) -> tuple[int, 
         return 0, f"{node.docker_version}|{root}|io.containerd.runc.v2 runc\n"
     if command == runtime_checks.TOOLKIT_COMMAND:
         return 0, "hook\nctk\n"
+    scripted = node_signals.scripted(node, command)
+    if scripted is not None:
+        return scripted[0], scripted[1] or scripted[2]
     catalogued = _catalogue_probe_answer(node, user, command)
     if catalogued is not None:
         return catalogued

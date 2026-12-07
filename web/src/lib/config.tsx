@@ -18,6 +18,8 @@ export interface AppConfig {
   control_agent?: "auto" | "off";
   /** The deployment runtime. "native" — containers we drive ourselves — is the only one. */
   runtime: string;
+  /** False when the control plane started without its agent transport; `error` says why. */
+  agent_layer?: { available: boolean; error: string | null };
 }
 
 const DEFAULT_CONFIG: AppConfig = {

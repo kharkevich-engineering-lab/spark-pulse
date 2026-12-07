@@ -86,6 +86,12 @@
     "github": "GitHub",
     "pypi": "PyPI"
   },
+  "agentLayer": {
+    "down": "La couche agent est arrêtée : {error}",
+    "downNoReason": "La couche agent est arrêtée.",
+    "step": "Réparez la ligne control.term de la table meta, puis redémarrez.",
+    "repair": "Étapes de réparation"
+  },
   "login": {
     "prompt": "Connectez-vous pour continuer",
     "signIn": "Se connecter",
@@ -417,6 +423,25 @@
     "unreadable": "L'agent du nœud n'a pas répondu.",
     "volatileCaption": "Lu dans le /proc du nœud et gardé uniquement en mémoire du plan de contrôle. Redémarrer Spark Pulse perd cette fenêtre."
   },
+  "nodeEvents": {
+    "heading": "Événements",
+    "reading": "Lecture des événements du nœud…",
+    "none": "Aucun événement signalé.",
+    "notReachable": "Injoignable",
+    "storedBefore": "Ceux-ci ont été enregistrés avant que le nœud cesse de répondre.",
+    "time": "Heure",
+    "kind": "Type",
+    "where": "Conteneur",
+    "detail": "Détail",
+    "gap": "Des événements ont été manqués ici.",
+    "gap_overflow": "Des événements ont été manqués ici : l'anneau s'est rempli avant leur lecture.",
+    "gap_source_restart": "Des événements ont été manqués ici : l'assistant a redémarré et son anneau a été perdu.",
+    "gap_agent_restart": "Des événements ont peut-être été manqués ici : l'agent du nœud a redémarré.",
+    "older": "Afficher les plus anciens",
+    "storeFailed": "Le nœud a répondu mais ses événements n'ont pas pu être enregistrés. Ils sont redemandés à la prochaine interrogation.",
+    "notRead": "Les événements de ce nœud n'ont pas encore été lus.",
+    "agentOld": "L'agent de ce nœud est trop ancien pour signaler les événements de l'hôte ; mettez-le à jour."
+  },
   "customFiles": {
     "files": "Fichiers",
     "noFiles": "Aucun fichier",
@@ -559,6 +584,8 @@
       "sudoPassword": "Mot de passe sudo",
       "sudoNote": "Seulement si une réparation demande root, comme ajouter le groupe docker. Conservé nulle part.",
       "diagnoseFailed": "Impossible de diagnostiquer le nœud",
+      "installHelper": "Installer l'assistant",
+      "installingHelper": "Installation de l'assistant, puis nouvelle vérification…",
       "repairFailed": "La réparation a échoué",
       "colCheck": "Vérification",
       "colWho": "Qui corrige",
@@ -1490,5 +1517,31 @@
     "controlOnly": "plan de contrôle seul",
     "controlGpu": "plan de contrôle + gpu",
     "unschedulable": "non planifiable"
+  },
+  "helper": {
+    "title": "Assistant privilégié",
+    "unit": {
+      "serve": "Serve · lectures et événements",
+      "actions": "Actions · changements root"
+    },
+    "state": {
+      "running": "En marche",
+      "stopped": "Arrêté",
+      "absent": "Non installé",
+      "incompatible": "Protocole incompatible",
+      "refused": "Refusé",
+      "unknown": "Non lu"
+    },
+    "loses": {
+      "serve": "Sans lui, ce nœud renonce aux événements eBPF et aux lectures privilégiées derrière les contrôles de mémoire et de noyau.",
+      "actions": "Sans lui, ce nœud renonce à la compaction mémoire par l'assistant et aux réparations root."
+    },
+    "installHere": "Lancez ceci sur le nœud de contrôle pour l'installer.",
+    "installJoined": "Relancez la commande join du nœud avec --helper pour l'installer.",
+    "outOfDate": "Périmé : ce n'est pas l'assistant que ce plan de contrôle fournit.",
+    "newer": "Plus récent que l'assistant que ce plan de contrôle fournit.",
+    "installDoctor": "Lancez les vérifications pour voir s'il peut être installé par SSH.",
+    "copyCommand": "Copier la commande {command}",
+    "failed": "Impossible de lire l'assistant : {error}"
   }
 }

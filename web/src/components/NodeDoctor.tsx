@@ -10,7 +10,7 @@
  * `fixable-here` findings.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Wrench } from "lucide-react";
 import { fetchNodeDoctor, treatNode } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
@@ -245,22 +245,34 @@ interface Props {
   node: ClusterNode;
   /** A repair changes the machine, so whoever holds the node list reloads it. */
   onChanged: () => void;
+  /** The diagnosis came back: what it read of the helper is current. */
+  onDiagnosed?: () => void;
 }
 
-export default function NodeDoctor({ node, onChanged }: Props) {
+export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   const { t } = useI18n();
   const [report, setReport] = useState<DoctorReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [repairing, setRepairing] = useState(false);
+  const [installing, setInstalling] = useState(false);
   const [changing, setChanging] = useState<string | null>(null);
   const [sudoPassword, setSudoPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
+
+  // One action at a time: each of them diagnoses again when it is done.
+  const busy = repairing || installing || changing !== null;
+
+  // The callback is the page's, new on every render of it: kept out of the
+  // deps so a re-render of the page never diagnoses again.
+  const diagnosed = useRef(onDiagnosed);
+  diagnosed.current = onDiagnosed;
 
   const diagnose = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       setReport(await fetchNodeDoctor(node.id));
+      diagnosed.current?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : t("nodes.doctor.diagnoseFailed"));
     } finally {
@@ -273,6 +285,7 @@ export default function NodeDoctor({ node, onChanged }: Props) {
   }, [diagnose]);
 
   const repair = async () => {
+    if (busy) return;
     setRepairing(true);
     setError(null);
     try {
@@ -285,8 +298,25 @@ export default function NodeDoctor({ node, onChanged }: Props) {
     }
   };
 
+  /** Install the privileged helper. The repair above never does: it runs only
+   *  when this is asked for by name, as a clean-up does. */
+  const installHelper = async () => {
+    if (busy) return;
+    setInstalling(true);
+    setError(null);
+    try {
+      setReport(await treatNode(node.id, sudoPassword || undefined, { apply: ["helper"] }));
+      onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("nodes.doctor.repairFailed"));
+    } finally {
+      setInstalling(false);
+    }
+  };
+
   /** Apply or restore one clean-up. Naming it is the only way one changes. */
   const change = async (id: string, direction: "apply" | "restore") => {
+    if (busy) return;
     setChanging(id);
     setError(null);
     try {
@@ -303,9 +333,11 @@ export default function NodeDoctor({ node, onChanged }: Props) {
   // the button that repairs faults.
   const faults = (report?.findings ?? []).filter((f) => !f.tuning);
   const tunings = (report?.findings ?? []).filter((f) => f.tuning);
-  const fixable = faults.filter((f) => f.verdict === "fixable-here" && f.status !== "ok");
+  // The helper install is its own button: the repair never runs it.
+  const fixable = faults.filter((f) => f.verdict === "fixable-here" && f.status !== "ok" && !f.install);
   const problems = faults.filter((f) => f.status === "warn" || f.status === "broken");
   const canRepair = fixable.length > 0 && !node.is_control_plane;
+  const canInstall = faults.some((f) => f.install) && !node.is_control_plane;
   const canChange = tunings.some((f) => f.tuning?.can_treat && f.tuning.present);
 
   return (
@@ -334,7 +366,7 @@ export default function NodeDoctor({ node, onChanged }: Props) {
 
           <Findings report={report} />
 
-          {tunings.length > 0 && <TuningSection findings={tunings} busy={changing} onChange={change} />}
+          {tunings.length > 0 && <TuningSection findings={tunings} busy={changing ?? (repairing || installing ? "" : null)} onChange={change} />}
 
           {report.repairs.length > 0 && (
             <div data-testid="doctor-repairs">
@@ -354,7 +386,7 @@ export default function NodeDoctor({ node, onChanged }: Props) {
             </div>
           )}
 
-          {(canRepair || canChange) && (
+          {(canRepair || canChange || canInstall) && (
             <div className="space-y-3">
               <Field label={t("nodes.doctor.sudoPassword")} hint={t("nodes.doctor.sudoNote")}>
                 {(control) => (
@@ -364,7 +396,7 @@ export default function NodeDoctor({ node, onChanged }: Props) {
                     autoComplete="off"
                     value={sudoPassword}
                     onChange={(e) => setSudoPassword(e.target.value)}
-                    disabled={repairing || changing !== null}
+                    disabled={busy}
                   />
                 )}
               </Field>
@@ -374,11 +406,24 @@ export default function NodeDoctor({ node, onChanged }: Props) {
                 variant="primary"
                 icon={Wrench}
                 loading={repairing}
+                disabled={busy}
                 onClick={repair}
                 className="w-full min-[520px]:w-auto"
               >
                 {repairing ? t("nodes.doctor.repairing") : t("nodes.doctor.repair")}
               </Button>
+              )}
+              {canInstall && (
+                <Button
+                  size="sm"
+                  icon={Wrench}
+                  loading={installing}
+                  disabled={busy}
+                  onClick={installHelper}
+                  className="w-full min-[520px]:w-auto"
+                >
+                  {installing ? t("nodes.doctor.installingHelper") : t("nodes.doctor.installHelper")}
+                </Button>
               )}
             </div>
           )}

@@ -27,7 +27,7 @@ import datetime as dt
 import json
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from spark_pulse.agent.identity import spki_pin
@@ -87,6 +87,10 @@ class AgentIdentity:
     epoch: int = 0
     not_before: float = 0.0
     not_after: float = 0.0
+    #: Every control-plane agent address (``host:port``) this node may dial,
+    #: kept in ``identity.json`` beside the rest (#281). Empty for an identity
+    #: written before the field, which the agent seeds from ``--control``.
+    control_endpoints: list[str] = field(default_factory=list)
 
     # ── Files ────────────────────────────────────────────────────────────
 
@@ -158,6 +162,7 @@ class AgentIdentity:
             epoch=int(meta.get("epoch") or 0),
             not_before=float(meta.get("not_before") or 0.0),
             not_after=float(meta.get("not_after") or 0.0),
+            control_endpoints=[str(e) for e in meta.get("control_endpoints") or []],
         )
 
     def save(self) -> None:
@@ -182,6 +187,7 @@ class AgentIdentity:
                 "epoch": self.epoch,
                 "not_before": self.not_before,
                 "not_after": self.not_after,
+                "control_endpoints": list(self.control_endpoints),
             },
             indent=2,
         )

@@ -344,4 +344,76 @@ describe("NodeDoctor", () => {
       expect(screen.getByTestId("doctor-tuning")).toBeInTheDocument();
     });
   });
+
+  describe("the helper", () => {
+    const helperFinding = (over: Partial<DoctorFinding> = {}): DoctorFinding => ({
+      check: "helper-serve",
+      status: "warn",
+      detail: "the serve helper unit is stopped",
+      channel: "agent",
+      verdict: "fixable-here",
+      remedy: "re-run the helper install over SSH",
+      install: true,
+      ...over,
+    });
+
+    it("is installed by its own button, never by the repair, and only by name", async () => {
+      const user = userEvent.setup();
+      vi.mocked(fetchNodeDoctor).mockResolvedValue(report({ findings: [helperFinding()] }));
+      vi.mocked(treatNode).mockResolvedValue(report({ findings: [helperFinding({ status: "ok", install: false })] }));
+      const onDiagnosed = vi.fn();
+      render(<NodeDoctor node={node()} onChanged={() => {}} onDiagnosed={onDiagnosed} />);
+      await screen.findByTestId("doctor-findings");
+      await waitFor(() => expect(onDiagnosed).toHaveBeenCalled());
+      // The repair button is for faults a repair fixes; this one is the helper's.
+      expect(screen.queryByRole("button", { name: "Repair what is fixable" })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Install the helper" }));
+      await waitFor(() => expect(treatNode).toHaveBeenCalledWith("peer", undefined, { apply: ["helper"] }));
+    });
+
+    it("is not offered on the control node, or where nothing can install it", async () => {
+      vi.mocked(fetchNodeDoctor).mockResolvedValue(report({ findings: [helperFinding()] }));
+      const { unmount } = render(<NodeDoctor node={node({ is_control_plane: true })} onChanged={() => {}} />);
+      await screen.findByTestId("doctor-findings");
+      expect(screen.queryByRole("button", { name: "Install the helper" })).toBeNull();
+      unmount();
+      vi.mocked(fetchNodeDoctor).mockResolvedValue(report({ findings: [helperFinding({ install: false, verdict: "needs-a-human-on-that-machine" })] }));
+      render(<NodeDoctor node={node()} onChanged={() => {}} />);
+      await screen.findByTestId("doctor-findings");
+      expect(screen.queryByRole("button", { name: "Install the helper" })).toBeNull();
+    });
+
+    it("says so when the install fails", async () => {
+      const user = userEvent.setup();
+      vi.mocked(fetchNodeDoctor).mockResolvedValue(report({ findings: [helperFinding()] }));
+      vi.mocked(treatNode).mockRejectedValue(new Error("no root"));
+      render(<NodeDoctor node={node()} onChanged={() => {}} />);
+      await screen.findByTestId("doctor-findings");
+      await user.click(screen.getByRole("button", { name: "Install the helper" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("no root");
+    });
+  });
+
+  it("allows one action at a time: while one is in flight the others are shut", async () => {
+    const user = userEvent.setup();
+    const helperFinding: DoctorFinding = {
+      check: "helper-serve", status: "warn", detail: "stopped", channel: "agent",
+      verdict: "fixable-here", remedy: "install", install: true,
+    };
+    vi.mocked(fetchNodeDoctor).mockResolvedValue(
+      report({ findings: [helperFinding, ...report().findings.filter((f) => f.check === "docker-socket")] }),
+    );
+    let finish: (r: DoctorReport) => void = () => {};
+    vi.mocked(treatNode).mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    render(<NodeDoctor node={node()} onChanged={() => {}} />);
+    await screen.findByTestId("doctor-findings");
+
+    await user.click(screen.getByRole("button", { name: "Install the helper" }));
+    expect(screen.getByRole("button", { name: /Repair|Repairing/ })).toBeDisabled();
+    expect(screen.getByLabelText("sudo password")).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: /Repair|Repairing/ }));
+    expect(treatNode).toHaveBeenCalledTimes(1);
+    finish(report());
+    await waitFor(() => expect(screen.getByLabelText("sudo password")).not.toBeDisabled());
+  });
 });

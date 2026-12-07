@@ -1522,6 +1522,38 @@ TOOLS: list[Tool] = [
         read_only=True,
     ),
     Tool(
+        "get_node_events",
+        "Get what a node's host reported",
+        "The durable timeline of what a node's host reported, newest first: "
+        "GPU Xid errors, OOM kills, reclaim stalls, RDMA registration "
+        "failures, each with the process and container where there is one. "
+        "A gap row says events were missed. `reachable: false` means the "
+        "node could not be asked, not that nothing happened",
+        "GET",
+        "/nodes/{node_id}/events",
+        properties={
+            "node_id": NODE_ID,
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000,
+                "description": "Events to return (default 200)",
+            },
+            "before_id": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Page cursor: `next_before_id` of the previous page",
+            },
+            "kind": {
+                "type": "string",
+                "description": "Only this kind, e.g. gpu.xid or mem.oom_kill",
+            },
+        },
+        required=("node_id",),
+        query=("limit", "before_id", "kind"),
+        read_only=True,
+    ),
+    Tool(
         "get_node_helper",
         "Read a node's privileged helper",
         "The state of a node's two helper services, serve and actions, each "
@@ -1564,13 +1596,16 @@ TOOLS: list[Tool] = [
         "treat_node",
         "Repair a node",
         "Repair the doctor's fixable-here findings on a peer over SSH and "
-        "check again. Tunings change only when named in apply or restore",
+        "check again. Tunings change only when named in apply or restore; the "
+        'privileged helper is installed only when apply names "helper"',
         "POST",
         "/nodes/{node_id}/doctor",
         properties={
             "node_id": NODE_ID,
             "sudo_password": _s("sudo password, used for this call only"),
-            "apply": _strings("Node tuning ids to apply"),
+            "apply": _strings(
+                'Node tuning ids to apply, or "helper" to install the privileged helper'
+            ),
             "restore": _strings("Node tuning ids to restore"),
         },
         required=("node_id",),

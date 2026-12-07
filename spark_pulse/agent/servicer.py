@@ -30,6 +30,8 @@ import time
 import grpc
 from sqlalchemy.exc import SQLAlchemyError
 
+from cryptography.exceptions import UnsupportedAlgorithm
+
 from spark_pulse.agent import agent_pb2 as pb
 from spark_pulse.agent import agent_pb2_grpc as pb_grpc
 from spark_pulse.agent import control_state
@@ -38,8 +40,25 @@ from spark_pulse.agent.enrollment import EnrollmentLedger, NodeState
 from spark_pulse.agent.errors import EnrollmentRejected
 from spark_pulse.agent.facts import facts_dict
 from spark_pulse.agent.hub import AgentConnection, AgentHub
+from spark_pulse.agent.leadership import (
+    NotLeaderInfo,
+    NOT_LEADER_DETAIL,
+    REFUNDED_METADATA,
+    EndpointsSource,
+    LeaderCheck,
+    trailing_metadata,
+)
 
 logger = logging.getLogger(__name__)
+
+#: Tries to record an issuance before telling the agent to retry, and the
+#: pause (seconds) that grows between them.
+RECORD_ATTEMPTS = 3
+
+#: What a CSR that cannot be certified raises: unparseable, badly signed, or a key
+#: type the CA does not support. Anything else is the CA's own failure.
+CSR_ERRORS = (ValueError, UnsupportedAlgorithm)
+RECORD_BACKOFF = 0.2
 
 
 def _outbound_fields() -> dict:
@@ -64,6 +83,23 @@ __all__ = [
     "peer_certificate",
     "peer_node_id",
 ]
+
+
+async def leader_info(leader_check, context) -> NotLeaderInfo | None:
+    """Ask the lease whether this process leads, off the event loop.
+
+    A lease that cannot answer is not a verdict: the agent is told
+    ``UNAVAILABLE`` ("leadership unknown") and redials, rather than being
+    served as if this were the leader or refused as if it were not.
+    """
+    if leader_check is None:
+        return None
+    try:
+        return await asyncio.to_thread(leader_check)
+    except Exception:  # noqa: BLE001 — reported as unknown
+        logger.exception("could not tell whether this control plane is the leader")
+        await context.abort(grpc.StatusCode.UNAVAILABLE, "leadership unknown")
+        raise AssertionError("unreachable")  # pragma: no cover
 
 
 def peer_certificate(context: grpc.aio.ServicerContext) -> bytes | None:
@@ -102,10 +138,24 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
         ca: ident.CertificateAuthority,
         ledger: EnrollmentLedger,
         hub: AgentHub,
+        leader_check: LeaderCheck | None = None,
     ):
         self.ca = ca
         self.ledger = ledger
         self.hub = hub
+        self.leader_check = leader_check
+
+    async def _refuse_if_standby(self, context: grpc.aio.ServicerContext) -> None:
+        """Only the leader issues node certificates (#283).
+
+        ``Enroll`` and ``Renew`` are gRPC, never proxied: a standby refuses
+        with the hint in trailing metadata and the agent redials.
+        """
+        info = await leader_info(self.leader_check, context)
+        if info is not None:
+            context.set_trailing_metadata(trailing_metadata(info))
+            await context.abort(grpc.StatusCode.FAILED_PRECONDITION, NOT_LEADER_DETAIL)
+            raise AssertionError("unreachable")  # pragma: no cover
 
     def _identity(self, node_id: str, issued: ident.IssuedCertificate) -> pb.Identity:
         return pb.Identity(
@@ -120,9 +170,44 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
             spiffe_id=issued.spiffe_id,
         )
 
+    async def _record(
+        self, issued: ident.IssuedCertificate, node_id: str, context, rollback=None
+    ) -> None:
+        """Record an issuance, off the loop, retried; a failure is its own error.
+
+        Never a "bad CSR", and never a reason to take the node out of the
+        ledger: the certificate was signed and has not been delivered, so the
+        caller is told to retry.
+        """
+        last: Exception | None = None
+        for attempt in range(RECORD_ATTEMPTS):
+            try:
+                await asyncio.to_thread(self.ca.record, issued, node_id)
+                return
+            except Exception as exc:  # noqa: BLE001 — reported below
+                last = exc
+                logger.warning(
+                    "could not record the issuance for %s (attempt %s): %s",
+                    node_id,
+                    attempt + 1,
+                    exc,
+                )
+                if attempt + 1 < RECORD_ATTEMPTS:
+                    await asyncio.sleep(RECORD_BACKOFF * (attempt + 1))
+        logger.error("giving up recording the issuance for %s: %s", node_id, last)
+        if rollback is not None:
+            rollback()
+        context.set_trailing_metadata(((REFUNDED_METADATA, "1"),))
+        await context.abort(
+            grpc.StatusCode.UNAVAILABLE,
+            "the control plane could not record the certificate it issued; retry",
+        )
+        raise AssertionError("unreachable")  # pragma: no cover
+
     async def Enroll(  # noqa: N802 — the generated name
         self, request: pb.EnrollRequest, context: grpc.aio.ServicerContext
     ) -> pb.Identity:
+        await self._refuse_if_standby(context)
         existing = peer_node_id(context)
         if existing:
             # This connection already carries a node identity, so enrolling
@@ -146,10 +231,26 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
             raise AssertionError("unreachable")  # pragma: no cover
         try:
             issued = self.ca.issue_node_certificate(request.csr_pem, node_id)
-        except Exception as exc:
+        except CSR_ERRORS as exc:
             self.ledger.remove(node_id)
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"bad CSR: {exc}")
             raise AssertionError("unreachable")  # pragma: no cover
+        except Exception as exc:  # noqa: BLE001 — ours, not the CSR's
+            logger.exception("could not issue a certificate for %s", node_id)
+            self.ledger.unredeem_token(request.token, node_id)
+            context.set_trailing_metadata(((REFUNDED_METADATA, "1"),))
+            await context.abort(
+                grpc.StatusCode.UNAVAILABLE,
+                f"could not issue the certificate ({exc}); retry",
+            )
+            raise AssertionError("unreachable")  # pragma: no cover
+        # A failure to record leaves the token usable: nothing was delivered.
+        await self._record(
+            issued,
+            node_id,
+            context,
+            rollback=lambda: self.ledger.unredeem_token(request.token, node_id),
+        )
         self.ledger.record_issue(
             node_id,
             public_key_fingerprint=ident.public_key_fingerprint(issued.certificate_pem),
@@ -162,6 +263,7 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
     async def Renew(  # noqa: N802 — the generated name
         self, request: pb.RenewRequest, context: grpc.aio.ServicerContext
     ) -> pb.Identity:
+        await self._refuse_if_standby(context)
         node_id = peer_node_id(context)
         if not node_id:
             await context.abort(
@@ -173,7 +275,20 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
         if not verdict:
             await context.abort(grpc.StatusCode.PERMISSION_DENIED, verdict.reason)
             raise AssertionError("unreachable")  # pragma: no cover
-        issued = self.ca.issue_node_certificate(request.csr_pem, node_id)
+        try:
+            issued = self.ca.issue_node_certificate(request.csr_pem, node_id)
+        except CSR_ERRORS as exc:  # an unparseable or invalid CSR, nothing else
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"bad CSR: {exc}")
+            raise AssertionError("unreachable")  # pragma: no cover
+        except Exception as exc:  # noqa: BLE001 — ours, not the CSR's
+            logger.exception("could not renew the certificate for %s", node_id)
+            context.set_trailing_metadata(((REFUNDED_METADATA, "1"),))
+            await context.abort(
+                grpc.StatusCode.UNAVAILABLE,
+                f"could not issue the certificate ({exc}); retry",
+            )
+            raise AssertionError("unreachable")  # pragma: no cover
+        await self._record(issued, node_id, context)
         # The fingerprint is *replaced*, not compared: a renewal is exactly the
         # case where a node legitimately presents a new key, and it does so
         # over a channel it has already authenticated on the old one.
@@ -190,9 +305,26 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
 class NodeSessionServicer(pb_grpc.NodeSessionServicer):
     """One long-lived bidirectional stream per node."""
 
-    def __init__(self, ledger: EnrollmentLedger, hub: AgentHub):
+    def __init__(
+        self,
+        ledger: EnrollmentLedger,
+        hub: AgentHub,
+        *,
+        leader_check: LeaderCheck | None = None,
+        endpoints: EndpointsSource | None = None,
+    ):
         self.ledger = ledger
         self.hub = hub
+        #: None until #284: a single control plane is always the leader.
+        self.leader_check = leader_check
+        self.endpoints = endpoints
+
+    def _endpoints(self) -> list[str]:
+        try:
+            return list(self.endpoints()) if self.endpoints is not None else []
+        except Exception:  # noqa: BLE001 — a bad source never refuses a session
+            logger.exception("could not read the control endpoints for a Welcome")
+            return []
 
     async def Session(  # noqa: N802 — the generated name
         self, request_iterator, context: grpc.aio.ServicerContext
@@ -242,6 +374,19 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
             await context.abort(grpc.StatusCode.PERMISSION_DENIED, verdict.reason)
             return
 
+        standby = await leader_info(self.leader_check, context)
+        if standby is not None:
+            # A standby parses no more than the Hello it must answer: the
+            # certificate already proved the chain, so it names the leader and
+            # closes. It runs no hub, writes no term and attaches nothing.
+            yield pb.ControlMessage(
+                not_leader=pb.NotLeader(
+                    leader=standby.leader,
+                    endpoints=list(standby.endpoints),
+                    term=standby.term,
+                )
+            )
+            return
         if hello.known_epoch > self.hub.epoch:
             # The node has already obeyed a newer term than ours: this control
             # plane was started on a fresh or restored database. The floor
@@ -327,6 +472,7 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
                     cluster_id=self.hub.cluster_id,
                     epoch=self.hub.epoch,
                     server_time_unix=int(time.time()),
+                    endpoints=self._endpoints(),
                     **_outbound_fields(),
                 )
             )

@@ -51,7 +51,8 @@ import time
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Sequence
 
-from spark_pulse.agent import node_tuning
+from spark_pulse import tools
+from spark_pulse.agent import bundle, node_tuning
 from spark_pulse.agent.bootstrap import (
     InstallPaths,
     NodeAccess,
@@ -73,17 +74,24 @@ from spark_pulse.agent.bootstrap_transport import (
 )
 from spark_pulse.agent.doctor_checks import (
     BUILDKIT_INVALID_DATABASE_REMEDY,
+    CHECKS,
     FIXABLE,
     NEEDS_DECISION,
     NEEDS_HUMAN,
     NOTHING_TO_DO,
     SSH_ONLY,
+    HELPER_CHECK_IDS,
+    SSH_READABLE,
     CheckContext,
     Finding,
     Outcome,
+    evaluate_helper,
+    helper_cannot_install,
+    unknown_helper_findings,
 )
 from spark_pulse.agent.hub import Liveness
 from spark_pulse.agent.local import CONTROL_NODE_NAME
+from spark_pulse.agent.operations import NodeOperations
 from spark_pulse.agent.server import ControlPlaneServer
 from spark_pulse.version import __version__
 
@@ -129,6 +137,15 @@ _BUILDKIT_INVALID_DATABASE = re.compile(
 #: ``PermissionError: [Errno 13]`` deep inside one of them and nothing in the
 #: product names the cause. This check is that name.
 ENGINE_CACHE_CHECK = "engine-cache-ownership"
+
+#: The helper's per-unit findings (#303); one install repairs both.
+HELPER_IDS = tuple(HELPER_CHECK_IDS.values())
+
+#: After an install the helper is read again this many times, this far apart,
+#: before the finding is judged: a unit that was just started takes a moment.
+HELPER_RECHECKS = 4
+HELPER_RECHECK_SECONDS = 2.0
+_sleep = asyncio.sleep
 
 #: How far the count is allowed to walk. A cache with 17,980 foreign entries
 #: is as broken as one with 20,000 and the operator does not read the
@@ -256,7 +273,32 @@ async def diagnose(
         _check_agent_facts(server, node_id, report)
         probe = _agent_probe(server, node_id)
         await _check_runtime(server, node_id, entry, report, probe)
-        unanswered = await _check_catalogue(entry, report, probe)
+        connection = server.hub.get(node_id)
+        fabric, fabric_error = await _fabric_record(node_id, entry)
+        unanswered = await _check_catalogue(
+            entry,
+            report,
+            probe,
+            facts=connection.facts if connection is not None else None,
+            fabric=fabric,
+            skip_fabric=bool(fabric_error),
+        )
+        await _check_helper(
+            server,
+            node_id,
+            entry,
+            report,
+            facts=connection.facts if connection is not None else None,
+            ssh=access is not None,
+        )
+    else:
+        # Not connected: nothing but the agent can read these, SSH included.
+        fabric, fabric_error = await _fabric_record(node_id, entry)
+        unanswered = _agent_did_not_answer(
+            entry, fabric, skip_fabric=bool(fabric_error)
+        )
+    if fabric_error:
+        unanswered.update(_fabric_unreadable(fabric_error))
     _check_certificate(entry, report)
 
     if access is None:
@@ -289,6 +331,7 @@ async def diagnose(
             report.add(finding)
         for check in _ssh_checks(report):
             report.add(Finding(check, "unknown", reason, channel="ssh"))
+        _gate_helper(report, f"the helper cannot be installed from here: {reason}")
         return report
 
     report.channels.append("ssh")
@@ -296,16 +339,31 @@ async def diagnose(
         caps = await probe_node(session, username=access.username)
         report.capabilities = caps.to_dict()
         paths = await detect_installation(session, caps) or paths_for("user", caps)
+        if caps.uid == 0 or paths.scope == "system":
+            _gate_helper(
+                report,
+                "the agent runs as root (a system unit), and the helper would "
+                "answer exactly one agent uid: nothing to install here",
+            )
+        elif not _has_sudo_path(caps):
+            _gate_helper(
+                report,
+                f"{caps.user} has no sudo path to root on this node, which the "
+                "helper install needs",
+            )
         # What the agent did not answer is read over SSH; with no agent at
         # all that is every catalogued check.
-        from spark_pulse.agent.doctor_checks import CHECKS
-
         fallback = (
             frozenset(unanswered)
             if connected
             else frozenset(c.id for c in CHECKS if "ssh" not in c.needs)
-        )
+        ) & SSH_READABLE
         await _check_host(server, session, caps, paths, report, fallback=fallback)
+        # What only the agent can read stays unknown over SSH: nothing here
+        # logs in to read a fabric counter.
+        for check_id, finding in unanswered.items():
+            if check_id not in SSH_READABLE:
+                report.add(finding)
         await _check_tunings(
             _ssh_probe(session),
             tunings,
@@ -389,8 +447,122 @@ def _agent_probe(server: ControlPlaneServer, node_id: str) -> Any:
     return run
 
 
+def fabric_record_for(node_id: str, *, control_node: bool = False) -> Any:
+    """The registry's fabric record for a node and the peers it shares a /24
+    with, or ``None`` when the node is not in the registry. A peer marked dead
+    is not asked."""
+    from ipaddress import IPv4Interface
+
+    from spark_pulse import tools
+    from spark_pulse.agent.doctor_checks import FabricRecord
+
+    # An inert control row (control-only) has no agent to be a fabric peer.
+    nodes = [
+        n
+        for n in tools.node_registry.list_nodes()
+        if not tools.node_registry.is_inert_control(n)
+    ]
+    registry_id = node_id
+    if control_node:
+        me = tools.node_registry.self_node()
+        registry_id = me.id if me else node_id
+    mine = next((n for n in nodes if n.id == registry_id), None)
+    if mine is None:
+        return None
+
+    def net(address: str) -> Any:
+        try:
+            return IPv4Interface(f"{address}/24").network
+        except ValueError:
+            return None
+
+    def bare(addresses: Any) -> tuple[str, ...]:
+        return tuple(a.partition("/")[0] for a in addresses)
+
+    addresses = bare(mine.fabric_addresses)
+    ours = {net(a) for a in addresses} - {None}
+    peers = tuple(
+        a
+        for n in nodes
+        if n.id != mine.id and n.state != "dead"
+        for a in bare(n.fabric_addresses)
+        if net(a) in ours
+    )
+    return FabricRecord(
+        mine.ethernet_interface, tuple(mine.infiniband_interfaces), addresses, peers
+    )
+
+
+async def _fabric_record(node_id: str, entry: Any) -> tuple[Any, str]:
+    """``(record, error)``: the registry's fabric record, read off the event
+    loop (it is a database read). A failure is logged and returned as text:
+    the fabric checks then say ``unknown`` with it, rather than vanishing or
+    ending the whole diagnosis."""
+    try:
+        record = await asyncio.to_thread(
+            fabric_record_for,
+            node_id,
+            control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME,
+        )
+        return record, ""
+    except Exception as exc:  # noqa: BLE001 - a registry fault must not end the doctor
+        logger.warning(
+            "doctor: could not read the fabric record of %s", node_id, exc_info=True
+        )
+        return None, str(exc)[:160] or type(exc).__name__
+
+
+def _fabric_unreadable(error: str) -> dict[str, Finding]:
+    """Every fabric check as ``unknown`` because the registry could not be read."""
+    return {
+        c.id: Finding(
+            c.id,
+            "unknown",
+            f"could not read the fabric record: {error}",
+            category=c.category,
+            tier=c.tier,
+        )
+        for c in CHECKS
+        if c.category == "fabric"
+    }
+
+
+def _agent_did_not_answer(
+    entry: Any, fabric: Any, *, skip_fabric: bool = False
+) -> dict[str, Finding]:
+    """Every applicable agent-only check as ``unknown``, for a node whose agent
+    is not connected: nothing else can read it, SSH included."""
+
+    ctx = CheckContext(
+        control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME, fabric=fabric
+    )
+    found = {
+        c.id: Finding(
+            c.id,
+            "unknown",
+            "the agent did not answer",
+            channel="agent",
+            category=c.category,
+            tier=c.tier,
+        )
+        for c in CHECKS
+        if c.agent_only
+        and c.applies(ctx)
+        and not (skip_fabric and c.category == "fabric")
+    }
+    for finding in unknown_helper_findings("the agent did not answer"):
+        found[finding.check] = finding
+    return found
+
+
 async def _check_catalogue(
-    entry: Any, report: DoctorReport, run: Any
+    entry: Any,
+    report: DoctorReport,
+    run: Any,
+    *,
+    facts: Any = None,
+    fabric: Any = None,
+    skip_fabric: bool = False,
 ) -> dict[str, Finding]:
     """Every catalogued check that needs only the agent, read through it.
 
@@ -399,30 +571,128 @@ async def _check_catalogue(
     returned, as the ``unknown`` it would be, so the caller can read it over
     SSH when a session is open and say ``unknown`` only when that is not so.
     """
-    from spark_pulse.agent.doctor_checks import CHECKS, evaluate_outputs
+    from spark_pulse.agent.doctor_checks import evaluate_outputs
 
     base = CheckContext(
         runtime=report.runtime,
         control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME,
+        facts=facts,
+        fabric=fabric,
     )
     unanswered: dict[str, Finding] = {}
+    #: A probe several checks share is run once.
+    asked: dict[str, Outcome] = {}
+
+    async def ask(command: str) -> Outcome:
+        if command not in asked:
+            asked[command] = await run(command)
+        return asked[command]
+
     for check in CHECKS:
         if "ssh" in check.needs or not check.applies(base):
             continue
+        if skip_fabric and check.category == "fabric":
+            continue  # reported unknown by the caller: no record to judge by
         outputs = (
             []
             if check.privilege == "helper-read"
-            else [await run(command) for command in check.commands]
+            else [await ask(c) for c in check.commands_for(base)]
         )
         # The clock is read against the moment its own command came back, not
         # a moment before the first check began.
         ctx = replace(base, now=time.time())
         finding = evaluate_outputs(check, outputs, ctx, channel="agent")
+        if finding is None:
+            continue
         if any(not o.reachable for o in outputs):
             unanswered[check.id] = finding
         else:
             report.add(finding)
     return unanswered
+
+
+def _gate_helper(report: DoctorReport, reason: str) -> None:
+    """Withdraw the helper install where it cannot run: those findings are for
+    a person, with the reason."""
+    report.findings = [
+        helper_cannot_install(f, reason) if f.install else f for f in report.findings
+    ]
+
+
+async def _check_helper(
+    server: ControlPlaneServer,
+    node_id: str,
+    entry: Any,
+    report: DoctorReport,
+    *,
+    facts: Any,
+    ssh: bool,
+) -> None:
+    """The privileged helper, one finding per unit (#303), read through the
+    node's own agent. An agent too old to be asked, or one that could not be,
+    is ``unknown`` with the reason, never ``absent``."""
+    try:
+        ops = NodeOperations(server.hub, node_id, timeout=RUNTIME_PROBE_TIMEOUT)
+        try:
+            helper = tools.helper.report_of(await ops.get_helper_status())
+        except Exception as exc:  # noqa: BLE001 - unreadable() decides what is a bug
+            helper = tools.helper.unreadable(exc)
+        platform = str(getattr(facts, "platform", "") or "")
+        # Nothing packaged (a source checkout) is nothing to be out of date from.
+        current, shipped = helper_standing(platform)
+        found = evaluate_helper(
+            helper.units,
+            control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME,
+            ssh=ssh,
+            reason=helper.reason,
+            current=current,
+            shipped_version=shipped,
+            installable=_helper_installable(platform),
+        )
+    except Exception as exc:  # noqa: BLE001 - a bug here must not end the doctor
+        logger.exception("doctor: reading the helper failed for %s", node_id)
+        found = unknown_helper_findings(
+            f"the helper could not be read: {str(exc)[:160] or type(exc).__name__}"
+        )
+    for finding in found:
+        report.add(finding)
+
+
+def helper_standing(platform: str) -> tuple[Any, str]:
+    """``(current, shipped_version)`` to judge a running helper against: the
+    check ``current(unit)`` is whether it is the packaged digest for
+    ``platform``, or ``None`` when no helper is packaged (a source checkout), so
+    nothing is judged out of date."""
+    if not bundle.helper_digests():
+        return None, ""
+    # No build for this node's platform, or a platform nobody reported, is
+    # nothing to compare against: not out of date, and no install to offer.
+    version = _shipped_helper_version(platform)
+    if not version:
+        return None, ""
+    return (
+        lambda unit: bundle.is_helper_current(unit.binary_sha256, platform),
+        version,
+    )
+
+
+def _shipped_helper_path(platform: str) -> Any:
+    """The helper build this control plane ships for ``platform``, or ``None``:
+    no build for that platform, or the platform is not known (this machine's
+    architecture says nothing about a peer's)."""
+    target = bundle.target_for_platform(platform) if platform else ""
+    return bundle.helper_binary(target) if target else None
+
+
+def _helper_installable(platform: str) -> bool:
+    """Whether an install is possible. A platform that is not reported is not
+    known to lack a build, so the install itself decides."""
+    return True if not platform else _shipped_helper_path(platform) is not None
+
+
+def _shipped_helper_version(platform: str) -> str:
+    path = _shipped_helper_path(platform)
+    return bundle.helper_version_of(path) if path is not None else ""
 
 
 def _check_connection(
@@ -830,7 +1100,9 @@ async def _check_host_disk_clock(
             continue
         result = await session.run(command, timeout=20)
         outcome = Outcome(True, result.returncode, result.stdout, result.stderr)
-        report.add(evaluate_outputs(check_for(check_id), [outcome], ctx, channel="ssh"))
+        finding = evaluate_outputs(check_for(check_id), [outcome], ctx, channel="ssh")
+        if finding is not None:
+            report.add(finding)
 
 
 async def _check_identity(
@@ -1465,8 +1737,12 @@ async def treat(
     tunings: Sequence[str] = (),
     apply: Sequence[str] = (),
     restore: Sequence[str] = (),
+    install_helper: bool = False,
 ) -> DoctorReport:
     """Diagnose, repair what is safely repairable, and check again.
+
+    ``install_helper`` is the helper's install, which the generic repair never
+    runs: it is a treat only when the request names it, as a clean-up is.
 
     ``apply`` and ``restore`` name node clean-ups to change
     (:mod:`spark_pulse.agent.node_tuning`). They are the only way one is
@@ -1483,14 +1759,28 @@ async def treat(
     report = await diagnose(
         server, node_id, access=access, connector=connector, tunings=named
     )
-    actionable = [f for f in report.problems if f.verdict == FIXABLE]
+    actionable = [
+        f for f in report.problems if f.verdict == FIXABLE and f.check not in HELPER_IDS
+    ]
     changes = [
         (f, "apply") for i in apply if (f := report.get(node_tuning.check_name(i)))
     ]
     changes += [
         (f, "restore") for i in restore if (f := report.get(node_tuning.check_name(i)))
     ]
+    offered = any(f.check in HELPER_IDS and f.install for f in report.findings)
+    if install_helper and not offered:
+        # Decided before any session is opened: nothing to install, so no SSH
+        # login and no sudo prompt, and the helper says why once.
+        reason = next(
+            (f.remedy for f in report.findings if f.check in HELPER_IDS and f.remedy),
+            "no helper install is offered for this node",
+        )
+        report.repairs.append(Repair("helper", "none", False, reason))
+        install_helper = False
     for finding in report.problems:
+        if finding.check in HELPER_IDS:
+            continue  # the finding says it; the helper's own line says the rest
         if finding.verdict in (NEEDS_DECISION, NEEDS_HUMAN):
             report.repairs.append(
                 Repair(
@@ -1500,18 +1790,24 @@ async def treat(
                     f"not attempted ({finding.verdict}): {finding.remedy}",
                 )
             )
-    if not actionable and not changes:
+    if not actionable and not changes and not install_helper:
         return report
 
+    skipped = ""
+    helper_status = ""
     session = await open_node_session(server, access, connector=connector)
     runner: PrivilegedRunner | None = None
     try:
         caps = await probe_node(session, username=access.username)
         paths = await detect_installation(session, caps) or paths_for("user", caps)
         runner = PrivilegedRunner(session, caps, prompt=sudo_password_prompt)
-        needs_elevation = bool(changes) or any(
-            f.check in ("linger", "docker-socket", ENGINE_CACHE_CHECK)
-            for f in actionable
+        needs_elevation = (
+            bool(changes)
+            or install_helper
+            or any(
+                f.check in ("linger", "docker-socket", ENGINE_CACHE_CHECK)
+                for f in actionable
+            )
         )
         if (
             needs_elevation
@@ -1525,6 +1821,10 @@ async def treat(
             await _repair(server, session, runner, caps, paths, finding, report)
         for finding, direction in changes:
             await _change_tuning(runner, finding, direction, report)
+        if install_helper:
+            helper_status, skipped = await _install_helper_on_request(
+                session, runner, caps, paths, report
+            )
     finally:
         if runner is not None:
             runner.drop()
@@ -1534,10 +1834,111 @@ async def treat(
         fresh = await diagnose(
             server, node_id, access=access, connector=connector, tunings=named
         )
+        if helper_status == "installed":
+            # A unit the install started takes a moment to answer: look again
+            # before judging it, and say what the install did and what the
+            # re-check found as two things.
+            for _ in range(HELPER_RECHECKS - 1):
+                if not _helper_pending(fresh):
+                    break
+                await _sleep(HELPER_RECHECK_SECONDS)
+                fresh = await _reread_helper(server, node_id, fresh)
+            report.repairs.extend(_rechecked(fresh))
         fresh.repairs = report.repairs
         fresh.channels = report.channels
+        if helper_status == "unchanged":
+            _withdraw_install(fresh)
+        if skipped:
+            _gate_helper(fresh, skipped)
         return fresh
+    if helper_status == "unchanged":
+        _withdraw_install(report)
+    if skipped:
+        _gate_helper(report, skipped)
     return report
+
+
+def _withdraw_install(report: DoctorReport) -> None:
+    """Take the install offer off findings an install found nothing to do for."""
+    report.findings = [
+        replace(f, install=False) if f.install else f for f in report.findings
+    ]
+
+
+async def _reread_helper(
+    server: ControlPlaneServer, node_id: str, report: DoctorReport
+) -> DoctorReport:
+    """Read only the helper again, in place of the report's helper findings
+    (the install is over SSH, so the SSH channel is a given)."""
+    connection = server.hub.get(node_id)
+    fresh = DoctorReport(node_id=node_id)
+    await _check_helper(
+        server,
+        node_id,
+        server.ledger.get(node_id),
+        fresh,
+        facts=connection.facts if connection is not None else None,
+        ssh=True,
+    )
+    report.findings = [
+        f for f in report.findings if f.check not in HELPER_IDS
+    ] + fresh.findings
+    return report
+
+
+def _helper_pending(report: DoctorReport) -> bool:
+    """Whether a helper finding still says something is left to do."""
+    return any(
+        f.check in HELPER_IDS and (f.status != "ok" or f.install)
+        for f in report.findings
+    )
+
+
+def _rechecked(fresh: DoctorReport) -> list[Repair]:
+    """What the diagnosis after the install found, one line per unit."""
+    return [
+        Repair(f.check, "re-check", f.status == "ok" and not f.install, f.detail)
+        for f in fresh.findings
+        if f.check in HELPER_IDS
+    ]
+
+
+async def _install_helper_on_request(
+    session: NodeSession,
+    runner: PrivilegedRunner,
+    caps: NodeCapabilities,
+    paths: InstallPaths,
+    report: DoctorReport,
+) -> tuple[str, str]:
+    """Run the helper install, once for both units, because the request named
+    it. Returns ``(status, skipped_reason)``: the install's status (empty when
+    none ran) and, when it was ``skipped`` (the node cannot take it), the
+    reason, so those findings can be handed to a person."""
+    from spark_pulse.agent.bootstrap import InstallReport, _install_helper
+
+    install = InstallReport(host=report.host, username=caps.user)
+    await _install_helper(session, runner, caps, paths, install, None, "")
+    outcome = install.helper or {"status": "failed", "reason": "no outcome"}
+    status = str(outcome.get("status"))
+    reason = str(outcome.get("reason") or "")
+    if status == "unchanged":
+        # Already installed and healthy: not a failed repair, and nothing for
+        # the install offer to say any more.
+        report.repairs.append(
+            Repair("helper", "none", True, "already current — nothing to install")
+        )
+        return status, ""
+    report.repairs.append(
+        Repair(
+            "helper",
+            "install the helper",
+            status == "installed",
+            f"helper {status}" + (f": {reason}" if reason else ""),
+        )
+    )
+    if status == "skipped":
+        return status, reason or "the install was skipped"
+    return status, ""
 
 
 async def _repair(

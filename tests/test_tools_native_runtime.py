@@ -873,6 +873,22 @@ class TestServeProcessLiveness:
             c for c in docker.client.containers.list(all=True) if dep_id in c.name
         ]
 
+    def test_each_rank_container_is_noted_against_its_run_at_create(
+        self, native, docker
+    ):
+        """So an event about a container that is later removed still links."""
+        from spark_pulse.tools import node_events
+
+        plan = native.plan("qwen3-8b")
+        native.start(plan, docker=docker, wait=False)
+        ids = [
+            c.id
+            for c in docker.client.containers.list(all=True)
+            if plan.deployment_id in c.name
+        ]
+        assert ids
+        assert node_events.runs_of(ids)[ids[0][:12]] == plan.deployment_id
+
     def test_list_and_detail_agree_when_the_container_is_up_but_never_ready(
         self, native, docker
     ):
@@ -2612,8 +2628,9 @@ class TestMemoryBeforeLaunch:
             compacted=False, detail="drop_caches: sudo rule missing; reinstall"
         )
         message, meta = compaction.describe("spark-02", result)
-        assert "sudoers rule is missing" in message
-        assert "reinstall the agent" in message
+        # Neither path is there: the remedy is the helper, found by the doctor.
+        assert "privileged helper" in message
+        assert "doctor" in message
         assert meta["compacted"] is False
 
     def test_lazy_nccl_is_set_on_every_rank_of_a_multi_node_run(self, native):
