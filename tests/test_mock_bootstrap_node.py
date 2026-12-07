@@ -30,7 +30,8 @@ READS = {
     "cdi": "nvidia-ctk cdi list",
     "ethtool_i": "ethtool -i enp1s0f0np0",
     "ethtool_s": "ethtool -S enp1s0f0np0",
-    "mtu": "cat /sys/class/net/enp1s0f1np1/mtu",
+    "mtu0": "cat /sys/class/net/enp1s0f0np0/mtu",
+    "mtu1": "cat /sys/class/net/enp1s0f1np1/mtu",
     "ports": "ls /sys/class/infiniband",
     "state": "cat /sys/class/infiniband/rocep1s0f0/ports/1/state",
     "phys": "cat /sys/class/infiniband/rocep1s0f0/ports/1/phys_state",
@@ -76,7 +77,7 @@ def test_the_default_node_is_a_healthy_spark(tmp_path):
     assert answers["state"] == (0, "4: ACTIVE\n")
     assert answers["ntp"] == (0, "yes\n")
     assert answers["docker"] == (0, "overlayfs /var/lib/docker\n")
-    assert answers["mtu"] == (0, "9000\n")
+    assert answers["mtu0"] == (0, "1500\n")
     assert answers["swaps"][1].count("\n") == 1  # the header and nothing else
 
 
@@ -95,7 +96,8 @@ def test_the_default_node_is_a_healthy_spark(tmp_path):
         (lambda n: n.with_clock_unsynced(), {"ntp"}),
         (lambda n: n.with_port_down(), {"state", "phys"}),
         (lambda n: n.with_link_rate("100 Gb/sec (2X HDR)"), {"rate"}),
-        (lambda n: n.with_mtu_mismatch(1500, "rocep1s0f1"), {"mtu"}),
+        (lambda n: n.with_fabric_mtu(), {"mtu0", "mtu1"}),
+        (lambda n: n.with_mtu_mismatch(1500, "rocep1s0f1"), {"mtu0"}),
         (lambda n: n.with_link_errors("rx_crc_errors_phy", 9), {"ethtool_s"}),
         (lambda n: n.with_rdma_counter("port_rcv_errors", 3), {"counter"}),
         (lambda n: n.with_rdma_counter("out_of_buffer", 5, hw=True), {"hw_counter"}),
@@ -173,7 +175,10 @@ def test_the_workstation_is_an_x86_box_with_no_cma(tmp_path):
     node = make(tmp_path, "ws", "10.1.0.9", profile=profiles.WORKSTATION)
     answers = snapshot(node)
     assert answers["kernel"] == (0, "6.8.0-45-generic\n")
-    assert _cma(answers["meminfo"][1], "CmaTotal") == 0
+    assert "Cma" not in answers["meminfo"][1]
+    assert answers["ports"] == (0, "")
+    assert answers["nvme_model"] == (0, "WDC WDS100T2B0C\n")
+    assert answers["swaps"][1].count("\n") == 2  # header and the swap file
     assert answers["smi"][1].startswith("550.120")
     assert answers["kernel"] != snapshot(make(tmp_path))["kernel"]
 
@@ -237,9 +242,15 @@ async def test_uptime_is_one_fact_in_every_format(tmp_path):
     assert _probe_answer(node, USER, "uptime --since")[0] == 127
 
 
-def test_the_probe_reads_only_the_first_pipeline_stage(tmp_path):
+async def test_an_unknown_later_stage_is_refused_the_same_way_on_both_channels(
+    tmp_path,
+):
     node = make(tmp_path).with_kernel("7.0.0")
-    assert _probe_answer(node, USER, "uname -r | cut -d. -f1") == (0, "7.0.0\n")
+    command = "uname -r | cut -d. -f1"
+    ssh = await over_ssh(node, command)
+    probe = _probe_answer(node, USER, command)
+    assert (ssh.returncode, ssh.stderr or ssh.stdout) == probe
+    assert probe[0] == 127
 
 
 def test_kernel_journal_formats(tmp_path):
@@ -250,3 +261,66 @@ def test_kernel_journal_formats(tmp_path):
     assert mono.startswith("[12345.000000] ") and "kernel: boom" in mono
     iso = _probe_answer(node, USER, "journalctl -k -o short-iso --since=-1h")[1]
     assert iso.startswith("2026-12-07T10:00:00+0000 ")
+
+
+def test_a_fabric_port_is_1500_until_configured_then_reads_the_sysfs_file(tmp_path):
+    node = make(tmp_path)
+    assert _probe_answer(node, USER, READS["mtu0"]) == (0, "1500\n")
+    # What `netplan apply` leaves behind (see the fabric tests): the sysfs file.
+    sysfs = node.path("/sys/class/net/enp1s0f0np0/mtu", "root")
+    sysfs.parent.mkdir(parents=True, exist_ok=True)
+    sysfs.write_text("9000\n")
+    assert _probe_answer(node, USER, READS["mtu0"]) == (0, "9000\n")
+    assert _probe_answer(node, USER, READS["mtu1"]) == (0, "1500\n")
+
+
+def test_the_journal_honours_lines_priority_and_grep(tmp_path):
+    node = (
+        make(tmp_path)
+        .with_journal_line("quiet", 6)
+        .with_journal_line("warned", 4)
+        .with_xid(79, 2)
+    )
+
+    def read(args: str) -> str:
+        return _probe_answer(node, USER, f"journalctl -k {args}")[1]
+
+    assert read("-n 1").count("\n") == 1 and "Xid" in read("-n 1")
+    assert read("-p err").count("kernel:") == 2
+    assert read("-p warning").count("kernel:") == 3
+    assert read("-p warning..warning").count("kernel:") == 1
+    assert read("-g xid").count("Xid") == 2  # lower-case pattern: case-insensitive
+    assert read("-g XID").count("Xid") == 0  # an upper-case one is exact
+    assert read("-p err -n 1 -g Xid").count("kernel:") == 1
+    assert read("-g nothing") == "-- No entries --\n"
+    assert read("--since=-1h").count("kernel:") == 4  # accepted, not simulated
+
+
+async def test_a_pipeline_gives_the_same_answer_on_both_channels(tmp_path):
+    node = make(tmp_path).with_xid(79, 3)
+    command = "journalctl -k --no-pager | grep -c Xid"
+    ssh = await over_ssh(node, command)
+    probe = _probe_answer(node, USER, command)
+    assert (ssh.returncode, ssh.stdout) == probe == (0, "3\n")
+    clean = make(tmp_path, "c", "10.1.0.6")
+    ssh = await over_ssh(clean, command)
+    assert (ssh.returncode, ssh.stdout) == _probe_answer(clean, USER, command)
+
+
+def test_one_flag_denies_both_journals(tmp_path):
+    node = make(tmp_path).with_journal_unreadable()
+    for command in (READS["journal"], "journalctl -u docker --no-pager -n 20"):
+        code, text = _probe_answer(node, USER, command)
+        assert code == 1 and "insufficient permissions" in text
+
+
+def test_a_podman_node_answers_the_podman_check_not_dockers(tmp_path):
+    from spark_pulse.tools.backends import runtime_checks
+
+    node = make(tmp_path, "ws", "10.1.0.9", profile=profiles.WORKSTATION)
+    code, text = _probe_answer(node, USER, runtime_checks.DOCKER_COMMAND)
+    assert code != 0 and node.docker_version not in text
+    store = _probe_answer(node, USER, runtime_checks.PODMAN_STORE_COMMAND)
+    assert store == (0, "/home/ark/.local/share/containers/storage\n")
+    subuid = _probe_answer(node, USER, runtime_checks.SUBUID_COMMAND)[1]
+    assert " no" not in subuid

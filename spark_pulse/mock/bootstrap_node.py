@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shlex
 import tarfile
 from dataclasses import dataclass, field
@@ -965,9 +966,23 @@ class SimulatedSession:
         return RunResult(0, "".join(out), "")
 
     async def _cmd_grep(self, parts, stdin, as_root) -> RunResult:
-        """Only the one form the installer uses: ``grep -qxF -f needles hay``."""
+        """``grep -qxF -f needles hay`` (the installer's), and a pattern over
+        stdin with ``-c``, ``-i``, ``-q`` and ``-E``, which is how a check
+        counts lines of a read (``journalctl -k | grep -c Xid``)."""
         if "-f" not in parts:
-            return RunResult(2, "", "grep: unsupported invocation")
+            flags = "".join(p[1:] for p in parts[1:] if p.startswith("-"))
+            words = [p for p in parts[1:] if not p.startswith("-")]
+            if stdin is None or len(words) != 1 or set(flags) - set("ciqE"):
+                return RunResult(2, "", "grep: unsupported invocation")
+            try:
+                rx = re.compile(words[0], re.IGNORECASE if "i" in flags else 0)
+            except re.error:
+                return RunResult(2, "", "grep: invalid pattern")
+            hits = [ln for ln in stdin.splitlines() if rx.search(ln)]
+            if "c" in flags:
+                return RunResult(0 if hits else 1, f"{len(hits)}\n", "")
+            out = "" if "q" in flags else "".join(f"{ln}\n" for ln in hits)
+            return RunResult(0 if hits else 1, out, "")
         needles_path = parts[parts.index("-f") + 1]
         hay_path = parts[-1]
         needles = self.node.path(needles_path, self.user.name)
@@ -1511,6 +1526,10 @@ def _probe_answer(node: "SimulatedNode", user: str, command: str) -> tuple[int, 
 
     if command.strip() == "id -un":
         return 0, user + "\n"
+    if node.signals.container_runtime == "podman":
+        podman = _podman_probe_answer(node, command)
+        if podman is not None:
+            return podman
     if command == runtime_checks.DOCKER_COMMAND:
         if not node.docker_running:
             return 1, "Cannot connect to the Docker daemon\n"
@@ -1609,20 +1628,57 @@ def _catalogue_probe_answer(
     return None
 
 
+def _podman_probe_answer(node: "SimulatedNode", command: str) -> tuple[int, str] | None:
+    """What a rootless Podman node gives the runtime check: the podman-docker
+    shim cannot render Docker's template, the store is read from the files
+    containers-storage reads, and the socket and subuid ranges are present."""
+    from spark_pulse.tools.backends import runtime_checks
+
+    if command == runtime_checks.DOCKER_COMMAND:
+        return 125, "Error: template parsing error: unknown field .DockerRootDir\n"
+    if command == runtime_checks.PODMAN_STORE_COMMAND:
+        return 0, node.signals.docker_root + "\n"
+    if command == runtime_checks.PODMAN_SOCKET_COMMAND:
+        return 0, "enabled\n"
+    if command == runtime_checks.SUBUID_COMMAND:
+        return 0, "/etc/subuid yes\n/etc/subgid yes\n"
+    return None
+
+
+def _run_sync(coroutine: Any) -> Any:
+    """Drive a coroutine that never awaits real I/O (the simulated shell) to its
+    end from a synchronous handler."""
+    try:
+        coroutine.send(None)
+    except StopIteration as done:
+        return done.value
+    coroutine.close()
+    raise RuntimeError("the simulated shell suspended")
+
+
 def _signal_probe_answer(
     node: "SimulatedNode", user: str, command: str
 ) -> tuple[int, str] | None:
     """The health reads of :mod:`spark_pulse.mock.node_signals` over the agent
     channel. The agent runs unprivileged, so a kernel journal the login user
-    cannot read is refused here exactly as it is over SSH."""
+    cannot read is refused here exactly as it is over SSH. A pipeline whose
+    first stage is one of these reads runs through the same ``_piped`` the SSH
+    shell uses, so the two channels agree on every later stage."""
+    first = command.split("|", 1)[0].replace("2>/dev/null", "")
     try:
-        head = command.split("|", 1)[0].replace("2>/dev/null", "")
-        parts = shlex.split(head)
+        parts = shlex.split(first)
     except ValueError:
         return None
     result = node_signals.answer(node, parts, privileged=False, user=user)
     if result is None:
         return None
+    account = node.users.get(user)
+    if "|" in command and "||" not in command and account is not None:
+        session = SimulatedSession(node, account)
+        piped = _run_sync(
+            session._piped(command.replace("2>/dev/null", ""), None, as_root=False)
+        )
+        return piped.returncode, piped.stdout or piped.stderr
     code, stdout, stderr = result
     return code, stdout or stderr
 

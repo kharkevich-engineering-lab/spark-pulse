@@ -18,11 +18,17 @@ adding a branch to :func:`answer`):
 
 * ``uname -r``; ``uptime`` / ``uptime -s`` / ``uptime -p``; ``cat /proc/uptime``
 * ``cat /proc/meminfo`` (with ``CmaTotal``/``CmaFree``), ``/proc/swaps``,
-  ``/proc/vmstat``; ``cat /proc/cmdline`` (the node's file, extras included)
-* ``journalctl -k ...`` (the kernel ring; refused when unreadable)
+  ``/proc/vmstat``; ``cat /proc/cmdline`` is the node's own file, served by the shell's
+  ``cat`` (``with_cmdline`` appends to it)
+* ``journalctl -k`` with ``-n``, ``-p``, ``-g`` and ``-o`` (short, short-iso,
+  short-monotonic); ``--since``/``--until``/``-b`` are accepted and not
+  simulated (the ring is returned whole). Refused for a login user without
+  ``adm``/``systemd-journal`` (``node.docker_journal_denied``, the one flag
+  that governs ``-u docker`` too)
 * ``nvidia-smi --query-gpu=driver_version,persistence_mode ...`` (any subset,
   in the order asked); ``nvidia-ctk --version``; ``nvidia-ctk cdi list``
-* ``ethtool -i <dev>``, ``ethtool -S <dev>``; ``cat /sys/class/net/<dev>/mtu``
+* ``ethtool -i <dev>``, ``ethtool -S <dev>``; ``cat /sys/class/net/<dev>/mtu`` (the node's own sysfs file,
+  written by ``netplan apply``; an unconfigured port is 1500)
 * ``ls /sys/class/infiniband``; ``cat /sys/class/infiniband/<dev>/ports/1/state``
   (also ``phys_state``, ``rate``, ``counters/<name>``, ``hw_counters/<name>``)
 * ``timedatectl show [-p NTPSynchronized] [--value]``
@@ -35,11 +41,11 @@ node so they chain): ``with_kernel``, ``with_cmdline``, ``with_cma_signature``,
 ``with_xid``, ``with_journal_line``, ``with_journal_unreadable``,
 ``with_driver``, ``with_persistence``, ``with_toolkit``, ``with_cdi``,
 ``with_clock_unsynced``, ``with_port_down``, ``with_link_rate``,
-``with_mtu_mismatch``, ``with_link_errors``, ``with_rdma_counter``,
+``with_fabric_mtu``, ``with_mtu_mismatch``, ``with_link_errors``, ``with_rdma_counter``,
 ``with_swap``, ``with_swap_activity``, ``with_docker_storage``, ``with_nvme``,
-``with_nvme_hot``, ``with_nvme_failing``, ``with_uptime``. ``skewed_pair``
-builds a :class:`SimulatedFleet` of two peers that differ, for the fleet-skew
-check.
+``with_nvme_hot``, ``with_nvme_failing``, ``with_uptime``. ``skewed_pair`` (in
+:mod:`spark_pulse.mock.bootstrap_node`, beside :class:`SimulatedFleet`) builds
+two peers that differ, for the fleet-skew check.
 """
 
 from __future__ import annotations
@@ -67,6 +73,14 @@ DEFAULT_CMDLINE = "BOOT_IMAGE=/boot/vmlinuz root=/dev/nvme0n1p2 ro quiet splash"
 
 
 @dataclass
+class JournalLine:
+    """One kernel journal entry: text and syslog priority (0 emerg .. 7 debug)."""
+
+    text: str
+    priority: int = 6
+
+
+@dataclass
 class NvmeState:
     model: str = "Samsung SSD 990 PRO 4TB"
     firmware_rev: str = "4B2QJXD7"
@@ -90,8 +104,7 @@ class NodeSignals:
     swaps: list[tuple[str, int, int]] = field(default_factory=list)
     pswpin: int = 0
     pswpout: int = 0
-    journal: list[str] = field(default_factory=list)
-    journal_readable: bool = True
+    journal: list[JournalLine] = field(default_factory=list)
     driver_version: str = "580.95.05"
     persistence: bool = True
     ctk_version: str = "1.18.0"
@@ -126,6 +139,17 @@ class NodeSignals:
         store = getattr(profile, "store_root", "")
         if store:
             signals.docker_root = store
+        signals.ports = dict(getattr(profile, "rdma_ports", DEFAULT_PORTS))
+        drive = getattr(profile, "nvme_model", "")
+        if drive:
+            signals.nvme = {
+                "nvme0": NvmeState(
+                    model=drive, firmware_rev=getattr(profile, "nvme_firmware", "")
+                )
+            }
+        swap_kb = getattr(profile, "swap_kb", 0)
+        if swap_kb:
+            signals.swaps = [("/swap.img", swap_kb, 0)]
         total = getattr(profile, "memory_total_bytes", 0)
         if total:
             signals.mem_total_kb = total // KIB
@@ -145,9 +169,10 @@ class NodeSignals:
             "MemAvailable": self.mem_available_kb,
             "SwapTotal": swap_total,
             "SwapFree": swap_total - swap_used,
-            "CmaTotal": self.cma_total_kb,
-            "CmaFree": self.cma_free_kb,
         }
+        if self.cma_total_kb:  # a kernel with no CMA pool has no such lines
+            rows["CmaTotal"] = self.cma_total_kb
+            rows["CmaFree"] = self.cma_free_kb
         return "".join(f"{k + ':':<16}{v:>10} kB\n" for k, v in rows.items())
 
     def proc_swaps(self) -> str:
@@ -164,20 +189,6 @@ class NodeSignals:
             f"pswpout {self.pswpout}\n"
             "oom_kill 0\n"
         )
-
-    def journal_text(self, host: str = "spark", output: str = "short") -> str:
-        """The kernel ring in ``journalctl -o``'s formats: syslog-style by
-        default, ``short-monotonic`` and ``short-iso`` when asked."""
-        lines = []
-        for i, line in enumerate(self.journal):
-            if output == "short-monotonic":
-                stamp = f"[{12345 + i:>5}.000000]"
-            elif output == "short-iso":
-                stamp = f"2026-12-07T10:00:{i % 60:02d}+0000"
-            else:
-                stamp = f"Dec 07 10:00:{i % 60:02d}"
-            lines.append(f"{stamp} {host} kernel: {line}\n")
-        return "".join(lines)
 
     def timedatectl(self) -> dict[str, str]:
         return {
@@ -242,13 +253,13 @@ def answer(
             return _OK, signals.uptime_pretty() + "\n", ""
         return _OK, signals.uptime_line() + "\n", ""
     if verb == "journalctl" and "-k" in args:
-        if not signals.journal_readable and not privileged:
+        if node.docker_journal_denied and not privileged:
             return (
                 1,
                 "",
                 "No journal files were opened due to insufficient permissions.\n",
             )
-        text = signals.journal_text(node.hostname, _output_format(args))
+        text = kernel_journal(node, args)
         return _OK, text or "-- No entries --\n", ""
     if verb == "timedatectl" and args[:1] == ["show"]:
         return _OK, _timedatectl(signals, args[1:]), ""
@@ -284,6 +295,66 @@ def answer(
     if verb == "cat" and len(args) == 1:
         return _cat(node, signals, args[0])
     return None
+
+
+PRIORITIES = {
+    "emerg": 0,
+    "alert": 1,
+    "crit": 2,
+    "err": 3,
+    "warning": 4,
+    "notice": 5,
+    "info": 6,
+    "debug": 7,
+}
+
+
+def _option(args: list[str], short: str, long: str) -> str | None:
+    """``-n 5``, ``-n5``, ``--lines=5`` and ``--lines 5``, as journalctl takes them."""
+    for i, arg in enumerate(args):
+        if arg in (short, long) and i + 1 < len(args):
+            return args[i + 1]
+        if arg.startswith(long + "="):
+            return arg.split("=", 1)[1]
+        if arg.startswith(short) and len(arg) > len(short) and not arg.startswith("--"):
+            return arg[len(short) :].lstrip("=")
+    return None
+
+
+def _level(text: str) -> int | None:
+    return PRIORITIES.get(text) if not text.isdigit() else int(text)
+
+
+def kernel_journal(node: "SimulatedNode", args: list[str]) -> str:
+    """``journalctl -k`` over the node's ring, filtered the way journalctl does:
+    ``-p`` first (this level and worse, or ``a..b``), then ``-g`` (smart-case
+    regex), then ``-n`` keeps the last lines of what is left."""
+    lines = list(node.signals.journal)
+    priority = _option(args, "-p", "--priority")
+    if priority:
+        low, _, high = priority.partition("..")
+        worst, best = _level(low), _level(high or low)
+        if worst is not None and best is not None:
+            lo, hi = (0, worst) if not high else sorted((worst, best))
+            lines = [ln for ln in lines if lo <= ln.priority <= hi]
+    pattern = _option(args, "-g", "--grep")
+    if pattern:
+        flags = 0 if any(c.isupper() for c in pattern) else re.IGNORECASE
+        lines = [ln for ln in lines if re.search(pattern, ln.text, flags)]
+    count = _option(args, "-n", "--lines")
+    if count and count.lstrip("+").isdigit():
+        lines = lines[-int(count) :] if int(count) else []
+    output = _output_format(args)
+    rendered = []
+    for i, line in enumerate(lines):
+        if output == "short-monotonic":
+            stamp = f"[{12345 + i:>5}.000000]"
+        elif output == "short-iso":
+            stamp = f"2026-12-07T10:00:{i % 60:02d}+0000"
+        else:
+            stamp = f"Dec 07 10:00:{i % 60:02d}"
+        rendered.append(f"{stamp} {node.hostname} kernel: {line.text}\n")
+    return "".join(rendered)
 
 
 def _output_format(args: list[str]) -> str:
@@ -349,7 +420,10 @@ def _cat(node: "SimulatedNode", signals: NodeSignals, target: str) -> Answer | N
     if m := _NET_MTU.match(target):
         if m.group(1) not in signals.ports.values():
             return None
-        return _OK, f"{node.mtus.get(m.group(1), 9000)}\n", ""
+        sysfs = node.path(f"/sys/class/net/{m.group(1)}/mtu", "root")
+        if sysfs.exists():
+            return _OK, sysfs.read_text(), ""
+        return _OK, f"{node.mtus.get(m.group(1), 1500)}\n", ""
     if m := _IB.match(target):
         return _infiniband(signals, m.group(1), m.group(2))
     if m := _NVME.match(target):
@@ -403,6 +477,7 @@ class FaultInjectors:
 
     signals: NodeSignals
     mtus: dict[str, int]
+    docker_journal_denied: bool
 
     def _port(self, dev: str | None) -> str:
         """An RDMA device by name, defaulting to the first port."""
@@ -430,26 +505,37 @@ class FaultInjectors:
         complaining in the kernel journal."""
         self.signals.cma_free_kb = 0
         self.signals.journal += [
-            "cma: cma_alloc: reserved: alloc failed, req-size: 512 pages, ret: -12",
-            "mlx5_core 0000:01:00.0: mlx5_cmd_check:841:(pid 4242): "
-            "REG_MR failed, status bad resource (0x5)",
+            JournalLine(
+                "cma: cma_alloc: reserved: alloc failed, req-size: 512 pages, ret: -12",
+                3,
+            ),
+            JournalLine(
+                "mlx5_core 0000:01:00.0: mlx5_cmd_check:841:(pid 4242): "
+                "REG_MR failed, status bad resource (0x5)",
+                3,
+            ),
         ]
         return self
 
     def with_xid(self, code: int, count: int = 1):
         self.signals.journal += [
-            f"NVRM: Xid (PCI:0000:0f:00): {code}, pid={4000 + i}, name=python, "
-            "channel 0x00000001"
+            JournalLine(
+                f"NVRM: Xid (PCI:0000:0f:00): {code}, pid={4000 + i}, "
+                "name=python, channel 0x00000001",
+                3,
+            )
             for i in range(count)
         ]
         return self
 
-    def with_journal_line(self, line: str):
-        self.signals.journal.append(line)
+    def with_journal_line(self, line: str, priority: int = 6):
+        self.signals.journal.append(JournalLine(line, priority))
         return self
 
     def with_journal_unreadable(self):
-        self.signals.journal_readable = False
+        """The login user has neither ``adm`` nor ``systemd-journal``: both the
+        kernel journal and ``-u docker`` are refused."""
+        self.docker_journal_denied = True  # type: ignore[attr-defined]
         return self
 
     def with_driver(self, version: str):
@@ -480,8 +566,24 @@ class FaultInjectors:
         self.signals.port_rate[self._port(dev)] = rate
         return self
 
+    def _write_mtu(self, netdev: str, mtu: int) -> None:
+        node: "SimulatedNode" = self  # type: ignore[assignment]
+        sysfs = node.path(f"/sys/class/net/{netdev}/mtu", "root")
+        sysfs.parent.mkdir(parents=True, exist_ok=True)
+        sysfs.write_text(f"{mtu}\n")
+        self.mtus[netdev] = mtu
+
+    def with_fabric_mtu(self, mtu: int = 9000):
+        """Every fabric port configured, as after a verified ``netplan apply``
+        (an unconfigured port is 1500)."""
+        for netdev in self.signals.ports.values():
+            self._write_mtu(netdev, mtu)
+        return self
+
     def with_mtu_mismatch(self, mtu: int = 1500, dev: str | None = None):
-        self.mtus[self._netdev(dev)] = mtu
+        """Every port at 9000 but one left at ``mtu``."""
+        self.with_fabric_mtu()
+        self._write_mtu(self._netdev(dev), mtu)
         return self
 
     def with_link_errors(self, counter: str, count: int, dev: str | None = None):
