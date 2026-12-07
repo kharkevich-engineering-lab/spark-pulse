@@ -238,7 +238,7 @@ describe("NodeEvents", () => {
       Promise.resolve(
         opts?.before_id === 4
           ? win([event(3), event(2)], { next_before_id: null })
-          : win([event(6), event(5)], { next_before_id: 5 }),
+          : win([event(6), event(5)], { next_before_id: 5, oldest_id: 2 }),
       ),
     );
     await vi.advanceTimersByTimeAsync(10_500);
@@ -348,6 +348,67 @@ describe("NodeEvents", () => {
     expect(rows[2]).toHaveTextContent(/ring filled/i);
     expect(rows[3]).toHaveTextContent("Events were missed here.");
     expect(rows[3]).not.toHaveTextContent(/ring|restart/i);
+  });
+});
+
+describe("not read", () => {
+  it("does not say there is nothing for a node that was never read", async () => {
+    vi.mocked(fetchNodeEvents).mockResolvedValue(
+      win([], {
+        reachable: null,
+        reason: "no_poll",
+        detail: "This node's ring has not been read yet.",
+      }),
+    );
+    renderList();
+    expect(await screen.findByTestId("node-events-note")).toHaveTextContent(
+      /not been read yet/,
+    );
+    expect(screen.queryByText("No events reported.")).not.toBeInTheDocument();
+  });
+
+  it("says the agent needs updating rather than that nothing happened", async () => {
+    vi.mocked(fetchNodeEvents).mockResolvedValue(
+      win([], {
+        reason: "agent_old",
+        detail:
+          "This node's agent is too old to report host events; update it.",
+      }),
+    );
+    renderList();
+    expect(await screen.findByTestId("node-events-note")).toHaveTextContent(
+      /update it/,
+    );
+    expect(screen.queryByText("No events reported.")).not.toBeInTheDocument();
+  });
+
+  it("falls back to a neutral line when no detail comes with it", async () => {
+    vi.mocked(fetchNodeEvents).mockResolvedValue(
+      win([], { reachable: null, reason: "no_poll", detail: null }),
+    );
+    renderList();
+    expect(await screen.findByTestId("node-events-note")).toHaveTextContent(
+      /not been read yet/,
+    );
+  });
+});
+
+describe("a cursor that appears later", () => {
+  it("is taken from the oldest row held when older events show up after a poll", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(fetchNodeEvents).mockResolvedValue(win([event(3), event(2)]));
+    renderList();
+    await screen.findAllByTestId("node-event");
+    expect(
+      screen.queryByRole("button", { name: "Show older" }),
+    ).not.toBeInTheDocument();
+    vi.mocked(fetchNodeEvents).mockResolvedValue(
+      win([event(5), event(4)], { next_before_id: 4 }),
+    );
+    await vi.advanceTimersByTimeAsync(10_500);
+    expect(
+      await screen.findByRole("button", { name: "Show older" }),
+    ).toBeInTheDocument();
   });
 });
 

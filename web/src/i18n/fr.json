@@ -438,7 +438,8 @@
     "gap_source_restart": "Des événements ont été manqués ici : l'assistant a redémarré et son anneau a été perdu.",
     "gap_agent_restart": "Des événements ont peut-être été manqués ici : l'agent du nœud a redémarré.",
     "older": "Afficher les plus anciens",
-    "storeFailed": "Le nœud a répondu mais ses événements n'ont pas pu être enregistrés. Ils sont redemandés à la prochaine interrogation."
+    "storeFailed": "Le nœud a répondu mais ses événements n'ont pas pu être enregistrés. Ils sont redemandés à la prochaine interrogation.",
+    "notRead": "Les événements de ce nœud n'ont pas encore été lus."
   },
   "customFiles": {
     "files": "Fichiers",

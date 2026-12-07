@@ -131,6 +131,16 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
         if (first) {
           started.current = true;
           setCursor(page.next_before_id);
+        } else if (newestPage.next_before_id !== null) {
+          // There was nothing older when the list opened and now there is: the
+          // cursor is the oldest row held, so Show older appears.
+          const oldestHeld = held.current[held.current.length - 1]?.id ?? null;
+          const serverOldest = newestPage.oldest_id;
+          const older =
+            oldestHeld !== null &&
+            serverOldest !== null &&
+            oldestHeld > serverOldest;
+          setCursor((prev) => (prev === null && older ? oldestHeld : prev));
         }
         setError(null);
       };
@@ -184,6 +194,9 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
   const win = meta;
   const showOlder = cursor !== null;
   const failed = win.reason === "store_failed";
+  // "Nothing reported" is an answer only a node that was actually read can
+  // give: one not read yet, or whose agent cannot report, says so instead.
+  const notRead = win.reachable === null || win.reason === "agent_old";
 
   const loadOlder = () => {
     if (cursor === null) return;
@@ -228,66 +241,73 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
           {t("nodeEvents.storeFailed")}
         </p>
       )}
-      {win.reachable !== false && !failed && win.detail && (
+      {win.reachable !== false && !failed && (notRead || win.detail) && (
         <p data-testid="node-events-note" className="text-[12.5px] text-muted">
-          {win.detail}
+          {win.detail ?? t("nodeEvents.notRead")}
         </p>
       )}
-      {(win.reachable !== false || events.length > 0) && (
-        <Table>
-          <THead>
-            <Th>{t("nodeEvents.time")}</Th>
-            <Th>{t("nodeEvents.kind")}</Th>
-            <Th>{t("nodeEvents.where")}</Th>
-            <Th>{t("nodeEvents.detail")}</Th>
-          </THead>
-          <tbody>
-            {events.length === 0 && win.reachable !== false && !failed && (
-              <EmptyRow colSpan={COLUMNS}>{t("nodeEvents.none")}</EmptyRow>
-            )}
-            {events.map((e) =>
-              e.gap ? (
-                <Tr
-                  key={e.id}
-                  data-testid="node-event-gap"
-                  className="bg-warning/10"
-                >
-                  <Td muted className="whitespace-nowrap">
-                    {whenOf(e)}
-                  </Td>
-                  <Td colSpan={COLUMNS - 1}>{gapText(e, t)}</Td>
-                </Tr>
-              ) : (
-                <Tr key={e.id} data-testid="node-event">
-                  <Td muted className="whitespace-nowrap" title={e.timestamp}>
-                    {whenOf(e)}
-                  </Td>
-                  <Td>
-                    <span className="inline-flex rounded-full border border-border px-2 py-0.5 font-mono text-xs">
-                      {e.kind}
-                    </span>
-                  </Td>
-                  <Td mono>
-                    {e.run_id ? (
-                      <Link
-                        to={`/jobs/${encodeURIComponent(e.run_id)}`}
-                        className="hover:text-blue2"
-                      >
-                        {e.container_id.slice(0, 12) || e.run_id}
-                      </Link>
-                    ) : (
-                      e.container_id.slice(0, 12)
-                    )}
-                  </Td>
-                  <Td className="max-w-[360px] truncate" title={eventDetail(e)}>
-                    {eventDetail(e)}
-                  </Td>
-                </Tr>
-              ),
-            )}
-          </tbody>
-        </Table>
-      )}
+      {(win.reachable !== false || events.length > 0) &&
+        !(notRead && events.length === 0) && (
+          <Table>
+            <THead>
+              <Th>{t("nodeEvents.time")}</Th>
+              <Th>{t("nodeEvents.kind")}</Th>
+              <Th>{t("nodeEvents.where")}</Th>
+              <Th>{t("nodeEvents.detail")}</Th>
+            </THead>
+            <tbody>
+              {events.length === 0 &&
+                win.reachable !== false &&
+                !failed &&
+                !notRead && (
+                  <EmptyRow colSpan={COLUMNS}>{t("nodeEvents.none")}</EmptyRow>
+                )}
+              {events.map((e) =>
+                e.gap ? (
+                  <Tr
+                    key={e.id}
+                    data-testid="node-event-gap"
+                    className="bg-warning/10"
+                  >
+                    <Td muted className="whitespace-nowrap">
+                      {whenOf(e)}
+                    </Td>
+                    <Td colSpan={COLUMNS - 1}>{gapText(e, t)}</Td>
+                  </Tr>
+                ) : (
+                  <Tr key={e.id} data-testid="node-event">
+                    <Td muted className="whitespace-nowrap" title={e.timestamp}>
+                      {whenOf(e)}
+                    </Td>
+                    <Td>
+                      <span className="inline-flex rounded-full border border-border px-2 py-0.5 font-mono text-xs">
+                        {e.kind}
+                      </span>
+                    </Td>
+                    <Td mono>
+                      {e.run_id ? (
+                        <Link
+                          to={`/jobs/${encodeURIComponent(e.run_id)}`}
+                          className="hover:text-blue2"
+                        >
+                          {e.container_id.slice(0, 12) || e.run_id}
+                        </Link>
+                      ) : (
+                        e.container_id.slice(0, 12)
+                      )}
+                    </Td>
+                    <Td
+                      className="max-w-[360px] truncate"
+                      title={eventDetail(e)}
+                    >
+                      {eventDetail(e)}
+                    </Td>
+                  </Tr>
+                ),
+              )}
+            </tbody>
+          </Table>
+        )}
       {showOlder && (
         <Button size="sm" onClick={loadOlder} disabled={more}>
           {t("nodeEvents.older")}

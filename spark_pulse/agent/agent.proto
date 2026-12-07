@@ -793,9 +793,11 @@ message MemoryCompaction {
   // the caller can name the remedy.
   string detail = 5;
   // Which path did the writes (#259): `helper` (the privileged helper's
-  // `actions` unit), `sudo` (the sudoers drop-in) or `none` (neither was
-  // available, so nothing was written). Empty from an agent older than the
-  // field, which can only have been `sudo`.
+  // `actions` unit), `sudo` (the sudoers drop-in), `none` (nothing was
+  // written: neither path was available, or the one asked said no) or
+  // `unknown` (the helper took the request and never answered, so the write
+  // may have happened). Empty from an agent older than the field, which can
+  // only have been `sudo`.
   string via = 6;
 }
 

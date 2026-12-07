@@ -38,6 +38,7 @@ def _fresh():
     shared.restart_helper()
     node_events.stop_sampler()
     node_events._last_sweep = 0.0
+    node_events._forgotten.clear()
     yield
     node_events.stop_sampler()
 
@@ -718,6 +719,7 @@ def test_marks_survive_a_forgotten_row_and_go_with_the_node():
         db.query(node_events.NodeEventRow).delete()
     assert node_events.record("n1", _wrapped(8)) == 1  # only the agent_restart gap
     node_events.forget("n1")
+    node_events._forgotten.discard("n1")  # re-added to the registry
     assert node_events.record("n1", _wrapped(7)) == 3
 
 
@@ -744,3 +746,67 @@ def test_the_read_says_the_oldest_id_still_held(monkeypatch):
     shown = node_events.history("n1")
     assert shown["oldest_id"] == min(e["id"] for e in shown["events"])
     assert node_events.history("none")["oldest_id"] is None
+
+
+# ── Fourth review ────────────────────────────────────────────────────────────
+
+
+def test_an_agent_too_old_to_report_is_not_an_empty_timeline():
+    class Old:
+        def get_host_events(self, *_a):
+            raise RuntimeError("command carries no op")
+
+    sampler = node_events.EventSampler()
+    sampler.poll_node("n1", object(), lambda _n: Old())
+    status = sampler.status("n1")
+    assert status["reason"] == "agent_old" and status["detail"]
+    assert status["reachable"] is not True or status["reason"] == "agent_old"
+
+
+@pytest.mark.parametrize("ms", [0, -5, 10**18, 253_402_300_800_000])
+def test_an_event_time_no_calendar_holds_falls_back_to_when_it_was_stored(ms):
+    answer = _answer([(1, "x")], 1)
+    answer.events[0].event.time_unix_ms = ms
+    node_events.record("n1", answer)
+    shown = node_events.history("n1")["events"]
+    assert shown, "an unusable time does not hide the event"
+    frame = shown[0]
+    assert abs(frame["time_unix_ms"] - int(time.time() * 1000)) < 60_000
+    assert frame["timestamp"].startswith("20")
+
+
+def test_a_late_answer_for_a_removed_node_is_dropped():
+    node_events.record("n1", _answer([(1, "a")], 1))
+    node_events.forget("n1")
+    assert node_events.record("n1", _answer([(2, "b")], 2)) == 0
+    assert node_events.history("n1")["total"] == 0
+    assert node_events.cursor_of("n1") == (0, 0)
+
+
+def test_attribution_is_asked_with_no_session_open(monkeypatch):
+    answer = _answer([(1, "mem.oom_kill")], 1)
+    answer.events[0].event.container_id = "abcdef123456789"
+    node_events.record("n1", answer)
+    opened = {"n": 0}
+    real = node_events.session_scope
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def counting(*a, **k):
+        opened["n"] += 1
+        try:
+            with real(*a, **k) as db:
+                yield db
+        finally:
+            opened["n"] -= 1
+
+    monkeypatch.setattr(node_events, "session_scope", counting)
+    seen = {}
+
+    def owners():
+        seen["open_during_rpc"] = opened["n"]
+        return {"abcdef123456": "run-3"}
+
+    node_events.history("n1", owners_of=owners)
+    assert seen["open_during_rpc"] == 0

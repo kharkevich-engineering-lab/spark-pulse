@@ -117,6 +117,11 @@ REASON_AGENT_OLD = "agent_old"
 REASON_NO_POLL = "no_poll"
 REASON_STORE_FAILED = "store_failed"
 
+#: Nodes removed while a poll of them may be in flight: a write for one is
+#: dropped, so a removed node's timeline is not resurrected by a late answer.
+#: A node seen in the registry again is let back in.
+_forgotten: set[str] = set()
+
 _sweep_lock = threading.Lock()
 _last_sweep = 0.0
 
@@ -266,6 +271,8 @@ def record(node_id: str, answer: Any, owners: dict[str, str] | None = None) -> i
     """
     owners = owners or {}
     now = _now()
+    if node_id in _forgotten:
+        return 0  # the node was removed while this answer was on its way
     try:
         with session_scope() as db:
             cursor = db.get(NodeEventCursor, node_id)
@@ -314,10 +321,7 @@ def record(node_id: str, answer: Any, owners: dict[str, str] | None = None) -> i
                     ).first()
                 ):
                     continue  # a source with no positions, read again
-                if (
-                    stamped.event.time_unix_ms
-                    and stamped.event.time_unix_ms < cutoff_ms
-                ):
+                if 0 < stamped.event.time_unix_ms < cutoff_ms:
                     continue  # older than anything kept
                 # Stored only when found: an empty answer is "not resolved yet".
                 row = _row_of(
@@ -441,6 +445,7 @@ def sweep_if_due(now: float | None = None) -> int:
 
 def forget(node_id: str) -> int:
     """Drop a node's timeline and cursor, for when the node itself is removed."""
+    _forgotten.add(node_id)
     with session_scope() as db:
         result = db.execute(delete(NodeEventRow).where(NodeEventRow.node_id == node_id))
         db.execute(delete(NodeEventCursor).where(NodeEventCursor.node_id == node_id))
@@ -448,11 +453,31 @@ def forget(node_id: str) -> int:
         return int(result.rowcount or 0)
 
 
+def _usable_ms(time_unix_ms: int, recorded_at: float) -> int:
+    """The event's own time when it is a real one, else when it was stored.
+
+    A source that stamped nothing (0) or something no calendar holds must not
+    become a read that fails: the arrival time is the honest fallback.
+    """
+    ms = int(time_unix_ms or 0)
+    if 0 < ms < 253_402_300_799_000:  # before year 9999
+        return ms
+    return int(float(recorded_at or 0) * 1000)
+
+
+def _iso(ms: int) -> str:
+    try:
+        return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat()
+    except (OverflowError, OSError, ValueError):
+        return datetime.fromtimestamp(0, tz=timezone.utc).isoformat()
+
+
 def frame_of(row: NodeEventRow) -> dict[str, Any]:
     try:
         detail = json.loads(row.detail or "{}")
     except ValueError:
         detail = {}
+    when_ms = _usable_ms(row.time_unix_ms, row.recorded_at)
     return {
         "id": row.id,
         "node_id": row.node_id,
@@ -466,23 +491,22 @@ def frame_of(row: NodeEventRow) -> dict[str, Any]:
         "container_id": row.container_id,
         "run_id": row.run_id,
         "detail": detail if isinstance(detail, dict) else {},
-        "time_unix_ms": row.time_unix_ms,
-        "timestamp": datetime.fromtimestamp(
-            row.time_unix_ms / 1000, tz=timezone.utc
-        ).isoformat(),
+        "time_unix_ms": when_ms,
+        "timestamp": _iso(when_ms),
         "gap": row.kind == GAP_KIND,
     }
 
 
-def _attribute(rows: list[NodeEventRow], owners_of: Any) -> dict[int, str]:
-    """Run id by row id for the rows whose container has not been resolved.
+def _attribute(frames: list[dict[str, Any]], owners_of: Any) -> dict[int, str]:
+    """Run id by row id for the frames whose container has not been resolved.
 
     Resolved when read, not when stored: a container's run is known to this
     control plane after the event (and the event can be older than the run
-    record). An answer is kept on the row so it survives the container being
-    removed; one that could not be found stays empty and is asked again.
+    record). Called with no session open, because it asks the node. An answer
+    is kept on the row, in a scope of its own, so it survives the container
+    being removed; one that could not be found stays empty and is asked again.
     """
-    pending = [r for r in rows if r.container_id and not r.run_id]
+    pending = [f for f in frames if f["container_id"] and not f["run_id"]]
     if not pending or owners_of is None:
         return {}
     try:
@@ -491,9 +515,9 @@ def _attribute(rows: list[NodeEventRow], owners_of: Any) -> dict[int, str]:
         logger.debug("node events: could not attribute containers: %s", exc)
         return {}
     found = {
-        r.id: owners[r.container_id[:12]]
-        for r in pending
-        if owners.get(r.container_id[:12])
+        f["id"]: owners[f["container_id"][:12]]
+        for f in pending
+        if owners.get(f["container_id"][:12])
     }
     if found:
         try:
@@ -550,22 +574,23 @@ def history(
         )
         more = len(rows) > capped
         rows = rows[:capped]
-        resolved = _attribute(rows, owners_of)
-        frames = []
-        for r in rows:
-            frame = frame_of(r)
-            frame["run_id"] = r.run_id or resolved.get(r.id, "")
-            frames.append(frame)
-        return {
-            "node_id": node_id,
-            "events": frames,
-            "total": int(total),
-            #: The oldest id still held: a reader keeping a list drops what
-            #: is older, because retention removed it.
-            "oldest_id": int(oldest) if oldest is not None else None,
-            "limit": capped,
-            "next_before_id": rows[-1].id if more and rows else None,
-        }
+        frames = [frame_of(r) for r in rows]
+        next_before = rows[-1].id if more and rows else None
+    # The read is finished and its session closed: asking the node (which can
+    # take seconds) must not hold a connection.
+    resolved = _attribute(frames, owners_of)
+    for frame in frames:
+        frame["run_id"] = frame["run_id"] or resolved.get(frame["id"], "")
+    return {
+        "node_id": node_id,
+        "events": frames,
+        "total": int(total),
+        #: The oldest id still held: a reader keeping a list drops what
+        #: is older, because retention removed it.
+        "oldest_id": int(oldest) if oldest is not None else None,
+        "limit": capped,
+        "next_before_id": next_before,
+    }
 
 
 # ── The poller ───────────────────────────────────────────────────────────────
@@ -649,6 +674,7 @@ class EventSampler:
                 if not node_id:
                     continue
                 keep.add(node_id)
+                _forgotten.discard(node_id)  # registered: a re-added node polls
                 with self._lock:
                     if node_id in self._inflight or self._backoff.get(node_id, 0) > now:
                         continue
