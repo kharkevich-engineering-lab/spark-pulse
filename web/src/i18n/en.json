@@ -423,6 +423,19 @@
     "unreadable": "The node's agent did not answer.",
     "volatileCaption": "Read from the node's /proc and held in the control plane's memory only. Restarting Spark Pulse loses this window."
   },
+  "nodeEvents": {
+    "heading": "Events",
+    "reading": "Reading the node's events…",
+    "none": "No events reported.",
+    "notReachable": "Not reachable",
+    "storedBefore": "These were stored before the node stopped answering.",
+    "time": "Time",
+    "kind": "Kind",
+    "where": "Container",
+    "detail": "Detail",
+    "gap": "Events were missed here: the node's ring filled before they were read.",
+    "older": "Show older"
+  },
   "customFiles": {
     "files": "Files",
     "noFiles": "No files",

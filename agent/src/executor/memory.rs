@@ -9,6 +9,10 @@
 //! the value on stdin. The sudoers drop-in the installer writes names exactly
 //! those two argvs, so the rule cannot become "write any file as root".
 //!
+//! Since #259 the helper's `actions` unit does those two writes when it is
+//! running (`WriteKernelKnobs`), and the sudo path below is the fallback for a
+//! node without one, kept until every node has it (#301).
+//!
 //! Nothing here fails the operation: the caller wants the numbers and a reason,
 //! never an error, because a refused compaction must not stop a deploy.
 
@@ -16,14 +20,23 @@ use std::fs;
 use std::process::Command;
 use std::time::Duration;
 
-use crate::proto::{BuddyInfo, CompactMemory, MemoryCompaction};
+use prost::Message;
+use spark_pulse_helper::proto as hp;
+
+use crate::proto::{BuddyInfo, CompactMemory, InvokeHelper, MemoryCompaction};
 
 use super::bounded;
+use super::helper::{self, Paths};
 use super::stats::{buddy_blocks, page_size};
 
 const DROP_CACHES: &str = "/proc/sys/vm/drop_caches";
 const COMPACT_MEMORY: &str = "/proc/sys/vm/compact_memory";
 const TEE: &str = "/usr/bin/tee";
+
+/// `MemoryCompaction.via`.
+pub const VIA_HELPER: &str = "helper";
+pub const VIA_SUDO: &str = "sudo";
+pub const VIA_NONE: &str = "none";
 
 /// Compaction walks every zone and can take seconds on a node holding 100 GiB.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -92,16 +105,132 @@ fn describe(what: &str, outcome: &Write) -> Option<String> {
     }
 }
 
-pub fn compact(request: &CompactMemory) -> MemoryCompaction {
+/// The helper's `actions` unit, when it is there to ask: `RUNNING` by a
+/// `Hello`, the same reading the status uses, so a stopped, refusing or
+/// wrong-protocol unit is simply not the path.
+fn helper_running(paths: &Paths) -> bool {
+    use crate::proto::unit_status::State;
+    let status = helper::probe(paths, hp::Unit::Actions);
+    State::try_from(status.state).ok() == Some(State::Running)
+}
+
+/// What the helper's `WriteKernelKnobs` came to.
+enum ViaHelper {
+    Written(hp::KnobsWritten),
+    /// The unit answered and said no, or went quiet after taking the request.
+    /// Not a reason to try another path: the helper is the authority when it
+    /// is running, and a timeout means the write may have happened.
+    Said(String),
+    /// The unit could not be reached: nothing was done, so sudo may be tried.
+    Unavailable,
+}
+
+fn write_via_helper(paths: &Paths, drop_caches: u32, compact_memory: bool) -> ViaHelper {
+    let request = hp::HelperRequest {
+        id: 1,
+        action: Some(hp::helper_request::Action::WriteKernelKnobs(
+            hp::WriteKernelKnobs {
+                drop_caches,
+                compact_memory,
+            },
+        )),
+    }
+    .encode_to_vec();
+    let invoke = InvokeHelper {
+        unit: hp::Unit::Actions as i32,
+        request,
+    };
+    let answer = match helper::invoke(paths, &invoke) {
+        Ok(answer) => answer,
+        Err(error) if error.kind == helper::TIMEOUT => {
+            return ViaHelper::Said(format!("helper: {}", error.message))
+        }
+        Err(_) => return ViaHelper::Unavailable,
+    };
+    match hp::HelperReply::decode(answer.reply.as_slice()) {
+        Ok(hp::HelperReply {
+            outcome: Some(hp::helper_reply::Outcome::Knobs(written)),
+            ..
+        }) => ViaHelper::Written(written),
+        Ok(hp::HelperReply {
+            outcome: Some(hp::helper_reply::Outcome::Failure(failure)),
+            ..
+        }) => ViaHelper::Said(format!("helper refused: {}", failure.detail)),
+        _ => ViaHelper::Said("helper: an answer this agent does not understand".to_string()),
+    }
+}
+
+/// Drop the caches and compact, through the helper when its `actions` unit is
+/// running, else through the sudo drop-in, else not at all (#259). `via` on the
+/// answer says which; the sudo path is the one this function used to be, kept
+/// whole until every node runs the helper (#301).
+pub fn compact(request: &CompactMemory, paths: &Paths) -> MemoryCompaction {
+    compact_with(request, paths, &privileged_write)
+}
+
+/// [`compact`] with the sudo writer passed in, so a test never runs `sudo`.
+fn compact_with(
+    request: &CompactMemory,
+    paths: &Paths,
+    sudo_write: &dyn Fn(&str, &str) -> Write,
+) -> MemoryCompaction {
     let before = read_buddy();
     // SAFETY: sync takes no arguments and has no preconditions.
     unsafe { libc::sync() };
 
+    let want_compaction = !request.skip_compaction;
+    if (request.drop_caches || want_compaction) && helper_running(paths) {
+        match write_via_helper(
+            paths,
+            if request.drop_caches { 3 } else { 0 },
+            want_compaction,
+        ) {
+            ViaHelper::Written(written) => {
+                let mut notes = Vec::new();
+                if request.drop_caches && !written.drop_caches_written {
+                    notes.push("drop_caches: the helper did not write it");
+                }
+                if want_compaction && !written.compact_memory_written {
+                    notes.push("compact_memory: the helper did not write it");
+                }
+                return MemoryCompaction {
+                    before,
+                    after: read_buddy(),
+                    dropped_caches: request.drop_caches && written.drop_caches_written,
+                    compacted: want_compaction && written.compact_memory_written,
+                    detail: notes.join("; "),
+                    via: VIA_HELPER.to_string(),
+                };
+            }
+            ViaHelper::Said(detail) => {
+                return MemoryCompaction {
+                    before,
+                    after: read_buddy(),
+                    dropped_caches: false,
+                    compacted: false,
+                    detail,
+                    via: VIA_HELPER.to_string(),
+                };
+            }
+            // Raced to stopped between the Hello and the request.
+            ViaHelper::Unavailable => {}
+        }
+    }
+    compact_via_sudo(request, before, sudo_write)
+}
+
+fn compact_via_sudo(
+    request: &CompactMemory,
+    before: Option<BuddyInfo>,
+    sudo_write: &dyn Fn(&str, &str) -> Write,
+) -> MemoryCompaction {
     let mut notes: Vec<String> = Vec::new();
     let mut dropped = false;
     let mut refused = false;
+    let mut asked = false;
     if request.drop_caches {
-        let outcome = privileged_write("3", DROP_CACHES);
+        asked = true;
+        let outcome = sudo_write("3", DROP_CACHES);
         dropped = outcome == Write::Done;
         refused = outcome == Write::NoSudoRule;
         notes.extend(describe("drop_caches", &outcome));
@@ -112,17 +241,28 @@ pub fn compact(request: &CompactMemory) -> MemoryCompaction {
     let compacted = if refused || request.skip_compaction {
         false
     } else {
-        let outcome = privileged_write("1", COMPACT_MEMORY);
+        asked = true;
+        let outcome = sudo_write("1", COMPACT_MEMORY);
+        refused |= outcome == Write::NoSudoRule;
         notes.extend(describe("compact_memory", &outcome));
         outcome == Write::Done
     };
 
+    // Neither path: no helper, and sudo has no rule for it.
+    let via = if refused {
+        VIA_NONE
+    } else if asked {
+        VIA_SUDO
+    } else {
+        ""
+    };
     MemoryCompaction {
         before,
         after: read_buddy(),
         dropped_caches: dropped,
         compacted,
         detail: notes.join("; "),
+        via: via.to_string(),
     }
 }
 
@@ -159,5 +299,186 @@ mod tests {
         let text = describe("drop_caches", &Write::NoSudoRule).unwrap();
         assert!(text.contains("sudo rule missing"));
         assert!(describe("x", &Write::Done).is_none());
+    }
+
+    // ── The helper path (#259) ───────────────────────────────────────────
+
+    use std::cell::RefCell;
+    use std::io::{Read, Write as IoWrite};
+    use std::os::unix::net::UnixListener;
+    use std::sync::{Arc, Mutex};
+
+    /// What a scratch `actions` unit does.
+    #[derive(Clone, Copy)]
+    enum Unit {
+        /// A `Hello` as the right unit, then `KnobsWritten` as asked.
+        Working,
+        /// A `Hello` as the right unit, then a REFUSED failure.
+        Refusing,
+        /// A `Hello` that claims to be the `serve` unit.
+        Mislabelled,
+    }
+
+    fn unit_for(socket: &std::path::Path, behaviour: Unit) -> Arc<Mutex<Vec<(u32, bool)>>> {
+        let listener = UnixListener::bind(socket).unwrap();
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let kept = writes.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut len = [0u8; 4];
+                if stream.read_exact(&mut len).is_err() {
+                    continue;
+                }
+                let mut body = vec![0u8; u32::from_be_bytes(len) as usize];
+                let _ = stream.read_exact(&mut body);
+                let Ok(request) = hp::HelperRequest::decode(body.as_slice()) else {
+                    continue;
+                };
+                let outcome = match request.action {
+                    Some(hp::helper_request::Action::Hello(_)) => {
+                        hp::helper_reply::Outcome::Hello(hp::HelloReply {
+                            protocol_version: spark_pulse_helper::PROTOCOL_VERSION,
+                            helper_version: "1".into(),
+                            unit: match behaviour {
+                                Unit::Mislabelled => hp::Unit::Serve as i32,
+                                _ => hp::Unit::Actions as i32,
+                            },
+                            ..Default::default()
+                        })
+                    }
+                    Some(hp::helper_request::Action::WriteKernelKnobs(w)) => {
+                        kept.lock().unwrap().push((w.drop_caches, w.compact_memory));
+                        match behaviour {
+                            Unit::Refusing => hp::helper_reply::Outcome::Failure(hp::Failure {
+                                kind: hp::FailureKind::Refused as i32,
+                                detail: "not for this user".into(),
+                            }),
+                            _ => hp::helper_reply::Outcome::Knobs(hp::KnobsWritten {
+                                drop_caches_written: w.drop_caches != 0,
+                                compact_memory_written: w.compact_memory,
+                            }),
+                        }
+                    }
+                    _ => continue,
+                };
+                let reply = hp::HelperReply {
+                    id: request.id,
+                    outcome: Some(outcome),
+                }
+                .encode_to_vec();
+                let _ = stream.write_all(&(reply.len() as u32).to_be_bytes());
+                let _ = stream.write_all(&reply);
+            }
+        });
+        writes
+    }
+
+    fn scratch() -> (tempfile::TempDir, Paths) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            serve: dir.path().join("helper.sock"),
+            actions: dir.path().join("actions.sock"),
+            binary: dir.path().join("spark-pulse-helper"),
+        };
+        (dir, paths)
+    }
+
+    fn asked(drop_caches: bool, skip_compaction: bool) -> CompactMemory {
+        CompactMemory {
+            drop_caches,
+            skip_compaction,
+        }
+    }
+
+    #[test]
+    fn a_running_helper_does_both_writes_and_sudo_is_not_asked() {
+        let (_dir, paths) = scratch();
+        let writes = unit_for(&paths.actions, Unit::Working);
+        let calls = RefCell::new(0);
+        let result = compact_with(&asked(true, false), &paths, &|_, _| {
+            *calls.borrow_mut() += 1;
+            Write::Done
+        });
+        assert_eq!(result.via, VIA_HELPER);
+        assert!(
+            result.dropped_caches && result.compacted,
+            "{}",
+            result.detail
+        );
+        assert_eq!(*writes.lock().unwrap(), vec![(3, true)]);
+        assert_eq!(*calls.borrow(), 0);
+    }
+
+    #[test]
+    fn caches_only_asks_the_helper_for_no_compaction() {
+        let (_dir, paths) = scratch();
+        let writes = unit_for(&paths.actions, Unit::Working);
+        let result = compact_with(&asked(true, true), &paths, &|_, _| Write::Done);
+        assert_eq!(result.via, VIA_HELPER);
+        assert!(result.dropped_caches && !result.compacted);
+        assert_eq!(*writes.lock().unwrap(), vec![(3, false)]);
+    }
+
+    #[test]
+    fn no_helper_falls_back_to_sudo_and_says_so() {
+        let (_dir, paths) = scratch();
+        let result = compact_with(&asked(true, false), &paths, &|_, _| Write::Done);
+        assert_eq!(result.via, VIA_SUDO);
+        assert!(result.dropped_caches && result.compacted);
+    }
+
+    #[test]
+    fn a_unit_that_answers_as_another_unit_is_not_the_path() {
+        let (_dir, paths) = scratch();
+        let writes = unit_for(&paths.actions, Unit::Mislabelled);
+        let result = compact_with(&asked(true, false), &paths, &|_, _| Write::Done);
+        assert_eq!(result.via, VIA_SUDO);
+        assert!(writes.lock().unwrap().is_empty(), "nothing was sent to it");
+    }
+
+    #[test]
+    fn a_helper_that_refuses_is_reported_and_sudo_is_not_used_behind_its_back() {
+        let (_dir, paths) = scratch();
+        unit_for(&paths.actions, Unit::Refusing);
+        let calls = RefCell::new(0);
+        let result = compact_with(&asked(true, false), &paths, &|_, _| {
+            *calls.borrow_mut() += 1;
+            Write::Done
+        });
+        assert_eq!(result.via, VIA_HELPER);
+        assert!(!result.dropped_caches && !result.compacted);
+        assert!(
+            result.detail.contains("not for this user"),
+            "{}",
+            result.detail
+        );
+        assert_eq!(*calls.borrow(), 0);
+    }
+
+    #[test]
+    fn neither_path_is_none_with_the_old_words_for_the_missing_rule() {
+        let (_dir, paths) = scratch();
+        let result = compact_with(&asked(true, false), &paths, &|_, _| Write::NoSudoRule);
+        assert_eq!(result.via, VIA_NONE);
+        assert!(!result.dropped_caches && !result.compacted);
+        assert!(result.detail.contains("sudo rule missing"));
+    }
+
+    #[test]
+    fn a_failed_sudo_write_is_still_sudo() {
+        let (_dir, paths) = scratch();
+        let result = compact_with(&asked(true, true), &paths, &|_, _| {
+            Write::Failed("Read-only file system".into())
+        });
+        assert_eq!(result.via, VIA_SUDO);
+        assert!(result.detail.contains("Read-only"));
+    }
+
+    #[test]
+    fn nothing_asked_names_no_path() {
+        let (_dir, paths) = scratch();
+        let result = compact_with(&asked(false, true), &paths, &|_, _| Write::Done);
+        assert_eq!(result.via, "");
     }
 }

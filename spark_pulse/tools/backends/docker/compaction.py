@@ -37,6 +37,38 @@ logger = logging.getLogger(__name__)
 
 GIB = 1024**3
 
+#: Which path did the writes (``MemoryCompaction.via``, #259).
+VIA_HELPER = "helper"
+VIA_SUDO = "sudo"
+VIA_NONE = "none"
+
+#: What an operator does when neither path is there. The helper is the way
+#: forward; the sudo drop-in is what older installs have (kept until #301).
+NO_PATH_REMEDY = (
+    "neither the privileged helper nor the sudo rule is available on this "
+    "node; the node's doctor has a helper finding and installs it"
+)
+
+
+def via_of(result: Any) -> str:
+    """The path a compaction answer names. An agent older than the field says
+    nothing, and could only ever have used sudo."""
+    return getattr(result, "via", "") or VIA_SUDO
+
+
+def could_not_drop_caches(result: Any) -> str | None:
+    """Why the page cache was not dropped, in a clause; ``None`` when it was.
+
+    The memory gate's event says this when it asked for the cache to be
+    dropped and it was not, so a launch that proceeds without the drop says so.
+    """
+    if getattr(result, "dropped_caches", True):
+        return None
+    detail = (getattr(result, "detail", "") or "").strip()
+    if via_of(result) == VIA_NONE or "sudo rule missing" in detail:
+        return f"could not drop the page cache: {NO_PATH_REMEDY}"
+    return "could not drop the page cache" + (f" ({detail})" if detail else "")
+
 
 def _gib(value: int) -> str:
     return f"{value / GIB:.1f} GiB"
@@ -66,6 +98,7 @@ def describe(label: str, result: Any) -> tuple[str, dict[str, Any]]:
         "compacted": bool(result.compacted),
         "dropped_caches": bool(result.dropped_caches),
         "detail": result.detail,
+        "via": via_of(result),
     }
     if before:
         meta["before_contiguous_bytes"] = before["contiguous_bytes"]
@@ -75,10 +108,9 @@ def describe(label: str, result: Any) -> tuple[str, dict[str, Any]]:
         meta["after_free_bytes"] = after["free_bytes"]
 
     detail = (result.detail or "").strip()
-    if "sudo rule missing" in detail:
+    if via_of(result) == VIA_NONE or "sudo rule missing" in detail:
         return (
-            f"{label}: memory was not compacted; the agent's sudoers rule is "
-            "missing, reinstall the agent",
+            f"{label}: memory was not compacted; {NO_PATH_REMEDY}",
             meta,
         )
     if "no new privileges" in detail or "is owned by uid 65534" in detail:
@@ -94,13 +126,15 @@ def describe(label: str, result: Any) -> tuple[str, dict[str, Any]]:
     if not result.compacted:
         suffix = f" ({detail})" if detail else ""
         return f"{label}: memory was not compacted{suffix}", meta
+    via = f" (via the {via_of(result)})"
     if before and after:
         return (
             f"{label}: {_gib(before['contiguous_bytes'])} → "
-            f"{_gib(after['contiguous_bytes'])} free in blocks of 2 MiB or more",
+            f"{_gib(after['contiguous_bytes'])} free in blocks of 2 MiB or more"
+            f"{via}",
             meta,
         )
-    return f"{label}: memory compacted", meta
+    return f"{label}: memory compacted{via}", meta
 
 
 def compact_nodes(

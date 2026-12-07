@@ -557,6 +557,14 @@ class MockDockerService(DockerService):
         self.helper_overrides: dict[str, str] = {}
         #: Every request relayed to a helper unit: ``(unit name, action)``.
         self.helper_calls: list[tuple[str, str]] = []
+        #: This simulated agent's ring of host events (#254), the real one's
+        #: semantics: one ``seq`` and one ``boot_epoch`` whatever the source.
+        self.host_ring: list[tuple[int, Any]] = []
+        self.host_ring_last_seq = 0
+        self.host_ring_capacity = 1000
+        self.host_ring_epoch = int(time.time() * 1000)
+        self.host_ring_seeded = False
+        self.host_ring_gap = False
         #: This node's own caches: ``~``-relative path -> (bytes, files).
         #: One table per simulated machine, because that is the property the
         #: real thing has and the one the page is about — two nodes hold two
@@ -698,6 +706,21 @@ class MockDockerService(DockerService):
         result = pb.MemoryCompaction(
             dropped_caches=bool(drop_caches), compacted=bool(compact)
         )
+        # Which path wrote: the helper when its `actions` unit is running, else
+        # the sudoers drop-in, else nothing (#259).
+        if self._helper_state("ACTIONS") == "RUNNING":
+            result.via = "helper"
+            self._compact_through_helper(drop_caches, compact)
+        elif profile.memory_sudo:
+            result.via = "sudo"
+        else:
+            result.via = "none"
+            result.dropped_caches = False
+            result.compacted = False
+            result.detail = (
+                "drop_caches: sudo rule missing; reinstall the agent to add it"
+            )
+            return result
         if not compact or not profile.buddyinfo:
             return result
         counts = memory_shape.parse_buddyinfo(profile.buddyinfo)
@@ -716,6 +739,93 @@ class MockDockerService(DockerService):
         result.after.page_size_bytes = page
         result.after.free_blocks.extend(folded)
         return result
+
+    def _compact_through_helper(self, drop_caches: bool, compact: bool) -> None:
+        """The request the agent would relay to the `actions` unit, answered by
+        the simulated helper so its files and its call log show it."""
+        from spark_pulse.agent import helper_pb2
+        from spark_pulse.mock import helper_sim, profiles
+
+        request = helper_pb2.HelperRequest(
+            id=1,
+            write_kernel_knobs=helper_pb2.WriteKernelKnobs(
+                drop_caches=3 if drop_caches else 0, compact_memory=bool(compact)
+            ),
+        )
+        self.helper_calls.append(("ACTIONS", "write_kernel_knobs"))
+        helper_sim.dispatch(
+            helper_pb2.ACTIONS,
+            request.SerializeToString(),
+            profiles.profile_for(self.address),
+            helper_sim.node_for(self.address),
+        )
+
+    def emit_host_event(self, kind: str, **fields: Any) -> int:
+        """Put an event into this simulated agent's ring, as a source would.
+
+        Returns the ``seq`` it was stamped with. ``fields`` are the
+        ``HostEvent`` fields (``source``, ``severity``, ``pid``, ``comm``,
+        ``container_id``, ``detail``, ``time_unix_ms``).
+        """
+        from spark_pulse.agent import helper_pb2
+
+        self._seed_host_ring()
+        detail = fields.pop("detail", None) or {}
+        event = helper_pb2.HostEvent(
+            kind=kind,
+            source=fields.pop("source", "helper"),
+            time_unix_ms=fields.pop("time_unix_ms", int(time.time() * 1000)),
+            **fields,
+        )
+        for key, value in detail.items():
+            event.detail[str(key)] = str(value)
+        self.host_ring_last_seq += 1
+        self.host_ring.append((self.host_ring_last_seq, event))
+        if len(self.host_ring) > self.host_ring_capacity:
+            self.host_ring.pop(0)
+        return self.host_ring_last_seq
+
+    def restart_host_ring(self) -> None:
+        """An agent restart: a new epoch, seqs from 1, nothing kept."""
+        self.host_ring = []
+        self.host_ring_last_seq = 0
+        self.host_ring_epoch += 1
+        self.host_ring_seeded = True
+
+    def _seed_host_ring(self) -> None:
+        from spark_pulse.mock import profiles
+
+        if self.host_ring_seeded:
+            return
+        self.host_ring_seeded = True
+        for event in profiles.profile_for(self.address).host_events:
+            self.emit_host_event(**dict(event))
+
+    def get_host_events(
+        self, after_seq: int = 0, max_events: int = 0, boot_epoch: int = 0
+    ) -> Any:
+        """The ring's answer, with the real agent's cursor and gap rules."""
+        from spark_pulse.agent import agent_pb2 as pb
+
+        self._seed_host_ring()
+        if boot_epoch and boot_epoch != self.host_ring_epoch:
+            after_seq = 0
+        page = min(max_events or 200, 1000)
+        oldest = self.host_ring[0][0] if self.host_ring else None
+        gap = oldest is not None and oldest > after_seq + 1
+        picked = [(seq, event) for seq, event in self.host_ring if seq > after_seq]
+        picked = picked[:page]
+        answer = pb.HostEvents(
+            next_seq=(
+                picked[-1][0] if picked else min(after_seq, self.host_ring_last_seq)
+            ),
+            boot_epoch=self.host_ring_epoch,
+            gap=gap or self.host_ring_gap,
+        )
+        self.host_ring_gap = False
+        for seq, event in picked:
+            answer.events.add(seq=seq, event=event)
+        return answer
 
     def scan_cache(self, paths: Any) -> Any:
         """Measure this simulated node's caches, from its own table.

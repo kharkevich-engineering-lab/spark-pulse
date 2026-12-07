@@ -2612,8 +2612,9 @@ class TestMemoryBeforeLaunch:
             compacted=False, detail="drop_caches: sudo rule missing; reinstall"
         )
         message, meta = compaction.describe("spark-02", result)
-        assert "sudoers rule is missing" in message
-        assert "reinstall the agent" in message
+        # Neither path is there: the remedy is the helper, found by the doctor.
+        assert "privileged helper" in message
+        assert "doctor" in message
         assert meta["compacted"] is False
 
     def test_lazy_nccl_is_set_on_every_rank_of_a_multi_node_run(self, native):

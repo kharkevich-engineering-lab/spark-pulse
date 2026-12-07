@@ -466,6 +466,31 @@ async def test_the_control_plane_can_ask_it_to_describe_itself(
         await agent.stop()
 
 
+async def test_the_ring_of_host_events_has_one_epoch_and_an_empty_cursor(
+    rust_agent, agent_server, tmp_path
+):
+    """`GetHostEvents` reaches the real agent's ring (#254).
+
+    On a machine with no helper the ring is empty, which is an answer and not
+    a silence: it carries the epoch the control plane's cursor is taken under,
+    and asking again under that epoch names the same ring and moves nothing.
+    """
+    from spark_pulse.agent.operations import NodeOperations
+
+    agent = await start_agent(rust_agent, agent_server, tmp_path)
+    try:
+        ops = NodeOperations(agent_server.hub, agent.node_id, timeout=20)
+        first = await ops.get_host_events()
+        assert first.boot_epoch > 0
+        assert list(first.events) == [] and first.next_seq == 0 and not first.gap
+
+        second = await ops.get_host_events(0, 10, first.boot_epoch)
+        assert second.boot_epoch == first.boot_epoch
+        assert list(second.events) == [] and not second.gap
+    finally:
+        await agent.stop()
+
+
 async def test_a_failed_operation_is_definite_and_not_a_silence(
     rust_agent, agent_server, tmp_path, daemon
 ):

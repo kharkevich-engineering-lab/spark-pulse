@@ -1,0 +1,434 @@
+"""Node events: the durable timeline of what a node's host reported (#254).
+
+The agent's ring stamps one ``seq`` and one ``boot_epoch`` on every event; the
+control plane holds one cursor per node and stores each event once. These
+tests drive that over the simulated agent's own ring (``emit_host_event``),
+which follows the real one's cursor, epoch and gap rules.
+"""
+
+from __future__ import annotations
+
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from spark_pulse import tools
+from spark_pulse.agent import agent_pb2 as pb
+from spark_pulse.agent import helper_pb2
+from spark_pulse.app import create_app
+from spark_pulse.mock import docker as mock_docker
+from spark_pulse.mock import node_service as mock_node_service
+from spark_pulse.mock import profiles
+from spark_pulse.mock.docker import MockDockerService
+from spark_pulse.tools import node_events
+
+
+#: Events are stamped near now, because anything older than the retention
+#: window is not kept.
+BASE_MS = int(time.time() * 1000)
+
+
+@pytest.fixture(autouse=True)
+def _fresh():
+    mock_node_service.reset()
+    # The control node's simulated service is shared by the whole process.
+    mock_docker._get_service().restart_host_ring()
+    node_events.stop_sampler()
+    node_events._last_sweep = 0.0
+    yield
+    node_events.stop_sampler()
+
+
+def _service(address: str = "10.0.0.5") -> MockDockerService:
+    service = MockDockerService()
+    service.address = address
+    return service
+
+
+def _answer(events, next_seq, epoch=7, gap=False) -> pb.HostEvents:
+    answer = pb.HostEvents(next_seq=next_seq, boot_epoch=epoch, gap=gap)
+    for seq, kind in events:
+        stamped = answer.events.add(seq=seq)
+        stamped.event.CopyFrom(
+            helper_pb2.HostEvent(
+                kind=kind,
+                source="helper",
+                time_unix_ms=BASE_MS + seq,
+                pid=100 + seq,
+                comm="python3",
+            )
+        )
+    return answer
+
+
+def _kinds(node_id: str) -> list[str]:
+    return [e["kind"] for e in node_events.history(node_id)["events"]]
+
+
+# ── The store ────────────────────────────────────────────────────────────────
+
+
+def test_an_answer_is_stored_once_and_moves_the_cursor():
+    node_events.record("n1", _answer([(1, "gpu.xid"), (2, "mem.oom_kill")], 2))
+    assert node_events.cursor_of("n1") == (7, 2)
+    shown = node_events.history("n1")
+    assert [e["kind"] for e in shown["events"]] == ["mem.oom_kill", "gpu.xid"]
+    assert shown["total"] == 2
+    first = shown["events"][1]
+    assert first["pid"] == 101 and first["comm"] == "python3"
+    assert first["source"] == "helper" and first["gap"] is False
+
+
+def test_an_answer_seen_twice_does_not_duplicate():
+    answer = _answer([(1, "gpu.xid"), (2, "gpu.xid")], 2)
+    assert node_events.record("n1", answer) == 2
+    assert node_events.record("n1", answer) == 0
+    assert node_events.history("n1")["total"] == 2
+
+
+def test_a_new_epoch_starts_over_without_dropping_or_repeating():
+    node_events.record("n1", _answer([(1, "a"), (2, "b")], 2, epoch=7))
+    # The agent restarted: its ring is epoch 8 and its seqs are 1 again.
+    node_events.record("n1", _answer([(1, "c")], 1, epoch=8))
+    assert node_events.cursor_of("n1") == (8, 1)
+    assert _kinds("n1") == ["c", "b", "a"]
+    # ... and the same answer again is still stored once.
+    node_events.record("n1", _answer([(1, "c")], 1, epoch=8))
+    assert node_events.history("n1")["total"] == 3
+
+
+def test_a_gap_is_a_row_and_is_not_hidden():
+    node_events.record("n1", _answer([(5, "gpu.xid")], 5, gap=True))
+    shown = node_events.history("n1")["events"]
+    assert [e["gap"] for e in shown] == [False, True]
+    assert shown[1]["kind"] == node_events.GAP_KIND
+    # A filtered read is about one kind and leaves the marker out.
+    assert [e["kind"] for e in node_events.history("n1", kind="gpu.xid")["events"]] == [
+        "gpu.xid"
+    ]
+
+
+def test_container_events_carry_the_run_they_belong_to():
+    answer = _answer([(1, "mem.oom_kill")], 1)
+    answer.events[0].event.container_id = "abcdef123456789"
+    node_events.record("n1", answer, {"abcdef123456": "run-9"})
+    assert node_events.history("n1")["events"][0]["run_id"] == "run-9"
+
+
+def test_each_node_has_its_own_cursor_and_timeline():
+    node_events.record("n1", _answer([(1, "a")], 1))
+    node_events.record("n2", _answer([(1, "b")], 1))
+    assert _kinds("n1") == ["a"] and _kinds("n2") == ["b"]
+
+
+def test_retention_holds_at_the_cap_per_node(monkeypatch):
+    monkeypatch.setattr(node_events, "MAX_PER_NODE", 5)
+    node_events.record("n1", _answer([(i, f"k{i}") for i in range(1, 9)], 8))
+    shown = node_events.history("n1")
+    assert shown["total"] == 5
+    assert [e["kind"] for e in shown["events"]] == ["k8", "k7", "k6", "k5", "k4"]
+    node_events.record("n2", _answer([(1, "x")], 1))
+    assert node_events.history("n2")["total"] == 1, "another node is untouched"
+
+
+def test_the_real_cap_is_a_thousand_rows():
+    assert node_events.MAX_PER_NODE == 1000
+    node_events.record("n1", _answer([(i, "k") for i in range(1, 1011)], 1010))
+    assert node_events.history("n1", limit=1000)["total"] == 1000
+
+
+def test_retention_drops_rows_older_than_thirty_days(monkeypatch):
+    now = BASE_MS / 1000
+    monkeypatch.setattr(node_events, "_now", lambda: now)
+    node_events.record("n1", _answer([(1, "old")], 1))
+    later = now + (node_events.RETENTION_DAYS * 86400) + 10
+    assert node_events.sweep(later) == 1
+    assert node_events.history("n1")["total"] == 0
+    # The cursor outlives its rows, so a quiet month does not replay a ring.
+    assert node_events.cursor_of("n1") == (7, 1)
+
+
+def test_an_event_older_than_retention_is_not_stored(monkeypatch):
+    monkeypatch.setattr(node_events, "_now", lambda: BASE_MS / 1000 + 40 * 86400)
+    node_events.record("n1", _answer([(1, "ancient")], 1))
+    assert node_events.history("n1")["total"] == 0
+    assert node_events.cursor_of("n1") == (7, 1)
+
+
+def test_the_age_sweep_runs_at_most_every_interval(monkeypatch):
+    calls = []
+    monkeypatch.setattr(node_events, "sweep", lambda now=None: calls.append(now) or 0)
+    node_events.sweep_if_due(1000.0)
+    node_events.sweep_if_due(1001.0)
+    node_events.sweep_if_due(1000.0 + node_events.AGE_SWEEP_INTERVAL + 1)
+    assert len(calls) == 2
+
+
+def test_a_failed_write_is_swallowed_and_moves_nothing(monkeypatch):
+    node_events.record("n1", _answer([(1, "a")], 1))
+
+    def broken(*_a, **_k):
+        raise RuntimeError("database is locked")
+
+    real = node_events.session_scope
+    monkeypatch.setattr(node_events, "session_scope", broken)
+    assert node_events.record("n1", _answer([(2, "b")], 2)) == -1
+    monkeypatch.setattr(node_events, "session_scope", real)
+    assert node_events.cursor_of("n1") == (7, 1)
+    # The next poll asks for seq 2 again and gets it.
+    node_events.record("n1", _answer([(2, "b")], 2))
+    assert _kinds("n1") == ["b", "a"]
+
+
+def test_history_pages_backwards_with_before():
+    node_events.record("n1", _answer([(i, f"k{i}") for i in range(1, 6)], 5))
+    newest = node_events.history("n1", limit=2)["events"]
+    assert [e["kind"] for e in newest] == ["k5", "k4"]
+    older = node_events.history("n1", limit=2, before=newest[-1]["timestamp"])
+    assert [e["kind"] for e in older["events"]] == ["k3", "k2"]
+    # A cursor that is not an instant is ignored, not an error.
+    assert len(node_events.history("n1", limit=2, before="junk")["events"]) == 2
+
+
+def test_forgetting_a_node_takes_its_timeline_and_cursor():
+    node_events.record("n1", _answer([(1, "a")], 1))
+    node_events.forget("n1")
+    assert node_events.history("n1")["total"] == 0
+    assert node_events.cursor_of("n1") == (0, 0)
+
+
+def test_the_table_is_part_of_the_portable_schema():
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.schema import CreateTable
+
+    from spark_pulse import db
+
+    for name in ("node_events", "node_event_cursors"):
+        statement = str(
+            CreateTable(db.Base.metadata.tables[name]).compile(
+                dialect=postgresql.dialect()
+            )
+        )
+        assert "AUTOINCREMENT" not in statement.upper()
+        assert "BIGINT" in statement.upper()
+
+
+# ── The poller, against the simulated agent's ring ───────────────────────────
+
+
+def _poll(sampler, service, node_id="n1"):
+    return sampler.poll_node(node_id, object(), lambda _node: service)
+
+
+def test_an_event_put_in_the_agents_ring_appears_within_one_poll():
+    service, sampler = _service(), node_events.EventSampler()
+    service.emit_host_event("gpu.xid", pid=42, comm="VLLM::Engine", severity=3)
+    assert _poll(sampler, service) == 1
+    event = node_events.history("n1")["events"][0]
+    assert (event["kind"], event["pid"], event["comm"]) == (
+        "gpu.xid",
+        42,
+        "VLLM::Engine",
+    )
+    assert sampler.status("n1")["reachable"] is True
+
+
+def test_polling_twice_does_not_duplicate():
+    service, sampler = _service(), node_events.EventSampler()
+    service.emit_host_event("a")
+    service.emit_host_event("b")
+    assert _poll(sampler, service) == 2
+    assert _poll(sampler, service) == 0
+    service.emit_host_event("c")
+    assert _poll(sampler, service) == 1
+    assert _kinds("n1") == ["c", "b", "a"]
+
+
+def test_the_cursor_survives_a_control_plane_restart():
+    service = _service()
+    service.emit_host_event("a")
+    _poll(node_events.EventSampler(), service)
+    service.emit_host_event("b")
+    # A new sampler is a new process: nothing in memory, the cursor in the table.
+    assert _poll(node_events.EventSampler(), service) == 1
+    assert _kinds("n1") == ["b", "a"]
+
+
+def test_an_agent_restart_neither_drops_nor_repeats():
+    service, sampler = _service(), node_events.EventSampler()
+    service.emit_host_event("a")
+    service.emit_host_event("b")
+    _poll(sampler, service)
+    service.restart_host_ring()
+    service.emit_host_event("c")
+    assert _poll(sampler, service) == 1
+    assert _kinds("n1") == ["c", "b", "a"]
+    assert _poll(sampler, service) == 0
+
+
+def test_a_ring_that_overflowed_between_polls_stores_a_gap(monkeypatch):
+    service, sampler = _service(), node_events.EventSampler()
+    service.host_ring_capacity = 3
+    service.emit_host_event("a")
+    _poll(sampler, service)
+    for kind in ("b", "c", "d", "e", "f"):
+        service.emit_host_event(kind)
+    _poll(sampler, service)
+    shown = node_events.history("n1")["events"]
+    assert shown[0]["kind"] == "f"
+    assert any(e["gap"] for e in shown)
+    assert not any(e["gap"] for e in node_events.history("n1", kind="a")["events"])
+
+
+def test_a_node_that_cannot_be_asked_stores_nothing_and_says_so():
+    class Silent:
+        def get_host_events(self, *_a):
+            raise TimeoutError("no agent connected")
+
+    sampler = node_events.EventSampler()
+    assert sampler.poll_node("n1", object(), lambda _n: Silent()) == 0
+    assert node_events.history("n1")["total"] == 0
+    status = sampler.status("n1")
+    assert status["reachable"] is False and status["reason"] == "unreachable"
+    assert "no agent connected" in status["detail"]
+
+
+def test_an_agent_too_old_for_the_op_is_not_asked_again_at_once(monkeypatch):
+    class Old:
+        asked = 0
+
+        def get_host_events(self, *_a):
+            Old.asked += 1
+            raise RuntimeError("command carries no op")
+
+    sampler = node_events.EventSampler()
+    sampler.poll_node("n1", object(), lambda _n: Old())
+    assert sampler.status("n1")["reason"] == "agent_old"
+    assert sampler._backoff["n1"] > node_events._now()
+
+
+def test_a_node_not_yet_polled_is_unknown_not_empty():
+    status = node_events.EventSampler().status("n1")
+    assert status["reachable"] is None and status["reason"] == "no_poll"
+
+
+def test_a_write_that_fails_leaves_the_cursor_to_ask_again(monkeypatch):
+    service, sampler = _service(), node_events.EventSampler()
+    service.emit_host_event("a")
+    real = node_events.session_scope
+
+    def broken(*_a, **_k):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(node_events, "session_scope", broken)
+    assert _poll(sampler, service) == 0
+    monkeypatch.setattr(node_events, "session_scope", real)
+    assert _poll(sampler, service) == 1
+    assert _kinds("n1") == ["a"]
+
+
+def test_a_full_page_is_followed_by_the_next(monkeypatch):
+    monkeypatch.setattr(node_events, "PAGE", 2)
+    service, sampler = _service(), node_events.EventSampler()
+    for kind in "abcde":
+        service.emit_host_event(kind)
+    assert _poll(sampler, service) == 5
+    assert _kinds("n1") == ["e", "d", "c", "b", "a"]
+
+
+def test_a_container_event_is_attributed_to_its_run():
+    class Container:
+        def __init__(self):
+            self.id = "abcdef123456ffff"
+            self.name = "vllm"
+            self.labels = {"spark-pulse.deployment": "run-9"}
+
+    service, sampler = _service(), node_events.EventSampler()
+    service.list_managed_containers = lambda: [Container()]
+    service.emit_host_event("mem.oom_kill", container_id="abcdef123456ffff")
+    _poll(sampler, service)
+    assert node_events.history("n1")["events"][0]["run_id"] == "run-9"
+
+
+def test_the_gate_is_open_until_the_leader_lease_exists():
+    assert node_events.leader_gate() is True
+
+
+def test_the_sweep_polls_every_registered_node_through_the_switch():
+    sampler = node_events.EventSampler()
+    records = tools.node_stats._registry_nodes()
+    assert records
+    resolve = tools.node_service.NodeServices()
+    service = resolve(tools.node_stats._node_for(records[0]))
+    service.emit_host_event("gpu.xid")
+    sampler.poll_once()
+    assert node_events.history(records[0].id)["total"] == 1
+
+
+def test_the_profile_feeds_the_ring():
+    profiles.use(
+        "10.9.9.9",
+        profiles.replace(
+            profiles.SPARK,
+            host_events=({"kind": "gpu.xid", "pid": 7}, {"kind": "mem.oom_kill"}),
+        ),
+    )
+    try:
+        answer = _service("10.9.9.9").get_host_events()
+    finally:
+        profiles.reset()
+    assert [e.event.kind for e in answer.events] == ["gpu.xid", "mem.oom_kill"]
+    assert answer.events[0].event.pid == 7
+
+
+# ── The route ────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setattr(node_events, "start_sampler", lambda: None)
+    with TestClient(create_app()) as client:
+        yield client
+
+
+def test_the_route_answers_events_and_reachability(client):
+    node = client.get("/api/nodes").json()[0]
+    service = tools.node_service.NodeServices()(
+        tools.node_stats._node_for(tools.node_registry.get_node(node["id"]))
+    )
+    service.emit_host_event("mem.oom_kill", pid=9, comm="python3")
+    node_events.get_sampler().poll_once()
+    shown = client.get(f"/api/nodes/{node['id']}/events").json()
+    assert shown["reachable"] is True
+    assert shown["total"] == 1 and shown["events"][0]["kind"] == "mem.oom_kill"
+    assert {"id", "seq", "boot_epoch", "kind", "timestamp", "gap"} <= set(
+        shown["events"][0]
+    )
+
+
+def test_the_route_filters_and_limits(client):
+    node = client.get("/api/nodes").json()[0]
+    node_events.record(node["id"], _answer([(1, "gpu.xid"), (2, "mem.oom_kill")], 2))
+    only = client.get(f"/api/nodes/{node['id']}/events?kind=gpu.xid").json()
+    assert [e["kind"] for e in only["events"]] == ["gpu.xid"]
+    one = client.get(f"/api/nodes/{node['id']}/events?limit=1").json()
+    assert len(one["events"]) == 1 and one["total"] == 2
+
+
+def test_the_route_says_not_reachable_rather_than_no_events(client):
+    node = client.get("/api/nodes").json()[0]
+
+    class Silent:
+        def get_host_events(self, *_a):
+            raise TimeoutError("unreachable")
+
+    node_events.get_sampler().poll_node(node["id"], object(), lambda _n: Silent())
+    shown = client.get(f"/api/nodes/{node['id']}/events").json()
+    assert shown["events"] == [] and shown["reachable"] is False
+
+
+def test_the_route_404s_an_unknown_node_and_refuses_a_huge_limit(client):
+    assert client.get("/api/nodes/nope/events").status_code == 404
+    node = client.get("/api/nodes").json()[0]
+    assert client.get(f"/api/nodes/{node['id']}/events?limit=99999").status_code == 422

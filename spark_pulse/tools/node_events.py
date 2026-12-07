@@ -1,0 +1,620 @@
+"""Node events: a durable timeline of what the host reported (#254).
+
+Counters (:mod:`host_signals`) say that something happened; an incident needs
+to know what, when and to which process. One pipe carries GPU Xid errors, OOM
+kills, reclaim stalls and RDMA registration failures, with a container where
+one exists, and this module is its control-plane end: the cursor, the store,
+the sampler and the read.
+
+The agent is the other half. Its ring (``agent/src/executor/host_events.rs``)
+stamps **one ``seq`` and one ``boot_epoch`` on every event, whatever its
+source**, so this side holds one cursor per node and neither a helper restart
+nor a sensor restart can move it. The protocol is request/response, so the
+control plane polls with that cursor.
+
+Load-bearing rules:
+
+* **Stored once.** Rows are unique on ``(node_id, boot_epoch, seq)``. The
+  cursor is written in the same transaction as the rows it covers, so polling
+  twice, or a restart between a poll and the next, repeats nothing and drops
+  nothing. A write that fails advances nothing: the next poll asks for the same
+  events again.
+* **An epoch change is not an error.** The cursor names the epoch it was taken
+  under; the agent answers a cursor from another epoch from its oldest event,
+  so an agent restart neither drops nor repeats what its new ring holds.
+* **A gap is a row.** When the ring dropped events this side never read (or a
+  source said it dropped some) a ``gap`` row sits in the timeline where they
+  were lost; the page says events were missed rather than hiding it.
+* **Unreachable is not empty.** A node that cannot be asked stores nothing,
+  and the read says ``reachable: false`` with the reason, so the page can say
+  "not reachable" instead of "no events".
+* **Recording never fails the poll,** and retention is the deployment event
+  log's: at most :data:`MAX_PER_NODE` rows per node, nothing older than
+  :data:`RETENTION_DAYS`, both applied on write.
+
+Doctor history (#272) is a separate table; the node page merges the two lists
+when it wants one timeline.
+
+Real-only, like :mod:`event_log`: a table and a thread that reaches every node
+through the agent switch, the same code in both modes.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, wait
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy import (
+    BigInteger,
+    Float,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    delete,
+    func,
+    select,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from spark_pulse import tools
+from spark_pulse.db import Base, session_scope
+from spark_pulse.tools import event_log, host_signals
+
+logger = logging.getLogger(__name__)
+
+#: Rows kept per node, oldest dropped first.
+MAX_PER_NODE = 1000
+
+#: How long a row is kept, whatever the count.
+RETENTION_DAYS = 30
+
+#: Sweep cadence, per process (the deployment log's reasoning applies).
+AGE_SWEEP_INTERVAL = 300.0
+
+DEFAULT_LIMIT = 200
+MAX_LIMIT = 1000
+
+#: The cadence of host signals (#253): the same loop interval.
+POLL_INTERVAL_SECONDS = host_signals.SAMPLE_INTERVAL_SECONDS
+
+#: Pages one poll drains, so a flood cannot hold a tick for ever.
+MAX_PAGES = 5
+PAGE = 200
+
+#: An agent that does not know the op is asked again once a minute.
+OLD_AGENT_BACKOFF_SECONDS = 60.0
+
+#: The kind of the row that says events were missed.
+GAP_KIND = "gap"
+
+REASON_UNREACHABLE = "unreachable"
+REASON_AGENT_OLD = "agent_old"
+REASON_NO_POLL = "no_poll"
+
+_sweep_lock = threading.Lock()
+_last_sweep = 0.0
+
+
+def _now() -> float:
+    """The clock, as a module hook so a test moves it without touching ``time``."""
+    return time.time()
+
+
+class NodeEventRow(Base):
+    """One event the node reported, or a marker that some were missed.
+
+    ``id`` is the arrival order, which is the timeline: two events in the same
+    millisecond have no ties. ``(node_id, boot_epoch, seq)`` is unique for a
+    real event; a gap marker has no ``seq`` (``NULL``s do not collide).
+    """
+
+    __tablename__ = "node_events"
+    __table_args__ = (
+        UniqueConstraint("node_id", "boot_epoch", "seq", name="uq_node_events_key"),
+        Index("ix_node_events_node_id_id", "node_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    node_id: Mapped[str] = mapped_column(String(128), index=True)
+    boot_epoch: Mapped[int] = mapped_column(BigInteger, default=0)
+    seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    #: ``gpu.xid`` and the like: a short stable string, never a sentence.
+    kind: Mapped[str] = mapped_column(String(64), default="", index=True)
+    #: A label (``sensor`` or ``helper``); never part of a key.
+    source: Mapped[str] = mapped_column(String(32), default="")
+    severity: Mapped[int] = mapped_column(Integer, default=0)
+    pid: Mapped[int] = mapped_column(Integer, default=0)
+    comm: Mapped[str] = mapped_column(String(64), default="")
+    container_id: Mapped[str] = mapped_column(String(128), default="")
+    #: The run that container belongs to, when this control plane started it.
+    run_id: Mapped[str] = mapped_column(String(128), default="")
+    cgroup_id: Mapped[int] = mapped_column(BigInteger, default=0)
+    #: ``HostEvent.detail`` as JSON.
+    detail: Mapped[str] = mapped_column(Text, default="{}")
+    #: The event's own time, epoch milliseconds (what the page renders).
+    time_unix_ms: Mapped[int] = mapped_column(BigInteger, default=0)
+    #: When this control plane stored it, epoch seconds (what retention reads).
+    recorded_at: Mapped[float] = mapped_column(Float, default=0.0, index=True)
+
+
+class NodeEventCursor(Base):
+    """Where each node's ring was last read to."""
+
+    __tablename__ = "node_event_cursors"
+
+    node_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    boot_epoch: Mapped[int] = mapped_column(BigInteger, default=0)
+    seq: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
+def cursor_of(node_id: str) -> tuple[int, int]:
+    """``(boot_epoch, seq)`` this node was last read to; ``(0, 0)`` for none."""
+    try:
+        with session_scope() as db:
+            row = db.get(NodeEventCursor, node_id)
+            return (int(row.boot_epoch), int(row.seq)) if row else (0, 0)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("could not read the event cursor of %s: %s", node_id, exc)
+        return (0, 0)
+
+
+def _row_of(node_id: str, stamped: Any, run_id: str, now: float) -> NodeEventRow:
+    event = stamped.event
+    return NodeEventRow(
+        node_id=node_id,
+        seq=int(stamped.seq),
+        kind=event.kind[:64],
+        source=event.source[:32],
+        severity=int(event.severity),
+        pid=int(event.pid),
+        comm=event.comm[:64],
+        container_id=event.container_id[:128],
+        run_id=run_id,
+        cgroup_id=int(event.cgroup_id),
+        detail=json.dumps(dict(event.detail), sort_keys=True),
+        time_unix_ms=int(event.time_unix_ms),
+        recorded_at=now,
+    )
+
+
+def record(node_id: str, answer: Any, owners: dict[str, str] | None = None) -> int:
+    """Store one ``HostEvents`` answer and move the cursor. Returns the number
+    of rows written, or ``-1`` when the write failed (and nothing moved).
+
+    Never raises: a timeline that cannot be written must not become a poll that
+    cannot be made. ``owners`` maps a container id (any prefix length up to 12)
+    to the run that container belongs to.
+    """
+    owners = owners or {}
+    now = _now()
+    try:
+        with session_scope() as db:
+            cursor = db.get(NodeEventCursor, node_id)
+            held_epoch = int(cursor.boot_epoch) if cursor else 0
+            held_seq = int(cursor.seq) if cursor else 0
+            written = 0
+            # An answer from another epoch is a new ring: its seqs start over.
+            same_epoch = held_epoch == int(answer.boot_epoch)
+            if answer.gap:
+                db.add(
+                    NodeEventRow(
+                        node_id=node_id,
+                        boot_epoch=int(answer.boot_epoch),
+                        seq=None,
+                        kind=GAP_KIND,
+                        source="agent",
+                        time_unix_ms=int(now * 1000),
+                        recorded_at=now,
+                    )
+                )
+                written += 1
+            cutoff_ms = int((now - RETENTION_DAYS * 86400) * 1000)
+            for stamped in answer.events:
+                if same_epoch and stamped.seq <= held_seq:
+                    continue  # already stored
+                if (
+                    stamped.event.time_unix_ms
+                    and stamped.event.time_unix_ms < cutoff_ms
+                ):
+                    continue  # older than anything kept
+                row = _row_of(
+                    node_id,
+                    stamped,
+                    owners.get(stamped.event.container_id[:12], ""),
+                    now,
+                )
+                row.boot_epoch = int(answer.boot_epoch)
+                db.add(row)
+                written += 1
+            if cursor is None:
+                cursor = NodeEventCursor(node_id=node_id)
+                db.add(cursor)
+            cursor.boot_epoch = int(answer.boot_epoch)
+            cursor.seq = int(answer.next_seq)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("could not record node events for %s: %s", node_id, exc)
+        return -1
+
+    try:
+        trim(node_id)
+        sweep_if_due()
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("could not apply node event retention for %s: %s", node_id, exc)
+    return written
+
+
+def trim(node_id: str) -> int:
+    """Drop this node's oldest rows beyond :data:`MAX_PER_NODE`."""
+    with session_scope() as db:
+        held = (
+            db.execute(
+                select(func.count())
+                .select_from(NodeEventRow)
+                .where(NodeEventRow.node_id == node_id)
+            ).scalar()
+            or 0
+        )
+        excess = held - MAX_PER_NODE
+        if excess <= 0:
+            return 0
+        doomed = (
+            db.execute(
+                select(NodeEventRow.id)
+                .where(NodeEventRow.node_id == node_id)
+                .order_by(NodeEventRow.id.asc())
+                .limit(excess)
+            )
+            .scalars()
+            .all()
+        )
+        db.execute(delete(NodeEventRow).where(NodeEventRow.id.in_(doomed)))
+        return len(doomed)
+
+
+def sweep(now: float | None = None) -> int:
+    """Drop every row older than :data:`RETENTION_DAYS`."""
+    cutoff = (_now() if now is None else now) - RETENTION_DAYS * 86400
+    with session_scope() as db:
+        doomed = (
+            db.execute(select(NodeEventRow.id).where(NodeEventRow.recorded_at < cutoff))
+            .scalars()
+            .all()
+        )
+        if not doomed:
+            return 0
+        db.execute(delete(NodeEventRow).where(NodeEventRow.id.in_(doomed)))
+        return len(doomed)
+
+
+def sweep_if_due(now: float | None = None) -> int:
+    global _last_sweep
+    moment = _now() if now is None else now
+    with _sweep_lock:
+        if _last_sweep and moment - _last_sweep < AGE_SWEEP_INTERVAL:
+            return 0
+        _last_sweep = moment
+    return sweep(moment)
+
+
+def forget(node_id: str) -> int:
+    """Drop a node's timeline and cursor, for when the node itself is removed."""
+    with session_scope() as db:
+        result = db.execute(delete(NodeEventRow).where(NodeEventRow.node_id == node_id))
+        db.execute(delete(NodeEventCursor).where(NodeEventCursor.node_id == node_id))
+        return int(result.rowcount or 0)
+
+
+def frame_of(row: NodeEventRow) -> dict[str, Any]:
+    try:
+        detail = json.loads(row.detail or "{}")
+    except ValueError:
+        detail = {}
+    return {
+        "id": row.id,
+        "node_id": row.node_id,
+        "boot_epoch": row.boot_epoch,
+        "seq": row.seq,
+        "kind": row.kind,
+        "source": row.source,
+        "severity": row.severity,
+        "pid": row.pid,
+        "comm": row.comm,
+        "container_id": row.container_id,
+        "run_id": row.run_id,
+        "detail": detail if isinstance(detail, dict) else {},
+        "time_unix_ms": row.time_unix_ms,
+        "timestamp": datetime.fromtimestamp(
+            row.time_unix_ms / 1000, tz=timezone.utc
+        ).isoformat(),
+        "gap": row.kind == GAP_KIND,
+    }
+
+
+def history(
+    node_id: str,
+    limit: int = DEFAULT_LIMIT,
+    before: str | None = None,
+    kind: str | None = None,
+) -> dict[str, Any]:
+    """One node's stored events, newest first, with how many are held.
+
+    ``before`` is an ISO-8601 instant (events strictly older come back, which
+    is how the page walks back; one that is not an instant is ignored, as in
+    the deployment log). ``kind`` narrows to one kind. Gap markers are always
+    included in an unfiltered read and left out of a filtered one.
+    """
+    capped = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
+    cutoff = event_log._parse(before) if before else None
+    with session_scope() as db:
+        base = select(NodeEventRow).where(NodeEventRow.node_id == node_id)
+        counted = (
+            select(func.count())
+            .select_from(NodeEventRow)
+            .where(NodeEventRow.node_id == node_id)
+        )
+        if kind:
+            base = base.where(NodeEventRow.kind == kind)
+            counted = counted.where(NodeEventRow.kind == kind)
+        if cutoff is not None:
+            base = base.where(NodeEventRow.time_unix_ms < int(cutoff * 1000))
+        total = db.execute(counted).scalar() or 0
+        rows = (
+            db.execute(base.order_by(NodeEventRow.id.desc()).limit(capped))
+            .scalars()
+            .all()
+        )
+        return {
+            "node_id": node_id,
+            "events": [frame_of(r) for r in rows],
+            "total": int(total),
+            "limit": capped,
+        }
+
+
+# ── The poller ───────────────────────────────────────────────────────────────
+
+
+def leader_gate() -> bool:
+    """Whether this process should poll nodes now.
+
+    The seam for the leader lease (#284): under HA only the leader runs the
+    loop. Until that merges every replica is the only one, so this is always
+    true. When ``leadership.register_loop`` exists, the sampler registers with
+    it instead of starting its own thread and this function goes.
+    """
+    return True
+
+
+class EventSampler:
+    """One thread polling every registered node's event ring on a timer."""
+
+    def __init__(self, interval: float = POLL_INTERVAL_SECONDS) -> None:
+        self._interval = interval
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._pool: ThreadPoolExecutor | None = None
+        self._pool_size = 0
+        self._inflight: set[str] = set()
+        self._backoff: dict[str, float] = {}
+        #: node id -> ``None`` (answered) or ``(reason, detail)``.
+        self._status: dict[str, tuple[str, str] | None] = {}
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self) -> None:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop.clear()
+            self._thread = threading.Thread(
+                target=self._loop, name="node-events", daemon=True
+            )
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        with self._lock:
+            thread, self._thread = self._thread, None
+        if thread is not None:
+            thread.join(timeout=5)
+        with self._lock:
+            pool, self._pool = self._pool, None
+            self._pool_size = 0
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            began = time.monotonic()
+            try:
+                if leader_gate():
+                    self.poll_once()
+            except Exception as exc:  # noqa: BLE001 — one bad sweep is not the last
+                logger.warning("Node events sweep failed: %s", exc)
+            self._stop.wait(max(0.0, self._interval - (time.monotonic() - began)))
+
+    def poll_once(self, services: Any | None = None) -> None:
+        """Ask every registered node at once; forget the ones that are gone."""
+        if self._stop.is_set():
+            return
+        records = tools.node_stats._registry_nodes()
+        resolve = tools.node_stats._services(services)
+        keep: set[str] = set()
+        started: list[Any] = []
+        now = _now()
+        pool = self._pool_for(len(records))
+        for record in records:
+            try:
+                node_id = str(getattr(record, "id", "") or "")
+                if not node_id:
+                    continue
+                keep.add(node_id)
+                with self._lock:
+                    if node_id in self._inflight or self._backoff.get(node_id, 0) > now:
+                        continue
+                    self._inflight.add(node_id)
+                node = tools.node_stats._node_for(record)
+                try:
+                    started.append(pool.submit(self._ask, node_id, node, resolve))
+                except Exception:
+                    with self._lock:
+                        self._inflight.discard(node_id)
+                    raise
+            except Exception as exc:  # noqa: BLE001 — one bad record, not the sweep
+                logger.warning("node events: skipping a node record: %s", exc)
+        wait(started, timeout=host_signals.CALL_TIMEOUT_SECONDS)
+        with self._lock:
+            for gone in [k for k in self._status if k not in keep]:
+                del self._status[gone]
+            for gone in [k for k in self._backoff if k not in keep]:
+                del self._backoff[gone]
+
+    def _pool_for(self, nodes: int) -> ThreadPoolExecutor:
+        wanted = max(1, min(host_signals.MAX_PARALLEL_NODES, nodes))
+        with self._lock:
+            if self._pool is None or wanted > self._pool_size:
+                if self._pool is not None:
+                    self._pool.shutdown(wait=False)
+                self._pool = ThreadPoolExecutor(
+                    max_workers=wanted, thread_name_prefix="node-events"
+                )
+                self._pool_size = wanted
+            return self._pool
+
+    def _ask(self, node_id: str, node: Any, resolve: Any) -> None:
+        try:
+            self.poll_node(node_id, node, resolve)
+        except Exception as exc:  # noqa: BLE001 — never lose the thread to one node
+            logger.debug("node events: %s failed: %s", node_id, exc)
+        finally:
+            with self._lock:
+                self._inflight.discard(node_id)
+
+    def poll_node(self, node_id: str, node: Any, resolve: Any) -> int:
+        """Read what the node's ring holds past the stored cursor and store it.
+
+        Returns the rows written. A node that cannot be asked stores nothing
+        and records why; the cursor is not touched.
+        """
+        service = resolve(node)
+        total = 0
+        for _ in range(MAX_PAGES):
+            epoch, seq = cursor_of(node_id)
+            try:
+                answer = service.get_host_events(seq, PAGE, epoch)
+            except Exception as exc:  # noqa: BLE001 — unknown is not empty
+                self._set_status(node_id, _status_of(exc))
+                if "carries no op" in str(exc):
+                    with self._lock:
+                        self._backoff[node_id] = _now() + OLD_AGENT_BACKOFF_SECONDS
+                return total
+            owners = _owners_for(service, answer)
+            written = record(node_id, answer, owners)
+            if written < 0:
+                # Answered, but the store would not take it: nothing moved, so
+                # the same events are asked for again next time.
+                self._set_status(node_id, None)
+                return total
+            total += written
+            self._set_status(node_id, None)
+            with self._lock:
+                self._backoff.pop(node_id, None)
+            if len(answer.events) < PAGE:
+                break
+        return total
+
+    def _set_status(self, node_id: str, status: tuple[str, str] | None) -> None:
+        with self._lock:
+            self._status[node_id] = status
+
+    def status(self, node_id: str) -> dict[str, Any]:
+        """Whether the node's ring has been read, and why not when it has not."""
+        with self._lock:
+            known = node_id in self._status
+            status = self._status.get(node_id)
+        if not known:
+            return {
+                "reachable": None,
+                "reason": REASON_NO_POLL,
+                "detail": "This node's ring has not been read yet.",
+            }
+        if status is None:
+            return {"reachable": True, "reason": None, "detail": None}
+        return {
+            "reachable": status[0] != REASON_UNREACHABLE,
+            "reason": status[0],
+            "detail": status[1] or None,
+        }
+
+
+def _status_of(exc: BaseException) -> tuple[str, str]:
+    text = str(exc)
+    if "carries no op" in text:
+        return (
+            REASON_AGENT_OLD,
+            "This node's agent is too old to report host events; update it.",
+        )
+    return (REASON_UNREACHABLE, text[:200])
+
+
+def _owners_for(service: Any, answer: Any) -> dict[str, str]:
+    """Container id -> run id, asked of the node only when an event names one."""
+    if not any(e.event.container_id for e in answer.events):
+        return {}
+    try:
+        owners = tools.node_stats._owners(service)
+    except Exception as exc:  # noqa: BLE001 — attribution is a nicety
+        logger.debug("node events: could not attribute containers: %s", exc)
+        return {}
+    return {cid: info.get("deployment", "") for cid, info in owners.items()}
+
+
+# ── Module singleton ─────────────────────────────────────────────────────────
+
+_sampler: EventSampler | None = None
+_sampler_lock = threading.Lock()
+
+
+def get_sampler() -> EventSampler:
+    global _sampler
+    with _sampler_lock:
+        if _sampler is None:
+            _sampler = EventSampler()
+        return _sampler
+
+
+def start_sampler() -> EventSampler:
+    sampler = get_sampler()
+    sampler.start()
+    return sampler
+
+
+def stop_sampler() -> None:
+    global _sampler
+    with _sampler_lock:
+        sampler, _sampler = _sampler, None
+    if sampler is not None:
+        sampler.stop()
+
+
+def snapshot(
+    node_id: str,
+    limit: int = DEFAULT_LIMIT,
+    before: str | None = None,
+    kind: str | None = None,
+) -> dict[str, Any]:
+    """What the API says about one node: its stored events and whether it can
+    be asked right now."""
+    answer = history(node_id, limit, before, kind)
+    answer.update(get_sampler().status(node_id))
+    return answer

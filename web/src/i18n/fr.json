@@ -423,6 +423,19 @@
     "unreadable": "L'agent du nœud n'a pas répondu.",
     "volatileCaption": "Lu dans le /proc du nœud et gardé uniquement en mémoire du plan de contrôle. Redémarrer Spark Pulse perd cette fenêtre."
   },
+  "nodeEvents": {
+    "heading": "Événements",
+    "reading": "Lecture des événements du nœud…",
+    "none": "Aucun événement signalé.",
+    "notReachable": "Injoignable",
+    "storedBefore": "Ceux-ci ont été enregistrés avant que le nœud cesse de répondre.",
+    "time": "Heure",
+    "kind": "Type",
+    "where": "Conteneur",
+    "detail": "Détail",
+    "gap": "Des événements ont été manqués ici : l'anneau du nœud s'est rempli avant leur lecture.",
+    "older": "Afficher les plus anciens"
+  },
   "customFiles": {
     "files": "Fichiers",
     "noFiles": "Aucun fichier",

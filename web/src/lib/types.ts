@@ -265,6 +265,41 @@ export interface NodeSignalsWindow {
   series: NodeSignalSample[];
 }
 
+/** One thing a node's host reported, or a marker that some were missed. */
+export interface NodeEvent {
+  id: number;
+  node_id: string;
+  boot_epoch: number;
+  seq: number | null;
+  /** The reporter's short stable identifier: `gpu.xid`, `mem.oom_kill`… */
+  kind: string;
+  source: string;
+  severity: number;
+  pid: number;
+  comm: string;
+  container_id: string;
+  /** The run that container belongs to, when this control plane started it. */
+  run_id: string;
+  detail: Record<string, string>;
+  time_unix_ms: number;
+  timestamp: string;
+  /** Events were missed here. */
+  gap: boolean;
+}
+
+/** A node's stored events. `reachable: false` is a node that could not be
+ *  asked, which is not the same as having nothing to report. */
+export interface NodeEventsWindow {
+  node_id: string;
+  events: NodeEvent[];
+  total: number;
+  limit: number;
+  /** `null` until the control plane has asked once. */
+  reachable: boolean | null;
+  reason: string | null;
+  detail: string | null;
+}
+
 export interface GPUStats {
   index: number;
   gpu: string;

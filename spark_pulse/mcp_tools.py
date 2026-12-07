@@ -1522,6 +1522,37 @@ TOOLS: list[Tool] = [
         read_only=True,
     ),
     Tool(
+        "get_node_events",
+        "Get what a node's host reported",
+        "The durable timeline of what a node's host reported, newest first: "
+        "GPU Xid errors, OOM kills, reclaim stalls, RDMA registration "
+        "failures, each with the process and container where there is one. "
+        "A gap row says events were missed. `reachable: false` means the "
+        "node could not be asked, not that nothing happened",
+        "GET",
+        "/nodes/{node_id}/events",
+        properties={
+            "node_id": NODE_ID,
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000,
+                "description": "Events to return (default 200)",
+            },
+            "before": {
+                "type": "string",
+                "description": "ISO-8601 instant; only events older than it",
+            },
+            "kind": {
+                "type": "string",
+                "description": "Only this kind, e.g. gpu.xid or mem.oom_kill",
+            },
+        },
+        required=("node_id",),
+        query=("limit", "before", "kind"),
+        read_only=True,
+    ),
+    Tool(
         "get_node_helper",
         "Read a node's privileged helper",
         "The state of a node's two helper services, serve and actions, each "

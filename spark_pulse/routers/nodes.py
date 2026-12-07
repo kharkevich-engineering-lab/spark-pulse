@@ -313,6 +313,32 @@ def get_node_signals(
     return tools.host_signals.snapshot(node_id, float(window), since)
 
 
+@router.get("/{node_id}/events")
+def get_node_events(
+    node_id: str,
+    limit: int = Query(200, ge=1, le=1000, description="Events to return"),
+    before: str | None = Query(
+        None, description="ISO-8601 instant: only events strictly older come back"
+    ),
+    kind: str | None = Query(
+        None, description="Only this kind, e.g. gpu.xid or mem.oom_kill"
+    ),
+) -> dict[str, Any]:
+    """What the node's host reported, newest first: Xid, OOM kills, stalls.
+
+    ``{node_id, events, total, limit, reachable, reason, detail}``. Each event
+    is ``{id, seq, boot_epoch, kind, source, severity, pid, comm,
+    container_id, run_id, detail, time_unix_ms, timestamp, gap}``; a ``gap`` row
+    says events were missed there. Stored durably (at most 1000 per node, 30
+    days). ``reachable: false`` means the node's agent could not be asked, which
+    is not the same as having nothing to report.
+    """
+    node = tools.node_registry.get_node(node_id)
+    if node is None:
+        raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    return tools.node_events.snapshot(node_id, limit, before, kind)
+
+
 @router.get("/{node_id}/helper")
 def get_node_helper(node_id: str) -> dict[str, Any]:
     """The node's privileged helper, one reading per unit.
