@@ -63,6 +63,21 @@ def _parse(value: str) -> int:
     except ValueError:
         term = -1
     if term < 0:
+        _log_corrupt(value)
+        raise TermCorrupt(f"meta {TERM_KEY} holds {value!r}")
+    return term
+
+
+#: A corrupt term is logged every time it is hit, but no faster than this.
+CORRUPT_LOG_INTERVAL = 60.0
+_last_corrupt_log = float("-inf")
+
+
+def _log_corrupt(value: str) -> None:
+    global _last_corrupt_log
+    now = time.monotonic()
+    if now - _last_corrupt_log >= CORRUPT_LOG_INTERVAL:
+        _last_corrupt_log = now
         logger.error(
             "meta %s holds %r, which is not a term; repair it (or reset the "
             "nodes' epoch with `spark-pulse-agent --reset-epoch`) before "
@@ -70,8 +85,6 @@ def _parse(value: str) -> int:
             TERM_KEY,
             value,
         )
-        raise TermCorrupt(f"meta {TERM_KEY} holds {value!r}")
-    return term
 
 
 _BUSY = ("locked", "busy", "deadlock", "could not serialize", "lock timeout")

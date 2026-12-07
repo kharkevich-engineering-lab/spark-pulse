@@ -250,6 +250,9 @@ class AgentHub:
         #: Nodes this process has refused for knowing a higher epoch than ours,
         #: so the warning is logged once per node and not per redial.
         self.epoch_refusals: set[str] = set()
+        #: Nodes whose term could not be written, logged once each (apart from
+        #: ``epoch_refusals``, which is about the node's epoch).
+        self.term_write_failures: set[str] = set()
         self._connections: dict[str, AgentConnection] = {}
         self._listeners: list[Callable[[str, bool], None]] = []
 

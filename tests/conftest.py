@@ -317,15 +317,18 @@ def isolate_the_control_planes_agent_state(tmp_path, monkeypatch):
 @pytest.fixture
 async def agent_server(tmp_path):
     """A control plane on ephemeral loopback ports, with its own CA."""
+    from spark_pulse.agent import identity as ident
     from spark_pulse.agent.hub import AgentHub
     from spark_pulse.agent.server import ControlPlaneServer
 
+    ca = ident.CertificateAuthority.load_or_create(tmp_path / "control" / "ca")
     control = ControlPlaneServer(
+        ca=ca,
         directory=tmp_path / "control",
         host="127.0.0.1",
         session_port=0,
         enrollment_port=0,
-        hub=AgentHub(cluster_id="bootstrap-tests", epoch=3),
+        hub=AgentHub(cluster_id=ca.cluster_id, epoch=3),
     )
     await control.start()
     try:

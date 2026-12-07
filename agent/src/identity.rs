@@ -93,6 +93,37 @@ pub fn spki_pin(bundle_pem: &[u8]) -> Result<String> {
     Ok(B64.encode(digest.finalize()))
 }
 
+/// The cluster's id: the first 16 bytes of the SHA-256 over the sorted SPKI DER
+/// of every certificate in the bundle, formatted as a UUID. **Must equal
+/// `spark_pulse.agent.identity.cluster_id_of`**; a test holds both to the same
+/// fixture.
+pub fn cluster_id_of(bundle_pem: &[u8]) -> Result<String> {
+    let mut spkis: Vec<Vec<u8>> = Vec::new();
+    for der in certificates_in(bundle_pem)? {
+        let (_, cert) = x509_parser::parse_x509_certificate(&der)
+            .map_err(|e| anyhow::anyhow!("parsing a certificate in the trust bundle: {e}"))?;
+        spkis.push(cert.tbs_certificate.subject_pki.raw.to_vec());
+    }
+    if spkis.is_empty() {
+        bail!("trust bundle contains no certificates");
+    }
+    spkis.sort();
+    let mut digest = Sha256::new();
+    for spki in &spkis {
+        digest.update(spki);
+    }
+    let bytes = digest.finalize();
+    let hex: String = bytes[..16].iter().map(|b| format!("{b:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    ))
+}
+
 /// Every certificate in a PEM bundle, as DER, in file order.
 fn certificates_in(bundle_pem: &[u8]) -> Result<Vec<Vec<u8>>> {
     let mut reader = std::io::BufReader::new(bundle_pem);
@@ -174,16 +205,25 @@ pub enum ClusterDecision {
 
 /// Compare a `Welcome`'s cluster id with the one this identity holds.
 ///
-/// A confirmed id is a promise: a control plane answering with another one is
-/// a different cluster (a restored or forked database) and is refused, never
-/// adopted. An id that was never confirmed is what an older control plane
-/// invented per start, so the first `Welcome` replaces it once.
-pub fn decide_cluster(meta: &IdentityMeta, welcome_cluster: &str) -> ClusterDecision {
+/// `ca_cluster` is the id this identity's own pinned trust bundle derives
+/// (`cluster_id_of`). Only an id equal to it is ever confirmed: an older
+/// control plane's per-start uuid is accepted for the session and never
+/// pinned. A confirmed id is a promise: a control plane answering with another
+/// one is a different cluster (a restored or forked database) and is refused.
+pub fn decide_cluster(
+    meta: &IdentityMeta,
+    welcome_cluster: &str,
+    ca_cluster: &str,
+) -> ClusterDecision {
     if welcome_cluster.is_empty() {
         return ClusterDecision::Accept;
     }
     if !meta.cluster_confirmed {
-        return ClusterDecision::Adopt(welcome_cluster.to_string());
+        return if welcome_cluster == ca_cluster {
+            ClusterDecision::Adopt(welcome_cluster.to_string())
+        } else {
+            ClusterDecision::Accept
+        };
     }
     if meta.cluster_id == welcome_cluster {
         ClusterDecision::Accept

@@ -280,9 +280,13 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
                     )
             except (RuntimeError, SQLAlchemyError, TimeoutError) as exc:
                 # The term could not be written down. Not a verdict on the
-                # node: say so once and let it retry.
-                if certified not in self.hub.epoch_refusals:
-                    self.hub.epoch_refusals.add(certified)
+                # node: say so once per node (a damaged term row is logged,
+                # throttled, where it is read) and let it retry.
+                if (
+                    not isinstance(exc, control_state.TermCorrupt)
+                    and certified not in self.hub.term_write_failures
+                ):
+                    self.hub.term_write_failures.add(certified)
                     logger.error(
                         "could not raise the term for %s (epoch %s): %s",
                         certified,

@@ -791,3 +791,22 @@ async def test_a_term_that_cannot_be_written_asks_the_node_to_retry(
         await node.connect()
     assert refused.value.code() == grpc.StatusCode.UNAVAILABLE
     assert not hub.is_connected(node.node_id)
+
+
+def test_the_cluster_id_matches_the_shared_fixture_the_agent_checks():
+    """The Rust agent derives the same id from the same CA (its own test)."""
+    from pathlib import Path
+
+    fixtures = Path(__file__).parent / "fixtures"
+    pem = (fixtures / "cluster_ca.pem").read_bytes()
+    expected = (fixtures / "cluster_ca.id").read_text().strip()
+    assert ident.cluster_id_of(pem) == expected
+
+
+def test_a_damaged_term_is_logged_at_a_throttled_rate(caplog, monkeypatch):
+    monkeypatch.setattr(control_state, "_last_corrupt_log", float("-inf"))
+    with caplog.at_level("ERROR"):
+        for _ in range(3):
+            with pytest.raises(control_state.TermCorrupt):
+                control_state._parse("nonsense")
+    assert caplog.text.count("not a term") == 1

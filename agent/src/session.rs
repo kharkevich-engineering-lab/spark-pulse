@@ -316,7 +316,9 @@ impl Agent {
     async fn take_welcome(&self, cluster_id: &str, epoch: u64) -> Result<()> {
         let decision = {
             let identity = lock(&self.identity);
-            let decision = crate::identity::decide_cluster(&identity.meta, cluster_id);
+            let ca_cluster =
+                crate::identity::cluster_id_of(&identity.trust_bundle_pem).unwrap_or_default();
+            let decision = crate::identity::decide_cluster(&identity.meta, cluster_id, &ca_cluster);
             if decision == crate::identity::ClusterDecision::Refuse {
                 let reason = format!(
                     "the control plane belongs to cluster {cluster_id}, but this node \
@@ -355,12 +357,21 @@ impl Agent {
             }
         }
         if let (true, crate::identity::ClusterDecision::Adopt(id)) = (accepted, decision) {
-            let mut identity = lock(&self.identity);
-            identity.meta.cluster_id = id;
-            identity.meta.cluster_confirmed = true;
-            if let Err(error) = identity.save() {
+            // The update is under the lock; the write runs on a blocking
+            // thread, not an async worker.
+            {
+                let mut identity = lock(&self.identity);
+                identity.meta.cluster_id = id;
+                identity.meta.cluster_confirmed = true;
+            }
+            let shared = Arc::clone(&self.identity);
+            // Whatever the identity is *now* is what gets written, under the
+            // lock every save takes, so a renewal in between is not undone.
+            match tokio::task::spawn_blocking(move || lock(&shared).save()).await {
+                Ok(Ok(())) => {}
                 // Not fatal: the next Welcome confirms it again.
-                tracing::warn!("recording the cluster id: {error:#}");
+                Ok(Err(error)) => tracing::warn!("recording the cluster id: {error:#}"),
+                Err(error) => tracing::warn!("recording the cluster id did not finish: {error}"),
             }
         }
         Ok(())
@@ -712,26 +723,19 @@ mod tests {
             cluster_confirmed: confirmed,
             ..Default::default()
         };
+        let decide = |m: IdentityMeta, welcome: &str, ca: &str| decide_cluster(&m, welcome, ca);
+        assert_eq!(decide(meta("x", true), "x", "x"), ClusterDecision::Accept);
+        assert_eq!(decide(meta("x", true), "y", "x"), ClusterDecision::Refuse);
+        assert_eq!(decide(meta("x", true), "", "x"), ClusterDecision::Accept);
+        // The CA's own id is adopted and confirmed, once.
         assert_eq!(
-            decide_cluster(&meta("x", true), "x"),
+            decide(meta("old", false), "ca", "ca"),
+            ClusterDecision::Adopt("ca".into())
+        );
+        // What an older control plane invented per start is never pinned.
+        assert_eq!(
+            decide(meta("x", false), "uuid4", "ca"),
             ClusterDecision::Accept
-        );
-        assert_eq!(
-            decide_cluster(&meta("x", true), "y"),
-            ClusterDecision::Refuse
-        );
-        assert_eq!(
-            decide_cluster(&meta("x", true), ""),
-            ClusterDecision::Accept
-        );
-        // What an older control plane invented per start is replaced, once.
-        assert_eq!(
-            decide_cluster(&meta("x", false), "y"),
-            ClusterDecision::Adopt("y".into())
-        );
-        assert_eq!(
-            decide_cluster(&meta("", false), "y"),
-            ClusterDecision::Adopt("y".into())
         );
     }
 
@@ -748,23 +752,46 @@ mod tests {
             },
             key_pem: vec![],
             certificate_pem: vec![],
-            trust_bundle_pem: vec![],
+            trust_bundle_pem: CA_PEM.as_bytes().to_vec(),
         };
         let executor = Arc::new(Executor::connect().await);
         executor.note_epoch(9).await.unwrap();
         let agent = Agent::new(identity, "127.0.0.1:1".into(), executor);
 
-        assert!(agent.take_welcome("new", 3).await.is_err());
+        assert!(agent.take_welcome(ca_id(), 3).await.is_err());
         {
             let held = lock(&agent.identity);
             assert_eq!(held.meta.cluster_id, "old");
             assert!(!held.meta.cluster_confirmed);
         }
-        agent.take_welcome("new", 10).await.unwrap();
+        // An id that is not the CA's digest (an older control plane's uuid4)
+        // is accepted for the session and never pinned.
+        agent.take_welcome("not-the-ca-digest", 10).await.unwrap();
+        {
+            let held = lock(&agent.identity);
+            assert_eq!(held.meta.cluster_id, "old");
+            assert!(!held.meta.cluster_confirmed);
+        }
+        agent.take_welcome(ca_id(), 11).await.unwrap();
         let held = lock(&agent.identity);
-        assert_eq!(held.meta.cluster_id, "new");
+        assert_eq!(held.meta.cluster_id, ca_id());
         assert!(held.meta.cluster_confirmed);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rust_and_python_derive_the_same_cluster_id_from_the_same_ca() {
+        assert_eq!(
+            crate::identity::cluster_id_of(CA_PEM.as_bytes()).unwrap(),
+            ca_id()
+        );
+    }
+
+    const CA_PEM: &str = include_str!("../../tests/fixtures/cluster_ca.pem");
+    const CA_ID: &str = include_str!("../../tests/fixtures/cluster_ca.id");
+
+    fn ca_id() -> &'static str {
+        CA_ID.trim()
     }
 
     fn test_identity(dir: &std::path::Path) -> AgentIdentity {
@@ -779,14 +806,14 @@ mod tests {
             },
             key_pem: b"key-1".to_vec(),
             certificate_pem: b"cert-1".to_vec(),
-            trust_bundle_pem: b"bundle".to_vec(),
+            trust_bundle_pem: CA_PEM.as_bytes().to_vec(),
         }
     }
 
     fn issued(cert: &str) -> crate::proto::Identity {
         crate::proto::Identity {
             certificate_pem: cert.as_bytes().to_vec(),
-            trust_bundle_pem: b"bundle".to_vec(),
+            trust_bundle_pem: CA_PEM.as_bytes().to_vec(),
             not_before_unix: 10,
             not_after_unix: 20,
             epoch: 4,
@@ -803,21 +830,21 @@ mod tests {
         let shared = agent.renewal_state().expect("a window is recorded");
 
         // Adoption, then a renewal: the renewal keeps the id and confirmation.
-        agent.take_welcome("new", 1).await.unwrap();
+        agent.take_welcome(ca_id(), 1).await.unwrap();
         apply_renewed(&shared, b"key-2".to_vec(), issued("cert-2")).unwrap();
         {
             let held = lock(&agent.identity);
-            assert_eq!(held.meta.cluster_id, "new");
+            assert_eq!(held.meta.cluster_id, ca_id());
             assert!(held.meta.cluster_confirmed);
             assert_eq!(held.certificate_pem, b"cert-2");
         }
 
         // A later Welcome save keeps the renewed certificate and key.
-        agent.take_welcome("new", 2).await.unwrap();
+        agent.take_welcome(ca_id(), 2).await.unwrap();
         let on_disk = AgentIdentity::load(&dir).unwrap().unwrap();
         assert_eq!(on_disk.certificate_pem, b"cert-2");
         assert_eq!(on_disk.key_pem, b"key-2");
-        assert_eq!(on_disk.meta.cluster_id, "new");
+        assert_eq!(on_disk.meta.cluster_id, ca_id());
         assert!(on_disk.meta.cluster_confirmed);
         let _ = std::fs::remove_dir_all(&dir);
     }

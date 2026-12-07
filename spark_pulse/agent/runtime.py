@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Iterator
 
 from contextlib import contextmanager
 
+from spark_pulse.agent import identity as ident
 from spark_pulse.agent.hub import AgentHub, Liveness
 from spark_pulse.agent.local import CONTROL_NODE_NAME, LocalAgent, start_local_agent
 from spark_pulse.agent.server import ControlPlaneServer
@@ -213,15 +214,11 @@ async def start_runtime(
         ports["session_port"] = session_port
     if enrollment_port is not None:
         ports["enrollment_port"] = enrollment_port
-    # The hub reads and advances the persisted term in the database, which
-    # blocks: build it off the event loop.
-    from spark_pulse.agent.hub import AgentHub
-
-    from pathlib import Path
-
-    from spark_pulse.agent import identity as ident
-
-    ca = ident.CertificateAuthority.load_or_create(Path(directory) / "ca")
+    # Loading the CA touches the disk and the hub reads and advances the
+    # persisted term in the database: both block, so both run off the loop.
+    ca = await asyncio.to_thread(
+        ident.CertificateAuthority.load_or_create, Path(directory) / "ca"
+    )
     hub = await asyncio.to_thread(AgentHub, cluster_id=ca.cluster_id)
     server = ControlPlaneServer(
         hub=hub,
