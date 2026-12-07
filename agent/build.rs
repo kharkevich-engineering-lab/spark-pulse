@@ -10,9 +10,12 @@ use std::path::PathBuf;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let proto = PathBuf::from("../spark_pulse/agent/agent.proto");
-    let root = proto.parent().unwrap().to_path_buf();
+    // The repository root, so `agent.proto` imports `spark_pulse/agent/helper.proto`
+    // by the same path the Python stubs are generated with.
+    let root = PathBuf::from("..");
 
     println!("cargo:rerun-if-changed={}", proto.display());
+    println!("cargo:rerun-if-changed=../spark_pulse/agent/helper.proto");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../pyproject.toml");
 
@@ -50,6 +53,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tonic_prost_build::configure()
         .build_server(false)
         .build_client(true)
+        // The helper's messages are the helper crate's, not a second copy.
+        .extern_path(".sparkpulse.helper.v1", "::spark_pulse_helper::proto")
         .compile_protos(&[proto], &[root])?;
     Ok(())
 }

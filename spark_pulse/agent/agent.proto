@@ -27,6 +27,8 @@ syntax = "proto3";
 
 package sparkpulse.agent.v1;
 
+import "spark_pulse/agent/helper.proto";
+
 // ── Services ────────────────────────────────────────────────────────────────
 
 // Bootstrap and certificate lifecycle.
@@ -198,6 +200,8 @@ message Command {
     CleanCache clean_cache = 35;
     CompactMemory compact_memory = 36;
     ProbeOutbound probe_outbound = 37;
+    InvokeHelper invoke_helper = 38;
+    GetHelperStatus get_helper_status = 39;
   }
 }
 
@@ -230,6 +234,8 @@ message CommandResult {
     CacheClean cache_clean = 22;
     MemoryCompaction memory_compaction = 23;
     OutboundReach outbound = 24;
+    HelperAnswer helper_answer = 25;
+    HelperStatus helper_status = 26;
   }
 }
 
@@ -955,6 +961,63 @@ message NodeFacts {
   // Whether that staged helper answered `--version`. False when absent or when
   // it will not run (glibc below 2.35, say); advisory, never fails an update.
   bool helper_staged_runs = 26;
+  // The helper's two units as the agent last found them (unit, state and
+  // version only; `GetHelperStatus` has the rest). Refreshed from a cached
+  // status at most once per heartbeat interval. Empty from an agent older than
+  // the field, which is unknown, never absent.
+  repeated UnitStatus helper_units = 27;
+}
+
+// ── The privileged helper (#249) ────────────────────────────────────────────
+//
+// The agent is a dumb relay: the control plane names the unit, the agent
+// connects to that unit's socket and moves bytes. Which unit hosts an action
+// is declared once, on the request message in helper.proto, so adding an
+// action never needs an agent release. Authority is the helper's.
+
+// Send one encoded `sparkpulse.helper.v1.HelperRequest` to a unit's socket.
+// Opaque to the agent. An unreachable unit answers `CommandFailure{type:
+// "HelperUnavailable", message: "<state>: <detail>"}`; one that took the request
+// and did not answer in time answers `HelperTimeout`: the outcome is unknown.
+message InvokeHelper {
+  sparkpulse.helper.v1.Unit unit = 1;
+  bytes request = 2;
+}
+
+// The encoded `sparkpulse.helper.v1.HelperReply`.
+message HelperAnswer {
+  bytes reply = 1;
+}
+
+// A `Hello` to each unit, each failure classified.
+message GetHelperStatus {}
+
+message UnitStatus {
+  enum State {
+    // An agent too old to ask, or a unit not yet asked.
+    UNKNOWN = 0;
+    RUNNING = 1;
+    // Installed and not answering.
+    STOPPED = 2;
+    // No socket and no installed binary.
+    ABSENT = 3;
+    // The protocol version or the unit does not match this agent's.
+    INCOMPATIBLE = 4;
+    // The helper refused us: our uid is not the one it serves.
+    REFUSED = 5;
+  }
+  sparkpulse.helper.v1.Unit unit = 1;
+  State state = 2;
+  string version = 3;
+  string binary_sha256 = 4;
+  uint32 protocol_version = 5;
+  repeated string capabilities = 6;
+  repeated sparkpulse.helper.v1.Unavailable unavailable = 7;
+  string detail = 8;
+}
+
+message HelperStatus {
+  repeated UnitStatus units = 1;
 }
 
 // Run one outbound-reachability check now: one HEAD of a small public

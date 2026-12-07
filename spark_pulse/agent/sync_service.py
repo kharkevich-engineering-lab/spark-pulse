@@ -395,6 +395,18 @@ class AgentNodeService:
             self.ops.probe_outbound(registries, periodic, hf_endpoints, stop)
         )
 
+    def invoke_helper(
+        self, unit: int, request: bytes, timeout: float | None = None
+    ) -> Any:
+        """Relay an encoded helper request to one of the node's helper units."""
+        return self._run(
+            self.ops.invoke_helper(unit, request, timeout), timeout=timeout
+        )
+
+    def get_helper_status(self) -> Any:
+        """The node's helper, one reading per unit."""
+        return self._run(self.ops.get_helper_status())
+
     def terminate_process(self, pid: int, force: bool = False) -> Any:
         """Signal one process on the node."""
         return self._run(self.ops.terminate_process(pid, force))

@@ -17,6 +17,12 @@ use proto::Unit;
 /// The spark-pulse version this binary was built as.
 pub const VERSION: &str = env!("SPARK_PULSE_VERSION");
 
+/// Where the installer (#250) puts the helper binary. Defined here once: the
+/// agent reads it to tell a stopped unit from an absent one, and
+/// `tests/test_helper_binary_path.py` holds `bootstrap.HELPER_BINARY` (which
+/// the units' `ExecStart=` is rendered from) to the same string.
+pub const INSTALLED_BINARY: &str = "/usr/local/lib/spark-pulse/spark-pulse-helper";
+
 /// The helper protocol version. Mirrored by `HELPER_PROTOCOL_VERSION` in
 /// `spark_pulse/agent/bundle.py`, which the bundle manifest records.
 pub const PROTOCOL_VERSION: u32 = 1;

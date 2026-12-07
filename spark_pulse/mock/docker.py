@@ -551,6 +551,12 @@ class MockDockerService(DockerService):
         self.fabric_applied: list = []
         #: One entry per compaction asked of this node (its ``drop_caches``).
         self.compactions: list[bool] = []
+        #: Per-unit overrides of the profile's helper state (#249): unit name ->
+        #: state, set with :meth:`set_helper_unit`. The two units are
+        #: independent, which is the point.
+        self.helper_overrides: dict[str, str] = {}
+        #: Every request relayed to a helper unit: ``(unit name, action)``.
+        self.helper_calls: list[tuple[str, str]] = []
         #: This node's own caches: ``~``-relative path -> (bytes, files).
         #: One table per simulated machine, because that is the property the
         #: real thing has and the one the page is about — two nodes hold two
@@ -836,6 +842,100 @@ class MockDockerService(DockerService):
             ],
             steps=[f"configured {len(interfaces)} port(s) via nmcli (simulated)"],
         )
+
+    # ── The privileged helper (#249) ─────────────────────────────────────
+
+    def set_helper_unit(self, unit: str, state: str) -> None:
+        """Set one unit's state (``RUNNING``, ``STOPPED``, ``ABSENT``,
+        ``INCOMPATIBLE``, ``REFUSED``, ``UNKNOWN``), leaving the other alone."""
+        if unit not in ("SERVE", "ACTIONS"):
+            raise ValueError(f"{unit!r} is not a helper unit")
+        self.helper_overrides[unit] = state
+
+    def _helper_state(self, unit: str) -> str:
+        from spark_pulse.mock import profiles
+
+        if unit in self.helper_overrides:
+            return self.helper_overrides[unit]
+        return profiles.profile_for(self.address).helper_units.get(unit, "UNKNOWN")
+
+    def _helper_detail(self, unit: str, state: str) -> str:
+        from spark_pulse.mock import helper_sim, profiles
+
+        profile = profiles.profile_for(self.address)
+        return helper_sim.unit_status(unit, state, profile).detail
+
+    def _no_helper_ops(self) -> Any:
+        from spark_pulse.agent.errors import NodeOperationError
+
+        return NodeOperationError(
+            self.address or "simulated", "ValueError", "command carries no op"
+        )
+
+    def get_helper_status(self) -> Any:
+        """Each helper unit as this simulated node's agent would find it.
+
+        A node whose units are both ``UNKNOWN`` is an agent too old for these
+        ops, and answers as one does: ``command carries no op``.
+        """
+        from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.mock import helper_sim, profiles
+
+        states = {unit: self._helper_state(unit) for unit in ("SERVE", "ACTIONS")}
+        if all(state == "UNKNOWN" for state in states.values()):
+            raise self._no_helper_ops()
+        profile = profiles.profile_for(self.address)
+        return pb.HelperStatus(
+            units=[
+                helper_sim.unit_status(unit, state, profile)
+                for unit, state in states.items()
+            ]
+        )
+
+    def invoke_helper(
+        self, unit: int, request: bytes, timeout: float | None = None
+    ) -> Any:
+        """Relay an encoded helper request, failing as the real agent does.
+
+        A unit that is not ``RUNNING`` answers ``HelperUnavailable`` with
+        ``<state>: <detail>``; both units ``UNKNOWN`` is an agent too old to
+        relay at all. Otherwise the simulated helper's handler table answers.
+        """
+        from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.agent import helper_pb2
+        from spark_pulse.agent.errors import NodeOperationError
+        from spark_pulse.mock import helper_sim, profiles
+
+        name = helper_pb2.Unit.Name(unit)
+        if name not in ("SERVE", "ACTIONS"):
+            raise NodeOperationError(
+                self.address or "simulated",
+                "ValueError",
+                "invoke_helper names no unit: it is SERVE or ACTIONS",
+            )
+        states = {u: self._helper_state(u) for u in ("SERVE", "ACTIONS")}
+        if all(state == "UNKNOWN" for state in states.values()):
+            raise self._no_helper_ops()
+        state = states[name]
+        if state != "RUNNING":
+            raise NodeOperationError(
+                self.address or "simulated",
+                "HelperUnavailable",
+                (
+                    f"{state}: {detail}"
+                    if (detail := self._helper_detail(name, state))
+                    else state
+                ),
+            )
+        decoded = helper_pb2.HelperRequest.FromString(request)
+        self.helper_calls.append((name, decoded.WhichOneof("action") or ""))
+        reply = helper_sim.dispatch(
+            unit,
+            request,
+            profiles.profile_for(self.address),
+            helper_sim.node_for(self.address),
+        )
+        return pb.HelperAnswer(reply=reply)
 
     def probe_outbound(
         self,

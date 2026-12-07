@@ -311,6 +311,24 @@ def get_node_signals(
     return tools.host_signals.snapshot(node_id, float(window), since)
 
 
+@router.get("/{node_id}/helper")
+def get_node_helper(node_id: str) -> dict[str, Any]:
+    """The node's privileged helper, one reading per unit.
+
+    ``{units: [{unit, state, version, binary_sha256, protocol_version,
+    capabilities, unavailable, detail}], reason}``. ``serve`` and ``actions``
+    are independent services and are reported separately; ``state`` is
+    ``RUNNING``, ``STOPPED``, ``ABSENT``, ``INCOMPATIBLE``, ``REFUSED`` or
+    ``UNKNOWN`` (an agent too old to ask, or a node that could not be asked,
+    with the ``reason``: unknown is never reported as absent). Nothing here
+    fails for a node without a helper.
+    """
+    node = tools.node_registry.get_node(node_id)
+    if node is None:
+        raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    return tools.helper.status(node).to_dict()
+
+
 @router.post("/{node_id}/install")
 async def install_node_agent(node_id: str, body: dict[str, Any] = Body(...)):
     """Install, enrol and start the agent on a registered node.

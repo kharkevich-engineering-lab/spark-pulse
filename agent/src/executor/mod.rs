@@ -23,6 +23,7 @@ pub mod cache;
 pub mod containers;
 pub mod copy;
 pub mod fabric;
+pub mod helper;
 pub mod images;
 pub mod labels;
 pub mod libpod;
@@ -191,6 +192,8 @@ pub struct Executor {
     generation: Arc<AtomicU64>,
     loops_alive: Arc<AtomicUsize>,
     period: std::time::Duration,
+    /// The privileged helper's units: what the agent last found them to be (#249).
+    helper: helper::Cache,
 }
 
 impl Executor {
@@ -216,7 +219,14 @@ impl Executor {
             generation: Arc::new(AtomicU64::new(0)),
             loops_alive: Arc::new(AtomicUsize::new(0)),
             period: outbound::PERIOD,
+            helper: helper::Cache::new(helper::Paths::default()),
         }
+    }
+
+    /// Look for the helper's sockets somewhere else, for tests.
+    pub fn with_helper_paths(mut self, paths: helper::Paths) -> Self {
+        self.helper = helper::Cache::new(paths);
+        self
     }
 
     /// Keep the epoch high-water mark in `directory` (the identity's), and
@@ -552,6 +562,7 @@ impl Executor {
         let runtime = self.container_runtime().await;
         let mut facts = facts::collect(runtime.version.clone(), runtime);
         facts.outbound = outbound;
+        facts.helper_units = self.helper.units_for_facts();
         facts
     }
 
@@ -716,6 +727,17 @@ impl Executor {
                         let compaction = blocking!(memory::compact(&req));
                         return ok!(Outcome::MemoryCompaction(compaction));
                     }
+                    Op::InvokeHelper(req) => {
+                        let paths = self.helper.paths().clone();
+                        let answer = attempt!(blocking!(helper::invoke(&paths, &req)));
+                        return ok!(Outcome::HelperAnswer(answer));
+                    }
+                    Op::GetHelperStatus(_) => {
+                        let paths = self.helper.paths().clone();
+                        let status = blocking!(helper::status(&paths));
+                        self.helper.store(&status);
+                        return ok!(Outcome::HelperStatus(status));
+                    }
                     Op::ProbeOutbound(req) if req.stop => {
                         self.stop_outbound();
                         return ok!(Outcome::Outbound(crate::proto::OutboundReach::default()));
@@ -780,6 +802,17 @@ impl Executor {
             Op::CompactMemory(req) => {
                 let compaction = blocking!(memory::compact(&req));
                 ok!(Outcome::MemoryCompaction(compaction))
+            }
+            Op::InvokeHelper(req) => {
+                let paths = self.helper.paths().clone();
+                let answer = attempt!(blocking!(helper::invoke(&paths, &req)));
+                ok!(Outcome::HelperAnswer(answer))
+            }
+            Op::GetHelperStatus(_) => {
+                let paths = self.helper.paths().clone();
+                let status = blocking!(helper::status(&paths));
+                self.helper.store(&status);
+                ok!(Outcome::HelperStatus(status))
             }
             Op::ProbeOutbound(req) if req.stop => {
                 self.stop_outbound();

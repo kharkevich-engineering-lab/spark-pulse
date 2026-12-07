@@ -508,6 +508,29 @@ class NodeOperations:
         )
         return await self._call(command, "outbound")
 
+    # ── The privileged helper ────────────────────────────────────────────
+
+    async def invoke_helper(
+        self, unit: int, request: bytes, timeout: float | None = None
+    ) -> pb.HelperAnswer:
+        """Relay one encoded ``HelperRequest`` to ``unit``'s socket on this node.
+
+        The agent never reads the request: the caller names the unit (from the
+        request's own ``action`` declaration, see ``tools/helper.py``) and the
+        helper decides whether to act. An unreachable unit raises
+        ``NodeOperationError`` typed ``HelperUnavailable``; a unit that took the
+        request and went quiet, ``HelperTimeout`` (the outcome is unknown).
+        """
+        command = self.hub.new_command(
+            invoke_helper=pb.InvokeHelper(unit=unit, request=bytes(request))
+        )
+        return await self._call(command, "helper_answer", timeout=timeout)
+
+    async def get_helper_status(self) -> pb.HelperStatus:
+        """A ``Hello`` to each of the helper's units, each failure classified."""
+        command = self.hub.new_command(get_helper_status=pb.GetHelperStatus())
+        return await self._call(command, "helper_status")
+
     # ── Processes ────────────────────────────────────────────────────────
 
     async def install_bundle(
