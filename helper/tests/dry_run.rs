@@ -89,3 +89,14 @@ fn list_actions_json_names_every_declaration() {
     assert!(json.contains("\"/proc/sys/vm/drop_caches\""));
     assert!(json.contains("\"unit\":\"ACTIONS\""));
 }
+
+#[test]
+fn json_strings_are_escaped_for_control_and_non_ascii_characters() {
+    use spark_pulse_helper::json_string;
+    assert_eq!(json_string("plain"), "\"plain\"");
+    assert_eq!(json_string("a\"b\\c\n"), "\"a\\\"b\\\\c\\n\"");
+    assert_eq!(json_string("\u{1}"), "\"\\u0001\"");
+    assert_eq!(json_string("caf\u{e9}"), "\"caf\\u00e9\"");
+    // Above the BMP: a surrogate pair.
+    assert_eq!(json_string("\u{1F600}"), "\"\\ud83d\\ude00\"");
+}

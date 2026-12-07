@@ -397,3 +397,23 @@ fn the_client_waits_longer_than_the_slowest_action() {
     assert!(client::read_timeout() > catalogue::longest_timeout());
     assert!(catalogue::longest_timeout() > std::time::Duration::ZERO);
 }
+
+#[test]
+fn a_server_that_closes_before_reading_is_closed_without_a_reply_not_an_error() {
+    use spark_pulse_helper::client::call_raw;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("closing.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    std::thread::spawn(move || {
+        // Accept and close at once, reading nothing.
+        while let Ok((stream, _)) = listener.accept() {
+            drop(stream);
+        }
+    });
+    // A body larger than the socket buffer, so a write after the close fails
+    // with a broken pipe rather than being absorbed.
+    let big = vec![0u8; 4 << 20];
+    for _ in 0..20 {
+        assert!(call_raw(&path, &big).unwrap().is_none());
+    }
+}

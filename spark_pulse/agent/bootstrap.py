@@ -601,7 +601,8 @@ def render_helper_units(
             "Type=simple",
             f"ExecStart={binary} {subcommand}",
             "User=root",
-            # The socket is created 0600 and then opened to the agent's group.
+            # Only for files the helper itself creates (it creates none today);
+            # the socket's mode, owner and group are the .socket unit's.
             "UMask=0077",
             "NoNewPrivileges=yes",
             "PrivateTmp=yes",

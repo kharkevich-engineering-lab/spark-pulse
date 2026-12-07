@@ -136,17 +136,15 @@ message HostEvent {
 // Pages the helper's own event ring. The agent's ring (#254) assigns the one
 // `seq` and `boot_epoch` the control plane sees for every source.
 //
-// It carries the `serve` unit's capability set: the three measured on both
-// Sparks for loading eBPF under Secure Boot's integrity lockdown (#246). The
-// probes (#255-#257) are what use them; until they register their own actions
-// this is where the unit's set is declared, so the unit renders from the proto
-// like every other.
+// Declares no capability: nothing in `serve` needs one until the probes
+// (#255-#257) register their actions, and each of those declares its own
+// (`CAP_BPF CAP_PERFMON CAP_DAC_READ_SEARCH` were measured on both Sparks for
+// eBPF under Secure Boot's integrity lockdown, #246).
 message PollEvents {
   option (action) = {
     capability: "events.poll"
     unit: SERVE
-    capabilities: ["CAP_BPF", "CAP_PERFMON", "CAP_DAC_READ_SEARCH"]
-    disruptive: false
+        disruptive: false
   };
   uint64 after_cursor = 1;
   uint32 max = 2;

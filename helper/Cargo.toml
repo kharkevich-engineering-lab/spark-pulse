@@ -20,6 +20,12 @@ path = "src/main.rs"
 
 # NVML is `dlopen`ed by later issues, never linked, and
 # `scripts/check-helper-binary.sh` fails the build on a NEEDED entry for it.
+[features]
+# Lets the environment point the helper at a scratch config file and runtime
+# directory. Off in every release build: a root service does not read its
+# trust anchors from its environment.
+dev-overrides = []
+
 [dependencies]
 prost = "0.14"
 # Reads a request as a dynamic message first, so a field the proto does not

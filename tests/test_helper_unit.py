@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -119,12 +120,9 @@ def test_capabilities_are_exactly_the_union_the_hosted_actions_declare():
         for key in ("CapabilityBoundingSet", "AmbientCapabilities"):
             (value,) = directives(units()[name], key)
             assert set(value.split()) == want, (name, key)
-    # serve is the measured eBPF set; actions asks for nothing.
-    assert set(directives(units()[SERVE], "CapabilityBoundingSet")[0].split()) == {
-        "CAP_BPF",
-        "CAP_PERFMON",
-        "CAP_DAC_READ_SEARCH",
-    }
+    # Neither unit holds a capability until an action declares one: serve's
+    # eBPF set arrives with the probes (#255-#257).
+    assert directives(units()[SERVE], "CapabilityBoundingSet") == [""]
     assert directives(units()[ACTIONS], "CapabilityBoundingSet") == [""]
 
 
@@ -208,17 +206,40 @@ def test_unit_for_picks_the_hosting_unit():
         helper_registry.unit_for("DeleteEverything")
 
 
-def test_the_rust_registry_agrees_with_the_python_one():
+REQUIRE_REGISTRY = "SPARK_PULSE_REQUIRE_HELPER_REGISTRY"
+
+
+def _helper_build_prerequisites_missing() -> str:
+    """What the helper's build script needs and this machine lacks, or ''."""
+    if not shutil.which("cargo"):
+        return "there is no cargo"
+    protoc = shutil.which("protoc")
+    if not protoc:
+        return "there is no protoc"
+    roots = [Path(protoc).resolve().parent.parent / "include"] + [
+        Path(p) for p in ("/usr/include", "/usr/local/include", "/opt/homebrew/include")
+    ]
+    if not any((r / "google/protobuf/descriptor.proto").exists() for r in roots):
+        return "protoc has no google/protobuf/descriptor.proto beside it"
+    return ""
+
+
+def test_the_rust_registry_agrees_with_the_python_one(tmp_path):
     """``list-actions --json`` is the Rust registry, generated from the same
     proto; compare it declaration by declaration."""
-    if not shutil.which("cargo"):
-        pytest.skip("no cargo")
+    missing = _helper_build_prerequisites_missing()
+    if missing:
+        if os.environ.get(REQUIRE_REGISTRY):
+            pytest.fail(f"{REQUIRE_REGISTRY} is set but {missing}")
+        pytest.skip(missing)
     result = subprocess.run(
         ["cargo", "run", "--quiet", "--", "list-actions", "--json"],
         cwd=REPO / "helper",
+        # Not helper/target in the tree.
+        env={**os.environ, "CARGO_TARGET_DIR": str(tmp_path / "target")},
         capture_output=True,
         text=True,
-        timeout=600,
+        timeout=900,
     )
     assert result.returncode == 0, result.stderr[-2000:]
     rust = {row["name"]: row for row in json.loads(result.stdout)}

@@ -53,6 +53,8 @@ jobs:
           pytest --tb=short -v tests/
         env:
           SPARK_PULSE_REQUIRE_RUST: "1"
+          # The helper's registry is compared with the Python one on every run.
+          SPARK_PULSE_REQUIRE_HELPER_REGISTRY: "1"
           # One real download of a tiny public repo (#296), on this leg only:
           # it proves the huggingface_hub this build resolves still behaves
           # the way tools/models.py expects. Retried once inside the test.
@@ -122,6 +124,8 @@ jobs:
       - name: Run Python tests
         run: |
           pytest --tb=short -v tests/
+        env:
+          SPARK_PULSE_REQUIRE_HELPER_REGISTRY: "1"
       # A suite that quietly ignored the URL would pass this job while proving
       # nothing, which is the exact failure this job exists to end. The tables
       # are created once and emptied between tests, never dropped, so after a

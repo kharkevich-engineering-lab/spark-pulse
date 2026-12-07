@@ -46,11 +46,17 @@ fi
 # The units hide /home and /tmp, so the binary runs from a system path.
 sudo install -D -m 0755 "$BUILT" "$INSTALLED"
 
+# Set only if this script put `nobody` in the agent's group, so cleanup never
+# removes a membership that was already there.
+ADDED_NOBODY=0
+RUN_DIRS=(/run/spark-pulse-helper /run/spark-pulse-actions)
+
 cleanup() {
-  sudo gpasswd -d nobody "$AGENT_GROUP" >/dev/null 2>&1 || true
+  if [ "$ADDED_NOBODY" = 1 ]; then sudo gpasswd -d nobody "$AGENT_GROUP" >/dev/null 2>&1 || true; fi
   sudo systemctl stop "${SOCKET_UNITS[@]}" "${UNITS[@]}" 2>/dev/null || true
   for unit in "${UNITS[@]}" "${SOCKET_UNITS[@]}"; do sudo rm -f "/etc/systemd/system/$unit"; done
   sudo rm -f /etc/spark-pulse/helper.toml "$INSTALLED"
+  sudo rm -rf "${RUN_DIRS[@]}"
   sudo systemctl daemon-reload || true
 }
 trap cleanup EXIT
@@ -95,6 +101,10 @@ print("\n".join(helper_unit_properties(sys.argv[1], sys.argv[2], sys.argv[3], sy
     failures=$((failures + 1))
   fi
 done
+
+# The dry runs' transient units leave their runtime directories behind; the real
+# units start from a clean /run.
+sudo rm -rf "${RUN_DIRS[@]}"
 
 echo "== both units start, and restarting one leaves the other answering"
 sudo mkdir -p /etc/spark-pulse
@@ -153,13 +163,19 @@ done
 
 # A uid that can reach the socket (it is put in the agent's group, so the mode
 # does not stop it) but is not the agent's: SO_PEERCRED must be what refuses it.
-sudo usermod -aG "$AGENT_GROUP" nobody
+if ! id -nG nobody | tr ' ' '\n' | grep -qx "$AGENT_GROUP"; then
+  sudo usermod -aG "$AGENT_GROUP" nobody
+  ADDED_NOBODY=1
+fi
 output="$(sudo -u nobody "$INSTALLED" hello "${SOCKETS[0]}" 2>&1 || true)"
 case "$output" in
   *"closed the connection"*) echo "ok   a foreign uid with socket access was closed without a reply" ;;
   *) echo "FAIL a foreign uid was not refused by the peer check: $output"; failures=$((failures + 1)) ;;
 esac
-sudo gpasswd -d nobody "$AGENT_GROUP" >/dev/null
+if [ "$ADDED_NOBODY" = 1 ]; then
+  sudo gpasswd -d nobody "$AGENT_GROUP" >/dev/null
+  ADDED_NOBODY=0
+fi
 
 if [ "$failures" -ne 0 ]; then
   echo "test-helper-sandbox: $failures failure(s)" >&2

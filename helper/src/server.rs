@@ -300,9 +300,9 @@ impl Server {
                 )));
             }
         }
-        // The unit's `UMask=0077` leaves the new socket 0600 until the chmod
-        // below, and the peer check refuses every other uid whatever the mode
-        // says. (No umask juggling here: it is process-global.)
+        // The mode and group are set right after the bind, and the peer check
+        // refuses every uid but the agent's whatever the mode says. (No umask
+        // juggling here: it is process-global.)
         let listener = UnixListener::bind(&socket_path)?;
         let c_path = std::ffi::CString::new(socket_path.as_os_str().as_encoded_bytes())
             .map_err(std::io::Error::other)?;

@@ -93,7 +93,7 @@ fn serve(unit: Unit) -> i32 {
         };
     }
     let dir = match std::env::var_os(server::RUNTIME_DIR_ENV) {
-        Some(d) if !d.is_empty() => std::path::PathBuf::from(d),
+        Some(d) if !d.is_empty() && config::overrides_allowed() => std::path::PathBuf::from(d),
         _ => server::default_runtime_dir(unit),
     };
     match server::Server::bind(unit, &dir, config.agent_uid, catalogue::Env::default()) {
@@ -115,12 +115,38 @@ fn serve(unit: Unit) -> i32 {
     }
 }
 
+/// `s` as a JSON string literal: `"`, `\\` and control characters escaped, and
+/// anything non-ASCII as `\uXXXX` (a surrogate pair above the BMP), so the
+/// output is valid whatever a declaration contains.
+pub fn json_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (' '..='~').contains(&c) => out.push(c),
+            c => {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{:04x}", unit));
+                }
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// The registry as JSON: the declaration of every action, from the proto.
 pub fn registry_json() -> String {
     let list = |items: &[&str]| {
         items
             .iter()
-            .map(|i| format!("{i:?}"))
+            .map(|i| json_string(i))
             .collect::<Vec<_>>()
             .join(",")
     };
@@ -134,9 +160,10 @@ pub fn registry_json() -> String {
             let unit = Unit::try_from(s.unit).map(|u| u.as_str_name()).unwrap_or("?");
             let registered = timeouts.iter().find(|(n, _)| *n == s.name);
             format!(
-                "{{\"name\":{:?},\"capability\":{:?},\"unit\":{unit:?},\"capabilities\":[{}],\"write_paths\":[{}],\"disruptive\":{},\"registered\":{},\"timeout_seconds\":{}}}",
-                s.name,
-                s.capability,
+                "{{\"name\":{},\"capability\":{},\"unit\":{},\"capabilities\":[{}],\"write_paths\":[{}],\"disruptive\":{},\"registered\":{},\"timeout_seconds\":{}}}",
+                json_string(s.name),
+                json_string(s.capability),
+                json_string(unit),
                 list(s.capabilities),
                 list(s.write_paths),
                 s.disruptive,

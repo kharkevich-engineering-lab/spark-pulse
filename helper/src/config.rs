@@ -5,9 +5,14 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_PATH: &str = "/etc/spark-pulse/helper.toml";
-/// The unit files never set this; it exists so the integration tests can point
-/// at a scratch file. The file's ownership is still checked.
+/// Honoured only in a build with the `dev-overrides` feature, and then never
+/// by a process running as root.
 pub const PATH_ENV: &str = "SPARK_PULSE_HELPER_CONFIG";
+
+/// Whether the environment may override the config and runtime paths.
+pub fn overrides_allowed() -> bool {
+    cfg!(feature = "dev-overrides") && unsafe { libc::geteuid() } != 0
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -17,7 +22,7 @@ pub struct Config {
 
 pub fn config_path() -> PathBuf {
     match std::env::var_os(PATH_ENV) {
-        Some(p) if !p.is_empty() => PathBuf::from(p),
+        Some(p) if !p.is_empty() && overrides_allowed() => PathBuf::from(p),
         _ => PathBuf::from(DEFAULT_PATH),
     }
 }
@@ -50,25 +55,51 @@ pub fn parse(text: &str) -> Result<Config, String> {
         .ok_or_else(|| "agent_uid is not set".to_string())
 }
 
-/// Load the file, refusing one that anybody but root (or the process's own
-/// user, which is how the tests run) could have written.
-pub fn load(path: &Path) -> Result<Config, String> {
-    let meta =
-        std::fs::metadata(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let me = unsafe { libc::geteuid() };
-    if meta.uid() != 0 && meta.uid() != me {
+/// Whether something at `uid`/`mode` may be trusted by a process running as
+/// `euid`. As root, it must be root's, not a symlink, and not writable by group
+/// or others; otherwise root or the process's own user (how the tests run).
+pub fn judge(what: &str, uid: u32, mode: u32, is_symlink: bool, euid: u32) -> Result<(), String> {
+    if euid == 0 && is_symlink {
+        return Err(format!("{what} is a symlink"));
+    }
+    if uid != 0 && !(euid != 0 && uid == euid) {
+        return Err(format!("{what} is owned by uid {uid}, not root"));
+    }
+    if mode & 0o022 != 0 {
         return Err(format!(
-            "{} is owned by uid {}, not root",
-            path.display(),
-            meta.uid()
+            "{what} is writable by group or others (mode {:o})",
+            mode & 0o7777
         ));
     }
-    if meta.mode() & 0o022 != 0 {
-        return Err(format!(
-            "{} is writable by group or others (mode {:o})",
-            path.display(),
-            meta.mode() & 0o7777
-        ));
+    Ok(())
+}
+
+/// Load the file. Run as root, the file and its directory must both be root's
+/// and not symlinks, so nobody else can choose who the agent is.
+pub fn load(path: &Path) -> Result<Config, String> {
+    let euid = unsafe { libc::geteuid() };
+    let link = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let meta =
+        std::fs::metadata(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    judge(
+        &path.display().to_string(),
+        meta.uid(),
+        meta.mode(),
+        link.file_type().is_symlink(),
+        euid,
+    )?;
+    if euid == 0 {
+        let dir = path.parent().unwrap_or(Path::new("/"));
+        let dir_link = std::fs::symlink_metadata(dir)
+            .map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+        judge(
+            &dir.display().to_string(),
+            dir_link.uid(),
+            dir_link.mode(),
+            dir_link.file_type().is_symlink(),
+            euid,
+        )?;
     }
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -88,6 +119,27 @@ mod tests {
                 .agent_uid,
             1001
         );
+    }
+
+    #[test]
+    fn root_trusts_only_root_owned_unwritable_non_symlinks() {
+        assert!(judge("f", 0, 0o100644, false, 0).is_ok());
+        assert!(judge("f", 1000, 0o100644, false, 0).is_err(), "not root's");
+        assert!(judge("f", 0, 0o100644, true, 0).is_err(), "a symlink");
+        assert!(judge("f", 0, 0o100664, false, 0).is_err(), "group-writable");
+        assert!(judge("d", 0, 0o040777, false, 0).is_err(), "world-writable");
+        // A non-root process (the tests) also trusts its own files.
+        assert!(judge("f", 1000, 0o100644, false, 1000).is_ok());
+        assert!(judge("f", 1001, 0o100644, false, 1000).is_err());
+    }
+
+    #[test]
+    fn the_environment_cannot_move_the_config_without_the_feature() {
+        if !cfg!(feature = "dev-overrides") {
+            std::env::set_var(PATH_ENV, "/tmp/evil.toml");
+            assert_eq!(config_path(), PathBuf::from(DEFAULT_PATH));
+            std::env::remove_var(PATH_ENV);
+        }
     }
 
     #[test]
