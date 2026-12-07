@@ -69,6 +69,19 @@ impl std::fmt::Display for EpochRefused {
 
 impl std::error::Error for EpochRefused {}
 
+/// The `Welcome` names a cluster other than the one this node's identity was
+/// confirmed for. Not a flapping network either: the slowest backoff holds.
+#[derive(Debug)]
+pub struct ClusterRefused(pub String);
+
+impl std::fmt::Display for ClusterRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ClusterRefused {}
+
 fn is_epoch_refusal(status: &tonic::Status) -> bool {
     status.code() == tonic::Code::FailedPrecondition && status.message().contains("epoch")
 }
@@ -175,7 +188,9 @@ impl Agent {
                 }
                 Err(error) => {
                     tracing::warn!(target = %self.target, "session ended: {error:#}");
-                    if error.downcast_ref::<EpochRefused>().is_some() {
+                    if error.downcast_ref::<EpochRefused>().is_some()
+                        || error.downcast_ref::<ClusterRefused>().is_some()
+                    {
                         // Not a flapping network: a superseded or restored
                         // control plane. Hold the slowest backoff.
                         delay = max;
@@ -290,6 +305,33 @@ impl Agent {
         result
     }
 
+    /// Hold the `Welcome`'s cluster id against this identity's. A mismatch
+    /// ends the session before anything is acted on, and is logged.
+    fn check_cluster(&self, welcome_cluster: &str) -> Result<()> {
+        let mut identity = lock(&self.identity);
+        match crate::identity::decide_cluster(&identity.meta, welcome_cluster) {
+            crate::identity::ClusterDecision::Accept => Ok(()),
+            crate::identity::ClusterDecision::Adopt(id) => {
+                identity.meta.cluster_id = id;
+                identity.meta.cluster_confirmed = true;
+                if let Err(error) = identity.save() {
+                    // Not fatal: the next Welcome confirms it again.
+                    tracing::warn!("recording the cluster id: {error:#}");
+                }
+                Ok(())
+            }
+            crate::identity::ClusterDecision::Refuse => {
+                let reason = format!(
+                    "the control plane belongs to cluster {welcome_cluster}, but this node \
+                     was enrolled in cluster {}; refusing it (re-enrol the node to move it)",
+                    identity.meta.cluster_id
+                );
+                tracing::error!(node = %self.node_id, "{reason}");
+                Err(ClusterRefused(reason).into())
+            }
+        }
+    }
+
     async fn read_loop(
         &self,
         inbound: &mut tonic::Streaming<crate::proto::ControlMessage>,
@@ -316,6 +358,7 @@ impl Agent {
             };
             match message.body {
                 Some(ControlBody::Welcome(welcome)) => {
+                    self.check_cluster(&welcome.cluster_id)?;
                     match self.executor.accept_welcome(welcome.epoch).await {
                         Ok(()) => {}
                         Err(reason) if reason.starts_with(crate::executor::STALE_EPOCH) => {
@@ -641,5 +684,36 @@ mod tests {
     fn an_overdue_certificate_renews_now_rather_than_never() {
         let long_ago = 1_000_000.0;
         assert_eq!(renewal_delay(long_ago, long_ago + 10.0), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_confirmed_cluster_is_held_and_an_unconfirmed_one_is_learned_once() {
+        use crate::identity::{decide_cluster, ClusterDecision, IdentityMeta};
+        let meta = |id: &str, confirmed| IdentityMeta {
+            cluster_id: id.into(),
+            cluster_confirmed: confirmed,
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_cluster(&meta("x", true), "x"),
+            ClusterDecision::Accept
+        );
+        assert_eq!(
+            decide_cluster(&meta("x", true), "y"),
+            ClusterDecision::Refuse
+        );
+        assert_eq!(
+            decide_cluster(&meta("x", true), ""),
+            ClusterDecision::Accept
+        );
+        // What an older control plane invented per start is replaced, once.
+        assert_eq!(
+            decide_cluster(&meta("x", false), "y"),
+            ClusterDecision::Adopt("y".into())
+        );
+        assert_eq!(
+            decide_cluster(&meta("", false), "y"),
+            ClusterDecision::Adopt("y".into())
+        );
     }
 }

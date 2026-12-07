@@ -281,7 +281,7 @@ with two and grew a third afterwards: Nomad's `unknown`, Swarm's `ORPHANED`,
 Kubernetes' `Terminating`, Volcano's `Unknown` phase. It is the design decision
 most expensive to retrofit.
 
-**Fencing is a cluster uuid plus a controller epoch**, bumped once per control
+**Fencing is a cluster uuid plus a controller epoch**, a persisted term raised on every control
 plane start and persisted by every agent, which refuses any command carrying a
 lower epoch. The same counter doubles as the monotonic desired-state index that
 prevents acting on stale state. Leader election is not fencing; the check has to

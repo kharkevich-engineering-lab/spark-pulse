@@ -134,6 +134,7 @@ pub async fn enroll(request: Enrolment<'_>) -> Result<AgentIdentity> {
             node_id: issued.node_id,
             trust_bundle_pin: returned_pin,
             cluster_id: issued.cluster_id,
+            cluster_confirmed: false,
             spiffe_id: issued.spiffe_id,
             epoch: issued.epoch,
             not_before: issued.not_before_unix as f64,

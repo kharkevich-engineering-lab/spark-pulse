@@ -32,6 +32,7 @@ import pytest
 
 from spark_pulse.agent import agent_pb2 as pb
 from spark_pulse.agent import agent_pb2_grpc as pb_grpc
+from spark_pulse.agent import control_state
 from spark_pulse.agent import identity as ident
 from spark_pulse.agent.errors import (
     NodeOperationError,
@@ -520,27 +521,82 @@ async def test_a_node_that_reconnects_replaces_its_own_connection(
 # ── Fencing, as the stub mirrors the agent's rules ──────────────────────────
 
 
-async def test_a_node_that_knows_a_newer_epoch_is_refused_before_it_attaches(
+async def test_a_node_that_knows_a_newer_epoch_raises_the_term_and_attaches(
     agent_server, join_agent
 ):
-    higher = agent_server.hub.epoch + 1
-    node = await join_agent("fenced", known_epoch=higher, connect=False)
-    with pytest.raises(grpc.aio.AioRpcError) as refused:
-        await node.connect()
+    """A fresh or restored database converges on what an accepted node holds."""
+    hub = agent_server.hub
+    higher = hub.epoch + 10
+    node = await join_agent("ahead", known_epoch=higher, connect=False)
+    await node.connect()
+    assert hub.epoch == higher + 1
+    assert hub.is_connected(node.node_id)
+    # The Welcome carries the raised term, so the node accepts it and commands
+    # sent now carry it too.
+    assert node.epoch == hub.epoch
+    assert control_state.current_term() >= hub.epoch
+    assert (await ops(agent_server, node).get_facts()).hostname == "stub-node"
+
+
+async def test_a_floor_above_the_cap_is_refused_and_logged(
+    agent_server, join_agent, caplog
+):
+    hub = agent_server.hub
+    before = hub.epoch
+    node = await join_agent(
+        "hostile", known_epoch=before + control_state.MAX_TERM_JUMP + 1, connect=False
+    )
+    with caplog.at_level("ERROR"):
+        with pytest.raises(grpc.aio.AioRpcError) as refused:
+            await node.connect()
     assert refused.value.code() == grpc.StatusCode.FAILED_PRECONDITION
     assert "spark-pulse-agent --reset-epoch" in refused.value.details()
-    assert not agent_server.hub.is_connected(node.node_id)
-    assert node.node_id in agent_server.hub.epoch_refusals
-    assert node.epoch == higher
+    assert hub.epoch == before
+    assert not hub.is_connected(node.node_id)
+    assert node.node_id in hub.epoch_refusals
+    assert "refusing agent" in caplog.text
 
-    # Redialling after a refusal keeps the mark; a control plane that has caught
-    # up is welcomed and raises it.
-    agent_server.hub.epoch = higher + 1
-    await node.connect()
-    assert node.epoch == higher + 1
-    assert agent_server.hub.is_connected(node.node_id)
-    # Attaching clears the node from the refused set.
-    assert node.node_id not in agent_server.hub.epoch_refusals
+
+async def test_a_floor_from_a_node_the_ledger_has_not_accepted_is_ignored(
+    agent_server, join_agent
+):
+    hub = agent_server.hub
+    before = hub.epoch
+    node = await join_agent("denied-ahead", connect=False)
+    agent_server.ledger.deny(node.node_id, "operator removed this node")
+    node.epoch = before + 50
+    with pytest.raises(grpc.aio.AioRpcError) as refused:
+        await node.connect()
+    assert refused.value.code() == grpc.StatusCode.PERMISSION_DENIED
+    assert hub.epoch == before
+
+
+async def test_the_term_is_raised_while_it_is_held(agent_server, join_agent):
+    """A higher known_epoch after the term was chosen moves it, live."""
+    hub = agent_server.hub
+    first = await join_agent("first")
+    assert first.epoch == hub.epoch
+    before = hub.epoch
+    second = await join_agent("second", known_epoch=before + 5, connect=False)
+    await second.connect()
+    assert hub.epoch == before + 6
+    assert second.epoch == hub.epoch
+    # Commands to the first node now carry the new term, which it accepts.
+    assert (await ops(agent_server, first).get_facts()).hostname == "stub-node"
+    assert first.epoch == hub.epoch
+
+
+async def test_a_command_with_the_older_epoch_is_refused_by_the_node(
+    agent_server, join_agent
+):
+    node = await join_agent("stale")
+    older = agent_server.hub.epoch - 1
+    result = await agent_server.hub.call(
+        node.node_id,
+        pb.Command(command_id="old-1", epoch=older, get_facts=pb.GetFacts()),
+        timeout=10,
+    )
+    assert result.failure.type == "StaleEpochError"
 
 
 async def test_epoch_zero_is_refused_once_an_epoch_is_known(agent_server, join_agent):
@@ -574,3 +630,63 @@ async def test_a_cancel_carries_the_epoch_and_a_stale_one_is_ignored(
         await asyncio.sleep(0.05)
     await asyncio.sleep(0.2)
     assert agent_node.cancels == ["current"]
+
+
+# ── The persisted term and cluster id ───────────────────────────────────────
+
+
+def test_the_term_persists_across_hubs_and_never_goes_down():
+    from spark_pulse.agent.hub import AgentHub
+
+    seen = [AgentHub().epoch for _ in range(10)]
+    assert seen == sorted(set(seen)), "strictly increasing across 10 starts"
+    assert seen[0] >= 1
+    assert control_state.current_term() == seen[-1]
+
+
+def test_the_cluster_id_is_created_once_and_kept():
+    from spark_pulse.agent.hub import AgentHub
+
+    ids = {AgentHub().cluster_id for _ in range(5)}
+    assert len(ids) == 1
+    assert ids == {control_state.cluster_id()}
+
+
+def test_concurrent_construction_yields_distinct_terms():
+    import threading
+
+    from spark_pulse.agent.hub import AgentHub
+
+    AgentHub()  # settle the row so the race is over the update
+    terms: list[int] = []
+    errors: list[BaseException] = []
+
+    def build():
+        try:
+            terms.append(AgentHub().epoch)
+        except BaseException as exc:  # pragma: no cover
+            errors.append(exc)
+
+    threads = [threading.Thread(target=build) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not errors
+    assert len(set(terms)) == len(terms) == 8
+
+
+def test_the_floor_lifts_the_next_term_and_the_cap_refuses():
+    first = control_state.next_term()
+    assert control_state.next_term(first + 100) == first + 101
+    # A floor below the stored term changes nothing about monotonicity.
+    assert control_state.next_term(1) == first + 102
+    current = control_state.current_term()
+    with pytest.raises(control_state.TermFloorRefused):
+        control_state.next_term(current + control_state.MAX_TERM_JUMP + 1)
+    assert control_state.current_term() == current
+    # Exactly at the cap is allowed.
+    assert (
+        control_state.next_term(current + control_state.MAX_TERM_JUMP)
+        == current + control_state.MAX_TERM_JUMP + 1
+    )

@@ -33,12 +33,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import threading
 import uuid
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable
 
 from spark_pulse.agent import agent_pb2 as pb
+from spark_pulse.agent import control_state
 from spark_pulse.agent.errors import NodeUnreachable, UnreachableReason
 
 logger = logging.getLogger(__name__)
@@ -222,25 +224,42 @@ class AgentHub:
         self,
         *,
         cluster_id: str = "",
-        epoch: int = 1,
+        epoch: int | None = None,
         default_timeout: float = DEFAULT_COMMAND_TIMEOUT,
     ):
+        if epoch is None:
+            epoch = control_state.next_term()
         if epoch < 1:
             raise ValueError(
                 f"epoch must be at least 1, got {epoch}: 0 is refused by an agent "
                 "that has seen any epoch"
             )
-        self.cluster_id = cluster_id or str(uuid.uuid4())
-        #: Bumped once per control-plane start, and carried on every command.
-        #: An agent refuses anything older, so a command from a control plane
+        self.cluster_id = cluster_id or control_state.cluster_id()
+        #: The term: persisted and strictly increased on every control-plane
+        #: start (``control_state.next_term``), carried on every command. An
+        #: agent refuses anything older, so a command from a control plane
         #: that has been replaced cannot act even if it is still in flight.
         self.epoch = epoch
+        self._term_lock = threading.Lock()
         self.default_timeout = default_timeout
         #: Nodes this process has refused for knowing a higher epoch than ours,
         #: so the warning is logged once per node and not per redial.
         self.epoch_refusals: set[str] = set()
         self._connections: dict[str, AgentConnection] = {}
         self._listeners: list[Callable[[str, bool], None]] = []
+
+    def raise_term(self, floor: int) -> int:
+        """Move the term above ``floor`` — a node has obeyed a higher one.
+
+        Done while the sessions are live, so the new term is what the next
+        ``Welcome`` and command carry. Raises ``TermFloorRefused`` for a floor
+        above the cap; the term is then unchanged.
+        """
+        with self._term_lock:
+            if floor < self.epoch:
+                return self.epoch
+            self.epoch = control_state.next_term(floor)
+            return self.epoch
 
     # ── Membership ───────────────────────────────────────────────────────
 

@@ -144,6 +144,13 @@ pub struct IdentityMeta {
     pub trust_bundle_pin: String,
     #[serde(default)]
     pub cluster_id: String,
+    /// Whether `cluster_id` was learned from a `Welcome` (or an enrolment
+    /// that came after the control plane persisted its cluster id) rather
+    /// than invented per start by an older control plane. Only a confirmed id
+    /// is held against a later `Welcome`; an unconfirmed one is replaced by
+    /// the first, once.
+    #[serde(default)]
+    pub cluster_confirmed: bool,
     #[serde(default)]
     pub spiffe_id: String,
     #[serde(default)]
@@ -152,6 +159,37 @@ pub struct IdentityMeta {
     pub not_before: f64,
     #[serde(default)]
     pub not_after: f64,
+}
+
+/// What an agent does with the cluster id a `Welcome` carries.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ClusterDecision {
+    /// Nothing to compare, or it matches and is already confirmed.
+    Accept,
+    /// Record this id as the cluster's, and mark it confirmed.
+    Adopt(String),
+    /// This identity belongs to another cluster: refuse the session.
+    Refuse,
+}
+
+/// Compare a `Welcome`'s cluster id with the one this identity holds.
+///
+/// A confirmed id is a promise: a control plane answering with another one is
+/// a different cluster (a restored or forked database) and is refused, never
+/// adopted. An id that was never confirmed is what an older control plane
+/// invented per start, so the first `Welcome` replaces it once.
+pub fn decide_cluster(meta: &IdentityMeta, welcome_cluster: &str) -> ClusterDecision {
+    if welcome_cluster.is_empty() {
+        return ClusterDecision::Accept;
+    }
+    if !meta.cluster_confirmed {
+        return ClusterDecision::Adopt(welcome_cluster.to_string());
+    }
+    if meta.cluster_id == welcome_cluster {
+        ClusterDecision::Accept
+    } else {
+        ClusterDecision::Refuse
+    }
 }
 
 /// The four files, and the operations on them.
