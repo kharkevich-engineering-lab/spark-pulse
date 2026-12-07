@@ -318,5 +318,47 @@
       "cert": "737061726b2d70756c73652d68656c7065722d636572742d76310000000000000005c50b5bd2beb5b0c3f85f4d5c5861a8e9b3013622c390d3435354dae7600d0cc40000000e68656c7065722d72656c65617365000000006b49d200000000000000000449725635f83d61cf22b8f0457cbf965c801ecac8169c70f4799e74e20bb952a842e45a4dd3666611594ad8c37ac921c0e5b2d05a4e9bef501bcbd0c3d66dd80c",
       "expect": "no_roots"
     }
+  ],
+  "roots_cases": [
+    {
+      "name": "two-keys",
+      "text": "abababababababababababababababababababababababababababababababab\n# c\n0101010101010101010101010101010101010101010101010101010101010101  # x\n",
+      "valid": true
+    },
+    {
+      "name": "empty",
+      "text": "# nothing\n",
+      "valid": true
+    },
+    {
+      "name": "short",
+      "text": "ababababababababababababababababababababababababababababababab\n",
+      "valid": false
+    },
+    {
+      "name": "long",
+      "text": "ababababababababababababababababababababababababababababababababab\n",
+      "valid": false
+    },
+    {
+      "name": "not-hex",
+      "text": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n",
+      "valid": false
+    },
+    {
+      "name": "odd-length",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+      "valid": false
+    },
+    {
+      "name": "two-on-a-line",
+      "text": "abababababababababababababababababababababababababababababababab cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\n",
+      "valid": false
+    },
+    {
+      "name": "prefixed",
+      "text": "0xababababababababababababababababababababababababababababababab\n",
+      "valid": false
+    }
   ]
 }

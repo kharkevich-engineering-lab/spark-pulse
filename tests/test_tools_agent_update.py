@@ -582,14 +582,72 @@ class TestHelperUpdate:
             data, name, version = b"x", "n", "1"
 
         monkeypatch.setattr(au, "_bundle_for", lambda target: B())
-        monkeypatch.setattr(
-            node_service,
-            "service_for",
-            lambda target: (_ for _ in ()).throw(node_service.NoAgent("stop here")),
-        )
+
+        class Stub:
+            def __init__(self, ok):
+                self.ok = ok
+
+            def install_bundle(self, data, name, version):
+                if not self.ok:
+                    raise node_service.NoAgent("no agent")
+                return type(
+                    "R", (), {"version": "1", "path": "p", "restarting": True}
+                )()
+
+        # A push that failed records nothing about the helper.
+        monkeypatch.setattr(node_service, "service_for", lambda target: Stub(False))
+        report = au.update_node(self.node())
+        assert "helper_error" not in report and au.helper_update_state(PEER_ID) is None
+        monkeypatch.setattr(node_service, "service_for", lambda target: Stub(True))
         report = au.update_node(self.node())
         assert "bad_signature" in report["helper_error"]
         assert "bad_signature" in au.helper_update_state(PEER_ID)
+
+    async def test_the_untrusted_state_directory_backs_off_and_clears_on_success(
+        self, running, helper, monkeypatch
+    ):
+        au, calls, state = helper
+        clock = [1000.0]
+        monkeypatch.setattr(au, "_now", lambda: clock[0])
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        state["refuse"] = "untrusted state directory: /etc/spark-pulse is bad"
+        first = au.update_helper(self.node())
+        assert "untrusted state directory" in first["state"]
+        assert len(calls["invoked"]) == 1
+        au.update_helper(self.node())
+        assert len(calls["invoked"]) == 1  # backing off, not asking
+        clock[0] += au.BACKOFF_SECONDS + 1
+        state["refuse"] = None
+        au.update_helper(self.node())
+        assert len(calls["invoked"]) == 2  # retried once the hour passed
+        assert not au._backoff  # cleared on success
+
+    async def test_no_trust_roots_is_final_and_reads_as_an_unsigned_release(
+        self, running, helper
+    ):
+        au, calls, state = helper
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        state["refuse"] = "no trust roots compiled in: nothing can verify"
+        assert au.update_helper(self.node())["state"] == "unavailable: unsigned release"
+        au.update_helper(self.node())
+        assert len(calls["invoked"]) == 1
+
+    async def test_an_unsigned_release_never_reads_pending(self, running, helper):
+        au, calls, state = helper
+        state["signed"] = False
+        self.attach(running, state)
+        assert au.helper_state_now(self.node()) == "unavailable: unsigned release"
+
+    async def test_the_pass_always_records_an_outcome(
+        self, running, helper, monkeypatch
+    ):
+        au, calls, state = helper
+        self.attach(running, state)
+        monkeypatch.setattr(au, "_wait_for_agent", lambda node, digest: False)
+        au._helper_pass(self.node())
+        assert au.helper_update_state(PEER_ID) == (
+            "unavailable: the agent did not come back with the pushed release"
+        )
 
     async def test_an_agent_on_the_new_build_with_an_empty_stage_is_pushed_once_more(
         self, running, helper, monkeypatch

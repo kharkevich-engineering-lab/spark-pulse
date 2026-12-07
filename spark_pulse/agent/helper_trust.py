@@ -206,8 +206,7 @@ def parse_roots(text: str) -> list[bytes]:
     for line in text.splitlines():
         line = line.split("#", 1)[0].strip()
         if line:
-            key = bytes.fromhex(line)
-            if len(key) != 32:
-                raise ValueError(f"not 32 bytes: {line}")
-            roots.append(key)
+            if len(line) != 64 or not all(c in "0123456789abcdefABCDEF" for c in line):
+                raise ValueError(f"not a 64-digit hex public key: {line}")
+            roots.append(bytes.fromhex(line))
     return roots

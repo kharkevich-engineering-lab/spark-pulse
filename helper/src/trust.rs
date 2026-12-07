@@ -47,6 +47,9 @@ pub fn parse_roots(text: &str) -> Result<Vec<Key>, String> {
         if line.is_empty() {
             continue;
         }
+        if line.len() != 64 || !line.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("not a 64-digit hex public key: {line}"));
+        }
         let bytes = from_hex(line)?;
         roots.push(Key::try_from(bytes.as_slice()).map_err(|_| format!("not 32 bytes: {line}"))?);
     }

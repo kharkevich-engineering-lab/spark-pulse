@@ -507,3 +507,16 @@ fn an_unreadable_running_unit_counts_as_needing_a_restart() {
     f.env.running_digests = || vec![None];
     assert!(update::apply(&f.env).unwrap().restart_needed);
 }
+
+#[test]
+fn update_helper_is_unavailable_with_no_trust_roots_compiled_in() {
+    let registry = catalogue::registry();
+    let action = registry.iter().find(|r| r.name == "UpdateHelper").unwrap();
+    let mut env = Env::default();
+    env.update.roots = Vec::new();
+    let why = (action.available)(&env).unwrap_err();
+    assert!(why.contains("no trust roots"), "{why}");
+    let f = fixture(Offer::default());
+    env.update = f.env.clone();
+    assert!((action.available)(&env).is_ok());
+}

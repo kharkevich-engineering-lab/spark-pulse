@@ -87,3 +87,13 @@ fn a_roots_file_parses_with_comments() {
     assert!(parse_roots("zz").is_err());
     assert!(parse_roots("abcd").is_err());
 }
+
+#[test]
+fn roots_files_follow_the_shared_rule() {
+    let doc: serde_json::Value = serde_json::from_str(VECTORS).unwrap();
+    for case in doc["roots_cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let parsed = parse_roots(case["text"].as_str().unwrap());
+        assert_eq!(parsed.is_ok(), case["valid"].as_bool().unwrap(), "{name}");
+    }
+}

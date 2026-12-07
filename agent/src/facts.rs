@@ -648,7 +648,10 @@ pub fn helper_staged() -> (String, bool, String) {
         cache.value = None;
         let binary = stage.join(HELPER_NAME);
         std::thread::spawn(move || {
-            let found = inspect_helper(&binary);
+            // A panic must not leave `computing` set for the life of the
+            // process: it would stop the stage ever being read again.
+            let found = std::panic::catch_unwind(|| inspect_helper(&binary))
+                .unwrap_or((String::new(), false));
             let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
             if cache.stamp == stamp {
                 cache.value = Some(found);

@@ -22,6 +22,7 @@ package does, not over the stream.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import threading
@@ -124,18 +125,6 @@ def update_node(node: Any) -> dict[str, Any]:
     except MissingAgentBinary as exc:
         base["detail"] = str(exc)
         return base
-    helper_error = getattr(bundle, "helper_error", "")
-    helper_note = ""
-    if helper_error:
-        # The agent still updates; `build_bundle` left the helper out and said
-        # why. The reason is the helper's state until a release verifies.
-        helper_note = f"; the bundle ships without the helper: {helper_error}"
-        base["helper_error"] = f"the bundle ships without the helper: {helper_error}"
-        plan = _packaged_helper(node)
-        with _lock:
-            _helper_state[node.id] = f"unavailable: {base['helper_error']}"
-            if not isinstance(plan, str):
-                _helper_final[plan[2]] = base["helper_error"]
     try:
         target = node_service.node_for(node.address, ssh_user=node.ssh_user)
         service = node_service.service_for(target)
@@ -164,6 +153,19 @@ def update_node(node: Any) -> dict[str, Any]:
     except Exception as exc:  # the agent ran it and it failed — reachable
         base["detail"] = str(exc)
         return base
+    helper_error = getattr(bundle, "helper_error", "")
+    helper_note = ""
+    if helper_error:
+        # The agent updated; `build_bundle` left the helper out and said why.
+        # The reason is the helper's state until a release verifies, recorded
+        # only now that the push has succeeded.
+        helper_note = f"; the bundle ships without the helper: {helper_error}"
+        base["helper_error"] = f"the bundle ships without the helper: {helper_error}"
+        plan = _packaged_helper(node)
+        with _lock:
+            _helper_state[node.id] = f"unavailable: {base['helper_error']}"
+            if not isinstance(plan, str):
+                _helper_final[plan[2]] = base["helper_error"]
     return {
         **base,
         "updated": True,
@@ -173,6 +175,10 @@ def update_node(node: Any) -> dict[str, Any]:
         "detail": "staged and restarting onto the new binary" + helper_note,
     }
 
+
+#: ``(node id, packaged helper digest, packaged agent digest, digest of the
+#: helper's .sig and .cert)``: one release, as one node sees it.
+Key = tuple[str, str, str, str]
 
 #: One lock around every write of the helper state below: the sweep thread,
 #: the update route and the node listing all touch it.
@@ -189,16 +195,16 @@ _reported_unavailable: set[str] = set()
 #: ``(node id, packaged helper digest, packaged agent digest)`` the agent
 #: bundle was already pushed for: one release, one node. The bundle is pushed at most once per pair: a stage that is
 #: still wrong afterwards is reported, not pushed again.
-_restaged: set[tuple[str, str, str]] = set()
+_restaged: set[Key] = set()
 
 #: Keys whose helper was last read as ``current``: a later push for the same
 #: release leaves that reading alone.
-_current_for: set[tuple[str, str, str]] = set()
+_current_for: set[Key] = set()
 
 #: Keys the bundle was pushed a further time for: an agent already on the
 #: new build whose stage is still empty (its own startup staging cannot have
 #: run), one more push, once.
-_repushed: set[tuple[str, str, str]] = set()
+_repushed: set[Key] = set()
 
 #: Seconds between reads while the pass waits (the agent coming back, its
 #: stage being checked).
@@ -218,7 +224,7 @@ RECONNECT_WAIT_SECONDS = 60.0
 
 #: The same key -> a reason that retrying cannot fix
 #: (a protocol change needs a reinstall); not asked again for that digest.
-_helper_final: dict[tuple[str, str, str], str] = {}
+_helper_final: dict[Key, str] = {}
 
 #: Refusals a retry cannot change: the staged release is wrong for this
 #: node, or the node's own state is not trustworthy.
@@ -228,8 +234,19 @@ FINAL_REFUSALS = (
     "wrong target",
     "wrong root",
     "bad signature",
-    "untrusted state directory",
+    "no trust roots",
 )
+
+#: A refusal the node's operator can fix on the node (a state directory with
+#: the wrong owner or mode): retried at most this often per release.
+BACKOFF_SECONDS = 3600.0
+BACKOFF_REFUSALS = ("untrusted state directory",)
+_backoff: dict[Key, float] = {}
+
+
+def _now() -> float:
+    return time.monotonic()
+
 
 _PROTOCOL = re.compile(r"protocol (\d+), this one (\d+)")
 
@@ -256,7 +273,7 @@ def _pending(node: Any, **extra: Any) -> dict[str, Any]:
     return {"node_id": node.id, "state": "pending", "pushed": False, **extra}
 
 
-def _packaged_helper(node: Any) -> tuple[str, str, tuple[str, str, str]] | str:
+def _packaged_helper(node: Any) -> tuple[str, str, Key] | str:
     """``(agent target, packaged helper digest, key)`` for ``node``, or the
     reason there is none. The key names this release for this node: the helper
     and agent digests this control plane ships (not what the node runs now, so
@@ -278,11 +295,14 @@ def _packaged_helper(node: Any) -> tuple[str, str, tuple[str, str, str]] | str:
     if not packaged:
         return "this release ships no helper"
     agent_digest = agent_bundle.packaged_digests().get(agent_target, "")
-    return agent_target, packaged, (node.id, packaged, agent_digest)
+    signed = agent_bundle.helper_signatures(agent_target)
+    sigs = hashlib.sha256(b"".join(signed)).hexdigest()[:16] if signed else ""
+    return agent_target, packaged, (node.id, packaged, agent_digest, sigs)
 
 
-def _forget(key: tuple[str, str, str]) -> None:
+def _forget(key: Key) -> None:
     with _lock:
+        _backoff.pop(key, None)
         _helper_final.pop(key, None)
     with _lock:
         _restaged.discard(key)
@@ -317,6 +337,9 @@ def _verdict_of(
             ": "
         )
     if actions.binary_sha256 != packaged:
+        for capability, reason in getattr(actions, "unavailable", ()):
+            if capability == "action.update_helper" and "no trust roots" in reason:
+                return "unavailable: unsigned release"
         return None
     if serve.state != "RUNNING":
         return f"unavailable: the serve unit is {serve.state}: {serve.detail}".rstrip(
@@ -369,7 +392,13 @@ def helper_state_now(node: Any) -> str | None:
     plan = _packaged_helper(node)
     facts = _facts(node)
     units = list(getattr(facts, "helper_units", []) or []) if facts else []
-    if isinstance(plan, str) or not units:
+    if isinstance(plan, str):
+        return recorded
+    from spark_pulse.agent import bundle as agent_bundle
+
+    if agent_bundle.helper_signatures(plan[0]) is None:
+        return "unavailable: unsigned release"
+    if not units:
         return recorded
     try:
         report = _HeartbeatUnits(units)
@@ -422,6 +451,8 @@ def forget_node(node_id: str) -> None:
                 keyed.discard(key)
         for key in [k for k in _helper_final if k[0] == node_id]:
             _helper_final.pop(key, None)
+        for key in [k for k in _backoff if k[0] == node_id]:
+            _backoff.pop(key, None)
 
 
 def note_bundle_pushed(node: Any) -> None:
@@ -495,6 +526,12 @@ def update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
         )
     if key in _helper_final:
         return _helper_unavailable(node, _helper_final[key])
+    if _backoff.get(key, 0.0) > _now():
+        return _helper_unavailable(
+            node,
+            _helper_state.get(node.id, "").removeprefix("unavailable: ")
+            or "refused: untrusted state directory (retrying later)",
+        )
 
     if _staged_digest(node) != packaged:
         reason = _stage_reason(node)
@@ -546,7 +583,13 @@ def update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
         if exc.detail.startswith("nothing staged"):
             return _helper_unavailable(node, f"could not stage: {exc.detail}")
         reason = f"refused: {exc.detail}"
-        if exc.detail.startswith(FINAL_REFUSALS):
+        if exc.detail.startswith("no trust roots"):
+            # No root is compiled into this helper: nothing will ever verify.
+            reason = "unsigned release"
+        if exc.detail.startswith(BACKOFF_REFUSALS):
+            with _lock:
+                _backoff[key] = _now() + BACKOFF_SECONDS
+        elif exc.detail.startswith(FINAL_REFUSALS):
             # The same bytes are refused the same way again: final for this
             # release, like a protocol mismatch.
             with _lock:
@@ -559,6 +602,8 @@ def update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
         return {"node_id": node.id, "state": "pending", "pushed": True}
     except (tools.helper.HelperUnavailable, NodeUnreachable) as exc:
         return _helper_unavailable(node, str(exc))
+    with _lock:
+        _backoff.pop(key, None)
     verdict = _settle(
         node, packaged, restarting=bool(getattr(reply, "restarting", True))
     )
@@ -596,9 +641,16 @@ def _helper_pass(node: Any) -> None:
     try:
         plan = _packaged_helper(node)
         if isinstance(plan, str):
+            _helper_unavailable(node, plan)
             return
         _, packaged, key = plan
+        if not packaged:
+            _helper_unavailable(node, "this release ships no helper")
+            return
         if not _wait_for_agent(node, key[2]):
+            _helper_unavailable(
+                node, "the agent did not come back with the pushed release"
+            )
             return
         deadline = time.monotonic() + STAGE_CHECK_WAIT_SECONDS
         while (
@@ -640,7 +692,7 @@ def helper_after_update(node: Any, report: dict[str, Any]) -> str | None:
 def reset() -> None:
     """Forget all remembered helper state (tests, between cases)."""
     with _lock:
-        for table in (_helper_state, _helper_final):
+        for table in (_helper_state, _helper_final, _backoff):
             table.clear()
         for keyed in (_restaged, _current_for, _repushed, _reported_unavailable):
             keyed.clear()

@@ -114,7 +114,8 @@ fn invoke<A: Action>(
 fn dry_run_sample<A: Action>(env: &Env) -> Result<(), String> {
     let req = A::sample();
     A::validate(&req).map_err(|e| format!("sample is invalid: {e}"))?;
-    A::available(env)?;
+    // Availability is what `Hello` reports; this checks that the unit's
+    // sandbox grants what the action writes.
     A::dry_run(&req, env)
 }
 
@@ -247,7 +248,11 @@ impl Action for UpdateHelper {
     const NAME: &'static str = "UpdateHelper";
     const TIMEOUT: Duration = Duration::from_secs(60);
 
-    fn available(_env: &Env) -> Result<(), String> {
+    fn available(env: &Env) -> Result<(), String> {
+        // A helper with no root compiled in can verify nothing.
+        if env.update.roots.is_empty() {
+            return Err("no trust roots compiled in".to_string());
+        }
         Ok(())
     }
 

@@ -130,3 +130,15 @@ def test_a_non_strict_verifier_would_accept_what_the_vectors_refuse():
     # a non-strict check; the strict `_check` must not.
     identity = b"\x01" + bytes(31)
     assert ht._check(identity, b"anything", identity + bytes(32)) is False
+
+
+ROOTS_CASES = json.loads(VECTORS.read_text())["roots_cases"]
+
+
+@pytest.mark.parametrize("case", ROOTS_CASES, ids=[c["name"] for c in ROOTS_CASES])
+def test_roots_files_follow_the_shared_rule(case):
+    if case["valid"]:
+        ht.parse_roots(case["text"])
+    else:
+        with pytest.raises(ValueError):
+            ht.parse_roots(case["text"])

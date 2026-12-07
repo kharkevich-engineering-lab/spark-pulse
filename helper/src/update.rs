@@ -151,7 +151,7 @@ fn run_version(binary: &[u8], _version: &str) -> Result<String, Failure> {
         // A file open for writing cannot be executed (ETXTBSY): run it from a
         // fresh read-only descriptor and close the writer first.
         let path = std::ffi::CString::new(format!("/proc/self/fd/{fd}")).expect("no NUL");
-        let ro = libc::open(path.as_ptr(), libc::O_RDONLY);
+        let ro = libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
         drop(file);
         if ro < 0 {
             return Err(refused(
@@ -159,9 +159,17 @@ fn run_version(binary: &[u8], _version: &str) -> Result<String, Failure> {
                 format!("reopening: {}", std::io::Error::last_os_error()),
             ));
         }
-        let out = std::process::Command::new(format!("/proc/self/fd/{ro}"))
-            .arg("--version")
-            .output();
+        // Close-on-exec here, so no other thread's child inherits it; the
+        // one child that runs it clears the flag between fork and exec.
+        let mut command = std::process::Command::new(format!("/proc/self/fd/{ro}"));
+        command.arg("--version");
+        std::os::unix::process::CommandExt::pre_exec(&mut command, move || {
+            if libc::fcntl(ro, libc::F_SETFD, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+        let out = command.output();
         libc::close(ro);
         let out = out.map_err(|e| refused("staged helper does not run", e))?;
         if !out.status.success() {

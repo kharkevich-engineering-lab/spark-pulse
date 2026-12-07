@@ -335,6 +335,26 @@ def build_vectors() -> tuple[str, dict]:
     return roots_text, {
         "description": "Shared by helper/tests/trust.rs and tests/test_helper_trust.py.",
         "cases": cases,
+        # Roots files: exactly one 64-digit hex key per non-comment line, the
+        # same rule in build.rs, trust.rs and helper_trust.py.
+        "roots_cases": [
+            {
+                "name": "two-keys",
+                "text": f"{'ab' * 32}\n# c\n{'01' * 32}  # x\n",
+                "valid": True,
+            },
+            {"name": "empty", "text": "# nothing\n", "valid": True},
+            {"name": "short", "text": "ab" * 31 + "\n", "valid": False},
+            {"name": "long", "text": "ab" * 33 + "\n", "valid": False},
+            {"name": "not-hex", "text": "zz" * 32 + "\n", "valid": False},
+            {"name": "odd-length", "text": "a" * 63 + "\n", "valid": False},
+            {
+                "name": "two-on-a-line",
+                "text": f"{'ab' * 32} {'cd' * 32}\n",
+                "valid": False,
+            },
+            {"name": "prefixed", "text": "0x" + "ab" * 31 + "\n", "valid": False},
+        ],
     }
 
 

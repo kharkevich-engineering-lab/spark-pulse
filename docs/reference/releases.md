@@ -59,7 +59,9 @@ whatever `agent_auto_update` says: it waits (bounded) for the agent to come
 back on the pushed bundle and for its stage to be checked, then updates the
 helper; `helper_update` on `/api/nodes` shows where it got to. A refusal that
 the same release will always get (a lower version, a revoked serial, a wrong
-target or root, a bad signature, an untrusted state directory) is final for
-that release, as a protocol mismatch is. The release script verifies every signed helper in
+target or root, a bad signature) is final for
+that release, as a protocol mismatch is; a helper with no trust root compiled in
+reads `unavailable: unsigned release`. An untrusted state directory is fixable
+on the node, so it is retried at most once an hour. The release script verifies every signed helper in
 the wheel against `helper/trust/roots.pub` before building it, and a signed
 helper with no recorded version fails the build.
