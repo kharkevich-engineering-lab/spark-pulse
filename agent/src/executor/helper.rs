@@ -365,7 +365,7 @@ impl Cache {
     }
 
     /// The cached units, reduced to what a heartbeat carries (unit, state,
-    /// version). Empty until the first refresh lands: unknown, never absent.
+    /// version, the digest of the binary running). Empty until the first refresh lands: unknown, never absent.
     /// A stale cache starts one refresh and answers with what it has.
     pub fn units_for_facts(&self) -> Vec<UnitStatus> {
         let (fresh, units) = {
@@ -384,6 +384,7 @@ impl Cache {
                 unit: u.unit,
                 state: u.state,
                 version: u.version,
+                binary_sha256: u.binary_sha256,
                 ..Default::default()
             })
             .collect()
@@ -720,7 +721,7 @@ mod tests {
         assert_eq!(units.len(), 2);
         assert_eq!(state_of(&units[0]), State::Running);
         assert_eq!(units[0].version, "1.2.3");
-        assert!(units[0].capabilities.is_empty() && units[0].binary_sha256.is_empty());
+        assert!(units[0].capabilities.is_empty());
     }
 
     #[test]

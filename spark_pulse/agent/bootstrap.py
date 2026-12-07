@@ -1399,6 +1399,10 @@ async def _place_agent(
         "target": bundle.target,
         "binary_size": bundle.binary_size,
     }
+    if bundle.helper_error:
+        # The agent installs; the helper is left out of the bundle, and why.
+        report.bundle["helper_error"] = bundle.helper_error
+        report.note(f"the bundle ships without the helper: {bundle.helper_error}")
     await _ship_bundle(session, runner, paths, bundle, report)
 
     if converge_on:

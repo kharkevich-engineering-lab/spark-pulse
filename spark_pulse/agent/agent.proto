@@ -981,19 +981,26 @@ message NodeFacts {
   // the control plane named, as of `outbound.checked_unix` (#295). Unset until
   // the agent has been asked to check; unset is unknown, never unreachable.
   OutboundReach outbound = 24;
-  // SHA-256 of `bin/spark-pulse-helper` beside the agent's own executable:
-  // what the agent *bundle delivered*, not what runs as root (the running
-  // helper reports its own digest). Empty when no helper was staged, and from
-  // an agent older than the field.
+  // SHA-256 of the helper in the helper's *stage directory*
+  // (`/var/lib/spark-pulse/helper-stage/`, #302): what `UpdateHelper` would
+  // install, not what runs as root (the running helper reports its own
+  // digest). Reported only for a complete stage (binary, signature,
+  // certificate and metadata); empty otherwise, and from an agent older than
+  // the field. The bundle's sibling binary is not this: it can be present
+  // while the stage is not.
   string helper_staged_sha256 = 25;
   // Whether that staged helper answered `--version`. False when absent or when
   // it will not run (glibc below 2.35, say); advisory, never fails an update.
   bool helper_staged_runs = 26;
-  // The helper's two units as the agent last found them (unit, state and
-  // version only; `GetHelperStatus` has the rest). Refreshed from a cached
+  // The helper's two units as the agent last found them (unit, state,
+  // version and the digest of the binary running; `GetHelperStatus` has the rest). Refreshed from a cached
   // status at most once per heartbeat interval. Empty from an agent older than
   // the field, which is unknown, never absent.
   repeated UnitStatus helper_units = 27;
+  // Why `helper_staged_sha256` is empty: the stage directory is missing, the
+  // bundle carries no signed helper, or the stage is incomplete. Empty when
+  // the stage is complete.
+  string helper_stage_reason = 28;
 }
 
 // ── The privileged helper (#249) ────────────────────────────────────────────

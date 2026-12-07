@@ -133,8 +133,8 @@ def test_a_profile_reports_helper_units_in_its_facts_and_spark_reports_none():
         "ACTIONS": pb.UnitStatus.RUNNING,
     }
     assert all(u.version for u in facts.helper_units)
-    # Facts carry unit, state and version only.
-    assert all(not u.capabilities and not u.binary_sha256 for u in facts.helper_units)
+    # Facts carry unit, state, version and the running digest, not the rest.
+    assert all(not u.capabilities and u.binary_sha256 for u in facts.helper_units)
     assert list(profiles.WORKSTATION.facts().helper_units) == []
 
 
@@ -448,6 +448,27 @@ def test_the_catalogue_has_a_read_only_tool_for_the_route():
 
     tool = next(t for t in mcp_tools.TOOLS if t.name == "get_node_helper")
     assert tool.path == "/nodes/{node_id}/helper" and tool.read_only
+
+
+def test_the_invoke_timeout_outlasts_the_longest_action_plus_the_agents_margin():
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "helper" / "src"
+    longest = max(
+        int(n)
+        for n in re.findall(
+            r"const TIMEOUT: Duration = Duration::from_secs\((\d+)\)",
+            (root / "catalogue.rs").read_text(),
+        )
+    )
+    margin = int(
+        re.search(
+            r"const MARGIN: Duration = Duration::from_secs\((\d+)\)",
+            (root / "client.rs").read_text(),
+        ).group(1)
+    )
+    assert helper.INVOKE_TIMEOUT >= longest + margin + 20
 
 
 def test_the_route_says_how_each_running_unit_stands_against_the_shipped_helper(

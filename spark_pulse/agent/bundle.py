@@ -68,6 +68,9 @@ __all__ = [
     "HELPER_TARGETS",
     "helper_target_for_agent_target",
     "helper_binary",
+    "HelperSignatureError",
+    "verify_packaged_helpers",
+    "helper_signatures",
     "helper_digests",
     "is_helper_current",
 ]
@@ -101,6 +104,9 @@ HELPER_TARGETS = {
 #: ``PROTOCOL_VERSION`` in ``helper/src/lib.rs``; bumped when the agent and
 #: helper stop being able to talk to each other (#248).
 HELPER_PROTOCOL_VERSION = 1
+
+#: Files built beside a helper binary that are not binaries.
+HELPER_SIDECARS = (".version", ".sig", ".cert")
 
 
 def helper_target_for_agent_target(target: str) -> str:
@@ -137,6 +143,110 @@ def target_for_platform(platform: str) -> str:
 #: gitignored, because a build artifact does not belong in the source tree.
 def binary_dir() -> Path:
     return Path(__file__).resolve().parent / "bin"
+
+
+class HelperSignatureError(RuntimeError):
+    """The helper's ``.sig``/``.cert`` do not verify against the bytes being
+    packed (a stale signature beside a rebuilt binary, say). Shipping it would
+    have a node refuse the update at the other end; the build fails instead."""
+
+
+def verify_packaged_helpers(roots: list[bytes] | None = None) -> list[str]:
+    """Verify every signed helper in the packaged binary directory: the guard the
+    release runs before the wheel is built (``scripts/release.sh``). Returns the
+    names checked; raises :class:`HelperSignatureError` on a mismatch, on a
+    signature without its certificate (or the reverse), and on a malformed
+    roots file. With no roots to check against, only the structure is."""
+    found = []
+    trust_roots = _trust_roots() if roots is None else roots
+    directory = binary_dir()
+    if not directory.is_dir():
+        return found
+    for binary in sorted(directory.glob("spark-pulse-helper-*")):
+        if binary.suffix in HELPER_SIDECARS or not binary.is_file():
+            continue
+        sig, cert = Path(f"{binary}.sig"), Path(f"{binary}.cert")
+        if sig.is_file() != cert.is_file():
+            raise HelperSignatureError(
+                f"{binary.name} has only one of its .sig and .cert"
+            )
+        if not sig.is_file():
+            continue
+        triple = binary.name.removeprefix("spark-pulse-helper-")
+        agent_target = f"{triple.split('-')[0]}-unknown-linux-musl"
+        _verify_helper_signature(
+            agent_target,
+            binary.read_bytes(),
+            binary,
+            (sig.read_bytes(), cert.read_bytes()),
+            trust_roots,
+        )
+        found.append(binary.name)
+    return found
+
+
+def _trust_roots() -> list[bytes]:
+    """The roots of a source checkout (``helper/trust/roots.pub``), or none.
+
+    Only a checkout is looked in (the directory above the package holds
+    ``pyproject.toml``): from an installed package that directory is
+    ``site-packages``, which this must never read. Until the key ceremony
+    (#297) a checkout has no roots file either. A file that is there and
+    malformed fails the build rather than being read as "no roots"."""
+    from spark_pulse.agent import helper_trust
+
+    checkout = Path(__file__).resolve().parents[2]
+    if not (checkout / "pyproject.toml").is_file():
+        return []
+    path = checkout / "helper" / "trust" / "roots.pub"
+    try:
+        text = path.read_text()
+    except OSError:
+        return []
+    try:
+        return helper_trust.parse_roots(text)
+    except ValueError as exc:
+        raise HelperSignatureError(f"{path} is malformed: {exc}") from None
+
+
+def _verify_helper_signature(
+    target: str,
+    payload: bytes,
+    source: Path,
+    signatures: tuple[bytes, bytes],
+    roots: list[bytes],
+) -> None:
+    """The checks ``helper-trust.py verify`` makes, over the payload that is
+    about to ship. With no roots to check against nothing is verified here (the
+    helper still refuses what it cannot verify on the node)."""
+    from spark_pulse.agent import helper_trust
+
+    # A signed helper must say which version it is, roots or no roots: the
+    # signature covers it, and the node cannot verify without it.
+    version = helper_version_of(source)
+    if not version:
+        raise HelperSignatureError(
+            f"{source.name} has a signature but no recorded version "
+            f"({source.name}.version) to verify it for"
+        )
+    if not roots:
+        return
+    try:
+        helper_trust.verify_bundle(
+            roots,
+            0,
+            helper_target_for_agent_target(target),
+            HELPER_PROTOCOL_VERSION,
+            hashlib.sha256(payload).digest(),
+            version,
+            signatures[0],
+            signatures[1],
+        )
+    except helper_trust.Refusal as refusal:
+        raise HelperSignatureError(
+            f"the signature beside {source.name} does not verify: "
+            f"{refusal.reason} ({refusal})"
+        ) from None
 
 
 class MissingAgentBinary(RuntimeError):
@@ -213,6 +323,19 @@ def helper_binary(target: str) -> Path | None:
     return path if path.is_file() else None
 
 
+def helper_signatures(target: str) -> tuple[bytes, bytes] | None:
+    """The ``.sig`` and ``.cert`` built beside the helper for the agent
+    ``target``'s architecture (#300 writes them), or ``None`` when either is
+    missing: an unsigned helper is never staged or pushed (#302)."""
+    path = helper_binary(target)
+    if path is None:
+        return None
+    sig, cert = Path(f"{path}.sig"), Path(f"{path}.cert")
+    if not (sig.is_file() and cert.is_file()):
+        return None
+    return sig.read_bytes(), cert.read_bytes()
+
+
 def helper_version_of(binary: Path | str) -> str:
     """The version recorded beside a helper build, as a dotted number, or ``""``.
 
@@ -242,7 +365,7 @@ def helper_digests() -> dict[str, str]:
         directory = binary_dir()
         if directory.is_dir():
             for path in sorted(directory.glob("spark-pulse-helper-*")):
-                if path.is_file() and path.suffix != ".version":
+                if path.is_file() and path.suffix not in HELPER_SIDECARS:
                     found[path.name.removeprefix("spark-pulse-helper-")] = (
                         hashlib.sha256(path.read_bytes()).hexdigest()
                     )
@@ -344,6 +467,10 @@ class AgentBundle:
     data: bytes
     target: str
     binary_size: int = 0
+    #: Why the helper was left out of this bundle (its signature did not
+    #: verify), or empty. The agent still ships; callers say why the helper
+    #: did not.
+    helper_error: str = ""
 
     @property
     def name(self) -> str:
@@ -362,6 +489,8 @@ def build_bundle(
     binary: Path | None = None,
     cache_dir: Path | None = None,
     helper: Path | None = None,
+    roots: list[bytes] | None = None,
+    strict: bool = False,
 ) -> AgentBundle:
     """Build (or reuse) the bundle for this control plane's version.
 
@@ -372,7 +501,10 @@ def build_bundle(
     ``helper`` is the glibc helper to pack as ``bin/spark-pulse-helper``;
     omitted, the packaged one for the target's architecture is used when there
     is one *and* ``binary`` is also omitted; otherwise the bundle is the agent
-    alone.
+    alone. A helper whose signature does not verify is **left out** and the
+    reason is on ``helper_error``, so no caller can forget the fallback and an
+    agent update is never blocked by it; ``strict=True`` raises
+    :class:`HelperSignatureError` instead (the release guard).
     """
     source = binary or agent_binary(target)
     payload = source.read_bytes()
@@ -380,6 +512,24 @@ def build_bundle(
     # binary (a test, a host build) is not asking for the packaged helper.
     helper_source = helper or (helper_binary(target) if binary is None else None)
     helper_payload = helper_source.read_bytes() if helper_source else None
+    signatures = (
+        helper_signatures(target) if helper is None and helper_payload else None
+    )
+    helper_error = ""
+    if signatures is not None and helper_source is not None:
+        try:
+            _verify_helper_signature(
+                target,
+                helper_payload,
+                helper_source,
+                signatures,
+                _trust_roots() if roots is None else roots,
+            )
+        except HelperSignatureError as exc:
+            if strict:
+                raise
+            helper_error = str(exc)
+            helper_payload = signatures = None
 
     buffer = io.BytesIO()
     # Every member's mtime is zero *and* so is the gzip header's, which is the
@@ -403,6 +553,11 @@ def build_bundle(
                 recorded["helper_sha256"] = hashlib.sha256(helper_payload).hexdigest()
                 recorded["helper_size"] = len(helper_payload)
                 recorded["helper_protocol"] = HELPER_PROTOCOL_VERSION
+                recorded["helper_target"] = helper_target_for_agent_target(target)
+                if signatures is not None:
+                    _add_bytes(tar, "bin/spark-pulse-helper.sig", signatures[0], 0o644)
+                    _add_bytes(tar, "bin/spark-pulse-helper.cert", signatures[1], 0o644)
+                    recorded["helper_signed"] = True
                 shipped = helper_version_of(helper_source)
                 if shipped:
                     recorded["helper_version"] = shipped
@@ -419,6 +574,7 @@ def build_bundle(
         data=data,
         target=target,
         binary_size=len(payload),
+        helper_error=helper_error,
     )
     if cache_dir is not None:
         cache_dir.mkdir(parents=True, exist_ok=True)

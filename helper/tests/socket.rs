@@ -36,6 +36,7 @@ fn start(unit: Unit, agent_uid: u32) -> Running {
     }
     let env = Env {
         vm_dir: vm.path().to_path_buf(),
+        ..Env::default()
     };
     let server = Server::bind_with_group(unit, dir.path(), agent_uid, gid, env).unwrap();
     let socket = server.socket_path().unwrap().to_path_buf();
@@ -345,6 +346,7 @@ fn a_failure_after_drop_caches_says_it_was_written() {
     std::fs::create_dir(vm.path().join("compact_memory")).unwrap();
     let env = Env {
         vm_dir: vm.path().to_path_buf(),
+        ..Env::default()
     };
     let gid = spark_pulse_helper::server::primary_gid(me()).unwrap();
     let server = Server::bind_with_group(Unit::Actions, dir.path(), me(), gid, env).unwrap();
