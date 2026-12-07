@@ -71,6 +71,7 @@ __all__ = [
     "plan_install",
     "refuses_downgrade",
     "shipped_version",
+    "stage_securely",
     "unsafe_paths",
 ]
 
@@ -226,6 +227,18 @@ class HelperPlan:
             ),
         ]
 
+    def after_check(
+        self, stats: "Stats", agent_gids: frozenset[int] = frozenset()
+    ) -> "tuple[list[Step], HelperUnsafe | None]":
+        """The one place that decides what follows the safety check, for both
+        executors: ``(activate_steps, None)`` when it passes, else
+        ``([deactivate_step], HelperUnsafe)`` — the caller runs the steps (a
+        failed deactivation is best effort) and raises the error if any."""
+        problems = unsafe_paths(self, stats, agent_gids)
+        if problems:
+            return [self.deactivate_step()], HelperUnsafe("; ".join(problems[:3]))
+        return self.activate_steps(), None
+
     def deactivate_step(self) -> Step:
         return Step(
             "leave the helper sockets disabled",
@@ -233,8 +246,10 @@ class HelperPlan:
         )
 
     def root_commands(self) -> list[str]:
-        """One representative command per distinct root program the install
-        runs, so the privilege runner can be asked about all of them up front."""
+        """One representative command per distinct *shape* (program, flags and,
+        for ``systemctl``, verb) the install runs, so the privilege runner can
+        be asked about every one of them up front: a scoped sudoers grant can
+        cover ``install -m 0644`` and not ``install -d``."""
         stage = "/var/lib/spark-pulse-stage.PLAN"
         every = [
             Step("stage", ("mktemp", "-d", ROOT_STAGE_TEMPLATE)),
@@ -249,10 +264,9 @@ class HelperPlan:
         ]
         seen: dict[str, str] = {}
         for step in every:
-            key = step.argv[0] + (
-                " " + step.argv[1] if step.argv[0] == "systemctl" else ""
-            )
-            seen.setdefault(key, step.command)
+            flags = " ".join(a for a in step.argv[1:] if a.startswith("-"))
+            verb = step.argv[1] if step.argv[0] == "systemctl" else ""
+            seen.setdefault(f"{step.argv[0]} {verb} {flags}", step.command)
         return list(seen.values())
 
     def checked_paths(self) -> list[str]:
@@ -327,9 +341,9 @@ def refuses_downgrade(installed_line: str, shipped: str) -> bool:
 
 def shipped_version(binary: Any, run: Callable[..., Any] | None = None) -> str:
     """The version the shipped helper binary reports (``--version``), as a
-    dotted number. Where this machine cannot execute it (a Linux helper on a
-    developer's Mac) the helper is built with the same ``SPARK_PULSE_VERSION``
-    as this package, so that is the answer then."""
+    dotted number, or ``""`` when it cannot be read (a Linux helper on a
+    developer's Mac): unknown, which skips the downgrade check and is never
+    replaced by a guess."""
     run = run or subprocess.run
     try:
         done = run(
@@ -340,9 +354,7 @@ def shipped_version(binary: Any, run: Callable[..., Any] | None = None) -> str:
             return ".".join(str(p) for p in found)
     except (OSError, subprocess.SubprocessError):
         pass
-    from spark_pulse.version import __version__
-
-    return __version__
+    return ""
 
 
 # ── What is on a machine, and what to do about it ────────────────────────────
@@ -471,6 +483,7 @@ def _check_sums(plan: HelperPlan, text: str) -> None:
             )
 
 
+LOCAL_TIMEOUT = 10  # seconds, for every subprocess read locally
 STAT_FORMAT = "'%a %u %g %n'"
 
 
@@ -520,7 +533,6 @@ async def install_over_session(
     plan: HelperPlan,
     *,
     staging: str,
-    is_root_login: bool = False,
     force: bool = False,
 ) -> dict[str, Any]:
     """Run ``plan`` on a peer as root through ``runner``; report, never raise.
@@ -607,15 +619,14 @@ async def install_over_session(
         for step in plan.install_steps(root_stage):
             await root(step)
 
-        problems = unsafe_paths(plan, await _stats(session, plan), facts.agent_gids)
-        if problems:
+        steps, unsafe = plan.after_check(await _stats(session, plan), facts.agent_gids)
+        if unsafe is not None:
             try:
-                await root(plan.deactivate_step())
+                await root(steps[0])
             except Exception:  # best effort: nothing was enabled by us yet
                 pass
-            raise HelperUnsafe("; ".join(problems[:3]))
-
-        for step in plan.activate_steps():
+            raise unsafe
+        for step in steps:
             await root(step)
     except SudoDeclined as exc:
         written = ", ".join(result["steps"]) or "nothing"
@@ -650,14 +661,28 @@ async def _cleanup(
 # ── The control node: the same decision, read locally ────────────────────────
 
 
-def stage_files(plan: HelperPlan, stage: str) -> None:
-    """Write the plan's files into ``stage`` (the login user's own directory)."""
-    os.makedirs(stage, mode=0o700, exist_ok=True)
-    for name, data in plan.staged.items():
-        path = os.path.join(stage, name)
-        with open(path, "wb") as fh:
-            fh.write(data)
-        os.chmod(path, 0o600)
+def stage_securely(plan: HelperPlan) -> str:
+    """Write the plan's files into a fresh directory only this process can enter
+    (``tempfile.mkdtemp``: new, 0700, owned by whoever runs this) and return it.
+
+    Every file is created ``O_EXCL | O_NOFOLLOW`` so nothing pre-planted — a
+    symlink, an existing file — is ever written through: when this runs as root
+    it never writes into a path somebody else controls. The caller removes the
+    directory (the binary included) when it is done.
+    """
+    import tempfile
+
+    stage = tempfile.mkdtemp(prefix="spark-pulse-helper-")
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        for name, data in plan.staged.items():
+            fd = os.open(os.path.join(stage, name), flags, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+    return stage
 
 
 def _read_local(path: str) -> str | None:
@@ -706,24 +731,33 @@ def gather_locally(plan: HelperPlan, run: Callable[..., Any] | None = None) -> F
     if facts.link:
         try:
             have = run(
-                [bootstrap.HELPER_BINARY, "--version"], capture_output=True, text=True
+                [bootstrap.HELPER_BINARY, "--version"],
+                capture_output=True,
+                text=True,
+                timeout=LOCAL_TIMEOUT,
             )
             facts.version_line = have.stdout if have.returncode == 0 else ""
-        except OSError:
-            facts.version_line = ""
+        except (OSError, subprocess.SubprocessError):
+            facts.version_line = ""  # unknown: skips the downgrade check
     for name in plan.sockets:
         try:
             enabled = run(
-                ["systemctl", "is-enabled", name], capture_output=True, text=True
+                ["systemctl", "is-enabled", name],
+                capture_output=True,
+                text=True,
+                timeout=LOCAL_TIMEOUT,
             )
             active = run(
-                ["systemctl", "is-active", name], capture_output=True, text=True
+                ["systemctl", "is-active", name],
+                capture_output=True,
+                text=True,
+                timeout=LOCAL_TIMEOUT,
             )
             facts.sockets[name] = (
                 enabled.stdout.strip() == "enabled",
                 active.stdout.strip() == "active",
             )
-        except OSError:
+        except (OSError, subprocess.SubprocessError):
             facts.sockets[name] = (False, False)
     return facts
 
@@ -751,14 +785,14 @@ def apply_command(user: str, *, force: bool = False, binary: str | None = None) 
 
 def apply_locally(
     plan: HelperPlan,
-    stage: str,
     *,
     force: bool = False,
     run: Callable[..., Any] | None = None,
 ) -> str:
-    """Make the same decision as print mode, then do it under ``sudo``: root's
-    own staging directory, a digest check there, the install, the safety check,
-    and only then enabling.
+    """Make the same decision as print mode, then do it under ``sudo``: a fresh
+    private staging directory (:func:`stage_securely`), root's own directory
+    and a digest check there, the install, the safety check, and only then
+    enabling (or, when the check fails, deactivating, exactly as a peer does).
 
     Returns ``installed`` or ``unchanged``. Refuses a downgrade unless
     ``force`` (:class:`HelperDowngrade`); ``force`` also reinstalls an
@@ -778,11 +812,12 @@ def apply_locally(
         )
         return str(getattr(done, "stdout", "") or "") if capture else ""
 
-    stage_files(plan, stage)
-    root_stage = sudo(["mktemp", "-d", ROOT_STAGE_TEMPLATE], capture=True).strip()
-    if not root_stage.startswith("/"):
-        raise BootstrapError("mktemp did not name a staging directory")
+    stage = stage_securely(plan)
+    root_stage = ""
     try:
+        root_stage = sudo(["mktemp", "-d", ROOT_STAGE_TEMPLATE], capture=True).strip()
+        if not root_stage.startswith("/"):
+            raise BootstrapError("mktemp did not name a staging directory")
         for name in plan.staged:
             sudo(
                 [
@@ -803,18 +838,22 @@ def apply_locally(
         _check_sums(plan, sums)
         for step in plan.install_steps(root_stage):
             sudo(step.argv)
-        problems = unsafe_paths(
-            plan,
-            {p: _stat_local(p) for p in plan.stat_targets()},
-            facts.agent_gids,
+        steps, unsafe = plan.after_check(
+            {p: _stat_local(p) for p in plan.stat_targets()}, facts.agent_gids
         )
-        if problems:
-            raise HelperUnsafe("; ".join(problems[:3]))
-        for step in plan.activate_steps():
+        if unsafe is not None:
+            try:
+                sudo(steps[0].argv)
+            except Exception:  # best effort: nothing was enabled by us yet
+                pass
+            raise unsafe
+        for step in steps:
             sudo(step.argv)
     finally:
-        try:
-            sudo(["rm", "-rf", root_stage])
-        except Exception:
-            pass
+        shutil.rmtree(stage, ignore_errors=True)
+        if root_stage:
+            try:
+                sudo(["rm", "-rf", root_stage])
+            except Exception:
+                pass
     return "installed"

@@ -235,7 +235,6 @@ def install_helper(apply_, force, agent_user, binary):
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
 
-    stage = str(Path.home() / ".cache" / "spark-pulse" / "helper-install")
     if not apply_:
         try:
             decision = helper_install.assess_locally(plan, force=force)
@@ -246,7 +245,8 @@ def install_helper(apply_, force, agent_user, binary):
             click.echo("The helper is installed, current and healthy. Nothing to do.")
             return
         click.echo(
-            f"Would install the helper {plan.version} ({plan.sha12}) for {name}:"
+            f"Would install the helper {plan.version or '(version unknown)'} "
+            f"({plan.sha12}) for {name}:"
         )
         for reason in decision.reasons[:8]:
             click.echo(f"  - {reason}")
@@ -259,7 +259,7 @@ def install_helper(apply_, force, agent_user, binary):
         )
         return
     try:
-        outcome = helper_install.apply_locally(plan, stage, force=force)
+        outcome = helper_install.apply_locally(plan, force=force)
     except helper_install.HelperDowngrade as exc:
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)

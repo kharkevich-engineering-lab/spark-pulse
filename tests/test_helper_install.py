@@ -119,8 +119,9 @@ async def test_a_new_binary_replaces_the_old_and_restarts_the_services(
 
 
 async def test_a_newer_installed_helper_is_not_downgraded(
-    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build, monkeypatch
 ):
+    monkeypatch.setattr(helper_install, "shipped_version", lambda _b, run=None: "2.9.1")
     node = sudoer(tmp_path)
     await install(agent_server, agent_fleet, node, agent_bundle)
     helper_build.write_bytes(b"older build")
@@ -460,6 +461,65 @@ def test_the_shipped_version_is_what_the_binary_reports(tmp_path):
     def cannot_run(*_a, **_k):
         raise OSError("exec format error")
 
-    from spark_pulse.version import __version__
+    # Unreadable is unknown (never the package version) and skips the check.
+    assert helper_install.shipped_version(binary, cannot_run) == ""
+    assert not helper_install.refuses_downgrade("spark-pulse-helper 9.9.9", "")
 
-    assert helper_install.shipped_version(binary, cannot_run) == __version__
+
+# ── The third review (#250) ──────────────────────────────────────────────────
+
+
+def test_every_distinct_command_shape_is_checked_up_front():
+    shapes = [c for c in plan_for().root_commands()]
+    assert any(c.startswith("install -d") for c in shapes)  # a directory install
+    assert any(c.startswith("install -m") for c in shapes)  # a file install
+    assert any(
+        c.startswith(("mktemp", "sha256sum", "ln", "mkdir", "rm")) for c in shapes
+    )
+    assert len(shapes) == len(set(shapes))
+    verbs = {c.split()[1] for c in shapes if c.startswith("systemctl")}
+    assert {"daemon-reload", "enable", "try-restart", "disable"} <= verbs
+
+
+def test_after_check_enables_when_safe_and_deactivates_when_not():
+    plan = plan_for()
+    steps, unsafe = plan.after_check(good_stats(plan), frozenset())
+    assert unsafe is None and steps[0].argv[:2] == ("systemctl", "enable")
+
+    bad = good_stats(plan, **{"/usr/local/lib": (0o777, 0, 0)})
+    steps, unsafe = plan.after_check(bad, frozenset())
+    assert isinstance(unsafe, helper_install.HelperUnsafe)
+    assert [s.argv[:2] for s in steps] == [("systemctl", "disable")]
+
+
+def test_stage_securely_never_writes_through_a_planted_symlink(tmp_path, monkeypatch):
+    import tempfile
+
+    victim = tmp_path / "victim"
+    victim.write_text("precious")
+    planted = tmp_path / "planted"
+    planted.mkdir(mode=0o700)
+    (planted / "spark-pulse-helper").symlink_to(victim)
+    monkeypatch.setattr(tempfile, "mkdtemp", lambda prefix="": str(planted))
+
+    with pytest.raises(OSError):
+        helper_install.stage_securely(plan_for())
+    assert victim.read_text() == "precious"
+    assert not planted.exists(), "a failed staging removes its directory"
+
+
+def test_stage_securely_makes_a_fresh_private_directory_with_every_file():
+    import os
+    import shutil
+
+    plan = plan_for()
+    stage = helper_install.stage_securely(plan)
+    try:
+        assert os.stat(stage).st_mode & 0o777 == 0o700
+        assert sorted(os.listdir(stage)) == sorted(plan.staged)
+        assert all(
+            os.stat(os.path.join(stage, n)).st_mode & 0o777 == 0o600
+            for n in plan.staged
+        )
+    finally:
+        shutil.rmtree(stage)

@@ -678,13 +678,16 @@ class TestInstallHelper:
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
         binary = tmp_path / "helper"
         binary.write_bytes(b"fake helper")
-        stage = tmp_path / ".cache" / "spark-pulse" / "helper-install"
         state = {
             "link": "",
             "installed_line": "",
             "swap": False,
             "calls": [],
             "healthy": False,
+            "sources": {},
+            "timeouts": [],
+            "hang": False,
+            "unsafe": None,
         }
         monkeypatch.setattr(helper_install, "installed_link", lambda: state["link"])
         monkeypatch.setattr(helper_install, "_read_local", lambda path: None)
@@ -695,13 +698,20 @@ class TestInstallHelper:
             helper_install,
             "_stat_local",
             lambda path: (
-                (0o700, 0, 0) if path == helper_install.STAGE_DIR else (0o755, 0, 0)
+                (0o700, 0, 0)
+                if path == helper_install.STAGE_DIR
+                else (0o777, 0, 0) if path == state["unsafe"] else (0o755, 0, 0)
             ),
         )
 
         def fake_run(argv, **kwargs):
             state["calls"].append(list(argv))
+            state["timeouts"].append((argv[0], kwargs.get("timeout")))
             out = ""
+            if state["hang"] and argv[0] == "systemctl":
+                raise helper_install.subprocess.TimeoutExpired(argv, 10)
+            if argv[:3] == ["sudo", "install", "-m"] and argv[3] == "0600":
+                state["sources"][argv[-1].rsplit("/", 1)[1]] = argv[-2]
             if argv[0] == str(binary):  # the shipped helper's own --version
                 out = "spark-pulse-helper 2.9.1\n"
             elif argv[0] == bootstrap.HELPER_BINARY:
@@ -713,14 +723,14 @@ class TestInstallHelper:
             elif argv[0] == "sudo" and argv[1] == "sha256sum":
                 for path in argv[2:]:
                     name = path.rsplit("/", 1)[1]
-                    data = (stage / name).read_bytes()
+                    data = open(state["sources"][name], "rb").read()
                     if state["swap"] and name == "spark-pulse-helper":
                         data = b"swapped"
                     out += f"{hashlib.sha256(data).hexdigest()}  {path}\n"
             return Mock(returncode=0, stdout=out)
 
         monkeypatch.setattr(helper_install.subprocess, "run", fake_run)
-        return types.SimpleNamespace(binary=binary, state=state, stage=stage)
+        return types.SimpleNamespace(binary=binary, state=state, home=tmp_path)
 
     def invoke(self, runner, env, *args):
         return runner.invoke(
@@ -748,7 +758,7 @@ class TestInstallHelper:
         assert "install-helper --apply --agent-user root" in command
         assert f"--binary {env.binary}" in command
         assert self.sudo_calls(env) == [], "print mode runs nothing as root"
-        assert not env.stage.exists(), "print mode writes nothing"
+        assert env.state["sources"] == {}, "print mode stages nothing"
 
     def test_print_mode_reports_unchanged_when_installed_and_healthy(
         self, runner, env, monkeypatch
@@ -853,3 +863,39 @@ class TestInstallHelper:
         result = runner.invoke(main, ["install-helper", "--binary", str(env.binary)])
         assert result.exit_code == 1
         assert "root" in result.stderr
+
+    def test_apply_never_stages_in_the_old_location_or_follows_a_planted_symlink(
+        self, runner, env
+    ):
+        old = env.home / ".cache" / "spark-pulse" / "helper-install"
+        old.mkdir(parents=True)
+        victim = env.home / "victim"
+        victim.write_text("precious")
+        (old / "spark-pulse-helper").symlink_to(victim)
+
+        result = self.invoke(runner, env, "--apply")
+        assert result.exit_code == 0, result.output
+        assert victim.read_text() == "precious"
+        sources = env.state["sources"].values()
+        assert sources and not any(str(old) in s for s in sources)
+        # The private staging directory, binary included, is gone afterwards.
+        assert not any(os.path.exists(s) for s in sources)
+
+    def test_an_unsafe_path_deactivates_like_a_peer_does(self, runner, env):
+        env.state["unsafe"] = "/usr/local/lib"
+        result = self.invoke(runner, env, "--apply")
+        assert result.exit_code == 1
+        assert "other-writable" in result.stderr
+        sudo = self.sudo_calls(env)
+        assert ["systemctl", "disable", "--now"] == next(
+            c[:3] for c in sudo if c[:2] == ["systemctl", "disable"]
+        )
+        assert not any(c[:2] == ["systemctl", "enable"] for c in sudo)
+        assert sudo[-1][:2] == ["rm", "-rf"]
+
+    def test_every_local_read_has_a_timeout_and_a_hang_is_unknown(self, runner, env):
+        env.state["hang"] = True
+        result = self.invoke(runner, env)
+        assert result.exit_code == 0, result.output
+        timed = [t for prog, t in env.state["timeouts"] if prog == "systemctl"]
+        assert timed and all(t for t in timed)

@@ -826,6 +826,7 @@ async def install_agent(
     target: str = "",
     offer_sudoers: bool = False,
     install_helper: bool = False,
+    force_helper: bool = False,
     connect_timeout: float = CONNECT_TIMEOUT,
 ) -> InstallReport:
     """Install, enrol and start an agent on ``host``. §3.1 end to end.
@@ -924,6 +925,7 @@ async def install_agent(
             target=target,
             offer_sudoers=offer_sudoers,
             install_helper=install_helper,
+            force_helper=force_helper,
             connect_timeout=connect_timeout,
         )
         trust_host_key_for(host, host_key, port=port, report=installed)
@@ -952,6 +954,7 @@ async def _install_over(
     offer_sudoers: bool,
     connect_timeout: float,
     install_helper: bool = False,
+    force_helper: bool = False,
 ) -> InstallReport:
     caps = await probe_node(session, username=username)
     report.capabilities = caps.to_dict()
@@ -1021,7 +1024,9 @@ async def _install_over(
         )
         report.node_id = installation.node_id
         if install_helper:
-            await _install_helper(session, runner, caps, paths, report, bundle, target)
+            await _install_helper(
+                session, runner, caps, paths, report, bundle, target, force_helper
+            )
         report.connected = await _wait_connected(
             server, installation.node_id, connect_timeout
         )
@@ -1062,13 +1067,18 @@ async def _install_helper(
     report: InstallReport,
     bundle: AgentBundle | None,
     target: str,
+    force_helper: bool = False,
 ) -> None:
     """Install the helper's root units after the agent (#250), recording the
     outcome on ``report.helper``. Never raises: a node with no root, or an
     architecture with no helper build, is ``skipped`` with the reason."""
     from spark_pulse.agent import helper_install
 
-    cost = "no eBPF telemetry or privileged repairs on this node"
+    cost = (
+        "no eBPF telemetry or privileged repairs on this node; pass force_helper "
+        "in the install request (or run `spark-pulse install-helper --force` on "
+        "the control node) to reinstall it regardless"
+    )
 
     def skipped(reason: str) -> None:
         report.helper = {"status": "skipped", "reason": reason}
@@ -1100,7 +1110,11 @@ async def _install_helper(
         skipped(str(exc))
         return
     outcome = await helper_install.install_over_session(
-        session, runner, plan, staging=paths.staging, is_root_login=caps.is_root
+        session,
+        runner,
+        plan,
+        staging=paths.staging,
+        force=force_helper,
     )
     report.helper = outcome
     if outcome["status"] in ("skipped", "failed"):

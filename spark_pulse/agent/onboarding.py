@@ -91,6 +91,9 @@ class OnboardRequest:
     port: int = 22
     scope: str = "auto"
     control_host: str = ""
+    #: Reinstall the privileged helper even over a newer one, with no checks of
+    #: the old one (the compromise-recovery path, #250).
+    force_helper: bool = False
 
 
 def parse_request(body: dict[str, Any]) -> OnboardRequest:
@@ -136,6 +139,7 @@ def parse_request(body: dict[str, Any]) -> OnboardRequest:
         port=port,
         scope=scope,
         control_host=str(body.get("control_host") or "").strip(),
+        force_helper=body.get("force_helper") is True,
     )
 
 
@@ -210,5 +214,6 @@ async def onboard(
         offer_sudoers=True,
         # The helper's root units go in the same trip, where root is available.
         install_helper=True,
+        force_helper=request.force_helper,
     )
     return report.to_dict()

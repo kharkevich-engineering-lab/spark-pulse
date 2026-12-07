@@ -884,3 +884,27 @@ async def test_the_browser_onboarding_reports_a_skipped_helper_with_its_reason(
     assert response.status_code == 200, response.text
     helper = response.json()["helper"]
     assert helper["status"] == "skipped" and helper["reason"]
+
+
+async def test_force_helper_is_read_from_the_request_and_passed_to_the_installer(
+    client, running, fleet_hooks, tmp_path, monkeypatch
+):
+    seen = {}
+
+    async def fake_install(server, **kwargs):
+        seen.update(kwargs)
+        from spark_pulse.agent.bootstrap import InstallReport
+
+        return InstallReport(host=kwargs["host"], username=kwargs["username"])
+
+    monkeypatch.setattr(onboarding, "install_agent", fake_install)
+    fleet_hooks.add(peer_node(tmp_path, sudo_password=SUDO_PASSWORD))
+    body = await _install_body(client)
+
+    await client.post(f"/api/nodes/{PEER_ID}/install", json=body)
+    assert seen["force_helper"] is False and seen["install_helper"] is True
+
+    await client.post(
+        f"/api/nodes/{PEER_ID}/install", json={**body, "force_helper": True}
+    )
+    assert seen["force_helper"] is True
