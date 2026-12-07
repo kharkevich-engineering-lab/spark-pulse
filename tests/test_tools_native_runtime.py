@@ -3156,6 +3156,40 @@ class TestLlamaCppModelSource:
         warning = next(w for w in plan.warnings if "download its own copy" in w)
         assert "--hf-file" in warning
 
+    def test_only_rank_zero_of_a_hub_fetching_engine_carries_the_blob_switch(
+        self, native
+    ):
+        """Rank zero is the one that fetches, and only vLLM and SGLang fetch
+        through huggingface_hub; llama.cpp has its own downloader (#296)."""
+        solo = native.plan("qwen3-8b")
+        assert solo.container.env["HF_HUB_DISABLE_SHARED_BLOBS"] == "1"
+
+        sglang = native.plan("generic", engine="sglang")
+        assert sglang.container.env["HF_HUB_DISABLE_SHARED_BLOBS"] == "1"
+
+        # Not only vLLM and SGLang: any engine but llama.cpp (#296).
+        other = native.plan("generic", engine="trtllm")
+        assert other.container.env["HF_HUB_DISABLE_SHARED_BLOBS"] == "1"
+
+        multi = native.plan("qwen3-8b-tp3", nodes=NODES, solo=False)
+        env = [rank.container.env for rank in multi.rank_plans]
+        assert len(env) > 1
+        assert env[0]["HF_HUB_DISABLE_SHARED_BLOBS"] == "1"
+        assert all("HF_HUB_DISABLE_SHARED_BLOBS" not in e for e in env[1:])
+
+        llama = native.plan("bonsai-gguf-q8", services=self.node(None))
+        assert llama.model_source == "engine-download"
+        assert "HF_HUB_DISABLE_SHARED_BLOBS" not in llama.container.env
+
+    def test_the_blob_switch_is_not_part_of_what_the_run_is(self, native):
+        with_switch = native.plan("qwen3-8b")
+        assert with_switch.container.env["HF_HUB_DISABLE_SHARED_BLOBS"] == "1"
+        with patch.object(docker_planning, "_hub_switch_applies", return_value=False):
+            without = native.plan("qwen3-8b")
+        assert "HF_HUB_DISABLE_SHARED_BLOBS" not in without.container.env
+        assert with_switch.intent_hash == without.intent_hash
+        assert "HF_HUB_DISABLE_SHARED_BLOBS" not in json.dumps(with_switch.intent)
+
     def test_a_dangling_symlink_is_not_a_file(self, native):
         """A snapshot copied without its blobs lists every name and resolves
         none of them, which is the whole reason the node is asked to *list*."""

@@ -156,6 +156,16 @@ def _container_profile(engine_obj: Engine) -> dict[str, Any]:
     return profile
 
 
+#: The one engine whose model fetch is not ``huggingface_hub``'s: llama.cpp has
+#: its own downloader, so the variable would mean nothing to it.
+OWN_DOWNLOADER_ENGINES = frozenset({"llama-cpp"})
+
+
+def _hub_switch_applies(engine_obj: Engine) -> bool:
+    """Whether the blob switch is worth setting for this engine."""
+    return not OWN_DOWNLOADER_ENGINES.intersection(engine_obj.answers_to)
+
+
 def _build_env(
     engine_obj: Engine,
     recipe: dict[str, Any],
@@ -195,6 +205,13 @@ def _build_env(
         for key in tools.models.TOKEN_ENV_KEYS:
             env.pop(key, None)
         return env
+    # Rank zero is the only rank that fetches (a peer is HF_HUB_OFFLINE), and
+    # every engine but llama.cpp (its own downloader) fetches through
+    # huggingface_hub, so any of them can honour this. Advisory: it takes effect only where the image's
+    # huggingface_hub is 1.32 or later. A deployment setting, outside the
+    # intent hash; a recipe that names the variable wins.
+    if _hub_switch_applies(engine_obj):
+        env.setdefault("HF_HUB_DISABLE_SHARED_BLOBS", "1")
     token = config.hf_token
     if token:
         env["HF_TOKEN"] = token

@@ -112,6 +112,13 @@ async def configure_thread_pool() -> int:
 async def lifespan(app: FastAPI):
     """Startup: log the mode, check state, register this node, reconcile.
     Shutdown: stop the updater and withdraw the mDNS record."""
+    import logging
+
+    import spark_pulse
+
+    warning = spark_pulse.shared_blobs_warning()
+    if warning:
+        logging.getLogger(__name__).warning(warning)
     try:
         threads = await configure_thread_pool()
         print(f"Worker thread pool: {threads} threads")
