@@ -105,7 +105,9 @@ HELPER_PROTOCOL_VERSION = 1
 def helper_target_for_agent_target(target: str) -> str:
     """The helper's triple for an agent bundle target, empty for an
     architecture the helper is not built for. Pure."""
-    return HELPER_TARGETS.get(target.partition("-")[0], "")
+    arch, _, rest = target.partition("-")
+    # Linux only: a developer's `aarch64-apple-darwin` host target has no helper.
+    return HELPER_TARGETS.get(arch, "") if "-linux-" in f"-{rest}" else ""
 
 
 def target_for_machine(machine: str) -> str:
@@ -216,15 +218,21 @@ def helper_digests() -> dict[str, str]:
     The helper's counterpart to :func:`packaged_digests`. Agent currency never
     reads it: ``/api/nodes`` still decides that from the agent digest alone.
     """
-    found: dict[str, str] = {}
-    directory = binary_dir()
-    if directory.is_dir():
-        for path in sorted(directory.glob("spark-pulse-helper-*")):
-            if path.is_file():
-                found[path.name.removeprefix("spark-pulse-helper-")] = hashlib.sha256(
-                    path.read_bytes()
-                ).hexdigest()
-    return found
+    global _HELPER_DIGESTS
+    if _HELPER_DIGESTS is None:
+        found: dict[str, str] = {}
+        directory = binary_dir()
+        if directory.is_dir():
+            for path in sorted(directory.glob("spark-pulse-helper-*")):
+                if path.is_file():
+                    found[path.name.removeprefix("spark-pulse-helper-")] = (
+                        hashlib.sha256(path.read_bytes()).hexdigest()
+                    )
+        _HELPER_DIGESTS = found
+    return dict(_HELPER_DIGESTS)
+
+
+_HELPER_DIGESTS: dict[str, str] | None = None
 
 
 def is_helper_current(digest: str, platform: str = "") -> bool:
@@ -238,8 +246,10 @@ def is_helper_current(digest: str, platform: str = "") -> bool:
     digests = helper_digests()
     agent_target = target_for_platform(platform)
     helper_target = helper_target_for_agent_target(agent_target) if agent_target else ""
-    if helper_target and helper_target in digests:
-        return digest == digests[helper_target]
+    if helper_target:
+        # Platform known: only its architecture's helper counts, and one that
+        # is not shipped is not current.
+        return digests.get(helper_target) == digest
     return digest in digests.values()
 
 
@@ -339,11 +349,14 @@ def build_bundle(
 
     ``helper`` is the glibc helper to pack as ``bin/spark-pulse-helper``;
     omitted, the packaged one for the target's architecture is used when there
-    is one, and the bundle is the agent alone when there is not.
+    is one *and* ``binary`` is also omitted; otherwise the bundle is the agent
+    alone.
     """
     source = binary or agent_binary(target)
     payload = source.read_bytes()
-    helper_source = helper or helper_binary(target)
+    # Auto-pick only for a packaged agent: a caller handing in its own agent
+    # binary (a test, a host build) is not asking for the packaged helper.
+    helper_source = helper or (helper_binary(target) if binary is None else None)
     helper_payload = helper_source.read_bytes() if helper_source else None
 
     buffer = io.BytesIO()

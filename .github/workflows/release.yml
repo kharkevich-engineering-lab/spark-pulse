@@ -137,6 +137,9 @@ jobs:
   helper:
     name: Build the node helper (${{ matrix.target }})
     needs: version
+    # Non-blocking as documented: a release without a helper still builds, and
+    # the bundle simply lacks it. The guard arrives with #299/#300.
+    continue-on-error: true
     strategy:
       matrix:
         include:
@@ -173,6 +176,8 @@ jobs:
   release:
     name: Release
     needs: [agent, helper]
+    # `helper` may fail without stopping a release; `agent` may not.
+    if: ${{ always() && needs.agent.result == 'success' }}
     runs-on: ubuntu-latest
     environment:
       name: PyPI
@@ -205,6 +210,8 @@ jobs:
           pattern: spark-pulse-helper-*
           merge-multiple: true
           path: spark_pulse/agent/bin
+        # Nothing to collect when the helper job failed.
+        continue-on-error: true
       - name: Check the binaries arrived
         run: |
           set -euo pipefail

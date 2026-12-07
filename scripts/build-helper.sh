@@ -52,10 +52,11 @@ echo "build-helper: building $TARGET natively on $HOST_ARCH with $ENGINE"
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq >/dev/null
     apt-get install -y -qq --no-install-recommends curl ca-certificates gcc libc6-dev binutils >/dev/null
-    export RUSTUP_HOME=/target/rustup CARGO_HOME=/target/cargo PATH=/target/cargo/bin:$PATH
-    if ! command -v cargo >/dev/null; then
-      curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable >/dev/null
-    fi
+    # The toolchain lives outside the mounted cache and is installed fresh each
+    # run, so a cached build never pins an old stable; only build output is
+    # cached, and cargo fingerprints that by rustc version.
+    export RUSTUP_HOME=/root/.rustup CARGO_HOME=/root/.cargo PATH=/root/.cargo/bin:$PATH
+    curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable >/dev/null
     cargo build --release --target '"$TARGET"'
     BUILT="/target/'"$TARGET"'/release/spark-pulse-helper"
     cp "$BUILT" /src/spark_pulse/agent/bin/spark-pulse-helper-'"$TARGET"'

@@ -9,16 +9,30 @@ fn version_prints_the_spark_pulse_version() {
     let out = helper().arg("--version").output().unwrap();
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
-    assert_eq!(text.trim(), format!("spark-pulse-helper {}", spark_pulse_helper::VERSION));
+    assert_eq!(
+        text.trim(),
+        format!("spark-pulse-helper {}", spark_pulse_helper::VERSION)
+    );
     assert!(!spark_pulse_helper::VERSION.is_empty());
 }
 
 #[test]
-fn the_version_follows_the_environment_override() {
-    // build.rs bakes SPARK_PULSE_VERSION when set; pyproject otherwise. Either
-    // way it is a dotted version, never the crate's own 0.1.0 by accident.
-    let v = spark_pulse_helper::VERSION;
-    assert!(v.chars().next().unwrap().is_ascii_digit(), "{v}");
+fn the_baked_version_is_the_override_or_pyproject_never_the_crates_own() {
+    // build.rs bakes SPARK_PULSE_VERSION when set, else pyproject's
+    // `[project] version`. Releases pass the bare semantic-release version
+    // (no leading `v`), so the value is compared exactly.
+    let expected = match std::env::var("SPARK_PULSE_VERSION") {
+        Ok(v) if !v.trim().is_empty() => v.trim().to_string(),
+        _ => {
+            let text = std::fs::read_to_string("../pyproject.toml").unwrap();
+            let line = text
+                .lines()
+                .find(|l| l.trim_start().starts_with("version"))
+                .unwrap();
+            line.split('"').nth(1).unwrap().to_string()
+        }
+    };
+    assert_eq!(spark_pulse_helper::VERSION, expected);
 }
 
 #[test]

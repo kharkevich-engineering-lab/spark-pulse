@@ -62,3 +62,43 @@ def test_a_missing_binary_fails(tmp_path):
         ["bash", str(SCRIPT), str(tmp_path / "nope")], capture_output=True, text=True
     )
     assert result.returncode == 1
+
+
+def test_objdump_failing_fails_the_check(tmp_path):
+    binary = tmp_path / "helper"
+    binary.write_bytes(b"not an elf")
+    fake = tmp_path / "objdump"
+    fake.write_text(
+        "#!/usr/bin/env bash\necho 'file format not recognized' >&2\nexit 1\n"
+    )
+    fake.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(SCRIPT), str(binary)],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "OBJDUMP": str(fake)},
+    )
+    assert result.returncode == 1
+    assert "objdump" in result.stderr
+
+
+def test_a_binary_with_no_glibc_versions_fails(tmp_path):
+    """A static or musl binary lists no GLIBC_ versions: that is not a pass."""
+    result = run(tmp_path, "0 DF *UND* 0 memcpy", OK_HEADERS)
+    assert result.returncode == 1
+    assert "no GLIBC_" in result.stderr
+
+
+def test_the_real_objdump_refuses_a_non_elf_file(tmp_path):
+    """Shell level, with whatever objdump this machine has: a text file is not
+    a helper, whether objdump errors or reports no symbols."""
+    import shutil
+
+    if shutil.which("objdump") is None:
+        pytest.skip("no objdump here")
+    binary = tmp_path / "helper"
+    binary.write_text("#!/bin/sh\n")
+    result = subprocess.run(
+        ["bash", str(SCRIPT), str(binary)], capture_output=True, text=True
+    )
+    assert result.returncode == 1

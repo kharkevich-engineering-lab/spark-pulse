@@ -295,6 +295,7 @@ def fake_binaries(tmp_path, monkeypatch):
 
     monkeypatch.setattr(bundle_module, "binary_dir", lambda: tmp_path)
     monkeypatch.setattr(bundle_module, "_DIGESTS", None)
+    monkeypatch.setattr(bundle_module, "_HELPER_DIGESTS", None)
     for name in (
         "spark-pulse-agent-aarch64-unknown-linux-musl",
         "spark-pulse-agent-x86_64-unknown-linux-musl",
@@ -342,7 +343,7 @@ def test_the_helper_changes_the_bundle_digest(fake_binaries):
     assert build_bundle(target="x86_64-unknown-linux-musl").digest != without.digest
 
 
-def test_helper_digests_and_currency_are_per_architecture(fake_binaries):
+def test_helper_digests_and_currency_are_per_architecture(fake_binaries, monkeypatch):
     import hashlib
 
     from spark_pulse.agent.bundle import helper_digests, is_helper_current
@@ -351,6 +352,7 @@ def test_helper_digests_and_currency_are_per_architecture(fake_binaries):
     amd = hashlib.sha256(b"amd").hexdigest()
     (fake_binaries / "spark-pulse-helper-aarch64-unknown-linux-gnu").write_bytes(b"arm")
     (fake_binaries / "spark-pulse-helper-x86_64-unknown-linux-gnu").write_bytes(b"amd")
+    monkeypatch.setattr("spark_pulse.agent.bundle._HELPER_DIGESTS", None)
     assert helper_digests() == {
         "aarch64-unknown-linux-gnu": arm,
         "x86_64-unknown-linux-gnu": amd,
@@ -363,6 +365,28 @@ def test_helper_digests_and_currency_are_per_architecture(fake_binaries):
     assert is_helper_current(amd)
     assert not is_helper_current("")
     assert not is_helper_current("nope", "linux/arm64")
+
+
+def test_a_known_platform_whose_helper_is_not_shipped_is_not_current(
+    fake_binaries, monkeypatch
+):
+    import hashlib
+
+    from spark_pulse.agent.bundle import is_helper_current
+
+    (fake_binaries / "spark-pulse-helper-x86_64-unknown-linux-gnu").write_bytes(b"amd")
+    monkeypatch.setattr("spark_pulse.agent.bundle._HELPER_DIGESTS", None)
+    # An arm node reporting the x86_64 helper's digest: its own helper is not
+    # shipped, so nothing can be current for it.
+    assert not is_helper_current(hashlib.sha256(b"amd").hexdigest(), "linux/arm64")
+
+
+def test_a_caller_supplied_agent_binary_gets_no_packaged_helper(fake_binaries):
+    (fake_binaries / "spark-pulse-helper-x86_64-unknown-linux-gnu").write_bytes(b"h")
+    mine = fake_binaries / "mine"
+    mine.write_bytes(b"agent")
+    bundle = build_bundle(target="x86_64-unknown-linux-musl", binary=mine)
+    assert names(bundle) == ["BUNDLE.json", "bin/spark-pulse-agent"]
 
 
 def test_agent_currency_ignores_the_helper(fake_binaries):
@@ -388,3 +412,5 @@ def test_helper_targets_are_gnu_for_both_architectures():
         == "x86_64-unknown-linux-gnu"
     )
     assert helper_target_for_agent_target("sparc64-unknown-nothing") == ""
+    # A macOS host target has an architecture the helper knows, and no Linux.
+    assert helper_target_for_agent_target("aarch64-apple-darwin") == ""

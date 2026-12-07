@@ -22,7 +22,17 @@ fi
 
 failed=0
 
-versions="$("$OBJDUMP" -T "$BINARY" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -u || true)"
+# objdump on its own, so its failure (a foreign architecture, a static binary
+# with no dynamic section) fails the check instead of reading as "no symbols".
+if ! symbols="$("$OBJDUMP" -T "$BINARY")"; then
+  echo "check-helper-binary: objdump -T failed on $BINARY" >&2
+  exit 1
+fi
+versions="$(printf '%s\n' "$symbols" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -u || true)"
+if [[ -z "$versions" ]]; then
+  echo "check-helper-binary: no GLIBC_ versions in $BINARY; it is not a dynamically linked glibc binary" >&2
+  exit 1
+fi
 for version in $versions; do
   major="${version%%.*}"
   rest="${version#*.}"
@@ -33,7 +43,11 @@ for version in $versions; do
   fi
 done
 
-needed="$("$OBJDUMP" -p "$BINARY" | awk '$1 == "NEEDED" {print $2}')"
+if ! headers="$("$OBJDUMP" -p "$BINARY")"; then
+  echo "check-helper-binary: objdump -p failed on $BINARY" >&2
+  exit 1
+fi
+needed="$(printf '%s\n' "$headers" | awk '$1 == "NEEDED" {print $2}')"
 for lib in $needed; do
   case "$lib" in
     libnvidia-ml*|libbpf*)

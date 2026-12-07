@@ -631,12 +631,18 @@ pub fn inspect_helper(path: &Path) -> (String, bool) {
     (hex(Sha256::digest(&bytes)), helper_runs(path))
 }
 
-/// Whether the helper at `path` answers `--version` with success.
+/// How long a helper may take to answer `--version` before it counts as not
+/// running. Facts are collected on the heartbeat path, so a wedged binary must
+/// not hold it.
+const HELPER_VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether the helper at `path` answers `--version` with success within
+/// [`HELPER_VERSION_TIMEOUT`]; a timeout is "does not run".
 pub fn helper_runs(path: &Path) -> bool {
-    std::process::Command::new(path)
-        .arg("--version")
-        .output()
-        .map(|out| out.status.success())
+    let mut command = std::process::Command::new(path);
+    command.arg("--version");
+    crate::executor::bounded::run(command, HELPER_VERSION_TIMEOUT)
+        .map(|out| !out.timed_out() && out.status.map(|s| s.success()).unwrap_or(false))
         .unwrap_or(false)
 }
 
