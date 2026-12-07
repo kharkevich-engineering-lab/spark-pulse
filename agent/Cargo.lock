@@ -1944,6 +1944,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "spark-pulse-agent",
  "spark-pulse-helper",
  "tar",
  "tempfile",

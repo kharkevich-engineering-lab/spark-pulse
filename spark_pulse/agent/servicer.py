@@ -244,12 +244,13 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
             await context.abort(grpc.StatusCode.PERMISSION_DENIED, str(exc))
             raise AssertionError("unreachable")  # pragma: no cover
         grant = self.ledger.token_for(secret)
+        created = False
         if grant is not None and grant.join:
             # The registry row of a join-enrolled node is made here, with the
             # address this connection came from; the id is the ledger's.
             address = join.peer_address(context.peer())
             try:
-                await asyncio.to_thread(
+                created = await asyncio.to_thread(
                     join.register_joined, self.ledger, node_id, address
                 )
             except ValueError as exc:
@@ -263,7 +264,7 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
             except Exception as exc:  # noqa: BLE001 - ours (the registry), refunded
                 logger.exception("could not register the joined node %s", node_id)
                 self.ledger.unredeem_token(secret, node_id)
-                join.forget_registered(node_id)
+                join.forget_registered(node_id, True)
                 context.set_trailing_metadata(((REFUNDED_METADATA, "1"),))
                 await context.abort(
                     grpc.StatusCode.UNAVAILABLE,
@@ -274,13 +275,13 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
             issued = self.ca.issue_node_certificate(request.csr_pem, node_id)
         except CSR_ERRORS as exc:
             self.ledger.remove(node_id)
-            join.forget_registered(node_id)
+            join.forget_registered(node_id, created)
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"bad CSR: {exc}")
             raise AssertionError("unreachable")  # pragma: no cover
         except Exception as exc:  # noqa: BLE001 — ours, not the CSR's
             logger.exception("could not issue a certificate for %s", node_id)
             self.ledger.unredeem_token(secret, node_id)
-            join.forget_registered(node_id)
+            join.forget_registered(node_id, created)
             context.set_trailing_metadata(((REFUNDED_METADATA, "1"),))
             await context.abort(
                 grpc.StatusCode.UNAVAILABLE,
@@ -294,7 +295,7 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
             context,
             rollback=lambda: (
                 self.ledger.unredeem_token(secret, node_id),
-                join.forget_registered(node_id),
+                join.forget_registered(node_id, created),
             ),
         )
         self.ledger.record_issue(

@@ -115,12 +115,13 @@ def awaiting_payload(entry: LedgerEntry) -> dict[str, Any]:
     }
 
 
-def register_joined(ledger: EnrollmentLedger, node_id: str, address: str) -> None:
+def register_joined(ledger: EnrollmentLedger, node_id: str, address: str) -> bool:
     """Create the registry row for a node that just redeemed a join token.
 
     With the address its enrolment connection came from. A row that cannot be
     made (the address is another node's) raises :class:`ValueError`, which the
-    caller turns into a refused enrolment.
+    caller turns into a refused enrolment. Returns ``True``: this call made
+    the row, which is what :func:`forget_registered` is handed to take it back.
     """
     from spark_pulse import tools
 
@@ -132,20 +133,22 @@ def register_joined(ledger: EnrollmentLedger, node_id: str, address: str) -> Non
         address=address,
         state="awaiting_approval" if awaiting else "unknown",
     )
+    return True
 
 
-def forget_registered(node_id: str) -> None:
-    """Take back the registry row of a join whose enrolment did not complete.
+def forget_registered(node_id: str, created: bool) -> None:
+    """Take back the registry row *this enrolment created*, whatever its state.
 
-    Only a row still awaiting approval: one an operator has since admitted is
-    theirs. Best effort; a missing row is the normal case for an SSH token.
+    ``created`` is what :func:`register_joined` returned: a pre-approved join's
+    row is not awaiting, and an SSH token's enrolment made none, so the state
+    says nothing about whose row it is. Best effort.
     """
     from spark_pulse import tools
 
+    if not created:
+        return
     try:
-        node = tools.node_registry.get_node(node_id)
-        if node is not None and node.state == "awaiting_approval":
-            tools.node_registry.remove_node(node_id)
+        tools.node_registry.remove_node(node_id)
     except Exception:  # noqa: BLE001 — a rollback never raises
         logger.exception("could not take back the registry row of %s", node_id)
 
@@ -195,6 +198,15 @@ def bundle_hashes() -> dict[str, str]:
 
 
 # ── The command ──────────────────────────────────────────────────────────────
+
+
+def host_port(host: str, port: int | str) -> str:
+    """``host:port``, an IPv6 literal bracketed."""
+    return (
+        f"[{host}]:{port}"
+        if ":" in host and not host.startswith("[")
+        else f"{host}:{port}"
+    )
 
 
 def join_command(

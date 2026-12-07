@@ -127,13 +127,18 @@ impl std::error::Error for ConfigError {}
 
 fn main() -> ExitCode {
     let args = Args::parse();
-    tracing_subscriber::fmt()
+    let builder = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| if args.verbose { "debug" } else { "info" }.into()),
         )
-        .with_target(false)
-        .init();
+        .with_target(false);
+    if args.enroll_only {
+        // stdout is the node id the installer reads; logs must not mix into it.
+        builder.with_writer(std::io::stderr).init();
+    } else {
+        builder.init();
+    }
 
     // rustls 0.23 wants one process-wide provider chosen explicitly. Doing it
     // here rather than lazily means a build that somehow linked two providers

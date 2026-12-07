@@ -1014,10 +1014,9 @@ export function useNodeActions({ reload, onForgotten }: { reload: () => void; on
   return { actionsFor, dialogs, error, openInstall: setInstalling };
 }
 
-/** How often the list is read again after a join command was made, and for how
- *  long (a token's longest lifetime is an hour). */
+/** How often the list is read again after a join command was made. It stops
+ *  when the token expires or a node shows up. */
 const JOIN_POLL_MS = 4000;
-const JOIN_WATCH_MS = 60 * 60 * 1000;
 
 export default function NodeRegistry({
   addOpen,
@@ -1058,16 +1057,21 @@ export default function NodeRegistry({
 
   // After a join command was made, the node arrives whenever somebody pastes
   // it: look again every few seconds for as long as a token could be live.
-  const [watchingJoin, setWatchingJoin] = useState(false);
+  const [watch, setWatch] = useState<{ until: number; known: number } | null>(null);
   useEffect(() => {
-    if (!watchingJoin) return;
+    if (!watch) return;
     const poll = setInterval(refetch, JOIN_POLL_MS);
-    const stop = setTimeout(() => setWatchingJoin(false), JOIN_WATCH_MS);
+    const stop = setTimeout(() => setWatch(null), Math.max(0, watch.until - Date.now()));
     return () => {
       clearInterval(poll);
       clearTimeout(stop);
     };
-  }, [watchingJoin, refetch]);
+  }, [watch, refetch]);
+  // A node appeared (awaiting or admitted): the join this was watching for.
+  const nodeCount = nodes?.length ?? 0;
+  useEffect(() => {
+    if (watch && nodeCount > watch.known) setWatch(null);
+  }, [watch, nodeCount]);
 
   const { actionsFor, dialogs, error: actionError, openInstall } = useNodeActions({ reload });
 
@@ -1192,7 +1196,7 @@ export default function NodeRegistry({
         <JoinNodeDialog
           onClose={(minted) => {
             setShowJoin(false);
-            if (minted) setWatchingJoin(true);
+            if (minted) setWatch({ until: new Date(minted.expires_at).getTime(), known: nodeCount });
             reload();
           }}
         />

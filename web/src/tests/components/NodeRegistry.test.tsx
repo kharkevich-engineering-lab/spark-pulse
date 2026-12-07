@@ -1041,29 +1041,67 @@ describe("InstallAgentDialog", () => {
       }
     });
 
+    async function mintAndClose(user: ReturnType<typeof userEvent.setup>, expiresInMs: number) {
+      vi.mocked(createJoinToken).mockResolvedValue({
+        token: "sp-join-v1.P.S",
+        ca_pin: "P",
+        expires_at: new Date(Date.now() + expiresInMs).toISOString(),
+        preapproved: false,
+        name: "spark-03",
+        command: "cmd",
+        bundles: {},
+        warning: null,
+      });
+      await user.click(await screen.findByRole("button", { name: "Join a node" }));
+      await user.type(screen.getByLabelText("Name"), "spark-03");
+      await user.click(screen.getByRole("button", { name: "Create command" }));
+      await user.click(await screen.findByRole("button", { name: "Done" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    }
+
     it("looks for the arriving node again every few seconds once a command was made", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       try {
         const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-        vi.mocked(createJoinToken).mockResolvedValue({
-          token: "sp-join-v1.P.S",
-          ca_pin: "P",
-          expires_at: "2030-01-01T00:00:00Z",
-          preapproved: false,
-          name: "spark-03",
-          command: "cmd",
-          bundles: {},
-          warning: null,
-        });
         render(<NodeRegistry />);
-        await user.click(await screen.findByRole("button", { name: "Join a node" }));
-        await user.type(screen.getByLabelText("Name"), "spark-03");
-        await user.click(screen.getByRole("button", { name: "Create command" }));
-        await user.click(await screen.findByRole("button", { name: "Done" }));
-        await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+        await mintAndClose(user, 3_600_000);
         const before = vi.mocked(fetchNodes).mock.calls.length;
         await vi.advanceTimersByTimeAsync(8500);
         expect(vi.mocked(fetchNodes).mock.calls.length).toBeGreaterThanOrEqual(before + 2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("stops looking once the token has expired", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        render(<NodeRegistry />);
+        await mintAndClose(user, 5000);
+        await vi.advanceTimersByTimeAsync(9000);
+        const after = vi.mocked(fetchNodes).mock.calls.length;
+        await vi.advanceTimersByTimeAsync(12000);
+        expect(vi.mocked(fetchNodes).mock.calls.length).toBe(after);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("stops looking once a node has arrived", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        render(<NodeRegistry />);
+        await mintAndClose(user, 3_600_000);
+        vi.mocked(fetchNodes).mockResolvedValue([CONTROL, PEER, node({ id: "new", name: "sim-lab", address: "10.0.0.99", state: "healthy" })]);
+        const seen: number[] = [];
+        for (let i = 0; i < 8; i++) {
+          await vi.advanceTimersByTimeAsync(3000);
+          seen.push(vi.mocked(fetchNodes).mock.calls.length);
+        }
+        // Settled: the last readings are all the same.
+        expect(new Set(seen.slice(-4)).size).toBe(1);
       } finally {
         vi.useRealTimers();
       }

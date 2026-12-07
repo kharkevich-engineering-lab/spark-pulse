@@ -7,6 +7,12 @@ import type { JoinToken } from "@/lib/types";
 vi.mock("@/lib/api", () => ({ createJoinToken: vi.fn() }));
 import { createJoinToken } from "@/lib/api";
 
+let authOn = false;
+vi.mock("@/lib/config", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/config")>();
+  return { ...real, useConfig: () => ({ ...real.useConfig(), config: { auth_enabled: authOn } }) };
+});
+
 const TOKEN: JoinToken = {
   token: "sp-join-v1.PIN.SECRET",
   ca_pin: "PIN",
@@ -22,6 +28,7 @@ describe("JoinNodeDialog", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    authOn = false;
   });
 
   it("needs a name before it creates anything", () => {
@@ -31,6 +38,7 @@ describe("JoinNodeDialog", () => {
 
   it("sends the name, lifetime and pre-approval, then shows the command once", async () => {
     const user = userEvent.setup();
+    authOn = true;
     vi.mocked(createJoinToken).mockResolvedValue(TOKEN);
     render(<JoinNodeDialog onClose={() => {}} />);
 
@@ -96,5 +104,15 @@ describe("JoinNodeDialog", () => {
     await user.click(screen.getByRole("button", { name: "Create command" }));
     await user.click(await screen.findByRole("button", { name: "Done" }));
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not offer a pre-approved join while sign-in is off", async () => {
+    const user = userEvent.setup();
+    vi.mocked(createJoinToken).mockResolvedValue(TOKEN);
+    render(<JoinNodeDialog onClose={() => {}} />);
+    expect(screen.getByRole("switch", { name: "Admit on arrival" })).toBeDisabled();
+    await user.type(screen.getByLabelText("Name"), "spark-03");
+    await user.click(screen.getByRole("button", { name: "Create command" }));
+    expect(createJoinToken).toHaveBeenCalledWith(expect.objectContaining({ preapproved: false }));
   });
 });

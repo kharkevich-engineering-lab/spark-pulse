@@ -351,7 +351,7 @@ def test_a_minted_token_is_in_the_one_response_and_nowhere_else_on_the_web_port(
         await server.start()
         mock_registry.reset()
         mock_registry.update_node(
-            "c0ntr01plane00000000000000000001", address="127.0.0.1"
+            "c0ntr01plane00000000000000000001", address="10.9.8.7"
         )
         try:
             runtime = ControlPlaneRuntime(server, asyncio.get_running_loop())

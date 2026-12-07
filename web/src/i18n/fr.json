@@ -617,6 +617,7 @@
       "helper": "Installer l'assistant",
       "helperHint": "Ajoute l'assistant privilégié. Demande sudo sur le nœud.",
       "preapproved": "Admettre à l'arrivée",
+      "preapprovedNeedsAuth": "Demande la connexion. Sans elle, un nœud attend l'approbation.",
       "preapprovedHint": "Saute l'approbation. À réserver à un nœud sur lequel vous allez la lancer.",
       "create": "Créer la commande",
       "command": "Commande",

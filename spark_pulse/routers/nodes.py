@@ -277,12 +277,32 @@ def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
             raise HTTPException(status_code=400, detail=f"{key} is true or false")
         flags[key] = value
     preapproved = flags["preapproved"]
+    if preapproved and not config.auth_enabled:
+        # With auth off the API answers every caller on the LAN, so a
+        # pre-approved token would let any of them enrol a node in one step.
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "a pre-approved join needs auth_enabled: with sign-in off, "
+                "anyone who can reach this API counts as the operator, so a "
+                "node must wait for approval"
+            ),
+        )
 
     server = runtime.server
     # Everything the command needs but the token is worked out first: a failure
     # here costs nothing, where one after minting would leave a live credential
     # nobody was given.
-    host = _control_address() or (request.url.hostname or "")
+    host = _control_address()
+    if not host or _is_loopback(host):
+        # Never the URL the browser used (often localhost): a node cannot dial it.
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "the control node has no address a new node can dial; set one "
+                "on the control plane's own entry (Nodes, the control node)"
+            ),
+        )
     bundles = agent_join.bundle_hashes()
     warning = None
     if not bundles:
@@ -303,10 +323,10 @@ def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
             server.hold_enrollment(ttl), runtime.loop
         ).result(timeout=15)
         command = agent_join.join_command(
-            web_url=f"http://{host}:{config.webui_port}",
+            web_url=f"http://{agent_join.host_port(host, config.webui_port)}",
             token=token,
-            control=f"{host}:{server.session_port}",
-            enroll_targets=f"{host}:{server.enrollment_port}",
+            control=agent_join.host_port(host, server.session_port),
+            enroll_targets=agent_join.host_port(host, server.enrollment_port),
             ca_pin=server.trust_bundle_pin,
             bundles=bundles,
             sudoers=flags["sudoers"],
@@ -618,6 +638,15 @@ def _peer_or_404(node_id: str) -> Any:
     if not node.address:
         raise HTTPException(status_code=400, detail=f"{node.name} has no address")
     return node
+
+
+def _is_loopback(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
 
 
 def _control_address(peer: str = "") -> str:

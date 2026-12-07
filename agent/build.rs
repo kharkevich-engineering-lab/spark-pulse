@@ -17,6 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed={}", proto.display());
     println!("cargo:rerun-if-changed=../spark_pulse/agent/helper.proto");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_TEST_SERVER");
     println!("cargo:rerun-if-changed=../pyproject.toml");
 
     // The agent reports *spark-pulse's* version, not the crate's.
@@ -51,8 +52,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     tonic_prost_build::configure()
-        // Server code only so tests can stand up a one-rpc enrolment listener.
-        .build_server(true)
+        // Server code only for the tests that stand up a one-rpc enrolment
+        // listener (`--features test-server`); never in the release agent.
+        .build_server(std::env::var_os("CARGO_FEATURE_TEST_SERVER").is_some())
         .build_client(true)
         // The helper's messages are the helper crate's, not a second copy.
         .extern_path(".sparkpulse.helper.v1", "::spark_pulse_helper::proto")

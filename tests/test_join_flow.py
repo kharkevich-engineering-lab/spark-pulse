@@ -28,6 +28,7 @@ from spark_pulse.mock import node_registry as mock_registry
 pytestmark = pytest.mark.asyncio
 
 CONTROL_ID = "c0ntr01plane00000000000000000001"
+SEEDED = {CONTROL_ID, "9f3c1a2b4d5e6f708192a3b4c5d6e7f8"}
 
 
 @pytest.fixture(autouse=True)
@@ -39,7 +40,7 @@ def clean_registry():
 
 @pytest.fixture
 async def running(agent_server):
-    mock_registry.update_node(CONTROL_ID, address="127.0.0.1")
+    mock_registry.update_node(CONTROL_ID, address="10.9.8.7")
     runtime = ControlPlaneRuntime(agent_server, asyncio.get_running_loop())
     with agent_runtime.use(runtime):
         yield runtime
@@ -410,3 +411,115 @@ async def test_awaiting_nodes_are_not_admitted_nodes():
         mock_registry.NodeRecord(id="b", address="10.0.0.2", state="awaiting_approval"),
     ]
     assert [n.id for n in mock_registry.admitted_of(nodes)] == ["a"]
+
+
+# ── Review: the options, the host and the rollbacks ──────────────────────────
+
+
+async def test_a_preapproved_token_is_refused_while_sign_in_is_off(client, running):
+    response = await mint(client, preapproved=True)
+    assert response.status_code == 400
+    assert "auth_enabled" in response.json()["detail"]
+    assert running.server.ledger.live_tokens() == 0
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "localhost", "::1"])
+async def test_the_join_host_never_falls_back_to_loopback(client, running, address):
+    mock_registry.update_node(CONTROL_ID, address=address)
+    response = await mint(client)
+    assert response.status_code == 400
+    assert "control node" in response.json()["detail"]
+    assert running.server.ledger.live_tokens() == 0
+
+
+async def test_no_control_address_at_all_is_refused_too(client, running, monkeypatch):
+    from spark_pulse.routers import nodes as nodes_router
+
+    monkeypatch.setattr(nodes_router, "_control_address", lambda peer="": "")
+    response = await mint(client)
+    assert response.status_code == 400
+    assert running.server.ledger.live_tokens() == 0
+
+
+def test_a_host_port_brackets_an_ipv6_literal():
+    assert join.host_port("10.0.0.5", 8100) == "10.0.0.5:8100"
+    assert join.host_port("fd00::5", 8100) == "[fd00::5]:8100"
+    assert join.host_port("[fd00::5]", 8100) == "[fd00::5]:8100"
+
+
+async def test_every_host_port_in_the_command_brackets_an_ipv6_control(client, running):
+    mock_registry.update_node(CONTROL_ID, address="fd00::5")
+    response = await mint(client)
+    assert response.status_code == 200, response.text
+    command = response.json()["command"]
+    assert "http://[fd00::5]:" in command
+    assert "[fd00::5]:" in command.split("--control")[1].split("--enroll-target")[0]
+    assert "[fd00::5]:" in command.split("--enroll-target")[1].split("--pin")[0]
+
+
+async def enroll_raw(server, token, csr=None):
+    if csr is None:
+        from spark_pulse.agent import identity as ident
+
+        csr = ident.build_csr().csr_pem
+    credentials = grpc.ssl_channel_credentials(
+        root_certificates=server.trust_bundle_pem
+    )
+    async with grpc.aio.secure_channel(
+        server.enrollment_target(), credentials
+    ) as channel:
+        return await pb_grpc.EnrollmentStub(channel).Enroll(
+            pb.EnrollRequest(
+                token=token, csr_pem=csr, requested_name="lab-1", facts=stub.facts()
+            )
+        )
+
+
+def registered_ids():
+    return [n.id for n in mock_registry.list_nodes() if n.id not in SEEDED]
+
+
+async def test_a_bad_csr_takes_back_the_row_it_made(agent_server, running):
+    token = join_token(agent_server, preapproved=True)
+    with pytest.raises(grpc.aio.AioRpcError) as bad:
+        await enroll_raw(agent_server, token, csr=b"not a csr")
+    assert bad.value.code() == grpc.StatusCode.INVALID_ARGUMENT
+    assert registered_ids() == []
+
+
+async def test_a_failed_certificate_takes_back_a_preapproved_row_and_the_retry_works(
+    agent_server, running, monkeypatch
+):
+    token = join_token(agent_server, preapproved=True)
+    real = agent_server.ca.issue_node_certificate
+    calls = []
+
+    def flaky(csr, node_id):
+        calls.append(node_id)
+        if len(calls) == 1:
+            raise RuntimeError("disk full")
+        return real(csr, node_id)
+
+    monkeypatch.setattr(agent_server.ca, "issue_node_certificate", flaky)
+    with pytest.raises(grpc.aio.AioRpcError) as first:
+        await enroll_raw(agent_server, token)
+    assert first.value.code() == grpc.StatusCode.UNAVAILABLE
+    # A pre-approved row is not awaiting, and it is gone all the same.
+    assert registered_ids() == []
+    identity = await enroll_raw(agent_server, token)
+    assert identity.node_id
+    assert registered_ids() == [identity.node_id]
+
+
+async def test_a_failed_record_takes_back_the_row(agent_server, running, monkeypatch):
+    from spark_pulse.agent import servicer
+
+    def refuse(*_a, **_k):
+        raise OSError("x")
+
+    monkeypatch.setattr(servicer, "RECORD_BACKOFF", 0)
+    monkeypatch.setattr(agent_server.ca, "record", refuse)
+    token = join_token(agent_server, preapproved=True)
+    with pytest.raises(grpc.aio.AioRpcError):
+        await enroll_raw(agent_server, token)
+    assert registered_ids() == []

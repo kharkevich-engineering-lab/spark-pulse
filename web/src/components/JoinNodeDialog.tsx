@@ -9,6 +9,7 @@
 import { useState } from "react";
 import { Check, Copy, KeyRound } from "lucide-react";
 import { createJoinToken } from "@/lib/api";
+import { useConfig } from "@/lib/config";
 import { useI18n } from "@/lib/i18n";
 import type { JoinToken } from "@/lib/types";
 import { Button, ErrorLine, Field, Input, Modal, Select, Toggle } from "@/ui";
@@ -19,12 +20,15 @@ const TTLS = [
 ] as const;
 
 export interface JoinNodeDialogProps {
-  /** `minted` is whether a command was created: only then is a join to watch for. */
-  onClose: (minted: boolean) => void;
+  /** The command made, if any: only then is a join to watch for. */
+  onClose: (minted: JoinToken | null) => void;
 }
 
 export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
   const { t } = useI18n();
+  // With sign-in off every caller on the LAN is the operator, so a node waits
+  // for approval: the server refuses a pre-approved token then.
+  const authOn = useConfig().config?.auth_enabled ?? false;
   const [name, setName] = useState("");
   const [ttl, setTtl] = useState<number>(TTLS[1].seconds);
   const [preapproved, setPreapproved] = useState(false);
@@ -39,7 +43,7 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
     setMinting(true);
     setError(null);
     try {
-      setMinted(await createJoinToken({ name: name.trim(), ttl_seconds: ttl, preapproved, sudoers, helper }));
+      setMinted(await createJoinToken({ name: name.trim(), ttl_seconds: ttl, preapproved: authOn && preapproved, sudoers, helper }));
     } catch (e) {
       setError(e instanceof Error ? e.message : t("nodes.join.failed"));
     } finally {
@@ -61,7 +65,7 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
   return (
     <Modal
       open
-      onClose={() => onClose(minted !== null)}
+      onClose={() => onClose(minted)}
       size="md"
       title={t("nodes.join.title")}
       icon={<KeyRound size={20} className="text-blue2" />}
@@ -71,13 +75,13 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
             <Button size="sm" icon={copied ? Check : Copy} onClick={copy}>
               {copied ? t("common.copied") : t("common.copy")}
             </Button>
-            <Button size="sm" variant="primary" onClick={() => onClose(true)}>
+            <Button size="sm" variant="primary" onClick={() => onClose(minted)}>
               {t("nodes.join.done")}
             </Button>
           </>
         ) : (
           <>
-            <Button size="sm" onClick={() => onClose(false)}>
+            <Button size="sm" onClick={() => onClose(null)}>
               {t("common.cancel")}
             </Button>
             <Button size="sm" variant="primary" loading={minting} disabled={!name.trim()} onClick={create}>
@@ -133,9 +137,16 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
               <p className="text-[13px] font-medium">{t("nodes.join.preapproved")}</p>
-              <p className="text-[13px] leading-snug text-muted">{t("nodes.join.preapprovedHint")}</p>
+              <p className="text-[13px] leading-snug text-muted">
+                {authOn ? t("nodes.join.preapprovedHint") : t("nodes.join.preapprovedNeedsAuth")}
+              </p>
             </div>
-            <Toggle on={preapproved} onChange={setPreapproved} label={t("nodes.join.preapproved")} />
+            <Toggle
+              on={authOn && preapproved}
+              onChange={setPreapproved}
+              disabled={!authOn}
+              label={t("nodes.join.preapproved")}
+            />
           </div>
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">

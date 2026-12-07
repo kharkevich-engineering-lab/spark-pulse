@@ -40,6 +40,8 @@ export default function FleetPage() {
   }, [stats.nodes, live]);
 
   const healthy = (nodes ?? []).filter((n) => n.state === "healthy").length;
+  // A node awaiting approval is not part of the fleet yet.
+  const admitted = (nodes ?? []).filter((n) => n.state !== "awaiting_approval").length;
   return (
     <div className="space-y-3">
       <PageHeader
@@ -49,7 +51,7 @@ export default function FleetPage() {
           <>
             {nodes && (
               <>
-                {plural("fleet.nodes", nodes.length)} · {t("nodesPage.healthy", { count: healthy })} ·{" "}
+                {plural("fleet.nodes", admitted)} · {t("nodesPage.healthy", { count: healthy })} ·{" "}
               </>
             )}
             {t("fleet.runsPrefix")} <Link to="/jobs">{t("nav.runs")}</Link>

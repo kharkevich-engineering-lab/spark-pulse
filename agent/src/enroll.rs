@@ -370,18 +370,21 @@ pub async fn fetch_trust_bundle(targets: &str, pin: &str) -> Result<Vec<u8>> {
             Ok::<_, anyhow::Error>(reply.into_inner().trust_bundle_pem)
         }
         .await;
-        match attempt {
-            Ok(bundle) => {
-                let computed = identity::spki_pin(&bundle)
-                    .context("computing the pin of the trust bundle the control plane offered")?;
-                if computed != pin {
-                    bail!(
-                        "the trust bundle the control plane offered does not match \
-                         --pin; no token was sent"
-                    );
-                }
-                return Ok(bundle);
+        // A bundle that does not match the pin is this target's failure, like
+        // an unreachable one: the next target may be the right control plane.
+        let attempt = attempt.and_then(|bundle| {
+            let computed = identity::spki_pin(&bundle)
+                .context("computing the pin of the trust bundle the control plane offered")?;
+            if computed != pin {
+                bail!(
+                    "the trust bundle {target} offered does not match --pin; \
+                     no token was sent"
+                );
             }
+            Ok(bundle)
+        });
+        match attempt {
+            Ok(bundle) => return Ok(bundle),
             Err(error) => {
                 tracing::warn!(target = %target, "{error:#}");
                 last = Some(error);

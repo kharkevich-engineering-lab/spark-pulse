@@ -196,6 +196,10 @@ unset SPARK_PULSE_JOIN_TOKEN
 # the rest of the install is finished.
 if [ -f "$IDENTITY/identity.json" ] && [ -f "$IDENTITY/node.crt" ] && [ -f "$IDENTITY/node.key" ] && [ -f "$IDENTITY/ca.pem" ]; then
     say "this node is already enrolled; finishing the install"
+    HELD_PIN=$(sed -n 's/.*"trust_bundle_pin": *"\([^"]*\)".*/\1/p' "$IDENTITY/identity.json" | head -n 1)
+    if [ -n "$HELD_PIN" ] && [ "$HELD_PIN" != "$PIN" ]; then
+        die "this node is enrolled to another control plane; remove $IDENTITY to join this one"
+    fi
     NODE_ID=$(sed -n 's/.*"node_id": *"\([^"]*\)".*/\1/p' "$IDENTITY/identity.json" | head -n 1)
     NODE_ID=${NODE_ID:-existing}
 else
@@ -285,4 +289,4 @@ systemctl --user enable "$UNIT" >/dev/null 2>&1 || die "could not enable $UNIT"
 systemctl --user restart "$UNIT" || die "could not start $UNIT"
 
 say "enrolled as $NODE_ID and started $UNIT"
-say "the node connects once an operator admits it in Spark Pulse"
+say "the node connects once admitted (immediately if the command was preapproved)"

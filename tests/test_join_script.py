@@ -430,3 +430,20 @@ def test_the_helper_option_installs_what_install_helper_installs(sandbox, target
     files = Path(str(log) + ".files").read_text()
     assert f"agent_uid = {os.getuid()}" in files
     assert "SPARKPULSE_AGENT" not in files and "4294967294" not in files
+
+
+def test_an_identity_for_another_control_plane_is_not_reused(sandbox, target):
+    """A node enrolled elsewhere is told so, and the directory to remove is named."""
+    server = serve(sandbox, target)
+    try:
+        command = command_for(server, sandbox["bundle"], target)
+        first = run(command, sandbox)
+        assert first.returncode == 0, first.stdout + first.stderr
+        identity = next(sandbox["home"].rglob("identity.json"))
+        identity.write_text('{"node_id": "abc", "trust_bundle_pin": "a-different-pin"}')
+        second = run(command, sandbox)
+    finally:
+        server.close()
+    assert second.returncode != 0
+    assert "another control plane" in second.stderr
+    assert str(identity.parent) in second.stderr
