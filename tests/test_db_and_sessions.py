@@ -15,6 +15,7 @@ is the half that is cheap to get wrong and expensive to discover.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import time
 
@@ -547,9 +548,15 @@ def test_loading_the_tables_keeps_the_simulation_switch(monkeypatch):
     assert tools.benchmarking is simulated
 
 
+def _status():
+    """Start the engine (which stamps and migrates), then read the status."""
+    db.engine()
+    return db.schema_status()
+
+
 def _version(tmp_path):
     db.configure(f"sqlite:///{tmp_path / 'v.db'}")
-    return db.schema_status()
+    return _status()
 
 
 def test_a_fresh_database_is_stamped_current(tmp_path):
@@ -562,7 +569,7 @@ def test_an_existing_unversioned_database_is_stamped_without_touching_tables(tmp
         s.add(db.Meta(key="keep", value="1"))
         s.query(db.Meta).filter_by(key="schema_version").delete()
     db.configure(f"sqlite:///{tmp_path / 'v.db'}")
-    assert db.schema_status() == (db.SCHEMA_VERSION, db.SCHEMA_VERSION)
+    assert _status() == (db.SCHEMA_VERSION, db.SCHEMA_VERSION)
     assert db.is_done("keep")
 
 
@@ -590,7 +597,7 @@ def test_migrate_applies_each_step_once_in_order(tmp_path, monkeypatch):
     assert db.migrate() == base + 2
     assert db.migrate() == base + 2
     assert calls == ["a", "b"]
-    assert db.schema_status()[0] == base + 2
+    assert _status()[0] == base + 2
 
 
 def test_a_failing_step_is_not_stamped(tmp_path, monkeypatch):
@@ -603,7 +610,7 @@ def test_a_failing_step_is_not_stamped(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "MIGRATIONS", {required + 1: boom})
     with pytest.raises(ValueError):
         db.migrate()
-    assert db.schema_status()[0] == stored
+    assert _status()[0] == stored
 
 
 def _unversion(tmp_path):
@@ -618,7 +625,7 @@ def test_an_unversioned_existing_schema_runs_pending_steps(tmp_path, monkeypatch
     calls = []
     monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
     monkeypatch.setattr(db, "MIGRATIONS", {2: lambda c: calls.append(2)})
-    assert db.schema_status() == (2, 2)
+    assert _status() == (2, 2)
     assert calls == [2]
 
 
@@ -627,7 +634,7 @@ def test_a_fresh_database_skips_steps_when_stamped_current(tmp_path, monkeypatch
     monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
     monkeypatch.setattr(db, "MIGRATIONS", {2: lambda c: calls.append(2)})
     db.configure(f"sqlite:///{tmp_path / 'f.db'}")
-    assert db.schema_status() == (2, 2)
+    assert _status() == (2, 2)
     assert calls == []
 
 
@@ -692,7 +699,7 @@ def test_a_guarded_stamp_that_matches_nothing_rolls_the_step_back(
     with pytest.raises(RuntimeError, match="lost the race"):
         db.migrate()
     assert len(calls) == db._MAX_LOST_RACES
-    assert db.schema_status()[0] == 1
+    assert _status()[0] == 1
 
 
 def test_a_failing_step_rolls_back_its_ddl_on_sqlite(tmp_path, monkeypatch):
@@ -709,7 +716,7 @@ def test_a_failing_step_rolls_back_its_ddl_on_sqlite(tmp_path, monkeypatch):
     from sqlalchemy import inspect
 
     assert "half_done" not in inspect(db.engine()).get_table_names()
-    assert db.schema_status()[0] == 1
+    assert _status()[0] == 1
 
 
 def test_a_failed_start_resets_the_engine_so_the_next_call_checks_again(tmp_path):
@@ -730,7 +737,7 @@ def test_a_long_upgrade_is_not_a_lost_race(tmp_path, monkeypatch):
     monkeypatch.setattr(
         db, "MIGRATIONS", {v: (lambda c, v=v: calls.append(v)) for v in range(2, 8)}
     )
-    assert db.schema_status() == (7, 7)
+    assert _status() == (7, 7)
     assert calls == [2, 3, 4, 5, 6, 7]
 
 
@@ -744,7 +751,7 @@ def test_a_step_may_make_a_table_the_models_declare(tmp_path, monkeypatch):
         db, "MIGRATIONS", {2: lambda c: table.create(c, checkfirst=True)}
     )
     db.configure(f"sqlite:///{tmp_path / 'v.db'}")
-    assert db.schema_status() == (2, 2)
+    assert _status() == (2, 2)
     from sqlalchemy import inspect
 
     assert "blobs" in inspect(db.engine()).get_table_names()
@@ -803,7 +810,7 @@ def test_a_step_that_calls_back_into_the_database_fails_clearly(
         db.migrate()
     monkeypatch.setattr(db, "SCHEMA_VERSION", 1)
     monkeypatch.setattr(db, "MIGRATIONS", {})
-    assert db.schema_status()[0] == 1  # nothing left locked or flagged
+    assert _status()[0] == 1  # nothing left locked or flagged
 
 
 def test_the_startup_lock_is_taken_and_released_on_postgresql():
@@ -823,7 +830,7 @@ def test_steps_run_on_whichever_backend_is_configured():
     """On the PostgreSQL job this is the real server, lock calls included."""
     from sqlalchemy import delete as sa_delete, inspect
 
-    stored, _required = db.schema_status()
+    stored, _required = _status()
     calls = []
 
     def step(conn):
@@ -850,3 +857,114 @@ def test_steps_run_on_whichever_backend_is_configured():
                     db.insert(db.Meta).values(key="schema_version", value=str(stored))
                 )
     assert "zz_step_probe" not in inspect(db.engine()).get_table_names()
+
+
+def test_migrate_with_no_version_row_is_baseline_one(tmp_path, monkeypatch):
+    _unversion(tmp_path)
+    db.engine()
+    with db.session_scope() as s:
+        s.query(db.Meta).filter_by(key="schema_version").delete()
+    calls = []
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
+    monkeypatch.setattr(db, "MIGRATIONS", {2: lambda c: calls.append(2)})
+    assert db.migrate() == 2
+    assert calls == [2]
+    assert db.schema_status() == (2, 2)
+
+
+def test_schema_status_is_read_only_and_reports_a_newer_database(tmp_path):
+    db.configure(f"sqlite:///{tmp_path / 'ro.db'}")
+    assert db.schema_status() == (None, db.SCHEMA_VERSION)  # nothing created
+    assert db._engine is None
+    db.engine()
+    with db.session_scope() as s:
+        s.get(db.Meta, "schema_version").value = str(db.SCHEMA_VERSION + 3)
+    db.configure(f"sqlite:///{tmp_path / 'ro.db'}")
+    assert db.schema_status() == (db.SCHEMA_VERSION + 3, db.SCHEMA_VERSION)
+    with sqlite3.connect(tmp_path / "ro.db") as raw:
+        raw.execute("UPDATE meta SET value='junk' WHERE key='schema_version'")
+    with pytest.raises(db.SchemaVersionInvalid):
+        db.schema_status()
+
+
+def test_a_failing_unlock_does_not_replace_the_error():
+    from unittest.mock import MagicMock
+
+    engine = MagicMock()
+    engine.dialect.name = "postgresql"
+    conn = (
+        engine.connect.return_value.execution_options.return_value.__enter__.return_value
+    )
+
+    def execute(stmt, *a, **k):
+        if "unlock" in str(stmt):
+            raise RuntimeError("connection gone")
+
+    conn.execute.side_effect = execute
+    with pytest.raises(ValueError, match="original"):
+        with db._startup_lock(engine):
+            raise ValueError("original")
+    conn.invalidate.assert_called_once()
+
+
+def test_two_processes_are_serialised_by_the_startup_file_lock(tmp_path):
+    import subprocess
+    import sys
+
+    url = f"sqlite:///{tmp_path / 'lock.db'}"
+    db.configure(url)
+    eng = db.engine()
+    code = (
+        "import sys\n"
+        "from spark_pulse import db\n"
+        "db.configure(sys.argv[1])\n"
+        "print('ready', flush=True)\n"
+        "db.engine()  # its startup waits for the lock held below\n"
+        "print('started', flush=True)\n"
+    )
+    with db._startup_lock(eng):
+        child = subprocess.Popen(
+            [sys.executable, "-c", code, url],
+            stdout=subprocess.PIPE,
+            text=True,
+            env={**os.environ, "SPARK_PULSE_DATABASE_URL": url},
+        )
+        assert child.stdout.readline().strip() == "ready"
+        time.sleep(1.0)
+        assert child.poll() is None  # blocked on our lock, not finished
+    out, _ = child.communicate(timeout=30)
+    assert "started" in out
+
+
+def test_the_step_connection_waits_for_a_concurrent_writer(tmp_path):
+    import threading
+
+    _version(tmp_path)
+    holder = sqlite3.connect(
+        tmp_path / "v.db", isolation_level=None, check_same_thread=False
+    )
+    holder.execute("BEGIN IMMEDIATE")
+    threading.Timer(1.0, lambda: holder.execute("COMMIT")).start()
+    t = time.time()
+    with db._step_transaction(db.engine()):
+        pass
+    assert time.time() - t >= 0.5  # busy_timeout waited rather than failing
+    holder.close()
+
+
+def test_a_permanent_refusal_is_cached_and_logged_once(tmp_path, monkeypatch, caplog):
+    _version(tmp_path)
+    with db.session_scope() as s:
+        s.get(db.Meta, "schema_version").value = str(db.SCHEMA_VERSION + 1)
+    db.configure(f"sqlite:///{tmp_path / 'v.db'}")
+    started = []
+    real = db._startup
+    monkeypatch.setattr(db, "_startup", lambda e: (started.append(1), real(e))[1])
+    for _ in range(3):
+        with pytest.raises(db.SchemaTooNew):
+            db.engine()
+    assert len(started) == 1
+    assert caplog.text.count("refusing to start") == 1
+    # a new URL is a new question
+    db.configure(f"sqlite:///{tmp_path / 'other.db'}")
+    assert db.engine() is not None

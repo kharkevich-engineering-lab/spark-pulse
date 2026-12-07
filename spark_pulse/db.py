@@ -424,6 +424,12 @@ _STEP_LOCK_KEY = 0x53504D4A
 
 _state = threading.local()
 
+#: A refusal that no retry can change (a newer or damaged database, a bad
+#: ``MIGRATIONS`` table), kept with the URL it was for so the next call
+#: re-raises it instead of re-running startup. ``configure()`` clears it.
+_PERMANENT = (SchemaTooNew, SchemaVersionInvalid, MigrationsInvalid)
+_refusal: tuple[str, BaseException] | None = None
+
 
 def _refuse_reentry() -> None:
     if getattr(_state, "migrating", False):
@@ -480,23 +486,45 @@ def _first_stamp(engine: Engine, version: int) -> None:
 
 @contextmanager
 def _startup_lock(engine: Engine) -> Iterator[None]:
-    """On PostgreSQL, one session-level advisory lock around the whole startup.
+    """One lock around the whole startup (and ``migrate()``), whoever else is starting.
 
-    Two replicas starting together are serialised, so a fresh database is
-    created and stamped by one of them and an upgrade runs once. SQLite is a
-    single process, serialised by ``_lock``.
+    PostgreSQL: a session-level advisory lock, so replicas starting together
+    are serialised and a fresh database is created and stamped by one of them.
+    File-based SQLite: an exclusive ``flock`` on ``<db>.startup.lock`` beside
+    the database, because several *processes* (a service and a CLI, two
+    workers) can share the file even though one process is serialised by
+    ``_lock``. In-memory SQLite is one process and needs nothing.
     """
-    if engine.dialect.name != "postgresql":
+    if engine.dialect.name == "postgresql":
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": _STARTUP_LOCK_KEY})
+            try:
+                yield
+            finally:
+                try:
+                    conn.execute(
+                        text("SELECT pg_advisory_unlock(:k)"),
+                        {"k": _STARTUP_LOCK_KEY},
+                    )
+                except Exception:
+                    # Never replace the caller's error with the unlock's. A
+                    # connection that could not unlock is dropped, which
+                    # releases a session-level lock on the server's side.
+                    logger.exception("could not release the startup lock")
+                    conn.invalidate()
+        return
+    path = engine.url.database if engine.dialect.name == "sqlite" else None
+    if not path or path == ":memory:":
         yield
         return
-    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
-        conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": _STARTUP_LOCK_KEY})
-        try:
-            yield
-        finally:
-            conn.execute(
-                text("SELECT pg_advisory_unlock(:k)"), {"k": _STARTUP_LOCK_KEY}
-            )
+    import fcntl
+
+    fd = os.open(path + ".startup.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # closing the descriptor drops the lock
 
 
 @contextmanager
@@ -550,7 +578,10 @@ def _run_steps(engine: Engine) -> int:
         with engine.connect() as conn:
             stored = _stored_version(conn)
         if stored is None:
-            raise SchemaVersionInvalid("<missing>")
+            # Never stamped: a database from before versioning is baseline 1,
+            # the same reading startup gives it.
+            _first_stamp(engine, 1)
+            continue
         if stored > SCHEMA_VERSION:
             raise SchemaTooNew(stored, SCHEMA_VERSION)
         if stored == SCHEMA_VERSION:
@@ -609,16 +640,29 @@ def _startup(engine: Engine) -> None:
 def migrate() -> int:
     """Apply every migration above the stored version, in order, once each.
 
-    Idempotent. Returns the version the database ends at. Single-replica mode
-    runs this when the engine is built; in HA the lease holder calls it.
+    Idempotent. Returns the version the database ends at; a database with no
+    version row is baseline 1. Single-replica mode runs this when the engine is
+    built; in HA the lease holder calls it.
     """
-    return _run_steps(engine())
+    eng = engine()
+    with _startup_lock(eng):
+        return _run_steps(eng)
 
 
 def schema_status() -> tuple[int | None, int]:
-    """``(stored, required)``: the database's version (None if unstamped) and ours."""
-    with engine().connect() as conn:
-        return _stored_version(conn), SCHEMA_VERSION
+    """``(stored, required)``: the database's version (None if unstamped) and ours.
+
+    Read-only: it never creates, stamps or migrates anything, and reports a
+    too-new database as it is rather than refusing. A corrupt version raises
+    :class:`SchemaVersionInvalid`.
+    """
+    if _engine is not None and _configured_url == database_url():
+        return _peek_version(_engine), SCHEMA_VERSION
+    probe = _create_engine(database_url())
+    try:
+        return _peek_version(probe), SCHEMA_VERSION
+    finally:
+        probe.dispose()
 
 
 def _session_factory() -> "sessionmaker[Session]":
@@ -633,10 +677,12 @@ def _session_factory() -> "sessionmaker[Session]":
 
 def engine() -> Engine:
     """The process-wide engine, built on first use and reused after."""
-    global _engine, _sessionmaker, _configured_url
+    global _engine, _sessionmaker, _configured_url, _refusal
     _refuse_reentry()
     url = database_url()
     with _lock:
+        if _refusal is not None and _refusal[0] == url:
+            raise _refusal[1]
         if _engine is None or _configured_url != url:
             if _engine is not None:
                 _engine.dispose()
@@ -646,11 +692,14 @@ def engine() -> Engine:
             try:
                 _load_models()
                 _startup(_engine)
-            except BaseException:
+            except BaseException as exc:
                 # Do not leave a half-checked engine behind: the next call must
                 # check the schema again rather than trust it.
                 _engine.dispose()
                 _engine = _sessionmaker = _configured_url = None
+                if isinstance(exc, _PERMANENT):
+                    _refusal = (url, exc)
+                    logger.error("refusing to start on this database: %s", exc)
                 raise
         return _engine
 
@@ -661,8 +710,9 @@ def configure(url: str | None) -> None:
     Tests use this to get a database per test; nothing in the product calls
     it, because the product reads the URL from configuration.
     """
-    global _engine, _sessionmaker, _configured_url
+    global _engine, _sessionmaker, _configured_url, _refusal
     with _lock:
+        _refusal = None
         if _engine is not None:
             _engine.dispose()
         _engine = None
