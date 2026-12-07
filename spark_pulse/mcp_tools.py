@@ -1491,6 +1491,25 @@ TOOLS: list[Tool] = [
         timeout=300,
     ),
     Tool(
+        "get_node_signals",
+        "Get a node's memory pressure",
+        "Memory pressure (PSI) and reclaim, compaction, OOM and swap rates for "
+        "a node over the last hour, sampled every 5 seconds from its agent. "
+        "Held in memory: empty after a control plane restart",
+        "GET",
+        "/nodes/{node_id}/signals",
+        properties={
+            "node_id": NODE_ID,
+            "window": {
+                "type": "integer",
+                "description": "Seconds of history, at most 3600",
+            },
+        },
+        required=("node_id",),
+        query=("window",),
+        read_only=True,
+    ),
+    Tool(
         "diagnose_node",
         "Diagnose a node",
         "Run the doctor on a node (read-only): docker, GPU runtime, sudoers, "

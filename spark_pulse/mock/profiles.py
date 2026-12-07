@@ -80,6 +80,24 @@ class NodeProfile:
     watermark_boost: int | None = None
     #: ``/proc/cmdline``; DGX OS boots with ``splash``.
     cmdline: str = "BOOT_IMAGE=/boot/vmlinuz root=/dev/nvme0n1p2 ro quiet splash"
+    #: ``/proc/pressure/memory`` as ``(some, full)`` lines of
+    #: ``(avg10, avg60, avg300, total_us)``, and the ``/proc/vmstat`` counters
+    #: the pressure sampler reads. ``None`` pressure is a kernel booted with
+    #: ``psi=0``.
+    pressure: tuple[tuple[float, float, float, int], tuple[float, float, float, int]] | None = (
+        (0.42, 0.31, 0.12, 8_412_000),
+        (0.05, 0.04, 0.01, 1_230_000),
+    )
+    vm_counters: tuple[tuple[str, int], ...] = (
+        ("allocstall_normal", 1_204),
+        ("allocstall_movable", 37),
+        ("compact_stall", 412),
+        ("compact_fail", 96),
+        ("oom_kill", 0),
+        ("pgmajfault", 88_120),
+        ("pswpin", 0),
+        ("pswpout", 0),
+    )
     extra_facts: dict[str, Any] = field(default_factory=dict)
 
     @property

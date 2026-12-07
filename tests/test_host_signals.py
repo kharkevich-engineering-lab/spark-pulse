@@ -1,0 +1,230 @@
+"""Host pressure signals: PSI and the reclaim counters as an hour of samples.
+
+The properties that matter are about absence. A counter that goes backwards is
+a reboot and yields a gap, never a negative; a node that cannot be asked adds
+no sample, never a zero; and the sampler's request carries the field mask that
+keeps the agent from starting ``nvidia-smi``.
+"""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from spark_pulse import tools
+from spark_pulse.agent import agent_pb2 as pb
+from spark_pulse.app import create_app
+from spark_pulse.tools import host_signals
+
+
+def _stats(counters=None, some=None, full=None) -> pb.NodeStats:
+    stats = pb.NodeStats()
+    for name, value in (counters or {}).items():
+        stats.vm_counters[name] = value
+    if some is not None:
+        stats.pressure.some.CopyFrom(pb.PsiLine(avg10=some, avg60=some / 2))
+    if full is not None:
+        stats.pressure.full.CopyFrom(pb.PsiLine(avg10=full, avg60=full / 2))
+    return stats
+
+
+class Service:
+    def __init__(self, answers):
+        self.answers = list(answers)
+        self.includes: list[list[str]] = []
+
+    def get_node_stats(self, include=()):
+        self.includes.append(list(include))
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def _sample(sampler, service, monkeypatch, node_id="n1", at=0.0):
+    monkeypatch.setattr(host_signals.time, "time", lambda: at)
+    return sampler.sample_node(node_id, object(), lambda _node: service)
+
+
+@pytest.fixture
+def sampler():
+    return host_signals.SignalSampler(interval=5.0, ring_size=720)
+
+
+def test_rates_come_from_differencing_counters(sampler, monkeypatch):
+    service = Service(
+        [
+            _stats(
+                {"allocstall_normal": 10, "allocstall_movable": 5, "pgmajfault": 100}
+            ),
+            _stats(
+                {"allocstall_normal": 40, "allocstall_movable": 5, "pgmajfault": 150}
+            ),
+        ]
+    )
+    _sample(sampler, service, monkeypatch, at=1000.0)
+    second = _sample(sampler, service, monkeypatch, at=1010.0)
+
+    # 30 stalls in 10 s is 180 a minute; 50 faults in 10 s is 5 a second.
+    assert second.reclaim_stalls_per_minute == pytest.approx(180.0)
+    assert second.major_faults_per_second == pytest.approx(5.0)
+    assert second.counter_reset is False
+
+
+def test_the_first_reading_has_no_rate(sampler, monkeypatch):
+    first = _sample(sampler, Service([_stats({"oom_kill": 0})]), monkeypatch, at=1.0)
+    assert first.reclaim_stalls_per_minute is None
+    assert first.oom_kills_total == 0
+
+
+def test_a_counter_reset_is_a_gap_not_a_negative_or_a_spike(sampler, monkeypatch):
+    service = Service(
+        [
+            _stats({"compact_stall": 5000, "pswpin": 10}),
+            _stats({"compact_stall": 3, "pswpin": 12}),
+            _stats({"compact_stall": 9, "pswpin": 14}),
+        ]
+    )
+    _sample(sampler, service, monkeypatch, at=0.0)
+    reset = _sample(sampler, service, monkeypatch, at=5.0)
+    after = _sample(sampler, service, monkeypatch, at=10.0)
+
+    assert reset.counter_reset is True
+    assert reset.compact_stalls_per_minute is None
+    # The counter that did not go back keeps its rate.
+    assert reset.swap_in_per_second == pytest.approx(0.4)
+    # The next interval differences against the new baseline.
+    assert after.counter_reset is False
+    assert after.compact_stalls_per_minute == pytest.approx(72.0)
+
+
+def test_a_missing_counter_has_no_rate(sampler, monkeypatch):
+    service = Service([_stats({"pswpin": 1}), _stats({"pswpin": 3})])
+    _sample(sampler, service, monkeypatch, at=0.0)
+    second = _sample(sampler, service, monkeypatch, at=2.0)
+    assert second.compact_stalls_per_minute is None
+    assert second.reclaim_stalls_per_minute is None
+    assert second.swap_in_per_second == pytest.approx(1.0)
+
+
+def test_an_unreachable_node_adds_no_sample_and_says_why(sampler, monkeypatch):
+    service = Service([_stats({"oom_kill": 0}, some=1.0), RuntimeError("no agent")])
+    _sample(sampler, service, monkeypatch, at=0.0)
+    assert _sample(sampler, service, monkeypatch, at=5.0) is None
+
+    shown = sampler.snapshot("n1")
+    assert len(shown["series"]) == 1
+    assert shown["available"] is False
+    assert shown["reason"] == host_signals.REASON_UNREACHABLE
+    assert "no agent" in shown["detail"]
+
+
+def test_a_node_with_no_psi_says_why_and_keeps_its_counters(sampler, monkeypatch):
+    service = Service([_stats({"compact_stall": 1})])
+    reading = _sample(sampler, service, monkeypatch, at=0.0)
+
+    assert reading.psi_some_avg10 is None
+    shown = sampler.snapshot("n1")
+    assert shown["available"] is False
+    assert shown["reason"] == host_signals.REASON_NO_PSI
+    assert "psi=0" in shown["detail"]
+    assert len(shown["series"]) == 1
+
+
+def test_a_node_with_psi_is_available_and_carries_both_lines(sampler, monkeypatch):
+    service = Service([_stats({"oom_kill": 0}, some=2.5, full=0.5)])
+    _sample(sampler, service, monkeypatch, at=0.0)
+    shown = sampler.snapshot("n1")
+    assert shown["available"] is True and shown["reason"] is None
+    assert shown["series"][0]["psi_some_avg10"] == 2.5
+    assert shown["series"][0]["psi_full_avg10"] == 0.5
+    assert shown["volatile"] is True and shown["since"] == sampler.since
+
+
+def test_the_ring_holds_an_hour_and_no_more(monkeypatch):
+    small = host_signals.SignalSampler(interval=5.0, ring_size=3)
+    service = Service([_stats({"oom_kill": i}, some=1.0) for i in range(5)])
+    for i in range(5):
+        _sample(small, service, monkeypatch, at=float(i))
+    assert [r["oom_kills_total"] for r in small.snapshot("n1")["series"]] == [2, 3, 4]
+    assert host_signals.RING_SIZE == 720
+    assert host_signals.SAMPLE_INTERVAL_SECONDS * host_signals.RING_SIZE == 3600
+
+
+def test_the_window_trims_the_series(sampler, monkeypatch):
+    service = Service([_stats({"oom_kill": 0}, some=1.0) for _ in range(3)])
+    for at in (100.0, 200.0, 300.0):
+        _sample(sampler, service, monkeypatch, at=at)
+    monkeypatch.setattr(host_signals.time, "time", lambda: 310.0)
+    assert len(sampler.snapshot("n1", window=60)["series"]) == 1
+    assert len(sampler.snapshot("n1", window=3600)["series"]) == 3
+
+
+def test_the_sampler_asks_for_proc_pressure_only(sampler, monkeypatch):
+    """So the agent reads two files and never forks nvidia-smi."""
+    service = Service([_stats({"oom_kill": 0}, some=1.0)])
+    _sample(sampler, service, monkeypatch, at=0.0)
+    assert service.includes == [["proc_pressure"]]
+
+
+def test_a_node_nobody_has_sampled_says_so(sampler):
+    shown = sampler.snapshot("never")
+    assert shown["available"] is False
+    assert shown["reason"] == host_signals.REASON_NO_SAMPLE
+    assert shown["series"] == []
+
+
+def test_a_sweep_forgets_a_node_that_left_the_registry(sampler, monkeypatch):
+    service = Service([_stats({"oom_kill": 0}, some=1.0)])
+    _sample(sampler, service, monkeypatch, node_id="gone", at=0.0)
+    monkeypatch.setattr(tools.node_stats, "_registry_nodes", lambda: [])
+    sampler.sample_once(services=lambda _n: service)
+    assert sampler.snapshot("gone")["reason"] == host_signals.REASON_NO_SAMPLE
+
+
+def test_a_restart_empties_the_series(monkeypatch):
+    host_signals.stop_sampler()
+    first = host_signals.get_sampler()
+    service = Service([_stats({"oom_kill": 0}, some=1.0)])
+    _sample(first, service, monkeypatch, at=0.0)
+    host_signals.stop_sampler()
+    assert host_signals.snapshot("n1")["series"] == []
+    host_signals.stop_sampler()
+
+
+def test_the_simulated_node_answers_the_mask_and_carries_a_sample():
+    from spark_pulse.mock.docker import MockDockerClient, MockDockerService
+
+    stats = MockDockerService(MockDockerClient()).get_node_stats(["proc_pressure"])
+    assert stats.HasField("pressure") and stats.pressure.some.avg10 > 0
+    assert "oom_kill" in stats.vm_counters
+    assert len(stats.gpus) == 0 and not stats.HasField("memory")
+
+
+# ── The route ────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def client():
+    host_signals.stop_sampler()
+    with TestClient(create_app()) as client:
+        yield client
+    host_signals.stop_sampler()
+
+
+def test_the_route_answers_the_triple_and_the_series(client):
+    node_id = client.get("/api/nodes").json()[0]["id"]
+    host_signals.get_sampler().sample_once()
+    shown = client.get(f"/api/nodes/{node_id}/signals?window=600").json()
+    assert shown["available"] is True
+    assert {"available", "reason", "detail", "series", "since"} <= set(shown)
+    assert shown["series"] and "psi_some_avg10" in shown["series"][-1]
+
+
+def test_the_route_404s_an_unknown_node(client):
+    assert client.get("/api/nodes/nope/signals").status_code == 404
+
+
+def test_the_route_refuses_a_window_over_an_hour(client):
+    node_id = client.get("/api/nodes").json()[0]["id"]
+    assert client.get(f"/api/nodes/{node_id}/signals?window=99999").status_code == 422

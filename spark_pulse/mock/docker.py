@@ -10,7 +10,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Sequence
 
 from docker import errors as _docker_errors
 
@@ -32,6 +32,16 @@ from spark_pulse.tools.docker import (
     resolve_user as resolve_user,
     split_ref,
 )
+
+
+#: When this process started, so simulated counters have somewhere to count from.
+_SIMULATION_STARTED = time.time()
+
+
+def _psi(line: tuple[float, float, float, int]) -> dict[str, Any]:
+    """One profile PSI line as the keyword arguments of a ``PsiLine``."""
+    avg10, avg60, avg300, total_us = line
+    return {"avg10": avg10, "avg60": avg60, "avg300": avg300, "total_us": total_us}
 
 
 @dataclass
@@ -549,7 +559,7 @@ class MockDockerService(DockerService):
 
     # ── Beyond containers: what the agent answers about its machine ──────
 
-    def get_node_stats(self) -> Any:
+    def get_node_stats(self, include: Sequence[str] = ()) -> Any:
         """This simulated node's live stats, in the protocol's own shape.
 
         The numbers are a DGX Spark's: one GB10 reporting ``[N/A]`` for GPU
@@ -598,6 +608,39 @@ class MockDockerService(DockerService):
         disk.free_bytes = 1_900_000_000_000
         for process in self._simulated_gpu_processes():
             stats.processes.append(process)
+        if profile.pressure is not None:
+            some, full = profile.pressure
+            stats.pressure.some.CopyFrom(pb.PsiLine(**_psi(some)))
+            stats.pressure.full.CopyFrom(pb.PsiLine(**_psi(full)))
+        else:
+            stats.unavailable.append(
+                "pressure: /proc/pressure/memory is unreadable (the kernel may "
+                "be booted with psi=0)"
+            )
+        # Counters that keep moving, as a live kernel's do: the baseline plus
+        # a little for every second since the process started.
+        elapsed = int(time.time() - _SIMULATION_STARTED)
+        for name, value in profile.vm_counters:
+            grows = name in ("allocstall_normal", "pgmajfault")
+            stats.vm_counters[name] = value + (elapsed * 3 if grows else 0)
+        if include:
+            # The agent reads only what is named; the simulator answers in full
+            # and drops the rest, which is the same answer.
+            if "gpus" not in include:
+                del stats.gpus[:]
+                del stats.processes[:]
+            if "memory" not in include:
+                stats.ClearField("memory")
+            if "buddy" not in include:
+                stats.ClearField("buddy")
+            if "disks" not in include:
+                del stats.disks[:]
+            if "load" not in include:
+                stats.cpu_count = 0
+                stats.load_average_1m = 0.0
+            if "proc_pressure" not in include:
+                stats.ClearField("pressure")
+                stats.vm_counters.clear()
         return stats
 
     def _simulated_gpu_processes(self) -> list[Any]:

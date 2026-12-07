@@ -262,6 +262,25 @@ async def node_host_key(node_id: str, port: int = Query(22, ge=1, le=65535)):
     }
 
 
+@router.get("/{node_id}/signals")
+def get_node_signals(
+    node_id: str,
+    window: int = Query(
+        3600, ge=10, le=3600, description="Seconds of history to return, at most an hour"
+    ),
+) -> dict[str, Any]:
+    """Memory pressure on one node: PSI and the reclaim counters.
+
+    ``{available, reason, detail, series}`` — the shape of the engine metrics
+    route. The series is in this process's memory and is empty after a
+    restart; ``since`` says when it began.
+    """
+    node = tools.node_registry.get_node(node_id)
+    if node is None:
+        raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    return tools.host_signals.snapshot(node_id, float(window))
+
+
 @router.post("/{node_id}/install")
 async def install_node_agent(node_id: str, body: dict[str, Any] = Body(...)):
     """Install, enrol and start the agent on a registered node.

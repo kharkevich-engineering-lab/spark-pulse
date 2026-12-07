@@ -1,0 +1,373 @@
+"""Host pressure signals: PSI and the reclaim counters, as a one hour series.
+
+Most of what a memory incident needs is a plain ``/proc`` read that needs no
+privilege: ``/proc/pressure/memory`` (PSI) says how much of the time tasks
+were stalled on memory, and a handful of ``/proc/vmstat`` counters
+(``allocstall_*``, ``compact_stall``, ``oom_kill``, ``pgmajfault``,
+``pswpin``/``pswpout``) say that the node was reclaiming and compacting. This
+module samples them from every node, through its agent, every five seconds.
+
+It is the pattern of :mod:`engine_metrics`: a bounded in-memory ring per node
+(``RING_SIZE`` readings, an hour), a sampler started by ``lifespan``, nothing
+persisted, a restart empties the window and the API says so (``since``).
+
+**The idle cost is one ``/proc`` read per node per tick and no process.** The
+request carries ``include: ["proc_pressure"]`` and the agent then reads two
+files and never forks ``nvidia-smi``, which is 25 ms on a good day and eight
+seconds with a wedged driver.
+
+**A counter that goes backwards is a restart, not a rate.** vmstat counters
+are cumulative since boot, so a reboot starts them again at zero. The rate for
+that interval is ``None`` and the reading says ``counter_reset``; the chart
+breaks its line there rather than drawing a negative or a spike.
+
+**A node that cannot be asked contributes no sample, never a zero.** Its
+availability becomes ``unreachable`` and the ring keeps what it had.
+
+Real-only, like :mod:`footprints`: a thread reaching every node through the
+agent switch is the same code in both modes.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections import deque
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+from spark_pulse import tools
+
+logger = logging.getLogger(__name__)
+
+#: Seconds between samples of every node.
+SAMPLE_INTERVAL_SECONDS = 5.0
+
+#: Readings kept per node: an hour at the interval above.
+RING_SIZE = 720
+
+#: The one section of ``GetNodeStats`` this sampler asks for. Asserted by the
+#: tests, because it is what keeps the agent from starting ``nvidia-smi``.
+INCLUDE = ("proc_pressure",)
+
+REASON_UNREACHABLE = "unreachable"
+REASON_NO_PSI = "no_psi"
+REASON_NO_SAMPLE = "no_sample"
+
+REASON_DETAIL: dict[str, str] = {
+    REASON_UNREACHABLE: (
+        "The node's agent did not answer, so nothing is being sampled from it."
+    ),
+    REASON_NO_PSI: (
+        "This node's kernel publishes no /proc/pressure/memory, most likely "
+        "because it was booted with psi=0. The reclaim counters are still read."
+    ),
+    REASON_NO_SAMPLE: "No sample has been taken from this node yet.",
+}
+
+#: Counter name -> reading field, for the plain (single counter) rates.
+_PER_MINUTE = {
+    "compact_stall": "compact_stalls_per_minute",
+    "compact_fail": "compact_fails_per_minute",
+    "oom_kill": "oom_kills_per_minute",
+}
+_PER_SECOND = {
+    "pgmajfault": "major_faults_per_second",
+    "pswpin": "swap_in_per_second",
+    "pswpout": "swap_out_per_second",
+}
+ALLOCSTALL_PREFIX = "allocstall_"
+
+
+@dataclass(frozen=True)
+class Reading:
+    """One instant on one node, plus the rates since the previous instant.
+
+    ``None`` is "the node did not say" or "no rate is knowable here", and is
+    never filled in.
+    """
+
+    t: float
+    psi_some_avg10: float | None = None
+    psi_some_avg60: float | None = None
+    psi_full_avg10: float | None = None
+    psi_full_avg60: float | None = None
+    #: Direct-reclaim stalls (the sum of every ``allocstall_*``) per minute.
+    reclaim_stalls_per_minute: float | None = None
+    compact_stalls_per_minute: float | None = None
+    compact_fails_per_minute: float | None = None
+    oom_kills_per_minute: float | None = None
+    major_faults_per_second: float | None = None
+    swap_in_per_second: float | None = None
+    swap_out_per_second: float | None = None
+    oom_kills_total: float | None = None
+    #: A counter went backwards since the previous reading: the node rebooted.
+    counter_reset: bool = False
+    #: The raw cumulative counters this reading was differenced from.
+    counters: dict[str, int] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data.pop("counters", None)
+        return data
+
+
+def _allocstall_total(counters: dict[str, int]) -> int | None:
+    values = [v for k, v in counters.items() if k.startswith(ALLOCSTALL_PREFIX)]
+    return sum(values) if values else None
+
+
+def _rate(
+    previous: float | None,
+    current: float | None,
+    dt: float,
+    scale: float,
+) -> tuple[float | None, bool]:
+    """``(rate, reset)`` for one counter across one interval.
+
+    A counter that went backwards is a reboot: no rate, and the reset is
+    reported. It never returns a negative rate.
+    """
+    if previous is None or current is None:
+        return None, False
+    if current < previous:
+        return None, True
+    if dt <= 0:
+        return None, False
+    return (current - previous) / dt * scale, False
+
+
+def reading_from(
+    t: float, counters: dict[str, int], pressure: Any | None, previous: Reading | None
+) -> Reading:
+    """Build a reading from one node answer and the reading before it."""
+    fields: dict[str, Any] = {"t": t, "counters": dict(counters)}
+    if pressure is not None:
+        some, full = pressure
+        fields["psi_some_avg10"] = some[0] if some else None
+        fields["psi_some_avg60"] = some[1] if some else None
+        fields["psi_full_avg10"] = full[0] if full else None
+        fields["psi_full_avg60"] = full[1] if full else None
+    if "oom_kill" in counters:
+        fields["oom_kills_total"] = float(counters["oom_kill"])
+
+    reset = False
+    if previous is not None:
+        dt = t - previous.t
+        before = previous.counters
+        rate, was_reset = _rate(
+            _allocstall_total(before), _allocstall_total(counters), dt, 60.0
+        )
+        fields["reclaim_stalls_per_minute"] = rate
+        reset = reset or was_reset
+        for name, target in _PER_MINUTE.items():
+            rate, was_reset = _rate(before.get(name), counters.get(name), dt, 60.0)
+            fields[target] = rate
+            reset = reset or was_reset
+        for name, target in _PER_SECOND.items():
+            rate, was_reset = _rate(before.get(name), counters.get(name), dt, 1.0)
+            fields[target] = rate
+            reset = reset or was_reset
+    fields["counter_reset"] = reset
+    return Reading(**fields)
+
+
+def _psi_pair(stats: Any) -> tuple[Any, Any] | None:
+    """``((avg10, avg60), (avg10, avg60))`` from a ``NodeStats``, or ``None``."""
+    if not stats.HasField("pressure"):
+        return None
+    pressure = stats.pressure
+
+    def line(name: str) -> tuple[float, float] | None:
+        if not pressure.HasField(name):
+            return None
+        value = getattr(pressure, name)
+        return (float(value.avg10), float(value.avg60))
+
+    return line("some"), line("full")
+
+
+class SignalRing:
+    """A bounded, in-memory window of readings for one node."""
+
+    def __init__(self, size: int = RING_SIZE) -> None:
+        self._readings: deque[Reading] = deque(maxlen=size)
+        self._lock = threading.Lock()
+
+    def append(self, t: float, counters: dict[str, int], pressure: Any) -> Reading:
+        with self._lock:
+            previous = self._readings[-1] if self._readings else None
+            reading = reading_from(t, counters, pressure, previous)
+            self._readings.append(reading)
+            return reading
+
+    def readings(self) -> list[Reading]:
+        with self._lock:
+            return list(self._readings)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._readings)
+
+
+class SignalSampler:
+    """One thread asking every registered node for its pressure on a timer."""
+
+    def __init__(
+        self,
+        interval: float = SAMPLE_INTERVAL_SECONDS,
+        ring_size: int = RING_SIZE,
+    ) -> None:
+        self._interval = interval
+        self._ring_size = ring_size
+        self._rings: dict[str, SignalRing] = {}
+        self._status: dict[str, tuple[str, str] | None] = {}
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        #: When this window began. A restart makes a new sampler, so this is
+        #: how the API says the series is not older than the process.
+        self.since = time.time()
+
+    # -- lifecycle ------------------------------------------------------------
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self) -> None:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop.clear()
+            self._thread = threading.Thread(
+                target=self._loop, name="host-signals", daemon=True
+            )
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        with self._lock:
+            thread, self._thread = self._thread, None
+        if thread is not None:
+            thread.join(timeout=5)
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.sample_once()
+            except Exception as exc:  # noqa: BLE001 — one bad sweep is not the last
+                logger.warning("Host signals sweep failed: %s", exc)
+            self._stop.wait(self._interval)
+
+    # -- sampling -------------------------------------------------------------
+
+    def sample_once(self, services: Any | None = None) -> None:
+        """Ask every registered node once; forget the ones that are gone."""
+        records = tools.node_stats._registry_nodes()
+        resolve = tools.node_stats._services(services)
+        keep: set[str] = set()
+        for record in records:
+            node_id = str(getattr(record, "id", "") or "")
+            if not node_id:
+                continue
+            keep.add(node_id)
+            self.sample_node(node_id, tools.node_stats._node_for(record), resolve)
+        with self._lock:
+            for gone in [k for k in self._rings if k not in keep]:
+                del self._rings[gone]
+            for gone in [k for k in self._status if k not in keep]:
+                del self._status[gone]
+
+    def sample_node(self, node_id: str, node: Any, resolve: Any) -> Reading | None:
+        try:
+            stats = resolve(node).get_node_stats(include=list(INCLUDE))
+        except Exception as exc:  # noqa: BLE001 — a silent node contributes nothing
+            logger.debug("host signals: %s not asked: %s", node_id, exc)
+            self._set_status(node_id, (REASON_UNREACHABLE, str(exc)[:200]))
+            return None
+        pressure = _psi_pair(stats)
+        counters = {k: int(v) for k, v in stats.vm_counters.items()}
+        self._set_status(
+            node_id, None if pressure is not None else (REASON_NO_PSI, "")
+        )
+        if pressure is None and not counters:
+            return None
+        return self._ring(node_id).append(time.time(), counters, pressure)
+
+    def _ring(self, node_id: str) -> SignalRing:
+        with self._lock:
+            ring = self._rings.get(node_id)
+            if ring is None:
+                ring = SignalRing(self._ring_size)
+                self._rings[node_id] = ring
+            return ring
+
+    def _set_status(self, node_id: str, status: tuple[str, str] | None) -> None:
+        with self._lock:
+            self._status[node_id] = status
+
+    # -- reading --------------------------------------------------------------
+
+    def snapshot(self, node_id: str, window: float | None = None) -> dict[str, Any]:
+        """Everything the API says about one node's signals window."""
+        with self._lock:
+            ring = self._rings.get(node_id)
+            known = node_id in self._status
+            status = self._status.get(node_id)
+        readings = ring.readings() if ring is not None else []
+        if window is not None and window > 0:
+            floor = time.time() - window
+            readings = [r for r in readings if r.t >= floor]
+        if not known:
+            available, reason, detail = False, REASON_NO_SAMPLE, None
+        elif status is None:
+            available, reason, detail = True, None, None
+        else:
+            available, reason, detail = False, status[0], status[1] or None
+        return {
+            "node_id": node_id,
+            "available": available,
+            "reason": reason,
+            "detail": REASON_DETAIL.get(reason or "") if not detail else detail,
+            "sample_interval_seconds": self._interval,
+            "window_seconds": self._interval * self._ring_size,
+            # In memory only: said out loud so the page can.
+            "volatile": True,
+            "since": self.since,
+            "series": [r.to_dict() for r in readings],
+        }
+
+
+# ── Module singleton ─────────────────────────────────────────────────────────
+
+_sampler: SignalSampler | None = None
+_sampler_lock = threading.Lock()
+
+
+def get_sampler() -> SignalSampler:
+    global _sampler
+    with _sampler_lock:
+        if _sampler is None:
+            _sampler = SignalSampler()
+        return _sampler
+
+
+def start_sampler() -> SignalSampler:
+    sampler = get_sampler()
+    sampler.start()
+    return sampler
+
+
+def stop_sampler() -> None:
+    """Stop the sampler and drop it, so the next start is a fresh window."""
+    global _sampler
+    with _sampler_lock:
+        sampler, _sampler = _sampler, None
+    if sampler is not None:
+        sampler.stop()
+
+
+def snapshot(node_id: str, window: float | None = None) -> dict[str, Any]:
+    return get_sampler().snapshot(node_id, window)

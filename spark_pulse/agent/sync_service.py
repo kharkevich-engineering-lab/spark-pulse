@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 from typing import Any, Callable, Coroutine
 
@@ -353,13 +353,13 @@ class AgentNodeService:
         """
         return self._run(self.ops.get_facts())
 
-    def get_node_stats(self) -> Any:
+    def get_node_stats(self, include: Sequence[str] = ()) -> Any:
         """What the node is doing right now.
 
         Same reasoning as :meth:`get_facts`: a caller holding a service for a
         node asks that node its own questions through it.
         """
-        return self._run(self.ops.get_node_stats())
+        return self._run(self.ops.get_node_stats(include))
 
     def list_snapshot(
         self, repo_path: str, revision: str = "", deep: bool = False
