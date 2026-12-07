@@ -107,6 +107,7 @@ def ha(tmp_path, monkeypatch):
     key = cluster.generate_key_file(tmp_path / "cluster.key")
     monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(key))
     monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+    monkeypatch.setenv("SPARK_PULSE_ADVERTISE_URL", "https://replica.example")
     monkeypatch.setattr(cluster, "postgres_configured", lambda: True)
     # Off Linux there is no boot clock; the fallback is the monotonic one.
     monkeypatch.setattr(time, "CLOCK_BOOTTIME", 7, raising=False)
@@ -115,7 +116,7 @@ def ha(tmp_path, monkeypatch):
 
 def test_a_standby_runs_no_loop_and_no_recovery_until_it_acquires(counted, ha):
     holder = leadership.Leadership(
-        holder="leader:1:aa", url="https://a.example", ha=True
+        holder="leader:1:aa", url="https://a.example", ha=True, background_gain=False
     )
     holder.tick()
     with TestClient(create_app()) as client:
@@ -150,7 +151,7 @@ def test_a_standby_runs_no_loop_and_no_recovery_until_it_acquires(counted, ha):
 
 def test_a_standby_sends_not_leader_with_a_hint(counted, ha):
     holder = leadership.Leadership(
-        holder="leader:1:aa", url="https://a.example", ha=True
+        holder="leader:1:aa", url="https://a.example", ha=True, background_gain=False
     )
     holder.tick()
     with TestClient(create_app()) as client:
@@ -164,6 +165,7 @@ def test_a_standby_sends_not_leader_with_a_hint(counted, ha):
 def test_a_leader_sends_no_not_leader(counted, ha):
     with TestClient(create_app()) as client:
         lease = leadership.current()
+        lease._gain_thread.join(timeout=10)
         assert lease.is_leader()
         assert client.app.state.control_plane.server.leader_check() is None
 
@@ -192,7 +194,7 @@ def test_a_lost_lease_stops_the_loops_and_closes_the_streams(counted, ha):
 
 def test_the_ledger_is_reloaded_on_acquiring(counted, ha, monkeypatch):
     reloads: list[int] = []
-    holder = leadership.Leadership(holder="leader:1:aa", ha=True)
+    holder = leadership.Leadership(holder="leader:1:aa", ha=True, background_gain=False)
     holder.tick()
     with TestClient(create_app()) as client:
         ledger = client.app.state.control_plane.server.ledger
@@ -236,7 +238,7 @@ def test_an_older_schema_without_the_lease_table_still_elects_and_migrates(
     db.engine()  # boot: does not migrate, but creates control_lease
     assert steps == []
     lease = leadership.Leadership(
-        holder="a:1:aa", ha=True, prepare=lambda t: db.migrate()
+        holder="a:1:aa", ha=True, background_gain=False, prepare=lambda t: db.migrate()
     )
     lease.tick()
     assert lease.is_leader()
@@ -256,7 +258,7 @@ def test_a_refused_start_stops_the_agent_runtime(counted, monkeypatch):
 
 def test_every_loop_is_started_only_under_a_held_lease(counted, ha):
     """The guard: a loop a standby started is a loop outside the lease."""
-    holder = leadership.Leadership(holder="leader:1:aa", ha=True)
+    holder = leadership.Leadership(holder="leader:1:aa", ha=True, background_gain=False)
     holder.tick()
     with TestClient(create_app()):
         names = leadership.registered_loop_names()
@@ -269,3 +271,67 @@ def test_the_loops_are_the_ones_the_lifespan_used_to_start_by_hand():
 
     app._register_leader_loops()
     assert set(leadership.registered_loop_names()) == LOOPS
+
+
+def test_an_old_schema_the_ledger_cannot_read_leads_migrates_then_starts_the_runtime(
+    counted, ha, monkeypatch
+):
+    """After an upgrade the winner migrates before the runtime loads the
+    ledger; without that order the first replica crashed on a missing column."""
+    from sqlalchemy import text
+
+    from spark_pulse.agent import runtime as agent_runtime
+
+    url = db.database_url()
+    order: list[str] = []
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 1)
+    monkeypatch.setattr(db, "MIGRATIONS", {})
+    db.configure(url)
+    db.engine()
+    with db.session_scope() as session:
+        session.execute(text("ALTER TABLE enrollment_nodes DROP COLUMN entry"))
+
+    def step(conn):
+        conn.execute(text("ALTER TABLE enrollment_nodes ADD COLUMN entry JSON"))
+        order.append("migrated")
+
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
+    monkeypatch.setattr(db, "MIGRATIONS", {2: step})
+    db.configure(url)
+
+    real = agent_runtime.start_runtime
+
+    async def spy(**kwargs):
+        order.append("runtime")
+        return await real(**kwargs)
+
+    monkeypatch.setattr(agent_runtime, "start_runtime", spy)
+    with TestClient(create_app()):
+        lease = leadership.current()
+        lease._gain_thread.join(timeout=10)
+        assert lease.is_leader()
+    assert order == ["migrated", "runtime"]
+
+
+def test_a_standby_on_an_old_schema_waits_without_touching_the_stores(ha, monkeypatch):
+    import asyncio
+
+    from spark_pulse import app as app_module
+
+    monkeypatch.setattr(db, "schema_status", lambda: (1, 2))
+    holder = leadership.Leadership(holder="leader:1:aa", ha=True, background_gain=False)
+    holder.tick()
+    lease = leadership.Leadership(holder="b:2:bb", ha=True, background_gain=False)
+
+    async def run():
+        task = asyncio.create_task(app_module._acquire_before_runtime(lease))
+        await asyncio.sleep(1.5)
+        waiting = not task.done()
+        monkeypatch.setattr(db, "schema_status", lambda: (2, 2))
+        await asyncio.wait_for(task, 10)
+        return waiting
+
+    try:
+        assert asyncio.run(run())
+    finally:
+        lease.stop()

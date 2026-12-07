@@ -28,6 +28,7 @@ class Clock:
 
 def lease(holder: str, clock: Clock | None = None, **kw) -> Leadership:
     kw.setdefault("ha", True)
+    kw.setdefault("background_gain", False)
     kw.setdefault("url", f"https://{holder.split(':')[0]}.example")
     return Leadership(holder=holder, clock=clock or Clock(), **kw)
 
@@ -655,3 +656,114 @@ async def test_a_hello_with_a_higher_epoch_completes_and_never_blocks_the_loop(
     assert hub.epoch == 12
     assert node.epoch == 12
     assert ticks >= 10  # the loop kept running through the 0.5 s of database work
+
+
+# ── Review round 2 ───────────────────────────────────────────────────────────
+
+
+def test_a_write_after_a_floor_raised_the_term_adopts_it(held_lease):
+    """raise_floor's renew commits the higher term before the process notes
+    it; a write landing in that gap is the same holder, not a deposed one."""
+    terms: list[int] = []
+    held_lease._on_term = terms.append
+    with db.session_scope() as session:
+        session.execute(update(ControlLease).values(term=5))
+    deployment_records.upsert(dict(RECORD))
+    assert held_lease.term == 5
+    assert terms == [5]
+    assert deployment_records.get("run-1") is not None
+    assert held_lease.is_leader()
+
+
+def test_a_floor_raised_while_writes_land_loses_nothing(held_lease):
+    errors: list[BaseException] = []
+
+    def writer():
+        try:
+            for index in range(30):
+                deployment_records.upsert({**RECORD, "id": f"w{index}"})
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    thread = threading.Thread(target=writer)
+    thread.start()
+    for floor in (3, 6, 9):
+        held_lease.raise_floor(floor)
+    thread.join(10)
+    assert errors == []
+    assert all(deployment_records.get(f"w{i}") for i in range(30))
+    assert held_lease.term == 10
+
+
+def test_a_standby_cannot_raise_the_term_and_the_hub_is_left_alone():
+    from spark_pulse.agent.hub import AgentHub
+
+    a, b = lease("a:1:aa"), lease("b:2:bb")
+    a.tick()
+    b.tick()
+    with pytest.raises(NotLeader):
+        b.raise_floor(5)
+    hub = AgentHub(cluster_id="c", epoch=1, term_source=b.raise_floor)
+    with pytest.raises(NotLeader):
+        hub.raise_term(5, "node-1")
+    assert hub.epoch == 1
+    assert hub._term_raisers == set()
+
+
+def test_a_prepare_longer_than_the_ttl_stalls_no_renewal():
+    import time
+
+    a = Leadership(
+        holder="a:1:aa",
+        url="https://a.example",
+        ha=True,
+        ttl=0.8,
+        renew_interval=0.1,
+        fence_after=0.5,
+        prepare=lambda term: time.sleep(1.8),
+        background_gain=True,
+    )
+    b = lease("b:2:bb", ttl=0.8, fence_after=0.5)
+    a.start()
+    try:
+        while not a._prepared.is_set():
+            b.tick()
+            assert not b.is_leader()
+            time.sleep(0.1)
+        assert a._prepared.wait(5)
+        deadline = time.monotonic() + 5
+        while not a.is_leader() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert a.is_leader()
+        assert a.term == 1  # never re-acquired, never self-fenced
+    finally:
+        a.stop()
+
+
+def test_a_gain_abandoned_while_preparing_never_goes_ready():
+    import time
+
+    gate = threading.Event()
+    a = lease("a:1:aa", prepare=lambda term: gate.wait(5), background_gain=True)
+    a.tick()
+    expire_row()
+    other = lease("b:2:bb")
+    other.tick()
+    a.tick()  # learns it lost while still preparing
+    gate.set()
+    a._gain_thread.join(5)
+    time.sleep(0.1)
+    assert not a.is_leader()
+
+
+def test_the_holder_id_names_the_process_start(monkeypatch):
+    first = leadership.new_holder_id().rsplit(":", 1)[0]
+    assert leadership.new_holder_id().rsplit(":", 1)[0] == first
+    monkeypatch.setattr(leadership, "process_identity", lambda: "restarted")
+    assert leadership.new_holder_id().rsplit(":", 1)[0] != first
+
+
+def test_same_process_detection_uses_the_start_identity_not_the_pid():
+    me = Leadership(holder="h:1:idA:nn", ha=False)
+    assert me._same_process_earlier("h:1:idA:oo")
+    assert not me._same_process_earlier("h:1:idB:oo")  # pid reused after a restart

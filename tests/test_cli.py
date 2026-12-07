@@ -123,6 +123,20 @@ class TestStart:
         assert "must be https://" in result.output
         execvp.assert_not_called()
 
+    def test_refuses_an_empty_advertise_url_in_ha_mode(self, runner, monkeypatch):
+        monkeypatch.setattr("spark_pulse.cluster.ha_mode", lambda: True)
+        monkeypatch.setattr(time, "CLOCK_BOOTTIME", 7, raising=False)
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+        monkeypatch.delenv("SPARK_PULSE_ADVERTISE_URL", raising=False)
+        result = runner.invoke(main, ["start", "--dry-run"])
+        assert result.exit_code == 2
+        assert "advertise_url is empty" in result.output
+
+    @pytest.mark.parametrize("workers", ["0", "2", "-1"])
+    def test_refuses_any_worker_count_but_one(self, runner, workers):
+        result = runner.invoke(main, ["start", "--workers", workers, "--dry-run"])
+        assert result.exit_code == 2
+
     def test_accepts_an_https_advertise_url_in_ha_mode(self, runner, monkeypatch):
         monkeypatch.setattr("spark_pulse.cluster.ha_mode", lambda: True)
         monkeypatch.setattr(time, "CLOCK_BOOTTIME", 7, raising=False)

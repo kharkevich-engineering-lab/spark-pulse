@@ -804,7 +804,14 @@ def assert_ha_config() -> None:
             "VM freezes; this platform has none, so a replica cannot run here."
         )
     url = config.advertise_url
-    if url and not url.lower().startswith("https://"):
+    if not url:
+        raise HaConfigError(
+            "control_plane.advertise_url is empty: in HA mode every replica "
+            "must say the https:// address the others and the agents reach it "
+            "at (SPARK_PULSE_ADVERTISE_URL), because it is what the lease "
+            "carries and what a standby proxies to."
+        )
+    if not url.lower().startswith("https://"):
         raise HaConfigError(
             f"control_plane.advertise_url is {url!r}: in HA mode it must be "
             "https://, because standbys and agents reach the leader through "

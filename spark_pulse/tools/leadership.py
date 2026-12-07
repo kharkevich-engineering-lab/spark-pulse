@@ -46,6 +46,7 @@ and appears in neither tools ``__init__`` list.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import secrets
@@ -158,9 +159,39 @@ def _db_now(session: Session):
     return cast(extract("epoch", func.now()), Float)
 
 
+def process_identity() -> str:
+    """Names this process *start*: boot id and process start time.
+
+    A pid is reused (a container's is always 1), so host and pid alone cannot
+    say whether a lease holder is an earlier incarnation of this very process.
+    The boot id changes on every reboot and the start time on every exec.
+    """
+    boot = ""
+    started = ""
+    try:
+        with open("/proc/sys/kernel/random/boot_id") as handle:
+            boot = handle.read().strip()
+    except OSError:
+        pass
+    try:
+        with open("/proc/self/stat") as handle:
+            # Field 22 (after the parenthesised command name): start time.
+            started = handle.read().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        started = _IMPORTED_AT
+    return hashlib.sha256(f"{boot}/{started}".encode()).hexdigest()[:10]
+
+
+_IMPORTED_AT = repr(time.time())
+
+
 def new_holder_id() -> str:
-    """Unique per process: host, pid and a random nonce."""
-    return f"{socket.gethostname()}:{os.getpid()}:{secrets.token_hex(4)}"
+    """Unique per process: host, pid, the process-start identity and a nonce.
+    Everything but the nonce identifies the process; the nonce, the lease."""
+    return (
+        f"{socket.gethostname()}:{os.getpid()}:{process_identity()}:"
+        f"{secrets.token_hex(4)}"
+    )
 
 
 def _boottime() -> float:
@@ -245,6 +276,12 @@ class Leadership:
         #: Set by a self-fence: the next renew of our own row is a new
         #: acquisition and raises the term by one.
         self._bump = False
+        self._prepared = threading.Event()
+        #: HA: the process's agent runtime must be up before this process
+        #: goes ready (its settle pass and the hub need it). Born set;
+        #: :meth:`hold_for_runtime` clears it for the HA start-up order.
+        self._runtime_started = threading.Event()
+        self._runtime_started.set()
 
     # ── What the rest of the process asks ────────────────────────────────
 
@@ -303,7 +340,9 @@ class Leadership:
             control_state.check_floor(floor, self._term)
             self._floor = max(self._floor, floor)
             holds, term = self._holds, self._term
-        if not holds or floor <= term:
+        if not holds:
+            raise NotLeader("this process does not hold the lease")
+        if floor <= term:
             return term
         sent = self._clock()
         attempt = self._attempt()
@@ -466,16 +505,42 @@ class Leadership:
             self._gain(attempt.term)
 
     def _gain(self, term: int) -> None:
+        """Hold the lease from now on; prepare to lead without stalling renewals.
+
+        ``prepare`` (a migration, a ledger reload) can outlast the TTL, so in
+        HA it runs on its own thread while the lease thread keeps renewing.
+        Nothing is accepted (``is_leader()`` stays false) until it is done and
+        the lease is confirmed still held.
+        """
         with self._lock:
             self._holds = True
             self._term = term
             self._prepare_error = ""
+            self._prepared.clear()
+            self._gain_generation += 1
+            generation = self._gain_generation
         logger.info("acquired the control lease as %s (term %s)", self.holder, term)
+        if self._background_gain:
+            self._gain_thread = threading.Thread(
+                target=self._lead,
+                args=(generation,),
+                name="leader-gain",
+                daemon=True,
+            )
+            self._gain_thread.start()
+        else:
+            self._lead(generation)
+
+    def _current(self, generation: int) -> bool:
+        with self._lock:
+            return self._holds and generation == self._gain_generation
+
+    def _lead(self, generation: int) -> None:
         try:
             if self._prepare is not None:
-                self._prepare(term)
+                self._prepare(self._term)
             if self._on_term is not None:
-                self._on_term(term)
+                self._on_term(self._term)
         except BaseException as exc:
             logger.error(
                 "acquired the lease but could not prepare to lead (%s); "
@@ -483,28 +548,41 @@ class Leadership:
                 exc,
             )
             with self._lock:
-                self._holds = False
-                self._ready = False
-                self._prepare_error = str(exc) or type(exc).__name__
-                self._retry_at = self._clock() + GAIN_RETRY_SECONDS
-            self._release_quietly()
+                if generation == self._gain_generation:
+                    self._holds = False
+                    self._ready = False
+                    self._prepare_error = str(exc) or type(exc).__name__
+                    self._retry_at = self._clock() + GAIN_RETRY_SECONDS
+                    failed = True
+                else:
+                    failed = False
+            self._prepared.set()
+            if failed:
+                self._release_quietly()
             return
+        self._prepared.set()
+        # The process's own runtime (listeners, hub) may still be starting.
+        while not self._runtime_started.wait(0.2):
+            if not self._current(generation):
+                return
         with self._lock:
-            if not self._holds:
-                return  # deposed while preparing
+            if not (self._holds and generation == self._gain_generation):
+                return  # lost the lease while preparing: abandon
             self._ready = True
-            self._gain_generation += 1
-            generation = self._gain_generation
-        if self._background_gain:
-            self._gain_thread = threading.Thread(
-                target=self._settle_and_start,
-                args=(generation,),
-                name="leader-gain",
-                daemon=True,
-            )
-            self._gain_thread.start()
-        else:
-            self._settle_and_start(generation)
+        self._settle_and_start(generation)
+
+    def hold_for_runtime(self) -> None:
+        """HA start-up acquires the lease before the runtime exists: do not go
+        ready until :meth:`runtime_started`."""
+        self._runtime_started.clear()
+
+    def runtime_started(self) -> None:
+        """The agent runtime is up: a gain may now go ready."""
+        self._runtime_started.set()
+
+    def wait_prepared(self, timeout: float) -> bool:
+        """Whether the on-acquire preparation (migration) has finished."""
+        return self._prepared.wait(timeout)
 
     def _settle_and_start(self, generation: int) -> None:
         try:
@@ -672,28 +750,41 @@ class Leadership:
     # ── The fence on writes ──────────────────────────────────────────────
 
     def check_write(self, session: Session) -> None:
-        """The predicate :func:`fence` adds to a writer's transaction."""
+        """The predicate :func:`fence` adds to a writer's transaction.
+
+        Three answers: the row still names this holder and term (write);
+        the row names this holder at a *newer* term (a floor raised it, and
+        that commit landed before this process noted it: adopt the term and
+        write); anything else, another holder or an expired lease, is a
+        deposed leader (refuse).
+        """
         if not self._holds:
             self._refuse("this process does not hold the lease")
         now = _db_now(session)
         row = session.execute(
-            select(_T.c.term)
-            .where(
-                _T.c.name == self.name,
-                _T.c.holder == self.holder,
-                _T.c.term == self._term,
-                _T.c.expires_at > now,
-            )
+            select(_T.c.holder, _T.c.term, _T.c.expires_at > now)
+            .where(_T.c.name == self.name)
             .with_for_update(read=True)
         ).first()
-        if row is None:
-            # Deposed: stop believing at once (a flag flip under the lock), and
-            # leave stopping the loops to the lease thread. This writer may be
-            # one of those loops, and a loop never joins itself.
+        if row is not None and row[0] == self.holder and row[2]:
+            term = int(row[1])
+            adopted = None
             with self._lock:
-                if self._holds:
-                    self._pending_lost.append(self._flip_lost())
-            self._refuse("the lease no longer names this process and term")
+                if term == self._term:
+                    return
+                if term > self._term:
+                    self._term = adopted = term
+            if adopted is not None:
+                if self._on_term is not None:
+                    self._on_term(adopted)
+                return
+        # Deposed: stop believing at once (a flag flip under the lock), and
+        # leave stopping the loops to the lease thread. This writer may be one
+        # of those loops, and a loop never joins itself.
+        with self._lock:
+            if self._holds:
+                self._pending_lost.append(self._flip_lost())
+        self._refuse("the lease no longer names this process and term")
 
     def _refuse(self, why: str) -> None:
         term = self._term

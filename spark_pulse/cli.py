@@ -79,7 +79,7 @@ def start(host, port, workers, env_file, control_only, dry_run):
     # auth is off. Check here too so the operator gets a clean message instead
     # of a uvicorn import-time traceback.
     os.environ[BIND_HOST_ENV] = host
-    if workers > 1:
+    if workers != 1:
         # Each worker is a process with its own agent hub and its own copy of
         # every singleton loop (#284): they would fight over the agents and the
         # records. Replicas are separate processes on PostgreSQL with a cluster

@@ -168,7 +168,10 @@ def held_lease():
     from spark_pulse.tools import leadership
 
     lease = leadership.Leadership(
-        holder="host-a:1:aaaa", url="https://a.example", ha=True
+        holder="host-a:1:aaaa",
+        url="https://a.example",
+        ha=True,
+        background_gain=False,
     )
     lease.tick()
     assert lease.is_leader()

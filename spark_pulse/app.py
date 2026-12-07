@@ -168,6 +168,36 @@ def _register_leader_loops() -> None:
     )
 
 
+async def _acquire_before_runtime(lease: leadership.Leadership) -> None:
+    """HA start-up: acquire or stand by, and wait until the stores are readable.
+
+    Readable means this process migrated them (it won the lease and its
+    ``prepare`` finished), or the schema is already current. A standby on an
+    older schema keeps waiting for the leader's migration.
+    """
+    from spark_pulse import db
+
+    lease.hold_for_runtime()
+    await asyncio.to_thread(lease.start)
+
+    def wait() -> None:
+        announced = False
+        while True:
+            if lease.wait_prepared(1.0):
+                return
+            stored, required = db.schema_status()
+            if stored is None or stored >= required:
+                return
+            if not announced:
+                announced = True
+                print(
+                    f"Database schema is version {stored}, this build needs "
+                    f"{required}: waiting for the leader to migrate it"
+                )
+
+    await asyncio.to_thread(wait)
+
+
 def _build_leadership(app: FastAPI) -> leadership.Leadership:
     """The lease and what holding it means for this process."""
     from spark_pulse import db
@@ -343,6 +373,13 @@ async def lifespan(app: FastAPI):
     lease = _build_leadership(app)
     app.state.leadership = lease
     leadership.install(lease)
+    _register_leader_loops()
+    if lease.ha:
+        # HA: take the lease (or stand by) *before* the runtime loads the
+        # enrolment ledger and the CA. After an upgrade the winner migrates
+        # first; a replica on an older schema waits without touching a store
+        # the new code cannot yet read.
+        await _acquire_before_runtime(lease)
     try:
         app.state.control_plane = await agent_runtime.start_runtime(
             leadership=lease,
@@ -389,12 +426,12 @@ async def lifespan(app: FastAPI):
     # lease runs the on-acquire sequence and starts them, losing it stops them.
     # With no other replica the lease is taken here, now, and this is exactly
     # the order it always was.
-    _register_leader_loops()
     try:
-        await asyncio.to_thread(
-            lease.start,
-            wait_for_holder=0.0 if lease.ha else STARTUP_LEASE_WAIT_SECONDS,
-        )
+        if not lease.ha:
+            await asyncio.to_thread(
+                lease.start, wait_for_holder=STARTUP_LEASE_WAIT_SECONDS
+            )
+        lease.runtime_started()
     except BaseException as e:
         # The agent runtime is already listening (and, in production, running
         # this machine's agent): a refused start must not leave them behind.

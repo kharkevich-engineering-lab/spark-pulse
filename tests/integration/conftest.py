@@ -45,6 +45,7 @@ def ha_env(tmp_path, monkeypatch):
     key = cluster.generate_key_file(tmp_path / "cluster.key")
     monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(key))
     monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+    monkeypatch.setenv("SPARK_PULSE_ADVERTISE_URL", "https://replica.example")
     assert cluster.ha_mode()
     return key
 

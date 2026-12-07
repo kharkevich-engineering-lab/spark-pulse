@@ -282,7 +282,9 @@ class AgentHub:
                     "term once since it started"
                 )
             if self._term_source is not None:
-                self.epoch = self._term_source(floor)
+                # A refusal (a standby holds no term) leaves the epoch and the
+                # per-node raise record exactly as they were.
+                self.epoch = max(self.epoch, self._term_source(floor))
             else:
                 self.epoch = control_state.next_term(floor, base=self.epoch)
             if node_id:
