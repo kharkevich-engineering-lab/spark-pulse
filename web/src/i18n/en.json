@@ -1487,5 +1487,30 @@
     "controlOnly": "control-only",
     "controlGpu": "control + gpu",
     "unschedulable": "not schedulable"
+  },
+  "helper": {
+    "title": "Helper",
+    "unit": {
+      "serve": "Serve · reads and events",
+      "actions": "Actions · root changes"
+    },
+    "state": {
+      "running": "Running",
+      "stopped": "Stopped",
+      "absent": "Not installed",
+      "incompatible": "Protocol incompatible",
+      "refused": "Refused",
+      "unknown": "Not read"
+    },
+    "loses": {
+      "serve": "Without it this node gives up eBPF events and the privileged reads behind the memory and kernel checks.",
+      "actions": "Without it this node gives up memory compaction through the helper and the root repairs."
+    },
+    "unknownWhy": "The node's agent could not be asked: {reason}",
+    "installHere": "Run this on the control node to install it.",
+    "installJoined": "Re-run the node's join command with --helper to install it.",
+    "installDoctor": "The doctor can re-run the install over SSH.",
+    "copyCommand": "Copy the command {command}",
+    "failed": "Could not read the helper: {error}"
   }
 }

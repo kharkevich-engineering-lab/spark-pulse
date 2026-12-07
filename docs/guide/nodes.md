@@ -70,6 +70,8 @@ One check is about the upgrade rather than the machine: **engine cache ownership
 
 The doctor also looks at **node clean-up**: the desktop, Bluetooth, printing, snapd, the DGX dashboard, the firmware refresh timer, the kernel's watermark boost and the boot splash (advice only), all memory a model could have. It looks only at the items selected in Settings → Memory, and changes one only when you click Apply on that node's row. [The monitoring guide](monitoring.md#memory-the-operating-system-holds) has each item, what it costs and how to undo it.
 
+The doctor also reports the **privileged helper**, one finding per unit: `serve` (eBPF events and privileged reads) and `actions` (memory compaction and root repairs) are separate services, so one can run while the other does not. A unit that is not installed, is stopped, speaks another protocol or refuses the agent says what the node loses; a node whose agent is too old to ask is reported as not read, never as absent. On a node with an SSH user the treat re-runs the helper install; on one enrolled without SSH, re-run its join command with `--helper`; on the control node, run `spark-pulse install-helper`. The node's page shows the same two lines under Helper, with the command and a copy button on the control node.
+
 The API is `GET /api/nodes/{id}/doctor` (diagnose) and `POST /api/nodes/{id}/doctor` (treat). A treat names the clean-ups to change in `apply` and `restore`; without them it never touches one.
 
 ## Diagnostics

@@ -78,6 +78,7 @@ from spark_pulse.agent.doctor_checks import (
     NEEDS_HUMAN,
     NOTHING_TO_DO,
     SSH_ONLY,
+    HELPER_CHECK_IDS,
     SSH_READABLE,
     CheckContext,
     Finding,
@@ -130,6 +131,9 @@ _BUILDKIT_INVALID_DATABASE = re.compile(
 #: ``PermissionError: [Errno 13]`` deep inside one of them and nothing in the
 #: product names the cause. This check is that name.
 ENGINE_CACHE_CHECK = "engine-cache-ownership"
+
+#: The helper's per-unit findings (#303); one install repairs both.
+HELPER_IDS = tuple(HELPER_CHECK_IDS.values())
 
 #: How far the count is allowed to walk. A cache with 17,980 foreign entries
 #: is as broken as one with 20,000 and the operator does not read the
@@ -266,6 +270,14 @@ async def diagnose(
             facts=connection.facts if connection is not None else None,
             fabric=fabric,
             skip_fabric=bool(fabric_error),
+        )
+        await _check_helper(
+            server,
+            node_id,
+            entry,
+            report,
+            facts=connection.facts if connection is not None else None,
+            ssh=access is not None,
         )
     else:
         # Not connected: nothing but the agent can read these, SSH included.
@@ -570,6 +582,45 @@ async def _check_catalogue(
         else:
             report.add(finding)
     return unanswered
+
+
+async def _check_helper(
+    server: ControlPlaneServer,
+    node_id: str,
+    entry: Any,
+    report: DoctorReport,
+    *,
+    facts: Any,
+    ssh: bool,
+) -> None:
+    """The privileged helper, one finding per unit (#303), read through the
+    node's own agent. An agent too old to be asked, or one that could not be,
+    is ``unknown`` with the reason, never ``absent``."""
+    from spark_pulse import tools
+    from spark_pulse.agent import bundle
+    from spark_pulse.agent.doctor_checks import evaluate_helper
+    from spark_pulse.agent.operations import NodeOperations
+
+    ops = NodeOperations(server.hub, node_id, timeout=RUNTIME_PROBE_TIMEOUT)
+    try:
+        helper = tools.helper.report_of(await ops.get_helper_status())
+    except Exception as exc:  # noqa: BLE001 - unreadable() decides what is a bug
+        helper = tools.helper.unreadable(exc)
+    platform = str(getattr(facts, "platform", "") or "")
+    # Nothing packaged (a source checkout) is nothing to be out of date from.
+    current = (
+        (lambda unit: bundle.is_helper_current(unit.binary_sha256, platform))
+        if bundle.helper_digests()
+        else None
+    )
+    for finding in evaluate_helper(
+        helper.units,
+        control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME,
+        ssh=ssh,
+        reason=helper.reason,
+        current=current,
+    ):
+        report.add(finding)
 
 
 def _check_connection(
@@ -1659,7 +1710,7 @@ async def treat(
         paths = await detect_installation(session, caps) or paths_for("user", caps)
         runner = PrivilegedRunner(session, caps, prompt=sudo_password_prompt)
         needs_elevation = bool(changes) or any(
-            f.check in ("linger", "docker-socket", ENGINE_CACHE_CHECK)
+            f.check in ("linger", "docker-socket", ENGINE_CACHE_CHECK, *HELPER_IDS)
             for f in actionable
         )
         if (
@@ -1687,6 +1738,39 @@ async def treat(
         fresh.channels = report.channels
         return fresh
     return report
+
+
+async def _repair_helper(
+    session: NodeSession,
+    runner: PrivilegedRunner,
+    caps: NodeCapabilities,
+    paths: InstallPaths,
+    finding: Finding,
+    report: DoctorReport,
+) -> None:
+    """Both units are one install, so it is run once however many units name
+    it: a second finding finds the first one's work already done."""
+    check = finding.check
+    if any(r.check in HELPER_IDS and r.applied for r in report.repairs):
+        report.repairs.append(
+            Repair(check, "none", True, "repaired with the other unit's install")
+        )
+        return
+    from spark_pulse.agent.bootstrap import InstallReport, _install_helper
+
+    install = InstallReport(host=report.host, username=caps.user)
+    await _install_helper(session, runner, caps, paths, install, None, "")
+    outcome = install.helper or {"status": "failed", "reason": "no outcome"}
+    ok = outcome.get("status") in ("installed", "unchanged")
+    report.repairs.append(
+        Repair(
+            check,
+            "install the helper",
+            ok,
+            f"helper {outcome.get('status')}"
+            + (f": {outcome['reason']}" if outcome.get("reason") else ""),
+        )
+    )
 
 
 async def _repair(
@@ -1858,6 +1942,10 @@ async def _repair(
                     ),
                 )
             )
+            return
+
+        if check in HELPER_IDS:
+            await _repair_helper(session, runner, caps, paths, finding, report)
             return
 
         if check == "identity-permissions":

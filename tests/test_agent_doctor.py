@@ -1006,6 +1006,9 @@ async def test_the_control_node_is_diagnosed_by_the_same_function(
             # runner with a 100 Gb/s mlx5 NIC is not a Spark, and what it
             # reports is the host's, not this test's.
             and f.category != "fabric"
+            # Nor does it have the helper this machine's operator may never
+            # have installed.
+            and not f.check.startswith("helper-")
         ]
         assert not others, others
     finally:

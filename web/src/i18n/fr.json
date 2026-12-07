@@ -1487,5 +1487,30 @@
     "controlOnly": "plan de contrôle seul",
     "controlGpu": "plan de contrôle + gpu",
     "unschedulable": "non planifiable"
+  },
+  "helper": {
+    "title": "Assistant privilégié",
+    "unit": {
+      "serve": "Serve · lectures et événements",
+      "actions": "Actions · changements root"
+    },
+    "state": {
+      "running": "En marche",
+      "stopped": "Arrêté",
+      "absent": "Non installé",
+      "incompatible": "Protocole incompatible",
+      "refused": "Refusé",
+      "unknown": "Non lu"
+    },
+    "loses": {
+      "serve": "Sans lui, ce nœud renonce aux événements eBPF et aux lectures privilégiées derrière les contrôles de mémoire et de noyau.",
+      "actions": "Sans lui, ce nœud renonce à la compaction mémoire par l'assistant et aux réparations root."
+    },
+    "unknownWhy": "L'agent du nœud n'a pas pu être interrogé : {reason}",
+    "installHere": "Lancez ceci sur le nœud de contrôle pour l'installer.",
+    "installJoined": "Relancez la commande join du nœud avec --helper pour l'installer.",
+    "installDoctor": "Le médecin peut relancer l'installation par SSH.",
+    "copyCommand": "Copier la commande {command}",
+    "failed": "Impossible de lire l'assistant : {error}"
   }
 }

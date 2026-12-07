@@ -146,6 +146,12 @@ const CASES: Case[] = [
     method: "GET",
   },
   {
+    name: "fetchNodeHelper",
+    call: () => api.fetchNodeHelper("n1"),
+    path: "/api/nodes/n1/helper",
+    method: "GET",
+  },
+  {
     name: "fetchNodeSignals incremental",
     call: () => api.fetchNodeSignals("n1", 600, 1700000005),
     path: "/api/nodes/n1/signals?window=600&since=1700000005",

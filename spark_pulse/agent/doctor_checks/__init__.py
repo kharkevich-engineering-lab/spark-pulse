@@ -32,6 +32,10 @@ from spark_pulse.agent.doctor_checks.model import (
     Outcome,
 )
 from spark_pulse.agent.doctor_checks.fabric import FABRIC_CHECKS, FLEET_CHECKS
+from spark_pulse.agent.doctor_checks.helper import (
+    CHECK_IDS as HELPER_CHECK_IDS,
+    evaluate_helper,
+)
 from spark_pulse.agent.doctor_checks.node import (
     BUILDKIT_INVALID_DATABASE_REMEDY,
     NODE_CHECKS,
@@ -46,6 +50,7 @@ __all__ = [
     "CHECKS",
     "FABRIC_CHECKS",
     "FLEET_CHECKS",
+    "HELPER_CHECK_IDS",
     "CLOCK_SKEW_SECONDS",
     "FIXABLE",
     "LOW_DISK_BYTES",
@@ -68,6 +73,7 @@ __all__ = [
     "evaluate_clock",
     "evaluate_disk",
     "evaluate_fleet",
+    "evaluate_helper",
     "evaluate_outputs",
     "free_bytes",
 ]
