@@ -835,7 +835,9 @@ def test_generating_a_key_refuses_to_overwrite_and_is_private(tmp_path):
 def test_ha_mode_needs_postgres_and_a_key(cluster_key, monkeypatch):
     from spark_pulse import cluster
 
-    assert not cluster.ha_mode()  # SQLite
+    # Whatever database the suite runs on, say which one this is.
+    monkeypatch.setattr("spark_pulse.db.database_url", lambda: "sqlite:////tmp/x.db")
+    assert not cluster.ha_mode()
     monkeypatch.setattr(
         "spark_pulse.db.database_url", lambda: "postgresql+psycopg://u@h/db"
     )

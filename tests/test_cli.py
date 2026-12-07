@@ -1019,6 +1019,7 @@ def test_cluster_adopt_ca_refuses_outside_ha_mode_and_names_the_database(
     key = cluster.generate_key_file(tmp_path / "cluster.key")
     monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(key))
     ident.CertificateAuthority.load_or_create(tmp_path / "agent" / "ca")
+    monkeypatch.setattr("spark_pulse.db.database_url", lambda: "sqlite:////tmp/x.db")
     result = runner.invoke(
         main, ["cluster", "adopt-ca", "--directory", str(tmp_path / "agent")]
     )
