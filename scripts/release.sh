@@ -84,6 +84,7 @@ done
 # builds. The signing it will need and the guard that requires it are #300.
 for binary in "${AGENT_BIN}"/spark-pulse-helper-*; do
   [[ -f "$binary" ]] || continue
+  [[ "$binary" == *.version ]] && continue
   echo "  $(basename "$binary")  $(du -h "$binary" | cut -f1)"
 done
 

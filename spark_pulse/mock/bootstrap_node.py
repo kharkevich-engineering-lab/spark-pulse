@@ -274,6 +274,12 @@ class SimulatedNode(FaultInjectors):
         #: How many times ``systemctl restart user@<uid>.service`` was run —
         #: the bootstrap applies the docker group by restarting the manager.
         self.user_manager_restarts = 0
+        #: path -> the account a root ``install -o`` handed it to, so ``test -w``
+        #: can tell the agent's staging directory from the root-owned rest (#250).
+        self.owners: dict[str, str] = {}
+        #: How many times anything ran the installed helper binary. The install
+        #: reads versions from files and must leave this at zero (#250).
+        self.helper_executions = 0
 
         # ── The ConnectX fabric, as `netplan` and `nmcli` see it ──────────
         #: netdev → CIDR currently on the port, and its MTU.
@@ -712,6 +718,10 @@ class SimulatedSession:
             return RunResult(0, f"{user.uid}\n", "")
         if flag == "-un":
             return RunResult(0, f"{user.name}\n", "")
+        if flag == "-gn":
+            return RunResult(0, f"{user.name}\n", "")
+        if flag == "-G":
+            return RunResult(0, f"{user.uid}\n", "")
         if flag == "-nG":
             return RunResult(0, " ".join(user.groups) + "\n", "")
         return RunResult(0, f"uid={user.uid}({user.name})\n", "")
@@ -767,11 +777,86 @@ class SimulatedSession:
         )
 
     async def _cmd_stat(self, parts, stdin, as_root) -> RunResult:
-        target = parts[-1]
-        path = self.node.path(target, self.user.name)
-        if not path.exists():
-            return RunResult(1, "", f"stat: cannot statx '{target}'")
-        return RunResult(0, f"{path.stat().st_mode & 0o777:o}\n", "")
+        """``stat [-L] [-c FORMAT] [--] PATH...``: ``%a`` and ``%u`` only; the
+        owner is root unless a root ``install -o`` handed the path to somebody."""
+        node = self.node
+        fmt = ""
+        targets: list[str] = []
+        args = iter(parts[1:])
+        for token in args:
+            if token == "-c":
+                fmt = next(args, "")
+            elif not token.startswith("-"):
+                targets.append(token)
+        lines: list[str] = []
+        missing = ""
+        for target in targets or [parts[-1]]:
+            path = node.path(target, self.user.name)
+            if not path.exists():
+                missing = f"stat: cannot statx '{target}'"
+                continue
+            mode = f"{path.stat().st_mode & 0o7777:o}"
+            owner = node.owners.get(node.expand(target, self.user.name), "root")
+            uid = node.users[owner].uid if owner in node.users else 0
+            if "%u" in fmt or "%a" in fmt:
+                text = fmt.replace("%a", mode).replace("%u", str(uid))
+                text = text.replace("%g", str(uid)).replace("%n", target)
+                lines.append(text + "\n")
+            else:
+                lines.append(f"{path.stat().st_mode & 0o777:o}\n")
+        return RunResult(1 if missing else 0, "".join(lines), missing)
+
+    async def _cmd_mktemp(self, parts, stdin, as_root) -> RunResult:
+        """``mktemp -d TEMPLATE``: a fresh 0700 directory, refused to non-root
+        where the template's parent is not theirs."""
+        node, user = self.node, self.user
+        template = parts[-1]
+        expanded = node.expand(template, user.name)
+        if not _may_write(node, user, expanded, as_root):
+            return RunResult(
+                1,
+                "",
+                f"mktemp: failed to create directory via template '{template}': Permission denied",
+            )
+        node.temp_counter = getattr(node, "temp_counter", 0) + 1
+        made = template.replace("XXXXXX", f"t{node.temp_counter:05d}")
+        path = node.path(made, user.name)
+        path.mkdir(parents=True, exist_ok=False)
+        path.chmod(0o700)
+        return RunResult(0, made + "\n", "")
+
+    async def _cmd_sha256sum(self, parts, stdin, as_root) -> RunResult:
+        import hashlib
+
+        out: list[str] = []
+        for target in parts[1:]:
+            if target.startswith("-"):
+                continue
+            path = self.node.path(target, self.user.name)
+            if not path.is_file():
+                return RunResult(1, "".join(out), f"sha256sum: {target}: No such file")
+            out.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {target}\n")
+        return RunResult(0, "".join(out), "")
+
+    async def _cmd_readlink(self, parts, stdin, as_root) -> RunResult:
+        path = self.node.path(parts[-1], self.user.name)
+        if not path.is_symlink():
+            return RunResult(1, "", "")
+        return RunResult(0, os.readlink(path) + "\n", "")
+
+    async def _cmd_spark_pulse_helper(self, parts, stdin, as_root) -> RunResult:
+        """Running the helper at all is what the install must never do."""
+        self.node.helper_executions += 1
+        return RunResult(2, "", "spark-pulse-helper: not runnable here")
+
+    async def _cmd_ls(self, parts, stdin, as_root) -> RunResult:
+        names: list[str] = []
+        for target in (p for p in parts[1:] if not p.startswith("-")):
+            path = self.node.path(target, self.user.name)
+            if not path.is_dir():
+                return RunResult(2, "", f"ls: cannot access '{target}'")
+            names += sorted(child.name for child in path.iterdir())
+        return RunResult(0, "".join(f"{n}\n" for n in names), "")
 
     async def _cmd_docker(self, parts, stdin, as_root) -> RunResult:
         node, user = self.node, self.user
@@ -1004,6 +1089,12 @@ class SimulatedSession:
             exists = path.is_dir()
         if flag == "-f":
             exists = path.is_file()
+        if flag == "-w":
+            expanded = self.node.expand(target, self.user.name)
+            exists = exists and (
+                self.node.owners.get(expanded) == self.user.name
+                or _may_write(self.node, self.user, expanded, as_root)
+            )
         return RunResult(0 if exists else 1, "", "")
 
     async def _cmd_rm(self, parts, stdin, as_root) -> RunResult:
@@ -1056,6 +1147,26 @@ class SimulatedSession:
         src_path.rename(dst_path)
         return RunResult(0, "", "")
 
+    async def _cmd_cp(self, parts, stdin, as_root) -> RunResult:
+        """``cp [-p] [--] SRC DST`` for one file: bytes and mode copied."""
+        node, user = self.node, self.user
+        args = [p for p in parts[1:] if not p.startswith("-")]
+        if len(args) != 2:
+            return RunResult(1, "", "cp: unsupported invocation")
+        source, destination = args
+        src = node.path(source, user.name)
+        if not src.is_file():
+            return RunResult(1, "", f"cp: cannot stat '{source}'")
+        if not _may_write(node, user, node.expand(destination, user.name), as_root):
+            return RunResult(
+                1, "", f"cp: cannot create '{destination}': Permission denied"
+            )
+        dst = node.path(destination, user.name)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(src.read_bytes())
+        dst.chmod(src.stat().st_mode & 0o7777)
+        return RunResult(0, "", "")
+
     async def _cmd_ln(self, parts, stdin, as_root) -> RunResult:
         node, user = self.node, self.user
         args = [p for p in parts[1:] if not p.startswith("-")]
@@ -1098,19 +1209,43 @@ class SimulatedSession:
         node, user = self.node, self.user
         mode = 0o755
         positional: list[str] = []
+        directories = False
+        owner = ""
         index = 1
         while index < len(parts):
             token = parts[index]
             if token == "-m":
                 index += 1
                 mode = int(parts[index], 8)
-            elif token in ("-o", "-g"):
+            elif token == "-o":
                 index += 1
+                owner = parts[index]
+            elif token == "-g":
+                index += 1
+            elif token == "-d":
+                directories = True
             elif token.startswith("-"):
                 pass
             else:
                 positional.append(token)
             index += 1
+        if directories:
+            for target in positional:
+                expanded = node.expand(target, user.name)
+                if not _may_write(node, user, expanded, as_root):
+                    return RunResult(
+                        1,
+                        "",
+                        f"install: cannot create directory '{target}': Permission denied",
+                    )
+                made = node.path(target, user.name)
+                made.mkdir(parents=True, exist_ok=True)
+                made.chmod(mode)
+                if owner and owner != "root":
+                    node.owners[expanded] = owner
+                elif owner == "root":  # install -d -o root repairs a handed-over one
+                    node.owners.pop(expanded, None)
+            return RunResult(0, "", "")
         if len(positional) != 2:
             return RunResult(1, "", "install: unsupported invocation")
         source, destination = positional
@@ -1244,17 +1379,32 @@ class SimulatedSession:
             return RunResult(1, "degraded\n", "")
         if verb == "daemon-reload":
             return RunResult(0, "", "")
+        if verb in ("enable", "start", "restart") and len(args) > 2:
+            for name in args[1:]:
+                done = await self._start_unit(
+                    name, scope, as_root, restart=verb == "restart"
+                )
+                if not done.ok:
+                    return done
+            return RunResult(0, "", "")
+        if verb == "try-restart":
+            for name in args[1:]:
+                held = node.units.get(name)
+                if held is not None and held.active:
+                    held.enabled = True
+            return RunResult(0, "", "")
         if verb in ("enable", "start", "restart"):
             return await self._start_unit(
                 unit_name, scope, as_root, restart=verb == "restart"
             )
         if verb in ("disable", "stop"):
-            unit = node.units.get(unit_name)
-            if unit is not None:
-                await _stop_unit(unit)
-                unit.active = False
-                if verb == "disable":
-                    unit.enabled = False
+            for name in args[1:] or [unit_name]:
+                unit = node.units.get(name)
+                if unit is not None:
+                    await _stop_unit(unit)
+                    unit.active = False
+                    if verb == "disable":
+                        unit.enabled = False
             return RunResult(0, "", "")
         if verb == "is-active":
             # `docker.service` is the OS's own unit, not one the installer
@@ -1395,6 +1545,13 @@ class SimulatedSession:
             return RunResult(
                 1, "", f"Failed to enable unit: Unit file {unit_name} does not exist."
             )
+        if unit_name.startswith(("spark-pulse-helper.", "spark-pulse-actions.")):
+            # The helper's units are root services, not an agent that dials
+            # home: track their state and run nothing (#250).
+            held = node.units.setdefault(unit_name, UnitState(unit_name, scope=scope))
+            held.enabled = True
+            held.active = True
+            return RunResult(0, "", "")
         exec_start = ""
         identity_dir = ""
         for line in unit_file.read_text().splitlines():

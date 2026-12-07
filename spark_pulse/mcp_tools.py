@@ -1476,6 +1476,10 @@ TOOLS: list[Tool] = [
             "port": _i("SSH port (default 22)"),
             "scope": _s("Install scope", enum=["auto", "user", "system"]),
             "control_host": _s("Address the node should dial the control plane at"),
+            "force_helper": {
+                "type": "boolean",
+                "description": "Reinstall the privileged helper even over a newer one, with no checks of the old one (recovery after a suspected compromise)",
+            },
         },
         required=("node_id", "username", "auth", "host_key_fingerprint"),
         timeout=600,

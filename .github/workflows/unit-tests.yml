@@ -481,7 +481,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: spark-pulse-helper-${{ matrix.target }}
-          path: spark_pulse/agent/bin/spark-pulse-helper-${{ matrix.target }}
+          path: |
+            spark_pulse/agent/bin/spark-pulse-helper-${{ matrix.target }}
+            spark_pulse/agent/bin/spark-pulse-helper-${{ matrix.target }}.version
           if-no-files-found: error
 
   pre-commit:

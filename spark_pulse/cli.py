@@ -151,6 +151,152 @@ def install(host, port, service_user, use_user, no_start):
         sys.exit(1)
 
 
+@main.command("install-helper")
+@click.option(
+    "--apply",
+    "apply_",
+    is_flag=True,
+    help="Do it (under sudo) instead of saying what would change",
+)
+@click.option(
+    "--force",
+    is_flag=True,
+    help=(
+        "Install over an existing helper, even an older or newer one, with no "
+        "signature check: the compromise-recovery path"
+    ),
+)
+@click.option(
+    "--agent-user",
+    default=None,
+    help="The account this machine's agent runs as (default: read from its service)",
+)
+@click.option(
+    "--binary",
+    "binary",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help="A helper binary to install (default: the one this package ships)",
+)
+def install_helper(apply_, force, agent_user, binary):
+    """Install the privileged helper's root units on this machine.
+
+    The control node is never reached over SSH. Without --apply this reads
+    what is installed, makes the very decision --apply would make (current and
+    healthy, a downgrade, a repair) and prints what would change with the one
+    command to run. With --apply it does it, under sudo. Safe to run twice: an
+    installed, healthy, current helper is left alone, and a newer helper is
+    never replaced without --force.
+    """
+    import grp
+    import platform
+    import pwd
+
+    from spark_pulse.agent import helper_install
+    from spark_pulse.agent.bootstrap import HelperUnitError
+    from spark_pulse.agent.bundle import helper_binary, target_for_machine
+
+    detected = helper_install.control_agent_user()
+    name = (
+        agent_user
+        or detected
+        or os.environ.get("SUDO_USER")
+        or pwd.getpwuid(os.getuid()).pw_name
+    )
+    if detected and name != detected:
+        click.echo(
+            f"Warning: this machine's agent runs as {detected!r}, not {name!r}; "
+            "the helper answers exactly one agent uid.",
+            err=True,
+        )
+    try:
+        account = pwd.getpwnam(name)
+    except KeyError:
+        click.echo(f"Error: there is no account named {name!r}.", err=True)
+        sys.exit(1)
+    if account.pw_uid == 0 and agent_user != "root":
+        click.echo(
+            "Error: the agent would be root, and the helper trusts exactly one agent "
+            "uid. Run this as the account the agent runs as, or pass "
+            "--agent-user <name> (--agent-user root only if that is really so).",
+            err=True,
+        )
+        sys.exit(1)
+    binary_given = binary is not None
+    if binary is None:
+        binary = helper_binary(target_for_machine(platform.machine()))
+    if binary is None:
+        click.echo(
+            "Error: this package ships no helper for "
+            f"{platform.machine()}; pass --binary.",
+            err=True,
+        )
+        sys.exit(1)
+    try:
+        group = grp.getgrgid(account.pw_gid).gr_name
+    except KeyError:
+        click.echo(
+            f"Error: {name!r} has gid {account.pw_gid}, which names no group.",
+            err=True,
+        )
+        sys.exit(1)
+    try:
+        plan = helper_install.plan_install(
+            binary.read_bytes(),
+            user=name,
+            group=group,
+            uid=account.pw_uid,
+            home=account.pw_dir,
+            version=helper_install.shipped_version(binary),
+        )
+    except (HelperUnitError, OSError) as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+
+    if not apply_:
+        try:
+            decision = helper_install.assess_locally(plan, force=force)
+        except helper_install.HelperDowngrade as exc:
+            click.echo(f"Error: {exc}", err=True)
+            sys.exit(1)
+        if decision.action == "unchanged":
+            click.echo("The helper is installed, current and healthy. Nothing to do.")
+            return
+        click.echo(
+            f"Would install the helper {plan.version or '(version unknown)'} "
+            f"({plan.sha12}) for {name}:"
+        )
+        for reason in decision.reasons[:8]:
+            click.echo(f"  - {reason}")
+        for note in decision.notes:
+            click.echo(f"  ({note})")
+        click.echo("Run:")
+        click.echo(
+            "  "
+            + helper_install.apply_command(
+                name, force=force, binary=str(binary) if binary_given else None
+            )
+        )
+        return
+    notes: list[str] = []
+    try:
+        outcome = helper_install.apply_locally(plan, force=force, notes=notes)
+    except helper_install.HelperDowngrade as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+    except Exception as exc:  # a sudo or systemctl step that failed
+        click.echo(f"Error: the install stopped: {exc}", err=True)
+        sys.exit(1)
+    for note in notes:
+        click.echo(f"Note: {note}")
+    click.echo(
+        "The helper is already installed and current."
+        if outcome == "unchanged"
+        else f"Installed the helper ({plan.sha12}) and started its sockets."
+    )
+    return
+
+
 @main.command()
 @click.option(
     "--user", "use_user", is_flag=True, help="Uninstall user-scoped systemd service"

@@ -835,3 +835,76 @@ class TestDoctor:
         response = await client.post(f"/api/nodes/{CONTROL_ID}/doctor", json={})
         assert response.status_code == 400
         assert "control plane" in response.json()["detail"]
+
+
+# ── The helper rides along with the browser onboarding (#250) ───────────────
+
+
+async def _install_body(client):
+    return {
+        "username": USER,
+        "auth": "password",
+        "password": PASSWORD,
+        "sudo_password": SUDO_PASSWORD,
+        "host_key_fingerprint": await host_key(client),
+        "control_host": "127.0.0.1",
+    }
+
+
+async def test_the_browser_onboarding_installs_the_helper_when_one_is_shipped(
+    client, running, fleet_hooks, tmp_path, monkeypatch
+):
+    from spark_pulse.agent import bootstrap
+
+    built = tmp_path / "helper"
+    built.write_bytes(b"fake helper")
+    monkeypatch.setattr(bootstrap, "helper_binary", lambda _target: built)
+    node = fleet_hooks.add(peer_node(tmp_path, sudo_password=SUDO_PASSWORD))
+
+    response = await client.post(
+        f"/api/nodes/{PEER_ID}/install", json=await _install_body(client)
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["helper"]["status"] == "installed"
+    assert node.exists("/etc/systemd/system/spark-pulse-helper.socket")
+    assert node.exists("/etc/systemd/system/spark-pulse-actions.socket")
+
+
+async def test_the_browser_onboarding_reports_a_skipped_helper_with_its_reason(
+    client, running, fleet_hooks, tmp_path, monkeypatch
+):
+    from spark_pulse.agent import bootstrap
+
+    monkeypatch.setattr(bootstrap, "helper_binary", lambda _target: None)
+    fleet_hooks.add(peer_node(tmp_path, sudo_password=SUDO_PASSWORD))
+
+    response = await client.post(
+        f"/api/nodes/{PEER_ID}/install", json=await _install_body(client)
+    )
+    assert response.status_code == 200, response.text
+    helper = response.json()["helper"]
+    assert helper["status"] == "skipped" and helper["reason"]
+
+
+async def test_force_helper_is_read_from_the_request_and_passed_to_the_installer(
+    client, running, fleet_hooks, tmp_path, monkeypatch
+):
+    seen = {}
+
+    async def fake_install(server, **kwargs):
+        seen.update(kwargs)
+        from spark_pulse.agent.bootstrap import InstallReport
+
+        return InstallReport(host=kwargs["host"], username=kwargs["username"])
+
+    monkeypatch.setattr(onboarding, "install_agent", fake_install)
+    fleet_hooks.add(peer_node(tmp_path, sudo_password=SUDO_PASSWORD))
+    body = await _install_body(client)
+
+    await client.post(f"/api/nodes/{PEER_ID}/install", json=body)
+    assert seen["force_helper"] is False and seen["install_helper"] is True
+
+    await client.post(
+        f"/api/nodes/{PEER_ID}/install", json={**body, "force_helper": True}
+    )
+    assert seen["force_helper"] is True
