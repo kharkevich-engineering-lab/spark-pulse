@@ -129,6 +129,9 @@ function UserChip({ className, rail = false }: { className?: string; rail?: bool
   );
 }
 
+const AGENT_LAYER_REPAIR_URL =
+  "https://kharkevich-engineering-lab.github.io/spark-pulse/#/architecture/control-plane-ha";
+
 export default function Layout({ children }: { children: React.ReactNode }) {
   const t = useT();
   const { config } = useConfig();
@@ -349,6 +352,18 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         )}
 
         <main className="flex-1 w-full max-w-[1600px] px-4 pt-5 pb-12 min-[900px]:px-6 min-[900px]:pt-5 min-[900px]:pb-14">
+          {config?.agent_layer && !config.agent_layer.available && (
+            <div
+              role="alert"
+              data-testid="agent-layer-banner"
+              className="mb-4 flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-fg"
+            >
+              <span>{t("agentLayer.down", { error: config.agent_layer.error ?? "" })}</span>
+              <a className="underline" href={AGENT_LAYER_REPAIR_URL} target="_blank" rel="noreferrer">
+                {t("agentLayer.repair")}
+              </a>
+            </div>
+          )}
           <ShellHeaderContext.Provider value={slot}>{children}</ShellHeaderContext.Provider>
         </main>
       </div>

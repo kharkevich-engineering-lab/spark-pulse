@@ -214,3 +214,7 @@ k3s documents these as two ideas. The server idiom `--node-taint CriticalAddonsO
 ## Unverified claims
 
 Each is marked *(unverified)* where it is made and is to be checked by the issue that depends on it: WAL's shared-memory requirement (database section); orphaned advisory-lock sessions and TCP keepalive (the advisory-lock section); psycopg3 prepared statements behind PgBouncer (#291); browser handling of a 307 on POST (standbys); LiteFS' Consul dependency; curl public-key pinning (#282); and the Teleport row, taken from a search summary. The k3s taint idiom and the Kubernetes taints page were not fetched and say so where they are cited.
+
+## Repairing a damaged term
+
+When the stored `control.term` is unreadable the control plane still starts, with the agent layer disabled. The shell shows a banner with the reason and `GET /api/config` reports `agent_layer: {available: false, error}`. Repair the `control.term` row in the `meta` table (or run `spark-pulse-agent --reset-epoch` on the nodes) and restart the control plane.
