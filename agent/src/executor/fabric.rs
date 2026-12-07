@@ -325,8 +325,11 @@ enum HelperRun {
 /// One call to the helper.
 enum Call {
     Done(hp::FabricPortConfigured),
-    /// The helper understood and said no.
-    Refused(String),
+    /// The helper understood and said no, with the kind of failure it gave.
+    Refused {
+        kind: i32,
+        message: String,
+    },
     /// The request provably never reached the helper (the connect failed).
     NotReached(String),
     /// The request may have reached the helper and no usable answer came back
@@ -368,13 +371,16 @@ fn call_helper(
         Ok(reply) => match reply.outcome {
             Some(hp::helper_reply::Outcome::FabricPort(done)) => Call::Done(done),
             Some(hp::helper_reply::Outcome::Failure(failure)) => {
-                let kind = hp::FailureKind::try_from(failure.kind)
+                let name = hp::FailureKind::try_from(failure.kind)
                     .map(|k| k.as_str_name())
                     .unwrap_or("FAILED");
-                Call::Refused(format!(
-                    "the helper refused {} ({kind}): {}",
-                    interface.netdev, failure.detail
-                ))
+                Call::Refused {
+                    kind: failure.kind,
+                    message: format!(
+                        "the helper refused {} ({name}): {}",
+                        interface.netdev, failure.detail
+                    ),
+                }
             }
             other => Call::Transport(format!(
                 "the helper answered ConfigureFabricPort with {other:?}"
@@ -388,12 +394,22 @@ fn call_helper(
 /// plane's `connection_name` is not sent, so it cannot be used to make the
 /// helper touch another profile.
 fn configure_through_helper(request: &ConfigureFabric, paths: &helper::Paths) -> HelperRun {
+    let kind_is = |kind: i32, wanted: hp::FailureKind| kind == wanted as i32;
     // A validation call changes nothing, so whatever goes wrong with it, nothing
-    // has changed.
+    // has changed. It also proves the helper can work here (its availability and
+    // a read-only listing from NetworkManager): a helper that cannot run `nmcli`
+    // fails (FAILED) or is unsupported, and that is not a verdict on the request,
+    // so sudo is used. Only a refusal of the request itself is final.
     for (index, interface) in request.interfaces.iter().enumerate() {
         match call_helper(paths, index as u64 + 1, interface, true) {
             Call::Done(_) => {}
-            Call::Refused(message) => {
+            Call::Refused { kind, message }
+                if kind_is(kind, hp::FailureKind::Failed)
+                    || kind_is(kind, hp::FailureKind::Unsupported) =>
+            {
+                return HelperRun::Unavailable(message)
+            }
+            Call::Refused { message, .. } => {
                 return HelperRun::Refused(OpError::new("HelperRefused", message))
             }
             Call::NotReached(why) | Call::Transport(why) => return HelperRun::Unavailable(why),
@@ -403,7 +419,8 @@ fn configure_through_helper(request: &ConfigureFabric, paths: &helper::Paths) ->
     let mut changed: Vec<String> = Vec::new();
     for (index, interface) in request.interfaces.iter().enumerate() {
         let id = (request.interfaces.len() + index) as u64 + 1;
-        let failure = match call_helper(paths, id, interface, false) {
+        // The message, and whether this port may now be half-configured.
+        let (message, half) = match call_helper(paths, id, interface, false) {
             Call::Done(done) => {
                 steps.extend(done.steps);
                 changed.push(interface.netdev.clone());
@@ -412,22 +429,37 @@ fn configure_through_helper(request: &ConfigureFabric, paths: &helper::Paths) ->
             // Nothing reached the helper and nothing had changed: do it
             // another way.
             Call::NotReached(why) if changed.is_empty() => return HelperRun::Unavailable(why),
-            Call::NotReached(message) | Call::Refused(message) | Call::Transport(message) => {
-                message
+            Call::NotReached(message) => (message, false),
+            // PARTIAL is the helper saying it changed something and then failed.
+            Call::Refused { kind, message } if kind_is(kind, hp::FailureKind::Partial) => {
+                (message, true)
             }
+            // Any other refusal came before the helper changed anything: say
+            // so without marking the port, and if nothing has changed anywhere
+            // a FAILED is the helper being unable, so sudo does it.
+            Call::Refused { kind, message } if changed.is_empty() => {
+                return if kind_is(kind, hp::FailureKind::Failed) {
+                    HelperRun::Unavailable(message)
+                } else {
+                    HelperRun::Refused(OpError::new("HelperRefused", message))
+                };
+            }
+            Call::Refused { message, .. } => (message, false),
+            // Delivered, and no usable answer: it may have acted.
+            Call::Transport(message) => (message, true),
         };
-        // Past validation any failure leaves this port possibly half done, even
-        // the first: the helper's own failure detail says what it did.
-        let error = format!(
-            "{failure}; ports changed before it: {}; {} may be half-configured",
+        let mut error = format!(
+            "{message}; ports changed before it: {}",
             if changed.is_empty() {
                 "none".to_string()
             } else {
                 changed.join(", ")
-            },
-            interface.netdev
+            }
         );
-        changed.push(interface.netdev.clone());
+        if half {
+            error.push_str(&format!("; {} may be half-configured", interface.netdev));
+            changed.push(interface.netdev.clone());
+        }
         return HelperRun::Partial {
             steps,
             changed,
@@ -467,18 +499,25 @@ fn configure_through_sudo(request: &ConfigureFabric) -> Result<Vec<String>, OpEr
             continue;
         }
         let uuid = profile.uuid.as_str();
-        if sudo_nmcli(&[
+        match sudo_nmcli(&[
             "connection",
             "modify",
             "uuid",
             uuid,
             "connection.autoconnect",
             "no",
-        ])
-        .is_ok()
-        {
-            let _ = sudo_nmcli(&["connection", "down", "uuid", uuid]);
-            steps.push(format!("quieted the profile {name:?} on {device}"));
+        ]) {
+            Ok(_) => match sudo_nmcli(&["connection", "down", "uuid", uuid]) {
+                Ok(_) => steps.push(format!("quieted the profile {name:?} on {device}")),
+                Err(why) => steps.push(format!(
+                    "stopped the profile {name:?} on {device} autoconnecting, but could not take it down ({})",
+                    why.message
+                )),
+            },
+            Err(why) => steps.push(format!(
+                "could not quiet the profile {name:?} on {device} ({}); it may fight the port's address",
+                why.message
+            )),
         }
     }
 
@@ -657,8 +696,12 @@ mod tests {
     }
 
     fn refuse(detail: &str) -> Option<hp::helper_reply::Outcome> {
+        fail(hp::FailureKind::InvalidArgument, detail)
+    }
+
+    fn fail(kind: hp::FailureKind, detail: &str) -> Option<hp::helper_reply::Outcome> {
         Some(hp::helper_reply::Outcome::Failure(hp::Failure {
-            kind: hp::FailureKind::InvalidArgument as i32,
+            kind: kind as i32,
             detail: detail.into(),
         }))
     }
@@ -818,7 +861,7 @@ mod tests {
             &paths.actions,
             Box::new(|port, _| {
                 if !port.validate_only && port.netdev == "enp1s0f1np1" {
-                    refuse("nmcli connection up: timed out")
+                    fail(hp::FailureKind::Partial, "nmcli connection up: timed out")
                 } else {
                     done(&["brought it up"])
                 }
@@ -846,7 +889,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_on_the_first_port_after_validation_may_have_half_configured_it() {
+    fn only_a_partial_failure_marks_the_first_port_half_configured() {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths_in(dir.path());
         fake_actions(
@@ -855,13 +898,15 @@ mod tests {
                 if port.validate_only {
                     done(&[])
                 } else {
-                    refuse("nmcli: no; done before it: quieted the profile \"old\"")
+                    fail(
+                        hp::FailureKind::Partial,
+                        "nmcli: no; done before it: quieted the profile \"old\"",
+                    )
                 }
             }),
         );
         match configure_through_helper(&two_ports(), &paths) {
             HelperRun::Partial { changed, error, .. } => {
-                // The port that failed counts as touched; the second never started.
                 assert_eq!(changed, vec!["enp1s0f0np0"]);
                 assert!(error.contains("quieted the profile"), "{error}");
                 assert!(
@@ -871,6 +916,88 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_failure_before_any_change_is_not_marked_and_sudo_does_a_failed_port() {
+        // FAILED on the first port after validation: nothing changed, so the
+        // helper was unable and sudo is used.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        fake_actions(
+            &paths.actions,
+            Box::new(|port, _| {
+                if port.validate_only {
+                    done(&[])
+                } else {
+                    fail(hp::FailureKind::Failed, "cannot list profiles")
+                }
+            }),
+        );
+        assert!(matches!(
+            configure_through_helper(&two_ports(), &paths),
+            HelperRun::Unavailable(_)
+        ));
+        // INVALID_ARGUMENT with nothing changed: reported, final, no port marked.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        fake_actions(
+            &paths.actions,
+            Box::new(|port, _| {
+                if port.validate_only {
+                    done(&[])
+                } else {
+                    refuse("no")
+                }
+            }),
+        );
+        assert!(matches!(
+            configure_through_helper(&two_ports(), &paths),
+            HelperRun::Refused(_)
+        ));
+        // FAILED on the second port, after the first changed: reported without
+        // marking the second as changed, and no sudo.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        fake_actions(
+            &paths.actions,
+            Box::new(|port, _| {
+                if !port.validate_only && port.netdev == "enp1s0f1np1" {
+                    fail(hp::FailureKind::Failed, "cannot list profiles")
+                } else {
+                    done(&["up"])
+                }
+            }),
+        );
+        match configure_through_helper(&two_ports(), &paths) {
+            HelperRun::Partial { changed, error, .. } => {
+                assert_eq!(changed, vec!["enp1s0f0np0"]);
+                assert!(!error.contains("half-configured"), "{error}");
+                assert!(error.contains("cannot list profiles"), "{error}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_helper_that_cannot_run_nmcli_fails_validation_and_sudo_is_used() {
+        for kind in [hp::FailureKind::Failed, hp::FailureKind::Unsupported] {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = paths_in(dir.path());
+            fake_actions(&paths.actions, Box::new(move |_, _| fail(kind, "no nmcli")));
+            assert!(matches!(
+                configure_through_helper(&two_ports(), &paths),
+                HelperRun::Unavailable(_)
+            ));
+        }
+        // But the request being refused outright is final.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        fake_actions(&paths.actions, Box::new(|_, _| refuse("bad cidr")));
+        assert!(matches!(
+            configure_through_helper(&two_ports(), &paths),
+            HelperRun::Refused(_)
+        ));
     }
 
     #[test]

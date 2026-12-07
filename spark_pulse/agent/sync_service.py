@@ -82,6 +82,11 @@ RESULT_MARGIN = 30.0
 FABRIC_ACTION_SECONDS = 60.0
 FABRIC_CLIENT_MARGIN_SECONDS = 5.0
 FABRIC_READBACK_SECONDS = 10.0
+#: The agent's bound on one `sudo nmcli` (the fallback path).
+FABRIC_NMCLI_SECONDS = 30.0
+#: `nmcli` calls the sudo path makes per port: quieting a competing profile
+#: (modify, down), adding or modifying ours, bringing it up.
+FABRIC_SUDO_CALLS_PER_PORT = 4
 #: What an op that needs no derivation gets (an agent update).
 FABRIC_TIMEOUT = 120.0
 
@@ -89,13 +94,22 @@ FABRIC_TIMEOUT = 120.0
 def fabric_timeout(ports: int, peers: int) -> float:
     """The worst case for configuring ``ports`` ports and pinging ``peers``.
 
-    Every port is validated (one helper call) and then changed (another), and
-    either may wait the helper's full action timeout plus the client's margin;
-    then each port is read back and each peer pinged, each bounded. Never less
-    than :data:`FABRIC_TIMEOUT`.
+    Through the helper, every port is validated (one call) and then changed
+    (another), and either may wait the helper's full action timeout plus the
+    client's margin. A validation that times out hands the whole job to the sudo
+    path instead, so the other worst case is one such wait, then the profile
+    listing (twice, if the batched field is refused) and every port's
+    ``nmcli`` calls. Then each port is read back and each peer pinged, each
+    bounded. The larger of the two paths, never less than :data:`FABRIC_TIMEOUT`.
     """
     per_call = FABRIC_ACTION_SECONDS + FABRIC_CLIENT_MARGIN_SECONDS
-    derived = 2 * ports * per_call + (ports + peers) * FABRIC_READBACK_SECONDS
+    helper = 2 * ports * per_call
+    sudo = (
+        per_call
+        + 2 * FABRIC_NMCLI_SECONDS
+        + ports * FABRIC_SUDO_CALLS_PER_PORT * FABRIC_NMCLI_SECONDS
+    )
+    derived = max(helper, sudo) + (ports + peers) * FABRIC_READBACK_SECONDS
     return max(FABRIC_TIMEOUT, derived)
 
 

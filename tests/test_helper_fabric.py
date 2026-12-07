@@ -196,9 +196,14 @@ def test_the_fabric_wait_is_held_in_step_with_the_rust_timeouts():
         "agent/src/executor/fabric.rs",
         r"const READBACK_TIMEOUT: Duration = Duration::from_secs\((\d+)\)",
     )
+    assert sync_service.FABRIC_NMCLI_SECONDS == _rust_number(
+        "agent/src/executor/fabric.rs",
+        r"const NMCLI_TIMEOUT: Duration = Duration::from_secs\((\d+)\)",
+    )
 
 
 def test_the_fabric_wait_covers_every_port_validated_changed_and_read_back():
+    from spark_pulse.agent import sync_service
     from spark_pulse.agent.sync_service import (
         FABRIC_ACTION_SECONDS,
         FABRIC_CLIENT_MARGIN_SECONDS,
@@ -209,6 +214,15 @@ def test_the_fabric_wait_covers_every_port_validated_changed_and_read_back():
     per_call = FABRIC_ACTION_SECONDS + FABRIC_CLIENT_MARGIN_SECONDS
     four = fabric_timeout(4, 4)
     assert four >= 4 * 2 * per_call + 8 * FABRIC_READBACK_SECONDS
+    # A validation that times out falls back to sudo: one wait, then its calls.
+    sudo = (
+        per_call
+        + 2 * sync_service.FABRIC_NMCLI_SECONDS
+        + 4
+        * sync_service.FABRIC_SUDO_CALLS_PER_PORT
+        * sync_service.FABRIC_NMCLI_SECONDS
+    )
+    assert four >= sudo + 8 * FABRIC_READBACK_SECONDS
     # More ports never shorten it, and it is never below the old flat budget.
     assert fabric_timeout(1, 0) <= fabric_timeout(2, 0) <= four
     assert fabric_timeout(0, 0) >= 120.0

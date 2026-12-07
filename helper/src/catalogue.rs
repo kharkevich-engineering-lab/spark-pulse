@@ -611,14 +611,19 @@ impl Action for ConfigureFabricPort {
     fn run(req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
         let failed = |detail: String| Failure::new(FailureKind::Failed, detail);
         let ours = connection_name(&req.netdev);
+        let budget = Budget::new();
         if req.validate_only {
-            // Everything was checked on the way in; change nothing.
+            // The fields were checked on the way in. Prove the helper can also
+            // do the work here (a read-only listing from NetworkManager), so a
+            // helper that cannot run `nmcli` fails now, before anything changes,
+            // and the caller can use another way. Change nothing.
+            Self::available(env).map_err(|e| Failure::new(FailureKind::Unsupported, e))?;
+            read_profiles(env, &budget).map_err(failed)?;
             return Ok(proto::FabricPortConfigured {
                 connection_name: ours,
                 steps: Vec::new(),
             });
         }
-        let budget = Budget::new();
         let mtu = req.mtu.to_string();
         let mut steps = Vec::new();
         let (existing, notes) = read_profiles(env, &budget).map_err(failed)?;
@@ -650,7 +655,7 @@ impl Action for ConfigureFabricPort {
             }
             let uuid = profile.uuid.as_str();
             let name = profile.name.as_str();
-            if nmcli(
+            match nmcli(
                 env,
                 &budget,
                 &[
@@ -661,11 +666,18 @@ impl Action for ConfigureFabricPort {
                     "connection.autoconnect",
                     "no",
                 ],
-            )
-            .is_ok()
-            {
-                let _ = nmcli(env, &budget, &["connection", "down", "uuid", uuid]);
-                steps.push(format!("quieted the profile {name:?} on {}", req.netdev));
+            ) {
+                Ok(_) => match nmcli(env, &budget, &["connection", "down", "uuid", uuid]) {
+                    Ok(_) => steps.push(format!("quieted the profile {name:?} on {}", req.netdev)),
+                    Err(why) => steps.push(format!(
+                        "stopped the profile {name:?} on {} autoconnecting, but could not take it down ({why})",
+                        req.netdev
+                    )),
+                },
+                Err(why) => steps.push(format!(
+                    "could not quiet the profile {name:?} on {} ({why}); it may fight the port's address",
+                    req.netdev
+                )),
             }
         }
 
@@ -1011,7 +1023,12 @@ esac"#,
         request.validate_only = true;
         let rep = ConfigureFabricPort::run(&request, &env).unwrap();
         assert!(rep.steps.is_empty());
-        assert!(!log.exists(), "validate_only ran nmcli");
+        // It proved the helper can work (`--version`, then the listing) and
+        // changed nothing.
+        let argv = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(argv.lines().count(), 2, "{argv}");
+        assert!(!argv.contains("connection add") && !argv.contains("connection modify"));
+        std::fs::remove_file(&log).unwrap();
         dry_run_sample::<ConfigureFabricPort>(&env).unwrap();
         let argv = std::fs::read_to_string(&log).unwrap();
         // `--version` for availability, then the listing: nothing else.
@@ -1021,6 +1038,53 @@ esac"#,
             .last()
             .unwrap()
             .starts_with("-t -e no -f NAME,UUID,DEVICE"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_that_cannot_run_nmcli_fails_validation_before_anything_changes() {
+        let (dir, mut env) = fake_ib(&[("rocep1s0f1", "enp1s0f1np1")]);
+        let mut request = port("enp1s0f1np1", "192.168.177.11/24", 9000);
+        request.validate_only = true;
+        // No nmcli at all: the host cannot do the work.
+        env.nmcli = PathBuf::from("/nonexistent/nmcli");
+        let failure = ConfigureFabricPort::run(&request, &env).err().unwrap();
+        assert_eq!(failure.kind, FailureKind::Unsupported as i32);
+        // An nmcli that runs and cannot read NetworkManager: a plain failure.
+        let (script, _log) = fake_nmcli(
+            dir.path(),
+            r#"case "$*" in *connection*) echo "NetworkManager is not running" >&2; exit 8 ;; esac"#,
+        );
+        env.nmcli = script;
+        let failure = ConfigureFabricPort::run(&request, &env).err().unwrap();
+        assert_eq!(failure.kind, FailureKind::Failed as i32);
+        assert!(failure.detail.contains("not running"), "{}", failure.detail);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_profile_that_cannot_be_quieted_is_a_step_not_silence() {
+        let (dir, mut env) = fake_ib(&[("rocep1s0f1", "enp1s0f1np1")]);
+        let (script, _log) = fake_nmcli(
+            dir.path(),
+            r#"case "$*" in
+  *connection.interface-name*) printf 'old:u1:enp1s0f1np1:\nlater:u2:enp1s0f1np1:\n'; ;;
+  *"modify uuid u1"*) echo "Error: denied" >&2; exit 1 ;;
+  *"down uuid u2"*) echo "Error: busy" >&2; exit 1 ;;
+esac"#,
+        );
+        env.nmcli = script;
+        let rep = ConfigureFabricPort::run(&port("enp1s0f1np1", "192.168.177.11/24", 9000), &env)
+            .unwrap();
+        let steps = rep.steps.join("\n");
+        assert!(
+            steps.contains("could not quiet the profile \"old\""),
+            "{steps}"
+        );
+        assert!(steps.contains("denied"), "{steps}");
+        assert!(steps.contains("could not take it down"), "{steps}");
+        assert!(steps.contains("busy"), "{steps}");
+        assert!(steps.contains("brought"), "{steps}");
     }
 
     #[cfg(unix)]
