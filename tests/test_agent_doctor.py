@@ -892,9 +892,29 @@ async def test_the_to_dict_keeps_its_keys_and_gains_category_and_tier(
 
 
 async def test_the_control_node_is_diagnosed_by_the_same_function(
-    agent_server, tmp_path, a_runnable_agent_binary
+    agent_server, tmp_path, a_runnable_agent_binary, monkeypatch
 ):
-    """No special case. The control node's own agent, through ``diagnose``."""
+    """No special case. The control node's own agent, through ``diagnose``.
+
+    The agent is real, so the host it reads is this machine; the disk is the one
+    reading a test must not take from it, so ``df`` is answered with a fixed
+    healthy value and every other command goes through to the real agent.
+    """
+    from spark_pulse.agent import agent_pb2 as pb
+    from spark_pulse.agent.operations import NodeOperations
+
+    real = NodeOperations.run_host_probe
+
+    async def probe(self, command_line, timeout_seconds=0):
+        if command_line.startswith("df -Pk"):
+            return pb.HostProbeResult(
+                exit_code=0,
+                stdout="Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+                f"/dev/test {400 * 1024**2} 1 {200 * 1024**2} 50% /\n",
+            )
+        return await real(self, command_line, timeout_seconds)
+
+    monkeypatch.setattr(NodeOperations, "run_host_probe", probe)
     local = await start_local_agent(
         agent_server,
         directory=tmp_path / "local-agent",
@@ -909,8 +929,7 @@ async def test_the_control_node_is_diagnosed_by_the_same_function(
         assert found.get("membership").status == "ok"
         # The runtime is whatever this machine runs — Docker on CI, rootless
         # Podman on a desktop — and the run backend checked it through the
-        # agent. Its health is the host's, not this test's (#168) — and so is
-        # how full its disk is.
+        # agent. Its health is the host's, not this test's (#168).
         daemon = {
             "docker": "docker-daemon",
             "podman": "podman-daemon",
@@ -921,14 +940,7 @@ async def test_the_control_node_is_diagnosed_by_the_same_function(
         others = [
             f
             for f in found.problems
-            if f.check
-            not in (
-                daemon,
-                "gpu-access",
-                "podman-socket",
-                "subuid",
-                "disk",
-            )
+            if f.check not in (daemon, "gpu-access", "podman-socket", "subuid")
         ]
         assert not others, others
     finally:
