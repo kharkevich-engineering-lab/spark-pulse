@@ -217,9 +217,15 @@ async def start_runtime(
     # blocks: build it off the event loop.
     from spark_pulse.agent.hub import AgentHub
 
-    hub = await asyncio.to_thread(AgentHub)
+    from pathlib import Path
+
+    from spark_pulse.agent import identity as ident
+
+    ca = ident.CertificateAuthority.load_or_create(Path(directory) / "ca")
+    hub = await asyncio.to_thread(AgentHub, cluster_id=ca.cluster_id)
     server = ControlPlaneServer(
         hub=hub,
+        ca=ca,
         directory=directory,
         host=host,
         dns_names=dns_names,

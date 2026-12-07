@@ -91,9 +91,16 @@ class TestAdvertisedNames:
         assert advertised_names() == (["localhost"], ["127.0.0.1", "::1"])
 
 
+def _hub():
+    from spark_pulse.agent.hub import AgentHub
+
+    return AgentHub(cluster_id="advertise-tests", epoch=1)
+
+
 class TestTheCertificate:
     def test_the_listener_certificate_carries_the_names_it_was_given(self, tmp_path):
         server = ControlPlaneServer(
+            hub=_hub(),
             directory=tmp_path,
             dns_names=["localhost", "gx10-ced2"],
             ip_addresses=["127.0.0.1", "192.168.29.60", "not-an-address"],
@@ -102,7 +109,7 @@ class TestTheCertificate:
 
     def test_without_names_it_answers_to_loopback_only(self, tmp_path):
         """The default, which is what refused the first peer in the field."""
-        server = ControlPlaneServer(directory=tmp_path)
+        server = ControlPlaneServer(directory=tmp_path, hub=_hub())
         assert server.names == ["localhost", "127.0.0.1", "::1"]
 
     def test_a_certificate_without_sans_has_no_names(self, tmp_path):

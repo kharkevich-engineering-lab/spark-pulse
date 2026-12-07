@@ -28,7 +28,7 @@ import logging
 import time
 
 import grpc
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import SQLAlchemyError
 
 from spark_pulse.agent import agent_pb2 as pb
 from spark_pulse.agent import agent_pb2_grpc as pb_grpc
@@ -278,7 +278,7 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
                         old,
                         raised,
                     )
-            except (RuntimeError, OperationalError, IntegrityError) as exc:
+            except (RuntimeError, SQLAlchemyError, TimeoutError) as exc:
                 # The term could not be written down. Not a verdict on the
                 # node: say so once and let it retry.
                 if certified not in self.hub.epoch_refusals:

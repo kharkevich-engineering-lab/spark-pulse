@@ -26,7 +26,7 @@ This page records the choices that every later issue of the epic builds on, each
 
 These findings corrected the research that preceded this record and shaped the fence below.
 
-- **The epoch is a constant.** `AgentHub.__init__(epoch=1, cluster_id="")` (`spark_pulse/agent/hub.py:220-228`), built as `AgentHub()` (`agent/server.py:75`); `cluster_id` is a fresh uuid4 per process.
+- **The epoch is a constant.** `AgentHub.__init__(epoch=1, cluster_id="")` (`spark_pulse/agent/hub.py:220-228`), built as `AgentHub()` (`agent/server.py:75`); `cluster_id` is a fresh uuid4 per process. *(Fixed in #280: the term is persisted and raised at every start; the cluster id is a digest of the CA public key.)*
 - **The agent's fence is durable since #319.** The agent keeps its highest epoch in an `epoch` file, refuses epoch 0 once a non-zero one is known and ends a session whose `Welcome` carries an older epoch ([the agent page](agent.md#fencing)). The servicer reads `Hello.known_epoch` and refuses a node whose mark exceeds its own epoch (`spark_pulse/agent/servicer.py:243`). What is still missing is a term that rises, and the `cluster_id` comparison: the agent only logs it (`session.rs:347`) and stores it (`enroll.rs:136`).
 - **Equal epochs are both accepted** (`<`, not `<=`), so the term must be unique per acquisition, not per start.
 - **State outside the database** that two replicas would not share: the OIDC `state`/`nonce` and return path (`spark_pulse/auth.py:44`), the OAuth pending authorisations (`oauth.py:90`), MCP tasks (`mcp_tasks.py:256-258`), and the per-machine files `settings.json`, `secrets.json` (HF token, OIDC client secret), custom recipes and mods, and `registries.yaml`.
@@ -99,7 +99,7 @@ The lease alone does not fence; the agent refuses, so the refusal must be durabl
 
 1. Persist the agent's high-water epoch and load it at start. **Done in #319.**
 2. Refuse epoch 0 once any non-zero epoch has been seen. **Done in #319.**
-3. Compare `cluster_id`: an agent enrolled in cluster X refuses a `Welcome` for cluster Y and stays down. **Not yet written on the Rust side** (#280).
+3. Compare `cluster_id`: an agent enrolled in cluster X refuses a `Welcome` for cluster Y and stays down (#280). The id is a digest of the CA's public key, so it is the same on every replica that shares the CA and survives a database restore.
 4. Apply the epoch check to `Welcome`, not only commands. **Done in #319.**
 
 The residual window is bounded, not zero: an agent that has not heard the new term accepts a command from a zombie that wakes between its `is_leader()` check and the socket write. The new leader's first sweep contacts every connected agent with the new term.

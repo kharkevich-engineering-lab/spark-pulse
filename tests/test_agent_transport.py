@@ -651,7 +651,7 @@ async def test_a_hub_epoch_below_one_is_refused():
     from spark_pulse.agent.hub import AgentHub
 
     with pytest.raises(ValueError):
-        AgentHub(epoch=0)
+        AgentHub(cluster_id="t", epoch=0)
 
 
 async def test_a_cancel_carries_the_epoch_and_a_stale_one_is_ignored(
@@ -674,18 +674,68 @@ async def test_a_cancel_carries_the_epoch_and_a_stale_one_is_ignored(
 def test_the_term_persists_across_hubs_and_never_goes_down():
     from spark_pulse.agent.hub import AgentHub
 
-    seen = [AgentHub().epoch for _ in range(10)]
+    seen = [AgentHub(cluster_id="t").epoch for _ in range(10)]
     assert seen == sorted(set(seen)), "strictly increasing across 10 starts"
     assert seen[0] >= 1
     assert control_state.current_term() == seen[-1]
 
 
-def test_the_cluster_id_is_created_once_and_kept():
-    from spark_pulse.agent.hub import AgentHub
+def test_the_cluster_id_follows_the_ca_not_the_database(tmp_path):
+    from spark_pulse import db
 
-    ids = {AgentHub().cluster_id for _ in range(5)}
-    assert len(ids) == 1
-    assert ids == {control_state.cluster_id()}
+    ca = ident.CertificateAuthority.load_or_create(tmp_path / "ca")
+    first = ca.cluster_id
+    assert first == ident.cluster_id_of(ca.trust_bundle_pem)
+    # A database reset changes nothing about it, nor does reloading the CA.
+    with db.session_scope() as session:
+        session.query(db.Meta).delete()
+    again = ident.CertificateAuthority.load_or_create(tmp_path / "ca")
+    assert again.cluster_id == first
+    # A new CA is a new cluster.
+    other = ident.CertificateAuthority.load_or_create(tmp_path / "other-ca")
+    assert other.cluster_id != first
+
+
+def test_a_damaged_term_is_an_error_not_a_reset(caplog):
+    from spark_pulse import db
+
+    for bad in ("garbage", "-3"):
+        with db.session_scope() as session:
+            session.query(db.Meta).filter_by(key=control_state.TERM_KEY).delete()
+            session.add(db.Meta(key=control_state.TERM_KEY, value=bad))
+        with pytest.raises(control_state.TermCorrupt):
+            control_state.next_term()
+        with pytest.raises(control_state.TermCorrupt):
+            control_state.current_term()
+    assert "not a term" in caplog.text
+
+
+def test_only_a_busy_database_is_retried_and_the_cause_is_chained(monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    calls = []
+
+    def scope():
+        calls.append(1)
+        raise OperationalError("stmt", {}, Exception("no such table: meta"))
+
+    monkeypatch.setattr(control_state.db, "session_scope", scope)
+    with pytest.raises(OperationalError):
+        control_state.next_term()
+    assert len(calls) == 1, "not a lock or busy condition: no retry"
+
+    calls.clear()
+    monkeypatch.setattr(control_state, "_pause", lambda attempt: None)
+
+    def busy():
+        calls.append(1)
+        raise OperationalError("stmt", {}, Exception("database is locked"))
+
+    monkeypatch.setattr(control_state.db, "session_scope", busy)
+    with pytest.raises(RuntimeError) as failed:
+        control_state.next_term()
+    assert len(calls) == control_state._ATTEMPTS
+    assert isinstance(failed.value.__cause__, OperationalError)
 
 
 def test_concurrent_construction_yields_distinct_terms():
@@ -693,13 +743,13 @@ def test_concurrent_construction_yields_distinct_terms():
 
     from spark_pulse.agent.hub import AgentHub
 
-    AgentHub()  # settle the row so the race is over the update
+    AgentHub(cluster_id="t")  # settle the row so the race is over the update
     terms: list[int] = []
     errors: list[BaseException] = []
 
     def build():
         try:
-            terms.append(AgentHub().epoch)
+            terms.append(AgentHub(cluster_id="t").epoch)
         except BaseException as exc:  # pragma: no cover
             errors.append(exc)
 
@@ -726,16 +776,6 @@ def test_the_floor_lifts_the_next_term_and_the_cap_refuses():
         control_state.next_term(current + control_state.MAX_TERM_JUMP)
         == current + control_state.MAX_TERM_JUMP + 1
     )
-
-
-def test_an_empty_cluster_id_row_is_filled_once():
-    from spark_pulse import db
-
-    with db.session_scope() as session:
-        session.add(db.Meta(key=control_state.CLUSTER_KEY, value=""))
-    first = control_state.cluster_id()
-    assert first
-    assert control_state.cluster_id() == first
 
 
 async def test_a_term_that_cannot_be_written_asks_the_node_to_retry(

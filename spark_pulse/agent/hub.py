@@ -223,7 +223,7 @@ class AgentHub:
     def __init__(
         self,
         *,
-        cluster_id: str = "",
+        cluster_id: str,
         epoch: int | None = None,
         default_timeout: float = DEFAULT_COMMAND_TIMEOUT,
     ):
@@ -234,7 +234,8 @@ class AgentHub:
                 f"epoch must be at least 1, got {epoch}: 0 is refused by an agent "
                 "that has seen any epoch"
             )
-        self.cluster_id = cluster_id or control_state.cluster_id()
+        #: A digest of the CA's public key (``CertificateAuthority.cluster_id``).
+        self.cluster_id = cluster_id
         #: The term: persisted and strictly increased on every control-plane
         #: start (``control_state.next_term``), carried on every command. An
         #: agent refuses anything older, so a command from a control plane

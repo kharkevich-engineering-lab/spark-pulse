@@ -134,9 +134,9 @@ pub async fn enroll(request: Enrolment<'_>) -> Result<AgentIdentity> {
             node_id: issued.node_id,
             trust_bundle_pin: returned_pin,
             cluster_id: issued.cluster_id.clone(),
-            // Issued by a control plane that persists its cluster id (the
-            // agent bundle is the control plane's own, so they match): this
-            // is the cluster, not an id invented for one start.
+            // The cluster id is a digest of the CA's public key, which the
+            // pin above has just checked, so it is the cluster's own and
+            // cannot change without the CA (and so without re-enrolment).
             cluster_confirmed: !issued.cluster_id.is_empty(),
             spiffe_id: issued.spiffe_id,
             epoch: issued.epoch,
