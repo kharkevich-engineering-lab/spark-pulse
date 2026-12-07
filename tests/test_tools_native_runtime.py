@@ -3156,6 +3156,22 @@ class TestLlamaCppModelSource:
         warning = next(w for w in plan.warnings if "download its own copy" in w)
         assert "--hf-file" in warning
 
+    def test_an_engine_download_run_keeps_the_hub_cache_self_contained(self, native):
+        """The engine fetches into the bind-mounted cache, so it is told not
+        to use the shared blob store; a run handed a path is not (#296)."""
+        fetching = native.plan("bonsai-gguf-q8", services=self.node(None))
+        assert fetching.model_source == "engine-download"
+        assert fetching.container.env["HF_HUB_DISABLE_SHARED_BLOBS"] == "1"
+
+        served = native.plan("bonsai-gguf", services=self.node(ONE_GGUF))
+        assert "HF_HUB_DISABLE_SHARED_BLOBS" not in served.container.env
+
+    def test_the_blob_switch_is_not_part_of_what_the_run_is(self, native):
+        fetching = native.plan("bonsai-gguf", services=self.node(MANY_GGUF))
+        again = native.plan("bonsai-gguf", services=self.node(MANY_GGUF))
+        assert fetching.intent_hash == again.intent_hash
+        assert "HF_HUB_DISABLE_SHARED_BLOBS" not in json.dumps(fetching.intent)
+
     def test_a_dangling_symlink_is_not_a_file(self, native):
         """A snapshot copied without its blobs lists every name and resolves
         none of them, which is the whole reason the node is asked to *list*."""

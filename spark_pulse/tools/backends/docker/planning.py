@@ -161,6 +161,7 @@ def _build_env(
     recipe: dict[str, Any],
     topology: Topology,
     node_rank: int = 0,
+    model_source: str = "",
 ) -> dict[str, str]:
     node = topology.nodes[node_rank]
     env = dict(
@@ -179,6 +180,11 @@ def _build_env(
     # The image's own HOME is root's, and the container is not root's. Set
     # after the recipe's block env, so a recipe that names one still wins.
     env.setdefault("HOME", state.CONTAINER_HOME)
+    # An engine that fetches its own copy (`-hf`) writes into the bind-mounted
+    # hub cache, so it keeps each repository self-contained like our own
+    # downloads do. Deployment setting, outside the intent hash.
+    if model_source == state.MODEL_SOURCE_ENGINE:
+        env.setdefault("HF_HUB_DISABLE_SHARED_BLOBS", "1")
     # Experimental (`memory.lazy_nccl_communicators`): torch 2.16+ builds every
     # NCCL communicator eagerly, which costs device memory on a multi-node
     # head rank; `TORCH_DIST_USE_NCCL2=0` defers them. Set only where ranks
@@ -489,7 +495,13 @@ def realise(
                     image=image_ref,
                     name=state.rank_container_name(dep_id, rank, generation),
                     command=str(profile.get("keepalive") or "sleep infinity"),
-                    env=_build_env(engine_obj, recipe, topology, node_rank=rank),
+                    env=_build_env(
+                        engine_obj,
+                        recipe,
+                        topology,
+                        node_rank=rank,
+                        model_source=model_source,
+                    ),
                     labels=metadata.to_labels(),
                     mounts=mounts,
                     privileged=privileged,
