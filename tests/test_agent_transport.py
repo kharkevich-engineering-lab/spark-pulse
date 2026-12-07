@@ -32,6 +32,7 @@ import pytest
 
 from spark_pulse.agent import agent_pb2 as pb
 from spark_pulse.agent import agent_pb2_grpc as pb_grpc
+from spark_pulse.agent import control_state
 from spark_pulse.agent import identity as ident
 from spark_pulse.agent.errors import (
     NodeOperationError,
@@ -520,27 +521,118 @@ async def test_a_node_that_reconnects_replaces_its_own_connection(
 # ── Fencing, as the stub mirrors the agent's rules ──────────────────────────
 
 
-async def test_a_node_that_knows_a_newer_epoch_is_refused_before_it_attaches(
+async def test_a_node_that_knows_a_newer_epoch_raises_the_term_and_attaches(
     agent_server, join_agent
 ):
-    higher = agent_server.hub.epoch + 1
-    node = await join_agent("fenced", known_epoch=higher, connect=False)
+    """A fresh or restored database converges on what an accepted node holds."""
+    hub = agent_server.hub
+    higher = hub.epoch + 10
+    node = await join_agent("ahead", known_epoch=higher, connect=False)
+    await node.connect()
+    assert hub.epoch == higher + 1
+    assert hub.is_connected(node.node_id)
+    # The Welcome carries the raised term, so the node accepts it and commands
+    # sent now carry it too.
+    assert node.epoch == hub.epoch
+    assert control_state.current_term() >= hub.epoch
+    assert (await ops(agent_server, node).get_facts()).hostname == "stub-node"
+
+
+async def test_a_floor_above_the_cap_is_refused_and_logged(
+    agent_server, join_agent, caplog
+):
+    hub = agent_server.hub
+    before = hub.epoch
+    node = await join_agent(
+        "hostile", known_epoch=before + control_state.MAX_TERM_JUMP + 1, connect=False
+    )
+    with caplog.at_level("ERROR"):
+        with pytest.raises(grpc.aio.AioRpcError) as refused:
+            await node.connect()
+    assert refused.value.code() == grpc.StatusCode.FAILED_PRECONDITION
+    assert "spark-pulse-agent --reset-epoch" in refused.value.details()
+    assert hub.epoch == before
+    assert not hub.is_connected(node.node_id)
+    assert node.node_id in hub.epoch_refusals
+    assert "refusing agent" in caplog.text
+
+
+async def test_a_floor_from_a_node_the_ledger_has_not_accepted_is_ignored(
+    agent_server, join_agent
+):
+    hub = agent_server.hub
+    before = hub.epoch
+    node = await join_agent("denied-ahead", connect=False)
+    agent_server.ledger.deny(node.node_id, "operator removed this node")
+    node.epoch = before + 50
+    with pytest.raises(grpc.aio.AioRpcError) as refused:
+        await node.connect()
+    assert refused.value.code() == grpc.StatusCode.PERMISSION_DENIED
+    assert hub.epoch == before
+
+
+async def test_a_non_accepted_node_ahead_of_the_hub_is_refused_up_front(
+    agent_server, join_agent, monkeypatch
+):
+    """Even if authorisation let it through, it is never attached nor a floor."""
+    from spark_pulse.agent.enrollment import IdentityVerdict
+
+    hub = agent_server.hub
+    before = hub.epoch
+    node = await join_agent("unaccepted", connect=False)
+    agent_server.ledger.deny(node.node_id, "operator removed this node")
+    monkeypatch.setattr(
+        agent_server.ledger, "authorize", lambda *a, **k: IdentityVerdict(True)
+    )
+    node.epoch = before + 5
     with pytest.raises(grpc.aio.AioRpcError) as refused:
         await node.connect()
     assert refused.value.code() == grpc.StatusCode.FAILED_PRECONDITION
     assert "spark-pulse-agent --reset-epoch" in refused.value.details()
-    assert not agent_server.hub.is_connected(node.node_id)
-    assert node.node_id in agent_server.hub.epoch_refusals
-    assert node.epoch == higher
+    assert hub.epoch == before
+    assert not hub.is_connected(node.node_id)
 
-    # Redialling after a refusal keeps the mark; a control plane that has caught
-    # up is welcomed and raises it.
-    agent_server.hub.epoch = higher + 1
+
+async def test_repeated_dials_do_not_ratchet_the_term(agent_server, join_agent):
+    hub = agent_server.hub
+    node = await join_agent("ratchet", known_epoch=hub.epoch + 3, connect=False)
     await node.connect()
-    assert node.epoch == higher + 1
-    assert agent_server.hub.is_connected(node.node_id)
-    # Attaching clears the node from the refused set.
-    assert node.node_id not in agent_server.hub.epoch_refusals
+    raised = hub.epoch
+    await node.close()
+    # The same node claims a still higher epoch: the term is not raised again.
+    node.epoch = raised + 7
+    with pytest.raises(grpc.aio.AioRpcError) as refused:
+        await node.connect()
+    assert refused.value.code() == grpc.StatusCode.FAILED_PRECONDITION
+    assert hub.epoch == raised
+
+
+async def test_the_term_is_raised_while_it_is_held(agent_server, join_agent):
+    """A higher known_epoch after the term was chosen moves it, live."""
+    hub = agent_server.hub
+    first = await join_agent("first")
+    assert first.epoch == hub.epoch
+    before = hub.epoch
+    second = await join_agent("second", known_epoch=before + 5, connect=False)
+    await second.connect()
+    assert hub.epoch == before + 6
+    assert second.epoch == hub.epoch
+    # Commands to the first node now carry the new term, which it accepts.
+    assert (await ops(agent_server, first).get_facts()).hostname == "stub-node"
+    assert first.epoch == hub.epoch
+
+
+async def test_a_command_with_the_older_epoch_is_refused_by_the_node(
+    agent_server, join_agent
+):
+    node = await join_agent("stale")
+    older = agent_server.hub.epoch - 1
+    result = await agent_server.hub.call(
+        node.node_id,
+        pb.Command(command_id="old-1", epoch=older, get_facts=pb.GetFacts()),
+        timeout=10,
+    )
+    assert result.failure.type == "StaleEpochError"
 
 
 async def test_epoch_zero_is_refused_once_an_epoch_is_known(agent_server, join_agent):
@@ -559,7 +651,7 @@ async def test_a_hub_epoch_below_one_is_refused():
     from spark_pulse.agent.hub import AgentHub
 
     with pytest.raises(ValueError):
-        AgentHub(epoch=0)
+        AgentHub(cluster_id="t", epoch=0)
 
 
 async def test_a_cancel_carries_the_epoch_and_a_stale_one_is_ignored(
@@ -574,3 +666,202 @@ async def test_a_cancel_carries_the_epoch_and_a_stale_one_is_ignored(
         await asyncio.sleep(0.05)
     await asyncio.sleep(0.2)
     assert agent_node.cancels == ["current"]
+
+
+# ── The persisted term and cluster id ───────────────────────────────────────
+
+
+def test_the_term_persists_across_hubs_and_never_goes_down():
+    from spark_pulse.agent.hub import AgentHub
+
+    seen = [AgentHub(cluster_id="t").epoch for _ in range(10)]
+    assert seen == sorted(set(seen)), "strictly increasing across 10 starts"
+    assert seen[0] >= 1
+    assert control_state.current_term() == seen[-1]
+
+
+def test_the_cluster_id_follows_the_ca_not_the_database(tmp_path):
+    from spark_pulse import db
+
+    ca = ident.CertificateAuthority.load_or_create(tmp_path / "ca")
+    first = ca.cluster_id
+    assert first == ident.cluster_id_of(ca.trust_bundle_pem)
+    # A database reset changes nothing about it, nor does reloading the CA.
+    with db.session_scope() as session:
+        session.query(db.Meta).delete()
+    again = ident.CertificateAuthority.load_or_create(tmp_path / "ca")
+    assert again.cluster_id == first
+    # A new CA is a new cluster.
+    other = ident.CertificateAuthority.load_or_create(tmp_path / "other-ca")
+    assert other.cluster_id != first
+
+
+def test_a_damaged_term_is_an_error_not_a_reset(caplog):
+    from spark_pulse import db
+
+    for bad in ("garbage", "-3"):
+        with db.session_scope() as session:
+            session.query(db.Meta).filter_by(key=control_state.TERM_KEY).delete()
+            session.add(db.Meta(key=control_state.TERM_KEY, value=bad))
+        with pytest.raises(control_state.TermCorrupt):
+            control_state.next_term()
+        with pytest.raises(control_state.TermCorrupt):
+            control_state.current_term()
+    assert "not a term" in caplog.text
+
+
+def test_only_a_busy_database_is_retried_and_the_cause_is_chained(monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    calls = []
+
+    def scope():
+        calls.append(1)
+        raise OperationalError("stmt", {}, Exception("no such table: meta"))
+
+    monkeypatch.setattr(control_state.db, "session_scope", scope)
+    with pytest.raises(OperationalError):
+        control_state.next_term()
+    assert len(calls) == 1, "not a lock or busy condition: no retry"
+
+    calls.clear()
+    monkeypatch.setattr(control_state, "_pause", lambda attempt: None)
+
+    def busy():
+        calls.append(1)
+        raise OperationalError("stmt", {}, Exception("database is locked"))
+
+    monkeypatch.setattr(control_state.db, "session_scope", busy)
+    with pytest.raises(RuntimeError) as failed:
+        control_state.next_term()
+    assert len(calls) == control_state._ATTEMPTS
+    assert isinstance(failed.value.__cause__, OperationalError)
+
+
+def test_concurrent_construction_yields_distinct_terms():
+    import threading
+
+    from spark_pulse.agent.hub import AgentHub
+
+    AgentHub(cluster_id="t")  # settle the row so the race is over the update
+    terms: list[int] = []
+    errors: list[BaseException] = []
+
+    def build():
+        try:
+            terms.append(AgentHub(cluster_id="t").epoch)
+        except BaseException as exc:  # pragma: no cover
+            errors.append(exc)
+
+    threads = [threading.Thread(target=build) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not errors
+    assert len(set(terms)) == len(terms) == 8
+
+
+def test_the_floor_lifts_the_next_term_and_the_cap_refuses():
+    first = control_state.next_term()
+    assert control_state.next_term(first + 100) == first + 101
+    # A floor below the stored term changes nothing about monotonicity.
+    assert control_state.next_term(1) == first + 102
+    current = control_state.current_term()
+    with pytest.raises(control_state.TermFloorRefused):
+        control_state.next_term(current + control_state.MAX_TERM_JUMP + 1)
+    assert control_state.current_term() == current
+    # Exactly at the cap is allowed.
+    assert (
+        control_state.next_term(current + control_state.MAX_TERM_JUMP)
+        == current + control_state.MAX_TERM_JUMP + 1
+    )
+
+
+async def test_a_term_that_cannot_be_written_asks_the_node_to_retry(
+    agent_server, join_agent, monkeypatch
+):
+    def broken(floor=0, base=0):
+        raise RuntimeError("the database is gone")
+
+    monkeypatch.setattr(control_state, "next_term", broken)
+    hub = agent_server.hub
+    node = await join_agent("unwritable", known_epoch=hub.epoch + 2, connect=False)
+    with pytest.raises(grpc.aio.AioRpcError) as refused:
+        await node.connect()
+    assert refused.value.code() == grpc.StatusCode.UNAVAILABLE
+    assert not hub.is_connected(node.node_id)
+
+
+def test_the_cluster_id_matches_the_shared_fixture_the_agent_checks():
+    """The Rust agent derives the same id from the same CA (its own test)."""
+    from pathlib import Path
+
+    fixtures = Path(__file__).parent / "fixtures"
+    pem = (fixtures / "cluster_ca.pem").read_bytes()
+    expected = (fixtures / "cluster_ca.id").read_text().strip()
+    assert ident.cluster_id_of(pem) == expected
+
+
+def test_a_damaged_term_is_logged_at_a_throttled_rate(caplog, monkeypatch):
+    monkeypatch.setattr(control_state, "_last_corrupt_log", float("-inf"))
+    with caplog.at_level("ERROR"):
+        for _ in range(3):
+            with pytest.raises(control_state.TermCorrupt):
+                control_state._parse("nonsense")
+    assert caplog.text.count("not a term") == 1
+
+
+def test_an_added_certificate_does_not_change_the_cluster_id():
+    from pathlib import Path
+
+    fixtures = Path(__file__).parent / "fixtures"
+    bundle = (fixtures / "cluster_ca_bundle.pem").read_bytes()
+    assert len(bundle.split(b"BEGIN CERTIFICATE")) == 3, "a two-certificate bundle"
+    expected = (fixtures / "cluster_ca.id").read_text().strip()
+    assert ident.cluster_id_of(bundle) == expected
+
+
+def test_a_hub_for_another_cluster_is_refused_by_the_server(tmp_path):
+    from spark_pulse.agent.hub import AgentHub
+    from spark_pulse.agent.server import ControlPlaneServer
+
+    with pytest.raises(ValueError) as refused:
+        ControlPlaneServer(
+            directory=tmp_path, hub=AgentHub(cluster_id="elsewhere", epoch=1)
+        )
+    assert "elsewhere" in str(refused.value)
+
+
+def test_the_cap_is_measured_from_the_term_the_hub_holds():
+    from spark_pulse.agent.hub import AgentHub
+
+    hub = AgentHub(cluster_id="t", epoch=control_state.MAX_TERM_JUMP * 3)
+    # Stored term is 0; relative to it this floor is over the cap, but relative
+    # to the held term it is a small step.
+    raised = hub.raise_term(hub.epoch + 5, "n1")
+    assert raised == control_state.MAX_TERM_JUMP * 3 + 6
+
+
+async def test_a_successful_raise_clears_the_write_failure(agent_server, join_agent):
+    hub = agent_server.hub
+    node = await join_agent("recovers", known_epoch=hub.epoch + 2, connect=False)
+    hub.term_write_failures.add(node.node_id)
+    await node.connect()
+    assert node.node_id not in hub.term_write_failures
+
+
+async def test_a_damaged_term_disables_the_agent_layer_but_the_app_starts(
+    monkeypatch,
+):
+    from fastapi.testclient import TestClient
+
+    from spark_pulse import db
+    from spark_pulse.app import create_app
+
+    with db.session_scope() as session:
+        session.add(db.Meta(key=control_state.TERM_KEY, value="garbage"))
+    with TestClient(create_app()) as client:
+        body = client.get("/api/config").json()
+    assert body["agent_layer"]["available"] is False
+    assert "control.term" in body["agent_layer"]["error"]

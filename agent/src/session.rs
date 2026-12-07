@@ -69,6 +69,19 @@ impl std::fmt::Display for EpochRefused {
 
 impl std::error::Error for EpochRefused {}
 
+/// The `Welcome` names a cluster other than the one this node's identity was
+/// confirmed for. Not a flapping network either: the slowest backoff holds.
+#[derive(Debug)]
+pub struct ClusterRefused(pub String);
+
+impl std::fmt::Display for ClusterRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ClusterRefused {}
+
 fn is_epoch_refusal(status: &tonic::Status) -> bool {
     status.code() == tonic::Code::FailedPrecondition && status.message().contains("epoch")
 }
@@ -130,7 +143,10 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 pub struct Agent {
-    identity: Mutex<AgentIdentity>,
+    /// One identity for the session and the renewal task, so every save writes
+    /// the whole current state (cluster fields and renewed key and certificate
+    /// together) and none can overwrite another's.
+    identity: Arc<Mutex<AgentIdentity>>,
     target: String,
     executor: Arc<Executor>,
     heartbeat_interval: Duration,
@@ -142,7 +158,7 @@ impl Agent {
     pub fn new(identity: AgentIdentity, target: String, executor: Arc<Executor>) -> Self {
         Self {
             node_id: identity.meta.node_id.clone(),
-            identity: Mutex::new(identity),
+            identity: Arc::new(Mutex::new(identity)),
             target,
             executor,
             heartbeat_interval: HEARTBEAT_INTERVAL,
@@ -175,7 +191,9 @@ impl Agent {
                 }
                 Err(error) => {
                     tracing::warn!(target = %self.target, "session ended: {error:#}");
-                    if error.downcast_ref::<EpochRefused>().is_some() {
+                    if error.downcast_ref::<EpochRefused>().is_some()
+                        || error.downcast_ref::<ClusterRefused>().is_some()
+                    {
                         // Not a flapping network: a superseded or restored
                         // control plane. Hold the slowest backoff.
                         delay = max;
@@ -290,6 +308,75 @@ impl Agent {
         result
     }
 
+    /// Take a `Welcome`: hold its cluster id against this identity's, then its
+    /// epoch against the stored mark. A cluster mismatch or a stale epoch ends
+    /// the session before anything is acted on, and is logged. A cluster id is
+    /// recorded only once the epoch was accepted, so a `Welcome` that is
+    /// refused for being stale never confirms anything.
+    async fn take_welcome(&self, cluster_id: &str, epoch: u64) -> Result<()> {
+        let decision = {
+            let identity = lock(&self.identity);
+            let ca_cluster =
+                crate::identity::cluster_id_of(&identity.trust_bundle_pem).unwrap_or_default();
+            let decision = crate::identity::decide_cluster(&identity.meta, cluster_id, &ca_cluster);
+            if decision == crate::identity::ClusterDecision::Refuse {
+                let reason = format!(
+                    "the control plane belongs to cluster {cluster_id}, but this node \
+                     was enrolled in cluster {}; refusing it (re-enrol the node to move it)",
+                    identity.meta.cluster_id
+                );
+                tracing::error!(node = %self.node_id, "{reason}");
+                return Err(ClusterRefused(reason).into());
+            }
+            decision
+        };
+        let mut accepted = false;
+        match self.executor.accept_welcome(epoch).await {
+            Ok(()) => accepted = true,
+            Err(reason) if reason.starts_with(crate::executor::STALE_EPOCH) => {
+                let stored = self.executor.epoch();
+                tracing::warn!(
+                    node = %self.node_id,
+                    welcome_epoch = epoch,
+                    stored_epoch = stored,
+                    "refusing the control plane: welcome epoch {epoch} older than stored {stored}"
+                );
+                return Err(EpochRefused(reason).into());
+            }
+            Err(reason) => {
+                // This node cannot write down what it was told. The
+                // session is kept, so the node stays visible and its
+                // heartbeats flow; a command carrying the new epoch is
+                // refused with `EpochPersistError`, and each one tries
+                // the write again, so it recovers when the disk does.
+                tracing::error!(
+                    directory = ?self.executor.epoch_dir(),
+                    "{reason}; keeping the session, commands carrying the \
+                     new epoch are refused until it can be written"
+                );
+            }
+        }
+        if let (true, crate::identity::ClusterDecision::Adopt(id)) = (accepted, decision) {
+            // The update is under the lock; the write runs on a blocking
+            // thread, not an async worker.
+            {
+                let mut identity = lock(&self.identity);
+                identity.meta.cluster_id = id;
+                identity.meta.cluster_confirmed = true;
+            }
+            let shared = Arc::clone(&self.identity);
+            // Whatever the identity is *now* is what gets written, under the
+            // lock every save takes, so a renewal in between is not undone.
+            match tokio::task::spawn_blocking(move || lock(&shared).save()).await {
+                Ok(Ok(())) => {}
+                // Not fatal: the next Welcome confirms it again.
+                Ok(Err(error)) => tracing::warn!("recording the cluster id: {error:#}"),
+                Err(error) => tracing::warn!("recording the cluster id did not finish: {error}"),
+            }
+        }
+        Ok(())
+    }
+
     async fn read_loop(
         &self,
         inbound: &mut tonic::Streaming<crate::proto::ControlMessage>,
@@ -316,33 +403,8 @@ impl Agent {
             };
             match message.body {
                 Some(ControlBody::Welcome(welcome)) => {
-                    match self.executor.accept_welcome(welcome.epoch).await {
-                        Ok(()) => {}
-                        Err(reason) if reason.starts_with(crate::executor::STALE_EPOCH) => {
-                            let stored = self.executor.epoch();
-                            tracing::warn!(
-                                node = %self.node_id,
-                                welcome_epoch = welcome.epoch,
-                                stored_epoch = stored,
-                                "refusing the control plane: welcome epoch {} older than stored {}",
-                                welcome.epoch,
-                                stored
-                            );
-                            return Err(EpochRefused(reason).into());
-                        }
-                        Err(reason) => {
-                            // This node cannot write down what it was told. The
-                            // session is kept, so the node stays visible and its
-                            // heartbeats flow; a command carrying the new epoch is
-                            // refused with `EpochPersistError`, and each one tries
-                            // the write again, so it recovers when the disk does.
-                            tracing::error!(
-                                directory = ?self.executor.epoch_dir(),
-                                "{reason}; keeping the session, commands carrying the \
-                                 new epoch are refused until it can be written"
-                            );
-                        }
-                    }
+                    self.take_welcome(&welcome.cluster_id, welcome.epoch)
+                        .await?;
                     tracing::info!(
                         cluster = %welcome.cluster_id,
                         epoch = welcome.epoch,
@@ -487,7 +549,7 @@ impl Agent {
         // identity with no window recorded is one written before expiry was
         // tracked; renewing on a guess would be worse than leaving it.
         let identity = lock(&self.identity);
-        (identity.meta.not_after > 0.0).then(|| Arc::new(Mutex::new(identity.clone())))
+        (identity.meta.not_after > 0.0).then(|| Arc::clone(&self.identity))
     }
 }
 
@@ -535,6 +597,16 @@ async fn renew_once(channel: &Channel, state: &Shared) -> Result<String> {
         .map_err(|status| anyhow::anyhow!("the control plane refused: {}", status.message()))?
         .into_inner();
 
+    apply_renewed(state, pair.key_pem.into_bytes(), issued)
+}
+
+/// Fold an issued certificate into the *current* identity and save the whole
+/// of it, under the one lock every save takes.
+fn apply_renewed(
+    state: &Shared,
+    key_pem: Vec<u8>,
+    issued: crate::proto::Identity,
+) -> Result<String> {
     let mut identity = lock(state);
     // The pin is *checked*, not replaced. A renewal that arrives carrying a
     // different trust bundle is the one thing a pin exists to catch, and
@@ -546,7 +618,7 @@ async fn renew_once(channel: &Channel, state: &Shared) -> Result<String> {
              at enrolment; refusing it"
         );
     }
-    identity.key_pem = pair.key_pem.into_bytes();
+    identity.key_pem = key_pem;
     identity.certificate_pem = issued.certificate_pem;
     identity.trust_bundle_pem = issued.trust_bundle_pem;
     identity.meta.not_before = issued.not_before_unix as f64;
@@ -641,5 +713,167 @@ mod tests {
     fn an_overdue_certificate_renews_now_rather_than_never() {
         let long_ago = 1_000_000.0;
         assert_eq!(renewal_delay(long_ago, long_ago + 10.0), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_confirmed_cluster_is_held_and_an_unconfirmed_one_is_learned_once() {
+        use crate::identity::{decide_cluster, ClusterDecision, IdentityMeta};
+        let meta = |id: &str, confirmed| IdentityMeta {
+            cluster_id: id.into(),
+            cluster_confirmed: confirmed,
+            ..Default::default()
+        };
+        let decide = |m: IdentityMeta, welcome: &str, ca: &str| decide_cluster(&m, welcome, ca);
+        assert_eq!(decide(meta("x", true), "x", "x"), ClusterDecision::Accept);
+        assert_eq!(decide(meta("x", true), "y", "x"), ClusterDecision::Refuse);
+        assert_eq!(decide(meta("x", true), "", "x"), ClusterDecision::Accept);
+        // The CA's own id is adopted and confirmed, once.
+        assert_eq!(
+            decide(meta("old", false), "ca", "ca"),
+            ClusterDecision::Adopt("ca".into())
+        );
+        // What an older control plane invented per start is never pinned.
+        assert_eq!(
+            decide(meta("x", false), "uuid4", "ca"),
+            ClusterDecision::Accept
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stale_welcome_never_confirms_a_cluster_id() {
+        let dir = std::env::temp_dir().join(format!("sp-cluster-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let identity = AgentIdentity {
+            directory: dir.clone(),
+            meta: crate::identity::IdentityMeta {
+                node_id: "n".into(),
+                cluster_id: "old".into(),
+                ..Default::default()
+            },
+            key_pem: vec![],
+            certificate_pem: vec![],
+            trust_bundle_pem: CA_PEM.as_bytes().to_vec(),
+        };
+        let executor = Arc::new(Executor::connect().await);
+        executor.note_epoch(9).await.unwrap();
+        let agent = Agent::new(identity, "127.0.0.1:1".into(), executor);
+
+        assert!(agent.take_welcome(ca_id(), 3).await.is_err());
+        {
+            let held = lock(&agent.identity);
+            assert_eq!(held.meta.cluster_id, "old");
+            assert!(!held.meta.cluster_confirmed);
+        }
+        // An id that is not the CA's digest (an older control plane's uuid4)
+        // is accepted for the session and never pinned.
+        agent.take_welcome("not-the-ca-digest", 10).await.unwrap();
+        {
+            let held = lock(&agent.identity);
+            assert_eq!(held.meta.cluster_id, "old");
+            assert!(!held.meta.cluster_confirmed);
+        }
+        agent.take_welcome(ca_id(), 11).await.unwrap();
+        let held = lock(&agent.identity);
+        assert_eq!(held.meta.cluster_id, ca_id());
+        assert!(held.meta.cluster_confirmed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_added_certificate_does_not_change_the_cluster_id() {
+        const BUNDLE: &str = include_str!("../../tests/fixtures/cluster_ca_bundle.pem");
+        assert_eq!(
+            crate::identity::cluster_id_of(BUNDLE.as_bytes()).unwrap(),
+            ca_id()
+        );
+    }
+
+    #[test]
+    fn rust_and_python_derive_the_same_cluster_id_from_the_same_ca() {
+        assert_eq!(
+            crate::identity::cluster_id_of(CA_PEM.as_bytes()).unwrap(),
+            ca_id()
+        );
+    }
+
+    const CA_PEM: &str = include_str!("../../tests/fixtures/cluster_ca.pem");
+    const CA_ID: &str = include_str!("../../tests/fixtures/cluster_ca.id");
+
+    fn ca_id() -> &'static str {
+        CA_ID.trim()
+    }
+
+    fn test_identity(dir: &std::path::Path) -> AgentIdentity {
+        AgentIdentity {
+            directory: dir.to_path_buf(),
+            meta: crate::identity::IdentityMeta {
+                node_id: "n".into(),
+                cluster_id: "old".into(),
+                not_before: 1.0,
+                not_after: 2.0,
+                ..Default::default()
+            },
+            key_pem: b"key-1".to_vec(),
+            certificate_pem: b"cert-1".to_vec(),
+            trust_bundle_pem: CA_PEM.as_bytes().to_vec(),
+        }
+    }
+
+    fn issued(cert: &str) -> crate::proto::Identity {
+        crate::proto::Identity {
+            certificate_pem: cert.as_bytes().to_vec(),
+            trust_bundle_pem: CA_PEM.as_bytes().to_vec(),
+            not_before_unix: 10,
+            not_after_unix: 20,
+            epoch: 4,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn renewal_after_adoption_keeps_the_cluster_and_a_welcome_save_keeps_the_renewal() {
+        let dir = std::env::temp_dir().join(format!("sp-share-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let executor = Arc::new(Executor::connect().await);
+        let agent = Agent::new(test_identity(&dir), "127.0.0.1:1".into(), executor);
+        let shared = agent.renewal_state().expect("a window is recorded");
+
+        // Adoption, then a renewal: the renewal keeps the id and confirmation.
+        agent.take_welcome(ca_id(), 1).await.unwrap();
+        apply_renewed(&shared, b"key-2".to_vec(), issued("cert-2")).unwrap();
+        {
+            let held = lock(&agent.identity);
+            assert_eq!(held.meta.cluster_id, ca_id());
+            assert!(held.meta.cluster_confirmed);
+            assert_eq!(held.certificate_pem, b"cert-2");
+        }
+
+        // A later Welcome save keeps the renewed certificate and key.
+        agent.take_welcome(ca_id(), 2).await.unwrap();
+        let on_disk = AgentIdentity::load(&dir).unwrap().unwrap();
+        assert_eq!(on_disk.certificate_pem, b"cert-2");
+        assert_eq!(on_disk.key_pem, b"key-2");
+        assert_eq!(on_disk.meta.cluster_id, ca_id());
+        assert!(on_disk.meta.cluster_confirmed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_identity_refuses_another_clusters_welcome() {
+        let dir = std::env::temp_dir().join(format!("sp-refuse-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut identity = test_identity(&dir);
+        identity.meta.cluster_confirmed = true;
+        let executor = Arc::new(Executor::connect().await);
+        let agent = Agent::new(identity, "127.0.0.1:1".into(), executor);
+        let error = agent.take_welcome("other", 5).await.unwrap_err();
+        assert!(error.downcast_ref::<ClusterRefused>().is_some());
+        assert_eq!(lock(&agent.identity).meta.cluster_id, "old");
+        assert_eq!(
+            agent.executor.epoch(),
+            0,
+            "a refused cluster raises no mark"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

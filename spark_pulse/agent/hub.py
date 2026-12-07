@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -39,6 +40,7 @@ from enum import Enum
 from typing import Any, Callable
 
 from spark_pulse.agent import agent_pb2 as pb
+from spark_pulse.agent import control_state
 from spark_pulse.agent.errors import NodeUnreachable, UnreachableReason
 
 logger = logging.getLogger(__name__)
@@ -221,26 +223,60 @@ class AgentHub:
     def __init__(
         self,
         *,
-        cluster_id: str = "",
-        epoch: int = 1,
+        cluster_id: str,
+        epoch: int | None = None,
         default_timeout: float = DEFAULT_COMMAND_TIMEOUT,
     ):
+        if epoch is None:
+            epoch = control_state.next_term()
         if epoch < 1:
             raise ValueError(
                 f"epoch must be at least 1, got {epoch}: 0 is refused by an agent "
                 "that has seen any epoch"
             )
-        self.cluster_id = cluster_id or str(uuid.uuid4())
-        #: Bumped once per control-plane start, and carried on every command.
-        #: An agent refuses anything older, so a command from a control plane
+        #: A digest of the CA's public key (``CertificateAuthority.cluster_id``).
+        self.cluster_id = cluster_id
+        #: The term: persisted and strictly increased on every control-plane
+        #: start (``control_state.next_term``), carried on every command. An
+        #: agent refuses anything older, so a command from a control plane
         #: that has been replaced cannot act even if it is still in flight.
         self.epoch = epoch
+        self._term_lock = threading.Lock()
+        #: Nodes whose ``known_epoch`` has already raised the term in this
+        #: process; a second raise from one node is refused, so a node that
+        #: keeps reporting a higher number cannot ratchet the term.
+        self._term_raisers: set[str] = set()
         self.default_timeout = default_timeout
         #: Nodes this process has refused for knowing a higher epoch than ours,
         #: so the warning is logged once per node and not per redial.
         self.epoch_refusals: set[str] = set()
+        #: Nodes whose term could not be written, logged once each (apart from
+        #: ``epoch_refusals``, which is about the node's epoch).
+        self.term_write_failures: set[str] = set()
         self._connections: dict[str, AgentConnection] = {}
         self._listeners: list[Callable[[str, bool], None]] = []
+
+    def raise_term(self, floor: int, node_id: str = "") -> int:
+        """Move the term above ``floor`` — a node has obeyed a higher one.
+
+        Done while the sessions are live, so the new term is what the next
+        ``Welcome`` and command carry. Each node may do it once per process.
+        Raises ``TermFloorRefused`` for a floor above the cap or a node that
+        already raised the term; the term is then unchanged.
+        """
+        with self._term_lock:
+            if floor <= self.epoch:
+                return self.epoch
+            if node_id and node_id in self._term_raisers:
+                raise control_state.TermFloorRefused(
+                    f"node {node_id} has already raised this control plane's "
+                    "term once since it started"
+                )
+            self.epoch = control_state.next_term(floor, base=self.epoch)
+            if node_id:
+                self._term_raisers.add(node_id)
+                self.term_write_failures.discard(node_id)
+            return self.epoch
 
     # ── Membership ───────────────────────────────────────────────────────
 

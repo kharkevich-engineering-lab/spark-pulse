@@ -128,12 +128,18 @@ pub async fn enroll(request: Enrolment<'_>) -> Result<AgentIdentity> {
         bail!("the control plane issued no node id");
     }
 
+    let cluster_confirmed = crate::identity::cluster_id_of(&issued.trust_bundle_pem)
+        .map(|id| id == issued.cluster_id)
+        .unwrap_or(false);
     let identity = AgentIdentity {
         directory: request.directory.to_path_buf(),
         meta: IdentityMeta {
             node_id: issued.node_id,
             trust_bundle_pin: returned_pin,
-            cluster_id: issued.cluster_id,
+            cluster_id: issued.cluster_id.clone(),
+            // Confirmed only when the id is the digest of the CA this pin
+            // checked: an older control plane's per-start uuid never is.
+            cluster_confirmed,
             spiffe_id: issued.spiffe_id,
             epoch: issued.epoch,
             not_before: issued.not_before_unix as f64,

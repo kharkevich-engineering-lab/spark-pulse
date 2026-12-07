@@ -201,6 +201,32 @@ def spki_pin(bundle_pem: bytes | str) -> str:
     return base64.b64encode(digest.digest()).decode()
 
 
+def cluster_id_of(bundle_pem: bytes | str) -> str:
+    """The cluster's id, derived from its CA's public key.
+
+    The first 16 bytes of the SHA-256 over the DER SPKI of the **first**
+    certificate in the bundle — the CA the control plane signs with — formatted
+    as a UUID. The rest of a bundle (an authority added for a rotation) does
+    not change it. Nothing is stored and nothing is minted: the id survives a
+    database reset or restore because the CA does, and it changes exactly when
+    the CA does, which already forces every node to re-enrol.
+    """
+    if isinstance(bundle_pem, str):
+        bundle_pem = bundle_pem.encode()
+    certs = x509.load_pem_x509_certificates(bundle_pem)
+    if not certs:
+        raise ValueError("trust bundle contains no certificates")
+    spki = (
+        certs[0]
+        .public_key()
+        .public_bytes(
+            encoding=serialization.Encoding.DER,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+    )
+    return str(uuid.UUID(bytes=hashlib.sha256(spki).digest()[:16]))
+
+
 def public_key_fingerprint(cert_pem: bytes | str) -> str:
     """sha256 of a certificate's public key, hex.
 
@@ -384,6 +410,11 @@ class CertificateAuthority:
     def trust_bundle_pin(self) -> str:
         """The SPKI pin a node stores at enrollment and checks thereafter."""
         return spki_pin(self.trust_bundle_pem)
+
+    @property
+    def cluster_id(self) -> str:
+        """The cluster's id: a digest of this CA's public key."""
+        return cluster_id_of(self.trust_bundle_pem)
 
     # ── Issuing ──────────────────────────────────────────────────────────
 

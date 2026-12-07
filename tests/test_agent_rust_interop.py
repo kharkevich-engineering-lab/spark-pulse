@@ -1137,9 +1137,8 @@ async def test_the_fencing_epoch_survives_an_agent_restart(
     """The high-water mark is on disk, so a restart does not forget it.
 
     Restart against a hub whose epoch is older than the stored one: the hub
-    refuses the node before it attaches and the file is untouched. Against the
-    current hub the node returns, and older commands, epoch 0 included, are
-    refused. `--reset-epoch` then clears the mark and nothing else.
+    raises its term above the node's and the node attaches. Against that hub
+    older commands, epoch 0 included, are refused. `--reset-epoch` then clears the mark and nothing else.
     """
     from spark_pulse.agent import agent_pb2 as pb
 
@@ -1167,20 +1166,28 @@ async def test_the_fencing_epoch_survives_an_agent_restart(
             stderr=asyncio.subprocess.DEVNULL,
         )
 
-    # A superseded control plane: the node knows a newer epoch than it has.
+    # A control plane behind the node (a fresh or restored database): the node
+    # knows a newer epoch than it has, so the term is raised above the node's
+    # and the session is established on it.
     agent_server.hub.epoch = epoch - 1
     process = await start_process()
     try:
-        for _ in range(200):  # the hub records the refusal when it makes it
-            if agent.node_id in agent_server.hub.epoch_refusals:
+        for _ in range(400):
+            if agent_server.hub.is_connected(agent.node_id):
                 break
             await asyncio.sleep(0.05)
-        assert agent.node_id in agent_server.hub.epoch_refusals
-        assert not agent_server.hub.is_connected(agent.node_id)
-        assert epoch_file.read_text().strip() == str(epoch)
+        assert agent_server.hub.is_connected(agent.node_id)
+        assert agent_server.hub.epoch == epoch + 1
+        assert agent.node_id not in agent_server.hub.epoch_refusals
+        for _ in range(100):  # the agent writes it as it takes the Welcome
+            if epoch_file.read_text().strip() == str(epoch + 1):
+                break
+            await asyncio.sleep(0.05)
+        assert epoch_file.read_text().strip() == str(epoch + 1)
     finally:
         process.terminate()
         await process.wait()
+    epoch += 1
 
     # The current control plane is welcome again, and an older command is not.
     agent_server.hub.epoch = epoch
@@ -1275,8 +1282,11 @@ async def test_a_missing_control_address_exits_with_the_usage_status(
 
 
 async def test_reset_epoch_reaches_a_running_agent(rust_agent, agent_server, tmp_path):
-    """Refused, then reset on disk while the agent runs: it attaches on its
-    next attempt, without a restart."""
+    """Refused (its epoch is further above the control plane's term than one
+    jump may move it), then reset on disk while the agent runs: it attaches on
+    its next attempt, without a restart."""
+    from spark_pulse.agent import control_state
+
     agent = await start_agent(rust_agent, agent_server, tmp_path)
     epoch = agent_server.hub.epoch
     await agent.stop()
@@ -1286,7 +1296,7 @@ async def test_reset_epoch_reaches_a_running_agent(rust_agent, agent_server, tmp
         await asyncio.sleep(0.05)
     directory = tmp_path / "identity"
 
-    agent_server.hub.epoch = epoch - 1
+    (directory / "epoch").write_text(str(epoch + control_state.MAX_TERM_JUMP + 5))
     process = await asyncio.create_subprocess_exec(
         str(rust_agent),
         "--control",
@@ -1318,3 +1328,66 @@ async def test_reset_epoch_reaches_a_running_agent(rust_agent, agent_server, tmp
     finally:
         process.terminate()
         await process.wait()
+
+
+async def test_an_agent_refuses_a_welcome_for_another_cluster(
+    rust_agent, agent_server, tmp_path
+):
+    """The first Welcome confirms the cluster id; a different one is refused."""
+    agent = await start_agent(rust_agent, agent_server, tmp_path)
+    directory = tmp_path / "identity"
+    for _ in range(200):  # confirmed as the agent takes its first Welcome
+        meta = json.loads((directory / "identity.json").read_text())
+        if meta.get("cluster_confirmed"):
+            break
+        await asyncio.sleep(0.05)
+    await agent.stop()
+    for _ in range(200):
+        if not agent_server.hub.is_connected(agent.node_id):
+            break
+        await asyncio.sleep(0.05)
+    assert meta["cluster_confirmed"] is True
+    assert meta["cluster_id"] == agent_server.hub.cluster_id
+
+    agent_server.hub.cluster_id = "a-different-cluster"
+    changes: list[bool] = []
+    agent_server.hub.on_change(
+        lambda node, connected: (
+            changes.append(connected) if node == agent.node_id else None
+        )
+    )
+    process = await asyncio.create_subprocess_exec(
+        str(rust_agent),
+        "--control",
+        agent_server.session_target(),
+        "--dir",
+        str(directory),
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+        env={**os.environ, "SPARK_PULSE_AGENT_RECONNECT_MAX_MS": "60000"},
+    )
+    try:
+        # A positive signal: the agent attached (the Welcome is what carries
+        # the id), refused it and dropped the session, rather than never
+        # having dialled at all.
+        for _ in range(300):
+            if changes[:2] == [True, False]:
+                break
+            await asyncio.sleep(0.05)
+        assert changes[:2] == [True, False], changes
+        assert not agent_server.hub.is_connected(agent.node_id)
+        meta = json.loads((directory / "identity.json").read_text())
+        assert meta["cluster_id"] != "a-different-cluster"
+    finally:
+        process.terminate()
+        await process.wait()
+
+
+async def test_enrolment_records_the_cluster_as_confirmed(
+    rust_agent, agent_server, tmp_path
+):
+    enrolled = await enroll_with_rust(rust_agent, agent_server, tmp_path)
+    assert enrolled.returncode == 0, enrolled.stderr
+    meta = json.loads((tmp_path / "identity" / "identity.json").read_text())
+    assert meta["cluster_id"] == agent_server.hub.cluster_id
+    assert meta["cluster_confirmed"] is True
