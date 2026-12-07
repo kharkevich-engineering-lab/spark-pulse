@@ -1065,9 +1065,6 @@ describe("DeployOptions node selection", () => {
     );
   });
 
-  /** Two nodes carried a warning box while multi-node was unproven. Two
-   *  nodes have since run and been measured, so the selector is a selector
-   *  and picking a peer says only how many ranks it makes. */
   it("never lists a node that is not schedulable, and says which were left out", async () => {
     const off = node("spark-09", "10.0.0.19", { id: "peer-9", schedulable: false });
     vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, PEER_NODE, off]);
@@ -1125,6 +1122,51 @@ describe("DeployOptions node selection", () => {
     expect(screen.queryByTestId("deploy-nodes")).not.toBeInTheDocument();
   });
 
+  it("still says which nodes were left out when none remain to choose between", async () => {
+    const off = node("spark-09", "10.0.0.19", { id: "peer-9", schedulable: false });
+    vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, off]);
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
+    expect(await screen.findByTestId("deploy-hidden-nodes")).toHaveTextContent("spark-09");
+    expect(screen.queryByTestId("deploy-nodes")).not.toBeInTheDocument();
+  });
+
+  it("drops a node switched off while the dialog was closed and brings the form back", async () => {
+    vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, PEER_NODE, PEER_NODE_2]);
+    const onChange = vi.fn();
+    function Harness() {
+      const [value, setValue] = useState<DeployOptionsValue>({});
+      return (
+        <DeployOptions
+          recipe={V1_RECIPE}
+          value={value}
+          onChange={(v) => {
+            onChange(v);
+            setValue(v);
+          }}
+        />
+      );
+    }
+    render(<Harness />);
+    const user = userEvent.setup();
+    const toggle = screen.getByRole("button", { name: /deploy options/i });
+    await user.click(toggle);
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    await user.click(screen.getByLabelText(/spark-02/));
+    await waitFor(() => expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("2 nodes"));
+
+    // spark-02 is switched off elsewhere; reopening reads the registry again.
+    vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, { ...PEER_NODE, schedulable: false }, PEER_NODE_2]);
+    await user.click(toggle);
+    await user.click(toggle);
+    await waitFor(() => expect(screen.queryByLabelText(/spark-02/)).not.toBeInTheDocument());
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ nodes: undefined }));
+    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node, ranks 0-0");
+  });
+
+  /** Two nodes carried a warning box while multi-node was unproven. Two
+   *  nodes have since run and been measured, so the selector is a selector
+   *  and picking a peer says only how many ranks it makes. */
   it("raises no notice when more than one node is selected", async () => {
     vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, PEER_NODE]);
     render(<ControlledDeployOptions recipe={V1_RECIPE} />);

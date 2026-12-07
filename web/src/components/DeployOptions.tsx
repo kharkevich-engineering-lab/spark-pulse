@@ -184,15 +184,16 @@ export function defaultPeers(nodes: ClusterNode[], shape: Parallelism): string[]
 }
 
 /** The nodes to name when the control node does not take runs: the lowest-id
- *  schedulable peers the shape occupies, which is the server's own default
- *  made visible so the operator can change it. Empty when too few are usable. */
+ *  registered, schedulable, not-dead peers the shape occupies — the server's
+ *  own default (`node_choice.default_nodes`) made visible so the operator can
+ *  change it. Fewer when fewer exist; the caller proposes a shape that fits. */
 export function defaultWithoutControl(nodes: ClusterNode[], shape: Parallelism): string[] {
   const wanted = Math.max(1, occupancy(shape));
-  const usable = nodes
-    .filter((n) => !n.is_control_plane && isSchedulable(n) && n.state !== "dead" && n.agent?.connected !== false)
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  if (usable.length < wanted) return usable.slice(0, 1).map((n) => n.address);
-  return usable.slice(0, wanted).map((n) => n.address);
+  return nodes
+    .filter((n) => !n.is_control_plane && isSchedulable(n) && n.state !== "dead")
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .slice(0, wanted)
+    .map((n) => n.address);
 }
 
 /** The occupancy line: what this shape occupies against what is selected.
@@ -502,10 +503,15 @@ export default function DeployOptions({
     fetchModels()
       .then((m) => setModels(m.map((entry) => entry.id)))
       .catch(() => setModels([]));
+  }, []);
+
+  // The registry is read again each time the options open: a node switched
+  // off meanwhile must stop being offered.
+  useEffect(() => {
     fetchNodes()
       .then(setNodes)
       .catch(() => setNodes([]));
-  }, []);
+  }, [open]);
 
   const declared = useMemo(() => recipeParallelism(recipe), [recipe]);
 
@@ -554,12 +560,47 @@ export default function DeployOptions({
       nodesSeededFor.current = recipe.id;
       if (controlExcluded) {
         const chosen = defaultWithoutControl(nodes, declared);
-        if (chosen.length > 0) next = { ...(next ?? value), nodes: chosen };
+        if (chosen.length > 0) {
+          // Fewer nodes than the shape wants: propose one that fits, so the
+          // form is consistent rather than refused at Preview.
+          const fits = proposeParallelism(chosen.length, declared);
+          if (occupancy(fits) !== occupancy(declared)) {
+            setTpText(String(fits.tensor_parallel));
+            setPpText(String(fits.pipeline_parallel));
+            next = { ...(next ?? value), nodes: chosen, ...fits };
+          } else {
+            next = { ...(next ?? value), nodes: chosen };
+          }
+        }
       } else {
         const peers = defaultPeers(nodes, declared);
         if (peers.length > 0 && controlNode) {
           next = { ...(next ?? value), nodes: [controlNode.address, ...peers] };
         }
+      }
+    }
+    // A node named earlier that is no longer offered (switched off, forgotten)
+    // is dropped, and the form is brought back to something the server accepts.
+    if (nodes.length > 0) {
+      const allowed = new Set([...(controlNode ? [controlNode.address] : []), ...otherNodes.map((n) => n.address)]);
+      const held = (next ?? value).nodes;
+      if (held && held.some((a) => !allowed.has(a))) {
+        const peersLeft = held.filter((a) => allowed.has(a) && a !== controlNode?.address);
+        const chosen = controlExcluded
+          ? peersLeft.length > 0
+            ? peersLeft
+            : defaultWithoutControl(nodes, declared)
+          : peersLeft.length > 0 && controlNode
+            ? [controlNode.address, ...peersLeft]
+            : undefined;
+        const count = controlExcluded ? Math.max(1, chosen?.length ?? 1) : 1 + peersLeft.length;
+        const fits = proposeParallelism(count, {
+          tensor_parallel: (next ?? value).tensor_parallel ?? declared.tensor_parallel,
+          pipeline_parallel: (next ?? value).pipeline_parallel ?? declared.pipeline_parallel,
+        });
+        setTpText(String(fits.tensor_parallel));
+        setPpText(String(fits.pipeline_parallel));
+        next = { ...(next ?? value), nodes: chosen && chosen.length > 0 ? chosen : undefined, ...fits };
       }
     }
     if (next) onChange(next);
@@ -892,12 +933,13 @@ export default function DeployOptions({
               <p className="text-[13px] text-muted" data-testid="deploy-world-size">
                 {plural("deployOptions.worldSize", worldSize, { last: worldSize - 1 })}
               </p>
-              {hiddenNodes.length > 0 && (
-                <p className="text-[13px] text-muted" data-testid="deploy-hidden-nodes">
-                  {t("deployOptions.notSchedulableHidden", { names: hiddenNodes.map((n) => n.name).join(", ") })}
-                </p>
-              )}
             </div>
+          )}
+
+          {hiddenNodes.length > 0 && (
+            <p className="text-[13px] text-muted" data-testid="deploy-hidden-nodes">
+              {t("deployOptions.notSchedulableHidden", { names: hiddenNodes.map((n) => n.name).join(", ") })}
+            </p>
           )}
 
           <Button size="sm" icon={Eye} loading={planning} onClick={preview}>

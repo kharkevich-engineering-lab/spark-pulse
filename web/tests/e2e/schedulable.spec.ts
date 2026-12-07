@@ -57,6 +57,8 @@ test("a node switched off is not offered when deploying", async ({ page, request
     // Only the control node is left, so there is nothing to choose between.
     await expect(page.getByTestId("deploy-nodes")).toHaveCount(0);
     await expect(page.getByLabel(new RegExp(peer.name))).toHaveCount(0);
+    // The reason is said rather than the peer silently missing.
+    await expect(page.getByTestId("deploy-hidden-nodes")).toContainText(peer.name);
   } finally {
     await request.patch(`/api/nodes/${peer.id}`, { data: { schedulable: true } });
   }
