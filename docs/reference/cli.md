@@ -7,10 +7,13 @@ spark-pulse --help
 ## Running it
 
 ```bash
-spark-pulse start [--host 127.0.0.1] [--port 8100] [--workers 1] [--env-file FILE] [--dry-run]
+spark-pulse start [--host 127.0.0.1] [--port 8100] [--workers 1] [--env-file FILE] [--control-only] [--dry-run]
 ```
 
 Starts the web app. `--dry-run` prints the command it would run and exits.
+`--control-only` runs a control plane with no agent of its own — no GPU, Docker
+or NVIDIA stack needed on this machine, every GPU node an agent-only peer. It is
+the same as `SPARK_PULSE_CONTROL_AGENT=off`.
 
 `--host` defaults to loopback. With `auth_enabled` off (the default) the API
 answers unauthenticated callers, so a non-loopback bind exposes every mutating

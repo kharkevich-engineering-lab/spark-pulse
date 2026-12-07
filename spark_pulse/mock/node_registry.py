@@ -96,6 +96,16 @@ def _fleet(name: str) -> list[NodeRecord]:
 
 
 def _seed() -> list[NodeRecord]:
+    """The seeded registry; with ``control_plane.agent: off`` no control row."""
+    from spark_pulse.config import config
+
+    nodes = _seed_all()
+    if config.control_agent_enabled:
+        return nodes
+    return [n for n in nodes if not n.is_control_plane]
+
+
+def _seed_all() -> list[NodeRecord]:
     from spark_pulse.mock import profiles
 
     fleet = profiles.fleet_name()

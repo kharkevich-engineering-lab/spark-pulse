@@ -26,6 +26,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from spark_pulse import tools
+from spark_pulse.config import config
 from spark_pulse.engines import (
     Engine,
     EngineError,
@@ -543,27 +544,33 @@ def _apply_schedulable(
                 '(PATCH /api/nodes/{id} with {"schedulable": true}, or the '
                 "update_node tool) or name another node"
             )
-    if node_list or control is None or control.schedulable:
+    # Without an agent of its own (control-only) this machine runs nothing,
+    # whether or not a stale control row is still in the registry.
+    runs_here = config.control_agent_enabled and (
+        control is None or control.schedulable
+    )
+    if node_list or runs_here:
         return node_list
+    what = (
+        f"the control node '{control.label}' is not schedulable"
+        if control is not None
+        else "this control plane runs no agent of its own"
+    )
     needed = recipe_fit.nodes_needed(recipe)
     candidates = [n for n in schedulable if n.address]
     if not candidates:
         raise NativeRuntimeError(
-            f"no schedulable node: the control node '{control.label}' is not "
-            "schedulable and no other node is registered and schedulable"
+            f"no schedulable node: {what} and no other node is registered "
+            "and schedulable"
         )
     if len(candidates) < needed:
         raise NativeRuntimeError(
-            f"the control node '{control.label}' is not schedulable and "
-            f"{len(candidates)} schedulable node(s) are registered; this run "
-            f"needs {needed}. Name {needed} nodes to run on"
+            f"{what} and {len(candidates)} schedulable node(s) are registered; "
+            f"this run needs {needed}. Name {needed} nodes to run on"
         )
     chosen = node_choice.default_nodes(candidates, needed)
     names = ", ".join(n.label for n in chosen)
-    warnings.append(
-        f"the control node is not schedulable; running on {names} "
-        "(lowest id). Name nodes to choose."
-    )
+    warnings.append(f"{what}; running on {names} (lowest id). Name nodes to choose.")
     return [n.address for n in chosen]
 
 

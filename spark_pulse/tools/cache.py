@@ -34,6 +34,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 from spark_pulse import tools
+from spark_pulse.config import config
 
 logger = logging.getLogger(__name__)
 
@@ -196,6 +197,9 @@ def get_cache_status(services: Any | None = None) -> dict[str, Any]:
     answers in — a page that reads one has read the other.
     """
     records = _registry_nodes()
+    if not records and not config.control_agent_enabled:
+        # Control-only: this machine is not a node, so nothing is asked of it.
+        return {"nodes": []}
     if not records:
         # No registry at all: this process still runs on a machine, and that
         # machine still has caches worth measuring.
@@ -211,6 +215,19 @@ def get_cache_status(services: Any | None = None) -> dict[str, Any]:
         return {"nodes": [block]}
 
     def _one(record: Any) -> dict[str, Any]:
+        if getattr(record, "is_control_plane", False) and (
+            not config.control_agent_enabled
+        ):
+            # A control row left by an earlier run: shown, not asked.
+            return _labelled(
+                record,
+                {
+                    "reachable": False,
+                    "reason": "this control plane runs no agent of its own (control-only)",
+                    "total_bytes": 0,
+                    "dirs": [],
+                },
+            )
         return _labelled(record, for_node(_node_for(record), services))
 
     with ThreadPoolExecutor(

@@ -252,7 +252,9 @@ def fleet(with_memory: bool = False) -> list[FleetNode] | None:
                 ),
             )
         )
-    if not any(n.is_control_plane for n in registered):
+    from spark_pulse.config import config
+
+    if config.control_agent_enabled and not any(n.is_control_plane for n in registered):
         # The machine this runs on is always one node, whether or not the
         # registry has caught up with saying so (settings counts it the same).
         out.append(FleetNode("control", "this machine", ""))
@@ -275,6 +277,10 @@ def platforms_of(addresses: list[str]) -> list[FleetNode]:
     except Exception:  # noqa: BLE001
         return []
     if not addresses:
+        from spark_pulse.config import config
+
+        if not config.control_agent_enabled:
+            return nodes  # nothing runs on this machine
         control = next((n for n in records if n.is_control_plane), None)
         if control is None:
             return [n for n in nodes if n.id == "control"]

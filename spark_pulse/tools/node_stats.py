@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from spark_pulse import tools
+from spark_pulse.config import config
 from spark_pulse.tools import memory_shape
 from spark_pulse.tools.labels import DEPLOYMENT_LABEL
 
@@ -378,6 +379,9 @@ def collect(services: Any | None = None) -> dict[str, Any]:
     twice invites a page to read the wrong half and call it the cluster.
     """
     records = _registry_nodes()
+    if not records and not config.control_agent_enabled:
+        # Control-only: this machine is not a node, so nothing is asked of it.
+        return {"nodes": []}
     if not records:
         # No registry at all: this process still runs on a machine, and that
         # machine still has a GPU worth reporting.
@@ -387,7 +391,15 @@ def collect(services: Any | None = None) -> dict[str, Any]:
         return {"nodes": [control]}
 
     def _one(record: Any) -> dict[str, Any]:
-        block = for_node(_node_for(record), services)
+        if getattr(record, "is_control_plane", False) and (
+            not config.control_agent_enabled
+        ):
+            # A control row left by an earlier run: shown, not asked.
+            block = _empty_block(
+                error="this control plane runs no agent of its own (control-only)"
+            )
+        else:
+            block = for_node(_node_for(record), services)
         block.update(
             {
                 "id": getattr(record, "id", ""),

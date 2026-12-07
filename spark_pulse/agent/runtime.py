@@ -235,7 +235,7 @@ async def start_runtime(
     if install:
         set_current(runtime)
     if not local_agent:
-        logger.info("not starting an agent for this machine (simulation)")
+        logger.info("not starting an agent for this machine")
         return runtime
     try:
         runtime.local = await start_local_agent(

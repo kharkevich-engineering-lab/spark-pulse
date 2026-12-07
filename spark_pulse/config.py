@@ -195,6 +195,32 @@ class _Config:
         return bool(self._data.get("agent_auto_update", True))
 
     @property
+    def control_agent(self) -> str:
+        """``auto`` or ``off``: whether this process runs an agent for its own machine.
+
+        ``auto`` (the default) starts one and registers a control node, as it
+        always has. ``off`` is a control-only deployment: the listeners come
+        up, no local agent runs and no control row is created, so the machine
+        needs no GPU, Docker or NVIDIA stack and every node is an agent-only
+        peer. Env ``SPARK_PULSE_CONTROL_AGENT`` overrides settings.json
+        (``control_plane.agent``); anything but ``off`` reads as ``auto``.
+        Reported by ``/api/settings``, never editable there.
+        """
+        import os
+
+        raw = os.environ.get("SPARK_PULSE_CONTROL_AGENT")
+        if raw is None:
+            raw = (self._data.get("control_plane") or {}).get("agent", "auto")
+        return (
+            "off" if str(raw).strip().lower() in ("off", "false", "no", "0") else "auto"
+        )
+
+    @property
+    def control_agent_enabled(self) -> bool:
+        """Whether this machine runs an agent of its own (``control_agent`` is not ``off``)."""
+        return self.control_agent != "off"
+
+    @property
     def cluster_enabled(self) -> bool:
         """Force cluster-only recipes on, below two nodes.
 

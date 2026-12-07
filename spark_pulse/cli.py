@@ -46,11 +46,21 @@ def main():
     type=click.Path(),
     help="Environment file path",
 )
+@click.option(
+    "--control-only",
+    is_flag=True,
+    help=(
+        "Run without an agent for this machine (no GPU or Docker needed): "
+        "same as SPARK_PULSE_CONTROL_AGENT=off"
+    ),
+)
 @click.option("--dry-run", is_flag=True, help="Show command without executing")
-def start(host, port, workers, env_file, dry_run):
+def start(host, port, workers, env_file, control_only, dry_run):
     """Start the Spark Manager web server."""
     if env_file:
         load_env(env_file)
+    if control_only:
+        os.environ["SPARK_PULSE_CONTROL_AGENT"] = "off"
 
     # Tell the app factory which address uvicorn will bind: it cannot see
     # uvicorn's --host itself. `create_app` refuses a non-loopback bind while

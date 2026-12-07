@@ -576,13 +576,19 @@ def schedulable_of(records: Iterable[NodeRecord]) -> list[NodeRecord]:
 
     A node is schedulable unless it is marked not so or is ``dead``; the
     control row counts unless ``schedulable`` is false, its state not consulted,
-    because this process is running on it. Callers that already hold a listing
-    derive from it rather than reading the registry a second time.
+    because this process is running on it. With ``control_plane.agent: off`` the
+    control row (a stale one from an earlier run) is never schedulable: nothing
+    runs on this machine. Callers that already hold a listing derive from it
+    rather than reading the registry a second time.
     """
+    from spark_pulse.config import config
+
+    runs_here = config.control_agent_enabled
     return [
         n
         for n in records
-        if n.schedulable and (n.is_control_plane or n.state != "dead")
+        if n.schedulable
+        and (n.state != "dead" if not n.is_control_plane else runs_here)
     ]
 
 

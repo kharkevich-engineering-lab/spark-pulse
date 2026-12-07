@@ -166,20 +166,31 @@ async def lifespan(app: FastAPI):
     # knows which control plane it found. Both steps are best effort: a control
     # plane that cannot announce itself still runs, and its peers can still be
     # added by address.
-    try:
-        this_node = tools.node_registry.register_self()
-        print(f"Control node registered: {this_node.label} ({this_node.id[:8]})")
-        announced = tools.discovery.announce_self(
-            this_node.id, config.webui_port, get_version()
+    #
+    # A control-only deployment (`control_plane.agent: off`) has no node of its
+    # own to register or announce: it runs no agent and holds no GPU. A control
+    # row from an earlier `auto` run stays where it is, shown as not connected.
+    this_node = None
+    if not config.control_agent_enabled:
+        print(
+            "Control-only: no agent runs on this machine and no control node "
+            "is registered"
         )
-        if announced:
-            print(
-                "Announced _spark-pulse._tcp on "
-                f"{', '.join(tools.discovery.real_interface_names()) or 'no interface'}"
+    else:
+        try:
+            this_node = tools.node_registry.register_self()
+            print(f"Control node registered: {this_node.label} ({this_node.id[:8]})")
+            announced = tools.discovery.announce_self(
+                this_node.id, config.webui_port, get_version()
             )
-    except Exception as e:
-        this_node = None
-        print(f"Warning: could not register this node: {e}")
+            if announced:
+                print(
+                    "Announced _spark-pulse._tcp on "
+                    f"{', '.join(tools.discovery.real_interface_names()) or 'no interface'}"
+                )
+        except Exception as e:
+            this_node = None
+            print(f"Warning: could not register this node: {e}")
 
     # Bring up the agent transport, and with it this machine's own agent.
     #
@@ -213,7 +224,7 @@ async def lifespan(app: FastAPI):
             # for, and never asked anything. Skipped rather than tolerated:
             # every test that builds an app was paying the full connect
             # timeout for a process nothing would use.
-            local_agent=not is_simulation(),
+            local_agent=not is_simulation() and config.control_agent_enabled,
         )
         control_id = app.state.control_plane.control_node_id
         print(
