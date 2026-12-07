@@ -431,6 +431,15 @@ _PERMANENT = (SchemaTooNew, SchemaVersionInvalid, MigrationsInvalid)
 _refusal: tuple[str, BaseException] | None = None
 
 
+def _fresh_copy(exc: BaseException) -> BaseException:
+    """A new instance of a cached refusal, so tracebacks do not pile up on one."""
+    if isinstance(exc, SchemaTooNew):
+        return SchemaTooNew(exc.stored, exc.required)
+    if isinstance(exc, SchemaVersionInvalid):
+        return SchemaVersionInvalid(exc.value)
+    return type(exc)(*exc.args)
+
+
 def _refuse_reentry() -> None:
     if getattr(_state, "migrating", False):
         raise MigrationReentered(
@@ -456,10 +465,17 @@ def _stored_version(conn: Connection) -> int | None:
     row = conn.execute(select(Meta.value).where(Meta.key == _VERSION_KEY)).first()
     if row is None:
         return None
+    return _parse_version(row[0])
+
+
+def _parse_version(raw: object) -> int:
     try:
-        return int(row[0])
+        value = int(raw)  # type: ignore[call-overload]
     except (TypeError, ValueError):
-        raise SchemaVersionInvalid(str(row[0])) from None
+        raise SchemaVersionInvalid(str(raw)) from None
+    if value < 1:
+        raise SchemaVersionInvalid(str(raw))
+    return value
 
 
 def _peek_version(engine: Engine) -> int | None:
@@ -517,14 +533,31 @@ def _startup_lock(engine: Engine) -> Iterator[None]:
     if not path or path == ":memory:":
         yield
         return
-    import fcntl
-
-    fd = os.open(path + ".startup.lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
+        import fcntl
+    except ImportError:  # pragma: no cover — not POSIX
+        fcntl = None  # type: ignore[assignment]
+    lock_path = path + ".startup.lock"
+    fd = None
+    try:
+        if fcntl is None:
+            raise OSError("no flock on this platform")
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError as exc:
+        # A read-only directory, ENOLCK on a network filesystem: slower to
+        # reason about, not a reason to refuse to start.
+        logger.warning(
+            "could not take the startup lock %s (%s); continuing without "
+            "serialising against other processes",
+            lock_path,
+            exc,
+        )
+    try:
         yield
     finally:
-        os.close(fd)  # closing the descriptor drops the lock
+        if fd is not None:
+            os.close(fd)  # closing the descriptor drops the lock
 
 
 @contextmanager
@@ -641,24 +674,66 @@ def migrate() -> int:
     """Apply every migration above the stored version, in order, once each.
 
     Idempotent. Returns the version the database ends at; a database with no
-    version row is baseline 1. Single-replica mode runs this when the engine is
-    built; in HA the lease holder calls it.
+    version row is baseline 1. Single-replica mode runs this when the engine
+    is built; in HA the lease holder calls it. ``_lock`` is held throughout, as
+    it is at startup, so ``configure()`` cannot dispose the engine mid-step; a
+    step that calls back into :func:`engine` is refused before it waits.
     """
     eng = engine()
-    with _startup_lock(eng):
-        return _run_steps(eng)
+    with _lock:
+        if _engine is not eng:  # reconfigured between the two lines
+            raise RuntimeError("the database was reconfigured during migrate()")
+        with _startup_lock(eng):
+            return _run_steps(eng)
+
+
+def _peek_sqlite_file(path: str) -> int | None:
+    """Read the version from a SQLite file strictly read-only; None if absent."""
+    import sqlite3
+    from urllib.parse import quote
+
+    if not os.path.exists(path):
+        return None
+    # A read-only connection to a WAL database creates ``-wal``/``-shm`` when
+    # there are none. With neither present every committed page is in the main
+    # file (no writer has the database open), so read it ``immutable`` and
+    # leave nothing behind; with them present, someone has it open and the
+    # ordinary read-only open creates nothing.
+    quiet = not any(os.path.exists(path + suffix) for suffix in ("-wal", "-shm"))
+    mode = "mode=ro&immutable=1" if quiet else "mode=ro"
+    raw = sqlite3.connect(f"file:{quote(path)}?{mode}", uri=True)
+    try:
+        has_meta = raw.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'"
+        ).fetchone()
+        if not has_meta:
+            return None
+        row = raw.execute(
+            "SELECT value FROM meta WHERE key=?", (_VERSION_KEY,)
+        ).fetchone()
+        return None if row is None else _parse_version(row[0])
+    finally:
+        raw.close()
 
 
 def schema_status() -> tuple[int | None, int]:
     """``(stored, required)``: the database's version (None if unstamped) and ours.
 
     Read-only: it never creates, stamps or migrates anything, and reports a
-    too-new database as it is rather than refusing. A corrupt version raises
-    :class:`SchemaVersionInvalid`.
+    too-new database as it is rather than refusing. A file-based SQLite
+    database that does not exist is left uncreated, and one that does is
+    opened ``mode=ro``. A corrupt version raises :class:`SchemaVersionInvalid`.
     """
-    if _engine is not None and _configured_url == database_url():
-        return _peek_version(_engine), SCHEMA_VERSION
-    probe = _create_engine(database_url())
+    with _lock:
+        live, live_url = _engine, _configured_url
+    url = database_url()
+    if live is not None and live_url == url:
+        return _peek_version(live), SCHEMA_VERSION
+    if _is_sqlite(url):
+        if _is_memory(url):
+            return None, SCHEMA_VERSION
+        return _peek_sqlite_file(make_url(url).database or ""), SCHEMA_VERSION
+    probe = _create_engine(url)
     try:
         return _peek_version(probe), SCHEMA_VERSION
     finally:
@@ -682,7 +757,7 @@ def engine() -> Engine:
     url = database_url()
     with _lock:
         if _refusal is not None and _refusal[0] == url:
-            raise _refusal[1]
+            raise _fresh_copy(_refusal[1]) from None
         if _engine is None or _configured_url != url:
             if _engine is not None:
                 _engine.dispose()

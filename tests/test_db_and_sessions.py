@@ -968,3 +968,59 @@ def test_a_permanent_refusal_is_cached_and_logged_once(tmp_path, monkeypatch, ca
     # a new URL is a new question
     db.configure(f"sqlite:///{tmp_path / 'other.db'}")
     assert db.engine() is not None
+
+
+def test_schema_status_creates_nothing_for_a_missing_file(tmp_path):
+    folder = tmp_path / "not" / "yet"
+    db.configure(f"sqlite:///{folder / 'x.db'}")
+    assert db.schema_status() == (None, db.SCHEMA_VERSION)
+    assert not (tmp_path / "not").exists()
+
+
+def test_schema_status_opens_an_existing_file_read_only(tmp_path):
+    _version(tmp_path)
+    db.configure(f"sqlite:///{tmp_path / 'v.db'}")  # closes the engine
+    before = sorted(p.name for p in tmp_path.iterdir())
+    assert db.schema_status() == (db.SCHEMA_VERSION, db.SCHEMA_VERSION)
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
+@pytest.mark.parametrize("bad", ["0", "-3"])
+def test_a_version_below_one_is_invalid_and_permanent(tmp_path, bad):
+    _version(tmp_path)
+    with db.session_scope() as s:
+        s.get(db.Meta, "schema_version").value = bad
+    db.configure(f"sqlite:///{tmp_path / 'v.db'}")
+    for _ in range(2):
+        with pytest.raises(db.SchemaVersionInvalid, match=bad):
+            db.engine()
+
+
+def test_a_cached_refusal_is_raised_as_a_fresh_instance(tmp_path):
+    _version(tmp_path)
+    with db.session_scope() as s:
+        s.get(db.Meta, "schema_version").value = "junk"
+    db.configure(f"sqlite:///{tmp_path / 'v.db'}")
+    errors = []
+    for _ in range(2):
+        with pytest.raises(db.SchemaVersionInvalid) as exc:
+            db.engine()
+        errors.append(exc.value)
+    assert errors[0] is not errors[1]
+    assert str(errors[0]) == str(errors[1])
+
+
+def test_a_lock_that_cannot_be_taken_warns_and_continues(tmp_path, monkeypatch, caplog):
+    import fcntl
+
+    _version(tmp_path)
+
+    def refuse(*_a, **_k):
+        raise OSError(37, "No locks available")
+
+    monkeypatch.setattr(fcntl, "flock", refuse)
+    ran = []
+    with db._startup_lock(db.engine()):
+        ran.append(1)
+    assert ran == [1]
+    assert ".startup.lock" in caplog.text
