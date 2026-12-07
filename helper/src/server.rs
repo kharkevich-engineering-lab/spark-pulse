@@ -474,7 +474,9 @@ impl Server {
         };
         let timeout = registered.timeout;
         let (tx, rx) = mpsc::channel();
-        let action = *action;
+        // Not a bare copy: a later action with a heap field must still compile.
+        #[allow(clippy::clone_on_copy)]
+        let action = action.clone();
         let env = self.env.clone();
         std::thread::spawn(move || {
             let _slot = slot; // held until the action ends, even past its timeout

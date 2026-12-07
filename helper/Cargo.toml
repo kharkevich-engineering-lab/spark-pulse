@@ -39,6 +39,9 @@ prost-build = "0.14"
 prost-reflect = "0.16"
 
 [dev-dependencies]
+# The helper's own `dev-overrides` feature, on for its tests only: the
+# binary-level tests point it at a scratch config through the environment.
+spark-pulse-helper = { path = ".", features = ["dev-overrides"] }
 tempfile = "3"
 
 [profile.release]

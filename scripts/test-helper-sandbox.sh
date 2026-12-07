@@ -90,8 +90,8 @@ for entry in "${ACTIONS[@]}"; do
   mapfile -t PROPERTIES < <("$PYTHON" -c '
 import sys
 from spark_pulse.agent.bootstrap import helper_unit_properties
-print("\n".join(helper_unit_properties(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4])))
-' "$unit" "$AGENT_HOME" "$AGENT_USER" "$AGENT_GROUP")
+print("\n".join(helper_unit_properties(sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4])))
+' "$unit" "$AGENT_HOME" "$AGENT_UID" "$AGENT_GROUP")
   args=()
   for property in "${PROPERTIES[@]}"; do args+=(-p "$property"); done
   if sudo systemd-run --wait --pipe --collect --quiet "${args[@]}" "$INSTALLED" dry-run "$name"; then
@@ -108,16 +108,19 @@ sudo rm -rf "${RUN_DIRS[@]}"
 
 echo "== both units start, and restarting one leaves the other answering"
 sudo mkdir -p /etc/spark-pulse
-printf 'agent_uid = %s\n' "$AGENT_UID" | sudo tee /etc/spark-pulse/helper.toml >/dev/null
-sudo chmod 0644 /etc/spark-pulse/helper.toml
-"$PYTHON" - "$AGENT_USER" "$AGENT_UID" "$AGENT_HOME" "$AGENT_GROUP" <<'PY'
+# The units and the helper's config come from the one uid.
+"$PYTHON" - "$AGENT_UID" "$AGENT_HOME" "$AGENT_GROUP" <<'PY'
 import subprocess, sys
-from spark_pulse.agent.bootstrap import render_helper_units
-user, uid, home, group = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
-for name, text in render_helper_units(user, uid, home, group=group).items():
-    subprocess.run(["sudo", "tee", f"/etc/systemd/system/{name}"], input=text.encode(),
+from spark_pulse.agent.bootstrap import render_helper_config, render_helper_units
+uid, home, group = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+files = {"/etc/spark-pulse/helper.toml": render_helper_config(uid)}
+for name, text in render_helper_units(uid, group, home).items():
+    files[f"/etc/systemd/system/{name}"] = text
+for path, text in files.items():
+    subprocess.run(["sudo", "tee", path], input=text.encode(),
                    stdout=subprocess.DEVNULL, check=True)
 PY
+sudo chmod 0644 /etc/spark-pulse/helper.toml
 sudo systemctl daemon-reload
 if ! sudo systemctl start "${SOCKET_UNITS[@]}"; then
   sudo systemctl status --no-pager "${SOCKET_UNITS[@]}" "${UNITS[@]}" || true

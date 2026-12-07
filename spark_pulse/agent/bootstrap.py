@@ -104,6 +104,7 @@ __all__ = [
     "helper_unit_properties",
     "reenroll_node",
     "remove_node_and_identity",
+    "render_helper_config",
     "render_helper_units",
     "render_sudoers",
     "render_unit",
@@ -531,17 +532,42 @@ HELPER_UNITS = {
 HELPER_BINARY = "/usr/local/lib/spark-pulse/spark-pulse-helper"
 
 
+class HelperUnitError(BootstrapError, ValueError):
+    """A value that cannot be written into a helper unit, named in the message."""
+
+
+def _unit_value(value: str, what: str) -> str:
+    """``value`` safe to interpolate into a helper unit: one line, no whitespace
+    (a second argument or path) and no ``%`` (a systemd specifier)."""
+    if "\x00" in value or "%" in value or any(c.isspace() for c in value):
+        raise HelperUnitError(
+            f"{what} may not contain whitespace, a newline, a null byte or '%': {value!r}"
+        )
+    return value
+
+
 def _helper_write_path(path: str, home: str) -> str:
     """A declared write path as the unit names it: ``~/`` is the agent user's home."""
     if path.startswith("~/"):
         return home.rstrip("/") + "/" + path[2:]
     if not path.startswith("/"):
-        raise BootstrapError(f"a helper write path must be absolute or ~/: {path!r}")
+        raise HelperUnitError(f"a helper write path must be absolute or ~/: {path!r}")
     return path
 
 
+def render_helper_config(uid: int) -> str:
+    """``/etc/spark-pulse/helper.toml``: the one uid the helper answers.
+
+    Rendered from the same ``uid`` :func:`render_helper_units` is given, so the
+    units and the file the helper reads cannot name different agents.
+    """
+    if not isinstance(uid, int) or isinstance(uid, bool) or uid < 0:
+        raise HelperUnitError(f"{uid!r} is not a uid")
+    return f"agent_uid = {uid}\n"
+
+
 def render_helper_units(
-    user: str, uid: int, home: str, *, group: str, binary: str = HELPER_BINARY
+    uid: int, group: str, home: str, *, binary: str = HELPER_BINARY
 ) -> dict[str, str]:
     """The helper's two services and their two sockets, keyed by unit name (#248).
 
@@ -563,23 +589,25 @@ def render_helper_units(
     union renders an empty ``CapabilityBoundingSet=``, which systemd reads as
     *no capabilities*, not as the default of all.
 
-    ``user`` and ``uid`` name the agent the helper serves (the helper reads its
-    own copy of the uid from ``/etc/spark-pulse/helper.toml``); ``home`` is
-    where a ``~/`` write path lands. Every interpolated value is checked for a
-    newline, since a unit file is line-oriented.
+    ``uid`` and ``group`` name the agent the helper serves (``group`` is its
+    primary group; :func:`render_helper_config` writes the same ``uid`` into the
+    file the helper reads); ``home`` is where a ``~/`` write path lands. Every
+    interpolated value is checked for a newline, whitespace and ``%``.
+
+    Both services carry ``ConditionPathExists=/etc/spark-pulse/helper.toml``
+    and ``RestartPreventExitStatus=2`` (the helper's exit for a configuration it
+    refuses, which a restart cannot fix). No ``StateDirectory=`` is granted
+    until an action declares a state path.
     """
     from spark_pulse.agent import helper_registry
 
-    if not _POSIX_USERNAME.fullmatch(user):
-        raise BootstrapError(f"{user!r} is not a username a helper unit can name")
+    render_helper_config(uid)  # validates the uid
     if not _POSIX_USERNAME.fullmatch(group):
-        raise BootstrapError(f"{group!r} is not a group a socket unit can name")
-    if not isinstance(uid, int) or isinstance(uid, bool) or uid < 0:
-        raise BootstrapError(f"{uid!r} is not a uid")
-    _single_line(home, "a home directory")
-    _single_line(binary, "a helper binary path")
+        raise HelperUnitError(f"{group!r} is not a group a socket unit can name")
+    _unit_value(home, "a home directory")
+    _unit_value(binary, "a helper binary path")
     if not home.startswith("/"):
-        raise BootstrapError(f"a home directory must be absolute: {home!r}")
+        raise HelperUnitError(f"a home directory must be absolute: {home!r}")
 
     units: dict[str, str] = {}
     for name, (unit, subcommand, runtime_dir) in HELPER_UNITS.items():
@@ -589,17 +617,21 @@ def render_helper_units(
             {_helper_write_path(p, home) for a in hosted for p in a.write_paths}
         )
         for path in write_paths:
-            _single_line(path, "a write path")
+            _unit_value(path, "a write path")
         socket = "helper.sock" if unit == "SERVE" else "actions.sock"
         lines = [
             "[Unit]",
-            f"Description=spark-pulse privileged helper ({subcommand}) for {user}",
+            f"Description=spark-pulse privileged helper ({subcommand}) for uid {uid}",
             "Documentation=https://github.com/kharkevich-engineering-lab/spark-pulse",
             "After=local-fs.target",
+            # Without the file the helper has no agent to answer; do not start.
+            "ConditionPathExists=/etc/spark-pulse/helper.toml",
             "",
             "[Service]",
             "Type=simple",
             f"ExecStart={binary} {subcommand}",
+            # Exit 2 is a configuration the helper refused; restarting cannot fix it.
+            "RestartPreventExitStatus=2",
             "User=root",
             # Only for files the helper itself creates (it creates none today);
             # the socket's mode, owner and group are the .socket unit's.
@@ -627,7 +659,6 @@ def render_helper_units(
         else:
             home_writes = any(p.startswith(home.rstrip("/") + "/") for p in write_paths)
             lines += [
-                "StateDirectory=spark-pulse",
                 # A write under the home needs it visible, read-only except
                 # for the named paths.
                 f"ProtectHome={'read-only' if home_writes else 'yes'}",
@@ -663,11 +694,17 @@ def render_helper_units(
 
 
 #: Directives that are about running a unit, not about sandboxing it.
-_NOT_SANDBOX = ("ExecStart=", "Restart=", "RestartSec=", "Type=")
+_NOT_SANDBOX = (
+    "ExecStart=",
+    "Restart=",
+    "RestartSec=",
+    "RestartPreventExitStatus=",
+    "Type=",
+)
 
 
 def helper_unit_properties(
-    unit_name: str, home: str, user: str = "spark", group: str = "spark"
+    unit_name: str, home: str, uid: int, group: str
 ) -> list[str]:
     """A unit's sandboxing as ``KEY=VALUE`` lines for ``systemd-run -p``.
 
@@ -675,7 +712,7 @@ def helper_unit_properties(
     ``dry-run`` under exactly these, so an action that needs more than its unit
     grants fails in CI instead of on a node.
     """
-    text = render_helper_units(user, 0, home, group=group)[unit_name]
+    text = render_helper_units(uid, group, home)[unit_name]
     in_service = False
     properties = []
     for line in text.splitlines():

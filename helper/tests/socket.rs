@@ -282,9 +282,10 @@ fn the_comparison_is_exact() {
 fn a_foreign_caller_is_closed_with_no_reply() {
     // The configured agent uid is not ours, so this process is a foreign caller.
     let s = start(Unit::Actions, me().wrapping_add(1));
-    assert!(call(&s.socket, &request(Action::Ping(Ping {})))
-        .map(|r| r.is_none())
-        .unwrap_or(true));
+    assert!(matches!(
+        call(&s.socket, &request(Action::Ping(Ping {}))),
+        Ok(None)
+    ));
 }
 
 #[test]
@@ -322,14 +323,17 @@ fn a_connection_from_a_forked_process_with_another_uid_is_closed() {
     let pid = unsafe { libc::fork() };
     if pid == 0 {
         unsafe { libc::setuid(65534) };
-        let silent = call(&s.socket, &request(Action::Ping(Ping {})))
-            .map(|r| r.is_none())
-            .unwrap_or(true);
-        unsafe { libc::_exit(if silent { 0 } else { 1 }) };
+        let closed = matches!(call(&s.socket, &request(Action::Ping(Ping {}))), Ok(None));
+        unsafe { libc::_exit(if closed { 0 } else { 1 }) };
     }
     let mut status = 0;
     unsafe { libc::waitpid(pid, &mut status, 0) };
-    assert_eq!(status, 0);
+    assert_eq!(status, 0, "the other uid was not closed without a reply");
+    // The same socket still answers the right uid.
+    assert!(matches!(
+        call(&s.socket, &request(Action::Ping(Ping {}))),
+        Ok(Some(_))
+    ));
 }
 
 #[test]

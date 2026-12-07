@@ -10,9 +10,11 @@
 // Every request message declares itself with the `action` option below. That
 // one declaration is the single source of the unit that hosts the action, the
 // Linux capabilities it needs, the paths it writes and whether it is
-// disruptive. Python (`render_helper_units`, `tools/helper.py`) reads it from
-// the generated descriptors and the helper's build.rs reads it from the same
-// file, so nothing is declared twice.
+// disruptive. Python reads it from the generated descriptors
+// (`spark_pulse/agent/helper_registry.py`; `render_helper_units` in
+// `spark_pulse/agent/bootstrap.py` renders both units from it, and
+// `tools/helper.py` will pick the unit for a request from it) and the helper's
+// build.rs reads it from the same file, so nothing is declared twice.
 syntax = "proto3";
 
 package sparkpulse.helper.v1;
@@ -144,7 +146,7 @@ message PollEvents {
   option (action) = {
     capability: "events.poll"
     unit: SERVE
-        disruptive: false
+    disruptive: false
   };
   uint64 after_cursor = 1;
   uint32 max = 2;

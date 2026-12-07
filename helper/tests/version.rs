@@ -44,9 +44,27 @@ fn the_baked_version_is_the_override_or_pyproject_never_the_crates_own() {
 }
 
 #[test]
-fn the_stub_subcommands_refuse_for_now() {
+fn the_gpu_sensor_stub_refuses_for_now() {
     for sub in ["serve", "actions", "gpu-sensor"] {
         let out = helper().arg(sub).output().unwrap();
         assert!(!out.status.success(), "{sub}");
+    }
+}
+
+#[test]
+fn serve_and_actions_exit_2_when_the_config_is_missing() {
+    // The test build has `dev-overrides`, so the environment can name the file.
+    for sub in ["serve", "actions"] {
+        let out = helper()
+            .arg(sub)
+            .env(
+                "SPARK_PULSE_HELPER_CONFIG",
+                "/nonexistent/spark-pulse/helper.toml",
+            )
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{sub}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("helper.toml"), "{sub}: {err}");
     }
 }

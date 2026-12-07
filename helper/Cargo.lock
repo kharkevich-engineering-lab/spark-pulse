@@ -378,6 +378,7 @@ dependencies = [
  "prost-build",
  "prost-reflect",
  "sha2",
+ "spark-pulse-helper",
  "tempfile",
 ]
 
