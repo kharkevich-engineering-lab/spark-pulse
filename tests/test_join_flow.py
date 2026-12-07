@@ -9,6 +9,7 @@ lived, shown once), and enrolling with one is not being admitted.
 from __future__ import annotations
 
 import asyncio
+import time
 
 import grpc
 import httpx
@@ -884,7 +885,7 @@ async def test_a_join_adopts_a_row_that_has_no_agent_yet(agent_server):
         name="by-hand", address="10.9.8.20", ssh_user="alex", state="unknown"
     )
     created = join.register_joined(agent_server.ledger, "n" * 32, "10.9.8.20")
-    assert created is True
+    assert created
     assert mock_registry.get_node(old.id) is None
     row = mock_registry.get_node("n" * 32)
     assert row.address == "10.9.8.20"
@@ -918,7 +919,7 @@ async def test_a_machine_back_after_a_reimage_takes_over_its_denied_row(agent_se
         old_id, ssh_user="alex", schedulable=False, fabric_mode="direct"
     )
     created = join.register_joined(agent_server.ledger, "r" * 32, "10.9.8.30")
-    assert created is True
+    assert created
     assert mock_registry.get_node(old_id) is None
     row = mock_registry.get_node("r" * 32)
     assert (row.ssh_user, row.schedulable, row.fabric_mode) == (
@@ -933,8 +934,8 @@ async def test_a_rolled_back_join_puts_the_old_row_back_as_it_was(agent_server):
         name="by-hand", address="10.9.8.31", ssh_user="alex", state="unknown"
     )
     before = [n for n in mock_registry.list_nodes() if n.address == "10.9.8.31"][0]
-    join.register_joined(agent_server.ledger, "q" * 32, "10.9.8.31")
-    join.forget_registered("q" * 32, True)
+    registration = join.register_joined(agent_server.ledger, "q" * 32, "10.9.8.31")
+    join.forget_registered("q" * 32, registration)
     assert mock_registry.get_node("q" * 32) is None
     assert mock_registry.get_node(before.id) == before
 
@@ -1004,3 +1005,69 @@ async def test_re_arming_the_hold_keeps_one_timer(agent_server):
     await agent_server.hold_enrollment(60)
     assert first.cancelled()
     assert agent_server._release_timer is not first
+
+
+async def test_an_accepted_row_whose_certificate_has_lapsed_is_taken_over(
+    agent_server,
+):
+    secret = agent_server.mint_token("old", join=True, preapproved=True)
+    old_id = agent_server.ledger.redeem_token(secret)
+    agent_server.ledger.record_issue(
+        old_id, public_key_fingerprint="f", not_after=time.time() - 3600, facts={}
+    )
+    mock_registry.register_joined(
+        node_id=old_id, name="old", address="10.9.8.40", state="unknown"
+    )
+    taken = join.register_joined(agent_server.ledger, "e" * 32, "10.9.8.40")
+    assert taken and taken.adopted.id == old_id
+    assert mock_registry.get_node(old_id) is None
+    # An accepted identity whose certificate is still good is not taken.
+    secret = agent_server.mint_token("live", join=True, preapproved=True)
+    live_id = agent_server.ledger.redeem_token(secret)
+    agent_server.ledger.record_issue(
+        live_id, public_key_fingerprint="g", not_after=time.time() + 3600, facts={}
+    )
+    mock_registry.register_joined(
+        node_id=live_id, name="live", address="10.9.8.41", state="unknown"
+    )
+    with pytest.raises(ValueError):
+        join.register_joined(agent_server.ledger, "d" * 32, "10.9.8.41")
+
+
+async def test_the_snapshot_travels_with_the_enrolment_not_a_global(agent_server):
+    assert not hasattr(join, "_ADOPTED")
+
+
+async def test_the_bundle_is_rebuilt_when_a_template_changes(monkeypatch, tmp_path):
+    from spark_pulse.agent import bootstrap
+    from spark_pulse.agent import bundle as agent_bundle
+
+    binary = tmp_path / "agent"
+    binary.write_bytes(b"x")
+    monkeypatch.setattr(agent_bundle, "agent_binary", lambda target="": binary)
+    first = join._bundle_stamp("t")
+    assert join._bundle_stamp("t") == first
+    monkeypatch.setattr(bootstrap, "render_unit_template", lambda: "changed")
+    assert join._bundle_stamp("t") != first
+
+
+async def test_the_bundle_is_rationed_per_address_and_sized(client, monkeypatch):
+    from types import SimpleNamespace
+
+    from spark_pulse.agent import bundle as agent_bundle
+    from spark_pulse.routers import agent_public
+
+    agent_public._recent.clear()
+    monkeypatch.setattr(agent_public, "BUNDLE_LIMIT", 2)
+    monkeypatch.setattr(
+        join, "bundle_for", lambda target: SimpleNamespace(data=b"x" * 100, digest="d")
+    )
+    target = sorted(agent_bundle.TARGETS.values())[0]
+    first = await client.get(f"/agent/bundle?platform={target}")
+    assert first.status_code == 200
+    assert first.headers["content-length"] == "100"
+    await client.get(f"/agent/bundle?platform={target}")
+    third = await client.get(f"/agent/bundle?platform={target}")
+    assert third.status_code == 429
+    assert int(third.headers["retry-after"]) >= 1
+    agent_public._recent.clear()

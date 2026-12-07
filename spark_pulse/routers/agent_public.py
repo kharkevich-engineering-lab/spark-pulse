@@ -11,7 +11,10 @@ its pin.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query, Response
+import threading
+import time
+
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from spark_pulse.agent import bundle as agent_bundle
 from spark_pulse.agent import join
@@ -21,6 +24,29 @@ router = APIRouter(prefix="/agent", tags=["agent"])
 #: The only paths under ``/agent/`` that answer without a session; the auth
 #: middleware reads this list, so adding a route here is an explicit act.
 PUBLIC_PATHS = frozenset({"/agent/install.sh", "/agent/bundle"})
+
+
+#: How often one address may fetch a bundle: it is a few megabytes built in
+#: memory, served to anybody who can reach this port, so it is rationed.
+BUNDLE_LIMIT = 6
+BUNDLE_WINDOW_SECONDS = 60.0
+_recent: dict[str, list[float]] = {}
+_recent_lock = threading.Lock()
+
+
+def _admit(client: str, *, now: float | None = None) -> float:
+    """0 when ``client`` may fetch a bundle now, else seconds until it may."""
+    now = time.monotonic() if now is None else now
+    with _recent_lock:
+        for key in [k for k, v in _recent.items() if not v or v[-1] < now - 60.0]:
+            _recent.pop(key, None)
+        stamps = [t for t in _recent.get(client, []) if t > now - BUNDLE_WINDOW_SECONDS]
+        if len(stamps) >= BUNDLE_LIMIT:
+            _recent[client] = stamps
+            return stamps[0] + BUNDLE_WINDOW_SECONDS - now
+        stamps.append(now)
+        _recent[client] = stamps
+        return 0.0
 
 
 @router.get("/install.sh")
@@ -38,8 +64,17 @@ def install_script() -> Response:
 
 
 @router.get("/bundle")
-def agent_bundle_for(platform: str = Query(..., description="a bundle target")):
+def agent_bundle_for(
+    request: Request, platform: str = Query(..., description="a bundle target")
+):
     """The packaged agent bundle for one target, with its SHA-256 in a header."""
+    wait = _admit(request.client.host if request.client else "unknown")
+    if wait:
+        raise HTTPException(
+            status_code=429,
+            detail="too many bundle downloads from this address; try again shortly",
+            headers={"Retry-After": str(int(wait) + 1)},
+        )
     targets = sorted(agent_bundle.TARGETS.values())
     if platform not in targets:
         raise HTTPException(
@@ -56,5 +91,9 @@ def agent_bundle_for(platform: str = Query(..., description="a bundle target")):
     return Response(
         content=built.data,
         media_type="application/gzip",
-        headers={"X-Bundle-Sha256": built.digest, "Cache-Control": "no-store"},
+        headers={
+            "X-Bundle-Sha256": built.digest,
+            "Cache-Control": "no-store",
+            "Content-Length": str(len(built.data)),
+        },
     )

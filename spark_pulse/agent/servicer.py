@@ -258,7 +258,7 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
             await context.abort(grpc.StatusCode.PERMISSION_DENIED, str(exc))
             raise AssertionError("unreachable")  # pragma: no cover
         grant = self.ledger.token_for(secret)
-        created = False
+        created: join.Registration | bool = False
         if grant is not None and grant.join:
             # The registry row of a join-enrolled node is made here, with the
             # address this connection came from; the id is the ledger's.
@@ -451,19 +451,6 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
             await context.abort(grpc.StatusCode.PERMISSION_DENIED, verdict.reason)
             return
 
-        if hello.probe:
-            # Only the standing was asked: accepted, and nothing attached,
-            # so a node that is connected stays connected.
-            yield pb.ControlMessage(
-                welcome=pb.Welcome(
-                    cluster_id=self.hub.cluster_id,
-                    epoch=self.hub.epoch,
-                    server_time_unix=int(time.time()),
-                    **_outbound_fields(),
-                )
-            )
-            return
-
         standby = await leader_info(self.leader_check, context)
         if standby is not None:
             # A standby parses no more than the Hello it must answer: the
@@ -474,6 +461,19 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
                     leader=standby.leader,
                     endpoints=list(standby.endpoints),
                     term=standby.term,
+                )
+            )
+            return
+
+        if hello.probe:
+            # Only the standing was asked: accepted, and nothing attached,
+            # so a node that is connected stays connected.
+            yield pb.ControlMessage(
+                welcome=pb.Welcome(
+                    cluster_id=self.hub.cluster_id,
+                    epoch=self.hub.epoch,
+                    server_time_unix=int(time.time()),
+                    **_outbound_fields(),
                 )
             )
             return

@@ -204,15 +204,27 @@ ENROLLED=0
 # --sudoers and --helper write under /etc through sudo: find out it works
 # before the token is spent, not after.
 if [ "$SUDOERS" -eq 1 ] || [ "$HELPER" -eq 1 ]; then
-    command -v sudo >/dev/null 2>&1 || die "--sudoers and --helper need sudo, which is not installed; drop the flag or install sudo (nothing was enrolled)"
-    if ! sudo -n true 2>/dev/null; then
-        if [ -t 0 ]; then
-            sudo -v || die "sudo did not accept your password; drop --sudoers/--helper or fix sudo (nothing was enrolled)"
+    SUDO_OK=1
+    if ! command -v sudo >/dev/null 2>&1; then
+        SUDO_OK=0
+        SUDO_WHY="sudo is not installed"
+    elif ! sudo -n true 2>/dev/null; then
+        if [ -t 0 ] && sudo -v; then
+            :
         else
-            die "--sudoers and --helper need passwordless sudo here (or a terminal to ask on); drop the flag or fix sudo (nothing was enrolled)"
+            SUDO_OK=0
+            SUDO_WHY="sudo needs a password and there is no terminal to ask on"
         fi
     fi
+    if [ "$SUDO_OK" -eq 0 ]; then
+        # The helper cannot be installed without root: stop before the token
+        # is spent. The doctor's sudoers rules are optional: carry on without.
+        [ "$HELPER" -eq 0 ] || die "--helper needs sudo ($SUDO_WHY); drop the flag or fix sudo (nothing was enrolled)"
+        say "warning: $SUDO_WHY; skipping the sudoers drop-ins (the doctor's repairs will not work until they are installed)"
+        SUDOERS=0
+    fi
 fi
+BACKUP=""
 if [ -f "$IDENTITY/identity.json" ] && [ -f "$IDENTITY/node.crt" ] && [ -f "$IDENTITY/node.key" ] && [ -f "$IDENTITY/ca.pem" ]; then
     HELD_PIN=$(sed -n 's/.*"trust_bundle_pin": *"\([^"]*\)".*/\1/p' "$IDENTITY/identity.json" | head -n 1)
     if [ -n "$HELD_PIN" ] && [ "$HELD_PIN" != "$PIN" ]; then
@@ -248,6 +260,11 @@ else
         --token-file "$WORK/token" \
         --pin "$PIN" \
         --dir "$IDENTITY"); then
+        if [ -n "$BACKUP" ]; then
+            # Nothing is lost on a refusal: the identity moved aside goes back.
+            rm -rf "$IDENTITY"
+            mv "$BACKUP" "$IDENTITY" && say "restored the previous identity from $BACKUP"
+        fi
         die "the agent could not enrol (its error is above); nothing was started"
     fi
 fi

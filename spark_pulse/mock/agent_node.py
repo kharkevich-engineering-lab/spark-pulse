@@ -223,8 +223,11 @@ class AgentStub:
         claim_node_id: str | None = None,
         present_certificate: bool = True,
         known_epoch: int = 0,
+        probe: bool = False,
     ):
         self.identity = identity
+        #: A read-only question (``--check-identity``), not a session.
+        self.probe = probe
         #: One address or a comma-separated list, as ``--control`` takes. The
         #: list is what the Rust agent keeps in its identity: ``connect`` tries
         #: the last good one first, then a hinted leader, then list order, and
@@ -331,6 +334,7 @@ class AgentStub:
                     agent_version=__version__,
                     facts=facts(),
                     known_epoch=self.epoch,
+                    probe=self.probe,
                 )
             )
         )

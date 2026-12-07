@@ -46,6 +46,7 @@ TOKEN = join.format_token(PIN, SECRET)
 FAKE_AGENT = """#!/bin/sh
 if [ "$1" = "--help" ]; then exit 0; fi
 if [ "$1" = "--check-identity" ]; then echo "${CHECK_STANDING:-accepted}"; exit 0; fi
+if [ -n "${ENROL_FAIL:-}" ]; then echo "enrolment refused" >&2; exit 1; fi
 : "${AGENT_RECORD:?}"
 printf '%s\\n' "$@" > "$AGENT_RECORD/args"
 DIR=
@@ -634,8 +635,8 @@ def test_a_joined_install_is_laid_out_for_the_agents_own_helper_staging(
     assert recorded["helper_protocol"] > 0
 
 
-@pytest.mark.parametrize("flag", ["--sudoers", "--helper"])
-def test_sudo_is_checked_before_the_token_is_spent(sandbox, target, flag):
+def test_helper_needs_sudo_and_stops_before_the_token_is_spent(sandbox, target):
+    flag = "--helper"
     shims = sandbox["tmp"] / "shims"
     sudo = shims / "sudo"
     sudo.write_text("#!/bin/sh\nexit 1\n")
@@ -677,3 +678,36 @@ def test_a_home_the_account_does_not_own_is_refused_before_anything_is_spent(
     assert result.returncode != 0
     assert "is not" in result.stderr and "home" in result.stderr
     assert not (sandbox["record"] / "args").exists()
+
+
+def test_sudoers_without_usable_sudo_warns_and_carries_on(sandbox, target):
+    sudo = sandbox["tmp"] / "shims" / "sudo"
+    sudo.write_text("#!/bin/sh\nexit 1\n")
+    sudo.chmod(0o755)
+    server = serve(sandbox, target)
+    try:
+        result = run(
+            command_for(server, sandbox["bundle"], target) + " --sudoers", sandbox
+        )
+    finally:
+        server.close()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "skipping the sudoers drop-ins" in result.stdout + result.stderr
+    assert (sandbox["record"] / "args").exists(), "the node still enrols"
+
+
+@pytest.mark.parametrize("standing", ["denied", "unknown", "expired", "none"])
+def test_a_refused_enrolment_gives_the_old_identity_back(sandbox, target, standing):
+    server = serve(sandbox, target)
+    try:
+        command = command_for(server, sandbox["bundle"], target)
+        assert run(command, sandbox).returncode == 0
+        identity = next(sandbox["home"].rglob("identity.json")).parent
+        (identity / "identity.json").write_text("the old identity")
+        env = {**sandbox["env"], "CHECK_STANDING": standing, "ENROL_FAIL": "1"}
+        second = run(command, {**sandbox, "env": env})
+    finally:
+        server.close()
+    assert second.returncode != 0
+    assert (identity / "identity.json").read_text() == "the old identity"
+    assert not list(sandbox["home"].rglob("*.bak")), "nothing is left moved aside"

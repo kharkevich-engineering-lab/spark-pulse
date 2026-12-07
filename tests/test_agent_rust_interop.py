@@ -1750,3 +1750,91 @@ async def test_asking_the_standing_leaves_a_live_session_alone(
         assert agent_server.hub.get(node_id) is held
     finally:
         await agent.stop()
+
+
+async def _enrolled_identity(rust_agent, agent_server, tmp_path):
+    from spark_pulse.agent import join
+
+    secret = agent_server.mint_token("lab", join=True)
+    token = join.format_token(agent_server.trust_bundle_pin, secret)
+    result = await enroll_with_rust(rust_agent, agent_server, tmp_path, token=token)
+    assert result.returncode == 0, result.stderr
+    node_id = result.stdout.strip()
+    agent_server.ledger.admit(node_id)
+    return node_id, tmp_path / "identity"
+
+
+async def _standing(rust_agent, agent_server, directory) -> str:
+    probe = await run_agent(
+        rust_agent,
+        "--check-identity",
+        "--control",
+        agent_server.session_target(),
+        "--dir",
+        str(directory),
+    )
+    assert probe.returncode == 0, probe.stderr
+    return probe.stdout.strip()
+
+
+async def test_a_certificate_past_its_end_date_is_expired_without_asking(
+    rust_agent, agent_server, tmp_path
+):
+    import json
+
+    _node_id, directory = await _enrolled_identity(rust_agent, agent_server, tmp_path)
+    meta = directory / "identity.json"
+    data = json.loads(meta.read_text())
+    data["not_after"] = 1.0
+    meta.write_text(json.dumps(data))
+    assert await _standing(rust_agent, agent_server, directory) == "expired"
+
+
+async def test_a_listener_refusing_an_expired_client_certificate_gives_expired(
+    rust_agent, agent_server, tmp_path
+):
+    """The real thing: the node's certificate really is past its end date, the
+    identity file still claims it is good, and the control plane's TLS layer
+    refuses the handshake."""
+    import datetime as dt
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.x509.oid import ExtendedKeyUsageOID
+
+    from spark_pulse.agent import identity as ident
+
+    node_id, directory = await _enrolled_identity(rust_agent, agent_server, tmp_path)
+    key = serialization.load_pem_private_key(
+        (directory / "node.key").read_bytes(), None
+    )
+    csr = (
+        x509.CertificateSigningRequestBuilder()
+        .subject_name(x509.Name([]))
+        .sign(key, hashes.SHA256())
+    )
+    now = dt.datetime.now(dt.timezone.utc)
+    ca = agent_server.ca
+    expired = (
+        x509.CertificateBuilder()
+        .subject_name(csr.subject)
+        .issuer_name(ca._cert.subject)
+        .public_key(csr.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(days=3))
+        .not_valid_after(now - dt.timedelta(days=1))
+        .add_extension(
+            x509.SubjectAlternativeName(
+                [x509.UniformResourceIdentifier(ident.node_spiffe_id(node_id))]
+            ),
+            critical=False,
+        )
+        .add_extension(
+            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False
+        )
+        .sign(ca._key, hashes.SHA256())
+    )
+    (directory / "node.crt").write_bytes(
+        expired.public_bytes(serialization.Encoding.PEM)
+    )
+    assert await _standing(rust_agent, agent_server, directory) == "expired"

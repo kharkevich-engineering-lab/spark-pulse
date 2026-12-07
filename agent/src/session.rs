@@ -168,7 +168,9 @@ impl Standing {
                 _ => Standing::Unreachable(status.to_string()),
             };
         }
-        Standing::of_failure(status.to_string())
+        // A TLS alert arrives as the *source* of the status (hyper, then
+        // rustls), not in its message: walk the whole chain.
+        Standing::of_failure(error_chain(status))
     }
 
     /// A transport failure: a certificate the TLS layer refused is `Expired`,
@@ -277,6 +279,25 @@ impl Agent {
     /// holds an identity is given a new join command). Dials each target in
     /// order; only a target that could not be asked moves on to the next.
     pub async fn standing(&self, targets: &[String]) -> Standing {
+        // The certificate's own end date, read locally: a TLS 1.3 alert for
+        // an expired client certificate comes after the handshake and is not
+        // always surfaced, and an identity that has lapsed cannot connect
+        // whatever the control plane thinks of it.
+        let (recorded, pem) = {
+            let held = lock(&self.identity);
+            (held.meta.not_after, held.certificate_pem.clone())
+        };
+        let own = crate::identity::certificate_not_after(&pem).ok();
+        let ended = [own.map(|t| t as f64), (recorded > 0.0).then_some(recorded)]
+            .into_iter()
+            .flatten()
+            .fold(f64::INFINITY, f64::min);
+        if ended.is_finite() && (now_unix() as f64) > ended {
+            return Standing::Expired(format!(
+                "this node's certificate expired at unix time {}",
+                ended as i64
+            ));
+        }
         let mut last = Standing::Unreachable("no control address was given".into());
         for target in targets {
             match self.standing_at(target).await {
@@ -733,6 +754,18 @@ async fn heartbeat_loop(
     }
 }
 
+/// An error and everything it was caused by, ``: ``-joined.
+fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
 fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -939,6 +972,16 @@ mod tests {
         ] {
             assert_eq!(Standing::of_status(&refusal(code)).word(), word, "{code:?}");
         }
+    }
+
+    #[test]
+    fn an_alert_in_the_sources_of_a_status_is_read_not_only_its_message() {
+        let alert = std::io::Error::other("received fatal alert: CertificateExpired");
+        let status = tonic::Status::from_error(Box::new(alert));
+        assert_eq!(Standing::of_status(&status).word(), "expired");
+        let other =
+            tonic::Status::from_error(Box::new(std::io::Error::other("connection refused")));
+        assert_eq!(Standing::of_status(&other).word(), "unreachable");
     }
 
     use super::*;

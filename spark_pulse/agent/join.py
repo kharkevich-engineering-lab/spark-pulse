@@ -21,6 +21,7 @@ import hashlib
 import ipaddress
 import logging
 import shlex
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -122,7 +123,27 @@ def awaiting_payload(entry: LedgerEntry) -> dict[str, Any]:
     }
 
 
-def register_joined(ledger: EnrollmentLedger, node_id: str, address: str) -> bool:
+class Registration:
+    """What :func:`register_joined` did, held by the enrolment in flight.
+
+    Truthy when this call made the row. ``adopted`` is the snapshot of the row
+    it took over, which a rollback puts back; it lives only as long as the
+    enrolment does and is dropped when the join becomes final.
+    """
+
+    __slots__ = ("created", "adopted")
+
+    def __init__(self, created: bool, adopted: Any = None):
+        self.created = created
+        self.adopted = adopted
+
+    def __bool__(self) -> bool:
+        return self.created
+
+
+def register_joined(
+    ledger: EnrollmentLedger, node_id: str, address: str
+) -> Registration:
     """Create the registry row for a node that just redeemed a join token.
 
     With the address its enrolment connection came from. A row that cannot be
@@ -154,7 +175,6 @@ def register_joined(ledger: EnrollmentLedger, node_id: str, address: str) -> boo
             state="awaiting_approval" if awaiting else "unknown",
         )
         if taken is not None:
-            _ADOPTED[node_id] = taken
             carried = {
                 key: getattr(taken, key)
                 for key in _CARRIED
@@ -164,9 +184,9 @@ def register_joined(ledger: EnrollmentLedger, node_id: str, address: str) -> boo
                 tools.node_registry.update_node(node_id, **carried)
     except Exception:
         if taken is not None:
-            forget_registered(node_id, True)
+            forget_registered(node_id, Registration(True, taken))
         raise
-    return True
+    return Registration(True, taken)
 
 
 #: What a joining machine keeps of the row it replaces: everything but its id
@@ -181,9 +201,6 @@ _CARRIED = (
     "schedulable",
     "machine_id",
 )
-
-#: ``{new node id: the row it took over}`` until the join is final.
-_ADOPTED: dict[str, Any] = {}
 
 
 def _is_loopback(address: str) -> bool:
@@ -207,6 +224,17 @@ def _simulated_address() -> str:
     return "127.0.0.1"
 
 
+def _lapsed(entry: LedgerEntry) -> bool:
+    """An accepted identity whose issued certificate has expired, by the
+    expiry the ledger recorded at issue: it cannot connect any more, and
+    taking its row over still needs an operator-minted token."""
+    return (
+        entry.state == "accepted"
+        and entry.cert_not_after > 0
+        and entry.cert_not_after < time.time()
+    )
+
+
 def _row_to_take_over(ledger: EnrollmentLedger, address: str):
     """The row already holding ``address`` when it may be taken over: not the
     control plane's, and no live identity behind it (none at all, or a denied
@@ -221,13 +249,13 @@ def _row_to_take_over(ledger: EnrollmentLedger, address: str):
         if getattr(row, "is_control_plane", False):
             return None
         held = ledger.get(row.id)
-        if held is not None and held.state != "denied":
+        if held is not None and held.state != "denied" and not _lapsed(held):
             return None
         return row
     return None
 
 
-def forget_registered(node_id: str, created: bool) -> None:
+def forget_registered(node_id: str, created: "bool | Registration") -> None:
     """Take back the registry row *this enrolment created*, whatever its state.
 
     ``created`` is what :func:`register_joined` returned: a pre-approved join's
@@ -243,7 +271,7 @@ def forget_registered(node_id: str, created: bool) -> None:
         tools.node_registry.remove_node(node_id)
     except Exception:  # noqa: BLE001 — a rollback never raises
         logger.exception("could not take back the registry row of %s", node_id)
-    taken = _ADOPTED.pop(node_id, None)
+    taken = getattr(created, "adopted", None)
     if taken is not None:
         try:
             tools.node_registry.restore_node(taken)
@@ -275,19 +303,53 @@ def bundle_targets() -> list[str]:
 
 
 @functools.lru_cache(maxsize=8)
-def _bundle(target: str, stamp: tuple[int, int]) -> agent_bundle.AgentBundle:
+def _bundle(target: str, stamp: tuple) -> agent_bundle.AgentBundle:
     return agent_bundle.build_bundle(target=target)
+
+
+def _stat_of(path: Path | None) -> tuple[int, int]:
+    if path is None or not path.is_file():
+        return (0, 0)
+    info = path.stat()
+    return (info.st_size, info.st_mtime_ns)
+
+
+def _bundle_stamp(target: str) -> tuple:
+    """Everything the bundle is built from: the agent binary, the helper and
+    its signatures, the version and the text of every template it carries."""
+    from spark_pulse.version import __version__
+    from spark_pulse.agent.bootstrap import (
+        render_helper_templates,
+        render_sudoers_templates,
+        render_unit_template,
+    )
+
+    helper = agent_bundle.helper_binary(target)
+    templates = hashlib.sha256()
+    templates.update(render_unit_template().encode())
+    for table in (render_helper_templates(), render_sudoers_templates()):
+        for name in sorted(table):
+            templates.update(name.encode())
+            templates.update(table[name].encode())
+    return (
+        _stat_of(agent_bundle.agent_binary(target)),
+        _stat_of(helper),
+        _stat_of(Path(f"{helper}.sig") if helper else None),
+        _stat_of(Path(f"{helper}.cert") if helper else None),
+        __version__,
+        templates.hexdigest(),
+    )
 
 
 def bundle_for(target: str) -> agent_bundle.AgentBundle:
     """The bundle for ``target``, built once per binary on disk.
 
-    Keyed on the binary's size and mtime, so a replaced binary is a new bundle.
+    Keyed on what it is built from (:func:`_bundle_stamp`: the agent and the
+    helper with their signatures, the version and the templates' text), so a
+    replaced file or an edited template is a new bundle.
     Raises :class:`~spark_pulse.agent.bundle.MissingAgentBinary`.
     """
-    binary = agent_bundle.agent_binary(target)
-    info = binary.stat()
-    return _bundle(target, (info.st_size, info.st_mtime_ns))
+    return _bundle(target, _bundle_stamp(target))
 
 
 def bundle_hashes() -> dict[str, str]:
