@@ -84,7 +84,6 @@ image_registry:
 |---|---|---|
 | `mcp_enabled` | `true` | Mounts the MCP JSON-RPC endpoint. |
 | `mcp_path` | `/mcp` | Where it is mounted. |
-| `mcp_api_token` | *(empty)* | Optional token protecting MCP requests. |
 | `auth_enabled` | `false` | Turns on OIDC login and session cookies. |
 | `oidc_provider_url`, `oidc_client_id` | *(empty)* | Your provider. |
 | `oidc_client_secret` | *(empty)* | Stored in `secrets.json`, never returned by the API. |
@@ -103,7 +102,7 @@ image_registry:
 
 ## What the API will and will not change
 
-`PUT /api/settings` writes into `settings.json`, and that file is where `auth_enabled`, `oidc_client_secret` and `mcp_api_token` are read from — so the editable set is an **allowlist**, not a filter. Without one, `{"auth_enabled": false}` would be the way past every other check.
+`PUT /api/settings` writes into `settings.json`, and that file is where `auth_enabled` and `oidc_client_secret` are read from — so the editable set is an **allowlist**, not a filter. Without one, `{"auth_enabled": false}` would be the way past every other check.
 
 Three kinds, kept apart:
 

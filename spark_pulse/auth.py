@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from spark_pulse import sessions
+from spark_pulse import mcp_auth, oauth, sessions
 from spark_pulse.config import config
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -43,6 +43,10 @@ _STATE_TTL_SECONDS = 600
 #: a login the other did not come from.
 _pending_states: dict[str, tuple[float, str]] = {}
 
+#: Where a login returns to, by state: the OAuth consent page sends the
+#: operator to sign in and expects them back. Only a path on this server.
+_return_to: dict[str, str] = {}
+
 #: How long a discovery document is reused before it is fetched again. The
 #: provider's endpoints change about as often as the provider does, and
 #: fetching them on every login turns each one into two round trips.
@@ -57,6 +61,27 @@ def _sweep_states(now: float | None = None) -> None:
     for state, (minted, _nonce) in list(_pending_states.items()):
         if now - minted > _STATE_TTL_SECONDS:
             _pending_states.pop(state, None)
+    for state in list(_return_to):
+        if state not in _pending_states:
+            _return_to.pop(state, None)
+
+
+def safe_return_path(value: str | None) -> str:
+    """``value`` if it is a path on this server, else ``/``.
+
+    ``//evil.example`` and ``/\\evil.example`` are paths a browser reads as
+    another host, so anything but one leading slash is refused — a login that
+    returns wherever it is told is an open redirect.
+    """
+    if (
+        not value
+        or not value.startswith("/")
+        or value.startswith("//")
+        or value.startswith("/\\")
+        or any(ch in value for ch in "\r\n")
+    ):
+        return "/"
+    return value
 
 
 def _issue_state() -> tuple[str, str]:
@@ -268,7 +293,7 @@ class CsrfMiddleware(BaseHTTPMiddleware):
         if request.method in _SAFE_METHODS:
             return await call_next(request)
         origin = request.headers.get("origin")
-        if not origin:
+        if not origin or oauth.csrf_exempt(request.url.path):
             return await call_next(request)
         if _same_origin(request, origin) or origin.rstrip("/") in set(
             config.cors_allowed_origins
@@ -306,21 +331,56 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # state; this is the belt-and-suspenders so an incomplete config can
         # never silently disable the wall it is standing behind.
 
-        # Allow public paths
+        # Allow public paths. OAuth discovery and the authorization server's
+        # own endpoints authenticate (or sign the operator in) themselves.
         path = request.url.path
         if (
             path in self.PUBLIC_PATHS
             or path.startswith("/auth/")
             or path.startswith("/assets/")
             or path.startswith("/static/")
+            or oauth.public_path(path)
         ):
             return await call_next(request)
+
+        # A tool call's request against this app's own API, minted per
+        # process (see `mcp_auth`): the caller was authenticated at /mcp.
+        if mcp_auth.is_internal(request.headers):
+            request.state.user = mcp_auth.internal_principal(request.headers)
+            return await call_next(request)
+
+        # The MCP endpoint takes one credential: an OAuth access token this
+        # server issued for it. Not the session cookie (the UI reads the
+        # catalogue from /api/mcp/tools) and nothing static. The token opens
+        # /mcp only, never /api/*.
+        # A browser opening /mcp (a bookmark, the old page's address) is not
+        # an MCP client: it takes the normal sign-in path to the SPA, which
+        # sends it on to Settings → MCP.
+        browser_visit = request.method == "GET" and "text/html" in request.headers.get(
+            "accept", ""
+        )
+        if path == mcp_auth.mcp_path() and not browser_visit:
+            principal = await run_in_threadpool(oauth.bearer_principal, request)
+            if principal is not None:
+                request.state.user = principal
+                return await call_next(request)
+            presented = request.headers.get("authorization", "")
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Not authenticated"},
+                headers={
+                    "WWW-Authenticate": oauth.challenge(
+                        request, "invalid_token" if presented else None
+                    )
+                },
+            )
 
         # Require session cookie
         token = request.cookies.get("token")
         if not token:
             return JSONResponse(
-                status_code=401, content={"detail": "Not authenticated"}
+                status_code=401,
+                content={"detail": "Not authenticated"},
             )
 
         # The store drops an expired row as it reads it, so "expired" and
@@ -354,6 +414,9 @@ async def login(request: Request):
         )
 
     state, nonce = _issue_state()
+    target = safe_return_path(request.query_params.get("next"))
+    if target != "/":
+        _return_to[state] = target
     redirect_uri = callback_url(request)
 
     params = {
@@ -383,6 +446,7 @@ async def callback(request: Request, code: str, state: str):
     # login CSRF: an attacker completes the flow in the victim's browser and
     # the victim ends up working inside the attacker's account.
     nonce = _consume_state(state)
+    return_to = _return_to.pop(state, "/")
     if nonce is None:
         raise HTTPException(
             status_code=400, detail="Invalid or expired authentication state"
@@ -464,7 +528,7 @@ async def callback(request: Request, code: str, state: str):
             )
 
             # Set session cookie and redirect to home
-            response = RedirectResponse(url="/", status_code=302)
+            response = RedirectResponse(url=return_to, status_code=302)
             response.set_cookie(
                 key="token",
                 value=token_key,

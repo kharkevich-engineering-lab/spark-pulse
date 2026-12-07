@@ -40,10 +40,14 @@ vi.mock("@/lib/api", () => ({
   fetchOciAutoUpdateSettings: vi.fn(),
   updateOciAutoUpdateSettings: vi.fn(),
   runOciAutoUpdate: vi.fn(),
+  fetchMcpTools: vi.fn(),
+  fetchMcpGrants: vi.fn(),
+  revokeMcpGrant: vi.fn(),
 }));
 
 import {
   deleteSecret,
+  fetchMcpTools,
   fetchModelSources,
   fetchOciAutoUpdateSettings,
   fetchOciRegistries,
@@ -137,6 +141,7 @@ function seedApi() {
   });
   vi.mocked(refreshEngines).mockResolvedValue({ refreshed: true, engines: 2, indexes: [] });
   vi.mocked(fetchEngines).mockResolvedValue({ default_engine: "vllm", engines: [] });
+  vi.mocked(fetchMcpTools).mockResolvedValue([]);
 }
 
 // ── The tabs themselves ─────────────────────────────────────────────────────
@@ -635,17 +640,9 @@ describe("SettingsPage library tab", () => {
 describe("SettingsPage mcp tab", () => {
   beforeEach(() => {
     seedApi();
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
-          jsonrpc: "2.0",
-          id: 1,
-          result: { tools: [{ name: "list_recipes", description: "List all deployment recipes" }] },
-        }),
-      }),
-    );
+    vi.mocked(fetchMcpTools).mockResolvedValue([
+      { name: "list_recipes", description: "List all deployment recipes" },
+    ]);
   });
 
   /** The list used to be a nine-entry array in the page. The server has
@@ -657,14 +654,10 @@ describe("SettingsPage mcp tab", () => {
     expect(await screen.findByText("list_recipes")).toBeInTheDocument();
     expect(screen.getByText("List all deployment recipes")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Tools (1)" })).toBeInTheDocument();
-    expect(fetch).toHaveBeenCalledWith(
-      "http://localhost:8100/mcp",
-      expect.objectContaining({ method: "POST" }),
-    );
   });
 
   it("says the tool list could not be read rather than showing an empty one", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 503 }));
+    vi.mocked(fetchMcpTools).mockRejectedValue(new Error("503"));
     renderPage("/settings#mcp");
 
     expect(

@@ -4,8 +4,7 @@ Three kinds of setting live here, and they are kept apart on purpose.
 
 **Editable** — the allowlist below. Anything not on it cannot be written,
 because ``config.update`` writes straight into settings.json and settings.json
-is where ``auth_enabled``, ``oidc_client_secret`` and ``mcp_api_token`` are
-read from. Without the allowlist, ``PUT /api/settings {"auth_enabled": false}``
+is where ``auth_enabled`` and ``oidc_client_secret`` are read from. Without the allowlist, ``PUT /api/settings {"auth_enabled": false}``
 turns authentication off, which would make this endpoint the way past every
 other check in the system.
 

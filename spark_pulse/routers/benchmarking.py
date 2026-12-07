@@ -78,19 +78,21 @@ def get_latest_by_recipe():
     return tools.benchmarking.get_latest_by_recipe()
 
 
-@router.get("/recipe/{recipe_id}")
-def get_recipe_benchmarks(recipe_id: str):
-    """Return all benchmarks for a specific recipe."""
-    return tools.benchmarking.get_benchmarks_for_recipe(recipe_id)
-
-
-@router.get("/recipe/{recipe_id}/latest")
+# `/latest` first: both take a recipe id as a path, since a recipe id has a
+# slash in it (`bundled/qwen3.8-27b`), and the catch-all would swallow it.
+@router.get("/recipe/{recipe_id:path}/latest")
 def get_recipe_latest(recipe_id: str):
     """Return the latest completed benchmark for a recipe."""
     result = tools.benchmarking.get_recipe_latest(recipe_id)
     if result is None:
         raise HTTPException(status_code=404, detail="No benchmark data for this recipe")
     return result
+
+
+@router.get("/recipe/{recipe_id:path}")
+def get_recipe_benchmarks(recipe_id: str):
+    """Return all benchmarks for a specific recipe."""
+    return tools.benchmarking.get_benchmarks_for_recipe(recipe_id)
 
 
 @router.get("/{benchmark_id}")

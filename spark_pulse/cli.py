@@ -216,11 +216,23 @@ def start_service(use_user):
 
 
 @main.command()
-def mcp():
-    """Start the MCP (Model Context Protocol) server for AI assistants."""
+@click.option(
+    "--url",
+    envvar="SPARK_PULSE_URL",
+    default=None,
+    help="The control plane, e.g. http://spark-01:8100 (default: this machine).",
+)
+def mcp(url):
+    """Serve MCP on stdio, bridged to a control plane's /mcp endpoint.
+
+    When the control plane has sign-in on, the bridge signs in with OAuth the
+    first time: it opens your browser, you approve it, and it keeps the
+    tokens (refreshed as they expire) in ~/.config/spark-pulse.
+    """
+    from spark_pulse.config import config
     from spark_pulse.mcp_server import main as mcp_main
 
-    mcp_main()
+    mcp_main(url or f"http://127.0.0.1:{config.webui_port}")
 
 
 def load_env(env_file: str):

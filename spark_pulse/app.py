@@ -1,13 +1,12 @@
 """FastAPI application factory for Spark Pulse."""
 
 import os
-import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from spark_pulse.agent import runtime as agent_runtime
 from spark_pulse.config import config, assert_safe_startup
@@ -35,7 +34,7 @@ from spark_pulse.routers import (
 )
 from spark_pulse.auth import AuthMiddleware, CsrfMiddleware, router as auth_router
 from spark_pulse.sse import router as sse_router
-from spark_pulse import tools
+from spark_pulse import oauth, tools
 from spark_pulse.tools import is_simulation
 from sqlalchemy.exc import OperationalError
 
@@ -45,7 +44,9 @@ from spark_pulse.tools.oci_registry import (
     stop_background_updater,
 )
 from spark_pulse.version import get_version
-from spark_pulse.mcp_http import handle_mcp, MCP_PATH
+from spark_pulse.mcp_http import MCP_PATH, handle_http, sse_event
+from spark_pulse.mcp_http import Stream as McpStream
+from spark_pulse.mcp_tools import TOOLS as MCP_TOOLS
 
 
 def agent_state_dir() -> Path:
@@ -355,6 +356,7 @@ def create_app() -> FastAPI:
     app.include_router(custom_files_router.router)
     app.include_router(custom_recipes_router.router)
     app.include_router(recipes.router)
+    app.include_router(oauth.router)
     app.include_router(deployments.router)
     app.include_router(memory.router)
     app.include_router(cache.router)
@@ -384,46 +386,57 @@ def create_app() -> FastAPI:
     def version():
         return {"version": get_version()}
 
-    # MCP JSON-RPC endpoint (same port, inherits auth middleware)
+    # The MCP catalogue for the Settings page. /mcp itself takes only an OAuth
+    # token while sign-in is on, so the page — signed in with its cookie —
+    # reads the same definitions here, whether or not MCP is mounted.
+    @app.get("/api/mcp/tools")
+    def mcp_tools_catalogue():
+        return {"tools": [tool.definition() for tool in MCP_TOOLS]}
+
+    # MCP over Streamable HTTP (same port, inherits the auth middleware).
     if config.mcp_enabled:
 
-        @app.post(f"/{MCP_PATH}")
+        @app.post(f"/{MCP_PATH}", include_in_schema=False)
         async def mcp_endpoint(request: Request):
-            # `mcp_api_token` was declared in config.yaml and read by nothing,
-            # so an operator who set one got no protection and no sign that
-            # they had not. When it is set it is now required — which is the
-            # only way an MCP client running as a *program* can authenticate,
-            # since it cannot complete an OIDC redirect. Unset keeps the
-            # previous behaviour exactly: the session cookie governs, as it
-            # does for every other route.
-            expected = config.mcp_api_token
-            if expected:
-                offered = request.headers.get("authorization", "")
-                scheme, _, presented = offered.partition(" ")
-                if scheme.lower() != "bearer" or not secrets.compare_digest(
-                    presented.strip(), expected
-                ):
-                    return JSONResponse(
-                        {
-                            "jsonrpc": "2.0",
-                            "error": {"code": -32001, "message": "Unauthorized"},
-                            "id": None,
-                        },
-                        status_code=401,
-                    )
-            try:
-                body = await request.json()
-            except Exception:
-                return JSONResponse(
-                    {
-                        "jsonrpc": "2.0",
-                        "error": {"code": -32700, "message": "Parse error"},
-                        "id": None,
-                    },
-                    status_code=400,
+            # Who may call this is the auth middleware's decision: nobody is
+            # asked anything with auth off, and with it on only an OAuth
+            # access token issued for this endpoint gets here.
+            status, payload = await handle_http(
+                await request.body(),
+                request.headers,
+                request.app,
+                principal=getattr(request.state, "user", None),
+            )
+            if payload is None:
+                return Response(status_code=202)
+            if isinstance(payload, McpStream):
+
+                async def events():
+                    async for message in payload.messages():
+                        yield sse_event(message)
+
+                return StreamingResponse(
+                    events(),
+                    media_type="text/event-stream",
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
                 )
-            result = await handle_mcp(body, headers=request.headers)
-            return JSONResponse(result)
+            return JSONResponse(payload, status_code=status)
+
+        @app.api_route(
+            f"/{MCP_PATH}", methods=["GET", "DELETE"], include_in_schema=False
+        )
+        async def mcp_no_stream(request: Request):
+            # The standalone GET stream and DELETE of a session belong to the
+            # Streamable HTTP revisions before 2026-07-28. This server mints
+            # no session and opens no stream, and 405 is the answer every
+            # revision names for that. A *browser* navigating here is another
+            # matter: `/mcp` was a page once and the SPA redirects it to
+            # Settings → MCP, so a GET that asks for HTML gets the SPA. An MCP
+            # client asks for `text/event-stream`, never `text/html`.
+            accept = request.headers.get("accept", "")
+            if request.method == "GET" and "text/html" in accept:
+                return _serve_spa()
+            return Response(status_code=405, headers={"Allow": "POST"})
 
         print(f"MCP server enabled at /{MCP_PATH}")
 

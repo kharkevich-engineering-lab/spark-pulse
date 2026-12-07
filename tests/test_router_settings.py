@@ -467,7 +467,7 @@ class TestTheEnvironmentReport:
         assert "auth_enabled" not in written
 
     @pytest.mark.parametrize(
-        "key", ["auth_enabled", "oidc_client_secret", "mcp_api_token", "external_url"]
+        "key", ["auth_enabled", "oidc_client_secret", "external_url"]
     )
     def test_the_dangerous_settings_stay_unwritable(
         self, client, key, private_config_files

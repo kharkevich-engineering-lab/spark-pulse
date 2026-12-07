@@ -1,589 +1,926 @@
-"""Tests for the MCP surface: the JSON-RPC handler and the stdio wrapper.
+"""The MCP endpoint: both protocol eras, the tool catalogue and its auth.
 
-`mcp_http.py` is the whole MCP feature — the tool list an assistant reads and
-the dispatch that turns a tool call into a request against this server's own
-REST API — and only its tool table was covered. `mcp_server.py`, the
-`spark-pulse mcp` entry point, was at 0%: nothing had ever imported it.
+Everything here goes through the real app in simulation mode. A tool call is
+an in-process request against the app's own REST API, so these exercise the
+same path a client does — down to the auth middleware recognising the inner
+request — rather than a recording stand-in for it.
 
-Neither talks to a network here. `_http` is exercised against a recording
-httpx client, and the stdio wrapper against a fake `mcp` package, because the
-`mcp` extra is not installed in this environment — which is itself worth
-covering, since that is the case a user hits when they run `spark-pulse mcp`
-without it.
+Revision 2026-07-28 ("modern") is stateless: version and capabilities ride
+in every request's ``_meta`` and are mirrored into headers the server checks.
+2025-11-25 and earlier ("legacy") open with ``initialize``. The endpoint
+serves both, because clients in the wild speak both.
 """
 
 from __future__ import annotations
 
-import importlib
-import json
-import sys
-from types import ModuleType, SimpleNamespace
+import asyncio
+import base64
+import re
 
 import pytest
 from fastapi.testclient import TestClient
 
-from spark_pulse import mcp_http
+from spark_pulse import mcp_auth, mcp_http, mcp_tools
 from spark_pulse.app import create_app
 from spark_pulse.config import config
+from spark_pulse.mcp_tools import TOOLS, TOOLS_BY_NAME, Tool, validate_arguments
 
-
-class _Response:
-    def __init__(self, payload, error=None):
-        self._payload = payload
-        self._error = error
-
-    def raise_for_status(self):
-        if self._error:
-            raise self._error
-
-    def json(self):
-        return self._payload
-
-
-class _Client:
-    """An httpx.AsyncClient stand-in that records what it was asked for."""
-
-    calls: list[tuple] = []
-    payload: dict = {"ok": True}
-    error: Exception | None = None
-    init_kwargs: dict = {}
-
-    def __init__(self, **kwargs):
-        type(self).init_kwargs = kwargs
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *_exc):
-        return False
-
-    async def get(self, url, params=None):
-        self.calls.append(("GET", url, None, params))
-        return _Response(self.payload, self.error)
-
-    async def post(self, url, json=None):
-        self.calls.append(("POST", url, json, None))
-        return _Response(self.payload, self.error)
-
-    async def delete(self, url):
-        self.calls.append(("DELETE", url, None, None))
-        return _Response(self.payload, self.error)
+MODERN = "2026-07-28"
+ENDPOINT = f"/{mcp_http.MCP_PATH}"
 
 
 @pytest.fixture
-def http_client(monkeypatch):
-    """`_http` wired to a recording client instead of a real socket."""
-    _Client.calls = []
-    _Client.payload = {"ok": True}
-    _Client.error = None
-    _Client.init_kwargs = {}
-    monkeypatch.setattr(mcp_http.httpx, "AsyncClient", _Client)
-    return _Client
+def client():
+    with TestClient(create_app()) as test_client:
+        yield test_client
 
 
-# ── The tool table ───────────────────────────────────────────────────────────
-
-
-class TestToolTable:
-    def test_every_advertised_tool_has_a_handler(self):
-        """A tool an assistant can see but not call is worse than no tool."""
-        advertised = {t["name"] for t in mcp_http.TOOLS}
-
-        assert advertised == set(mcp_http.HANDLERS)
-
-    def test_every_tool_declares_a_name_description_and_schema(self):
-        for tool in mcp_http.TOOLS:
-            assert tool["name"]
-            assert tool["description"]
-            assert tool["inputSchema"]["type"] == "object"
-
-
-# ── The REST bridge ──────────────────────────────────────────────────────────
-
-
-class TestHttpBridge:
-    async def test_a_get_reaches_this_servers_own_api_on_its_own_port(
-        self, http_client, monkeypatch
-    ):
-        monkeypatch.setitem(config._data, "webui_port", 8123)
-
-        result = await mcp_http._http("GET", "/recipes", params={"lines": 5})
-
-        assert result == {"ok": True}
-        assert http_client.calls == [
-            ("GET", "http://127.0.0.1:8123/api/recipes", None, {"lines": 5})
-        ]
-
-    async def test_a_post_sends_its_body(self, http_client):
-        await mcp_http._http("POST", "/cache/clean", json_body={"targets": ["a"]})
-
-        assert http_client.calls[0][0] == "POST"
-        assert http_client.calls[0][2] == {"targets": ["a"]}
-
-    async def test_a_delete_carries_no_body(self, http_client):
-        await mcp_http._http("DELETE", "/deployments/dep-1")
-
-        assert http_client.calls[0][:2] == (
-            "DELETE",
-            f"http://127.0.0.1:{config.webui_port}/api/deployments/dep-1",
-        )
-
-    async def test_an_unsupported_method_is_refused(self, http_client):
-        with pytest.raises(ValueError, match="Unsupported method: PATCH"):
-            await mcp_http._http("PATCH", "/recipes")
-
-        assert http_client.calls == []
-
-    async def test_an_error_status_is_raised_rather_than_returned(self, http_client):
-        http_client.error = RuntimeError("500 Server Error")
-
-        with pytest.raises(RuntimeError, match="500 Server Error"):
-            await mcp_http._http("GET", "/recipes")
-
-    async def test_the_bridge_does_not_wait_forever(self, http_client):
-        await mcp_http._http("GET", "/recipes")
-
-        assert http_client.init_kwargs["timeout"] == 30
-
-
-# ── The JSON-RPC handler ─────────────────────────────────────────────────────
-
-
-class TestHandleMcp:
-    async def test_initialize_announces_the_server_and_its_tools(self):
-        response = await mcp_http.handle_mcp(
-            {"jsonrpc": "2.0", "id": 1, "method": "initialize"}
-        )
-
-        assert response["id"] == 1
-        assert response["result"]["serverInfo"]["name"] == "spark-pulse"
-        assert response["result"]["capabilities"]["tools"] == {"listChanged": False}
-
-    async def test_the_initialized_notification_is_answered_without_an_id(self):
-        assert await mcp_http.handle_mcp(
-            {"jsonrpc": "2.0", "method": "notifications/initialized"}
-        ) == {"jsonrpc": "2.0", "result": None}
-
-    async def test_tools_list_returns_the_table(self):
-        response = await mcp_http.handle_mcp(
-            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
-        )
-
-        assert response["result"]["tools"] == mcp_http.TOOLS
-
-    async def test_resources_and_prompts_are_empty_but_answered(self):
-        for method, key in (
-            ("resources/list", "resources"),
-            ("prompts/list", "prompts"),
-        ):
-            response = await mcp_http.handle_mcp(
-                {"jsonrpc": "2.0", "id": 3, "method": method}
-            )
-
-            assert response["result"][key] == []
-
-    async def test_an_unknown_method_is_a_method_not_found_error(self):
-        response = await mcp_http.handle_mcp(
-            {"jsonrpc": "2.0", "id": 4, "method": "sing/aSong"}
-        )
-
-        assert response["error"] == {
-            "code": -32601,
-            "message": "Unknown method: sing/aSong",
+def modern(client, method, params=None, *, headers=None, name=None, meta=None):
+    """POST one modern request, headers mirrored as a conforming client does."""
+    params = dict(params or {})
+    params["_meta"] = (
+        meta
+        if meta is not None
+        else {
+            "io.modelcontextprotocol/protocolVersion": MODERN,
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
         }
+    )
+    sent = {
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": MODERN,
+        "Mcp-Method": method,
+    }
+    if name is not None:
+        sent["Mcp-Name"] = name
+    sent.update(headers or {})
+    sent = {k: v for k, v in sent.items() if v is not None}
+    return client.post(
+        ENDPOINT,
+        json={"jsonrpc": "2.0", "id": 7, "method": method, "params": params},
+        headers=sent,
+    )
 
-    async def test_a_missing_method_is_also_an_error(self):
-        response = await mcp_http.handle_mcp({"jsonrpc": "2.0", "id": 5})
 
-        assert response["error"]["code"] == -32601
+def call(client, tool, arguments=None):
+    response = modern(
+        client, "tools/call", {"name": tool, "arguments": arguments or {}}, name=tool
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["result"]
 
-    async def test_a_tool_result_comes_back_as_json_text_content(self, http_client):
-        http_client.payload = [{"id": "qwen3-8b"}]
 
-        response = await mcp_http.handle_mcp(
-            {
-                "jsonrpc": "2.0",
-                "id": 6,
-                "method": "tools/call",
-                "params": {"name": "list_recipes", "arguments": {}},
-            }
+def legacy(client, method, params=None, *, version="2025-11-25", req_id=1):
+    headers = {"MCP-Protocol-Version": version} if version else {}
+    body = {"jsonrpc": "2.0", "method": method, "params": params or {}}
+    if req_id is not None:
+        body["id"] = req_id
+    return client.post(ENDPOINT, json=body, headers=headers)
+
+
+# ── The catalogue ────────────────────────────────────────────────────────────
+
+
+class TestCatalogue:
+    def test_names_are_unique(self):
+        names = [tool.name for tool in TOOLS]
+        assert len(names) == len(set(names))
+
+    @pytest.mark.parametrize("tool", TOOLS, ids=lambda t: t.name)
+    def test_every_tool_is_described_and_its_schema_is_closed(self, tool):
+        assert re.fullmatch(r"[a-z][a-z0-9_]*", tool.name)
+        assert tool.title and tool.description
+        schema = tool.input_schema
+        assert schema["type"] == "object"
+        assert schema["additionalProperties"] is False
+        assert set(tool.required) <= set(tool.properties)
+        assert set(tool.query) <= set(tool.properties)
+        for prop in tool.properties.values():
+            assert prop.get("type") and prop.get("description")
+
+    @pytest.mark.parametrize("tool", TOOLS, ids=lambda t: t.name)
+    def test_every_path_argument_is_a_property(self, tool):
+        templates = (
+            [tool.path]
+            if isinstance(tool.path, str)
+            else [r.split(" ", 1)[1].removeprefix("/api") for r in tool.routes]
         )
+        for template in templates:
+            for name in re.findall(r"\{(\w+)", template):
+                assert name in tool.properties
 
-        content = response["result"]["content"]
-        assert content[0]["type"] == "text"
-        assert json.loads(content[0]["text"]) == [{"id": "qwen3-8b"}]
+    @pytest.mark.parametrize("tool", TOOLS, ids=lambda t: t.name)
+    def test_annotations_match_the_method(self, tool):
+        notes = tool.annotations
+        assert notes["title"] == tool.title
+        if tool.method == "GET":
+            assert notes["readOnlyHint"] is True
+        if tool.method == "DELETE":
+            assert notes["readOnlyHint"] is False
+            assert notes["destructiveHint"] is True
+        if notes["readOnlyHint"]:
+            assert "destructiveHint" not in notes
 
-    async def test_an_unknown_tool_is_a_method_not_found_error(self, http_client):
-        response = await mcp_http.handle_mcp(
-            {
-                "jsonrpc": "2.0",
-                "id": 7,
-                "method": "tools/call",
-                "params": {"name": "delete_everything", "arguments": {}},
-            }
+    def test_the_list_is_in_a_fixed_order(self, client):
+        first = modern(client, "tools/list").json()["result"]["tools"]
+        again = modern(client, "tools/list").json()["result"]["tools"]
+        assert [t["name"] for t in first] == [t["name"] for t in again]
+        assert [t["name"] for t in first] == [t.name for t in TOOLS]
+
+
+class TestRequests:
+    def test_a_path_route_keeps_its_slashes_and_others_are_quoted(self):
+        method, path, query, body = TOOLS_BY_NAME["get_recipe"].request(
+            {"recipe_id": "bundled/qwen3.8-27b"}
         )
+        assert (method, path) == ("GET", "/recipes/bundled/qwen3.8-27b")
+        _m, path, _q, _b = TOOLS_BY_NAME["get_deployment"].request({"id": "a b?"})
+        assert path == "/deployments/a%20b%3F"
 
-        assert response["error"] == {
-            "code": -32601,
-            "message": "Unknown tool: delete_everything",
-        }
-        assert http_client.calls == []
-
-    async def test_a_failing_tool_is_an_internal_error_carrying_the_reason(
-        self, http_client
-    ):
-        http_client.error = RuntimeError("Docker daemon not available")
-
-        response = await mcp_http.handle_mcp(
-            {
-                "jsonrpc": "2.0",
-                "id": 8,
-                "method": "tools/call",
-                "params": {"name": "list_deployments", "arguments": {}},
-            }
+    def test_lists_join_with_commas_and_booleans_are_lowercase(self):
+        _m, path, query, body = TOOLS_BY_NAME["get_model_presence"].request(
+            {"model_id": "org/m", "nodes": ["10.0.0.1", "10.0.0.2"], "deep": True}
         )
+        assert path == "/models/org/m/presence"
+        assert query == {"nodes": "10.0.0.1,10.0.0.2", "deep": "true"}
+        assert body == {}
 
-        assert response["error"] == {
-            "code": -32603,
-            "message": "Docker daemon not available",
-        }
-
-    async def test_a_tool_missing_a_required_argument_is_an_error_not_a_crash(
-        self, http_client
-    ):
-        response = await mcp_http.handle_mcp(
-            {
-                "jsonrpc": "2.0",
-                "id": 9,
-                "method": "tools/call",
-                "params": {"name": "get_recipe", "arguments": {}},
-            }
+    def test_the_rest_of_the_arguments_are_the_body(self):
+        _m, _p, _q, body = TOOLS_BY_NAME["create_deployment"].request(
+            {"recipe_id": "r", "nodes": ["a", "b"], "engine": "vllm", "model": None}
         )
+        assert body == {"recipe_id": "r", "nodes": ["a", "b"], "engine": "vllm"}
 
-        assert response["error"]["code"] == -32603
-        assert "name" in response["error"]["message"]
+    def test_a_named_argument_or_a_builder_can_be_the_body(self):
+        _m, _p, _q, body = TOOLS_BY_NAME["update_settings"].request(
+            {"changes": {"x": 1}}
+        )
+        assert body == {"x": 1}
+        _m, _p, _q, body = TOOLS_BY_NAME["set_secret"].request(
+            {"key": "hf_token", "value": "t"}
+        )
+        assert body == {"hf_token": "t"}
+        _m, _p, _q, body = TOOLS_BY_NAME["stop_deployment"].request({"id": "x"})
+        assert body is None
+
+    def test_an_optional_argument_chooses_the_route(self):
+        tool = TOOLS_BY_NAME["model_download_status"]
+        assert tool.request({})[1] == "/models/downloads"
+        assert tool.request({"job_id": "j1"})[1] == "/models/downloads/j1"
 
 
-class TestHandlerRouting:
-    """Each tool has to reach the right endpoint with the right body."""
+class TestValidation:
+    tool = Tool(
+        "t",
+        "T",
+        "test",
+        "POST",
+        "/t",
+        properties={
+            "s": {"type": "string", "description": "s", "enum": ["a", "b"]},
+            "n": {"type": "integer", "description": "n"},
+            "f": {"type": "number", "description": "f"},
+            "l": {"type": "array", "items": {"type": "string"}, "description": "l"},
+        },
+        required=("s",),
+    )
 
     @pytest.mark.parametrize(
-        ("tool", "arguments", "expected"),
+        "args,problem",
         [
-            ("list_recipes", {}, ("GET", "/api/recipes", None, None)),
-            (
-                "get_recipe",
-                {"name": "qwen3-8b"},
-                ("GET", "/api/recipes/qwen3-8b", None, None),
-            ),
-            (
-                "create_deployment",
-                {"recipe_id": "r", "name": "n"},
-                (
-                    "POST",
-                    "/api/deployments",
-                    {"recipe_id": "r", "name": "n", "params": {}},
-                    None,
-                ),
-            ),
-            ("list_deployments", {}, ("GET", "/api/deployments", None, None)),
-            (
-                "stop_deployment",
-                {"id": "dep-1"},
-                ("DELETE", "/api/deployments/dep-1", None, None),
-            ),
-            (
-                "get_deployment_logs",
-                {"id": "dep-1"},
-                ("GET", "/api/deployments/dep-1/logs", None, {"lines": 100}),
-            ),
-            (
-                "get_deployment_logs",
-                {"id": "dep-1", "lines": 5},
-                ("GET", "/api/deployments/dep-1/logs", None, {"lines": 5}),
-            ),
-            ("get_memory", {}, ("GET", "/api/memory", None, None)),
-            ("list_cache", {}, ("GET", "/api/cache", None, None)),
-            (
-                "clean_cache",
-                {"node": "node-1", "name": "Triton Cache"},
-                (
-                    "POST",
-                    "/api/cache/clean",
-                    {"node": "node-1", "name": "Triton Cache"},
-                    None,
-                ),
-            ),
-            (
-                "clean_all_caches",
-                {"node": "node-1"},
-                ("POST", "/api/cache/clean-all", {"node": "node-1"}, None),
-            ),
-            ("list_images", {}, ("GET", "/api/images", None, None)),
-            (
-                "pull_image",
-                {"ref": "vllm:1"},
-                ("POST", "/api/images/pull", {"ref": "vllm:1"}, None),
-            ),
-            ("list_models", {}, ("GET", "/api/models", None, None)),
-            ("list_benchmarks", {}, ("GET", "/api/benchmarks", None, None)),
-            ("get_benchmark", {"id": "b1"}, ("GET", "/api/benchmarks/b1", None, None)),
-            (
-                "get_latest_by_recipe",
-                {},
-                ("GET", "/api/benchmarks/latest-by-recipe", None, None),
-            ),
-            (
-                "compare_benchmarks",
-                {"run_ids": ["a", "b"]},
-                ("POST", "/api/benchmarks/compare", {"run_ids": ["a", "b"]}, None),
-            ),
-            ("list_engines", {}, ("GET", "/api/engines", None, None)),
-            (
-                "model_download_status",
-                {},
-                ("GET", "/api/models/downloads", None, None),
-            ),
-            (
-                "model_download_status",
-                {"job_id": "j1"},
-                ("GET", "/api/models/downloads/j1", None, None),
-            ),
+            ({"s": "a"}, None),
+            ({"s": "a", "n": 2.0, "f": 1}, None),
+            ({"s": "a", "l": None}, None),
+            ([], "must be an object"),
+            ({"s": "a", "x": 1}, "unknown argument(s): x"),
+            ({}, "missing required argument(s): s"),
+            ({"s": "c"}, "s must be one of a, b"),
+            ({"s": "a", "n": True}, "n must be an integer"),
+            ({"s": "a", "n": 1.5}, "n must be an integer"),
+            ({"s": 1}, "s must be a string"),
+            ({"s": "a", "l": ["x", 2]}, "every item of l must be string"),
         ],
     )
-    async def test_a_tool_call_reaches_its_endpoint(
-        self, http_client, tool, arguments, expected
-    ):
-        await mcp_http.HANDLERS[tool](arguments)
+    def test_arguments(self, args, problem):
+        found = validate_arguments(self.tool, args)
+        if problem is None:
+            assert found is None
+        else:
+            assert problem in found
 
-        method, path, body, params = http_client.calls[0]
-        assert (
-            method,
-            path.split(f":{config.webui_port}")[1],
-            body,
-            params,
-        ) == expected
 
-    async def test_downloading_a_model_passes_every_optional_field(self, http_client):
-        await mcp_http.HANDLERS["download_model"]({"model": "org/m"})
+# ── Every REST route has a tool ──────────────────────────────────────────────
 
-        assert http_client.calls[0][2] == {
-            "model": "org/m",
-            "source": None,
-            "revision": None,
-            "allow_patterns": None,
+
+def _routes(app) -> set[str]:
+    """``METHOD /api/...`` for every REST route, read from the OpenAPI schema:
+    included routers are not flattened into ``app.routes`` any more, and the
+    schema is the one list of what the API answers."""
+    found = set()
+    for path, operations in app.openapi()["paths"].items():
+        if not path.startswith("/api/"):
+            continue
+        for method in operations:
+            found.add(_normalised(f"{method.upper()} {path}"))
+    return found
+
+
+def _normalised(template: str) -> str:
+    """A route's shape: what a parameter is called is the router's business."""
+    return re.sub(r"\{\w+(:path)?\}", "{}", template)
+
+
+class TestCoverage:
+    """MCP should be able to do whatever the REST API can. A route added
+    without a tool, and without a reason in ``EXCLUDED_ROUTES``, fails here
+    instead of quietly being missing from every assistant."""
+
+    def test_the_route_list_is_not_empty(self):
+        """An empty list would make every check below pass vacuously."""
+        assert len(_routes(create_app())) > 100
+
+    def test_every_route_has_a_tool_or_a_reason(self):
+        app = create_app()
+        offered = {
+            _normalised(route) for tool in TOOLS for route in tool.route_templates()
         }
+        excluded = {_normalised(route) for route in mcp_tools.EXCLUDED_ROUTES}
+        missing = sorted(_routes(app) - offered - excluded)
+        assert missing == [], f"routes with no MCP tool: {missing}"
 
-    async def test_rendering_a_launch_defaults_the_whole_form(self, http_client):
-        await mcp_http.HANDLERS["render_launch"]({"recipe_id": "r"})
+    def test_every_tool_names_a_route_that_exists(self):
+        routes = _routes(create_app())
+        for tool in TOOLS:
+            for route in tool.route_templates():
+                assert _normalised(route) in routes, f"{tool.name}: {route}"
 
-        assert http_client.calls[0][2] == {
-            "recipe_id": "r",
-            "engine": None,
-            "variant": None,
-            "model": None,
-            "params": {},
-            "extra_args": [],
-            "nodes": [],
-            "solo": False,
-        }
-
-    async def test_planning_a_deployment_allows_a_missing_model_by_default(
-        self, http_client
-    ):
-        await mcp_http.HANDLERS["plan_deployment"]({"recipe_id": "r"})
-
-        assert http_client.calls[0][2]["allow_missing_model"] is True
+    def test_every_exclusion_is_a_real_route_with_a_reason(self):
+        routes = _routes(create_app())
+        for route, reason in mcp_tools.EXCLUDED_ROUTES.items():
+            assert _normalised(route) in routes
+            assert reason
 
 
-# ── The HTTP endpoint on the app ─────────────────────────────────────────────
+# ── Modern (2026-07-28) ──────────────────────────────────────────────────────
 
 
-class TestMcpEndpoint:
-    def test_a_json_rpc_request_is_served_on_the_apps_own_port(self):
-        with TestClient(create_app()) as client:
-            response = client.post(
-                f"/{mcp_http.MCP_PATH}",
-                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-            )
-
+class TestDiscover:
+    def test_discover_says_what_this_server_is(self, client):
+        response = modern(client, "server/discover")
         assert response.status_code == 200
-        assert [t["name"] for t in response.json()["result"]["tools"]] == [
-            t["name"] for t in mcp_http.TOOLS
-        ]
+        result = response.json()["result"]
+        assert result["resultType"] == "complete"
+        assert result["supportedVersions"][0] == MODERN
+        assert "2025-11-25" in result["supportedVersions"]
+        assert result["capabilities"] == {
+            "tools": {"listChanged": False},
+            "resources": {"subscribe": True, "listChanged": False},
+            "prompts": {"listChanged": False},
+            "completions": {},
+            "extensions": {"io.modelcontextprotocol/tasks": {}},
+        }
+        assert result["instructions"]
+        assert result["ttlMs"] >= 0 and result["cacheScope"] == "public"
+        info = result["_meta"]["io.modelcontextprotocol/serverInfo"]
+        assert info["name"] == "spark-pulse" and info["version"]
 
-    def test_a_body_that_is_not_json_is_a_parse_error(self):
-        with TestClient(create_app()) as client:
-            response = client.post(
-                f"/{mcp_http.MCP_PATH}",
-                content=b"not json",
-                headers={"content-type": "application/json"},
-            )
+    def test_discover_without_meta_still_answers(self, client):
+        result = legacy(client, "server/discover", version=None).json()["result"]
+        assert result["supportedVersions"]
+        assert result["resultType"] == "complete"
 
+
+class TestModernLists:
+    def test_tools_list_is_complete_and_cacheable(self, client):
+        result = modern(client, "tools/list").json()["result"]
+        assert result["resultType"] == "complete"
+        assert result["ttlMs"] == mcp_http.TOOLS_TTL_MS
+        assert result["cacheScope"] == "public"
+        assert "io.modelcontextprotocol/serverInfo" in result["_meta"]
+        tool = next(t for t in result["tools"] if t["name"] == "get_recipe")
+        assert tool["annotations"]["readOnlyHint"] is True
+        assert tool["inputSchema"]["required"] == ["recipe_id"]
+
+    def test_a_cursor_is_invalid_because_there_is_one_page(self, client):
+        response = modern(client, "tools/list", {"cursor": "x"})
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == -32602
+
+    @pytest.mark.parametrize(
+        "method,key",
+        [
+            ("resources/list", "resources"),
+            ("resources/templates/list", "resourceTemplates"),
+            ("prompts/list", "prompts"),
+        ],
+    )
+    def test_resources_and_prompts_are_listed_and_cacheable(self, client, method, key):
+        result = modern(client, method).json()["result"]
+        assert result[key]
+        assert result["ttlMs"] >= 0 and result["cacheScope"] == "public"
+
+
+class TestModernValidation:
+    def test_a_missing_version_header_is_a_header_mismatch(self, client):
+        response = modern(client, "tools/list", headers={"MCP-Protocol-Version": None})
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == -32020
+
+    def test_a_version_header_that_disagrees_is_refused(self, client):
+        response = modern(
+            client, "tools/list", headers={"MCP-Protocol-Version": "2025-11-25"}
+        )
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == -32020
+
+    def test_the_method_header_must_be_there_and_agree(self, client):
+        missing = modern(client, "tools/list", headers={"Mcp-Method": None})
+        wrong = modern(client, "tools/list", headers={"Mcp-Method": "tools/call"})
+        for response in (missing, wrong):
+            assert response.status_code == 400
+            assert response.json()["error"]["code"] == -32020
+
+    def test_the_name_header_must_be_there_and_agree(self, client):
+        params = {"name": "list_recipes", "arguments": {}}
+        missing = modern(client, "tools/call", params)
+        wrong = modern(client, "tools/call", params, name="get_memory")
+        for response in (missing, wrong):
+            assert response.status_code == 400
+            assert response.json()["error"]["code"] == -32020
+
+    def test_a_base64_name_header_is_decoded_before_comparing(self, client):
+        encoded = "=?base64?" + base64.b64encode(b"list_recipes").decode() + "?="
+        response = modern(
+            client,
+            "tools/call",
+            {"name": "list_recipes", "arguments": {}},
+            name=encoded,
+        )
+        assert response.status_code == 200
+        assert response.json()["result"]["isError"] is False
+
+    def test_a_malformed_base64_name_is_a_mismatch(self, client):
+        response = modern(
+            client,
+            "tools/call",
+            {"name": "list_recipes", "arguments": {}},
+            name="=?base64?!!!?=",
+        )
+        assert response.json()["error"]["code"] == -32020
+
+    def test_an_unsupported_version_lists_the_supported_ones(self, client):
+        meta = {
+            "io.modelcontextprotocol/protocolVersion": "1900-01-01",
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }
+        response = modern(
+            client,
+            "tools/list",
+            meta=meta,
+            headers={"MCP-Protocol-Version": "1900-01-01"},
+        )
+        assert response.status_code == 400
+        error = response.json()["error"]
+        assert error["code"] == -32022
+        assert error["data"]["requested"] == "1900-01-01"
+        assert MODERN in error["data"]["supported"]
+
+    def test_capabilities_are_required(self, client):
+        meta = {"io.modelcontextprotocol/protocolVersion": MODERN}
+        response = modern(client, "tools/list", meta=meta)
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == -32602
+
+    def test_an_unknown_method_is_a_404(self, client):
+        response = modern(client, "logging/setLevel")
+        assert response.status_code == 404
+        assert response.json()["error"]["code"] == -32601
+
+    def test_ping_and_initialize_are_not_modern_methods(self, client):
+        assert modern(client, "ping").status_code == 404
+
+    def test_an_unknown_tool_is_a_protocol_error(self, client):
+        response = modern(
+            client, "tools/call", {"name": "nope", "arguments": {}}, name="nope"
+        )
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == -32602
+        assert "Unknown tool" in response.json()["error"]["message"]
+
+    def test_a_call_with_no_tool_name_is_invalid(self, client):
+        response = legacy(client, "tools/call", {"arguments": {}})
+        assert response.json()["error"]["code"] == -32602
+
+    def test_a_request_with_a_null_id_is_invalid(self, client):
+        response = client.post(
+            ENDPOINT, json={"jsonrpc": "2.0", "id": None, "method": "tools/list"}
+        )
+        assert response.json()["error"]["code"] == -32600
+
+    def test_params_must_be_an_object(self, client):
+        response = client.post(
+            ENDPOINT,
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": [1]},
+        )
+        assert response.json()["error"]["code"] == -32602
+
+
+class TestModernToolCalls:
+    def test_a_result_is_text_and_structured(self, client):
+        result = call(client, "list_recipes")
+        assert result["resultType"] == "complete"
+        assert result["isError"] is False
+        assert isinstance(result["structuredContent"], list)
+        assert result["content"][0]["type"] == "text"
+        assert "io.modelcontextprotocol/serverInfo" in result["_meta"]
+
+    def test_a_refusal_carries_the_rest_apis_own_reason(self, client):
+        result = call(client, "get_recipe", {"recipe_id": "no-such-recipe"})
+        assert result["isError"] is True
+        assert result["structuredContent"] == {
+            "status": 404,
+            "detail": "Recipe 'no-such-recipe' not found",
+        }
+        assert "not found" in result["content"][0]["text"]
+
+    def test_create_passes_every_knob_through(self, client):
+        """`nodes`, `engine` and the rest used to be dropped, so a multi-node
+        run could not be deployed over MCP at all."""
+        result = call(
+            client,
+            "create_deployment",
+            {"recipe_id": "no-such-recipe", "nodes": ["10.0.0.1", "10.0.0.2"]},
+        )
+        assert result["isError"] is True
+        assert result["structuredContent"]["status"] == 404
+
+    def test_bad_arguments_are_a_tool_error_the_model_can_fix(self, client):
+        result = call(client, "get_recipe", {"name": "x"})
+        assert result["isError"] is True
+        assert "unknown argument(s): name" in result["content"][0]["text"]
+
+    def test_a_plain_text_answer_is_returned_as_text(self, client, monkeypatch):
+        import httpx
+
+        async def text_response(app, tool, args, principal=None):
+            return httpx.Response(200, text="plain words")
+
+        monkeypatch.setattr(mcp_http, "_rest", text_response)
+        result = call(client, "get_config")
+        assert result["content"][0]["text"] == "plain words"
+        assert "structuredContent" not in result
+
+    def test_an_app_that_raises_is_a_tool_error(self, client, monkeypatch):
+        async def boom(app, tool, args, principal=None):
+            raise RuntimeError("kaboom")
+
+        monkeypatch.setattr(mcp_http, "_rest", boom)
+        result = call(client, "get_config")
+        assert result["isError"] is True
+        assert "kaboom" in result["content"][0]["text"]
+
+    async def test_a_slow_call_finishes_in_the_background(self, monkeypatch):
+        """A timeout ends the wait, not the work: a deploy cancelled halfway
+        would leave nodes in a state nobody asked for."""
+        import dataclasses
+
+        import httpx
+
+        finished = asyncio.Event()
+
+        async def slow(app, tool, args, principal=None):
+            await asyncio.sleep(0.05)
+            finished.set()
+            return httpx.Response(200, json={"done": True})
+
+        quick = dataclasses.replace(TOOLS_BY_NAME["get_config"], timeout=0.001)
+        monkeypatch.setitem(mcp_http.TOOLS_BY_NAME, "get_config", quick)
+        monkeypatch.setattr(mcp_http, "_rest", slow)
+
+        result = await mcp_http.call_tool(None, "get_config", {}, version=MODERN)
+
+        assert result["isError"] is False
+        assert "still running" in result["content"][0]["text"]
+        assert mcp_http._BACKGROUND
+        await asyncio.wait_for(finished.wait(), 1)
+
+    def test_the_real_simulation_answers_through_several_tools(self, client):
+        for tool, args in [
+            ("list_deployments", {}),
+            ("list_nodes", {}),
+            ("get_memory", {}),
+            ("list_engines", {}),
+            ("get_settings", {}),
+            ("model_download_status", {}),
+        ]:
+            result = call(client, tool, args)
+            assert result["isError"] is False, (tool, result)
+
+
+# ── Legacy (2025-11-25 and earlier) ──────────────────────────────────────────
+
+
+class TestLegacy:
+    @pytest.mark.parametrize("version", ["2025-11-25", "2025-06-18", "2025-03-26"])
+    def test_initialize_echoes_a_version_it_knows(self, client, version):
+        response = legacy(
+            client,
+            "initialize",
+            {"protocolVersion": version, "capabilities": {}, "clientInfo": {}},
+            version=None,
+        )
+        result = response.json()["result"]
+        assert result["protocolVersion"] == version
+        assert result["serverInfo"]["name"] == "spark-pulse"
+        # Subscriptions come through subscriptions/listen, which 2025 has not;
+        # the Tasks extension is 2026's.
+        assert result["capabilities"] == {
+            "tools": {"listChanged": False},
+            "resources": {"subscribe": False, "listChanged": False},
+            "prompts": {"listChanged": False},
+            "completions": {},
+        }
+        assert "mcp-session-id" not in response.headers
+
+    def test_initialize_offers_the_newest_legacy_version_otherwise(self, client):
+        response = legacy(
+            client, "initialize", {"protocolVersion": "2099-01-01"}, version=None
+        )
+        assert response.json()["result"]["protocolVersion"] == "2025-11-25"
+
+    def test_the_initialized_notification_is_accepted_with_no_body(self, client):
+        response = legacy(client, "notifications/initialized", req_id=None)
+        assert response.status_code == 202
+        assert response.content == b""
+
+    def test_a_client_response_is_accepted_and_ignored(self, client):
+        response = client.post(ENDPOINT, json={"jsonrpc": "2.0", "id": 3, "result": {}})
+        assert response.status_code == 202
+
+    def test_ping(self, client):
+        assert legacy(client, "ping").json()["result"] == {}
+
+    def test_tools_list_has_no_modern_fields(self, client):
+        result = legacy(client, "tools/list").json()["result"]
+        assert "resultType" not in result and "ttlMs" not in result
+        assert len(result["tools"]) == len(TOOLS)
+
+    def test_structured_content_arrived_in_2025_06_18(self, client):
+        params = {"name": "get_settings", "arguments": {}}
+        old = legacy(client, "tools/call", params, version="2025-03-26").json()
+        new = legacy(client, "tools/call", params, version="2025-06-18").json()
+        assert "structuredContent" not in old["result"]
+        assert isinstance(new["result"]["structuredContent"], dict)
+
+    def test_a_list_result_is_not_structured_before_2026(self, client):
+        params = {"name": "list_recipes", "arguments": {}}
+        result = legacy(client, "tools/call", params).json()["result"]
+        assert "structuredContent" not in result
+        assert result["isError"] is False
+
+    def test_a_headerless_request_is_2025_03_26(self, client):
+        response = legacy(client, "tools/list", version=None)
+        assert response.status_code == 200
+
+    def test_a_legacy_error_is_answered_with_200(self, client):
+        response = legacy(client, "nope/nope")
+        assert response.status_code == 200
+        assert response.json()["error"]["code"] == -32601
+
+    def test_a_modern_header_without_meta_is_refused(self, client):
+        response = legacy(client, "tools/list", version=MODERN)
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == -32602
+
+    def test_an_unknown_header_version_is_refused(self, client):
+        response = legacy(client, "tools/list", version="2023-01-01")
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == -32022
+
+
+class TestTransport:
+    def test_a_browser_navigating_here_gets_the_app(
+        self, client, monkeypatch, tmp_path
+    ):
+        """`/mcp` was a page once; the SPA redirects it to Settings → MCP.
+
+        The UI is stood up here: it is build output the Python job never
+        builds."""
+        from spark_pulse import app as app_module
+
+        index = tmp_path / "index.html"
+        index.write_text("<!doctype html><title>Spark Pulse</title>")
+        monkeypatch.setattr(app_module, "_UI_DIR", tmp_path)
+        monkeypatch.setattr(app_module, "_INDEX_FILE", index)
+        response = client.get(ENDPOINT, headers={"Accept": "text/html,*/*"})
+        assert response.status_code == 200
+        assert "text/html" in response.headers["content-type"]
+
+    def test_get_and_delete_are_405(self, client):
+        for method in ("GET", "DELETE"):
+            response = client.request(method, ENDPOINT)
+            assert response.status_code == 405
+            assert response.headers["allow"] == "POST"
+
+    def test_a_body_that_is_not_json_is_a_parse_error(self, client):
+        response = client.post(
+            ENDPOINT, content=b"{not json", headers={"content-type": "application/json"}
+        )
         assert response.status_code == 400
         assert response.json()["error"]["code"] == -32700
 
+    def test_a_legacy_batch_is_answered_as_a_list(self, client):
+        response = client.post(
+            ENDPOINT,
+            json=[
+                {"jsonrpc": "2.0", "id": 1, "method": "ping"},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            ],
+        )
+        assert response.status_code == 200
+        assert [r["id"] for r in response.json()] == [1, 2]
 
-# ── The stdio wrapper ────────────────────────────────────────────────────────
+    def test_a_batch_of_notifications_is_202(self, client):
+        response = client.post(
+            ENDPOINT, json=[{"jsonrpc": "2.0", "method": "notifications/initialized"}]
+        )
+        assert response.status_code == 202
+
+    def test_a_modern_or_empty_batch_is_refused(self, client):
+        modern_batch = client.post(
+            ENDPOINT,
+            json=[{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}],
+            headers={"MCP-Protocol-Version": MODERN},
+        )
+        empty = client.post(ENDPOINT, json=[])
+        for response in (modern_batch, empty):
+            assert response.status_code == 400
+            assert response.json()["error"]["code"] == -32600
+
+    @pytest.mark.parametrize("version", ["2025-06-18", "2025-11-25"])
+    def test_a_batch_from_a_revision_that_removed_them_is_refused(
+        self, client, version
+    ):
+        response = client.post(
+            ENDPOINT,
+            json=[{"jsonrpc": "2.0", "id": 1, "method": "ping"}],
+            headers={"MCP-Protocol-Version": version},
+        )
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == -32600
+
+    def test_a_batch_that_says_2025_03_26_is_served(self, client):
+        response = client.post(
+            ENDPOINT,
+            json=[{"jsonrpc": "2.0", "id": 1, "method": "ping"}],
+            headers={"MCP-Protocol-Version": "2025-03-26"},
+        )
+        assert response.json() == [{"jsonrpc": "2.0", "id": 1, "result": {}}]
+
+    def test_a_message_that_is_not_an_object_is_invalid(self, client):
+        response = client.post(ENDPOINT, json="hello")
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == -32600
+
+    def test_a_foreign_origin_is_forbidden(self, client):
+        """The transport requires the Origin check against DNS rebinding;
+        the CSRF middleware is what does it."""
+        response = client.post(
+            ENDPOINT,
+            json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+            headers={"Origin": "https://evil.example"},
+        )
+        assert response.status_code == 403
+
+    async def test_handle_message_defaults_to_the_module_app(self):
+        status, body = await mcp_http.handle_message(
+            {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+        )
+        assert status == 200 and body["result"] == {}
 
 
-class TestStdioServerWithoutTheExtra:
-    """`spark-pulse mcp` without `pip install spark-pulse[mcp]`."""
-
-    async def test_running_it_says_what_to_install_and_exits(self, monkeypatch, capsys):
-        from spark_pulse import mcp_server
-
-        monkeypatch.setattr(mcp_server, "MCP_AVAILABLE", False)
-
-        with pytest.raises(SystemExit) as exit_info:
-            await mcp_server.run_mcp_server()
-
-        assert exit_info.value.code == 1
-        assert "pip install mcp" in capsys.readouterr().err
-
-    def test_the_entry_point_runs_the_server(self, monkeypatch, capsys):
-        import asyncio
-
-        from spark_pulse import mcp_server
-
-        ran: list = []
-
-        def fake_run(coro):
-            ran.append(coro)
-            coro.close()
-
-        monkeypatch.setattr(asyncio, "run", fake_run)
-
-        mcp_server.main()
-
-        assert len(ran) == 1
-        assert "Starting Spark Pulse MCP server" in capsys.readouterr().err
-
-
-class _FakeServer:
-    def __init__(self, name):
-        self.name = name
-        self.handlers: dict = {}
-        self.ran = False
-
-    def list_tools(self):
-        def register(fn):
-            self.handlers["list_tools"] = fn
-            return fn
-
-        return register
-
-    def call_tool(self):
-        def register(fn):
-            self.handlers["call_tool"] = fn
-            return fn
-
-        return register
-
-    def create_initialization_options(self):
-        return {"init": True}
-
-    async def run(self, read_stream, write_stream, options):
-        self.ran = (read_stream, write_stream, options)
-
-
-class _FakeStdio:
-    def __init__(self):
-        self.entered = False
-
-    async def __aenter__(self):
-        self.entered = True
-        return ("read", "write")
-
-    async def __aexit__(self, *_exc):
-        return False
+# ── Auth ─────────────────────────────────────────────────────────────────────
 
 
 @pytest.fixture
-def stdio_server_module(monkeypatch):
-    """`mcp_server` reloaded against a fake `mcp` package.
-
-    The extra is not installed here, so the whole stdio path — the tool
-    listing and the JSON-RPC-to-TextContent translation an assistant actually
-    consumes — is otherwise unreachable.
-    """
-    servers: list[_FakeServer] = []
-
-    mcp_pkg = ModuleType("mcp")
-    server_mod = ModuleType("mcp.server")
-    stdio_mod = ModuleType("mcp.server.stdio")
-    types_mod = ModuleType("mcp.types")
-
-    def make_server(name):
-        server = _FakeServer(name)
-        servers.append(server)
-        return server
-
-    server_mod.Server = make_server
-    stdio_mod.stdio_server = _FakeStdio
-    types_mod.Tool = lambda **kwargs: SimpleNamespace(**kwargs)
-    types_mod.TextContent = lambda **kwargs: SimpleNamespace(**kwargs)
-    mcp_pkg.server = server_mod
-    server_mod.stdio = stdio_mod
-
-    monkeypatch.setitem(sys.modules, "mcp", mcp_pkg)
-    monkeypatch.setitem(sys.modules, "mcp.server", server_mod)
-    monkeypatch.setitem(sys.modules, "mcp.server.stdio", stdio_mod)
-    monkeypatch.setitem(sys.modules, "mcp.types", types_mod)
-
-    from spark_pulse import mcp_server
-
-    reloaded = importlib.reload(mcp_server)
-    yield reloaded, servers
-    # Put the module back the way the rest of the suite expects it.
-    monkeypatch.undo()
-    importlib.reload(mcp_server)
+def guarded(monkeypatch):
+    """Auth on, flipped after the app is built (which skips the start-up OIDC
+    completeness check). The environment variable, not settings: it wins over
+    settings, and another module leaves it set."""
+    with TestClient(create_app()) as test_client:
+        monkeypatch.setenv("SPARK_PULSE_AUTH_ENABLED", "true")
+        yield test_client
 
 
-class TestStdioServerWithTheExtra:
-    async def test_it_serves_the_shared_tool_table_over_stdio(
-        self, stdio_server_module
+def oauth_token(resource: str = "http://testserver/mcp", sub: str = "op-1") -> str:
+    from spark_pulse import oauth_store
+
+    return oauth_store.issue_tokens(
+        client_id="sp-test",
+        scope="mcp",
+        resource=resource,
+        user={"sub": sub, "email": f"{sub}@example.test"},
+    )["access_token"]
+
+
+class TestAuth:
+    def test_an_oauth_token_gets_past_auth_and_the_tools_work(self, guarded):
+        """The inner REST call carries the internal token, never the caller's."""
+        response = modern(
+            guarded,
+            "tools/call",
+            {"name": "list_deployments", "arguments": {}},
+            name="list_deployments",
+            headers={"Authorization": f"Bearer {oauth_token()}"},
+        )
+        assert response.status_code == 200
+        assert response.json()["result"]["isError"] is False
+
+    def test_a_wrong_token_is_401_with_a_challenge(self, guarded):
+        response = modern(
+            guarded, "tools/list", headers={"Authorization": "Bearer wrong"}
+        )
+        assert response.status_code == 401
+        assert 'error="invalid_token"' in response.headers["www-authenticate"]
+
+    def test_a_token_for_another_resource_is_refused(self, guarded):
+        token = oauth_token("https://elsewhere.example/mcp")
+        response = modern(
+            guarded, "tools/list", headers={"Authorization": f"Bearer {token}"}
+        )
+        assert response.status_code == 401
+
+    def test_no_credential_is_401_naming_the_metadata(self, guarded):
+        response = modern(guarded, "tools/list")
+        assert response.status_code == 401
+        assert "resource_metadata=" in response.headers["www-authenticate"]
+
+    def test_the_session_cookie_does_not_open_mcp(self, guarded):
+        """OAuth only: the UI reads the catalogue from /api/mcp/tools."""
+        import time
+
+        from spark_pulse import sessions
+
+        guarded.cookies.set(
+            "token", sessions.create(expires_at=time.time() + 60, user={"sub": "x"})
+        )
+        assert modern(guarded, "tools/list").status_code == 401
+
+    def test_a_signed_in_browser_opening_mcp_gets_the_app(
+        self, guarded, monkeypatch, tmp_path
     ):
-        mcp_server, servers = stdio_server_module
+        """With sign-in on, a bookmark of /mcp is a page visit, not an MCP
+        call: it takes the session like any other page."""
+        import time
 
-        assert mcp_server.MCP_AVAILABLE is True
+        from spark_pulse import app as app_module, sessions
 
-        await mcp_server.run_mcp_server()
-        server = servers[0]
+        index = tmp_path / "index.html"
+        index.write_text("<!doctype html><title>Spark Pulse</title>")
+        monkeypatch.setattr(app_module, "_UI_DIR", tmp_path)
+        monkeypatch.setattr(app_module, "_INDEX_FILE", index)
+        guarded.cookies.set(
+            "token", sessions.create(expires_at=time.time() + 60, user={"sub": "x"})
+        )
+        response = guarded.get(ENDPOINT, headers={"Accept": "text/html"})
+        assert response.status_code == 200
+        assert "text/html" in response.headers["content-type"]
+        # An MCP client's GET is still the MCP answer.
+        guarded.cookies.clear()
+        assert guarded.get(ENDPOINT).status_code == 401
 
-        assert server.name == "spark-pulse-mcp"
-        assert server.ran == ("read", "write", {"init": True})
-        listed = await server.handlers["list_tools"]()
-        assert [t.name for t in listed] == [t["name"] for t in mcp_http.TOOLS]
-        assert listed[0].inputSchema == mcp_http.TOOLS[0]["inputSchema"]
+    def test_the_token_opens_only_the_mcp_endpoint(self, guarded):
+        response = guarded.get(
+            "/api/deployments", headers={"Authorization": f"Bearer {oauth_token()}"}
+        )
+        assert response.status_code == 401
 
-    async def test_a_tool_result_is_handed_back_as_text(
-        self, stdio_server_module, http_client
+    def test_the_internal_header_needs_the_processes_own_value(self, guarded):
+        refused = guarded.get(
+            "/api/deployments", headers={mcp_auth.INTERNAL_HEADER: "guess"}
+        )
+        allowed = guarded.get("/api/deployments", headers=mcp_auth.internal_headers())
+        assert refused.status_code == 401
+        assert allowed.status_code == 200
+
+    def test_a_principal_header_counts_only_beside_the_internal_token(self, guarded):
+        forged = guarded.get(
+            "/api/deployments",
+            headers={mcp_auth.PRINCIPAL_HEADER: '{"sub": "admin"}'},
+        )
+        assert forged.status_code == 401
+
+    def test_helpers(self):
+        assert mcp_auth.is_internal(None) is False
+        assert mcp_auth.internal_principal(None) == mcp_auth.MCP_PRINCIPAL
+        headers = mcp_auth.internal_headers({"sub": "op-1"})
+        assert mcp_auth.internal_principal(headers) == {"sub": "op-1"}
+        broken = {mcp_auth.PRINCIPAL_HEADER: "not json"}
+        assert mcp_auth.internal_principal(broken) == mcp_auth.MCP_PRINCIPAL
+        assert mcp_auth.subject(None) == "anonymous"
+        assert mcp_auth.subject({"sub": "op-1"}) == "op-1"
+        assert mcp_auth.mcp_path() == "/" + config.mcp_path.strip("/")
+
+
+class TestCatalogueForTheUi:
+    def test_the_settings_page_reads_the_same_definitions(self, client):
+        listed = client.get("/api/mcp/tools").json()["tools"]
+        assert listed == [tool.definition() for tool in TOOLS]
+
+    def test_it_is_the_session_that_opens_it_not_a_bearer(self, guarded):
+        assert guarded.get("/api/mcp/tools").status_code == 401
+
+
+class TestPathArguments:
+    """A path argument cannot steer the in-process request to another route:
+    httpx collapses dot segments and the ASGI transport decodes %2F, so
+    ``../../oauth/grants/x`` would otherwise reach a route MCP leaves out."""
+
+    @pytest.mark.parametrize(
+        "tool,args",
+        [
+            ("delete_custom_recipe", {"recipe_id": "../../oauth/grants/sp-abc"}),
+            ("get_recipe", {"recipe_id": "bundled/../../../oauth/grants"}),
+            ("get_recipe", {"recipe_id": "."}),
+            ("get_recipe", {"recipe_id": "a%2F..%2Fb"}),
+            ("get_recipe", {"recipe_id": "a\\..\\b"}),
+            ("get_deployment", {"id": "../oauth"}),
+            ("get_deployment", {"id": ".."}),
+        ],
+    )
+    def test_it_is_refused_before_any_request(self, tool, args):
+        problem = validate_arguments(TOOLS_BY_NAME[tool], dict(args))
+        assert problem and tool and "cannot contain" in problem
+
+    def test_the_call_says_so_and_nothing_runs(self, client, monkeypatch):
+        async def never(*args, **kwargs):
+            raise AssertionError("no request may be made")
+
+        monkeypatch.setattr(mcp_http, "_rest", never)
+        result = call(
+            client, "delete_custom_recipe", {"recipe_id": "../../oauth/grants/x"}
+        )
+        assert result["isError"] is True
+        assert "Invalid arguments" in result["content"][0]["text"]
+
+    def test_a_recipe_id_with_a_slash_still_works(self):
+        assert (
+            validate_arguments(
+                TOOLS_BY_NAME["get_recipe"], {"recipe_id": "bundled/qwen3.8-27b"}
+            )
+            is None
+        )
+        assert (
+            validate_arguments(TOOLS_BY_NAME["get_recipe"], {"recipe_id": "oci-v1..2"})
+            is None
+        )
+
+
+class TestIntegers:
+    def test_an_integral_float_is_sent_as_an_integer(self):
+        tool = TOOLS_BY_NAME["kill_gpu_process"]
+        args = {"pid": 1234.0, "node": "a"}
+        assert validate_arguments(tool, args) is None
+        assert args["pid"] == 1234 and isinstance(args["pid"], int)
+        _method, path, _query, _body = tool.request(args)
+        assert path.endswith("/1234")
+
+    def test_a_fraction_is_not_an_integer(self):
+        problem = validate_arguments(
+            TOOLS_BY_NAME["kill_gpu_process"], {"pid": 1.5, "node": "a"}
+        )
+        assert problem == "pid must be an integer"
+
+
+class TestCallsThatTimeOutInside:
+    async def test_a_timeout_raised_by_the_app_is_its_failure_not_a_hang(
+        self, monkeypatch
     ):
-        mcp_server, servers = stdio_server_module
-        http_client.payload = {"deployments": []}
-        await mcp_server.run_mcp_server()
+        """wait_for(shield(task)) re-raises a finished task's TimeoutError at
+        once; treating that as the wait's own would spin without yielding
+        until the budget ran out, then report the call as still running."""
 
-        content = await servers[0].handlers["call_tool"]("list_deployments", {})
+        async def times_out(app, tool, args, principal=None):
+            raise asyncio.TimeoutError("agent did not answer")
 
-        assert [c.type for c in content] == ["text"]
-        assert json.loads(content[0].text) == {"deployments": []}
+        monkeypatch.setattr(mcp_http, "_rest", times_out)
+        ticks = 0
 
-    async def test_a_failed_tool_call_is_reported_as_text_not_raised(
-        self, stdio_server_module, http_client
-    ):
-        mcp_server, servers = stdio_server_module
-        http_client.error = RuntimeError("docker is down")
-        await mcp_server.run_mcp_server()
+        async def ticker():
+            nonlocal ticks
+            while True:
+                ticks += 1
+                await asyncio.sleep(0.01)
 
-        content = await servers[0].handlers["call_tool"]("list_deployments", {})
-
-        assert content[0].text == "Error: docker is down"
-
-    async def test_an_unknown_tool_is_reported_as_text(self, stdio_server_module):
-        mcp_server, servers = stdio_server_module
-        await mcp_server.run_mcp_server()
-
-        content = await servers[0].handlers["call_tool"]("nope", {})
-
-        assert content[0].text == "Error: Unknown tool: nope"
+        background = asyncio.ensure_future(ticker())
+        try:
+            result = await asyncio.wait_for(
+                mcp_http.call_tool(None, "get_config", {}, version=MODERN), 2
+            )
+        finally:
+            background.cancel()
+        assert result["isError"] is True
+        assert "timed out inside the app" in result["content"][0]["text"]
+        assert "still running" not in result["content"][0]["text"]

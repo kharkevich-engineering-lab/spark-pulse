@@ -191,15 +191,6 @@ def test_mcp_path_default(monkeypatch):
     assert cfg.mcp_path == "/mcp"
 
 
-def test_mcp_api_token_default(tmp_path, monkeypatch):
-    """MCP API token should default to empty string."""
-    monkeypatch.setattr(
-        config_module, "_SETTINGS_PATH", tmp_path / "missing_settings.json"
-    )
-    cfg = config_module._Config()
-    assert cfg.mcp_api_token == ""
-
-
 def test_mcp_enabled_from_yaml(tmp_path, monkeypatch):
     """MCP should be disabled when set in YAML."""
     config_file = tmp_path / "config.yaml"

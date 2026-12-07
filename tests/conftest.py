@@ -153,7 +153,7 @@ def isolate_the_ssh_directory(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def isolate_the_legacy_import_sources(tmp_path, monkeypatch):
+def isolate_the_legacy_import_sources(tmp_path, tmp_path_factory, monkeypatch):
     """Point every JSON migration source at tmp_path.
 
     Each store imports its old JSON file once, on first read. Those paths
@@ -182,6 +182,20 @@ def isolate_the_legacy_import_sources(tmp_path, monkeypatch):
         custom_recipes, "_CUSTOM_PATH", tmp_path / "custom-recipes.json"
     )
     monkeypatch.setattr(benchmarking, "_BENCHMARKS_PATH", tmp_path / "benchmarks.json")
+    # And its simulation twin, which writes into the tracked spark_pulse/data/
+    # file: a test run used to leave its benchmarks there for the next
+    # simulation backend to list.
+    from filelock import FileLock
+
+    mock_benchmarking = importlib.import_module("spark_pulse.mock.benchmarking")
+    # Its own directory: several tests assert what their tmp_path holds.
+    mock_file = tmp_path_factory.mktemp("mock-benchmarks") / "benchmarks.json"
+    if mock_benchmarking._BENCHMARKS_PATH.exists():  # the canned history
+        mock_file.write_bytes(mock_benchmarking._BENCHMARKS_PATH.read_bytes())
+    monkeypatch.setattr(mock_benchmarking, "_BENCHMARKS_PATH", mock_file)
+    monkeypatch.setattr(
+        mock_benchmarking, "_BENCHMARKS_LOCK", FileLock(f"{mock_file}.lock")
+    )
 
 
 @pytest.fixture(autouse=True)

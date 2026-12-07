@@ -270,25 +270,30 @@ def test_mcp_is_open_when_no_token_is_configured(client):
     assert "result" in response.json()
 
 
-def test_mcp_requires_the_token_once_one_is_configured(monkeypatch):
-    """``mcp_api_token`` was declared in config.yaml and read by nothing, so an
-    operator who set one got no protection and no sign that they had not.
-
-    It matters because an MCP client running as a program cannot complete an
-    OIDC redirect, so without this there is no way for it to authenticate at
-    all."""
-    monkeypatch.setitem(config._data, "mcp_api_token", "s3cret-token")
+def test_mcp_asks_for_nothing_while_auth_is_off():
+    """With auth off the operator's browser is the boundary for the whole API,
+    and /mcp is part of it."""
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
-    with TestClient(create_app()) as guarded:
-        assert guarded.post("/mcp", json=body).status_code == 401
+    with TestClient(create_app()) as client:
+        response = client.post("/mcp", json=body)
+        assert response.status_code == 200
+        assert "result" in response.json()
+
+
+def test_mcp_requires_an_oauth_token_while_auth_is_on(monkeypatch):
+    """With auth on, /mcp takes an OAuth access token issued for it and
+    nothing else, and its absence is a 401 naming where to get one
+    (test_oauth.py walks the flow)."""
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    app = create_app()
+    monkeypatch.setenv("SPARK_PULSE_AUTH_ENABLED", "true")
+    with TestClient(app) as guarded:
+        refused = guarded.post("/mcp", json=body)
+        assert refused.status_code == 401
+        assert "resource_metadata=" in refused.headers["www-authenticate"]
         assert (
             guarded.post(
                 "/mcp", json=body, headers={"Authorization": "Bearer wrong"}
             ).status_code
             == 401
         )
-        allowed = guarded.post(
-            "/mcp", json=body, headers={"Authorization": "Bearer s3cret-token"}
-        )
-        assert allowed.status_code == 200
-        assert "result" in allowed.json()

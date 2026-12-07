@@ -35,10 +35,10 @@ spark-pulse uninstall [--user]
 ## MCP over stdio
 
 ```bash
-spark-pulse mcp
+spark-pulse mcp [--url http://spark-01:8100]
 ```
 
-A thin stdio wrapper around the same tools the HTTP endpoint serves. Needs the `mcp` extra: `pip install spark-pulse[mcp]`.
+A stdio bridge to a control plane's `/mcp` endpoint. Each message is forwarded over HTTP, so the tools and the protocol versions are the endpoint's own, and it works from any machine with spark-pulse installed. `--url` also reads `SPARK_PULSE_URL`; with neither, it bridges to this machine's own port. When the control plane has sign-in on, the first call opens your browser to sign in and approve the bridge, which then keeps its tokens in `~/.config/spark-pulse/mcp-bridge.json` and refreshes them. See [MCP](mcp.md).
 
 ## Recipes
 

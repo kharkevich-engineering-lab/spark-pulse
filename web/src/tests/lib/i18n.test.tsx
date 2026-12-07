@@ -49,6 +49,8 @@ describe("the dictionaries", () => {
    *  French borrowed unchanged. */
   const IDENTICAL_ON_PURPOSE = new Set([
     "common.ok",
+    // A product's name.
+    "mcp.claudeCode",
     // The Library's two sections and a held item's state: Catalogue, Sources
     // and Local are the same words in French.
     "library.catalogue",

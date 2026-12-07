@@ -73,9 +73,6 @@ dev = [
     # install or run spark-pulse: the stubs it emits are committed.
     "grpcio-tools>=1.83.1",
 ]
-mcp = [
-    "mcp>=1.0.0",
-]
 benchmarking = [
     "llama-benchy>=0.1.0",
 ]

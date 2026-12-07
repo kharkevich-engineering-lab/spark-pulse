@@ -151,6 +151,26 @@ def test_the_whole_login_flow_completes_and_leaves_a_usable_session(client):
     assert client.get("/api/settings").status_code == 200
 
 
+def test_a_login_returns_to_the_page_that_asked_for_it(client):
+    """The MCP consent page sends the operator to sign in with ``next`` and
+    expects them back on it, with the session the consent is bound to."""
+    target = "/oauth/authorize?client_id=sp-x&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcb"
+    start = client.get("/auth/login", params={"next": target}, follow_redirects=False)
+    callback_url = _authorize(start.headers["location"])
+    done = client.get(_callback_path(callback_url), follow_redirects=False)
+    assert done.status_code == 302
+    assert done.headers["location"] == target
+
+
+def test_a_login_never_returns_to_another_site(client):
+    start = client.get(
+        "/auth/login", params={"next": "//evil.example/x"}, follow_redirects=False
+    )
+    callback_url = _authorize(start.headers["location"])
+    done = client.get(_callback_path(callback_url), follow_redirects=False)
+    assert done.headers["location"] == "/"
+
+
 def test_the_session_names_the_user_the_provider_authenticated(client):
     start = client.get("/auth/login", follow_redirects=False)
     callback_url = _authorize(start.headers["location"])

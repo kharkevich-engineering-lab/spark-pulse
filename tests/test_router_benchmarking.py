@@ -192,6 +192,27 @@ class TestRecipeBenchmarks:
         assert resp.status_code == 200
         assert resp.json() == []
 
+    def test_a_recipe_id_with_a_slash_reaches_both_routes(self, app_client):
+        """Recipe ids are `bundled/qwen3.8-27b`; a plain `{recipe_id}` answered
+        404 for every one of them."""
+        with (
+            patch(
+                "spark_pulse.routers.benchmarking.tools.benchmarking.get_benchmarks_for_recipe",
+                return_value=[],
+            ) as listed,
+            patch(
+                "spark_pulse.routers.benchmarking.tools.benchmarking.get_recipe_latest",
+                return_value={"benchmark_id": "b1"},
+            ) as latest,
+        ):
+            assert app_client.get("/api/benchmarks/recipe/bundled/q").status_code == 200
+            assert (
+                app_client.get("/api/benchmarks/recipe/bundled/q/latest").status_code
+                == 200
+            )
+        listed.assert_called_once_with("bundled/q")
+        latest.assert_called_once_with("bundled/q")
+
     def test_recipe_latest_endpoint(self, app_client):
         """GET /api/benchmarks/recipe/{id}/latest returns latest for a recipe."""
         mock_result = {
