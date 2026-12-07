@@ -562,3 +562,99 @@ def test_the_route_404s_an_unknown_node_and_refuses_a_huge_limit(client):
     assert client.get("/api/nodes/nope/events").status_code == 404
     node = client.get("/api/nodes").json()[0]
     assert client.get(f"/api/nodes/{node['id']}/events?limit=99999").status_code == 422
+
+
+# ── A gap is an event, with a reason (round two) ─────────────────────────────
+
+
+def _gaps(node_id: str = "n1") -> list[dict]:
+    return [e for e in node_events.history(node_id)["events"] if e["gap"]]
+
+
+def _break_store(monkeypatch):
+    real = node_events.session_scope
+
+    def broken(*_a, **_k):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(node_events, "session_scope", broken)
+    return lambda: monkeypatch.setattr(node_events, "session_scope", real)
+
+
+def test_a_gap_only_answer_survives_a_failed_store(monkeypatch):
+    service, sampler = _service(), node_events.EventSampler()
+    service.emit_host_event("a")
+    _poll(sampler, service)
+    service.restart_helper()  # the helper lost its ring; nothing new in it
+    restore = _break_store(monkeypatch)
+    _poll(sampler, service)
+    restore()
+    _poll(sampler, service)
+    gaps = _gaps()
+    assert len(gaps) == 1, "the answer was only a gap, and it was read again"
+    assert gaps[0]["detail"]["reason"] == "source_restart"
+    # Once stored it is acknowledged: not reported again.
+    _poll(sampler, service)
+    assert len(_gaps()) == 1
+
+
+def test_two_gaps_in_a_row_are_two_rows():
+    service, sampler = _service(), node_events.EventSampler()
+    service.emit_host_event("a")
+    _poll(sampler, service)
+    service.restart_helper()
+    _poll(sampler, service)
+    service.restart_helper()
+    _poll(sampler, service)
+    assert [g["detail"]["reason"] for g in _gaps()] == ["source_restart"] * 2
+
+
+def test_gap_rows_say_why():
+    node_events.record("n1", _answer([(5, "x")], 5, gap=True))
+    node_events.record("n1", _answer([(1, "y")], 1, epoch=8))
+    reasons = [g["detail"]["reason"] for g in _gaps()]
+    assert reasons == ["agent_restart", "overflow"]
+
+
+def test_a_wrapped_source_read_again_after_an_agent_restart_stores_nothing_twice():
+    def wrapped(epoch):
+        answer = pb.HostEvents(next_seq=3, boot_epoch=epoch)
+        for i, source_seq in enumerate((4, 7, 9), start=1):
+            stamped = answer.events.add(
+                seq=i, source="helper", source_epoch=5, source_seq=source_seq
+            )
+            stamped.event.CopyFrom(
+                helper_pb2.HostEvent(
+                    kind=f"k{source_seq}", source="helper", time_unix_ms=BASE_MS
+                )
+            )
+        return answer
+
+    node_events.record("n1", wrapped(7))
+    node_events.record("n1", wrapped(8))
+    real = [e["kind"] for e in node_events.history("n1")["events"] if not e["gap"]]
+    assert sorted(real) == ["k4", "k7", "k9"]
+
+
+def test_an_unresolved_run_is_resolved_on_read_and_then_kept():
+    answer = _answer([(1, "mem.oom_kill")], 1)
+    answer.events[0].event.container_id = "abcdef123456789"
+    node_events.record("n1", answer)  # no owner known at ingest
+    assert node_events.history("n1")["events"][0]["run_id"] == ""
+    owners = {"abcdef123456": "run-3"}
+    shown = node_events.history("n1", owners_of=lambda: owners)
+    assert shown["events"][0]["run_id"] == "run-3"
+    # Kept: the container may be gone by the next read.
+    assert node_events.history("n1")["events"][0]["run_id"] == "run-3"
+
+
+def test_a_failing_attribution_leaves_the_read_intact():
+    answer = _answer([(1, "mem.oom_kill")], 1)
+    answer.events[0].event.container_id = "abcdef123456789"
+    node_events.record("n1", answer)
+
+    def boom():
+        raise RuntimeError("node unreachable")
+
+    shown = node_events.history("n1", owners_of=boom)
+    assert shown["events"][0]["run_id"] == ""

@@ -25,11 +25,16 @@ Load-bearing rules:
   next poll asks for the same events again.
 * **An epoch change is not an error.** The cursor names the epoch it was taken
   under; the agent answers a cursor from another epoch from its oldest event.
-* **A gap is a row.** When the ring dropped events this side never read, a
-  source said it dropped some (the helper restarted), or the agent moved to a
-  new ``boot_epoch`` while this side held a position in the old one, a ``gap``
-  row sits in the timeline where they were lost; the page says events were
-  missed rather than hiding it.
+* **A gap is a row, and it has a reason.** A source that lost events (the
+  helper restarted, or its ring wrapped past the agent's position) says so as
+  an **event of its own** in the agent's ring: it has its own ``seq``, is
+  delivered and acknowledged like any other, so a gap-only answer moves the
+  cursor, a failed store reads it again, and two losses are two rows. This side
+  adds the two the agent cannot see itself: the agent's own ring dropping
+  events before they were read, and the agent moving to a new ``boot_epoch``
+  while this side held a position in the old one. A row's ``detail.reason`` is
+  ``overflow``, ``source_restart`` or ``agent_restart``; the page says events
+  were missed rather than hiding it.
 * **Unreachable is not empty.** A node that cannot be asked stores nothing,
   and the read says ``reachable: false`` with the reason, so the page can say
   "not reachable" instead of "no events".
@@ -99,6 +104,11 @@ OLD_AGENT_BACKOFF_SECONDS = 60.0
 #: The kind of the row that says events were missed.
 GAP_KIND = "gap"
 
+#: Why a gap row exists (``detail.reason``).
+REASON_OVERFLOW = "overflow"
+REASON_SOURCE_RESTART = "source_restart"
+REASON_AGENT_RESTART = "agent_restart"
+
 REASON_UNREACHABLE = "unreachable"
 REASON_AGENT_OLD = "agent_old"
 REASON_NO_POLL = "no_poll"
@@ -116,12 +126,15 @@ def _now() -> float:
 class NodeEventRow(Base):
     """One event the node reported, or a marker that some were missed.
 
-    ``id`` is the arrival order, which is the timeline: two events in the same
-    millisecond have no ties. ``(node_id, boot_epoch, seq)`` is unique for a
-    real event is unique on its **source's** identity (``origin``,
-    ``origin_epoch``, ``origin_seq``), which an agent restart does not change;
-    a gap marker has none (``NULL``s do not collide). ``boot_epoch`` and ``seq``
-    are the agent's own position, kept for the cursor and for reading.
+    ``id`` is the arrival order, which is the timeline and what the read pages
+    by: two events in the same millisecond have no ties. An event is unique on
+    its **source's** identity ``(node_id, origin, origin_epoch, origin_seq)``,
+    which an agent restart does not change. A gap the agent recorded carries
+    the identity of the loss (origin ``helper:gap``, the position it happened
+    at); one this side records has none (``NULL``s do not collide).
+    ``boot_epoch`` and ``seq`` are the agent's own position, kept for reading.
+    ``run_id`` is a cache of the container's run, filled only once it is known:
+    empty means "not resolved", never "no run" (the read resolves it).
     """
 
     __tablename__ = "node_events"
@@ -207,6 +220,19 @@ def _row_of(node_id: str, stamped: Any, run_id: str, now: float) -> NodeEventRow
     )
 
 
+def _gap_row(node_id: str, boot_epoch: int, reason: str, now: float) -> NodeEventRow:
+    return NodeEventRow(
+        node_id=node_id,
+        boot_epoch=boot_epoch,
+        seq=None,
+        kind=GAP_KIND,
+        source="agent",
+        detail=json.dumps({"reason": reason}),
+        time_unix_ms=int(now * 1000),
+        recorded_at=now,
+    )
+
+
 def record(node_id: str, answer: Any, owners: dict[str, str] | None = None) -> int:
     """Store one ``HostEvents`` answer and move the cursor. Returns the number
     of rows written, or ``-1`` when the write failed (and nothing moved).
@@ -228,18 +254,12 @@ def record(node_id: str, answer: Any, owners: dict[str, str] | None = None) -> i
             # Moving to a new agent epoch while holding a position in the old
             # one: whatever the old ring held past it may never have been read.
             restarted = held_epoch != 0 and held_seq != 0 and not same_epoch
-            if answer.gap or restarted:
-                db.add(
-                    NodeEventRow(
-                        node_id=node_id,
-                        boot_epoch=int(answer.boot_epoch),
-                        seq=None,
-                        kind=GAP_KIND,
-                        source="agent",
-                        time_unix_ms=int(now * 1000),
-                        recorded_at=now,
-                    )
-                )
+            # The agent's own ring dropping events, or the agent itself having
+            # restarted: the two losses only this side can see. A source's own
+            # loss arrives as an event.
+            if restarted or answer.gap:
+                reason = REASON_AGENT_RESTART if restarted else REASON_OVERFLOW
+                db.add(_gap_row(node_id, int(answer.boot_epoch), reason, now))
                 written += 1
             cutoff_ms = int((now - RETENTION_DAYS * 86400) * 1000)
             for stamped in answer.events:
@@ -262,6 +282,7 @@ def record(node_id: str, answer: Any, owners: dict[str, str] | None = None) -> i
                     and stamped.event.time_unix_ms < cutoff_ms
                 ):
                     continue  # older than anything kept
+                # Stored only when found: an empty answer is "not resolved yet".
                 row = _row_of(
                     node_id,
                     stamped,
@@ -375,11 +396,45 @@ def frame_of(row: NodeEventRow) -> dict[str, Any]:
     }
 
 
+def _attribute(rows: list[NodeEventRow], owners_of: Any) -> dict[int, str]:
+    """Run id by row id for the rows whose container has not been resolved.
+
+    Resolved when read, not when stored: a container's run is known to this
+    control plane after the event (and the event can be older than the run
+    record). An answer is kept on the row so it survives the container being
+    removed; one that could not be found stays empty and is asked again.
+    """
+    pending = [r for r in rows if r.container_id and not r.run_id]
+    if not pending or owners_of is None:
+        return {}
+    try:
+        owners = owners_of() or {}
+    except Exception as exc:  # noqa: BLE001 — attribution is a nicety
+        logger.debug("node events: could not attribute containers: %s", exc)
+        return {}
+    found = {
+        r.id: owners[r.container_id[:12]]
+        for r in pending
+        if owners.get(r.container_id[:12])
+    }
+    if found:
+        try:
+            with session_scope() as db:
+                for row_id, run_id in found.items():
+                    row = db.get(NodeEventRow, row_id)
+                    if row is not None:
+                        row.run_id = run_id
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("node events: could not keep attributions: %s", exc)
+    return found
+
+
 def history(
     node_id: str,
     limit: int = DEFAULT_LIMIT,
     before_id: int | None = None,
     kind: str | None = None,
+    owners_of: Any = None,
 ) -> dict[str, Any]:
     """One node's stored events, newest first, with how many are held.
 
@@ -387,7 +442,8 @@ def history(
     returns only rows with a smaller id, and ``next_before_id`` is the value to
     send for the next page (``None`` when this was the last). ``kind`` narrows
     to one kind; gap markers are always in an unfiltered read and left out of a
-    filtered one.
+    filtered one. ``owners_of`` returns container id -> run id for the node and
+    is called only when a row names a container that is not resolved yet.
     """
     capped = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
     with session_scope() as db:
@@ -410,9 +466,15 @@ def history(
         )
         more = len(rows) > capped
         rows = rows[:capped]
+        resolved = _attribute(rows, owners_of)
+        frames = []
+        for r in rows:
+            frame = frame_of(r)
+            frame["run_id"] = r.run_id or resolved.get(r.id, "")
+            frames.append(frame)
         return {
             "node_id": node_id,
-            "events": [frame_of(r) for r in rows],
+            "events": frames,
             "total": int(total),
             "limit": capped,
             "next_before_id": rows[-1].id if more and rows else None,
@@ -660,9 +722,21 @@ def snapshot(
     limit: int = DEFAULT_LIMIT,
     before_id: int | None = None,
     kind: str | None = None,
+    node: Any = None,
 ) -> dict[str, Any]:
     """What the API says about one node: its stored events and whether it can
-    be asked right now."""
-    answer = history(node_id, limit, before_id, kind)
+    be asked right now. ``node`` (its registry record) lets the read resolve
+    which run a container belonged to."""
+
+    def owners_of() -> dict[str, str]:
+        service = tools.node_stats._services()(tools.node_stats._node_for(node))
+        return {
+            cid: info.get("deployment", "")
+            for cid, info in tools.node_stats._owners(service).items()
+        }
+
+    answer = history(
+        node_id, limit, before_id, kind, owners_of if node is not None else None
+    )
     answer.update(get_sampler().status(node_id))
     return answer

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import NodeEvents, { eventDetail, whenOf } from "@/components/nodes/NodeEvents";
+import NodeEvents, { eventDetail, gapText, mergeEvents, whenOf } from "@/components/nodes/NodeEvents";
 import type { NodeEvent, NodeEventsWindow } from "@/lib/types";
 
 vi.mock("@/lib/api", () => ({ fetchNodeEvents: vi.fn() }));
@@ -64,8 +64,8 @@ describe("NodeEvents", () => {
   it("lists events newest first with the kind, process and container", async () => {
     vi.mocked(fetchNodeEvents).mockResolvedValue(
       win([
-        event(1, { kind: "gpu.xid", detail: { code: "79" } }),
-        event(2, { container_id: "abcdef1234567890", run_id: "run-9" }),
+        event(2, { kind: "gpu.xid", detail: { code: "79" } }),
+        event(1, { container_id: "abcdef1234567890", run_id: "run-9" }),
       ]),
     );
     renderList();
@@ -165,6 +165,126 @@ describe("NodeEvents", () => {
     vi.mocked(fetchNodeEvents).mockResolvedValue(win([event(2), event(1)]));
     await vi.advanceTimersByTimeAsync(10_500);
     await waitFor(() => expect(screen.getAllByTestId("node-event")).toHaveLength(2));
+  });
+
+  it("merges a poll into what is held: older pages stay and nothing vanishes", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(fetchNodeEvents).mockImplementation((_id, opts) =>
+      Promise.resolve(
+        opts?.before_id === 4
+          ? win([event(3), event(2)], { next_before_id: null })
+          : win([event(5), event(4)], { next_before_id: 4 }),
+      ),
+    );
+    renderList();
+    await screen.findAllByTestId("node-event");
+    await userEvent.click(screen.getByRole("button", { name: "Show older" }));
+    await waitFor(() => expect(screen.getAllByTestId("node-event")).toHaveLength(4));
+    // A poll arrives with one new row and the same newest page.
+    vi.mocked(fetchNodeEvents).mockImplementation((_id, opts) =>
+      Promise.resolve(
+        opts?.before_id === 4
+          ? win([event(3), event(2)], { next_before_id: null })
+          : win([event(6), event(5)], { next_before_id: 5 }),
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(10_500);
+    await waitFor(() => expect(screen.getAllByTestId("node-event")).toHaveLength(5));
+    // Row 4 sat between the new page and the older ones: it is still there.
+    const kinds = screen.getAllByTestId("node-event").length;
+    expect(kinds).toBe(5);
+    expect(screen.queryByRole("button", { name: "Show older" })).not.toBeInTheDocument();
+  });
+
+  it("follows the cursor down when more arrived between polls than a page holds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(fetchNodeEvents).mockResolvedValue(win([event(2), event(1)]));
+    renderList();
+    await screen.findAllByTestId("node-event");
+    vi.mocked(fetchNodeEvents).mockImplementation((_id, opts) =>
+      Promise.resolve(
+        opts?.before_id === 6
+          ? win([event(5), event(4), event(3)], { next_before_id: 3 })
+          : opts?.before_id === 3
+            ? win([event(2)], { next_before_id: null })
+            : win([event(8), event(7), event(6)], { next_before_id: 6 }),
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(10_500);
+    await waitFor(() => expect(screen.getAllByTestId("node-event")).toHaveLength(8));
+  });
+
+  it("drops an older page that arrives after the node changed", async () => {
+    let release: (w: NodeEventsWindow) => void = () => {};
+    vi.mocked(fetchNodeEvents).mockImplementation((id, opts) => {
+      if (opts?.before_id) return new Promise<NodeEventsWindow>((resolve) => (release = resolve));
+      return Promise.resolve(
+        id === "n1" ? win([event(5)], { next_before_id: 5 }) : win([event(90, { node_id: "n2" })], { node_id: "n2" }),
+      );
+    });
+    const view = render(
+      <MemoryRouter>
+        <NodeEvents nodeId="n1" />
+      </MemoryRouter>,
+    );
+    await screen.findAllByTestId("node-event");
+    await userEvent.click(screen.getByRole("button", { name: "Show older" }));
+    view.rerender(
+      <MemoryRouter>
+        <NodeEvents nodeId="n2" />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.getAllByTestId("node-event")).toHaveLength(1));
+    release(win([event(4), event(3)]));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getAllByTestId("node-event")).toHaveLength(1);
+  });
+
+  it("drops an older page that arrives after unmount without a warning", async () => {
+    let release: (w: NodeEventsWindow) => void = () => {};
+    vi.mocked(fetchNodeEvents).mockImplementation((_id, opts) => {
+      if (opts?.before_id) return new Promise<NodeEventsWindow>((resolve) => (release = resolve));
+      return Promise.resolve(win([event(5)], { next_before_id: 5 }));
+    });
+    const view = renderList();
+    await screen.findAllByTestId("node-event");
+    await userEvent.click(screen.getByRole("button", { name: "Show older" }));
+    view.unmount();
+    release(win([event(4)]));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(vi.mocked(fetchNodeEvents)).toHaveBeenCalledTimes(2);
+  });
+
+  it("says why a gap row exists, and stays neutral about a reason it does not know", async () => {
+    vi.mocked(fetchNodeEvents).mockResolvedValue(
+      win([
+        event(4, { gap: true, kind: "gap", detail: { reason: "agent_restart" } }),
+        event(3, { gap: true, kind: "gap", detail: { reason: "source_restart" } }),
+        event(2, { gap: true, kind: "gap", detail: { reason: "overflow" } }),
+        event(1, { gap: true, kind: "gap", detail: { reason: "something_new" } }),
+      ]),
+    );
+    renderList();
+    const rows = await screen.findAllByTestId("node-event-gap");
+    expect(rows[0]).toHaveTextContent(/agent restarted/i);
+    expect(rows[1]).toHaveTextContent(/helper restarted/i);
+    expect(rows[2]).toHaveTextContent(/ring filled/i);
+    expect(rows[3]).toHaveTextContent("Events were missed here.");
+    expect(rows[3]).not.toHaveTextContent(/ring|restart/i);
+  });
+});
+
+describe("merge", () => {
+  it("keeps one row per id, newest first, the incoming copy winning", () => {
+    const merged = mergeEvents([event(1), event(3)], [event(2), event(3, { run_id: "run-1" })]);
+    expect(merged.map((e) => e.id)).toEqual([3, 2, 1]);
+    expect(merged[0].run_id).toBe("run-1");
+  });
+
+  it("falls back to the neutral text without a detail", () => {
+    expect(gapText({ ...event(1), detail: undefined as unknown as Record<string, string> }, (k) => k)).toBe(
+      "nodeEvents.gap",
+    );
   });
 });
 

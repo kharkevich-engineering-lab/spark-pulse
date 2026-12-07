@@ -27,56 +27,116 @@ export function eventDetail(e: NodeEvent): string {
   return [who, extra].filter(Boolean).join(" · ");
 }
 
+/** What a gap row says, by its reason; neutral for a reason this build does
+ *  not know (an older or newer control plane). */
+export function gapText(e: NodeEvent, t: (key: string) => string): string {
+  const reason = e.detail?.reason;
+  if (reason === "overflow" || reason === "source_restart" || reason === "agent_restart") {
+    return t(`nodeEvents.gap_${reason}`);
+  }
+  return t("nodeEvents.gap");
+}
+
 export function whenOf(e: NodeEvent): string {
   return new Date(e.time_unix_ms).toLocaleString();
 }
 
+/** Merge rows into the held list by id, newest first. A row already held is
+ *  replaced (its run may have been resolved since), never duplicated. */
+export function mergeEvents(held: NodeEvent[], incoming: NodeEvent[]): NodeEvent[] {
+  const byId = new Map<number, NodeEvent>();
+  for (const e of held) byId.set(e.id, e);
+  for (const e of incoming) byId.set(e.id, e);
+  return [...byId.values()].sort((x, y) => y.id - x.id);
+}
+
+/** Pages one poll follows to reach what it already holds, so a burst between
+ *  two polls leaves no hole between the newest page and the older ones. */
+const CATCH_UP_PAGES = 5;
+
 export default function NodeEvents({ nodeId }: { nodeId: string }) {
   const { t } = useI18n();
-  const [win, setWin] = useState<NodeEventsWindow | null>(null);
-  const [older, setOlder] = useState<NodeEvent[]>([]);
-  // The cursor of the last older page loaded; `undefined` until one is.
-  const [olderCursor, setOlderCursor] = useState<number | null | undefined>(undefined);
+  // One accumulated list, keyed by id. A poll merges new rows in; it never
+  // replaces what is held, so nothing vanishes between pages.
+  const [events, setEvents] = useState<NodeEvent[]>([]);
+  // How the node stands now (reachable, why not, how many are stored).
+  const [meta, setMeta] = useState<NodeEventsWindow | null>(null);
+  // The cursor for the next older page, owned by loading older pages and
+  // never moved by a poll; `null` when there is none.
+  const [cursor, setCursor] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [more, setMore] = useState(false);
-  const alive = useRef(true);
+  // Which node and mount a response belongs to: a late answer for another
+  // node, or after unmount, is dropped.
+  const generation = useRef(0);
+  const held = useRef<NodeEvent[]>([]);
+  const started = useRef(false);
 
-  const load = useCallback(() => {
-    return fetchNodeEvents(nodeId, { limit: PAGE })
-      .then((w) => {
-        if (!alive.current) return;
-        setWin(w);
+  const load = useCallback(
+    (gen: number) => {
+      const current = () => generation.current === gen;
+      const newest = held.current.length ? held.current[0].id : 0;
+      const first = !started.current;
+      const catchUp = async () => {
+        let page = await fetchNodeEvents(nodeId, { limit: PAGE });
+        if (!current()) return;
+        let rows = page.events;
+        // A full page of rows newer than anything held means more arrived
+        // than one page carries: follow the cursor down to what is held.
+        let hops = 0;
+        const gapBelow = () =>
+          page.next_before_id !== null && rows.length > 0 && rows[rows.length - 1].id > newest;
+        while (!first && gapBelow() && hops < CATCH_UP_PAGES) {
+          hops += 1;
+          page = await fetchNodeEvents(nodeId, { limit: PAGE, before_id: page.next_before_id as number });
+          if (!current()) return;
+          rows = [...rows, ...page.events];
+        }
+        held.current = mergeEvents(held.current, rows);
+        setEvents(held.current);
+        setMeta(page);
+        if (first) {
+          started.current = true;
+          setCursor(page.next_before_id);
+        }
         setError(null);
-      })
-      .catch((e: unknown) => {
-        if (alive.current) setError(e instanceof Error ? e.message : String(e));
-      })
-      .finally(() => {
-        if (alive.current) setLoading(false);
-      });
-  }, [nodeId]);
+      };
+      return catchUp()
+        .catch((e: unknown) => {
+          if (current()) setError(e instanceof Error ? e.message : String(e));
+        })
+        .finally(() => {
+          if (current()) setLoading(false);
+        });
+    },
+    [nodeId],
+  );
 
   useEffect(() => {
-    alive.current = true;
-    setWin(null);
-    setOlder([]);
-    setOlderCursor(undefined);
+    generation.current += 1;
+    const gen = generation.current;
+    held.current = [];
+    started.current = false;
+    setEvents([]);
+    setMeta(null);
+    setCursor(null);
     setLoading(true);
-    void load();
+    void load(gen);
     const tick = () => {
-      if (!document.hidden) void load();
+      if (!document.hidden) void load(gen);
     };
     const timer = setInterval(tick, POLL_MS);
     document.addEventListener("visibilitychange", tick);
     return () => {
-      alive.current = false;
+      // Invalidate every request still in flight for this node and mount.
+      generation.current += 1;
       clearInterval(timer);
       document.removeEventListener("visibilitychange", tick);
     };
   }, [load]);
 
-  if (!win) {
+  if (!meta) {
     return (
       <>
         <ErrorLine>{error}</ErrorLine>
@@ -87,23 +147,27 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
     );
   }
 
-  // The newest page is replaced on every poll; older pages are appended once.
-  const events = [...win.events, ...older.filter((o) => !win.events.some((e) => e.id === o.id))];
-  // Paged by the server's own cursor, never by guessing from a timestamp.
-  const cursor = olderCursor === undefined ? win.next_before_id : olderCursor;
+  const win = meta;
   const showOlder = cursor !== null;
   const failed = win.reason === "store_failed";
 
   const loadOlder = () => {
     if (cursor === null) return;
+    const gen = generation.current;
     setMore(true);
     fetchNodeEvents(nodeId, { limit: PAGE, before_id: cursor })
       .then((w) => {
-        setOlder((prev) => [...prev, ...w.events]);
-        setOlderCursor(w.next_before_id);
+        if (generation.current !== gen) return;
+        held.current = mergeEvents(held.current, w.events);
+        setEvents(held.current);
+        setCursor(w.next_before_id);
       })
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setMore(false));
+      .catch((e: unknown) => {
+        if (generation.current === gen) setError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (generation.current === gen) setMore(false);
+      });
   };
 
   return (
@@ -147,7 +211,7 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
                   <Td muted className="whitespace-nowrap">
                     {whenOf(e)}
                   </Td>
-                  <Td colSpan={COLUMNS - 1}>{t("nodeEvents.gap")}</Td>
+                  <Td colSpan={COLUMNS - 1}>{gapText(e, t)}</Td>
                 </Tr>
               ) : (
                 <Tr key={e.id} data-testid="node-event">

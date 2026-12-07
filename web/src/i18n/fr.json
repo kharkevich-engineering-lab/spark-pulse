@@ -433,7 +433,10 @@
     "kind": "Type",
     "where": "Conteneur",
     "detail": "Détail",
-    "gap": "Des événements ont été manqués ici : l'anneau du nœud s'est rempli avant leur lecture.",
+    "gap": "Des événements ont été manqués ici.",
+    "gap_overflow": "Des événements ont été manqués ici : l'anneau s'est rempli avant leur lecture.",
+    "gap_source_restart": "Des événements ont été manqués ici : l'assistant a redémarré et son anneau a été perdu.",
+    "gap_agent_restart": "Des événements ont peut-être été manqués ici : l'agent du nœud a redémarré.",
     "older": "Afficher les plus anciens",
     "storeFailed": "Le nœud a répondu mais ses événements n'ont pas pu être enregistrés. Ils sont redemandés à la prochaine interrogation."
   },

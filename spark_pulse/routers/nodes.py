@@ -343,7 +343,7 @@ def get_node_events(
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
-    return tools.node_events.snapshot(node_id, limit, before_id, kind)
+    return tools.node_events.snapshot(node_id, limit, before_id, kind, node=node)
 
 
 @router.get("/{node_id}/helper")

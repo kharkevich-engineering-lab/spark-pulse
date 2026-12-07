@@ -433,7 +433,10 @@
     "kind": "Kind",
     "where": "Container",
     "detail": "Detail",
-    "gap": "Events were missed here: the node's ring filled before they were read.",
+    "gap": "Events were missed here.",
+    "gap_overflow": "Events were missed here: the ring filled before they were read.",
+    "gap_source_restart": "Events were missed here: the helper restarted and its ring was lost.",
+    "gap_agent_restart": "Events may have been missed here: the node's agent restarted.",
     "older": "Show older",
     "storeFailed": "The node answered but its events could not be stored. They are asked for again on the next poll."
   },

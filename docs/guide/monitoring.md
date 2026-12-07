@@ -103,7 +103,7 @@ The file has the same pair of lines for every unit named above. A unit name is n
 
 The node page's **Events** list is what the host itself reported: GPU Xid errors, OOM kills, reclaim stalls, RDMA registration failures, with the process and, where there is one, the container and the run it belongs to. Counters tell you something happened; this says what, when and to which process, and it is kept, so a kill at 03:00 is still there at 09:00.
 
-The control plane reads each node's agent every five seconds with a cursor and stores every event once, at most 1000 per node and 30 days. A restart of the agent, the helper or the control plane neither loses events nor repeats them. When the node's ring filled before the events were read, the list says *events were missed here* instead of hiding it. A node that cannot be asked says **Not reachable**, which is not the same as having nothing to report. The same list is `GET /api/nodes/{id}/events` and the `get_node_events` tool.
+The control plane reads each node's agent every five seconds with a cursor and stores every event once, at most 1000 per node and 30 days. A restart of the agent, the helper or the control plane neither loses events nor repeats them. When events were lost before they were read (the helper restarted, a ring filled, or the agent restarted) the list says *events were missed here* and why, instead of hiding it; the loss is itself a stored event, so it is never forgotten. A node that cannot be asked says **Not reachable**, which is not the same as having nothing to report. The same list is `GET /api/nodes/{id}/events` and the `get_node_events` tool.
 
 ### Ending a process
 

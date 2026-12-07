@@ -576,8 +576,6 @@ class MockDockerService(DockerService):
         self.host_ring_seeded = False
         self.helper_cursor = 0
         self.helper_epoch_seen: int | None = None
-        self.host_gap_pending = False
-        self.host_gap_reported_through: int | None = None
         #: This node's own caches: ``~``-relative path -> (bytes, files).
         #: One table per simulated machine, because that is the property the
         #: real thing has and the one the page is about — two nodes hold two
@@ -828,20 +826,42 @@ class MockDockerService(DockerService):
         if self.helper_epoch_seen is not None and (
             self.helper_epoch_seen != self.helper_epoch
         ):
-            # The helper restarted: what it held past our cursor is gone.
-            self.host_gap_pending = True
+            # The helper restarted: what it held past our cursor is gone, and
+            # that is a record in the ring with a seq of its own, as the real
+            # agent writes it.
+            self._push_host_event(
+                self._gap_event("source_restart"),
+                "helper:gap",
+                self.helper_epoch,
+                1,
+            )
             self.helper_cursor = 0
         self.helper_epoch_seen = self.helper_epoch
         for seq, event in self.helper_ring:
             if seq <= self.helper_cursor:
                 continue
-            self.host_ring_last_seq += 1
-            self.host_ring.append(
-                (self.host_ring_last_seq, event, "helper", self.helper_epoch, seq)
-            )
-            if len(self.host_ring) > self.host_ring_capacity:
-                self.host_ring.pop(0)
+            self._push_host_event(event, "helper", self.helper_epoch, seq)
             self.helper_cursor = seq
+
+    def _push_host_event(
+        self, event: Any, source: str, source_epoch: int, source_seq: int
+    ) -> None:
+        self.host_ring_last_seq += 1
+        self.host_ring.append(
+            (self.host_ring_last_seq, event, source, source_epoch, source_seq)
+        )
+        if len(self.host_ring) > self.host_ring_capacity:
+            self.host_ring.pop(0)
+
+    @staticmethod
+    def _gap_event(reason: str) -> Any:
+        from spark_pulse.agent import helper_pb2
+
+        event = helper_pb2.HostEvent(
+            kind="gap", source="agent", time_unix_ms=int(time.time() * 1000)
+        )
+        event.detail["reason"] = reason
+        return event
 
     def get_host_events(
         self, after_seq: int = 0, max_events: int = 0, boot_epoch: int = 0
@@ -858,19 +878,11 @@ class MockDockerService(DockerService):
         dropped = oldest is not None and oldest > after_seq + 1
         picked = [row for row in self.host_ring if row[0] > after_seq][:page]
         next_seq = picked[-1][0] if picked else min(after_seq, self.host_ring_last_seq)
-        # A reported gap is repeated until the caller's cursor passes the
-        # answer that carried it (a failed store asks again from the same one).
-        through = self.host_gap_reported_through
-        if through is not None and after_seq >= through:
-            self.host_gap_pending = False
-            self.host_gap_reported_through = None
         answer = pb.HostEvents(
             next_seq=next_seq,
             boot_epoch=self.host_ring_epoch,
-            gap=dropped or self.host_gap_pending,
+            gap=dropped,
         )
-        if self.host_gap_pending:
-            self.host_gap_reported_through = next_seq
         for seq, event, source, source_epoch, source_seq in picked:
             answer.events.add(
                 seq=seq,

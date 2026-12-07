@@ -42,17 +42,49 @@ pub const MAX_PAGE: u32 = 1000;
 pub struct Sourced {
     pub event: hp::HostEvent,
     /// The source's own epoch and position: stable across this agent's restarts.
+    /// A position of 0 is "the source did not say".
     pub epoch: u64,
     pub seq: u64,
+    /// A record that the source lost events here, not an event it reported.
+    pub gap: bool,
 }
+
+/// Why a source lost events.
+pub const REASON_OVERFLOW: &str = "overflow";
+pub const REASON_SOURCE_RESTART: &str = "source_restart";
+
+/// A loss as an event of its own: it gets its own `seq` in the ring, is
+/// delivered and acknowledged like any other event (so a gap-only answer
+/// advances the cursor and a failed store reads it again), and two losses are
+/// two records. `position` is where in the source the loss happened.
+pub fn gap_record(epoch: u64, position: u64, reason: &str) -> Sourced {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let mut event = hp::HostEvent {
+        time_unix_ms: now,
+        source: "agent".into(),
+        kind: GAP_KIND.into(),
+        ..Default::default()
+    };
+    event.detail.insert("reason".into(), reason.into());
+    Sourced {
+        event,
+        epoch,
+        seq: position.max(1),
+        gap: true,
+    }
+}
+
+/// The kind of a gap record.
+pub const GAP_KIND: &str = "gap";
 
 /// What one source had to report.
 #[derive(Debug, Default)]
 pub struct Batch {
+    /// Events and gap records, in the order they happened.
     pub events: Vec<Sourced>,
-    /// The source dropped events before this agent could read them (it
-    /// overflowed, or it restarted and its old ring is gone).
-    pub gap: bool,
 }
 
 /// Where host events come from. Implemented by the helper's ring today and by
@@ -65,7 +97,9 @@ pub trait Source: Send {
 
 struct Stamped {
     seq: u64,
-    source: &'static str,
+    /// The source's name; a gap record's is `<name>:gap`, so a loss never
+    /// shares an identity with an event at the same position.
+    source: String,
     item: Sourced,
 }
 
@@ -73,12 +107,6 @@ struct Inner {
     events: VecDeque<Stamped>,
     /// The last `seq` assigned; 0 before any.
     last_seq: u64,
-    /// A source reported a drop that no reader has moved past yet.
-    gap_pending: bool,
-    /// The `next_seq` the pending gap was last reported with. It is cleared
-    /// only when a read arrives with a cursor at or beyond that, so a caller
-    /// that failed to store the answer and asks again is told again.
-    gap_reported_through: Option<u64>,
 }
 
 /// The ring itself: stamping, capacity, cursors.
@@ -105,8 +133,6 @@ impl Ring {
             inner: Mutex::new(Inner {
                 events: VecDeque::new(),
                 last_seq: 0,
-                gap_pending: false,
-                gap_reported_through: None,
             }),
         }
     }
@@ -114,10 +140,14 @@ impl Ring {
     /// Stamp and keep one batch. Every event gets the next `seq`, in order.
     pub fn push(&self, source: &'static str, batch: Batch) {
         let mut inner = self.inner.lock().unwrap();
-        inner.gap_pending |= batch.gap;
         for item in batch.events {
             inner.last_seq += 1;
             let seq = inner.last_seq;
+            let source = if item.gap {
+                format!("{source}:gap")
+            } else {
+                source.to_string()
+            };
             inner.events.push_back(Stamped { seq, source, item });
             if inner.events.len() > self.capacity {
                 inner.events.pop_front();
@@ -127,7 +157,7 @@ impl Ring {
 
     /// The events after `request.after_seq`, oldest first.
     pub fn read(&self, request: &GetHostEvents) -> HostEvents {
-        let mut inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock().unwrap();
         // A cursor from another ring is not a position in this one.
         let after = if request.boot_epoch != 0 && request.boot_epoch != self.epoch {
             0
@@ -152,7 +182,7 @@ impl Ring {
             .map(|e| StampedHostEvent {
                 seq: e.seq,
                 event: Some(e.item.event.clone()),
-                source: e.source.to_string(),
+                source: e.source.clone(),
                 source_epoch: e.item.epoch,
                 source_seq: e.item.seq,
             })
@@ -161,19 +191,10 @@ impl Ring {
             .last()
             .map(|e| e.seq)
             .unwrap_or(after.min(inner.last_seq));
-        // A caller back with a cursor past the answer that reported the gap
-        // has taken it; one still at the old cursor (its store failed) has not.
-        if inner
-            .gap_reported_through
-            .is_some_and(|through| after >= through)
-        {
-            inner.gap_pending = false;
-            inner.gap_reported_through = None;
-        }
-        let gap = dropped || inner.gap_pending;
-        if inner.gap_pending {
-            inner.gap_reported_through = Some(next_seq);
-        }
+        // Only the ring's own overflow is a flag: it is computed from the
+        // caller's cursor, so it is repeated until the cursor passes it. A
+        // source's loss is a record in the ring instead.
+        let gap = dropped;
         HostEvents {
             events,
             next_seq,
@@ -276,34 +297,47 @@ impl Source for HelperSource {
             // Unreachable, absent or refused: nothing to report, and the
             // cursor stays where it was.
             let Some(page) = self.ask() else { break };
-            if !restarted && self.epoch.is_some_and(|known| known != page.epoch) {
+            let known = self.epoch;
+            if !restarted && known.is_some_and(|epoch| epoch != page.epoch) {
                 // The helper restarted: the cursor named a position in a ring
-                // that is gone, so this page may have skipped events. Start
-                // the new ring from its beginning.
+                // that is gone, so this page may have skipped events. Whatever
+                // the old ring held past it is lost, and that is a record; the
+                // new ring is then read from its beginning.
                 restarted = true;
-                // Whatever the old ring held past our cursor is gone.
-                batch.gap = true;
+                batch
+                    .events
+                    .push(gap_record(page.epoch, 1, REASON_SOURCE_RESTART));
                 self.epoch = Some(page.epoch);
                 self.cursor = 0;
                 continue;
             }
             self.epoch = Some(page.epoch);
-            batch.gap |= page.gap;
+            // Each event's position is the helper's own, never inferred from
+            // the cursor: a ring that wrapped skips positions. A gap between
+            // the cursor and the first position is the loss, but only once
+            // this source has been read in this epoch: what came before the
+            // agent first looked is not something it lost.
+            let first = page.events.first().map(|e| e.seq).filter(|&s| s != 0);
+            let wrapped = known == Some(page.epoch)
+                && first.is_some_and(|seq| seq > self.cursor.saturating_add(1));
+            if wrapped || (page.gap && known == Some(page.epoch)) {
+                batch.events.push(gap_record(
+                    page.epoch,
+                    first.unwrap_or(self.cursor + 1),
+                    REASON_OVERFLOW,
+                ));
+            }
             let full = page.events.len() as u32 >= DEFAULT_PAGE;
             let moved = page.next_cursor != self.cursor;
-            // Events in a page follow the cursor it was asked from, one each.
-            let first = self.cursor + 1;
-            batch.events.extend(
-                page.events
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, event)| Sourced {
-                        event,
-                        epoch: page.epoch,
-                        seq: first + i as u64,
-                    }),
-            );
             self.cursor = page.next_cursor;
+            batch
+                .events
+                .extend(page.events.into_iter().map(|event| Sourced {
+                    epoch: page.epoch,
+                    seq: event.seq,
+                    event,
+                    gap: false,
+                }));
             if !(full && moved) {
                 break;
             }
@@ -336,9 +370,9 @@ mod tests {
                     event: event(k),
                     epoch: 1,
                     seq: i as u64 + 1,
+                    gap: false,
                 })
                 .collect(),
-            gap: false,
         }
     }
 
@@ -348,6 +382,23 @@ mod tests {
             max: 0,
             boot_epoch: epoch,
         }
+    }
+
+    fn kinds_of(got: &HostEvents) -> Vec<String> {
+        got.events
+            .iter()
+            .map(|e| e.event.as_ref().unwrap().kind.clone())
+            .collect()
+    }
+
+    fn reason_of(e: &StampedHostEvent) -> String {
+        e.event
+            .as_ref()
+            .unwrap()
+            .detail
+            .get("reason")
+            .cloned()
+            .unwrap_or_default()
     }
 
     struct Queue(Arc<Mutex<Vec<Batch>>>);
@@ -403,7 +454,7 @@ mod tests {
     #[test]
     fn overflow_drops_the_oldest_and_says_so() {
         let ring = Ring::with_epoch(3, 7);
-        ring.push("queue", batch(&["1", "2", "3", "4", "5"]));
+        ring.push("q", batch(&["1", "2", "3", "4", "5"]));
         // A caller that had seen up to 1 missed 2.
         let late = ring.read(&ask(1, 7));
         assert!(late.gap);
@@ -413,12 +464,14 @@ mod tests {
         let current = ring.read(&ask(2, 7));
         assert!(!current.gap);
         assert_eq!(current.events.len(), 3);
+        // The ring's own overflow is repeated until the cursor passes it.
+        assert!(ring.read(&ask(1, 7)).gap);
     }
 
     #[test]
     fn a_cursor_from_another_epoch_starts_from_the_oldest() {
         let ring = Ring::with_epoch(10, 8);
-        ring.push("queue", batch(&["a", "b"]));
+        ring.push("q", batch(&["a", "b"]));
         // The caller held 500 under epoch 7; this ring is epoch 8.
         let got = ring.read(&ask(500, 7));
         assert_eq!(got.boot_epoch, 8);
@@ -427,23 +480,9 @@ mod tests {
     }
 
     #[test]
-    fn a_source_that_lost_events_marks_one_answer_as_a_gap() {
-        let ring = Ring::with_epoch(10, 7);
-        ring.push(
-            "queue",
-            Batch {
-                events: batch(&["a"]).events,
-                gap: true,
-            },
-        );
-        assert!(ring.read(&ask(0, 7)).gap);
-        assert!(!ring.read(&ask(1, 7)).gap, "told once");
-    }
-
-    #[test]
     fn a_page_is_bounded() {
         let ring = Ring::with_epoch(10, 7);
-        ring.push("queue", batch(&["a", "b", "c"]));
+        ring.push("q", batch(&["a", "b", "c"]));
         let got = ring.read(&GetHostEvents {
             after_seq: 0,
             max: 2,
@@ -453,6 +492,49 @@ mod tests {
         assert_eq!(got.next_seq, 2);
     }
 
+    #[test]
+    fn a_gap_record_has_its_own_seq_and_a_name_of_its_own() {
+        let ring = Ring::with_epoch(10, 7);
+        let mut b = batch(&["a"]);
+        b.events.push(gap_record(5, 3, REASON_OVERFLOW));
+        ring.push("helper", b);
+        let got = ring.read(&ask(0, 7));
+        assert_eq!(got.events.len(), 2);
+        assert_eq!(got.events[1].seq, 2);
+        assert_eq!(got.events[1].source, "helper:gap");
+        assert_eq!(got.events[1].source_seq, 3);
+        assert_eq!(reason_of(&got.events[1]), "overflow");
+    }
+
+    #[test]
+    fn a_gap_only_answer_advances_the_cursor_and_two_gaps_are_two_records() {
+        let ring = Ring::with_epoch(10, 7);
+        ring.push(
+            "helper",
+            Batch {
+                events: vec![gap_record(5, 1, REASON_SOURCE_RESTART)],
+            },
+        );
+        let first = ring.read(&ask(0, 7));
+        assert_eq!(first.events.len(), 1);
+        assert_eq!(first.next_seq, 1, "a gap-only answer moves the cursor");
+        // Taken: it is not reported again.
+        let again = ring.read(&ask(first.next_seq, 7));
+        assert!(again.events.is_empty());
+        // A failed store reads it again from the old cursor.
+        assert_eq!(ring.read(&ask(0, 7)).events.len(), 1);
+        // A second loss is a second record.
+        ring.push(
+            "helper",
+            Batch {
+                events: vec![gap_record(6, 1, REASON_SOURCE_RESTART)],
+            },
+        );
+        let second = ring.read(&ask(first.next_seq, 7));
+        assert_eq!(second.events.len(), 1);
+        assert_eq!(second.events[0].seq, 2);
+    }
+
     /// A scratch `serve` unit answering `PollEvents` from a script; returns the
     /// cursors it was asked with.
     fn serve(socket: &std::path::Path, replies: Vec<hp::HelperEvents>) -> Arc<Mutex<Vec<u64>>> {
@@ -460,7 +542,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let kept = seen.clone();
         std::thread::spawn(move || {
-            let mut script = replies.into_iter();
+            let mut script = replies.into_iter().peekable();
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
                 let mut len = [0u8; 4];
@@ -489,13 +571,30 @@ mod tests {
         seen
     }
 
-    fn page(epoch: u64, next: u64, kinds: &[&str]) -> hp::HelperEvents {
+    /// A helper page whose events sit at the helper's own positions.
+    fn page_at(epoch: u64, next: u64, events: &[(u64, &str)]) -> hp::HelperEvents {
         hp::HelperEvents {
-            events: kinds.iter().map(|k| event(k)).collect(),
+            events: events
+                .iter()
+                .map(|(seq, k)| hp::HostEvent {
+                    seq: *seq,
+                    ..event(k)
+                })
+                .collect(),
             next_cursor: next,
             epoch,
             gap: false,
         }
+    }
+
+    /// Positions 1.. in order.
+    fn page(epoch: u64, next: u64, kinds: &[&str]) -> hp::HelperEvents {
+        let events: Vec<(u64, &str)> = kinds
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (i as u64 + 1, *k))
+            .collect();
+        page_at(epoch, next, &events)
     }
 
     fn paths(dir: &std::path::Path) -> Paths {
@@ -506,8 +605,15 @@ mod tests {
         }
     }
 
+    fn helper_hub(paths: Paths, epoch: u64) -> Hub {
+        Hub::with_sources(
+            Ring::with_epoch(10, epoch),
+            vec![Box::new(HelperSource::new(paths))],
+        )
+    }
+
     #[test]
-    fn a_helper_restart_resets_its_cursor_and_not_the_rings_seq() {
+    fn a_helper_restart_is_a_gap_record_and_its_new_ring_is_read_from_the_start() {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(dir.path());
         let seen = serve(
@@ -516,31 +622,41 @@ mod tests {
                 page(1, 2, &["a", "b"]),
                 // The helper restarted: epoch 2, and this page answered a
                 // cursor of 2 from a ring that no longer exists.
-                page(2, 5, &["skipped"]),
+                page_at(2, 5, &[(5, "skipped")]),
                 // Asked again from 0, its new ring.
                 page(2, 1, &["c"]),
             ],
         );
-        let hub = Hub::with_sources(
-            Ring::with_epoch(10, 7),
-            vec![Box::new(HelperSource::new(paths))],
-        );
+        let hub = helper_hub(paths, 7);
         let first = hub.poll(&ask(0, 7));
         assert_eq!(first.events.len(), 2);
         let second = hub.poll(&ask(first.next_seq, 7));
+        assert_eq!(kinds_of(&second), vec!["gap", "c"]);
         let seqs: Vec<u64> = second.events.iter().map(|e| e.seq).collect();
-        assert_eq!(seqs, vec![3], "the ring's seq carries on");
-        assert_eq!(second.events[0].event.as_ref().unwrap().kind, "c");
+        assert_eq!(seqs, vec![3, 4], "the ring's seq carries on");
+        assert_eq!(reason_of(&second.events[0]), "source_restart");
         assert_eq!(*seen.lock().unwrap(), vec![0, 2, 0]);
+    }
+
+    #[test]
+    fn a_helper_that_restarted_to_an_empty_ring_still_yields_a_gap_only_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        serve(
+            &paths.serve,
+            vec![page(1, 1, &["a"]), page_at(2, 0, &[]), page_at(2, 0, &[])],
+        );
+        let hub = helper_hub(paths, 7);
+        let first = hub.poll(&ask(0, 7));
+        let second = hub.poll(&ask(first.next_seq, 7));
+        assert_eq!(kinds_of(&second), vec!["gap"]);
+        assert_eq!(second.next_seq, 2, "a gap-only answer advances the cursor");
     }
 
     #[test]
     fn a_helper_that_is_not_there_reports_nothing_and_no_gap() {
         let dir = tempfile::tempdir().unwrap();
-        let hub = Hub::with_sources(
-            Ring::with_epoch(10, 7),
-            vec![Box::new(HelperSource::new(paths(dir.path())))],
-        );
+        let hub = helper_hub(paths(dir.path()), 7);
         let got = hub.poll(&ask(0, 0));
         assert!(got.events.is_empty());
         assert!(!got.gap);
@@ -548,15 +664,15 @@ mod tests {
     }
 
     #[test]
-    fn every_event_carries_its_sources_identity() {
+    fn every_event_carries_the_position_the_helper_gave_it() {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(dir.path());
-        serve(&paths.serve, vec![page(5, 3, &["a", "b", "c"])]);
-        let hub = Hub::with_sources(
-            Ring::with_epoch(10, 7),
-            vec![Box::new(HelperSource::new(paths))],
+        // The helper's ring wrapped: its positions skip.
+        serve(
+            &paths.serve,
+            vec![page_at(5, 9, &[(4, "a"), (7, "b"), (9, "c")])],
         );
-        let got = hub.poll(&ask(0, 7));
+        let got = helper_hub(paths, 7).poll(&ask(0, 7));
         let ids: Vec<(String, u64, u64)> = got
             .events
             .iter()
@@ -565,82 +681,50 @@ mod tests {
         assert_eq!(
             ids,
             vec![
-                ("helper".to_string(), 5, 1),
-                ("helper".to_string(), 5, 2),
-                ("helper".to_string(), 5, 3)
-            ]
+                ("helper".to_string(), 5, 4),
+                ("helper".to_string(), 5, 7),
+                ("helper".to_string(), 5, 9)
+            ],
+            "never cursor + 1 + i"
         );
     }
 
     #[test]
-    fn a_restarted_agent_reading_the_helper_again_reports_the_same_identities() {
-        // The helper's ring is untouched by the agent's restart, so a new
-        // agent (cursor 0) is handed the same events under new seqs.
-        let dir = tempfile::tempdir().unwrap();
-        let paths = paths(dir.path());
-        serve(
-            &paths.serve,
-            vec![page(5, 2, &["a", "b"]), page(5, 2, &["a", "b"])],
-        );
-        let identities = |hub: &Hub| -> Vec<(u64, u64)> {
-            hub.poll(&ask(0, 0))
+    fn a_wrapped_helper_ring_read_again_by_a_restarted_agent_has_the_same_identities() {
+        let wrapped = || page_at(5, 9, &[(4, "a"), (7, "b"), (9, "c")]);
+        let identities = |epoch: u64| -> Vec<(u64, u64)> {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = paths(dir.path());
+            serve(&paths.serve, vec![wrapped()]);
+            helper_hub(paths, epoch)
+                .poll(&ask(0, 0))
                 .events
                 .iter()
                 .map(|e| (e.source_epoch, e.source_seq))
                 .collect()
         };
-        let first = Hub::with_sources(
-            Ring::with_epoch(10, 7),
-            vec![Box::new(HelperSource::new(paths.clone()))],
-        );
-        let second = Hub::with_sources(
-            Ring::with_epoch(10, 8),
-            vec![Box::new(HelperSource::new(paths))],
-        );
-        assert_eq!(identities(&first), identities(&second));
+        assert_eq!(identities(7), identities(8));
     }
 
     #[test]
-    fn a_helper_epoch_change_is_a_gap() {
+    fn the_first_read_of_a_wrapped_ring_is_not_a_loss_but_a_later_one_is() {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(dir.path());
         serve(
             &paths.serve,
             vec![
-                page(1, 1, &["a"]),
-                page(2, 5, &["skipped"]),
-                page(2, 1, &["b"]),
+                // The agent's first look: positions start at 40.
+                page_at(5, 41, &[(40, "a"), (41, "b")]),
+                // Next: 43 follows 41, so 42 was overwritten before it was read.
+                page_at(5, 43, &[(43, "c")]),
             ],
         );
-        let hub = Hub::with_sources(
-            Ring::with_epoch(10, 7),
-            vec![Box::new(HelperSource::new(paths))],
-        );
+        let hub = helper_hub(paths, 7);
         let first = hub.poll(&ask(0, 7));
-        assert!(!first.gap, "the first epoch seen is not a restart");
+        assert_eq!(kinds_of(&first), vec!["a", "b"]);
         let second = hub.poll(&ask(first.next_seq, 7));
-        assert!(second.gap, "the helper's old ring is gone");
-    }
-
-    #[test]
-    fn a_reported_gap_is_repeated_until_the_cursor_passes_it() {
-        let ring = Ring::with_epoch(10, 7);
-        ring.push("q", batch(&["a"]));
-        let _ = ring.read(&ask(0, 7));
-        ring.push(
-            "q",
-            Batch {
-                events: batch(&["b"]).events,
-                gap: true,
-            },
-        );
-        // The caller failed to store this answer and asks again from 1.
-        let first = ring.read(&ask(1, 7));
-        assert!(first.gap);
-        let retry = ring.read(&ask(1, 7));
-        assert!(retry.gap, "still told, the cursor never moved");
-        // It stored it this time: the next read is from the answer's cursor.
-        let after = ring.read(&ask(first.next_seq, 7));
-        assert!(!after.gap);
+        assert_eq!(kinds_of(&second), vec!["gap", "c"]);
+        assert_eq!(reason_of(&second.events[0]), "overflow");
+        assert_eq!(second.events[0].source_seq, 43);
     }
 }
