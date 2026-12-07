@@ -11,6 +11,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import SettingsMcp, { type McpTool } from "@/components/SettingsMcp";
+import { fetchMcpGrants, revokeMcpGrant } from "@/lib/api";
+
+vi.mock("@/lib/api", () => ({
+  fetchMcpGrants: vi.fn(),
+  revokeMcpGrant: vi.fn(),
+}));
 
 /** jsdom serves this suite from http://localhost:3000, and the backend says
  *  8100 — so these tests are looking at the dev server, which is the case an
@@ -100,16 +106,22 @@ describe("SettingsMcp when the endpoint is mounted", () => {
     expect(screen.queryByText("mcp.json", { selector: "span" })).toBeNull();
   });
 
-  it("gives Claude Code the endpoint and the token header", async () => {
+  /** Sign-in is off: MCP is as open as the rest of the API, so no snippet
+   *  carries a credential and nothing asks for a token. */
+  it("gives Claude Code the endpoint and nothing else while sign-in is off", async () => {
     const user = userEvent.setup();
     render(<SettingsMcp enabled port={8100} />);
     await screen.findByText("Active");
 
+    expect(screen.getByText("Open while sign-in is off")).toBeInTheDocument();
+    expect(screen.getByText("Not needed while sign-in is off")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /^Claude Code/ }));
 
-    expect(
-      screen.getByText(new RegExp(`claude mcp add --transport http spark-pulse ${ENDPOINT}`)),
-    ).toBeInTheDocument();
+    const snippet = screen.getByText(
+      new RegExp(`claude mcp add --transport http spark-pulse ${ENDPOINT}`),
+    );
+    expect(snippet.textContent).not.toMatch(/Authorization/);
+    expect(screen.getByText(/nothing to send/)).toBeInTheDocument();
   });
 
   /** A config snippet that cannot be copied is a config snippet that gets
@@ -132,8 +144,8 @@ describe("SettingsMcp when the endpoint is mounted", () => {
   });
 
   /** The stdio bridge reaches the control plane over the network, so the
-   *  snippet names the backend's origin and the token rather than assuming
-   *  the client runs on the control node. */
+   *  snippet names the backend's origin rather than assuming the client runs
+   *  on the control node — and, sign-in off, no token. */
   it("offers the stdio bridge pointed at this control plane", async () => {
     const user = userEvent.setup();
     render(<SettingsMcp enabled port={8100} />);
@@ -142,7 +154,95 @@ describe("SettingsMcp when the endpoint is mounted", () => {
     await user.click(screen.getByRole("button", { name: /stdio/ }));
 
     expect(screen.getByText(/"SPARK_PULSE_URL": "http:\/\/localhost:8100"/)).toBeInTheDocument();
-    expect(screen.getByText(/SPARK_PULSE_MCP_TOKEN/)).toBeInTheDocument();
+    expect(screen.queryByText(/SPARK_PULSE_MCP_TOKEN/)).toBeNull();
+    expect(fetchMcpGrants).not.toHaveBeenCalled();
+  });
+});
+
+/** Sign-in on: an HTTP client signs in through OAuth and shows up under
+ *  *Connected clients*; only the stdio bridge and curl carry the token. */
+describe("SettingsMcp while sign-in is on", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    stubTools([]);
+    vi.mocked(fetchMcpGrants).mockResolvedValue({
+      enabled: true,
+      grants: [
+        {
+          client_id: "sp-abc",
+          client_name: "Claude Code",
+          user: "op@example.test",
+          last_used: 1_700_000_000,
+          scope: "mcp",
+        },
+      ],
+    });
+    vi.mocked(revokeMcpGrant).mockResolvedValue(undefined);
+  });
+
+  it("says clients sign in with OAuth, and Claude Code needs only the URL", async () => {
+    const user = userEvent.setup();
+    render(<SettingsMcp enabled authEnabled port={8100} />);
+    await screen.findByText("Active");
+
+    expect(screen.getByText("Sign in with OAuth")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^Claude Code/ }));
+    expect(screen.getByText(/opens your browser to sign in/)).toBeInTheDocument();
+    const snippet = screen.getByText(
+      new RegExp(`claude mcp add --transport http spark-pulse ${ENDPOINT}`),
+    );
+    expect(snippet.textContent).not.toMatch(/Authorization/);
+  });
+
+  it("gives the stdio bridge and curl the token, since neither can sign in", async () => {
+    const user = userEvent.setup();
+    render(<SettingsMcp enabled authEnabled port={8100} />);
+    await screen.findByText("Active");
+
+    await user.click(screen.getByRole("button", { name: /stdio/ }));
+    expect(screen.getByText(/"SPARK_PULSE_MCP_TOKEN": "YOUR_TOKEN"/)).toBeInTheDocument();
+    expect(screen.getByText(/cannot sign in through a browser/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /curl — quick test/ }));
+    expect(screen.getAllByText(/Authorization: Bearer YOUR_TOKEN/).length).toBe(2);
+  });
+
+  it("lists the connected clients and disconnects one", async () => {
+    const user = userEvent.setup();
+    render(<SettingsMcp enabled authEnabled port={8100} />);
+
+    expect(await screen.findByText("Claude Code", { selector: "p" })).toBeInTheDocument();
+    expect(screen.getByText(/op@example.test · last signed in/)).toBeInTheDocument();
+
+    vi.mocked(fetchMcpGrants).mockResolvedValue({ enabled: true, grants: [] });
+    await user.click(screen.getByRole("button", { name: "Disconnect" }));
+
+    expect(revokeMcpGrant).toHaveBeenCalledWith("sp-abc");
+    expect(await screen.findByText("No client has connected yet.")).toBeInTheDocument();
+  });
+
+  it("says so when a disconnect fails", async () => {
+    vi.mocked(revokeMcpGrant).mockRejectedValue(new Error("500"));
+    const user = userEvent.setup();
+    render(<SettingsMcp enabled authEnabled port={8100} />);
+
+    await user.click(await screen.findByRole("button", { name: "Disconnect" }));
+    expect(await screen.findByText("Could not disconnect the client.")).toBeInTheDocument();
+  });
+
+  it("names a client by its id when it gave no name", async () => {
+    vi.mocked(fetchMcpGrants).mockResolvedValue({
+      enabled: true,
+      grants: [{ client_id: "sp-x", client_name: "", user: "op", last_used: 0, scope: "mcp" }],
+    });
+    render(<SettingsMcp enabled authEnabled port={8100} />);
+    expect(await screen.findByText("sp-x")).toBeInTheDocument();
+  });
+
+  it("says so when the clients cannot be read", async () => {
+    vi.mocked(fetchMcpGrants).mockRejectedValue(new Error("401"));
+    render(<SettingsMcp enabled authEnabled port={8100} />);
+    expect(await screen.findByText("Could not read the connected clients.")).toBeInTheDocument();
   });
 });
 

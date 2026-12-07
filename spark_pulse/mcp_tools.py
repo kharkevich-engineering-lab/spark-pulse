@@ -1603,6 +1603,14 @@ TOOLS_BY_NAME: dict[str, Tool] = {tool.name: tool for tool in TOOLS}
 #: REST routes with no tool, and why. The coverage test fails on a route that
 #: is in neither place.
 EXCLUDED_ROUTES: dict[str, str] = {
+    "GET /api/oauth/grants": (
+        "the credentials MCP clients hold are the operator's to manage, from "
+        "Settings → MCP, not something a client lists about the others"
+    ),
+    "DELETE /api/oauth/grants/{client_id:path}": (
+        "disconnecting an MCP client is the operator's decision, made in the "
+        "browser; a tool for it would let one client cut off another"
+    ),
     "POST /api/custom-files/recipes/upload": (
         "a multipart file upload; save_custom_recipe takes the YAML itself"
     ),

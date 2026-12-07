@@ -38,7 +38,7 @@ spark-pulse uninstall [--user]
 spark-pulse mcp [--url http://spark-01:8100] [--token TOKEN]
 ```
 
-A stdio bridge to a control plane's `/mcp` endpoint. Each message is forwarded over HTTP, so the tools and the protocol versions are the endpoint's own, and it works from any machine with spark-pulse installed. `--url` and `--token` also read `SPARK_PULSE_URL` and `SPARK_PULSE_MCP_TOKEN`. With no `--url`, it bridges to this machine, with the port and the `mcp_api_token` from its own settings. See [MCP](mcp.md).
+A stdio bridge to a control plane's `/mcp` endpoint. Each message is forwarded over HTTP, so the tools and the protocol versions are the endpoint's own, and it works from any machine with spark-pulse installed. `--url` and `--token` also read `SPARK_PULSE_URL` and `SPARK_PULSE_MCP_TOKEN`. With no `--url`, it bridges to this machine, with the port and the `mcp_api_token` from its own settings. The token is needed only when the control plane has sign-in on, since a process cannot sign in through OAuth. See [MCP](mcp.md).
 
 ## Recipes
 

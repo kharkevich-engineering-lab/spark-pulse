@@ -34,7 +34,7 @@ from spark_pulse.routers import (
 )
 from spark_pulse.auth import AuthMiddleware, CsrfMiddleware, router as auth_router
 from spark_pulse.sse import router as sse_router
-from spark_pulse import tools
+from spark_pulse import oauth, tools
 from spark_pulse.tools import is_simulation
 from sqlalchemy.exc import OperationalError
 
@@ -44,7 +44,6 @@ from spark_pulse.tools.oci_registry import (
     stop_background_updater,
 )
 from spark_pulse.version import get_version
-from spark_pulse import mcp_auth
 from spark_pulse.mcp_http import handle_http, MCP_PATH
 
 
@@ -355,6 +354,7 @@ def create_app() -> FastAPI:
     app.include_router(custom_files_router.router)
     app.include_router(custom_recipes_router.router)
     app.include_router(recipes.router)
+    app.include_router(oauth.router)
     app.include_router(deployments.router)
     app.include_router(memory.router)
     app.include_router(cache.router)
@@ -389,24 +389,10 @@ def create_app() -> FastAPI:
 
         @app.post(f"/{MCP_PATH}", include_in_schema=False)
         async def mcp_endpoint(request: Request):
-            # `mcp_api_token`, when set, is required here whatever else the
-            # request carries: it is the credential an MCP client running as a
-            # program has, and setting it is the operator saying so. Unset,
-            # the session cookie governs, as it does for every other route.
-            if config.mcp_api_token and not mcp_auth.bearer_matches(request.headers):
-                return JSONResponse(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": None,
-                        "error": {
-                            "code": -32600,
-                            "message": "Unauthorized: send the mcp_api_token as "
-                            "Authorization: Bearer <token>",
-                        },
-                    },
-                    status_code=401,
-                    headers={"WWW-Authenticate": 'Bearer realm="spark-pulse"'},
-                )
+            # Who may call this is the auth middleware's decision: nobody is
+            # asked anything with auth off, and with it on an OAuth access
+            # token for this endpoint, the `mcp_api_token` or the session
+            # cookie gets here (see `auth.AuthMiddleware`).
             status, payload = await handle_http(
                 await request.body(), request.headers, request.app
             )
@@ -417,12 +403,17 @@ def create_app() -> FastAPI:
         @app.api_route(
             f"/{MCP_PATH}", methods=["GET", "DELETE"], include_in_schema=False
         )
-        async def mcp_no_stream():
+        async def mcp_no_stream(request: Request):
             # The standalone GET stream and DELETE of a session belong to the
             # Streamable HTTP revisions before 2026-07-28. This server mints
             # no session and opens no stream, and 405 is the answer every
-            # revision names for that — rather than the SPA's index.html,
-            # which a GET here used to get with a 200.
+            # revision names for that. A *browser* navigating here is another
+            # matter: `/mcp` was a page once and the SPA redirects it to
+            # Settings → MCP, so a GET that asks for HTML gets the SPA. An MCP
+            # client asks for `text/event-stream`, never `text/html`.
+            accept = request.headers.get("accept", "")
+            if request.method == "GET" and "text/html" in accept:
+                return _serve_spa()
             return Response(status_code=405, headers={"Allow": "POST"})
 
         print(f"MCP server enabled at /{MCP_PATH}")

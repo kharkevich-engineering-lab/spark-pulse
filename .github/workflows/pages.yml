@@ -35,7 +35,7 @@ jobs:
     name: Check the site
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Every sidebar link resolves to a file
         run: python3 scripts/check-docs-links.py
@@ -48,14 +48,22 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/configure-pages@v5
+      - uses: actions/configure-pages@v6
 
+      # The artifact is named per attempt. deploy-pages refuses a run holding
+      # more than one artifact of the name it looks for, and every re-run of
+      # a run uploads another — so with the default name, one transient
+      # "Deployment failed, try again later" made the run impossible to
+      # recover by re-running it: every later attempt found two, then three.
       - name: Upload docs/
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: docs
+          name: github-pages-${{ github.run_attempt }}
 
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}

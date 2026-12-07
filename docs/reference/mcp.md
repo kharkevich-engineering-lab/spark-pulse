@@ -4,17 +4,18 @@ Spark Pulse offers everything its REST API does as [Model Context Protocol](http
 
 ## Two ways in
 
-**Streamable HTTP**, on the app itself at `/mcp`. It inherits the app's authentication, and `mcp_api_token` protects it separately.
+**Streamable HTTP**, on the app itself at `/mcp`. It follows the app's authentication: open while sign-in is off, OAuth 2.1 while it is on.
 
 **stdio**, for clients that start a process. `spark-pulse mcp` is a bridge: it forwards each message to a control plane's `/mcp`, so it works from any machine with spark-pulse installed. Nothing extra to install.
 
 ```bash
 spark-pulse mcp                                    # the control plane on this machine
-spark-pulse mcp --url http://spark-01:8100 --token "$TOKEN"
+spark-pulse mcp --url http://spark-01:8100
+spark-pulse mcp --url http://spark-01:8100 --token "$TOKEN"   # sign-in on
 SPARK_PULSE_URL=http://spark-01:8100 SPARK_PULSE_MCP_TOKEN=… spark-pulse mcp
 ```
 
-On the control node itself, with no `--url`, it reads the port and the token from that node's own settings.
+On the control node itself, with no `--url`, it reads the port and the token from that node's own settings. A process cannot open a browser, so with sign-in on the bridge sends `mcp_api_token` rather than signing in through OAuth.
 
 ## Protocol versions
 
@@ -67,27 +68,44 @@ Three tools pass a secret through the conversation: `set_secret`, and `install_n
 
 ## Authentication
 
-| `auth_enabled` | `mcp_api_token` | Who gets in at `/mcp` |
-|---|---|---|
-| off | empty | anyone who can reach the port (the default, loopback) |
-| off | set | only `Authorization: Bearer <token>` |
-| on | empty | a browser session (the OIDC cookie) |
-| on | set | only `Authorization: Bearer <token>` |
+| `auth_enabled` | Who gets in at `/mcp` |
+|---|---|
+| off (the default) | anyone who can reach the port. Nothing is asked, `mcp_api_token` included, and none of the OAuth endpoints exist. |
+| on | an OAuth access token issued for `/mcp`, the `mcp_api_token`, or the browser's own session |
 
-A refusal is `401` with `WWW-Authenticate: Bearer`. The token opens `/mcp` and nothing else: it is not accepted on `/api/*`. A tool's request against the REST API is recognised as the same caller by a per-process secret that never leaves memory, never by passing the caller's credential on.
+Whatever gets a caller in, it opens `/mcp` and nothing else: neither an access token nor the static token is accepted on `/api/*`. A tool's request against the REST API is recognised as the same caller by a per-process secret that never leaves memory, never by passing the caller's credential on.
 
-Set the token in `~/.config/spark-pulse/settings.json` (`"mcp_api_token": "…"`) or with `SPARK_PULSE_MCP_API_TOKEN`. Use a long random value: `openssl rand -hex 32`.
+### OAuth 2.1, with sign-in on
 
-The full OAuth 2.1 authorization flow that the 2026-07-28 spec recommends for HTTP servers (protected-resource metadata, audience-bound tokens from an authorization server) is not implemented. The bearer token is the custom scheme the spec allows instead.
+This follows the [MCP authorization spec](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization). Spark Pulse is the authorization server for its own endpoint, and hands the sign-in itself to the OIDC provider the UI already uses, so it works with any provider. What a client does, and what the operator sees:
+
+1. It calls `/mcp` and gets `401` with `WWW-Authenticate: Bearer resource_metadata="…/.well-known/oauth-protected-resource/mcp"`.
+2. It reads that document (RFC 9728), then the authorization server's metadata at `/.well-known/oauth-authorization-server` (RFC 8414).
+3. It identifies itself, with a [Client ID Metadata Document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/) (its client id is an HTTPS URL serving its metadata) or by registering at `/oauth/register` (RFC 7591).
+4. It opens the browser at `/oauth/authorize` with PKCE (S256 only) and `resource=…/mcp` (RFC 8707). The operator signs in if they have not, and is asked whether the client may connect.
+5. It redeems the code at `/oauth/token` for an access token (an hour) and a refresh token (thirty days, rotated on every use).
+
+Tokens are opaque and stored only as their SHA-256. An access token is accepted only for the resource it was issued for. A refresh token presented a second time revokes the whole grant, since somebody else holds a copy. The redirect carries `iss` (RFC 9207). Tokens can be revoked at `/oauth/revoke` (RFC 7009).
+
+**Settings → MCP → Connected clients** lists every client holding a grant, who approved it and when. Disconnect stops its tokens at once. Managing grants is deliberately not an MCP tool.
+
+The spec requires the authorization endpoints to be served over HTTPS, and a client is entitled to refuse an `http://` issuer that is not `localhost`. Serve Spark Pulse behind TLS when sign-in is on and clients connect from other machines. Behind a proxy that terminates TLS, set `external_url`. The issuer, the resource and every endpoint in the metadata are built from it, and a client compares them.
+
+Registration is open to anybody who can reach the port, as the spec expects. It creates nothing usable until the operator approves the client, and it is capped at 1000 registered clients. A metadata document is fetched only for a signed-in operator, over HTTPS, without following redirects, never from a literal private address, and at most 64 KiB.
+
+### The static token
+
+For what cannot open a browser (the stdio bridge, curl, a script), set `mcp_api_token` in `~/.config/spark-pulse/settings.json` or with `SPARK_PULSE_MCP_API_TOKEN`, and send it as `Authorization: Bearer <token>`. Use a long random value: `openssl rand -hex 32`. It is only checked while sign-in is on.
 
 ## Pointing a client at it
 
 **Claude Code**
 
 ```bash
-claude mcp add --transport http spark-pulse http://spark-01:8100/mcp \
-  --header "Authorization: Bearer $TOKEN"
+claude mcp add --transport http spark-pulse http://spark-01:8100/mcp
 ```
+
+With sign-in on, the first use opens your browser to sign in and approve it (`/mcp` in Claude Code shows the state).
 
 **A client that connects to a URL** (Claude Desktop custom connectors, Cursor, VS Code):
 
@@ -95,14 +113,13 @@ claude mcp add --transport http spark-pulse http://spark-01:8100/mcp \
 {
   "mcpServers": {
     "spark-pulse": {
-      "url": "http://spark-01:8100/mcp",
-      "headers": { "Authorization": "Bearer YOUR_TOKEN" }
+      "url": "http://spark-01:8100/mcp"
     }
   }
 }
 ```
 
-**A client that starts a process:**
+**A client that starts a process** (with sign-in off, leave out `SPARK_PULSE_MCP_TOKEN`):
 
 ```json
 {

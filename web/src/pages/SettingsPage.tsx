@@ -301,6 +301,7 @@ export default function SettingsPage() {
   // `getConfig()` is the same cached answer the rest of the SPA falls back to.
   const { config, reload: reloadConfig } = useConfig();
   const mcpEnabled = config?.mcp_enabled ?? getConfig().mcp_enabled;
+  const authEnabled = config?.auth_enabled ?? getConfig().auth_enabled;
 
   // HF token state
   const [hfToken, setHfToken] = useState("");
@@ -845,7 +846,11 @@ export default function SettingsPage() {
       {/* ── MCP ──────────────────────────────────────────────────────────── */}
       {tab === "mcp" && (
         <div>
-          <SettingsMcp enabled={mcpEnabled} port={Number(settings?.webui_port ?? 8100)} />
+          <SettingsMcp
+            enabled={mcpEnabled}
+            authEnabled={authEnabled}
+            port={Number(settings?.webui_port ?? 8100)}
+          />
         </div>
       )}
 

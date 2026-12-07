@@ -84,7 +84,7 @@ image_registry:
 |---|---|---|
 | `mcp_enabled` | `true` | Mounts the MCP JSON-RPC endpoint. |
 | `mcp_path` | `/mcp` | Where it is mounted. |
-| `mcp_api_token` | *(empty)* | Bearer token `/mcp` requires when set, with auth on or off. See [MCP](mcp.md#authentication). |
+| `mcp_api_token` | *(empty)* | With auth on, a bearer token `/mcp` accepts beside OAuth, for clients that cannot open a browser. Ignored with auth off, when `/mcp` is open. See [MCP](mcp.md#authentication). |
 | `auth_enabled` | `false` | Turns on OIDC login and session cookies. |
 | `oidc_provider_url`, `oidc_client_id` | *(empty)* | Your provider. |
 | `oidc_client_secret` | *(empty)* | Stored in `secrets.json`, never returned by the API. |

@@ -194,6 +194,15 @@ const CASES: Case[] = [
     method: "DELETE",
   },
 
+  // ── MCP clients ───────────────────────────────────────────────────────────
+  { name: "fetchMcpGrants", call: () => api.fetchMcpGrants(), path: "/api/oauth/grants", method: "GET" },
+  {
+    name: "revokeMcpGrant escapes a metadata-document client id",
+    call: () => api.revokeMcpGrant("https://client.example/meta.json"),
+    path: "/api/oauth/grants/https%3A%2F%2Fclient.example%2Fmeta.json",
+    method: "DELETE",
+  },
+
   // ── Mods ──────────────────────────────────────────────────────────────────
   { name: "fetchMods", call: () => api.fetchMods(), path: "/api/mods", method: "GET" },
   {

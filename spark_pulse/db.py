@@ -250,6 +250,7 @@ def _create_engine(url: str) -> Engine:
 #: whichever call site got there first.
 _MODEL_MODULES = (
     "spark_pulse.sessions",
+    "spark_pulse.oauth_store",
     "spark_pulse.blobs",
     "spark_pulse.tools.deployment_records",
     "spark_pulse.tools.event_log",

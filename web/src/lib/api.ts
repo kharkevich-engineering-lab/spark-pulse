@@ -161,6 +161,12 @@ export async function fetchSecrets(signal?: AbortSignal): Promise<SecretsRespons
 export async function saveSecrets(partial: { hf_token?: string }): Promise<SecretsResponse> { return json<SecretsResponse>("/settings/secrets", { method: "PUT", body: JSON.stringify(partial) }); }
 export async function deleteSecret(key: string): Promise<void> { await json(`/settings/secrets/${key}`, { method: "DELETE" }); }
 
+// ── MCP clients (OAuth grants) ───────────────────────────────────────────────
+
+export interface McpGrant { client_id: string; client_name: string; user: string; last_used: number; scope: string }
+export async function fetchMcpGrants(signal?: AbortSignal): Promise<{ enabled: boolean; grants: McpGrant[] }> { return json("/oauth/grants", { signal }); }
+export async function revokeMcpGrant(clientId: string): Promise<void> { await json(`/oauth/grants/${encodeURIComponent(clientId)}`, { method: "DELETE" }); }
+
 // ── Mods ─────────────────────────────────────────────────────────────────────
 
 export async function fetchMods(signal?: AbortSignal): Promise<ModSummary[]> { return json<ModSummary[]>("/mods", { signal }); }

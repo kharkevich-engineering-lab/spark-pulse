@@ -15,6 +15,12 @@
  * only when `config.mcp_enabled`, so a page that hardcoded "Active" handed the
  * operator an endpoint that answers 404 and no way to find out why.
  *
+ * Who may connect follows authentication. Off, `/mcp` is as open as the rest
+ * of the API and the snippets carry no credential. On, an HTTP client signs
+ * in through OAuth — it opens the browser, the operator signs in and approves
+ * it — and appears under *Connected clients*, where it can be disconnected;
+ * only the stdio bridge, which cannot open a browser, needs `mcp_api_token`.
+ *
  * The tool list is **asked of the server**, over the same `tools/list` call a
  * client makes. It used to be a nine-entry array in this file; the server has
  * offered more than twice that for a while, so the page was quietly
@@ -26,7 +32,8 @@ import { useCallback, useState } from "react";
 import { Check, ChevronDown, Copy, Globe, Key, Lock, Plug } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { useQuery } from "@/hooks/useQuery";
-import { Code, ErrorLine, Spinner } from "@/ui";
+import { fetchMcpGrants, revokeMcpGrant, type McpGrant } from "@/lib/api";
+import { Button, Code, EmptyState, ErrorLine, Spinner } from "@/ui";
 import SettingsSection from "@/components/SettingsSection";
 
 /** The ports `vite.config.ts` and `config.cors_allowed_origins` both name.
@@ -149,14 +156,78 @@ function Row({ icon: Icon, label, value }: { icon: typeof Globe; label: string; 
   );
 }
 
+/** The MCP clients holding an OAuth grant, each with a way to cut it off. */
+function ConnectedClients() {
+  const { t } = useI18n();
+  const { data, loading, error, refetch } = useQuery(fetchMcpGrants);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const disconnect = async (grant: McpGrant) => {
+    setBusy(grant.client_id);
+    setFailed(false);
+    try {
+      await revokeMcpGrant(grant.client_id);
+      refetch();
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(null);
+    }
+  };
+  if (loading) {
+    return (
+      <div className="flex justify-center py-6">
+        <Spinner label={t("common.loading")} />
+      </div>
+    );
+  }
+  if (error) return <ErrorLine>{t("mcp.clientsFailed")}</ErrorLine>;
+  const grants = data?.grants ?? [];
+  if (grants.length === 0) return <EmptyState>{t("mcp.noClients")}</EmptyState>;
+  return (
+    <div className="space-y-2">
+      {failed && <ErrorLine>{t("mcp.disconnectFailed")}</ErrorLine>}
+      {grants.map((grant) => (
+        <div
+          key={grant.client_id}
+          className="flex items-center justify-between gap-3 rounded-md border border-line bg-surface px-4 py-3"
+        >
+          <div className="min-w-0">
+            <p className="truncate text-[14px] font-medium">
+              {grant.client_name || grant.client_id}
+            </p>
+            <p className="truncate text-[12.5px] text-muted">
+              {t("mcp.clientLine", {
+                user: grant.user,
+                when: new Date(grant.last_used * 1000).toLocaleString(),
+              })}
+            </p>
+          </div>
+          <Button
+            size="sm"
+            variant="danger"
+            disabled={busy === grant.client_id}
+            onClick={() => void disconnect(grant)}
+          >
+            {t("mcp.disconnect")}
+          </Button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export interface SettingsMcpProps {
   /** Whether `app.py` mounted the endpoint — `/api/config`'s `mcp_enabled`. */
   enabled: boolean;
+  /** Whether sign-in is on — `/api/config`'s `auth_enabled`. Off, MCP asks
+   *  nothing of a client; on, clients sign in through OAuth. */
+  authEnabled?: boolean;
   /** The port the backend serves on, from `/api/settings`. */
   port: number;
 }
 
-export default function SettingsMcp({ enabled, port }: SettingsMcpProps) {
+export default function SettingsMcp({ enabled, authEnabled = false, port }: SettingsMcpProps) {
   const { t } = useI18n();
 
   const browserUrl = typeof window === "undefined" ? undefined : new URL(window.location.href);
@@ -175,6 +246,9 @@ export default function SettingsMcp({ enabled, port }: SettingsMcpProps) {
     ? `${browserUrl?.protocol ?? "http:"}//${browserUrl?.hostname ?? "127.0.0.1"}:${port}`
     : (browserUrl?.origin ?? `http://127.0.0.1:${port}`);
   const endpoint = `${backendOrigin}/mcp`;
+  // curl cannot sign in through a browser, so with auth on it carries the
+  // static token, as the stdio bridge does.
+  const bearer = authEnabled ? `\n  -H "Authorization: Bearer YOUR_TOKEN" \\` : "";
 
   const loadTools = useCallback(
     (signal?: AbortSignal) => fetchMcpTools(backendOrigin, signal),
@@ -213,8 +287,16 @@ export default function SettingsMcp({ enabled, port }: SettingsMcpProps) {
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <Row icon={Globe} label={t("mcp.endpoint")} value={endpoint} />
             <Row icon={Plug} label={t("mcp.transport")} value={t("mcp.transportValue")} />
-            <Row icon={Lock} label={t("mcp.security")} value={t("mcp.securityValue")} />
-            <Row icon={Key} label={t("mcp.apiToken")} value={t("settingsPage.apiTokenValue")} />
+            <Row
+              icon={Lock}
+              label={t("mcp.security")}
+              value={authEnabled ? t("mcp.securityOAuth") : t("mcp.securityOpen")}
+            />
+            <Row
+              icon={Key}
+              label={t("mcp.apiToken")}
+              value={authEnabled ? t("settingsPage.apiTokenValue") : t("mcp.apiTokenNotNeeded")}
+            />
           </div>
         ) : (
           <div className="space-y-3">
@@ -234,6 +316,13 @@ export default function SettingsMcp({ enabled, port }: SettingsMcpProps) {
           </div>
         )}
       </SettingsSection>
+
+      {/* ── Who is connected, while sign-in is on ─────────────────────────── */}
+      {enabled && authEnabled && (
+        <SettingsSection title={t("mcp.clients")} hint={t("mcp.clientsHint")}>
+          <ConnectedClients />
+        </SettingsSection>
+      )}
 
       {/* ── The tools, as the server reports them ────────────────────────── */}
       <SettingsSection
@@ -275,23 +364,25 @@ export default function SettingsMcp({ enabled, port }: SettingsMcpProps) {
         <SettingsSection title={t("mcp.guides")} hint={t("settingsPage.guidesHint")}>
           <div className="space-y-2">
             <SetupSection title={t("mcp.claudeCode")}>
-              <p className="text-[13px] text-muted">{t("mcp.claudeCodeBody")}</p>
+              <p className="text-[13px] text-muted">
+                {authEnabled ? t("mcp.claudeCodeBodyOAuth") : t("mcp.claudeCodeBodyOpen")}
+              </p>
               <CodeBlock
                 label={t("settingsPage.addServerLabel")}
-                code={`claude mcp add --transport http spark-pulse ${endpoint} \\
-  --header "Authorization: Bearer YOUR_TOKEN"`}
+                code={`claude mcp add --transport http spark-pulse ${endpoint}`}
               />
             </SetupSection>
 
             <SetupSection title={t("mcp.remote")}>
-              <p className="text-[13px] text-muted">{t("mcp.remoteBody")}</p>
+              <p className="text-[13px] text-muted">
+                {authEnabled ? t("mcp.remoteBodyOAuth") : t("mcp.remoteBodyOpen")}
+              </p>
               <CodeBlock
                 label="mcp.json"
                 code={`{
   "mcpServers": {
     "spark-pulse": {
-      "url": "${endpoint}",
-      "headers": { "Authorization": "Bearer YOUR_TOKEN" }
+      "url": "${endpoint}"
     }
   }
 }`}
@@ -301,6 +392,7 @@ export default function SettingsMcp({ enabled, port }: SettingsMcpProps) {
             <SetupSection title={t("mcp.stdio")}>
               <p className="text-[13px] text-muted">
                 {t("mcp.stdioBody")} <Code>claude_desktop_config.json</Code>
+                {authEnabled && <> {t("mcp.stdioToken")}</>}
               </p>
               <CodeBlock
                 label="claude_desktop_config.json"
@@ -310,8 +402,9 @@ export default function SettingsMcp({ enabled, port }: SettingsMcpProps) {
       "command": "spark-pulse",
       "args": ["mcp"],
       "env": {
-        "SPARK_PULSE_URL": "${backendOrigin}",
-        "SPARK_PULSE_MCP_TOKEN": "YOUR_TOKEN"
+        "SPARK_PULSE_URL": "${backendOrigin}"${
+          authEnabled ? `,\n        "SPARK_PULSE_MCP_TOKEN": "YOUR_TOKEN"` : ""
+        }
       }
     }
   }
@@ -326,7 +419,7 @@ export default function SettingsMcp({ enabled, port }: SettingsMcpProps) {
   -H "Content-Type: application/json" \\
   -H "Accept: application/json, text/event-stream" \\
   -H "MCP-Protocol-Version: ${MCP_PROTOCOL_VERSION}" \\
-  -H "Mcp-Method: server/discover" \\
+  -H "Mcp-Method: server/discover" \\${bearer}
   -d '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"${MCP_PROTOCOL_VERSION}","io.modelcontextprotocol/clientCapabilities":{}}}}'`}
               />
               <CodeBlock
@@ -336,7 +429,7 @@ export default function SettingsMcp({ enabled, port }: SettingsMcpProps) {
   -H "Accept: application/json, text/event-stream" \\
   -H "MCP-Protocol-Version: ${MCP_PROTOCOL_VERSION}" \\
   -H "Mcp-Method: tools/call" \\
-  -H "Mcp-Name: get_memory" \\
+  -H "Mcp-Name: get_memory" \\${bearer}
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_memory","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"${MCP_PROTOCOL_VERSION}","io.modelcontextprotocol/clientCapabilities":{}}}}'`}
               />
             </SetupSection>

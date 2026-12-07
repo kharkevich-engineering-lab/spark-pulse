@@ -587,6 +587,12 @@ class TestLegacy:
 
 
 class TestTransport:
+    def test_a_browser_navigating_here_gets_the_app(self, client):
+        """`/mcp` was a page once; the SPA redirects it to Settings → MCP."""
+        response = client.get(ENDPOINT, headers={"Accept": "text/html,*/*"})
+        assert response.status_code == 200
+        assert "text/html" in response.headers["content-type"]
+
     def test_get_and_delete_are_405(self, client):
         for method in ("GET", "DELETE"):
             response = client.request(method, ENDPOINT)

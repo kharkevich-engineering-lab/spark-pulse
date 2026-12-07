@@ -1,0 +1,387 @@
+"""The OAuth 2.1 authorization server's state: clients, codes and tokens.
+
+Spark Pulse is the authorization server for its own MCP endpoint (see
+``spark_pulse.oauth``), so it keeps what one has to: the clients that have
+registered or presented a metadata document, the authorization codes waiting
+to be redeemed, and the access and refresh tokens it has issued.
+
+**No token or code is stored in clear.** Each is a random bearer value handed
+to the client once; the row keeps its SHA-256, which is enough to recognise it
+and useless to anybody who reads the database. A client secret is held the
+same way.
+
+A refresh token belongs to a *family*: the one issued with the first access
+token and every one rotated from it. Presenting a refresh token that has
+already been rotated is a replay — somebody else holds a copy — and revokes
+the whole family, which is OAuth 2.1's answer to a stolen refresh token.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import secrets
+import time
+from typing import Any
+
+from sqlalchemy import JSON, Boolean, Float, String, Text, delete, select, update
+from sqlalchemy.orm import Mapped, mapped_column
+
+from spark_pulse.db import Base, session_scope
+
+ACCESS_TOKEN_SECONDS = 3600
+REFRESH_TOKEN_SECONDS = 30 * 24 * 3600
+CODE_SECONDS = 600
+
+
+def digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def new_secret() -> str:
+    return secrets.token_urlsafe(32)
+
+
+class OAuthClient(Base):
+    """A client: dynamically registered, or known by its metadata document."""
+
+    __tablename__ = "oauth_clients"
+
+    client_id: Mapped[str] = mapped_column(String(512), primary_key=True)
+    #: ``registered`` (RFC 7591) or ``metadata`` (a Client ID Metadata
+    #: Document, whose URL is the client id).
+    kind: Mapped[str] = mapped_column(String(16), default="registered")
+    client_name: Mapped[str] = mapped_column(Text, default="")
+    redirect_uris: Mapped[list[str]] = mapped_column(JSON, default=list)
+    token_endpoint_auth_method: Mapped[str] = mapped_column(String(32), default="none")
+    client_secret_hash: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[float] = mapped_column(Float, default=0.0)
+    metadata_: Mapped[dict[str, Any]] = mapped_column("metadata", JSON, default=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "client_id": self.client_id,
+            "kind": self.kind,
+            "client_name": self.client_name,
+            "redirect_uris": list(self.redirect_uris or []),
+            "token_endpoint_auth_method": self.token_endpoint_auth_method,
+            "created_at": self.created_at,
+        }
+
+
+class OAuthCode(Base):
+    """An authorization code, between the redirect and the token request."""
+
+    __tablename__ = "oauth_codes"
+
+    code_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    client_id: Mapped[str] = mapped_column(String(512))
+    redirect_uri: Mapped[str] = mapped_column(Text)
+    code_challenge: Mapped[str] = mapped_column(String(128))
+    scope: Mapped[str] = mapped_column(Text, default="")
+    resource: Mapped[str] = mapped_column(Text, default="")
+    user: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    expires_at: Mapped[float] = mapped_column(Float, index=True)
+
+
+class OAuthToken(Base):
+    """An access or refresh token this server issued."""
+
+    __tablename__ = "oauth_tokens"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16))  # access · refresh
+    client_id: Mapped[str] = mapped_column(String(512), index=True)
+    family: Mapped[str] = mapped_column(String(64), index=True)
+    scope: Mapped[str] = mapped_column(Text, default="")
+    resource: Mapped[str] = mapped_column(Text, default="")
+    user: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    expires_at: Mapped[float] = mapped_column(Float, index=True)
+    created_at: Mapped[float] = mapped_column(Float, default=0.0)
+    #: A rotated refresh token stays, marked, so its replay is recognised.
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+# ── Clients ──────────────────────────────────────────────────────────────────
+
+
+def save_client(
+    *,
+    client_id: str,
+    kind: str,
+    client_name: str,
+    redirect_uris: list[str],
+    token_endpoint_auth_method: str = "none",
+    client_secret: str | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    with session_scope() as db:
+        row = db.get(OAuthClient, client_id)
+        if row is None:
+            row = OAuthClient(client_id=client_id, created_at=time.time())
+            db.add(row)
+        row.kind = kind
+        row.client_name = client_name
+        row.redirect_uris = list(redirect_uris)
+        row.token_endpoint_auth_method = token_endpoint_auth_method
+        if client_secret is not None:
+            row.client_secret_hash = digest(client_secret)
+        row.metadata_ = metadata or {}
+        db.flush()
+        return row.to_dict()
+
+
+def get_client(client_id: str) -> dict[str, Any] | None:
+    with session_scope() as db:
+        row = db.get(OAuthClient, client_id)
+        return None if row is None else row.to_dict()
+
+
+def client_secret_matches(client_id: str, secret: str) -> bool:
+    with session_scope() as db:
+        row = db.get(OAuthClient, client_id)
+        if row is None or not row.client_secret_hash:
+            return False
+        return secrets.compare_digest(row.client_secret_hash, digest(secret))
+
+
+# ── Codes ────────────────────────────────────────────────────────────────────
+
+
+def issue_code(
+    *,
+    client_id: str,
+    redirect_uri: str,
+    code_challenge: str,
+    scope: str,
+    resource: str,
+    user: dict[str, Any],
+) -> str:
+    code = new_secret()
+    with session_scope() as db:
+        db.execute(delete(OAuthCode).where(OAuthCode.expires_at < time.time()))
+        db.add(
+            OAuthCode(
+                code_hash=digest(code),
+                client_id=client_id,
+                redirect_uri=redirect_uri,
+                code_challenge=code_challenge,
+                scope=scope,
+                resource=resource,
+                user=user,
+                expires_at=time.time() + CODE_SECONDS,
+            )
+        )
+    return code
+
+
+def redeem_code(code: str) -> dict[str, Any] | None:
+    """The code's grant, once: a code is deleted as it is read."""
+    with session_scope() as db:
+        row = db.get(OAuthCode, digest(code))
+        if row is None:
+            return None
+        grant = {
+            "client_id": row.client_id,
+            "redirect_uri": row.redirect_uri,
+            "code_challenge": row.code_challenge,
+            "scope": row.scope,
+            "resource": row.resource,
+            "user": row.user or {},
+            "expires_at": row.expires_at,
+        }
+        db.delete(row)
+    if grant["expires_at"] < time.time():
+        return None
+    return grant
+
+
+# ── Tokens ───────────────────────────────────────────────────────────────────
+
+
+def issue_tokens(
+    *,
+    client_id: str,
+    scope: str,
+    resource: str,
+    user: dict[str, Any],
+    family: str | None = None,
+) -> dict[str, Any]:
+    """A fresh access token and refresh token, in ``family`` or a new one."""
+    access, refresh = new_secret(), new_secret()
+    now = time.time()
+    family = family or secrets.token_hex(16)
+    with session_scope() as db:
+        db.execute(delete(OAuthToken).where(OAuthToken.expires_at < now))
+        for value, kind, ttl in (
+            (access, "access", ACCESS_TOKEN_SECONDS),
+            (refresh, "refresh", REFRESH_TOKEN_SECONDS),
+        ):
+            db.add(
+                OAuthToken(
+                    token_hash=digest(value),
+                    kind=kind,
+                    client_id=client_id,
+                    family=family,
+                    scope=scope,
+                    resource=resource,
+                    user=user,
+                    expires_at=now + ttl,
+                    created_at=now,
+                )
+            )
+    return {
+        "access_token": access,
+        "refresh_token": refresh,
+        "expires_in": ACCESS_TOKEN_SECONDS,
+        "scope": scope,
+    }
+
+
+def _live(row: OAuthToken | None, kind: str) -> bool:
+    return (
+        row is not None
+        and row.kind == kind
+        and not row.revoked
+        and row.expires_at > time.time()
+    )
+
+
+def access_token(value: str) -> dict[str, Any] | None:
+    """The grant behind a live access token, or None."""
+    with session_scope() as db:
+        row = db.get(OAuthToken, digest(value))
+        if not _live(row, "access"):
+            return None
+        return {
+            "client_id": row.client_id,
+            "scope": row.scope,
+            "resource": row.resource,
+            "user": row.user or {},
+        }
+
+
+def rotate_refresh(value: str, client_id: str) -> dict[str, Any] | str:
+    """Exchange a refresh token for a new pair, or say why not.
+
+    Returns the new tokens (with the grant's ``resource``) or an error string.
+    A refresh token presented twice revokes its whole family.
+    """
+    with session_scope() as db:
+        row = db.get(OAuthToken, digest(value))
+        if row is None or row.kind != "refresh":
+            return "unknown refresh token"
+        if row.client_id != client_id:
+            return "refresh token was issued to another client"
+        if row.revoked:
+            db.execute(
+                update(OAuthToken)
+                .where(OAuthToken.family == row.family)
+                .values(revoked=True)
+            )
+            return "refresh token was already used; its grant is revoked"
+        if row.expires_at <= time.time():
+            return "refresh token expired"
+        row.revoked = True
+        grant = {
+            "client_id": row.client_id,
+            "scope": row.scope,
+            "resource": row.resource,
+            "user": row.user or {},
+            "family": row.family,
+        }
+        # The access tokens of the old pair go with it.
+        db.execute(
+            update(OAuthToken)
+            .where(OAuthToken.family == row.family, OAuthToken.kind == "access")
+            .values(revoked=True)
+        )
+    tokens = issue_tokens(
+        client_id=grant["client_id"],
+        scope=grant["scope"],
+        resource=grant["resource"],
+        user=grant["user"],
+        family=grant["family"],
+    )
+    return {**tokens, "resource": grant["resource"]}
+
+
+def revoke_token(value: str) -> None:
+    """Revoke a token and, for a refresh token, its whole grant (RFC 7009)."""
+    with session_scope() as db:
+        row = db.get(OAuthToken, digest(value))
+        if row is None:
+            return
+        if row.kind == "refresh":
+            db.execute(
+                update(OAuthToken)
+                .where(OAuthToken.family == row.family)
+                .values(revoked=True)
+            )
+        else:
+            row.revoked = True
+
+
+def grants() -> list[dict[str, Any]]:
+    """Every live grant: one per client and user, with when it was made."""
+    now = time.time()
+    with session_scope() as db:
+        rows = db.execute(
+            select(OAuthToken).where(
+                OAuthToken.kind == "refresh",
+                OAuthToken.revoked.is_(False),
+                OAuthToken.expires_at > now,
+            )
+        ).scalars()
+        found: dict[tuple[str, str], dict[str, Any]] = {}
+        for row in rows:
+            user = row.user or {}
+            subject = str(user.get("sub", ""))
+            key = (row.client_id, subject)
+            entry = found.get(key)
+            if entry is None or row.created_at > entry["last_used"]:
+                client = db.get(OAuthClient, row.client_id)
+                found[key] = {
+                    "client_id": row.client_id,
+                    "client_name": client.client_name if client else "",
+                    "user": user.get("email") or user.get("name") or subject,
+                    "last_used": row.created_at,
+                    "scope": row.scope,
+                }
+    return sorted(found.values(), key=lambda g: -g["last_used"])
+
+
+def revoke_client(client_id: str) -> int:
+    """Revoke every token issued to ``client_id``; how many were live."""
+    with session_scope() as db:
+        result = db.execute(
+            update(OAuthToken)
+            .where(OAuthToken.client_id == client_id, OAuthToken.revoked.is_(False))
+            .values(revoked=True)
+        )
+        return int(result.rowcount or 0)
+
+
+def clear() -> None:
+    """Every row, for tests."""
+    with session_scope() as db:
+        for model in (OAuthToken, OAuthCode, OAuthClient):
+            db.execute(delete(model))
+
+
+__all__ = [
+    "OAuthClient",
+    "OAuthCode",
+    "OAuthToken",
+    "access_token",
+    "client_secret_matches",
+    "digest",
+    "get_client",
+    "grants",
+    "issue_code",
+    "issue_tokens",
+    "redeem_code",
+    "revoke_client",
+    "revoke_token",
+    "rotate_refresh",
+    "save_client",
+]
