@@ -666,7 +666,9 @@ def remove_node(node_id: str) -> NodeRecord:
             node = _get(db, node_id)
             if node is None:
                 raise KeyError(node_id)
-            if node.is_control_plane:
+            # A control row left by an earlier run is inert in control-only
+            # mode (no agent, nothing runs on it); that one may be forgotten.
+            if node.is_control_plane and not is_inert_control(node):
                 raise ValueError(
                     "the control plane cannot be removed from the registry"
                 )

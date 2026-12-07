@@ -269,7 +269,7 @@ def remove_node(node_id: str) -> NodeRecord:
     for index, node in enumerate(_nodes):
         if node.id != node_id:
             continue
-        if node.is_control_plane:
+        if node.is_control_plane and not is_inert_control(node):
             raise ValueError("the control plane cannot be removed from the registry")
         return _nodes.pop(index)
     raise KeyError(node_id)

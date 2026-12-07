@@ -60,6 +60,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -589,7 +590,7 @@ def status(
             available=False,
             reason_code="control_only",
             running=False,
-            error=reason,
+            error=None,  # reason_code says it; this is not a failure
             address=None,
             port=None,
             base=None,
@@ -671,6 +672,9 @@ def stop(
 ) -> dict[str, Any]:
     """Stop and remove the registry container, idempotently."""
     settings = settings or load_settings()
+    if unavailable_reason() and runner is None and not shutil.which("docker"):
+        # Control-only with no Docker CLI: there is no container to remove.
+        return status(settings, runner)
     record = _inspect_container(settings, runner)
     if record is None:
         return status(settings, runner, inspect=True)

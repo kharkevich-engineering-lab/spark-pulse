@@ -576,7 +576,7 @@ def _apply_schedulable(
             f"{what} and {len(candidates)} schedulable node(s) are registered; "
             f"this run needs {needed}. Name {needed} nodes to run on"
         )
-    chosen = node_choice.default_nodes(candidates, needed)
+    chosen = node_choice.default_placement(candidates, needed)
     names = ", ".join(n.label for n in chosen)
     # Control-only is the normal configuration, not a caveat: nothing to warn of.
     if config.control_agent_enabled:

@@ -553,14 +553,17 @@ export default function DeployOptions({
   // because both write the parent's value and two writes in one commit would
   // each start from the same stale `value` and the second would drop the first.
   const seededFor = useRef<string | null>(null);
-  const nodesSeededFor = useRef<string | null>(null);
+  // Which recipe the nodes were seeded for, and under which control-only reading.
+  const nodesSeededRecipe = useRef<string | null>(null);
+  const nodesSeededControlOnly = useRef<boolean | null>(null);
   // The array the seed wrote, so an edit by the operator is told apart from it.
   const nodesEdited = useRef(false);
   useEffect(() => {
     let next: DeployOptionsValue | null = null;
     if (seededFor.current !== recipe.id) {
       seededFor.current = recipe.id;
-      nodesSeededFor.current = null;
+      nodesSeededRecipe.current = null;
+      nodesSeededControlOnly.current = null;
       nodesEdited.current = false;
       setTpText(String(declared.tensor_parallel));
       setPpText(String(declared.pipeline_parallel));
@@ -577,12 +580,12 @@ export default function DeployOptions({
     }
     // Once per recipe. The config may land after the nodes, flipping control-only
     // on; that re-seeds only while the operator has not chosen nodes of their own.
-    const seededKey = nodesSeededFor.current;
-    const sameRecipe = seededKey?.split("|")[0] === recipe.id;
-    const flipped = sameRecipe && seededKey !== `${recipe.id}|${controlOnly}`;
+    const sameRecipe = nodesSeededRecipe.current === recipe.id;
+    const flipped = sameRecipe && nodesSeededControlOnly.current !== controlOnly;
     const untouched = !nodesEdited.current;
     if (nodes.length > 0 && (!sameRecipe || (flipped && untouched))) {
-      nodesSeededFor.current = `${recipe.id}|${controlOnly}`;
+      nodesSeededRecipe.current = recipe.id;
+      nodesSeededControlOnly.current = controlOnly;
       if (controlExcluded) {
         const chosen = defaultWithoutControl(nodes, declared);
         if (chosen.length > 0) {

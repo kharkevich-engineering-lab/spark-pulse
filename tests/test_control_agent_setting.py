@@ -390,7 +390,7 @@ class TestControlOnlyThirdReview:
     def test_the_registry_is_unavailable_with_the_reason(self, off_client):
         status = off_client.get("/api/images/registry").json()
         assert status["available"] is False
-        assert "nodes pull images from upstream" in status["error"]
+        assert status["error"] is None and status["reason_code"] == "control_only"
         for path, body in (
             ("/api/images/registry/start", {}),
             ("/api/images/registry/seed", {"ref": "x/y:1"}),
@@ -774,5 +774,82 @@ class TestControlOnlyEighthReview:
         status = real.status()
         assert calls == [] and status["available"] is False
         assert status["upstream"] == "" and status["proxy_ttl"] == ""
+        import shutil
+
+        monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/docker")
         real.stop()
         assert calls, "stop does inspect, to remove a leftover container"
+
+
+class TestControlOnlyNinthReview:
+    def test_the_default_target_is_the_planners_not_an_unschedulable_amd64_peer(
+        self, off, monkeypatch
+    ):
+        from types import SimpleNamespace
+
+        from spark_pulse import tools
+        from spark_pulse.tools import intent
+
+        monkeypatch.setenv("SPARK_PULSE_SIM_FLEET", "control-only")
+        mock_registry.reset()
+        peers = sorted(
+            (n for n in mock_registry.list_nodes() if not n.is_control_plane),
+            key=lambda n: n.id,
+        )
+        assert len(peers) >= 2
+        first, second = peers[0], peers[1]
+        mock_registry.update_node(first.id, schedulable=False)
+        platforms = {first.id: "linux/amd64"}
+        monkeypatch.setattr(
+            tools.node_facts,
+            "facts_for",
+            lambda node_id: SimpleNamespace(
+                platform=platforms.get(node_id, "linux/arm64")
+            ),
+        )
+        planned = intent._apply_schedulable([], {}, [])
+        targets = recipe_fit.platforms_of([], 1)
+        assert planned == [second.address]
+        assert [t.id for t in targets] == [second.id]
+        assert {t.platform for t in targets} == {"linux/arm64"}
+        refusal = recipe_fit.platform_refusal(
+            "vllm", "default", ["linux/arm64"], targets
+        )
+        assert refusal == ""
+
+
+class TestControlOnlyNinthReviewRemovalAndStop:
+    def test_a_stale_control_row_can_be_forgotten_only_when_control_only(
+        self, monkeypatch
+    ):
+        mock_registry.reset()
+        control = next(n for n in mock_registry.list_nodes() if n.is_control_plane)
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "auto")
+        with pytest.raises(ValueError):
+            mock_registry.remove_node(control.id)
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+        assert mock_registry.remove_node(control.id).id == control.id
+
+    def test_the_real_registry_forgets_a_stale_control_row(self, monkeypatch):
+        stale = real_registry.add_node(name="old", is_control_plane=True)
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "auto")
+        with pytest.raises(ValueError):
+            real_registry.remove_node(stale.id)
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+        assert real_registry.remove_node(stale.id).id == stale.id
+
+    def test_stop_without_a_docker_cli_runs_nothing_in_control_only(
+        self, off, monkeypatch
+    ):
+        import importlib
+        import shutil
+
+        real = importlib.import_module("spark_pulse.tools.registry")
+        monkeypatch.setattr(shutil, "which", lambda name: None)
+
+        def boom(*args, **kwargs):
+            raise AssertionError("no docker should be asked")
+
+        monkeypatch.setattr(real, "_inspect_container", boom)
+        status = real.stop()
+        assert status["available"] is False and status["reason_code"] == "control_only"

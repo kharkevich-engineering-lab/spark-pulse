@@ -16,7 +16,10 @@ or NVIDIA stack needed on this machine, every GPU node an agent-only peer. It is
 the same as `SPARK_PULSE_CONTROL_AGENT=off`. The persistent route is
 `control_plane: {agent: off}` in `settings.json`, or `spark-pulse install
 --control-only`, which writes `Environment=SPARK_PULSE_CONTROL_AGENT=off` into
-the unit and drops its dependency on Docker. It also writes that setting to the service user's `settings.json` before the unit starts (a file it cannot parse stops the install), so a plain reinstall keeps it; only `install --with-agent` undoes it, and `uninstall` leaves `settings.json` alone.
+the unit and drops its dependency on Docker. The install also writes that
+setting to the service user's `settings.json` before the unit starts (a file it
+cannot parse stops the install), so a plain reinstall keeps it. `install
+--with-agent` undoes it; `uninstall` leaves `settings.json` alone.
 
 `--host` defaults to loopback. With `auth_enabled` off (the default) the API
 answers unauthenticated callers, so a non-loopback bind exposes every mutating

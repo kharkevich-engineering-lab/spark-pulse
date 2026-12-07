@@ -278,6 +278,16 @@ describe("Library — engines", () => {
     vi.mocked(fetchImagePresence).mockRejectedValue(new Error("no route"));
   });
 
+  it("offers no image copy and says why when the control plane keeps no registry", async () => {
+    vi.mocked(fetchSettings).mockResolvedValue({
+      ...SETTINGS,
+      environment: { ...(SETTINGS as { environment?: object }).environment, image_registry: { available: false, reason: "control_only" } },
+    } as never);
+    renderPage();
+    expect(await screen.findByTestId("engines-registry-unavailable")).toHaveTextContent(/keeps no image registry/i);
+    expect(screen.queryByLabelText(/^Copy /)).not.toBeInTheDocument();
+  });
+
   it("opens a row in place, acts from the row, and closes it again", async () => {
     const user = userEvent.setup();
     vi.mocked(fetchImagePresence).mockResolvedValue({ ref: DRIFTED, local: true, image_id: "x", nodes: [] });

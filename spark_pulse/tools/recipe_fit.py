@@ -284,12 +284,13 @@ def platforms_of(addresses: list[str], needed: int = 1) -> list[FleetNode]:
             # lowest-id schedulable peers the recipe needs.
             from spark_pulse.tools import node_choice
 
-            # Only nodes the planner itself would consider: schedulable (the
-            # fleet) and with an address.
-            addressed = {n.id for n in records if n.address}
-            return node_choice.default_nodes(
-                [n for n in nodes if n.id in addressed], needed
+            # The planner's own rule over the planner's own input: the
+            # registry's schedulable records, never the fleet's list.
+            chosen = node_choice.default_placement(
+                tools.node_registry.schedulable_of(records), needed
             )
+            ids = {n.id for n in chosen}
+            return [n for n in nodes if n.id in ids]
         control = next((n for n in records if n.is_control_plane), None)
         if control is None:
             return [n for n in nodes if n.id == "control"]

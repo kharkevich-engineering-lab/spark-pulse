@@ -206,6 +206,9 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
   const { data: nodes } = useQuery(fetchNodes);
   const { data: settings, refetch: refetchSettings } = useQuery(fetchSettings);
   const wide = useWideLayout();
+  // No registry (control-only): nothing to copy an image through, so no sync.
+  const registry = settings?.environment?.image_registry;
+  const syncAvailable = registry?.available !== false;
 
   const [jobs, setJobs] = useState<ImagePullJob[]>([]);
   const [pulling, setPulling] = useState<string | null>(null);
@@ -464,7 +467,7 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
             onClick={() => pull(image.ref)}
           />
         )}
-        {image.present && peers.length > 0 && (
+        {image.present && peers.length > 0 && syncAvailable && (
           <IconButton
             size="sm"
             icon={Copy}
@@ -615,6 +618,11 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
           <Skeleton variant="table" label={t("common.loading")} />
         )}
         <ErrorLine>{error}</ErrorLine>
+        {!syncAvailable && (
+          <p className="mb-3 text-[13px] text-muted" data-testid="engines-registry-unavailable">
+            {registry?.reason === "control_only" ? t("settings.registryControlOnly") : (registry?.reason ?? "")}
+          </p>
+        )}
 
         {rows.length > 0 && (
           <>
