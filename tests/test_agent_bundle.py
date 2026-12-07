@@ -425,3 +425,45 @@ def test_a_platform_that_maps_to_no_helper_is_never_current(fake_binaries):
     digest = hashlib.sha256(b"arm").hexdigest()
     assert not is_helper_current(digest, "darwin/arm64")
     assert not is_helper_current(digest, "linux/riscv64")
+
+
+# --- the helper's signature files (#302) -------------------------------------
+
+
+def test_a_signed_helper_brings_its_signature_and_certificate(fake_binaries):
+    base = "spark-pulse-helper-aarch64-unknown-linux-gnu"
+    (fake_binaries / base).write_bytes(b"helper-arm")
+    (fake_binaries / f"{base}.sig").write_bytes(b"S" * 64)
+    (fake_binaries / f"{base}.cert").write_bytes(b"C" * 100)
+    bundle = build_bundle(target="aarch64-unknown-linux-musl")
+    assert names(bundle) == [
+        "BUNDLE.json",
+        "bin/spark-pulse-agent",
+        "bin/spark-pulse-helper",
+        "bin/spark-pulse-helper.cert",
+        "bin/spark-pulse-helper.sig",
+    ]
+    recorded = manifest(bundle)
+    assert recorded["helper_signed"] is True
+    assert recorded["helper_target"] == "aarch64-unknown-linux-gnu"
+
+
+def test_an_unsigned_helper_is_shipped_without_signature_files(fake_binaries):
+    from spark_pulse.agent.bundle import helper_signatures
+
+    (fake_binaries / "spark-pulse-helper-aarch64-unknown-linux-gnu").write_bytes(b"h")
+    assert helper_signatures("aarch64-unknown-linux-musl") is None
+    bundle = build_bundle(target="aarch64-unknown-linux-musl")
+    assert "bin/spark-pulse-helper.sig" not in names(bundle)
+    assert "helper_signed" not in manifest(bundle)
+
+
+def test_signature_files_are_not_helper_binaries(fake_binaries, monkeypatch):
+    from spark_pulse.agent.bundle import helper_digests
+
+    base = "spark-pulse-helper-x86_64-unknown-linux-gnu"
+    (fake_binaries / base).write_bytes(b"h")
+    (fake_binaries / f"{base}.sig").write_bytes(b"s")
+    (fake_binaries / f"{base}.cert").write_bytes(b"c")
+    monkeypatch.setattr("spark_pulse.agent.bundle._HELPER_DIGESTS", None)
+    assert list(helper_digests()) == ["x86_64-unknown-linux-gnu"]

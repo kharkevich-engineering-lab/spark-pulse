@@ -28,7 +28,14 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["update_node", "stale_peers", "start_updater", "stop_updater"]
+__all__ = [
+    "helper_update_state",
+    "start_updater",
+    "stale_peers",
+    "stop_updater",
+    "update_helper",
+    "update_node",
+]
 
 #: How often the background updater looks for stale agents.
 CHECK_INTERVAL_SECONDS = 300.0
@@ -150,6 +157,115 @@ def update_node(node: Any) -> dict[str, Any]:
     }
 
 
+#: The last verdict on each node's helper, by node id: ``current``,
+#: ``pending`` or ``unavailable: <reason>`` (``/api/nodes`` reports it).
+_helper_state: dict[str, str] = {}
+
+#: Why a release's helper is not pushed, reported (logged) once per control
+#: plane run per reason.
+_reported_unavailable: set[str] = set()
+
+
+def helper_update_state(node_id: str) -> str | None:
+    """What the last look at ``node_id``'s helper found, or ``None``."""
+    return _helper_state.get(node_id)
+
+
+def _helper_unavailable(
+    node: Any, reason: str, *, log_once: str = ""
+) -> dict[str, Any]:
+    _helper_state[node.id] = f"unavailable: {reason}"
+    if log_once and log_once not in _reported_unavailable:
+        _reported_unavailable.add(log_once)
+        logger.warning("helper update unavailable: %s", reason)
+    return {"node_id": node.id, "state": _helper_state[node.id], "pushed": False}
+
+
+def update_helper(node: Any) -> dict[str, Any]:
+    """Bring a peer's running helper to the one this control plane ships (#302).
+
+    "Out of date" is the *running* helper's digest (the actions unit's own
+    ``binary_sha256``) against the packaged one: the staged sibling the agent
+    reports always equals the packaged digest after an agent update, so it is
+    no signal. Only a RUNNING actions unit is ever asked; a stopped or absent
+    helper is a finding (#303), never an auto-install. Nothing is sent for a
+    release whose bundle carries no signature for the node's target, and the
+    helper checks the chain itself regardless. Never raises for an expected
+    failure.
+    """
+    from spark_pulse import tools
+    from spark_pulse.agent import bundle as agent_bundle
+    from spark_pulse.agent import helper_pb2
+    from spark_pulse.agent.errors import NodeUnreachable
+
+    platform = _platform(node)
+    agent_target = agent_bundle.target_for_platform(platform) or (
+        agent_bundle.DEFAULT_TARGET if not platform else ""
+    )
+    helper_target = (
+        agent_bundle.helper_target_for_agent_target(agent_target)
+        if agent_target
+        else ""
+    )
+    if not helper_target:
+        return _helper_unavailable(node, "no helper is shipped for this platform")
+    packaged = agent_bundle.helper_digests().get(helper_target, "")
+    if not packaged:
+        return _helper_unavailable(node, "this release ships no helper")
+    if agent_bundle.helper_signatures(agent_target) is None:
+        return _helper_unavailable(
+            node, "unsigned release", log_once=f"unsigned:{helper_target}"
+        )
+    actions = tools.helper.status(node).unit("ACTIONS")
+    if actions.state != "RUNNING":
+        return _helper_unavailable(
+            node, f"the actions unit is {actions.state}: {actions.detail}".rstrip(": ")
+        )
+    if actions.binary_sha256 == packaged:
+        _helper_state[node.id] = "current"
+        return {"node_id": node.id, "state": "current", "pushed": False}
+
+    # Stale. The agent stages the helper when it unpacks a bundle, so a stage
+    # that does not hold this release's helper is fixed by pushing the bundle.
+    staged = _staged_digest(node)
+    if staged != packaged:
+        report = update_node(node)
+        _helper_state[node.id] = "pending"
+        return {
+            "node_id": node.id,
+            "state": "pending",
+            "pushed": False,
+            "restaged": bool(report.get("updated")),
+            "detail": "the node's staged helper is stale; the bundle was pushed again",
+        }
+    try:
+        tools.helper.invoke(node, helper_pb2.UpdateHelper())
+    except tools.helper.HelperRefused as exc:
+        if exc.detail.startswith("nothing staged"):
+            update_node(node)
+            _helper_state[node.id] = "pending"
+            return {"node_id": node.id, "state": "pending", "pushed": False}
+        return _helper_unavailable(node, f"refused: {exc.detail}")
+    except tools.helper.HelperOutcomeUnknown:
+        # The units restart as part of the update; no answer is not failure.
+        _helper_state[node.id] = "pending"
+        return {"node_id": node.id, "state": "pending", "pushed": True}
+    except (tools.helper.HelperUnavailable, NodeUnreachable) as exc:
+        return _helper_unavailable(node, str(exc))
+    _helper_state[node.id] = "pending"
+    return {"node_id": node.id, "state": "pending", "pushed": True}
+
+
+def _staged_digest(node: Any) -> str:
+    from spark_pulse.agent import runtime as agent_runtime
+
+    current = agent_runtime.current()
+    connection = current.hub.get(node.id) if current is not None else None
+    if connection is None:
+        return ""
+    return str(getattr(connection.facts, "helper_staged_sha256", "") or "")
+
+
 def stale_peers() -> list[Any]:
     """Connected peer nodes whose running binary is not the one we ship.
 
@@ -179,6 +295,20 @@ def stale_peers() -> list[Any]:
     return stale
 
 
+def _connected_peers() -> list[Any]:
+    from spark_pulse.agent import runtime as agent_runtime
+    from spark_pulse.tools import node_registry
+
+    current = agent_runtime.current()
+    if current is None:
+        return []
+    return [
+        node
+        for node in node_registry.list_nodes()
+        if not node.is_control_plane and current.hub.get(node.id) is not None
+    ]
+
+
 def _auto_update_on() -> bool:
     from spark_pulse.config import config
 
@@ -200,6 +330,8 @@ def _run() -> None:
                         report["name"],
                         report.get("detail"),
                     )
+            for node in _connected_peers():
+                update_helper(node)
         except Exception as exc:  # a background loop must never die
             logger.debug("agent auto-update sweep failed: %s", exc)
 

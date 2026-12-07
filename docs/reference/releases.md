@@ -1,0 +1,32 @@
+# Releases and provenance
+
+Every release is built by `.github/workflows/release.yml`. The node agent
+(`spark-pulse-agent-<target>`) and the privileged helper
+(`spark-pulse-helper-<target>`) are built natively per architecture, and each
+binary is attested with GitHub artifact attestations
+([`actions/attest-build-provenance`](https://github.com/actions/attest-build-provenance))
+right after it is built, so the attested bytes are the bytes that ship in the
+wheel.
+
+## Verifying a binary by hand
+
+Extract the binary from the wheel (a wheel is a zip file) or from an agent
+bundle (a `.tar.gz`), then ask GitHub who built it:
+
+```bash
+pip download spark-pulse==<version> --no-deps -d wheel
+unzip -j wheel/spark_pulse-<version>-*.whl 'spark_pulse/agent/bin/*' -d bin
+gh attestation verify bin/spark-pulse-helper-aarch64-unknown-linux-gnu \
+  --repo kharkevich-engineering-lab/spark-pulse
+```
+
+A binary that passes was built by this repository's release workflow from the
+commit the attestation names.
+
+## What the product trusts
+
+The product never reads attestations. The helper, which runs as root, trusts
+only the root keys compiled into it: an update must carry a certificate signed
+by one of those roots and a bundle signature from the certificate's key
+(`helper/src/trust.rs`, `scripts/helper-trust.py`). Attestations are for a person
+checking a download; they are not part of that chain.

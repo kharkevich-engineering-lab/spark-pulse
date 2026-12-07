@@ -58,12 +58,14 @@ pub fn hosts(unit: Unit, spec: &Spec) -> bool {
 #[derive(Debug, Clone)]
 pub struct Env {
     pub vm_dir: PathBuf,
+    pub update: crate::update::UpdateEnv,
 }
 
 impl Default for Env {
     fn default() -> Self {
         Env {
             vm_dir: PathBuf::from("/proc/sys/vm"),
+            update: crate::update::UpdateEnv::default(),
         }
     }
 }
@@ -133,7 +135,7 @@ macro_rules! registry {
     };
 }
 
-registry![WriteKernelKnobs];
+registry![WriteKernelKnobs, UpdateHelper];
 
 /// Write `drop_caches`, then `compact_memory`. Writing `/proc/sys/vm/*` works
 /// as the files' owner, so it needs no capability.
@@ -236,6 +238,56 @@ impl Action for WriteKernelKnobs {
     }
 }
 
+/// Replace the helper from the staged, signed bundle (#302; `update.rs`).
+pub struct UpdateHelper;
+
+impl Action for UpdateHelper {
+    type Req = proto::UpdateHelper;
+    type Rep = proto::HelperUpdated;
+    const NAME: &'static str = "UpdateHelper";
+    const TIMEOUT: Duration = Duration::from_secs(60);
+
+    fn available(_env: &Env) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn validate(_req: &Self::Req) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn run(_req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
+        let done = crate::update::apply(&env.update)?;
+        if env.update.restart {
+            crate::update::schedule_restart();
+        }
+        Ok(proto::HelperUpdated {
+            version: done.version,
+            serial: done.serial,
+            min_serial: done.min_serial,
+            restarting: env.update.restart,
+        })
+    }
+
+    fn sample() -> Self::Req {
+        proto::UpdateHelper {}
+    }
+
+    fn dry_run(_req: &Self::Req, env: &Env) -> Result<(), String> {
+        crate::update::dry_run(&env.update)
+    }
+
+    fn pick(action: &helper_request::Action) -> Option<&Self::Req> {
+        match action {
+            helper_request::Action::UpdateHelper(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    fn outcome(rep: Self::Rep) -> Outcome {
+        Outcome::Updated(rep)
+    }
+}
+
 /// The wire name of a request's oneof member, for the journal.
 pub fn action_name(action: &helper_request::Action) -> &'static str {
     match action {
@@ -243,6 +295,7 @@ pub fn action_name(action: &helper_request::Action) -> &'static str {
         helper_request::Action::Ping(_) => "Ping",
         helper_request::Action::PollEvents(_) => "PollEvents",
         helper_request::Action::WriteKernelKnobs(_) => "WriteKernelKnobs",
+        helper_request::Action::UpdateHelper(_) => "UpdateHelper",
     }
 }
 

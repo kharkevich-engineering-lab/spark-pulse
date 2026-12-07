@@ -137,6 +137,14 @@ pub fn install(request: &InstallBundle) -> Result<BundleInstalled, OpError> {
         });
     }
 
+    // A signed helper in the bundle is staged for the helper's own update
+    // action (#302). Advisory like the check above: a missing or unwritable
+    // stage never fails the agent's update; the control plane sees the helper
+    // is still stale and says so.
+    if let Err(e) = stage_signed_helper(&target, Path::new(HELPER_STAGE_DIR)) {
+        tracing::warn!(error = %e, "the bundle's helper was not staged");
+    }
+
     // The version this install replaces, read before we repoint — kept
     // through the prune so a manual rollback still has a binary to point at.
     let previous = std::fs::read_link(root.join("current"))
@@ -189,6 +197,59 @@ pub fn install(request: &InstallBundle) -> Result<BundleInstalled, OpError> {
         path: target.to_string_lossy().into_owned(),
         restarting,
     })
+}
+
+/// Where the helper's `UpdateHelper` action reads from (#250 creates it, owned
+/// by the agent user, mode 0700). The agent writes here and nothing it writes
+/// is ever executed by root without the helper's own signature check (#299).
+pub const HELPER_STAGE_DIR: &str = "/var/lib/spark-pulse/helper-stage";
+
+/// The fixed names `UpdateHelper` opens (`helper/src/update.rs`).
+const STAGE_FILES: [(&str, &str); 3] = [
+    ("bin/spark-pulse-helper", "spark-pulse-helper"),
+    ("bin/spark-pulse-helper.sig", "spark-pulse-helper.sig"),
+    ("bin/spark-pulse-helper.cert", "spark-pulse-helper.cert"),
+];
+
+/// Copy the helper, its `.sig` and `.cert`, and a `.meta` naming what the
+/// signature covers, from an unpacked bundle into `stage`. A bundle without all
+/// three is not staged (an unsigned helper must never reach the action). Each
+/// file is written under a temporary name and renamed, and the `.meta` goes
+/// first (removed) and last (written), so a half-staged set is never complete.
+pub fn stage_signed_helper(bundle: &Path, stage: &Path) -> Result<(), String> {
+    for (from, _) in STAGE_FILES {
+        if !bundle.join(from).is_file() {
+            return Err(format!("the bundle carries no {from}; nothing staged"));
+        }
+    }
+    let manifest: serde_json::Value = std::fs::read(bundle.join("BUNDLE.json"))
+        .map_err(|e| format!("no BUNDLE.json: {e}"))
+        .and_then(|b| serde_json::from_slice(&b).map_err(|e| format!("BUNDLE.json: {e}")))?;
+    let text = |key: &str| manifest.get(key).and_then(|v| v.as_str()).unwrap_or("");
+    let protocol = manifest
+        .get("helper_protocol")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    if text("helper_version").is_empty() || text("helper_target").is_empty() || protocol == 0 {
+        return Err("BUNDLE.json does not name the helper's version, target and protocol".into());
+    }
+    let meta = format!(
+        "version={}\nprotocol={protocol}\ntarget={}\n",
+        text("helper_version"),
+        text("helper_target")
+    );
+    // Invalidate the previous set first: no file of an old release may pair
+    // with the new ones.
+    let _ = std::fs::remove_file(stage.join("spark-pulse-helper.meta"));
+    for (from, name) in STAGE_FILES {
+        let tmp = stage.join(format!(".{name}.new"));
+        std::fs::copy(bundle.join(from), &tmp).map_err(|e| format!("cannot stage {name}: {e}"))?;
+        std::fs::rename(&tmp, stage.join(name)).map_err(|e| format!("cannot stage {name}: {e}"))?;
+    }
+    let tmp = stage.join(".spark-pulse-helper.meta.new");
+    std::fs::write(&tmp, meta).map_err(|e| format!("cannot stage the metadata: {e}"))?;
+    std::fs::rename(&tmp, stage.join("spark-pulse-helper.meta"))
+        .map_err(|e| format!("cannot stage the metadata: {e}"))
 }
 
 /// Unpack the staged archive into `target` with `tar -xzf`.
@@ -332,8 +393,11 @@ fn prune_old_versions(root: &Path, keep_new: &str, keep_prev: Option<&str>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{extract_bundle, install, prune_old_versions, validate_tar_members};
+    use super::{
+        extract_bundle, install, prune_old_versions, stage_signed_helper, validate_tar_members,
+    };
     use crate::proto::InstallBundle;
+    use std::path::Path;
 
     /// Build a `.tar.gz` at `path` containing one member named `member_name`,
     /// writing the name straight into the header's raw bytes so a crafted
@@ -503,6 +567,50 @@ mod tests {
                 PathBuf::from("/w/bin/spark-pulse-helper-aarch64-unknown-linux-gnu"),
             ]
         );
+    }
+
+    fn bundle_with_helper(dir: &Path, signed: bool) {
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("bin/spark-pulse-helper"), b"helper").unwrap();
+        if signed {
+            std::fs::write(dir.join("bin/spark-pulse-helper.sig"), b"sig").unwrap();
+            std::fs::write(dir.join("bin/spark-pulse-helper.cert"), b"cert").unwrap();
+        }
+        std::fs::write(
+            dir.join("BUNDLE.json"),
+            r#"{"helper_version":"1.2.3","helper_protocol":1,"helper_target":"aarch64-unknown-linux-gnu"}"#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_signed_helper_is_staged_under_the_fixed_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bundle, stage) = (dir.path().join("b"), dir.path().join("s"));
+        std::fs::create_dir(&stage).unwrap();
+        bundle_with_helper(&bundle, true);
+        stage_signed_helper(&bundle, &stage).unwrap();
+        for name in [
+            "spark-pulse-helper",
+            "spark-pulse-helper.sig",
+            "spark-pulse-helper.cert",
+        ] {
+            assert!(stage.join(name).is_file(), "{name}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(stage.join("spark-pulse-helper.meta")).unwrap(),
+            "version=1.2.3\nprotocol=1\ntarget=aarch64-unknown-linux-gnu\n"
+        );
+    }
+
+    #[test]
+    fn an_unsigned_helper_is_never_staged_and_the_old_set_stays_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bundle, stage) = (dir.path().join("b"), dir.path().join("s"));
+        std::fs::create_dir(&stage).unwrap();
+        bundle_with_helper(&bundle, false);
+        assert!(stage_signed_helper(&bundle, &stage).is_err());
+        assert_eq!(std::fs::read_dir(&stage).unwrap().count(), 0);
     }
 
     #[test]

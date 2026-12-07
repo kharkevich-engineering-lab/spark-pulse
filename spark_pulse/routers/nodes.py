@@ -76,6 +76,9 @@ def _node_payload(node: Any) -> dict[str, Any]:
         **_agent_currency(connection),
         "runtime": _container_runtime(connection),
     }
+    # `current` | `pending` | `unavailable: <reason>` (#302); absent until the
+    # control plane has looked at this node's helper.
+    data["helper_update"] = tools.agent_update.helper_update_state(node_id)
     if enrolled:
         data["state"] = runtime.hub.liveness(node_id).value
     return data

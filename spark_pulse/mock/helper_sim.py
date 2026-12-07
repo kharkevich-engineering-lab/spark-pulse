@@ -259,6 +259,13 @@ def _poll_events(request: Any, node: Any) -> Any:
     return helper_pb2.HelperEvents(next_cursor=request.after_cursor, epoch=1)
 
 
+@simulated_action("UpdateHelper")
+def _update_helper(request: Any, node: Any) -> Any:
+    from spark_pulse.version import __version__
+
+    return helper_pb2.HelperUpdated(version=__version__, restarting=True)
+
+
 @simulated_action("WriteKernelKnobs")
 def _write_kernel_knobs(request: Any, node: Any) -> Any:
     written = helper_pb2.KnobsWritten(

@@ -68,6 +68,7 @@ __all__ = [
     "HELPER_TARGETS",
     "helper_target_for_agent_target",
     "helper_binary",
+    "helper_signatures",
     "helper_digests",
     "is_helper_current",
 ]
@@ -101,6 +102,9 @@ HELPER_TARGETS = {
 #: ``PROTOCOL_VERSION`` in ``helper/src/lib.rs``; bumped when the agent and
 #: helper stop being able to talk to each other (#248).
 HELPER_PROTOCOL_VERSION = 1
+
+#: Files built beside a helper binary that are not binaries.
+HELPER_SIDECARS = (".version", ".sig", ".cert")
 
 
 def helper_target_for_agent_target(target: str) -> str:
@@ -213,6 +217,19 @@ def helper_binary(target: str) -> Path | None:
     return path if path.is_file() else None
 
 
+def helper_signatures(target: str) -> tuple[bytes, bytes] | None:
+    """The ``.sig`` and ``.cert`` built beside the helper for the agent
+    ``target``'s architecture (#300 writes them), or ``None`` when either is
+    missing: an unsigned helper is never staged or pushed (#302)."""
+    path = helper_binary(target)
+    if path is None:
+        return None
+    sig, cert = Path(f"{path}.sig"), Path(f"{path}.cert")
+    if not (sig.is_file() and cert.is_file()):
+        return None
+    return sig.read_bytes(), cert.read_bytes()
+
+
 def helper_version_of(binary: Path | str) -> str:
     """The version recorded beside a helper build, as a dotted number, or ``""``.
 
@@ -242,7 +259,7 @@ def helper_digests() -> dict[str, str]:
         directory = binary_dir()
         if directory.is_dir():
             for path in sorted(directory.glob("spark-pulse-helper-*")):
-                if path.is_file() and path.suffix != ".version":
+                if path.is_file() and path.suffix not in HELPER_SIDECARS:
                     found[path.name.removeprefix("spark-pulse-helper-")] = (
                         hashlib.sha256(path.read_bytes()).hexdigest()
                     )
@@ -403,6 +420,12 @@ def build_bundle(
                 recorded["helper_sha256"] = hashlib.sha256(helper_payload).hexdigest()
                 recorded["helper_size"] = len(helper_payload)
                 recorded["helper_protocol"] = HELPER_PROTOCOL_VERSION
+                recorded["helper_target"] = helper_target_for_agent_target(target)
+                signatures = helper_signatures(target) if helper is None else None
+                if signatures is not None:
+                    _add_bytes(tar, "bin/spark-pulse-helper.sig", signatures[0], 0o644)
+                    _add_bytes(tar, "bin/spark-pulse-helper.cert", signatures[1], 0o644)
+                    recorded["helper_signed"] = True
                 shipped = helper_version_of(helper_source)
                 if shipped:
                     recorded["helper_version"] = shipped

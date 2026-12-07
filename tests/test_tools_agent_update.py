@@ -250,3 +250,158 @@ class TestArchitecture:
             )
         )
         assert [n.id for n in real_agent_update().stale_peers()] == [PEER_ID]
+
+
+class TestHelperUpdate:
+    """#302: the running helper decides, nothing unsigned is pushed."""
+
+    PACKAGED = "p" * 64
+
+    @pytest.fixture
+    def helper(self, monkeypatch):
+        from spark_pulse import tools
+        from spark_pulse.agent import bundle
+        from spark_pulse.agent.helper_pb2 import UpdateHelper
+
+        au = real_agent_update()
+        au._helper_state.clear()
+        au._reported_unavailable.clear()
+        calls = {"invoked": [], "pushed": []}
+        state = {"actions": "RUNNING", "running": "old", "signed": True}
+        monkeypatch.setattr(
+            bundle,
+            "helper_digests",
+            lambda: {"aarch64-unknown-linux-gnu": self.PACKAGED},
+        )
+        monkeypatch.setattr(
+            bundle,
+            "helper_signatures",
+            lambda target: (b"s", b"c") if state["signed"] else None,
+        )
+
+        class Report:
+            def unit(self, name):
+                return type(
+                    "U",
+                    (),
+                    {
+                        "state": state["actions"],
+                        "binary_sha256": state["running"],
+                        "detail": "",
+                    },
+                )()
+
+        monkeypatch.setattr(
+            tools.helper, "status", lambda node, services=None: Report()
+        )
+
+        def invoke(node, request, **_):
+            assert isinstance(request, UpdateHelper)
+            calls["invoked"].append(node.id)
+            if state.get("refuse"):
+                raise tools.helper.HelperRefused("REFUSED", state["refuse"])
+            return object()
+
+        monkeypatch.setattr(tools.helper, "invoke", invoke)
+        monkeypatch.setattr(
+            au,
+            "update_node",
+            lambda node: calls["pushed"].append(node.id) or {"updated": True},
+        )
+        return au, calls, state
+
+    def node(self):
+        return next(n for n in mock_registry.list_nodes() if n.id == PEER_ID)
+
+    def attach(self, running, **facts):
+        running.hub.attach(AgentConnection(PEER_ID, facts=pb.NodeFacts(**facts)))
+
+    async def test_a_stale_running_helper_with_a_current_stage_is_updated(
+        self, running, helper
+    ):
+        au, calls, _ = helper
+        self.attach(running, helper_staged_sha256=self.PACKAGED)
+        report = au.update_helper(self.node())
+        assert calls["invoked"] == [PEER_ID] and calls["pushed"] == []
+        assert report["state"] == "pending" and report["pushed"] is True
+        assert au.helper_update_state(PEER_ID) == "pending"
+
+    async def test_a_stale_stage_pushes_the_bundle_again_first(self, running, helper):
+        au, calls, _ = helper
+        self.attach(running, helper_staged_sha256="old")
+        au.update_helper(self.node())
+        assert calls["pushed"] == [PEER_ID] and calls["invoked"] == []
+
+    async def test_a_nothing_staged_refusal_pushes_the_bundle(self, running, helper):
+        au, calls, state = helper
+        state["refuse"] = "nothing staged: spark-pulse-helper.sig is missing"
+        self.attach(running, helper_staged_sha256=self.PACKAGED)
+        report = au.update_helper(self.node())
+        assert calls["pushed"] == [PEER_ID] and report["state"] == "pending"
+
+    async def test_a_helper_refusal_is_reported(self, running, helper):
+        au, calls, state = helper
+        state["refuse"] = "wrong root: not signed by a trusted root"
+        self.attach(running, helper_staged_sha256=self.PACKAGED)
+        au.update_helper(self.node())
+        assert au.helper_update_state(PEER_ID).startswith(
+            "unavailable: refused: wrong root"
+        )
+
+    async def test_a_running_helper_on_the_packaged_digest_is_current(
+        self, running, helper
+    ):
+        au, calls, state = helper
+        state["running"] = self.PACKAGED
+        self.attach(running)
+        assert au.update_helper(self.node())["state"] == "current"
+        assert calls == {"invoked": [], "pushed": []}
+
+    async def test_the_staged_digest_alone_never_says_current(self, running, helper):
+        # Staged equals packaged after every agent update; only the running
+        # helper's own digest says whether it is out of date.
+        au, calls, _ = helper
+        self.attach(running, helper_staged_sha256=self.PACKAGED)
+        assert au.update_helper(self.node())["state"] != "current"
+
+    @pytest.mark.parametrize("state_name", ["STOPPED", "ABSENT"])
+    async def test_a_stopped_or_absent_helper_is_a_finding_not_an_install(
+        self, running, helper, state_name
+    ):
+        au, calls, state = helper
+        state["actions"] = state_name
+        self.attach(running)
+        report = au.update_helper(self.node())
+        assert report["state"].startswith(
+            f"unavailable: the actions unit is {state_name}"
+        )
+        assert calls == {"invoked": [], "pushed": []}
+
+    async def test_an_unsigned_release_is_never_pushed_and_reported_once(
+        self, running, helper, caplog
+    ):
+        au, calls, state = helper
+        state["signed"] = False
+        self.attach(running)
+        with caplog.at_level("WARNING"):
+            for _ in range(3):
+                report = au.update_helper(self.node())
+        assert report["state"] == "unavailable: unsigned release"
+        assert calls == {"invoked": [], "pushed": []}
+        assert sum("unsigned release" in r.message for r in caplog.records) == 1
+
+    async def test_the_node_listing_reports_the_state(self, client, running, helper):
+        au, _, state = helper
+        state["signed"] = False
+        self.attach(running)
+        au.update_helper(self.node())
+        body = (await client.get("/api/nodes")).json()
+        nodes = body["nodes"] if isinstance(body, dict) else body
+        listed = next(n for n in nodes if n["id"] == PEER_ID)
+        assert listed["helper_update"] == "unavailable: unsigned release"
+
+
+async def test_the_simulated_helper_answers_update_helper():
+    from spark_pulse.mock import helper_sim
+
+    assert "UpdateHelper" in helper_sim.registered()

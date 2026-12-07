@@ -33,6 +33,8 @@ prost = "0.14"
 prost-reflect = "0.16"
 libc = "0.2"
 sha2 = "0.10"
+# Signature checks for the update path (#299). `verify_strict` only.
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 
 [build-dependencies]
 prost-build = "0.14"
@@ -43,6 +45,7 @@ prost-reflect = "0.16"
 # binary-level tests point it at a scratch config through the environment.
 spark-pulse-helper = { path = ".", features = ["dev-overrides"] }
 tempfile = "3"
+serde_json = "1"
 
 [profile.release]
 opt-level = "z"

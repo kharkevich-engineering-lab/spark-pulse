@@ -418,6 +418,10 @@ jobs:
       - name: Run Rust tests
         run: cargo test
         working-directory: helper
+      # A release build must never trust the test roots (#299); with
+      # helper/trust/roots.pub absent its update path must say so.
+      - name: Check the release helper holds no test trust root
+        run: ./scripts/check-helper-no-test-roots.sh
 
   helper-sandbox:
     name: Run the helper's actions under their units' sandbox

@@ -12,7 +12,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => spark_pulse_version()?,
     };
     println!("cargo:rustc-env=SPARK_PULSE_VERSION={version}");
+    // The triple this helper is built for: what a signed bundle names.
+    println!(
+        "cargo:rustc-env=SPARK_PULSE_TARGET={}",
+        std::env::var("TARGET")?
+    );
+    trust_roots()?;
     protocol()
+}
+
+/// Hand the real trust roots (`trust/roots.pub`, created by the key ceremony,
+/// #297) to the crate, or an empty set while the file is absent. The test roots
+/// are never read here: they are `include_str!`ed under `cfg(test)` only.
+fn trust_roots() -> Result<(), Box<dyn std::error::Error>> {
+    let roots = std::path::Path::new("trust/roots.pub");
+    println!("cargo:rerun-if-changed=trust/roots.pub");
+    let text = if roots.exists() {
+        std::fs::read_to_string(roots)?
+    } else {
+        String::new()
+    };
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR")?);
+    std::fs::write(out.join("roots.pub"), text)?;
+    Ok(())
 }
 
 /// Compile the one protocol file, which lives with the control plane (a second
