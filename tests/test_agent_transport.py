@@ -1145,3 +1145,51 @@ async def test_an_unparseable_csr_is_a_bad_csr(agent_server, agent_node):
             )
     assert caught.value.code() is grpc.StatusCode.INVALID_ARGUMENT
     assert "bad CSR" in caught.value.details()
+
+
+async def test_a_csr_with_an_unsupported_key_is_invalid_not_internal(
+    agent_server, agent_node, monkeypatch
+):
+    from cryptography.exceptions import UnsupportedAlgorithm
+
+    def unsupported(*args, **kwargs):
+        raise UnsupportedAlgorithm("no such key type")
+
+    monkeypatch.setattr(agent_server.ca, "issue_node_certificate", unsupported)
+    identity = agent_node.identity
+    creds = grpc.ssl_channel_credentials(
+        root_certificates=identity.trust_bundle_pem,
+        private_key=identity.key_pem,
+        certificate_chain=identity.certificate_pem,
+    )
+    pair = ident.build_csr()
+    async with grpc.aio.secure_channel(agent_server.session_target(), creds) as channel:
+        with pytest.raises(grpc.aio.AioRpcError) as caught:
+            await pb_grpc.EnrollmentStub(channel).Renew(
+                pb.RenewRequest(csr_pem=pair.csr_pem)
+            )
+    assert caught.value.code() is grpc.StatusCode.INVALID_ARGUMENT
+
+
+async def test_recording_does_not_sleep_after_the_last_attempt(monkeypatch):
+    from spark_pulse.agent import servicer
+
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    class Ca:
+        def record(self, issued, node_id):
+            raise RuntimeError("down")
+
+    class Context:
+        async def abort(self, code, details):
+            raise grpc.RpcError()
+
+    monkeypatch.setattr(servicer.asyncio, "sleep", fake_sleep)
+    instance = servicer.EnrollmentServicer.__new__(servicer.EnrollmentServicer)
+    instance.ca = Ca()
+    with pytest.raises(grpc.RpcError):
+        await instance._record(None, "n", Context())
+    assert len(sleeps) == servicer.RECORD_ATTEMPTS - 1

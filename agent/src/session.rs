@@ -228,8 +228,13 @@ impl Agent {
                         // names nothing new to dial, is a failed dial: the
                         // cursor moves on and the backoff applies.
                         let held = self.executor.epoch();
-                        if lock(&self.endpoints).not_leader(&refused.hint, &target, held) {
-                            delay = min;
+                        let mut book = lock(&self.endpoints);
+                        if book.not_leader(&refused.hint, &target, held) {
+                            // Followed promptly, but two replicas naming each
+                            // other must not become a dial storm.
+                            if book.hint_is_prompt() {
+                                delay = min;
+                            }
                         } else {
                             tracing::warn!(
                                 hint_term = refused.hint.term,

@@ -1523,3 +1523,14 @@ async def test_an_agent_follows_a_not_leader_hint_and_lists_only_what_welcomed(
         process.terminate()
         await process.wait()
         await standby.stop(grace=0)
+
+
+async def test_a_control_value_with_nothing_usable_exits_with_the_usage_status(
+    rust_agent, tmp_path
+):
+    for value in ("not-an-address", "::1:8110", " , "):
+        result = await run_agent(
+            rust_agent, "--control", value, "--dir", str(tmp_path / "identity")
+        )
+        assert result.returncode == 2, (value, result.stderr)
+        assert "--control" in result.stderr

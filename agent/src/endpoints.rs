@@ -87,7 +87,13 @@ pub struct EndpointBook {
     /// A `Welcome` arrived on the current session: if it drops, the next dial
     /// starts again from the last good address rather than moving on.
     settled: bool,
+    /// `NotLeader` hints taken since the last `Welcome`.
+    hints: u32,
 }
+
+/// How many hints in a row are followed without a pause. Two replicas naming
+/// each other must not become a dial storm, so past this the backoff applies.
+pub const PROMPT_HINTS: u32 = 2;
 
 impl EndpointBook {
     /// `stored` is what the identity holds; `original` what `--control` said.
@@ -182,10 +188,17 @@ impl EndpointBook {
     /// a failed dial, and the caller keeps its backoff.
     pub fn not_leader(&mut self, hint: &Hint, from: &str, held_term: u64) -> bool {
         if self.hint(hint, from, held_term) {
+            self.hints += 1;
             return true;
         }
         self.failed();
         false
+    }
+
+    /// Whether the hint just taken may be followed without waiting: the first
+    /// [`PROMPT_HINTS`] since the last `Welcome` are, the rest back off.
+    pub fn hint_is_prompt(&self) -> bool {
+        self.hints <= PROMPT_HINTS
     }
 
     fn hint(&mut self, hint: &Hint, from: &str, held_term: u64) -> bool {
@@ -219,9 +232,21 @@ impl EndpointBook {
         self.hinted.clear();
         self.cursor = 0;
         self.settled = true;
-        let incoming: Vec<String> = std::iter::once(from.to_string())
-            .chain(advertised.iter().cloned())
-            .collect();
+        self.hints = 0;
+        // A server that advertises nothing (a single control plane, or an
+        // older one) has said nothing about the others: keep what was learned
+        // and only add the sender. One that lists replicas replaces it.
+        let incoming: Vec<String> = if advertised.is_empty() {
+            self.learned
+                .iter()
+                .cloned()
+                .chain(std::iter::once(from.to_string()))
+                .collect()
+        } else {
+            std::iter::once(from.to_string())
+                .chain(advertised.iter().cloned())
+                .collect()
+        };
         let learned = self.learn(incoming.iter());
         let changed = learned != self.learned;
         self.learned = learned;
@@ -341,11 +366,15 @@ mod tests {
         let mut book = EndpointBook::new(&s(&["gone:1", "b:1"]), s(&["op:1"]));
         assert!(book.welcomed("b:1", &s(&["c:1"])));
         assert_eq!(book.list(), s(&["b:1", "c:1", "op:1"]).as_slice());
-        // A Welcome that advertises nothing leaves only the sender and the
-        // operator's own.
-        assert!(book.welcomed("c:1", &[]));
-        assert_eq!(book.list(), s(&["c:1", "op:1"]).as_slice());
+        // A Welcome that advertises nothing keeps what was learned.
         assert!(!book.welcomed("c:1", &[]));
+        assert_eq!(book.list(), s(&["b:1", "c:1", "op:1"]).as_slice());
+        // ...and adds its sender.
+        assert!(book.welcomed("d:1", &[]));
+        assert_eq!(book.list(), s(&["b:1", "c:1", "d:1", "op:1"]).as_slice());
+        // One that lists replicas replaces the learned part.
+        assert!(book.welcomed("d:1", &s(&["e:1"])));
+        assert_eq!(book.list(), s(&["d:1", "e:1", "op:1"]).as_slice());
     }
 
     #[test]
@@ -419,6 +448,30 @@ mod tests {
         assert!(!usable("[]:8110"));
         assert!(!usable("a]:8110"));
         assert!(usable("host.example:8110"));
+    }
+
+    #[test]
+    fn hints_back_off_after_two_in_a_row_until_a_welcome() {
+        let mut book = EndpointBook::new(&[], s(&["a:1", "b:1"]));
+        let names = |leader: &str| Hint {
+            leader: leader.into(),
+            ..Default::default()
+        };
+        // a and b each name the other as the leader: a storm if followed.
+        let mut prompt = Vec::new();
+        for i in 0..5 {
+            let (from, leader) = if i % 2 == 0 {
+                ("a:1", "b:1")
+            } else {
+                ("b:1", "a:1")
+            };
+            assert!(book.not_leader(&names(leader), from, 0));
+            prompt.push(book.hint_is_prompt());
+        }
+        assert_eq!(prompt, vec![true, true, false, false, false]);
+        book.welcomed("b:1", &[]);
+        assert!(book.not_leader(&names("a:1"), "b:1", 0));
+        assert!(book.hint_is_prompt(), "a Welcome resets the count");
     }
 
     #[test]

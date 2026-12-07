@@ -49,8 +49,34 @@ pub struct Enrolment<'a> {
 enum Attempt {
     /// Try the next target: unreachable, or a standby control plane.
     Skip(anyhow::Error),
+    /// The call may have reached the control plane and been acted on (a
+    /// deadline, a cancellation, an unknown error): the same target is asked
+    /// once more, and then the transport error is the answer.
+    Uncertain(anyhow::Error),
     /// The control plane answered and said no. Final.
     Refused(anyhow::Error),
+}
+
+/// What a failed enrolment call means for the next step.
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    /// Not the leader, or not there: the next target may take the token.
+    NextTarget,
+    /// It may have been redeemed and issued: ask this target again, once.
+    SameTarget,
+    /// The control plane said no.
+    Final,
+}
+
+fn classify(status: &tonic::Status) -> Verdict {
+    use tonic::Code::{Cancelled, DeadlineExceeded, Unavailable, Unknown};
+    if is_not_leader(status) || status.code() == Unavailable {
+        Verdict::NextTarget
+    } else if matches!(status.code(), DeadlineExceeded | Cancelled | Unknown) {
+        Verdict::SameTarget
+    } else {
+        Verdict::Final
+    }
 }
 
 /// One enrolment attempt against one target.
@@ -96,13 +122,23 @@ async fn enroll_at(
         .await
         .map(|response| response.into_inner())
         .map_err(|status| {
-            if is_not_leader(&status) || is_transient(&status) {
-                return Attempt::Skip(anyhow::anyhow!(
-                    "{target} did not enrol this node ({}: {}); trying the next \
-                     enrolment target",
-                    status.code(),
-                    status.message()
-                ));
+            match classify(&status) {
+                Verdict::NextTarget => {
+                    return Attempt::Skip(anyhow::anyhow!(
+                        "{target} did not enrol this node ({}: {}); trying the \
+                         next enrolment target",
+                        status.code(),
+                        status.message()
+                    ));
+                }
+                Verdict::SameTarget => {
+                    return Attempt::Uncertain(anyhow::anyhow!(
+                        "enrolment at {target} ended without an answer ({}: {})",
+                        status.code(),
+                        status.message()
+                    ));
+                }
+                Verdict::Final => {}
             }
             // A refused token is the common case and its message is written for
             // an operator ("already used", "expired 42s ago"), so it is carried
@@ -112,18 +148,6 @@ async fn enroll_at(
                 status.message()
             ))
         })
-}
-
-/// An answer that says nothing about the token: the control plane was down,
-/// slow or went away mid-call. The token is unspent (or the call never
-/// completed), so the next target may take it. Anything else is the control
-/// plane saying no, and is final.
-fn is_transient(status: &tonic::Status) -> bool {
-    use tonic::Code::{Cancelled, DeadlineExceeded, Unavailable, Unknown};
-    matches!(
-        status.code(),
-        Unavailable | DeadlineExceeded | Cancelled | Unknown
-    )
 }
 
 /// A standby control plane's refusal (`FAILED_PRECONDITION`, "not the leader").
@@ -157,20 +181,33 @@ pub async fn enroll(request: Enrolment<'_>) -> Result<AgentIdentity> {
     };
     let mut last: Option<anyhow::Error> = None;
     let mut issued = None;
-    for target in &targets {
-        match enroll_at(target, &request, &pair.csr_pem).await {
-            Ok(identity) => {
-                issued = Some(identity);
-                break;
+    'targets: for target in &targets {
+        let mut retried = false;
+        loop {
+            match enroll_at(target, &request, &pair.csr_pem).await {
+                Ok(identity) => {
+                    issued = Some(identity);
+                    break 'targets;
+                }
+                // A standby, or an address that does not answer: the token is
+                // unspent, so the next endpoint may take it.
+                Err(Attempt::Skip(error)) => {
+                    tracing::warn!(target = %target, "{error:#}");
+                    last = Some(error);
+                    break;
+                }
+                // The call may have been acted on: ask again once. The control
+                // plane un-redeems on its own failures, so the token is
+                // usable again if it was not delivered. Then stop, naming it.
+                Err(Attempt::Uncertain(error)) => {
+                    if retried {
+                        return Err(error);
+                    }
+                    tracing::warn!(target = %target, "{error:#}; asking once more");
+                    retried = true;
+                }
+                Err(Attempt::Refused(error)) => return Err(error),
             }
-            // A standby, or an address that does not answer: the token is
-            // unspent, so the next endpoint may take it. A refused token is
-            // final and ends the loop.
-            Err(Attempt::Skip(error)) => {
-                tracing::warn!(target = %target, "{error:#}");
-                last = Some(error);
-            }
-            Err(Attempt::Refused(error)) => return Err(error),
         }
     }
     let Some(issued) = issued else {
@@ -236,28 +273,35 @@ mod tests {
     use tonic::Status;
 
     #[test]
-    fn a_control_plane_that_is_down_is_skipped_and_one_that_says_no_is_final() {
+    fn only_a_missing_or_standby_control_plane_moves_to_the_next_target() {
         for status in [
             Status::unavailable("down"),
+            Status::failed_precondition("not the leader"),
+        ] {
+            assert_eq!(classify(&status), Verdict::NextTarget, "{status:?}");
+        }
+    }
+
+    #[test]
+    fn an_answer_that_may_have_been_acted_on_is_asked_again_on_the_same_target() {
+        for status in [
             Status::deadline_exceeded("slow"),
             Status::cancelled("gone"),
             Status::unknown("?"),
-            Status::failed_precondition("not the leader"),
         ] {
-            assert!(
-                is_transient(&status) || is_not_leader(&status),
-                "{status:?} should try the next target"
-            );
+            assert_eq!(classify(&status), Verdict::SameTarget, "{status:?}");
         }
+    }
+
+    #[test]
+    fn a_control_plane_that_says_no_is_final() {
         for status in [
             Status::permission_denied("token already used"),
             Status::invalid_argument("bad CSR"),
             Status::failed_precondition("this connection is already enrolled"),
+            Status::internal("could not issue"),
         ] {
-            assert!(
-                !is_transient(&status) && !is_not_leader(&status),
-                "{status:?} is final"
-            );
+            assert_eq!(classify(&status), Verdict::Final, "{status:?}");
         }
     }
 }

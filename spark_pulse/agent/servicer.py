@@ -30,6 +30,8 @@ import time
 import grpc
 from sqlalchemy.exc import SQLAlchemyError
 
+from cryptography.exceptions import UnsupportedAlgorithm
+
 from spark_pulse.agent import agent_pb2 as pb
 from spark_pulse.agent import agent_pb2_grpc as pb_grpc
 from spark_pulse.agent import control_state
@@ -50,6 +52,10 @@ logger = logging.getLogger(__name__)
 #: Tries to record an issuance before telling the agent to retry, and the
 #: pause (seconds) that grows between them.
 RECORD_ATTEMPTS = 3
+
+#: What a CSR that cannot be certified raises: unparseable, badly signed, or a key
+#: type the CA does not support. Anything else is the CA's own failure.
+CSR_ERRORS = (ValueError, UnsupportedAlgorithm)
 RECORD_BACKOFF = 0.2
 
 
@@ -167,7 +173,8 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
                     attempt + 1,
                     exc,
                 )
-                await asyncio.sleep(RECORD_BACKOFF * (attempt + 1))
+                if attempt + 1 < RECORD_ATTEMPTS:
+                    await asyncio.sleep(RECORD_BACKOFF * (attempt + 1))
         logger.error("giving up recording the issuance for %s: %s", node_id, last)
         if rollback is not None:
             rollback()
@@ -204,7 +211,7 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
             raise AssertionError("unreachable")  # pragma: no cover
         try:
             issued = self.ca.issue_node_certificate(request.csr_pem, node_id)
-        except ValueError as exc:
+        except CSR_ERRORS as exc:
             self.ledger.remove(node_id)
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"bad CSR: {exc}")
             raise AssertionError("unreachable")  # pragma: no cover
@@ -248,7 +255,7 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
             raise AssertionError("unreachable")  # pragma: no cover
         try:
             issued = self.ca.issue_node_certificate(request.csr_pem, node_id)
-        except ValueError as exc:  # an unparseable or invalid CSR, nothing else
+        except CSR_ERRORS as exc:  # an unparseable or invalid CSR, nothing else
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"bad CSR: {exc}")
             raise AssertionError("unreachable")  # pragma: no cover
         except Exception as exc:  # noqa: BLE001 — ours, not the CSR's

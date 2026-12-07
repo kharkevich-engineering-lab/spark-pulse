@@ -189,6 +189,15 @@ async fn run(args: Args) -> Result<()> {
         return Ok(());
     }
     let token = read_token(&args)?;
+    if let Some(control) = &args.control {
+        if spark_pulse_agent::endpoints::parse_list(control).is_empty() {
+            return Err(ConfigError(format!(
+                "--control {control:?} holds no usable host:port address \
+                 (a comma-separated list of host:port; an IPv6 host is bracketed)"
+            ))
+            .into());
+        }
+    }
 
     if args.rotate {
         if identity::AgentIdentity::load(&directory)?.is_some() {
@@ -236,6 +245,12 @@ async fn run(args: Args) -> Result<()> {
         (None, false) => {
             let target = if args.enroll_target.is_empty() {
                 bail!("--enroll-target is required to enrol")
+            } else if spark_pulse_agent::endpoints::parse_list(&args.enroll_target).is_empty() {
+                return Err(ConfigError(format!(
+                    "--enroll-target {:?} holds no usable host:port address",
+                    args.enroll_target
+                ))
+                .into());
             } else {
                 args.enroll_target.clone()
             };
