@@ -25,6 +25,7 @@ import { Button, DetailHeader, EmptyState, ErrorLine, NodeState as NodeStateBadg
 import { FindingLine, NodeActions, STATE_CONDITION, interfaceSummary, useNodeActions } from "@/components/NodeRegistry";
 import { NodeCharts, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
 import { NodeFabricPorts } from "@/components/FabricCard";
+import NodeEvents from "@/components/nodes/NodeEvents";
 import NodePressure, { mergeSignals } from "@/components/nodes/NodePressure";
 import NodeDoctor from "@/components/NodeDoctor";
 import NodeRole from "@/components/nodes/NodeRole";
@@ -324,6 +325,10 @@ export default function NodeDetailPage() {
         <Section title={t("pressure.heading")}>
           <ErrorLine>{signalsError}</ErrorLine>
           <NodePressure window={signals} loading={signalsLoading} />
+        </Section>
+
+        <Section title={t("nodeEvents.heading")}>
+          <NodeEvents nodeId={node.id} />
         </Section>
 
         {live && reachable && (
