@@ -78,6 +78,7 @@ from spark_pulse.agent.doctor_checks import (
     NEEDS_HUMAN,
     NOTHING_TO_DO,
     SSH_ONLY,
+    SSH_READABLE,
     CheckContext,
     Finding,
     Outcome,
@@ -256,7 +257,24 @@ async def diagnose(
         _check_agent_facts(server, node_id, report)
         probe = _agent_probe(server, node_id)
         await _check_runtime(server, node_id, entry, report, probe)
-        unanswered = await _check_catalogue(entry, report, probe)
+        connection = server.hub.get(node_id)
+        fabric, fabric_error = await _fabric_record(node_id, entry)
+        unanswered = await _check_catalogue(
+            entry,
+            report,
+            probe,
+            facts=connection.facts if connection is not None else None,
+            fabric=fabric,
+            skip_fabric=bool(fabric_error),
+        )
+    else:
+        # Not connected: nothing but the agent can read these, SSH included.
+        fabric, fabric_error = await _fabric_record(node_id, entry)
+        unanswered = _agent_did_not_answer(
+            entry, fabric, skip_fabric=bool(fabric_error)
+        )
+    if fabric_error:
+        unanswered.update(_fabric_unreadable(fabric_error))
     _check_certificate(entry, report)
 
     if access is None:
@@ -304,8 +322,13 @@ async def diagnose(
             frozenset(unanswered)
             if connected
             else frozenset(c.id for c in CHECKS if "ssh" not in c.needs)
-        )
+        ) & SSH_READABLE
         await _check_host(server, session, caps, paths, report, fallback=fallback)
+        # What only the agent can read stays unknown over SSH: nothing here
+        # logs in to read a fabric counter.
+        for check_id, finding in unanswered.items():
+            if check_id not in SSH_READABLE:
+                report.add(finding)
         await _check_tunings(
             _ssh_probe(session),
             tunings,
@@ -389,8 +412,118 @@ def _agent_probe(server: ControlPlaneServer, node_id: str) -> Any:
     return run
 
 
+def fabric_record_for(node_id: str, *, control_node: bool = False) -> Any:
+    """The registry's fabric record for a node and the peers it shares a /24
+    with, or ``None`` when the node is not in the registry. A peer marked dead
+    is not asked."""
+    from ipaddress import IPv4Interface
+
+    from spark_pulse import tools
+    from spark_pulse.agent.doctor_checks import FabricRecord
+
+    nodes = tools.node_registry.list_nodes()
+    registry_id = node_id
+    if control_node:
+        me = tools.node_registry.self_node()
+        registry_id = me.id if me else node_id
+    mine = next((n for n in nodes if n.id == registry_id), None)
+    if mine is None:
+        return None
+
+    def net(address: str) -> Any:
+        try:
+            return IPv4Interface(f"{address}/24").network
+        except ValueError:
+            return None
+
+    def bare(addresses: Any) -> tuple[str, ...]:
+        return tuple(a.partition("/")[0] for a in addresses)
+
+    addresses = bare(mine.fabric_addresses)
+    ours = {net(a) for a in addresses} - {None}
+    peers = tuple(
+        a
+        for n in nodes
+        if n.id != mine.id and n.state != "dead"
+        for a in bare(n.fabric_addresses)
+        if net(a) in ours
+    )
+    return FabricRecord(
+        mine.ethernet_interface, tuple(mine.infiniband_interfaces), addresses, peers
+    )
+
+
+async def _fabric_record(node_id: str, entry: Any) -> tuple[Any, str]:
+    """``(record, error)``: the registry's fabric record, read off the event
+    loop (it is a database read). A failure is logged and returned as text:
+    the fabric checks then say ``unknown`` with it, rather than vanishing or
+    ending the whole diagnosis."""
+    try:
+        record = await asyncio.to_thread(
+            fabric_record_for,
+            node_id,
+            control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME,
+        )
+        return record, ""
+    except Exception as exc:  # noqa: BLE001 - a registry fault must not end the doctor
+        logger.warning(
+            "doctor: could not read the fabric record of %s", node_id, exc_info=True
+        )
+        return None, str(exc)[:160] or type(exc).__name__
+
+
+def _fabric_unreadable(error: str) -> dict[str, Finding]:
+    """Every fabric check as ``unknown`` because the registry could not be read."""
+    from spark_pulse.agent.doctor_checks import CHECKS
+
+    return {
+        c.id: Finding(
+            c.id,
+            "unknown",
+            f"could not read the fabric record: {error}",
+            category=c.category,
+            tier=c.tier,
+        )
+        for c in CHECKS
+        if c.category == "fabric"
+    }
+
+
+def _agent_did_not_answer(
+    entry: Any, fabric: Any, *, skip_fabric: bool = False
+) -> dict[str, Finding]:
+    """Every applicable agent-only check as ``unknown``, for a node whose agent
+    is not connected: nothing else can read it, SSH included."""
+
+    ctx = CheckContext(
+        control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME, fabric=fabric
+    )
+    from spark_pulse.agent.doctor_checks import CHECKS
+
+    return {
+        c.id: Finding(
+            c.id,
+            "unknown",
+            "the agent did not answer",
+            channel="agent",
+            category=c.category,
+            tier=c.tier,
+        )
+        for c in CHECKS
+        if c.agent_only
+        and c.applies(ctx)
+        and not (skip_fabric and c.category == "fabric")
+    }
+
+
 async def _check_catalogue(
-    entry: Any, report: DoctorReport, run: Any
+    entry: Any,
+    report: DoctorReport,
+    run: Any,
+    *,
+    facts: Any = None,
+    fabric: Any = None,
+    skip_fabric: bool = False,
 ) -> dict[str, Finding]:
     """Every catalogued check that needs only the agent, read through it.
 
@@ -404,20 +537,34 @@ async def _check_catalogue(
     base = CheckContext(
         runtime=report.runtime,
         control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME,
+        facts=facts,
+        fabric=fabric,
     )
     unanswered: dict[str, Finding] = {}
+    #: A probe several checks share is run once.
+    asked: dict[str, Outcome] = {}
+
+    async def ask(command: str) -> Outcome:
+        if command not in asked:
+            asked[command] = await run(command)
+        return asked[command]
+
     for check in CHECKS:
         if "ssh" in check.needs or not check.applies(base):
             continue
+        if skip_fabric and check.category == "fabric":
+            continue  # reported unknown by the caller: no record to judge by
         outputs = (
             []
             if check.privilege == "helper-read"
-            else [await run(command) for command in check.commands]
+            else [await ask(c) for c in check.commands_for(base)]
         )
         # The clock is read against the moment its own command came back, not
         # a moment before the first check began.
         ctx = replace(base, now=time.time())
         finding = evaluate_outputs(check, outputs, ctx, channel="agent")
+        if finding is None:
+            continue
         if any(not o.reachable for o in outputs):
             unanswered[check.id] = finding
         else:
@@ -830,7 +977,9 @@ async def _check_host_disk_clock(
             continue
         result = await session.run(command, timeout=20)
         outcome = Outcome(True, result.returncode, result.stdout, result.stderr)
-        report.add(evaluate_outputs(check_for(check_id), [outcome], ctx, channel="ssh"))
+        finding = evaluate_outputs(check_for(check_id), [outcome], ctx, channel="ssh")
+        if finding is not None:
+            report.add(finding)
 
 
 async def _check_identity(
