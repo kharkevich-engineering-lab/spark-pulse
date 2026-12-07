@@ -77,36 +77,22 @@ impl Default for UpdateEnv {
     }
 }
 
-/// What the two units run: this process's own executable and `serve`'s main
-/// process (asked of systemd). A unit that cannot be read is left out.
+/// What the two units run: this process's own executable and the digest
+/// `serve` published about itself. A unit that cannot be read is `None`.
 fn real_running_digests() -> Vec<Option<[u8; 32]>> {
     let mut found = vec![std::fs::read("/proc/self/exe")
         .ok()
         .map(|bytes| trust::sha256(&bytes))];
-    let systemctl = if Path::new("/usr/bin/systemctl").exists() {
-        "/usr/bin/systemctl"
-    } else {
-        "systemctl"
-    };
-    let pid: u32 = std::process::Command::new(systemctl)
-        .args([
-            "show",
-            "-p",
-            "MainPID",
-            "--value",
-            "spark-pulse-helper.service",
-        ])
-        .output()
-        .ok()
-        .and_then(|out| String::from_utf8_lossy(&out.stdout).trim().parse().ok())
-        .unwrap_or(0);
-    found.push(if pid > 0 {
-        std::fs::read(format!("/proc/{pid}/exe"))
+    // `serve` says which binary it runs itself: this unit cannot read another
+    // process's `/proc/<pid>/exe`, and `serve`'s socket answers only the agent.
+    let published = crate::server::default_runtime_dir(crate::proto::Unit::Serve)
+        .join(crate::server::DIGEST_FILE);
+    found.push(
+        std::fs::read_to_string(published)
             .ok()
-            .map(|bytes| trust::sha256(&bytes))
-    } else {
-        None
-    });
+            .and_then(|text| trust::from_hex(text.trim()).ok())
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok()),
+    );
     found
 }
 
@@ -367,6 +353,13 @@ pub fn version_at_least(candidate: &str, installed: &str) -> bool {
     order != Ordering::Less
 }
 
+/// Whether two version strings name the same version once normalised (a `v`
+/// prefix, build metadata and trailing zero components do not matter;
+/// pre-releases do). An unparsable one is never the same.
+pub fn same_version(a: &str, b: &str) -> bool {
+    version_at_least(a, b) && version_at_least(b, a)
+}
+
 fn parse_meta(text: &str) -> Result<(String, u32, String), Failure> {
     let (mut version, mut protocol, mut target) = (None, None, None);
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
@@ -377,12 +370,8 @@ fn parse_meta(text: &str) -> Result<(String, u32, String), Failure> {
             "version" => version = Some(v.trim().to_string()),
             "protocol" => protocol = v.trim().parse().ok(),
             "target" => target = Some(v.trim().to_string()),
-            other => {
-                return Err(refused(
-                    "malformed stage metadata",
-                    format!("unknown key {other}"),
-                ))
-            }
+            // Only what the signature covers is read; anything else is noise.
+            _ => {}
         }
     }
     match (version, protocol, target) {
@@ -542,7 +531,12 @@ fn verify_and_install(
 
     // The verified bytes must run, and say what the signature said.
     let said = run_version(binary, &version)?;
-    if said.trim() != format!("{BINARY_NAME} {version}") {
+    let reported = said
+        .trim()
+        .strip_prefix(BINARY_NAME)
+        .map(str::trim)
+        .unwrap_or("");
+    if !same_version(reported, &version) {
         return Err(refused(
             "staged helper does not run",
             format!("`--version` answered {:?}", said.trim()),

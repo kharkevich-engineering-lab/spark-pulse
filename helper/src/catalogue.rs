@@ -76,6 +76,11 @@ pub trait Action {
     /// The request message name.
     const NAME: &'static str;
     const TIMEOUT: Duration;
+    /// Whether the sandbox dry run skips the availability gate. Only for an
+    /// action that is unavailable by how this binary was built (no trust roots
+    /// yet), not by what the node lacks: every other action fails its dry run
+    /// when it is unavailable.
+    const DRY_RUN_IGNORES_AVAILABILITY: bool = false;
     /// The reason the action cannot run here; never panics.
     fn available(env: &Env) -> Result<(), String>;
     /// Enum and bounded-value checks. No shell.
@@ -114,8 +119,9 @@ fn invoke<A: Action>(
 fn dry_run_sample<A: Action>(env: &Env) -> Result<(), String> {
     let req = A::sample();
     A::validate(&req).map_err(|e| format!("sample is invalid: {e}"))?;
-    // Availability is what `Hello` reports; this checks that the unit's
-    // sandbox grants what the action writes.
+    if !A::DRY_RUN_IGNORES_AVAILABILITY {
+        A::available(env)?;
+    }
     A::dry_run(&req, env)
 }
 
@@ -247,6 +253,9 @@ impl Action for UpdateHelper {
     type Rep = proto::HelperUpdated;
     const NAME: &'static str = "UpdateHelper";
     const TIMEOUT: Duration = Duration::from_secs(60);
+    // Unavailable until the key ceremony (#297) compiles a root in; the
+    // sandbox still has to prove its writes.
+    const DRY_RUN_IGNORES_AVAILABILITY: bool = true;
 
     fn available(env: &Env) -> Result<(), String> {
         // A helper with no root compiled in can verify nothing.

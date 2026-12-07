@@ -477,6 +477,11 @@ class TestHelperUpdate:
         self, running, helper, monkeypatch
     ):
         au, calls, state = helper
+        from spark_pulse.agent import bundle as _bundle
+
+        monkeypatch.setattr(
+            _bundle, "packaged_digests", lambda: {"aarch64-unknown-linux-musl": "ag"}
+        )
         monkeypatch.setattr(au, "_wait_for_agent", lambda node, digest: True)
         connection = self.attach(
             running, state, helper_stage_reason="the staged helper is being checked"
@@ -638,10 +643,71 @@ class TestHelperUpdate:
         self.attach(running, state)
         assert au.helper_state_now(self.node()) == "unavailable: unsigned release"
 
+    async def test_a_version_the_bytes_do_not_print_is_final(self, running, helper):
+        au, calls, state = helper
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        state["refuse"] = (
+            'staged helper does not run: `--version` answered "spark-pulse-helper 1"'
+        )
+        au.update_helper(self.node())
+        au.update_helper(self.node())
+        assert len(calls["invoked"]) == 1
+
+    async def test_an_empty_agent_digest_is_unavailable_at_once(
+        self, running, helper, monkeypatch
+    ):
+        from spark_pulse.agent import bundle
+
+        au, calls, state = helper
+        self.attach(running, state)
+        monkeypatch.setattr(bundle, "packaged_digests", lambda: {})
+        monkeypatch.setattr(
+            au, "_wait_for_agent", lambda node, digest: pytest.fail("waited")
+        )
+        au._helper_pass(self.node())
+        assert "no agent digest" in au.helper_update_state(PEER_ID)
+
+    async def test_only_one_pass_runs_for_a_node(self, running, helper, monkeypatch):
+        au, calls, state = helper
+        self.attach(running, state)
+        import threading
+
+        started, release = threading.Event(), threading.Event()
+        runs = []
+
+        def slow(node):
+            runs.append(node.id)
+            started.set()
+            release.wait(2)
+
+        monkeypatch.setattr(au, "_helper_pass", slow)
+        au.helper_after_update(self.node(), {"updated": True})
+        assert started.wait(2)
+        au.helper_after_update(self.node(), {"updated": True})
+        release.set()
+        for _ in range(100):
+            if not au._passes_running:
+                break
+            time.sleep(0.01)
+        assert runs == [PEER_ID]
+
+    async def test_helper_state_now_is_total(self, running, helper, monkeypatch):
+        au, calls, state = helper
+        au._helper_state[PEER_ID] = "pending"
+        monkeypatch.setattr(
+            au, "_packaged_helper", lambda node: (_ for _ in ()).throw(KeyError("x"))
+        )
+        assert au.helper_state_now(self.node()) == "pending"
+
     async def test_the_pass_always_records_an_outcome(
         self, running, helper, monkeypatch
     ):
         au, calls, state = helper
+        from spark_pulse.agent import bundle as _bundle
+
+        monkeypatch.setattr(
+            _bundle, "packaged_digests", lambda: {"aarch64-unknown-linux-musl": "ag"}
+        )
         self.attach(running, state)
         monkeypatch.setattr(au, "_wait_for_agent", lambda node, digest: False)
         au._helper_pass(self.node())

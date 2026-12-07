@@ -34,6 +34,8 @@ struct Offer<'a> {
     meta_target: &'a str,
     meta_protocol: u32,
     sign_target: &'a str,
+    /// What the staged binary prints for `--version`; empty means `version`.
+    prints: &'a str,
 }
 
 impl Default for Offer<'_> {
@@ -46,6 +48,7 @@ impl Default for Offer<'_> {
             meta_target: TARGET,
             meta_protocol: 1,
             sign_target: TARGET,
+            prints: "",
         }
     }
 }
@@ -56,7 +59,11 @@ fn fixture(offer: Offer) -> Fixture {
     for d in ["stage", "install", "state", "etc"] {
         std::fs::create_dir(p(d)).unwrap();
     }
-    let binary = script(offer.version);
+    let binary = script(if offer.prints.is_empty() {
+        offer.version
+    } else {
+        offer.prints
+    });
     let release = key("release");
     let digest: [u8; 32] = Sha256::digest(&binary).into();
     let sig = release.sign(&trust::bundle_message(
@@ -519,4 +526,48 @@ fn update_helper_is_unavailable_with_no_trust_roots_compiled_in() {
     let f = fixture(Offer::default());
     env.update = f.env.clone();
     assert!((action.available)(&env).is_ok());
+}
+
+#[test]
+fn the_version_check_compares_one_normalised_form() {
+    // A v-prefix and a pre-release both survive the round trip.
+    for (signed, printed) in [
+        ("v9.9.9", "9.9.9"),
+        ("9.9.9", "v9.9.9"),
+        ("9.9.9-rc.1", "9.9.9-rc.1"),
+    ] {
+        let f = fixture(Offer {
+            version: signed,
+            prints: printed,
+            ..Offer::default()
+        });
+        assert!(update::apply(&f.env).is_ok(), "{signed} vs {printed}");
+    }
+    assert!(update::same_version("1.2", "1.2.0") && !update::same_version("1.2.3-rc.1", "1.2.3"));
+}
+
+#[test]
+fn unknown_stage_metadata_keys_are_ignored() {
+    let f = fixture(Offer::default());
+    let meta = f.env.stage_dir.join(update::META_NAME);
+    let mut text = std::fs::read_to_string(&meta).unwrap();
+    text.push_str("comment=anything\n");
+    std::fs::write(&meta, text).unwrap();
+    assert!(update::apply(&f.env).is_ok());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_different_pre_release_printed_is_refused_as_not_running() {
+    let f = fixture(Offer {
+        version: "9.9.9-rc.1",
+        prints: "9.9.9",
+        ..Offer::default()
+    });
+    let err = update::apply(&f.env).err().unwrap();
+    assert!(
+        err.detail.starts_with("staged helper does not run"),
+        "{}",
+        err.detail
+    );
 }

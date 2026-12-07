@@ -100,6 +100,9 @@ fn serve(unit: Unit) -> i32 {
                     "spark-pulse-helper: {} serving the activated socket",
                     unit.as_str_name()
                 );
+                if unit == Unit::Serve {
+                    server::publish_digest(&server::default_runtime_dir(unit));
+                }
                 s.run();
                 0
             }
@@ -115,6 +118,9 @@ fn serve(unit: Unit) -> i32 {
     };
     match server::Server::bind(unit, &dir, config.agent_uid, catalogue::Env::default()) {
         Ok(s) => {
+            if unit == Unit::Serve {
+                server::publish_digest(&dir);
+            }
             eprintln!(
                 "spark-pulse-helper: {} listening on {}",
                 unit.as_str_name(),

@@ -235,6 +235,9 @@ FINAL_REFUSALS = (
     "wrong root",
     "bad signature",
     "no trust roots",
+    # The staged bytes print another version than the signature covers: the
+    # same bytes do it again.
+    "staged helper does not run: `--version` answered",
 )
 
 #: A refusal the node's operator can fix on the node (a state directory with
@@ -381,6 +384,16 @@ class _HeartbeatUnits:
 
 
 def helper_state_now(node: Any) -> str | None:
+    """:func:`_helper_state_now`, total: whatever goes wrong reading it, the
+    listing gets the last recorded state rather than an error."""
+    try:
+        return _helper_state_now(node)
+    except Exception as exc:
+        logger.debug("helper state of %s could not be read: %s", node.id, exc)
+        return _helper_state.get(getattr(node, "id", ""))
+
+
+def _helper_state_now(node: Any) -> str | None:
     """``node``'s helper state for the listing, read from the units its last
     heartbeat reported (no call to the node), so a ``pending`` the units have
     since settled is never shown. Only the reason a helper is ``unavailable``
@@ -479,7 +492,23 @@ def note_bundle_pushed(node: Any) -> None:
         _pending(node)
 
 
+_node_locks: dict[str, threading.Lock] = {}
+_passes_running: set[str] = set()
+
+
+def _node_lock(node_id: str) -> threading.Lock:
+    with _lock:
+        return _node_locks.setdefault(node_id, threading.Lock())
+
+
 def update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
+    """:func:`_update_helper` under the node's own lock: the sweep, the update
+    route's pass and a retry never decide and push for one node at once."""
+    with _node_lock(node.id):
+        return _update_helper(node, repush=repush)
+
+
+def _update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
     """Bring a peer's running helper to the one this control plane ships (#302).
 
     One model: "out of date" is the *running* helper's digest (each unit's own
@@ -644,6 +673,9 @@ def _helper_pass(node: Any) -> None:
             _helper_unavailable(node, plan)
             return
         _, packaged, key = plan
+        if not key[2]:
+            _helper_unavailable(node, "this release ships no agent digest to wait for")
+            return
         if not packaged:
             _helper_unavailable(node, "this release ships no helper")
             return
@@ -666,6 +698,14 @@ def _helper_pass(node: Any) -> None:
             _helper_state[node.id] = f"unavailable: {type(exc).__name__}: {exc}"
 
 
+def _run_pass(node: Any) -> None:
+    try:
+        _helper_pass(node)
+    finally:
+        with _lock:
+            _passes_running.discard(node.id)
+
+
 def helper_after_update(node: Any, report: dict[str, Any]) -> str | None:
     """The helper's state for ``POST /api/nodes/{id}/update``, which answers at
     once: a pushed bundle records ``pending`` (never over a known verdict) and
@@ -677,12 +717,16 @@ def helper_after_update(node: Any, report: dict[str, Any]) -> str | None:
         if not report.get("updated"):
             return helper_state_now(node)
         note_bundle_pushed(node)
-        threading.Thread(
-            target=_helper_pass,
-            args=(node,),
-            name=f"helper-pass-{node.id[:8]}",
-            daemon=True,
-        ).start()
+        with _lock:
+            already = node.id in _passes_running
+            _passes_running.add(node.id)
+        if not already:
+            threading.Thread(
+                target=_run_pass,
+                args=(node,),
+                name=f"helper-pass-{node.id[:8]}",
+                daemon=True,
+            ).start()
         return helper_update_state(node.id)
     except Exception as exc:
         logger.warning("helper state of %s could not be read: %s", node.id, exc)
@@ -694,6 +738,8 @@ def reset() -> None:
     with _lock:
         for table in (_helper_state, _helper_final, _backoff):
             table.clear()
+        _passes_running.clear()
+        _node_locks.clear()
         for keyed in (_restaged, _current_for, _repushed, _reported_unavailable):
             keyed.clear()
 
