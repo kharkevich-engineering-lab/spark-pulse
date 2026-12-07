@@ -59,6 +59,10 @@ class Finding:
     #: produced; empty for the ones still written by hand.
     category: str = ""
     tier: str = ""
+    #: The numeric readings a delta check took, for the sweep (#271) to store
+    #: and hand back as ``CheckContext.previous``. ``None`` for every check
+    #: that is not a delta.
+    readings: dict[str, float] | None = None
 
     @property
     def ok(self) -> bool:
@@ -91,6 +95,23 @@ class Outcome:
 
 
 @dataclass(frozen=True)
+class FabricRecord:
+    """What the registry records about a node's ConnectX fabric, and who is on
+    the other end of it. Empty when no fabric apply has been verified."""
+
+    ethernet_interface: str = ""
+    infiniband_interfaces: tuple[str, ...] = ()
+    #: Every address the node holds on the fabric (bare, no prefix).
+    addresses: tuple[str, ...] = ()
+    #: The peers' fabric addresses that share a /24 with one of ours.
+    peer_addresses: tuple[str, ...] = ()
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.addresses)
+
+
+@dataclass(frozen=True)
 class CheckContext:
     """What a check may know besides its own command output."""
 
@@ -106,6 +127,8 @@ class CheckContext:
     #: This check's last stored numeric readings; ``None`` until the sweep
     #: stores them (#271), so a delta check is pure.
     previous: Mapping[str, float] | None = None
+    #: The registry's fabric record for this node, or ``None``.
+    fabric: FabricRecord | None = None
 
 
 @dataclass(frozen=True)
@@ -114,7 +137,9 @@ class Check:
     category: str
     tier: str
     commands: tuple[str, ...]
-    evaluate: Callable[[Sequence[Outcome], CheckContext], Finding]
+    #: ``None`` says the check is not meaningful on this node after all (the
+    #: probe found no RoCE hardware): nothing is reported, not even an ``ok``.
+    evaluate: Callable[[Sequence[Outcome], CheckContext], Finding | None]
     privilege: str = "none"
     needs: tuple[str, ...] = ("agent",)
     #: For ``helper-read``: the read action that serves it.
@@ -122,6 +147,12 @@ class Check:
     #: Whether the check is meaningful on this node (the docker socket says
     #: nothing about a Podman node). Default: always.
     applies: Callable[[CheckContext], bool] = field(default=lambda ctx: True)
+    #: Commands that depend on the context (one ping per peer). ``commands``
+    #: then holds the template, which is what the read-only ratchet reads.
+    expand: Callable[[CheckContext], tuple[str, ...]] | None = None
+
+    def commands_for(self, ctx: CheckContext) -> tuple[str, ...]:
+        return self.expand(ctx) if self.expand else self.commands
 
 
 @dataclass(frozen=True)

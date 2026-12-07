@@ -983,6 +983,9 @@ async def test_the_control_node_is_diagnosed_by_the_same_function(
             f
             for f in found.problems
             if f.check not in (daemon, "gpu-access", "podman-socket", "subuid")
+            # The simulated registry records a fabric for the control node and
+            # the agent here is this machine's, which has no ConnectX card.
+            and f.category != "fabric"
         ]
         assert not others, others
     finally:

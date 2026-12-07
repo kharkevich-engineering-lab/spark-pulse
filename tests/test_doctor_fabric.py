@@ -1,0 +1,336 @@
+"""The fabric checks and fleet-skew (#269): parsers, the MTU expectation, delta
+logic, the skew table, the allowlist, and the checks over a simulated node."""
+
+from __future__ import annotations
+
+import re
+from types import SimpleNamespace
+
+import pytest
+
+from spark_pulse.agent import doctor
+from spark_pulse.agent import doctor_checks as dc
+from spark_pulse.agent.doctor_checks import fabric as fc
+from spark_pulse.agent.doctor_checks import (
+    CheckContext,
+    FabricRecord,
+    Outcome,
+    evaluate_fleet,
+)
+from spark_pulse.mock import profiles
+from spark_pulse.mock.bootstrap_node import (
+    SimulatedFleet,
+    _probe_answer,
+    skewed_pair,
+    spark_like_node,
+)
+from spark_pulse.tools.fabric_plan import FABRIC_MTU
+
+USER = "alex"
+ADDR = {"enp1s0f0np0": "192.168.100.11/24", "enp1s0f1np1": "192.168.101.11/24"}
+RECORD = FabricRecord(
+    "enp1s0f0np0",
+    ("rocep1s0f0", "rocep1s0f1"),
+    ("192.168.100.11", "192.168.101.11"),
+    ("192.168.100.12",),
+)
+
+
+def ok(text: str) -> Outcome:
+    return Outcome(True, 0, text)
+
+
+def node_of(tmp_path, name="n", host="10.1.0.1", **kwargs):
+    node = spark_like_node(host, tmp_path / name, password="pw", **kwargs)
+    node.addresses.update(ADDR)
+    return node
+
+
+def read(node, command: str) -> Outcome:
+    code, text = _probe_answer(node, USER, command)
+    return Outcome(True, code, text)
+
+
+def check(check_id: str, node, ctx: CheckContext):
+    spec = dc.check_for(check_id)
+    outputs = [read(node, c) for c in spec.commands_for(ctx)]
+    return dc.evaluate_outputs(spec, outputs, ctx, channel="agent")
+
+
+# -- parsers ---------------------------------------------------------------
+
+
+def test_the_rate_string_parses_to_gigabits():
+    assert fc.parse_rate_gbps("200 Gb/sec (2X NDR)") == 200.0
+    assert fc.parse_rate_gbps("25 Gb/sec (1X EDR)") == 25.0
+    assert fc.parse_rate_gbps("") is None
+    assert fc.parse_rate_gbps("-1 Gb/sec") is None
+
+
+def test_counters_parse_and_a_name_outside_the_allowlist_is_dropped():
+    root = "/sys/class/infiniband/rocep1s0f0/ports/1"
+    text = (
+        f"{root}/counters/symbol_error=3\n"
+        f"{root}/hw_counters/out_of_buffer=7\n"
+        f"{root}/hw_counters/rx_write_requests=99\n"
+        f"{root}/counters/not_a_counter=1\n"
+        "garbage\n"
+    )
+    assert fc.parse_counters(text) == {
+        "rocep1s0f0/1/counters/symbol_error": 3.0,
+        "rocep1s0f0/1/hw_counters/out_of_buffer": 7.0,
+    }
+
+
+def test_the_probe_reads_both_directories_and_only_allowlisted_names():
+    names = re.findall(r"(?:hw_)?counters/\w+", fc.COUNTERS_COMMAND)
+    assert set(names) == set(fc.JUDGED_COUNTERS) | set(fc.REPORTED_COUNTERS)
+    assert {n.split("/")[0] for n in names} == {"counters", "hw_counters"}
+    assert len(fc.HW_ERROR_COUNTERS) == 11 and len(fc.PORT_COUNTERS) == 4
+    assert "rx_write_requests" not in fc.COUNTERS_COMMAND
+
+
+def test_the_expected_mtu_is_the_plans():
+    assert fc.EXPECTED_MTU == FABRIC_MTU
+
+
+# -- simulated nodes -------------------------------------------------------
+
+
+def test_a_healthy_configured_spark_has_nothing_to_say(tmp_path):
+    node = node_of(tmp_path).with_fabric_mtu()
+    ctx = CheckContext(fabric=RECORD)
+    for check_id in ("fabric-ports", "fabric-mtu", "fabric-registry", "fabric-errors"):
+        assert check(check_id, node, ctx).status == "ok", check_id
+
+
+def test_a_port_at_25_gb_is_a_named_warning(tmp_path):
+    node = node_of(tmp_path).with_fabric_mtu().with_link_rate("25 Gb/sec (1X EDR)")
+    finding = check("fabric-ports", node, CheckContext(fabric=RECORD))
+    assert finding.status == "warn"
+    assert "rocep1s0f0" in finding.detail and "25 Gb/sec" in finding.detail
+    assert (finding.category, finding.tier) == ("fabric", "light")
+
+
+def test_a_port_that_is_down_names_the_cage_when_the_registry_names_it(tmp_path):
+    node = node_of(tmp_path).with_port_down("rocep1s0f1")
+    finding = check("fabric-ports", node, CheckContext(fabric=RECORD))
+    assert finding.status == "warn"
+    assert "rocep1s0f1 (enp1s0f1np1) is not ACTIVE" in finding.detail
+    # An uncabled twin the registry does not name is not a fault.
+    assert check("fabric-ports", node, CheckContext()).status == "ok"
+
+
+def test_an_mtu_of_1500_on_a_configured_fabric_is_a_warning(tmp_path):
+    node = node_of(tmp_path).with_mtu_mismatch(1500, "rocep1s0f1")
+    finding = check("fabric-mtu", node, CheckContext(fabric=RECORD))
+    assert finding.status == "warn"
+    assert "enp1s0f1np1 has MTU 1500" in finding.detail
+    assert finding.verdict == "needs-a-decision"
+    assert "disruptive" in finding.remedy
+
+
+def test_the_mtu_is_not_judged_before_a_fabric_is_recorded(tmp_path):
+    node = node_of(tmp_path)  # 1500 everywhere: an unconfigured port
+    assert check("fabric-mtu", node, CheckContext()) is None
+    assert check("fabric-mtu", node, CheckContext(fabric=FabricRecord())) is None
+
+
+def test_a_renamed_netdev_is_found_by_the_registry_check(tmp_path):
+    node = node_of(tmp_path).with_fabric_mtu()
+    record = FabricRecord(
+        "enP2p1s0f0np0", ("rocep1s0f0", "rocep9s0f0"), ("192.168.100.99",), ()
+    )
+    finding = check("fabric-registry", node, CheckContext(fabric=record))
+    assert finding.status == "warn"
+    assert "enP2p1s0f0np0 is not on the node" in finding.detail
+    assert "rocep9s0f0 is not on the node" in finding.detail
+    assert "192.168.100.99 is not held" in finding.detail
+
+
+def test_no_fabric_record_means_no_registry_finding(tmp_path):
+    assert check("fabric-registry", node_of(tmp_path), CheckContext()) is None
+
+
+def test_a_node_with_no_rdma_hardware_produces_nothing(tmp_path):
+    node = node_of(tmp_path, profile=profiles.WORKSTATION)
+    ctx = CheckContext(fabric=RECORD)
+    for check_id in ("fabric-ports", "fabric-mtu", "fabric-errors"):
+        assert check(check_id, node, ctx) is None, check_id
+
+
+# -- the delta -------------------------------------------------------------
+
+
+def test_with_no_baseline_the_absolutes_are_reported_ok(tmp_path):
+    node = node_of(tmp_path).with_rdma_counter("link_downed", 4)
+    finding = check("fabric-errors", node, CheckContext())
+    assert finding.status == "ok"
+    assert "no baseline yet" in finding.detail
+    assert "rocep1s0f0/1/counters/link_downed=4" in finding.detail
+    assert finding.readings["rocep1s0f0/1/counters/link_downed"] == 4.0
+
+
+def test_a_climbing_counter_is_a_warning_naming_it(tmp_path):
+    node = node_of(tmp_path)
+    first = check("fabric-errors", node, CheckContext())
+    node.with_rdma_counter("out_of_buffer", 12, hw=True)
+    node.with_rdma_counter("symbol_error", 2)
+    second = check("fabric-errors", node, CheckContext(previous=first.readings))
+    assert second.status == "warn"
+    assert "rocep1s0f0/1/hw_counters/out_of_buffer +12" in second.detail
+    assert "rocep1s0f0/1/counters/symbol_error +2" in second.detail
+    again = check("fabric-errors", node, CheckContext(previous=second.readings))
+    assert again.status == "ok"
+
+
+def test_a_negative_delta_is_a_counter_reset_and_unknown(tmp_path):
+    node = node_of(tmp_path).with_rdma_counter("link_downed", 1)
+    before = {"rocep1s0f0/1/counters/link_downed": 9.0}
+    finding = check("fabric-errors", node, CheckContext(previous=before))
+    assert finding.status == "unknown"
+    assert "went backwards" in finding.detail
+
+
+def test_ecn_counters_are_reported_and_never_judged(tmp_path):
+    node = node_of(tmp_path)
+    first = check("fabric-errors", node, CheckContext())
+    node.with_rdma_counter("np_cnp_sent", 5000, hw=True)
+    second = check("fabric-errors", node, CheckContext(previous=first.readings))
+    assert second.status == "ok"
+    assert "np_cnp_sent=5000" in second.detail
+
+
+# -- the peer --------------------------------------------------------------
+
+
+def test_the_peer_check_is_one_unfragmentable_ping_per_peer(tmp_path):
+    spec = dc.check_for("fabric-peer")
+    assert spec.commands_for(CheckContext(fabric=RECORD)) == (
+        "ping -c 1 -W 1 -M do -s 8972 192.168.100.12",
+    )
+    assert not spec.applies(CheckContext())
+    assert spec.tier == "full"
+
+
+def test_a_peer_answers_when_the_path_carries_a_jumbo_frame(tmp_path):
+    node = node_of(tmp_path).with_fabric_mtu()
+    node.fabric_peers.add("192.168.100.12")
+    assert check("fabric-peer", node, CheckContext(fabric=RECORD)).status == "ok"
+
+
+def test_a_peer_that_is_lost_or_too_big_for_the_path_warns(tmp_path):
+    node = node_of(tmp_path).with_fabric_mtu()
+    lost = check("fabric-peer", node, CheckContext(fabric=RECORD))
+    assert lost.status == "warn" and "192.168.100.12" in lost.detail
+    node.with_mtu_mismatch(1500)
+    node.fabric_peers.add("192.168.100.12")
+    big = check("fabric-peer", node, CheckContext(fabric=RECORD))
+    assert big.status == "warn" and "message too long" in big.detail
+
+
+# -- fleet-skew ------------------------------------------------------------
+
+
+def versions_of(node) -> list[Outcome]:
+    return [read(node, c) for c in dc.check_for("versions").commands]
+
+
+def test_a_pair_with_different_kernels_is_skew_on_both_nodes(tmp_path):
+    fleet = skewed_pair(tmp_path)
+    readings = {
+        "a": {"versions": versions_of(fleet["10.0.0.1"])},
+        "b": {"versions": versions_of(fleet["10.0.0.2"])},
+    }
+    (found,) = evaluate_fleet(readings, dc.FLEET_CHECKS)
+    assert found.node_ids == ("a", "b")
+    finding = found.finding
+    assert (finding.check, finding.status, finding.verdict) == (
+        "fleet-skew",
+        "warn",
+        "needs-a-decision",
+    )
+    assert "kernel: a=6.17.0-1021-nvidia, b=7.0.0-1019-nvidia" in finding.detail
+    assert "driver: a=580.95.05, b=590.10.01" in finding.detail
+    assert finding.category == "host"
+
+
+def test_firmware_and_runtime_skew_is_in_the_table(tmp_path):
+    a, b = node_of(tmp_path, "a"), node_of(tmp_path, "b", "10.1.0.2")
+    b.signals.ethtool_driver["enp1s0f0np0"] = {"firmware-version": "28.46.0001"}
+    b.docker_version = "29.0.0"
+    readings = {"a": {"versions": versions_of(a)}, "b": {"versions": versions_of(b)}}
+    (found,) = evaluate_fleet(readings, dc.FLEET_CHECKS)
+    assert (
+        "firmware: a=28.45.1020 (NVD0000000033), b=28.46.0001" in found.finding.detail
+    )
+    assert "runtime:" in found.finding.detail
+
+
+def test_matching_nodes_and_a_lone_node_have_no_skew(tmp_path):
+    a, b = node_of(tmp_path, "a"), node_of(tmp_path, "b", "10.1.0.2")
+    both = {"a": {"versions": versions_of(a)}, "b": {"versions": versions_of(b)}}
+    assert evaluate_fleet(both, dc.FLEET_CHECKS) == []
+    assert evaluate_fleet({"a": both["a"]}, dc.FLEET_CHECKS) == []
+
+
+def test_a_node_that_could_not_be_asked_is_not_a_difference(tmp_path):
+    a, b = node_of(tmp_path, "a"), node_of(tmp_path, "b", "10.1.0.2")
+    gone = [Outcome(False, error="no agent")] * 4
+    readings = {
+        "a": {"versions": versions_of(a)},
+        "b": {"versions": gone},
+        "c": {"versions": versions_of(b)},
+    }
+    assert evaluate_fleet(readings, dc.FLEET_CHECKS) == []
+
+
+# -- the doctor ------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_doctor_runs_the_fabric_checks_over_the_agent_only(tmp_path):
+    node = node_of(tmp_path).with_fabric_mtu().with_link_rate("25 Gb/sec (1X EDR)")
+    asked: list[str] = []
+
+    async def run(command: str) -> Outcome:
+        asked.append(command)
+        return read(node, command)
+
+    report = doctor.DoctorReport(node_id="n")
+    entry = SimpleNamespace(name="peer")
+    left = await doctor._check_catalogue(entry, report, run, fabric=RECORD)
+    assert left == {}
+    assert report.get("fabric-ports").status == "warn"
+    assert report.get("fabric-mtu").status == "ok"
+    assert report.get("fabric-errors").status == "ok"
+    assert report.get("versions").status == "ok"
+    # One batched ports read serves three checks.
+    assert asked.count(fc.PORTS_COMMAND) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_workstation_report_holds_no_fabric_finding(tmp_path):
+    node = node_of(tmp_path, profile=profiles.WORKSTATION)
+
+    async def run(command: str) -> Outcome:
+        return read(node, command)
+
+    report = doctor.DoctorReport(node_id="n")
+    await doctor._check_catalogue(SimpleNamespace(name="w"), report, run)
+    assert not [f for f in report.findings if f.check.startswith("fabric-")]
+
+
+@pytest.mark.asyncio
+async def test_the_batched_reads_agree_over_ssh(tmp_path):
+    node = node_of(tmp_path).with_mtu_mismatch(1500).with_rdma_counter("link_downed", 2)
+    fleet = SimulatedFleet({node.host: node})
+    session = await fleet.connect(node.host, USER, password="pw")
+    for command in (fc.PORTS_COMMAND, fc.COUNTERS_COMMAND, fc.FIRMWARE_COMMAND):
+        ssh = await session.run(command)
+        assert (ssh.returncode, ssh.stdout) == _probe_answer(node, USER, command)
+
+
+def test_no_fabric_check_asks_for_a_login():
+    for spec in dc.FABRIC_CHECKS:
+        assert "ssh" not in spec.needs, spec.id

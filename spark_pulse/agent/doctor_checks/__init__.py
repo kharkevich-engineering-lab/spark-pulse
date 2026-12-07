@@ -25,11 +25,13 @@ from spark_pulse.agent.doctor_checks.model import (
     TIERS,
     Check,
     CheckContext,
+    FabricRecord,
     Finding,
     FleetCheck,
     FleetFinding,
     Outcome,
 )
+from spark_pulse.agent.doctor_checks.fabric import FABRIC_CHECKS, FLEET_CHECKS
 from spark_pulse.agent.doctor_checks.node import (
     BUILDKIT_INVALID_DATABASE_REMEDY,
     NODE_CHECKS,
@@ -42,6 +44,8 @@ __all__ = [
     "BUILDKIT_INVALID_DATABASE_REMEDY",
     "CATEGORIES",
     "CHECKS",
+    "FABRIC_CHECKS",
+    "FLEET_CHECKS",
     "CLOCK_SKEW_SECONDS",
     "FIXABLE",
     "LOW_DISK_BYTES",
@@ -53,6 +57,7 @@ __all__ = [
     "SSH_ONLY",
     "TIERS",
     "Check",
+    "FabricRecord",
     "CheckContext",
     "Finding",
     "FleetCheck",
@@ -67,7 +72,7 @@ __all__ = [
 ]
 
 #: Every catalogued check, in the order the doctor reports them.
-CHECKS: tuple[Check, ...] = NODE_CHECKS
+CHECKS: tuple[Check, ...] = NODE_CHECKS + FABRIC_CHECKS
 
 #: What only a login can answer: the identity files and the node's own view of
 #: the control plane. Their commands are built from the install's paths, so
@@ -84,7 +89,7 @@ def check_for(check_id: str) -> Check | None:
 
 def evaluate_outputs(
     check: Check, outputs: Sequence[Outcome], ctx: CheckContext, *, channel: str
-) -> Finding:
+) -> Finding | None:
     """One check's finding from its commands' outcomes, with the catalogue's
     category and tier stamped on and the channel it was read over.
 
@@ -105,7 +110,10 @@ def evaluate_outputs(
                 check.id, "unknown", down.error or "the node could not be asked"
             )
         else:
-            finding = check.evaluate(outputs, ctx)
+            found = check.evaluate(outputs, ctx)
+            if found is None:
+                return None
+            finding = found
     return replace(finding, channel=channel, category=check.category, tier=check.tier)
 
 

@@ -29,6 +29,9 @@ adding a branch to :func:`answer`):
   in the order asked); ``nvidia-ctk --version``; ``nvidia-ctk cdi list``
 * ``ethtool -i <dev>``, ``ethtool -S <dev>``; ``cat /sys/class/net/<dev>/mtu`` (the node's own sysfs file,
   written by ``netplan apply``; an unconfigured port is 1500)
+* the doctor's batched fabric probes (``scripted``: one shell loop over every
+  device and port, matched whole against ``doctor_checks.fabric``'s constants);
+  ``ping -c 1 -W 1 -M do -s N <addr>`` (refused when a port's MTU is below N+28)
 * ``ls /sys/class/infiniband``; ``cat /sys/class/infiniband/<dev>/ports/1/state``
   (also ``phys_state``, ``rate``, ``counters/<name>``, ``hw_counters/<name>``)
 * ``timedatectl show [-p NTPSynchronized] [--value]``
@@ -288,6 +291,8 @@ def answer(
         return _OK, f"{signals.docker_driver} {signals.docker_root}\n", ""
     if verb == "ethtool" and len(args) == 2 and args[0] in ("-i", "-S"):
         return _ethtool(signals, args[0], args[1])
+    if verb == "ping":
+        return _ping(node, args)
     if verb == "ls" and args == ["/sys/class/infiniband"]:
         return _OK, "".join(f"{dev}\n" for dev in sorted(signals.ports)), ""
     if verb == "ls" and args == ["/sys/class/nvme"]:
@@ -406,6 +411,79 @@ def _ethtool(signals: NodeSignals, flag: str, dev: str) -> Answer:
     return _OK, "NIC statistics:\n" + body, ""
 
 
+def net_mtu(node: "SimulatedNode", netdev: str) -> int:
+    """A fabric netdev's MTU: the node's own sysfs file when ``netplan apply``
+    wrote one, else what the injectors set, else the unconfigured 1500."""
+    sysfs = node.path(f"/sys/class/net/{netdev}/mtu", "root")
+    if sysfs.exists():
+        return int(sysfs.read_text().strip())
+    return node.mtus.get(netdev, 1500)
+
+
+def scripted(node: "SimulatedNode", command: str) -> Answer | None:
+    """The doctor's batched fabric probes, answered whole.
+
+    A check that reads every RDMA device in one shell loop sends the loop as
+    one command; it is matched here by equality against the check's own
+    constant (as the runtime checks' commands are) and answered from the same
+    :class:`NodeSignals` the single reads use, so the two cannot disagree.
+    """
+    from spark_pulse.agent.doctor_checks import fabric as fc
+
+    signals = node.signals
+    if command == fc.PORTS_COMMAND:
+        lines = []
+        for dev, netdev in sorted(signals.ports.items()):
+            state = signals.port_state.get(dev, "4: ACTIVE")
+            down = state.startswith(("1", "2"))
+            rate = signals.port_rate.get(dev, "200 Gb/sec (2X NDR)")
+            cidr = node.addresses.get(netdev, "")
+            lines.append(
+                f"{dev}|{state}|{rate}|{netdev}|{'down' if down else 'up'}|"
+                f"{net_mtu(node, netdev)}|{cidr}\n"
+            )
+        return _OK, "".join(lines), ""
+    if command == fc.COUNTERS_COMMAND:
+        lines = []
+        for dev in sorted(signals.ports):
+            for leaf in fc.JUDGED_COUNTERS + fc.REPORTED_COUNTERS:
+                folder, _, name = leaf.partition("/")
+                table = (
+                    signals.ib_counters
+                    if folder == "counters"
+                    else signals.ib_hw_counters
+                )
+                value = table.get(dev, {}).get(name, 0)
+                lines.append(f"{fc.IB_ROOT}/{dev}/ports/1/{leaf}={value}\n")
+        return _OK, "".join(lines), ""
+    if command == fc.FIRMWARE_COMMAND:
+        for _dev, netdev in sorted(signals.ports.items()):
+            info = _ethtool(signals, "-i", netdev)[1]
+            firmware = [
+                line.split(": ", 1)[1]
+                for line in info.splitlines()
+                if line.startswith("firmware-version: ")
+            ]
+            return _OK, "".join(f"{f}\n" for f in firmware), ""
+        return _OK, "", ""
+    return None
+
+
+def _ping(node: "SimulatedNode", args: list[str]) -> Answer | None:
+    """``ping -c 1 -W 1 -M do -s N <addr>``, the MTU-clean form the peer check
+    sends: refused when a local fabric port cannot carry ``N`` plus headers,
+    otherwise answered by whether the address is a peer of this node."""
+    if "-M" not in args or "do" not in args:
+        return None  # the fabric apply's own ping is the session's
+    size = int(args[args.index("-s") + 1]) if "-s" in args else 56
+    mtus = [net_mtu(node, n) for n in node.signals.ports.values()]
+    if mtus and min(mtus) < size + 28:
+        return 2, "", f"ping: local error: message too long, mtu={min(mtus)}\n"
+    if args[-1] in node.fabric_peers:
+        return _OK, "1 packets transmitted, 1 received, 0% packet loss\n", ""
+    return 1, "", f"From {args[-1]}: Destination Host Unreachable\n"
+
+
 def _cat(node: "SimulatedNode", signals: NodeSignals, target: str) -> Answer | None:
     static = {
         "/proc/meminfo": signals.meminfo,
@@ -420,10 +498,7 @@ def _cat(node: "SimulatedNode", signals: NodeSignals, target: str) -> Answer | N
     if m := _NET_MTU.match(target):
         if m.group(1) not in signals.ports.values():
             return None
-        sysfs = node.path(f"/sys/class/net/{m.group(1)}/mtu", "root")
-        if sysfs.exists():
-            return _OK, sysfs.read_text(), ""
-        return _OK, f"{node.mtus.get(m.group(1), 1500)}\n", ""
+        return _OK, f"{net_mtu(node, m.group(1))}\n", ""
     if m := _IB.match(target):
         return _infiniband(signals, m.group(1), m.group(2))
     if m := _NVME.match(target):
