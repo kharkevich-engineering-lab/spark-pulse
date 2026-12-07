@@ -817,7 +817,8 @@ def _connected_peers() -> list[Any]:
     current = agent_runtime.current()
     if current is None:
         return []
-    # inert-control: filters on is_control_plane and a live hub connection
+    # inert-control: the control row is skipped outright, inert or not; a live
+    # hub connection is required too.
     return [
         node
         for node in node_registry.list_nodes()

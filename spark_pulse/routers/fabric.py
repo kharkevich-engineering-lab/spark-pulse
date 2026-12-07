@@ -259,6 +259,8 @@ async def _apply_through_agent(node_plan: Any, mode: str) -> dict[str, Any]:
         "applied": False,
         "verified": False,
         "steps": [],
+        "via": "",
+        "changed": [],
         "errors": [],
         "readback": {},
         "pings": [],
@@ -279,6 +281,7 @@ async def _apply_through_agent(node_plan: Any, mode: str) -> dict[str, Any]:
         base["errors"] = ["the plan assigned this node no addresses"]
         return base
 
+    from spark_pulse.agent.errors import NodeUnreachable, UnreachableReason
     from spark_pulse.tools.node_service import NoAgent, node_for, service_for
 
     # node_for decides control-node-vs-peer by address; service_for then reaches
@@ -293,6 +296,21 @@ async def _apply_through_agent(node_plan: Any, mode: str) -> dict[str, Any]:
     except Exception as exc:  # the agent ran it and it failed — reachable, definite
         base["errors"] = [str(exc)]
         base["applied"] = True
+        # A helper that said no in validation was the path taken (and it is never
+        # retried over sudo), and no port had been changed.
+        if getattr(exc, "error_type", "") == "HelperRefused":
+            base["via"] = "helper"
+            base["applied"] = False
+        # No answer in time or a dropped stream is not a failure: the agent may
+        # still be applying, and a second apply on top of it is not safe.
+        if isinstance(exc, NodeUnreachable) and exc.reason in (
+            UnreachableReason.TIMED_OUT,
+            UnreachableReason.DISCONNECTED,
+        ):
+            base["errors"] = [
+                f"{exc}; the agent may still be applying this node's fabric, so "
+                "read it back before applying again"
+            ]
         return base
 
     ports = {
@@ -308,10 +326,13 @@ async def _apply_through_agent(node_plan: Any, mode: str) -> dict[str, Any]:
         {"netdev": p.netdev, "address": p.address, "reachable": p.reachable}
         for p in result.pings
     ]
-    addresses_ok = all(p.address_ok for p in result.ports)
+    # A port failed after an earlier one was changed: the readback is the
+    # fabric as it now stands and `changed` names what the apply did.
+    partial = bool(result.error)
+    addresses_ok = all(p.address_ok for p in result.ports) and not partial
     peers_ok = all(p.reachable for p in result.pings)
     verified = addresses_ok and peers_ok
-    errors = []
+    errors = [result.error] if partial else []
     for p in result.ports:
         if not p.address_ok:
             errors.append(
@@ -328,6 +349,9 @@ async def _apply_through_agent(node_plan: Any, mode: str) -> dict[str, Any]:
         "applied": True,
         "verified": verified,
         "steps": list(result.steps),
+        # `helper` or `sudo`; empty from an agent older than the field.
+        "via": result.via,
+        "changed": list(result.changed),
         "errors": errors,
         "readback": ports,
         "pings": pings,

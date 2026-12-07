@@ -992,23 +992,130 @@ class MockDockerService(DockerService):
         interfaces: list[tuple[str, str, str, int]],
         peers: list[tuple[str, str]],
     ) -> Any:
-        """Apply the fabric on a simulated node.
+        """Apply the fabric on a simulated node, as its agent would (#306).
 
-        There is no real nmcli here, so the ports are recorded as applied
-        exactly as asked and every peer answers — the flow is exercised end to
-        end without a network. A test that wants a failure overrides this.
+        With the ``actions`` unit RUNNING and offering the action, each port
+        goes to the simulated helper, one ``ConfigureFabricPort`` per interface
+        with no connection name, and ``via`` is ``helper``; a refusal raises
+        and is not retried over sudo. Without one the sudo path stands in: the
+        ports are recorded as applied exactly as asked and ``via`` is ``sudo``.
+        Either way every peer answers, so the flow is exercised end to end
+        without a network. A test that wants a failure overrides this.
         """
         from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.agent import helper_pb2
+        from spark_pulse.agent.errors import NodeOperationError
+        from spark_pulse.mock import helper_sim, profiles
 
-        self.fabric_applied = list(interfaces)
+        steps = [f"configured {len(interfaces)} port(s) via nmcli (simulated)"]
+        via = "sudo"
+        error = ""
+        changed: list[str] = []  # touched: finished, plus the one that failed
+        applied = [netdev for netdev, _n, _c, _m in interfaces]
+        offered = helper_sim.capabilities_for(
+            helper_pb2.ACTIONS, profiles.profile_for(self.address)
+        )
+        if (
+            self._helper_state("ACTIONS") == "RUNNING"
+            and "action.configure_fabric_port" in offered
+        ):
+
+            def call(netdev: str, cidr: str, mtu: Any, validate_only: bool) -> Any:
+                answer = self.invoke_helper(
+                    helper_pb2.ACTIONS,
+                    helper_pb2.HelperRequest(
+                        id=1,
+                        configure_fabric_port=helper_pb2.ConfigureFabricPort(
+                            netdev=netdev,
+                            cidr=cidr,
+                            mtu=int(mtu),
+                            validate_only=validate_only,
+                        ),
+                    ).SerializeToString(),
+                )
+                reply = helper_pb2.HelperReply.FromString(answer.reply)
+                if reply.WhichOneof("outcome") == "failure":
+                    kind = helper_pb2.FailureKind.Name(reply.failure.kind)
+                    # Only INVALID_ARGUMENT is a verdict on the request; every
+                    # other kind is the helper being unable (as the agent reads
+                    # it), PARTIAL being one that changed something first.
+                    raise NodeOperationError(
+                        self.address or "simulated",
+                        (
+                            "HelperRefused"
+                            if reply.failure.kind == helper_pb2.INVALID_ARGUMENT
+                            else (
+                                "HelperPartial"
+                                if reply.failure.kind == helper_pb2.PARTIAL
+                                else "HelperUnable"
+                            )
+                        ),
+                        f"the helper refused {netdev} ({kind}): {reply.failure.detail}",
+                    )
+                return reply.fabric_port
+
+            def never_reached(exc: NodeOperationError) -> bool:
+                return exc.error_type == "HelperNotDelivered"
+
+            via = "helper"
+            try:
+                # Every port is checked before any is changed. A check changes
+                # nothing, so a helper that is not there is simply not used.
+                for netdev, _name, cidr, mtu in interfaces:
+                    call(netdev, cidr, mtu, True)
+            except NodeOperationError as exc:
+                # Only the helper saying no is final: a check changes nothing,
+                # so any other failure of it just means it is not used.
+                if exc.error_type == "HelperRefused":
+                    raise
+                via = "sudo"
+            if via == "helper":
+                steps = []
+                applied = []
+                for index, (netdev, _name, cidr, mtu) in enumerate(interfaces):
+                    try:
+                        steps.extend(call(netdev, cidr, mtu, False).steps)
+                    except NodeOperationError as exc:
+                        if exc.error_type == "HelperRefused" and not changed:
+                            raise
+                        if (
+                            never_reached(exc) or exc.error_type == "HelperUnable"
+                        ) and not changed:
+                            via = "sudo"
+                            steps = [
+                                f"configured {len(interfaces)} port(s) via nmcli (simulated)"
+                            ]
+                            applied = [i[0] for i in interfaces]
+                            break
+                        # Past validation: this port may be half-configured.
+                        unattempted = [i[0] for i in interfaces[index + 1 :]]
+                        error = (
+                            f"{exc.error_message}; ports changed before it: "
+                            f"{', '.join(changed) or 'none'}; not attempted: "
+                            f"{', '.join(unattempted) or 'none'}"
+                        )
+                        # Only a PARTIAL failure or a transport loss after
+                        # delivery marks the port; a refusal before any change
+                        # (or a connect that failed) does not.
+                        if exc.error_type not in (
+                            "HelperNotDelivered",
+                            "HelperUnable",
+                            "HelperRefused",
+                        ):
+                            error += f"; {netdev} may be half-configured"
+                            changed.append(netdev)
+                        break
+                    changed.append(netdev)
+                    applied.append(netdev)
+        self.fabric_applied = [i for i in interfaces if i[0] in applied]
         return pb.FabricResult(
             ports=[
                 pb.FabricPortState(
                     netdev=netdev,
-                    cidr=cidr,
-                    address_ok=True,
-                    mtu=int(mtu),
-                    mtu_ok=True,
+                    cidr=cidr if netdev in applied else "",
+                    address_ok=netdev in applied,
+                    mtu=int(mtu) if netdev in applied else 0,
+                    mtu_ok=netdev in applied,
                 )
                 for netdev, _name, cidr, mtu in interfaces
             ],
@@ -1016,7 +1123,10 @@ class MockDockerService(DockerService):
                 pb.FabricPing(netdev=netdev, address=addr, reachable=True)
                 for netdev, addr in peers
             ],
-            steps=[f"configured {len(interfaces)} port(s) via nmcli (simulated)"],
+            steps=steps,
+            via=via,
+            error=error,
+            changed=changed if error else [],
         )
 
     # ── The privileged helper (#249) ─────────────────────────────────────
@@ -1096,7 +1206,9 @@ class MockDockerService(DockerService):
         if state != "RUNNING":
             raise NodeOperationError(
                 self.address or "simulated",
-                "HelperUnavailable",
+                # A refusing unit hangs up on a connection that was made; every
+                # other state is a connect that failed.
+                "HelperUnavailable" if state == "REFUSED" else "HelperNotDelivered",
                 (
                     f"{state}: {detail}"
                     if (detail := self._helper_detail(name, state))

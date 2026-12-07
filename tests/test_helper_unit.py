@@ -291,7 +291,7 @@ def _helper_build_prerequisites_missing() -> str:
     return ""
 
 
-def test_the_rust_registry_agrees_with_the_python_one(tmp_path):
+def test_the_rust_registry_agrees_with_the_python_one(tmp_path_factory):
     """``list-actions --json`` is the Rust registry, generated from the same
     proto; compare it declaration by declaration."""
     missing = _helper_build_prerequisites_missing()
@@ -302,8 +302,15 @@ def test_the_rust_registry_agrees_with_the_python_one(tmp_path):
     result = subprocess.run(
         ["cargo", "run", "--quiet", "--", "list-actions", "--json"],
         cwd=REPO / "helper",
-        # Not helper/target in the tree.
-        env={**os.environ, "CARGO_TARGET_DIR": str(tmp_path / "target")},
+        # Not helper/target in the tree, and not under pytest's basetemp: a
+        # debug build is ~225 MB and the suite measures its own temp (#339).
+        # Beside the basetemp it is reused by every run that shares it.
+        env={
+            **os.environ,
+            "CARGO_TARGET_DIR": str(
+                tmp_path_factory.getbasetemp().parent / "spark-pulse-helper-target"
+            ),
+        },
         capture_output=True,
         text=True,
         timeout=900,
