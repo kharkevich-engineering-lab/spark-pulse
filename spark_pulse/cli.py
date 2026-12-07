@@ -233,10 +233,18 @@ def install_helper(apply_, force, agent_user, binary):
         )
         sys.exit(1)
     try:
+        group = grp.getgrgid(account.pw_gid).gr_name
+    except KeyError:
+        click.echo(
+            f"Error: {name!r} has gid {account.pw_gid}, which names no group.",
+            err=True,
+        )
+        sys.exit(1)
+    try:
         plan = helper_install.plan_install(
             binary.read_bytes(),
             user=name,
-            group=grp.getgrgid(account.pw_gid).gr_name,
+            group=group,
             uid=account.pw_uid,
             home=account.pw_dir,
             version=helper_install.shipped_version(binary),

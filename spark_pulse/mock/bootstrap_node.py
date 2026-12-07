@@ -1147,6 +1147,26 @@ class SimulatedSession:
         src_path.rename(dst_path)
         return RunResult(0, "", "")
 
+    async def _cmd_cp(self, parts, stdin, as_root) -> RunResult:
+        """``cp [-p] [--] SRC DST`` for one file: bytes and mode copied."""
+        node, user = self.node, self.user
+        args = [p for p in parts[1:] if not p.startswith("-")]
+        if len(args) != 2:
+            return RunResult(1, "", "cp: unsupported invocation")
+        source, destination = args
+        src = node.path(source, user.name)
+        if not src.is_file():
+            return RunResult(1, "", f"cp: cannot stat '{source}'")
+        if not _may_write(node, user, node.expand(destination, user.name), as_root):
+            return RunResult(
+                1, "", f"cp: cannot create '{destination}': Permission denied"
+            )
+        dst = node.path(destination, user.name)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(src.read_bytes())
+        dst.chmod(src.stat().st_mode & 0o7777)
+        return RunResult(0, "", "")
+
     async def _cmd_ln(self, parts, stdin, as_root) -> RunResult:
         node, user = self.node, self.user
         args = [p for p in parts[1:] if not p.startswith("-")]

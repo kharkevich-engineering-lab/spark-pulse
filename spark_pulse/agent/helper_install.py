@@ -168,15 +168,7 @@ class HelperPlan:
                     self.versioned_path,
                 ),
             ),
-            Step(
-                "point the helper path at it",
-                (
-                    "ln",
-                    "-sfn",
-                    PurePosixPath(self.versioned_path).name,
-                    bootstrap.HELPER_BINARY,
-                ),
-            ),
+            *self.link_steps(PurePosixPath(self.versioned_path).name),
             Step(
                 "write helper.toml",
                 ("install", "-m", "0644", *root, f"{stage}/helper.toml", CONFIG_PATH),
@@ -235,6 +227,86 @@ class HelperPlan:
         ]
         return steps
 
+    def link_steps(self, target: str) -> list[Step]:
+        """Point ``HELPER_BINARY`` at ``target`` atomically: a symlink under a
+        temporary name, then ``mv -T`` over the real one, so the path never
+        names nothing (and never a half-written link)."""
+        temporary = f"{bootstrap.HELPER_BINARY}.new"
+        return [
+            Step("stage the helper link", ("ln", "-sfn", target, temporary)),
+            Step(
+                "point the helper path at it",
+                ("mv", "-T", temporary, bootstrap.HELPER_BINARY),
+            ),
+        ]
+
+    def tracked(self) -> list[str]:
+        """The files an install replaces whose previous content is kept."""
+        return [
+            CONFIG_PATH,
+            VERSION_PATH,
+            *(f"{UNIT_DIR}/{n}" for n in sorted(self.units)),
+        ]
+
+    def snapshot_steps(self, stage: str, existing: "frozenset[str]") -> list[Step]:
+        """Copy what is about to be replaced into ``stage``/old, root-side."""
+        steps = [
+            Step(
+                "make a place for the previous files",
+                (
+                    "install",
+                    "-d",
+                    "-m",
+                    "0700",
+                    "-o",
+                    "root",
+                    "-g",
+                    "root",
+                    f"{stage}/old",
+                ),
+            )
+        ]
+        for path in self.tracked():
+            if path in existing:
+                name = PurePosixPath(path).name
+                steps.append(
+                    Step(
+                        f"keep the previous {name}",
+                        ("cp", "-p", "--", path, f"{stage}/old/{name}"),
+                    )
+                )
+        return steps
+
+    def restore_steps(
+        self, stage: str, existing: "frozenset[str]", previous_link: str
+    ) -> list[Step]:
+        """Put the previous config, units, version record and link back."""
+        steps: list[Step] = []
+        for path in self.tracked():
+            name = PurePosixPath(path).name
+            if path in existing:
+                steps.append(
+                    Step(
+                        f"restore the previous {name}",
+                        (
+                            "install",
+                            "-m",
+                            "0644",
+                            "-o",
+                            "root",
+                            "-g",
+                            "root",
+                            f"{stage}/old/{name}",
+                            path,
+                        ),
+                    )
+                )
+            else:
+                steps.append(Step(f"remove the new {name}", ("rm", "-f", "--", path)))
+        steps.append(Step("reload systemd", ("systemctl", "daemon-reload")))
+        steps += self.link_steps(previous_link)
+        return steps
+
     def activate_steps(self) -> list[Step]:
         """Enable the sockets, then restart whatever is already running onto
         the new binary, config and units (``try-restart`` starts nothing)."""
@@ -254,6 +326,8 @@ class HelperPlan:
         stats: "Stats",
         agent_gids: frozenset[int] = frozenset(),
         previous_link: str = "",
+        stage: str = "",
+        existing: "frozenset[str]" = frozenset(),
     ) -> "tuple[list[Step], HelperUnsafe | None]":
         """The one place that decides what follows the safety check, for both
         executors: ``(activate_steps, None)`` when it passes, else
@@ -261,26 +335,21 @@ class HelperPlan:
         failed deactivation is best effort) and raises the error if any."""
         problems = unsafe_paths(self, stats, agent_gids)
         if problems:
-            # Put the link back on the binary that was running before this
-            # install, then stop: never leave the new, unchecked one reachable.
-            restore = (
-                [
-                    Step(
-                        "restore the previous helper binary",
-                        ("ln", "-sfn", previous_link, bootstrap.HELPER_BINARY),
-                    )
-                ]
-                if previous_link
-                else []
-            )
-            return [*restore, *self.deactivate_steps()], HelperUnsafe(
+            # Put everything the previous helper had back (config, units, the
+            # version record, then the link), then stop: never leave the new,
+            # unchecked one reachable.
+            if previous_link and stage:
+                return [
+                    *self.restore_steps(stage, existing, previous_link),
+                    *self.deactivate_steps(),
+                ], HelperUnsafe(
+                    "; ".join(problems[:3])
+                    + "; the previous files and link "
+                    + f"({previous_link}) were restored and the helper left disabled"
+                )
+            return self.deactivate_steps(), HelperUnsafe(
                 "; ".join(problems[:3])
                 + "; the files were left in place, with the helper disabled"
-                + (
-                    f" and the link restored to {previous_link}"
-                    if previous_link
-                    else ""
-                )
             )
         return self.activate_steps(), None
 
@@ -323,6 +392,8 @@ class HelperPlan:
             ),
             Step("verify", ("sha256sum", f"{stage}/x")),
             Step("clean", ("rm", "-rf", stage)),
+            *self.snapshot_steps(stage, frozenset(self.tracked())),
+            *self.restore_steps(stage, frozenset(self.tracked()), "x"),
             *self.install_steps(stage),
             *self.activate_steps(),
             *self.deactivate_steps(),
@@ -497,6 +568,17 @@ def unsafe_paths(
     return problems
 
 
+def existing_files(plan: HelperPlan, facts: Facts) -> frozenset[str]:
+    """Which tracked files are on the machine now (from what was read)."""
+    present = {p for p in plan.tracked() if p.startswith(UNIT_DIR)}
+    present = {p for p in present if facts.units.get(PurePosixPath(p).name) is not None}
+    if facts.config is not None:
+        present.add(CONFIG_PATH)
+    if facts.recorded_version:
+        present.add(VERSION_PATH)
+    return frozenset(present)
+
+
 def unsafe_before_writing(
     plan: HelperPlan, stats: Stats, agent_gids: frozenset[int] = frozenset()
 ) -> list[str]:
@@ -542,12 +624,11 @@ def assess(plan: HelperPlan, facts: Facts, *, force: bool = False) -> Decision:
             f"{plan.version}; `spark-pulse install-helper --force` replaces it"
         )
     notes: list[str] = []
-    if (
-        not force
-        and facts.link
-        and not (parse_version(facts.recorded_version) and parse_version(plan.version))
-    ):
-        notes.append("downgrade check skipped: no recorded version")
+    if not force and facts.link:
+        if not parse_version(facts.recorded_version):
+            notes.append("downgrade check skipped: no recorded version on the node")
+        elif not parse_version(plan.version):
+            notes.append("downgrade check skipped: shipped version unknown")
     if force:
         return Decision(
             "install", ["--force: reinstalling with no checks of the old one"], notes
@@ -754,11 +835,18 @@ async def install_over_session(
         )
         _check_sums(plan, sums.stdout)
 
+        existing = existing_files(plan, facts)
+        for step in plan.snapshot_steps(root_stage, existing):
+            await root(step)
         for step in plan.install_steps(root_stage):
             await root(step)
 
         steps, unsafe = plan.after_check(
-            await _stats(session, plan), facts.agent_gids, facts.link
+            await _stats(session, plan),
+            facts.agent_gids,
+            facts.link,
+            root_stage,
+            existing,
         )
         if unsafe is not None:
             for step in steps:
@@ -940,7 +1028,10 @@ def control_agent_user(run: Callable[..., Any] | None = None) -> str:
     except KeyError:
         return ""
     unit = Path(home) / ".config" / "systemd" / "user" / "spark-pulse.service"
-    return invoker if unit.exists() else ""
+    try:
+        return invoker if unit.exists() else ""
+    except OSError:  # an unreadable home is unknown, not an error
+        return ""
 
 
 def apply_command(user: str, *, force: bool = False, binary: str | None = None) -> str:
@@ -1030,12 +1121,17 @@ def apply_locally(
             ["sha256sum", *(f"{root_stage}/{n}" for n in plan.staged)], capture=True
         )
         _check_sums(plan, sums)
+        existing = existing_files(plan, facts)
+        for step in plan.snapshot_steps(root_stage, existing):
+            sudo(step.argv)
         for step in plan.install_steps(root_stage):
             sudo(step.argv)
         steps, unsafe = plan.after_check(
             {p: _stat_local(p) for p in plan.stat_targets()},
             facts.agent_gids,
             facts.link,
+            root_stage,
+            existing,
         )
         if unsafe is not None:
             for step in steps:

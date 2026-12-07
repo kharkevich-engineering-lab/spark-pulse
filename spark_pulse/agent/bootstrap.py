@@ -1100,15 +1100,25 @@ async def _install_helper(
             # answers exactly one agent uid, so it would hand root to the agent.
             skipped("the agent runs as root (system unit)")
             return
-        group = (await session.run("id -gn", timeout=15)).stdout.strip() or caps.user
-        plan = helper_install.plan_install(
-            binary_path.read_bytes(),
-            user=caps.user,
-            group=group,
-            uid=caps.uid,
-            home=caps.home or f"/home/{caps.user}",
-            version=helper_install.shipped_version(binary_path),
-        )
+        got = await session.run("id -gn", timeout=15)
+        group = got.stdout.strip() if got.ok else ""
+        if not group:
+            skipped("could not read the agent's group")
+            return
+
+        def build() -> Any:
+            # Read once, off the event loop; the plan keeps the bytes and the
+            # digest, nothing reads the file again.
+            return helper_install.plan_install(
+                binary_path.read_bytes(),
+                user=caps.user,
+                group=group,
+                uid=caps.uid,
+                home=caps.home or f"/home/{caps.user}",
+                version=helper_install.shipped_version(binary_path),
+            )
+
+        plan = await asyncio.to_thread(build)
         outcome = await helper_install.install_over_session(
             session,
             runner,

@@ -869,6 +869,19 @@ class TestInstallHelper:
         )
         assert "agent runs as 'root'" in result.stderr
 
+    def test_a_gid_with_no_group_is_an_error_line_not_a_traceback(
+        self, runner, env, monkeypatch
+    ):
+        import grp
+
+        def nogroup(_gid):
+            raise KeyError("getgrgid(): gid not found")
+
+        monkeypatch.setattr(grp, "getgrgid", nogroup)
+        result = self.invoke(runner, env)
+        assert result.exit_code == 1
+        assert "Error:" in result.stderr and "gid" in result.stderr
+
     def test_an_unrecorded_installed_version_is_unknown_and_says_so(self, runner, env):
         env.state["link"] = "old"  # installed, but no helper.version on record
         result = self.invoke(runner, env, "--apply")
@@ -884,7 +897,10 @@ class TestInstallHelper:
         assert any("try-restart" in c for c in calls)
 
     def test_root_is_not_the_agent_unless_named(self, runner, env, monkeypatch):
+        from spark_pulse.agent import helper_install
+
         monkeypatch.setattr(os, "getuid", lambda: 0)
+        monkeypatch.setattr(helper_install, "control_agent_user", lambda *a: "")
         monkeypatch.delenv("SUDO_USER", raising=False)
         result = runner.invoke(main, ["install-helper", "--binary", str(env.binary)])
         assert result.exit_code == 1

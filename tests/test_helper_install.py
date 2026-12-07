@@ -7,6 +7,7 @@ binary is a few bytes: nothing here executes it.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 from pathlib import Path, PurePosixPath
 from unittest.mock import Mock
@@ -347,14 +348,21 @@ async def test_a_failed_post_check_restores_the_previous_link_then_stops(
     await install(agent_server, agent_fleet, node, agent_bundle)
     before = node.path(bootstrap.HELPER_BINARY, USER).readlink().name
     helper_build.write_bytes(BINARY + b" v2")
+    Path(f"{helper_build}.version").write_text("2.9.2\n")
     node.owners["/etc/spark-pulse/helper.toml"] = USER  # a file, not a parent
+    unit = "/etc/systemd/system/spark-pulse-helper.socket"
+    old_unit = node.read(unit)
     mark = len(node.commands)
     report = await install(agent_server, agent_fleet, node, agent_bundle)
 
     assert report.helper["status"] == "failed"
-    assert "link restored" in report.helper["reason"]
+    assert "previous files and link" in report.helper["reason"]
+    # The old helper's own files are back, not just its link.
+    assert node.read("/etc/spark-pulse/helper.version").decode().strip() == "2.9.1"
+    assert node.read(unit) == old_unit
     assert node.path(bootstrap.HELPER_BINARY, USER).readlink().name == before
     later = [e["command"] for e in node.commands[mark:]]
+    assert any("mv -T" in c for c in later)  # the link swap is atomic
     restore = next(i for i, c in enumerate(later) if "ln -sfn spark-pulse-helper-" in c)
     stop = next(i for i, c in enumerate(later) if "disable --now" in c)
     assert restore < stop
@@ -740,3 +748,51 @@ def test_the_directories_checked_before_writing():
         plan_for(), {"/usr/local": (0o777, 0, 0)}
     )
     assert not helper_install.unsafe_before_writing(plan_for(), {})  # all missing
+
+
+def test_the_skipped_check_names_the_side_that_is_missing():
+    plan = plan_for()
+    facts = helper_install.Facts(link=PurePosixPath(plan.versioned_path).name)
+    assert (
+        "no recorded version on the node" in helper_install.assess(plan, facts).notes[0]
+    )
+    facts.recorded_version = "2.9.1"
+    unknown = helper_install.plan_install(
+        BINARY, user="alex", group="alex", uid=1000, home="/home/alex", version=""
+    )
+    assert "shipped version unknown" in helper_install.assess(unknown, facts).notes[0]
+
+
+async def test_an_unreadable_group_is_skipped_not_guessed(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build, monkeypatch
+):
+    real = SimulatedSession.run
+
+    async def empty(self, command, *a, **k):
+        done = await real(self, command, *a, **k)
+        if command.startswith("id -gn"):
+            return dataclasses.replace(done, stdout="")
+        return done
+
+    monkeypatch.setattr(SimulatedSession, "run", empty)
+    report = await install(agent_server, agent_fleet, sudoer(tmp_path), agent_bundle)
+    assert report.helper["status"] == "skipped"
+    assert "could not read the agent's group" in report.helper["reason"]
+
+
+async def test_the_helper_binary_is_read_once_off_the_event_loop(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build, monkeypatch
+):
+    import threading
+
+    reads = []
+    real = Path.read_bytes
+
+    def spy(self):
+        if self == helper_build:
+            reads.append(threading.current_thread() is threading.main_thread())
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", spy)
+    await install(agent_server, agent_fleet, sudoer(tmp_path), agent_bundle)
+    assert reads == [False]
