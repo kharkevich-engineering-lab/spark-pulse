@@ -833,6 +833,8 @@ class MockDockerService(DockerService):
 
         steps = [f"configured {len(interfaces)} port(s) via nmcli (simulated)"]
         via = "sudo"
+        error = ""
+        changed: list[str] = []
         offered = helper_sim.capabilities_for(
             helper_pb2.ACTIONS, profiles.profile_for(self.address)
         )
@@ -840,15 +842,17 @@ class MockDockerService(DockerService):
             self._helper_state("ACTIONS") == "RUNNING"
             and "action.configure_fabric_port" in offered
         ):
-            via = "helper"
-            steps = []
-            for netdev, _name, cidr, mtu in interfaces:
+
+            def call(netdev: str, cidr: str, mtu: Any, validate_only: bool) -> Any:
                 answer = self.invoke_helper(
                     helper_pb2.ACTIONS,
                     helper_pb2.HelperRequest(
                         id=1,
                         configure_fabric_port=helper_pb2.ConfigureFabricPort(
-                            netdev=netdev, cidr=cidr, mtu=int(mtu)
+                            netdev=netdev,
+                            cidr=cidr,
+                            mtu=int(mtu),
+                            validate_only=validate_only,
                         ),
                     ).SerializeToString(),
                 )
@@ -860,7 +864,24 @@ class MockDockerService(DockerService):
                         "HelperRefused",
                         f"the helper refused {netdev} ({kind}): {reply.failure.detail}",
                     )
-                steps.extend(reply.fabric_port.steps)
+                return reply.fabric_port
+
+            # Every port is checked before any is changed.
+            for netdev, _name, cidr, mtu in interfaces:
+                call(netdev, cidr, mtu, True)
+            via = "helper"
+            steps = []
+            for netdev, _name, cidr, mtu in interfaces:
+                try:
+                    steps.extend(call(netdev, cidr, mtu, False).steps)
+                except NodeOperationError as exc:
+                    if not changed:
+                        raise
+                    error = (
+                        f"{exc.error_message}; changed before it: {', '.join(changed)}"
+                    )
+                    break
+                changed.append(netdev)
         self.fabric_applied = list(interfaces)
         return pb.FabricResult(
             ports=[
@@ -879,6 +900,8 @@ class MockDockerService(DockerService):
             ],
             steps=steps,
             via=via,
+            error=error,
+            changed=changed if error else [],
         )
 
     # ── The privileged helper (#249) ─────────────────────────────────────

@@ -190,14 +190,16 @@ class KnobsWritten(_message.Message):
     def __init__(self, drop_caches_written: _Optional[bool] = ..., compact_memory_written: _Optional[bool] = ...) -> None: ...
 
 class ConfigureFabricPort(_message.Message):
-    __slots__ = ("netdev", "cidr", "mtu")
+    __slots__ = ("netdev", "cidr", "mtu", "validate_only")
     NETDEV_FIELD_NUMBER: _ClassVar[int]
     CIDR_FIELD_NUMBER: _ClassVar[int]
     MTU_FIELD_NUMBER: _ClassVar[int]
+    VALIDATE_ONLY_FIELD_NUMBER: _ClassVar[int]
     netdev: str
     cidr: str
     mtu: int
-    def __init__(self, netdev: _Optional[str] = ..., cidr: _Optional[str] = ..., mtu: _Optional[int] = ...) -> None: ...
+    validate_only: bool
+    def __init__(self, netdev: _Optional[str] = ..., cidr: _Optional[str] = ..., mtu: _Optional[int] = ..., validate_only: _Optional[bool] = ...) -> None: ...
 
 class FabricPortConfigured(_message.Message):
     __slots__ = ("connection_name", "steps")

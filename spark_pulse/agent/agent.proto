@@ -842,6 +842,11 @@ message FabricResult {
   // (`sudo -n nmcli`, the fallback while no helper is running). Empty from an
   // agent that predates the field.
   string via = 4;
+  // Set when a port failed *after* an earlier one had been changed: the
+  // result is the fabric as it now stands, `changed` names the ports already
+  // done and this says what went wrong. Empty on success.
+  string error = 5;
+  repeated string changed = 6;
 }
 
 message FabricPortState {

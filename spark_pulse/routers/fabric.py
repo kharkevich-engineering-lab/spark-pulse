@@ -258,6 +258,7 @@ async def _apply_through_agent(node_plan: Any, mode: str) -> dict[str, Any]:
         "verified": False,
         "steps": [],
         "via": "",
+        "changed": [],
         "errors": [],
         "readback": {},
         "pings": [],
@@ -307,10 +308,13 @@ async def _apply_through_agent(node_plan: Any, mode: str) -> dict[str, Any]:
         {"netdev": p.netdev, "address": p.address, "reachable": p.reachable}
         for p in result.pings
     ]
-    addresses_ok = all(p.address_ok for p in result.ports)
+    # A port failed after an earlier one was changed: the readback is the
+    # fabric as it now stands and `changed` names what the apply did.
+    partial = bool(result.error)
+    addresses_ok = all(p.address_ok for p in result.ports) and not partial
     peers_ok = all(p.reachable for p in result.pings)
     verified = addresses_ok and peers_ok
-    errors = []
+    errors = [result.error] if partial else []
     for p in result.ports:
         if not p.address_ok:
             errors.append(
@@ -329,6 +333,7 @@ async def _apply_through_agent(node_plan: Any, mode: str) -> dict[str, Any]:
         "steps": list(result.steps),
         # `helper` or `sudo`; empty from an agent older than the field.
         "via": result.via,
+        "changed": list(result.changed),
         "errors": errors,
         "readback": ports,
         "pings": pings,

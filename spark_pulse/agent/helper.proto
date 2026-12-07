@@ -199,6 +199,9 @@ message ConfigureFabricPort {
   // `<ip>/<prefix>`, e.g. `192.168.177.11/24`.
   string cidr = 2;
   uint32 mtu = 3;
+  // Check every field against the host and change nothing, so a caller with
+  // several ports can have all of them refused before any is touched.
+  bool validate_only = 4;
 }
 
 message FabricPortConfigured {

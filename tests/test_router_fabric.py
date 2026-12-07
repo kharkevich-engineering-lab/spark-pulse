@@ -449,7 +449,7 @@ class TestHelperPath:
 
         node_service = importlib.import_module("spark_pulse.tools.node_service")
         # The planner addresses all four ConnectX netdevs, so the machine has them.
-        if profile.rdma_ports:
+        if len(profile.rdma_ports) == 2:
             profile = replace(
                 profile,
                 rdma_ports=profile.rdma_ports
@@ -480,11 +480,8 @@ class TestHelperPath:
         report = await self.apply(client)
         assert report["via"] == "helper"
         assert report["applied"] and report["verified"], report
-        # One request per port, to the actions unit.
-        assert service.helper_calls == [
-            ("ACTIONS", "configure_fabric_port"),
-            ("ACTIONS", "configure_fabric_port"),
-        ]
+        # Every port validated, then every port changed: to the actions unit.
+        assert service.helper_calls == [("ACTIONS", "configure_fabric_port")] * 4
         assert any("brought" in step for step in report["steps"])
 
     async def test_a_node_without_a_helper_uses_sudo_and_is_verified_the_same(
@@ -538,6 +535,58 @@ class TestHelperPath:
         assert report["via"] == ""
         assert any("not behind an RDMA device" in e for e in report["errors"])
         assert "pinned" not in report
-        # Only the one request: no second port tried, nothing done over sudo.
+        # Refused in validation: no second port tried, nothing done over sudo.
         assert len(service.helper_calls) == 1
+        assert service.fabric_applied == []
+
+    async def test_a_failure_after_a_port_changed_reports_which_ports_changed(
+        self, client, running, monkeypatch
+    ):
+        from spark_pulse.agent import helper_pb2
+        from spark_pulse.agent.errors import NodeOperationError
+        from spark_pulse.mock import profiles
+
+        connect(running, PEER_ID, facts())
+        service = self.serve(monkeypatch, profiles.SPARK_WITH_HELPER)
+        real = service.invoke_helper
+        applied = []
+
+        def flaky(unit, request, timeout=None):
+            decoded = helper_pb2.HelperRequest.FromString(request)
+            port = decoded.configure_fabric_port
+            if not port.validate_only:
+                applied.append(port.netdev)
+                if len(applied) == 2:
+                    raise NodeOperationError("x", "HelperRefused", "nmcli: it broke")
+            return real(unit, request, timeout)
+
+        monkeypatch.setattr(service, "invoke_helper", flaky)
+        report = await self.apply(client)
+        # Every port was validated first, then the second one failed.
+        assert report["applied"] and not report["verified"]
+        assert report["via"] == "helper"
+        assert report["changed"] == [applied[0]]
+        assert any("it broke" in e for e in report["errors"])
+        assert "pinned" not in report
+        # The readback still ran, per port.
+        assert set(report["readback"]) == {"enp1s0f1np1", "enP2p1s0f1np1"}
+
+    async def test_a_port_refused_in_validation_changes_none(
+        self, client, running, monkeypatch
+    ):
+        from dataclasses import replace
+
+        from spark_pulse.mock import profiles
+
+        connect(running, PEER_ID, facts())
+        # Only the first port is behind RDMA on this machine.
+        profile = replace(
+            profiles.SPARK_WITH_HELPER,
+            rdma_ports=(("rocep1s0f1", "enp1s0f1np1"),),
+        )
+        service = self.serve(monkeypatch, profile)
+        report = await self.apply(client)
+        assert not report["verified"] and report["changed"] == []
+        assert any("not behind an RDMA device" in e for e in report["errors"])
+        # Two validations at most and no change request at all.
         assert service.fabric_applied == []

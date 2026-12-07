@@ -303,13 +303,19 @@ def _configure_fabric_port(request: Any, node: Any) -> Any:
         parsed = ipaddress.IPv4Address(address)
     except ValueError:
         return refuse(f"{address!r} is not an IPv4 address")
-    if str(parsed) != address or not prefix.isascii() or not prefix.isdigit():
-        return refuse(f"{request.cidr!r} is not <ipv4>/<prefix>")
+    if str(parsed) != address:
+        return refuse(f"{address!r} is not written as {parsed}")
+    # One or two ASCII digits: no sign, no space, no leading zero.
+    if not re.fullmatch(r"[0-9]|[1-9][0-9]", prefix):
+        return refuse(f"{prefix!r} is not a prefix length")
     if not 8 <= int(prefix) <= 30:
         return refuse(f"the prefix must be 8 to 30, not {int(prefix)}")
     if not 1500 <= request.mtu <= 9216:
         return refuse(f"the mtu must be 1500 to 9216, not {request.mtu}")
-    behind_rdma = [behind for _device, behind in current().profile.rdma_ports]
+    # What the helper finds is the machine's own: the bound node's profile,
+    # not whichever unit the request happened to be addressed through.
+    profile = getattr(node, "profile", None) or current().profile
+    behind_rdma = [behind for _device, behind in profile.rdma_ports]
     if netdev not in behind_rdma:
         return refuse(
             f"{netdev} is not behind an RDMA device on this host "
@@ -318,6 +324,8 @@ def _configure_fabric_port(request: Any, node: Any) -> Any:
 
     name = f"spark-pulse-{netdev}"
     steps: list[str] = []
+    if request.validate_only:
+        return helper_pb2.FabricPortConfigured(connection_name=name)
     if node is not None and node.nm_profiles is not None:
         for other, profile in list(node.nm_profiles.items()):
             if profile["device"] == netdev and other != name:

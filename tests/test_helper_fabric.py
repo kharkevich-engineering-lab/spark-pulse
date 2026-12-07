@@ -54,7 +54,7 @@ def test_the_action_is_declared_disruptive_on_the_actions_unit():
 
 def test_the_request_carries_no_connection_name_or_argv():
     fields = {f.name for f in helper_pb2.ConfigureFabricPort.DESCRIPTOR.fields}
-    assert fields == {"netdev", "cidr", "mtu"}
+    assert fields == {"netdev", "cidr", "mtu", "validate_only"}
     with pytest.raises(ValueError):
         helper_pb2.ConfigureFabricPort(connection_name="x")
 
@@ -104,6 +104,11 @@ def test_it_configures_the_named_port_and_names_the_connection_itself(tmp_path):
         {"cidr": "192.168.177.300/24"},
         {"cidr": "fe80::1/64"},
         {"cidr": "192.168.177.011/24"},
+        {"cidr": "192.168.177.11/+24"},
+        {"cidr": "192.168.177.11/024"},
+        {"cidr": "192.168.177.11/24 "},
+        {"cidr": "192.168.177.11/\uff12\uff14"},
+        {"cidr": "192.168.177.11/-24"},
         {"mtu": 1499},
         {"mtu": 9217},
         {"mtu": 0},
@@ -125,3 +130,26 @@ def test_the_edges_of_the_bounds_are_accepted():
         {"cidr": "10.0.0.1/30", "mtu": 9216},
     ):
         assert configure(service(), **fields).connection_name
+
+
+def test_validate_only_checks_and_changes_nothing(tmp_path):
+    node = SimulatedNode(ADDRESS, tmp_path)
+    helper_sim.bind_node(ADDRESS, node)
+    reply = configure(service(), validate_only=True)
+    assert reply.connection_name == "spark-pulse-enp1s0f1np1"
+    assert not reply.steps and node.addresses == {} and not node.nm_profiles
+    with pytest.raises(helper.HelperRefused):
+        configure(service(), validate_only=True, mtu=100)
+
+
+def test_the_ports_it_finds_are_the_bound_nodes_not_the_requests_profile(tmp_path):
+    from dataclasses import replace
+
+    # The unit is addressed through a machine with the ports; the node the
+    # request acts on has none, and the helper goes by the node.
+    bare = replace(profiles.SPARK_WITH_HELPER, rdma_ports=())
+    node = SimulatedNode(ADDRESS, tmp_path, profile=bare)
+    helper_sim.bind_node(ADDRESS, node)
+    with pytest.raises(helper.HelperRefused) as refused:
+        configure(service())
+    assert "not behind an RDMA device" in refused.value.detail
