@@ -10,7 +10,7 @@
  * `fixable-here` findings.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Wrench } from "lucide-react";
 import { fetchNodeDoctor, treatNode } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
@@ -262,18 +262,23 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   // One action at a time: each of them diagnoses again when it is done.
   const busy = repairing || installing || changing !== null;
 
+  // The callback is the page's, new on every render of it: kept out of the
+  // deps so a re-render of the page never diagnoses again.
+  const diagnosed = useRef(onDiagnosed);
+  diagnosed.current = onDiagnosed;
+
   const diagnose = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       setReport(await fetchNodeDoctor(node.id));
-      onDiagnosed?.();
+      diagnosed.current?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : t("nodes.doctor.diagnoseFailed"));
     } finally {
       setLoading(false);
     }
-  }, [node.id, onDiagnosed]);
+  }, [node.id]);
 
   useEffect(() => {
     void diagnose();

@@ -472,3 +472,6 @@ def test_the_route_says_how_each_running_unit_stands_against_the_shipped_helper(
     monkeypatch.setattr(bundle, "helper_version_of", lambda path: "99.0.0")
     units = client.get(f"/api/nodes/{node['id']}/helper").json()["units"]
     assert {u["currency"] for u in units} == {"out_of_date"}
+    body = client.get(f"/api/nodes/{node['id']}/helper").json()
+    want = "spark-pulse install-helper" if node.get("is_control_plane") else ""
+    assert body["install_command"] == want

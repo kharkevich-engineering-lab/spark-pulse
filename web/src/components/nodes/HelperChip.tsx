@@ -15,7 +15,6 @@ import type { ClusterNode, HelperUnit, HelperUnitState, NodeHelper } from "@/lib
 import { Code, ErrorLine, Spinner, TONE_TEXT } from "@/ui";
 import type { StatusTone } from "@/ui";
 
-export const INSTALL_COMMAND = "spark-pulse install-helper";
 
 const TONE: Record<HelperUnitState, StatusTone> = {
   RUNNING: "good",
@@ -114,10 +113,10 @@ export default function HelperChip({ node, helper, error }: HelperChipProps) {
       ))}
       {helper.reason && <p className="text-muted">{helper.reason}</p>}
       {missing.length > 0 &&
-        (node.is_control_plane ? (
+        (helper.install_command ? (
           <div className="space-y-1">
             <p className="text-muted">{t("helper.installHere")}</p>
-            <CopyCommand command={INSTALL_COMMAND} />
+            <CopyCommand command={helper.install_command} />
           </div>
         ) : (
           <p className="text-muted">{node.ssh_user ? t("helper.installDoctor") : t("helper.installJoined")}</p>

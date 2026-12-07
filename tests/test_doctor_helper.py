@@ -544,7 +544,12 @@ async def test_an_install_that_did_not_install_is_not_retried_or_rechecked(
         install_helper=True,
     )
     (done,) = [r for r in treated.repairs if r.check == "helper"]
-    assert not done.applied
+    if status == "unchanged":
+        # Its own wording, not a failed repair, and no install left on offer.
+        assert done.applied and "already current" in done.detail
+        assert not any(f.install for f in treated.findings)
+    else:
+        assert not done.applied
     assert waits == []
     assert not [r for r in treated.repairs if r.action == "re-check"]
 

@@ -1841,12 +1841,23 @@ async def treat(
             report.repairs.extend(_rechecked(fresh))
         fresh.repairs = report.repairs
         fresh.channels = report.channels
+        if helper_status == "unchanged":
+            _withdraw_install(fresh)
         if skipped:
             _gate_helper(fresh, skipped)
         return fresh
+    if helper_status == "unchanged":
+        _withdraw_install(report)
     if skipped:
         _gate_helper(report, skipped)
     return report
+
+
+def _withdraw_install(report: DoctorReport) -> None:
+    """Take the install offer off findings an install found nothing to do for."""
+    report.findings = [
+        replace(f, install=False) if f.install else f for f in report.findings
+    ]
 
 
 async def _reread_helper(
@@ -1905,12 +1916,17 @@ async def _install_helper_on_request(
     outcome = install.helper or {"status": "failed", "reason": "no outcome"}
     status = str(outcome.get("status"))
     reason = str(outcome.get("reason") or "")
+    if status == "unchanged":
+        # Already installed and healthy: not a failed repair, and nothing for
+        # the install offer to say any more.
+        report.repairs.append(
+            Repair("helper", "none", True, "already current — nothing to install")
+        )
+        return status, ""
     report.repairs.append(
         Repair(
             "helper",
             "install the helper",
-            # `unchanged` is a helper already installed and healthy: nothing
-            # was installed.
             status == "installed",
             f"helper {status}" + (f": {reason}" if reason else ""),
         )

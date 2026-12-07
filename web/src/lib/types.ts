@@ -1672,4 +1672,6 @@ export interface NodeHelper {
   units: HelperUnit[];
   /** Why the units read UNKNOWN, when they do. */
   reason: string;
+  /** The command to run on the node itself (the control node only), else empty. */
+  install_command: string;
 }

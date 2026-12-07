@@ -35,6 +35,7 @@ from spark_pulse.agent import doctor as node_doctor
 from spark_pulse.agent import node_tuning
 from spark_pulse.agent import onboarding
 from spark_pulse.agent.doctor_checks import helper_currency
+from spark_pulse.agent.doctor_checks.helper import CONTROL_REMEDY
 from spark_pulse.agent import runtime as agent_runtime
 from spark_pulse.agent.bootstrap import ExistingIdentity
 from spark_pulse.config import config
@@ -339,6 +340,8 @@ def get_node_helper(node_id: str) -> dict[str, Any]:
     named = {u.unit: u for u in report.units}
     for raw in data["units"]:
         raw["currency"] = helper_currency(named[raw["unit"]], current, shipped)
+    # The control node has no login to install over: the command to run there.
+    data["install_command"] = CONTROL_REMEDY if node.is_control_plane else ""
     return data
 
 

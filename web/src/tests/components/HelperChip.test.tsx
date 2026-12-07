@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import HelperChip, { INSTALL_COMMAND } from "@/components/nodes/HelperChip";
+import HelperChip from "@/components/nodes/HelperChip";
 import { I18nProvider } from "@/lib/i18n";
 import type { HelperUnit, HelperUnitState, NodeHelper } from "@/lib/types";
 
@@ -24,8 +24,10 @@ function unit(name: HelperUnit["unit"], state: HelperUnitState, over: Partial<He
   };
 }
 
-function helper(serve: HelperUnitState, actions: HelperUnitState, reason = ""): NodeHelper {
-  return { units: [unit("SERVE", serve), unit("ACTIONS", actions)], reason };
+const INSTALL_COMMAND = "spark-pulse install-helper";
+
+function helper(serve: HelperUnitState, actions: HelperUnitState, reason = "", install_command = ""): NodeHelper {
+  return { units: [unit("SERVE", serve), unit("ACTIONS", actions)], reason, install_command };
 }
 
 function show(props: Partial<React.ComponentProps<typeof HelperChip>> & { helper: NodeHelper | null }) {
@@ -92,7 +94,7 @@ describe("HelperChip", () => {
   it("gives the control node its command with a copy button", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-    show({ node: CONTROL, helper: helper("ABSENT", "STOPPED") });
+    show({ node: CONTROL, helper: helper("ABSENT", "STOPPED", "", INSTALL_COMMAND) });
     expect(screen.getByText(INSTALL_COMMAND)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: `Copy the command ${INSTALL_COMMAND}` }));
     expect(writeText).toHaveBeenCalledWith(INSTALL_COMMAND);
@@ -104,7 +106,7 @@ describe("HelperChip", () => {
       value: { writeText: vi.fn().mockRejectedValue(new Error("no")) },
       configurable: true,
     });
-    show({ node: CONTROL, helper: helper("ABSENT", "ABSENT") });
+    show({ node: CONTROL, helper: helper("ABSENT", "ABSENT", "", INSTALL_COMMAND) });
     await userEvent.click(screen.getByRole("button", { name: /Copy the command/ }));
     expect(screen.queryByText("Copied")).toBeNull();
   });
@@ -117,8 +119,8 @@ describe("HelperChip", () => {
   });
 
   it("offers the install for an out of date helper too, the command on the control node", () => {
-    const stale = { units: [unit("SERVE", "RUNNING", { currency: "out_of_date" }), unit("ACTIONS", "RUNNING")], reason: "" };
-    const { unmount } = show({ node: CONTROL, helper: stale });
+    const stale = { units: [unit("SERVE", "RUNNING", { currency: "out_of_date" }), unit("ACTIONS", "RUNNING")], reason: "", install_command: "" };
+    const { unmount } = show({ node: CONTROL, helper: { ...stale, install_command: INSTALL_COMMAND } });
     expect(screen.getByText(INSTALL_COMMAND)).toBeInTheDocument();
     unmount();
     show({ helper: stale });
