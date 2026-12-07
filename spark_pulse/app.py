@@ -512,6 +512,10 @@ async def lifespan(app: FastAPI):
         if lease.ha and current is not None and lease.term > 0:
             current.hub.set_epoch(lease.term)
         lease.runtime_started()
+        if not lease.ha:
+            # A single process leads at start, with recovery done and the loops
+            # running, exactly as before the gain moved off its caller's thread.
+            await asyncio.to_thread(lease.wait_settled, 600.0)
     except BaseException as e:
         # The agent runtime is already listening (and, in production, running
         # this machine's agent): a refused start must not leave them behind.

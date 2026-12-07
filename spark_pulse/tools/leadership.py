@@ -336,6 +336,8 @@ class Leadership:
         self._autorun = False
         self._last_error: BaseException | None = None
         self._prepared = threading.Event()
+        #: Set once a gain's post-acquire work (settle steps, loops) is done.
+        self._settled = threading.Event()
         #: HA: the process's agent runtime must be up before this process
         #: goes ready (its settle pass and the hub need it). Born set;
         #: :meth:`hold_for_runtime` clears it for the HA start-up order.
@@ -638,6 +640,7 @@ class Leadership:
         self._term = term
         self._prepare_error = ""
         self._prepared.clear()
+        self._settled.clear()
         self._gain_generation += 1
         return self._gain_generation
 
@@ -720,6 +723,10 @@ class Leadership:
         """The agent runtime is up: a gain may now go ready."""
         self._runtime_started.set()
 
+    def wait_settled(self, timeout: float) -> bool:
+        """Whether the post-acquire work (recovery, loops) has finished."""
+        return self._settled.wait(timeout)
+
     def wait_prepared(self, timeout: float) -> bool:
         """Whether the on-acquire preparation (migration) has finished."""
         return self._prepared.wait(timeout)
@@ -727,6 +734,7 @@ class Leadership:
     def _settle_and_start(self, generation: int) -> None:
         for step in self._settle_steps:
             if not self._current(generation):
+                self._settled.set()
                 return  # lost the lease between steps: do the rest for nobody
             try:
                 step()
@@ -749,6 +757,7 @@ class Leadership:
                 self._started_loops = started
         if not keep:
             self._stop_loops(started)
+        self._settled.set()
 
     def _stop_loops(self, names: Iterable[str]) -> None:
         wanted = set(names)
