@@ -266,7 +266,10 @@ async def node_host_key(node_id: str, port: int = Query(22, ge=1, le=65535)):
 def get_node_signals(
     node_id: str,
     window: int = Query(
-        3600, ge=10, le=3600, description="Seconds of history to return, at most an hour"
+        3600,
+        ge=10,
+        le=3600,
+        description="Seconds of history to return, at most an hour",
     ),
 ) -> dict[str, Any]:
     """Memory pressure on one node: PSI and the reclaim counters.

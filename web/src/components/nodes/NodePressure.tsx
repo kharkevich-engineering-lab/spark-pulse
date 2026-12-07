@@ -1,0 +1,84 @@
+import { HealthHistoryChart, type HealthSeries } from "@/components/HealthHistoryChart";
+import { useI18n, type Translator } from "@/lib/i18n";
+import type { NodeSignalSample, NodeSignalsWindow } from "@/lib/types";
+
+/**
+ * Memory pressure on one node, from the kernel's own counters.
+ *
+ * PSI says what share of the time tasks were stalled on memory; the reclaim
+ * stalls per minute say the node was in direct reclaim. Both come from /proc
+ * through the node's agent, every five seconds, and live in the control plane's
+ * memory. A node that publishes no PSI says why instead of drawing an empty
+ * chart, and a counter reset (a reboot) breaks the line rather than drawing a
+ * negative or a spike.
+ */
+
+function points(samples: NodeSignalSample[], pick: (s: NodeSignalSample) => number | null) {
+  return samples
+    .filter((s) => pick(s) !== null)
+    .map((s) => ({ t: s.t * 1000, value: pick(s) as number }));
+}
+
+export function pressureSeries(w: NodeSignalsWindow, t: Translator["t"]): HealthSeries[] {
+  const s = w.series;
+  const breaks = s.filter((x) => x.counter_reset).map((x) => x.t * 1000);
+  return [
+    {
+      label: t("pressure.someAvg10"),
+      unit: "%",
+      color: "var(--color-warning)",
+      samples: points(s, (x) => x.psi_some_avg10),
+    },
+    {
+      label: t("pressure.fullAvg10"),
+      unit: "%",
+      color: "var(--color-danger)",
+      samples: points(s, (x) => x.psi_full_avg10),
+    },
+    {
+      label: t("pressure.reclaimStalls"),
+      unit: "",
+      color: "var(--color-primary)",
+      samples: points(s, (x) => x.reclaim_stalls_per_minute),
+      breaks,
+    },
+  ].filter((series) => series.samples.length > 0);
+}
+
+interface NodePressureProps {
+  window: NodeSignalsWindow | null;
+  loading?: boolean;
+}
+
+export default function NodePressure({ window: w, loading = false }: NodePressureProps) {
+  const { t } = useI18n();
+  if (!w) {
+    return (
+      <p className="text-[12.5px] text-muted">
+        {loading ? t("pressure.reading") : t("pressure.noneYet")}
+      </p>
+    );
+  }
+  // Counters can still flow when PSI is off; the chart then has the stalls only.
+  const series = pressureSeries(w, t);
+  const reason = !w.available ? (w.detail ?? t("pressure.unreadable")) : null;
+  return (
+    <div className="space-y-2" data-testid="node-pressure">
+      {reason && (
+        <div
+          data-testid="node-pressure-unavailable"
+          className="p-3 rounded-md border border-dashed border-border text-xs text-text-muted"
+        >
+          <p className="font-medium text-text">{t("pressure.unavailable")}</p>
+          <p>{reason}</p>
+        </div>
+      )}
+      {series.length > 0 && (
+        <HealthHistoryChart bare series={series} caption={t("pressure.volatileCaption")} />
+      )}
+      {!reason && series.length === 0 && (
+        <p className="text-[12.5px] text-muted">{t("pressure.noneYet")}</p>
+      )}
+    </div>
+  );
+}

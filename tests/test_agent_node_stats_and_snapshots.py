@@ -201,3 +201,26 @@ class TestEveryNodeAnswersTheSameWay:
 
         for method in ("get_node_stats", "list_snapshot", "remove_snapshot"):
             assert callable(getattr(peer, method))
+
+
+class TestPressureFields:
+    """The wire shape the Rust agent fills in for the pressure sampler."""
+
+    def test_a_stats_command_carries_a_field_mask(self):
+        command = pb.Command(
+            command_id="c3", get_node_stats=pb.GetNodeStats(include=["proc_pressure"])
+        )
+        assert list(command.get_node_stats.include) == ["proc_pressure"]
+
+    def test_pressure_and_counters_round_trip(self):
+        stats = pb.NodeStats()
+        stats.pressure.some.CopyFrom(pb.PsiLine(avg10=1.5, total_us=9))
+        stats.vm_counters["oom_kill"] = 2
+        again = pb.NodeStats.FromString(stats.SerializeToString())
+
+        assert again.pressure.some.avg10 == 1.5 and again.pressure.some.total_us == 9
+        assert not again.pressure.HasField("full")
+        assert dict(again.vm_counters) == {"oom_kill": 2}
+
+    def test_a_node_without_psi_has_no_pressure_field(self):
+        assert not pb.NodeStats().HasField("pressure")

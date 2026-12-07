@@ -400,7 +400,9 @@ class NodeOperations:
         including the one this process runs on — the monitoring page asks all
         of them the same way.
         """
-        command = self.hub.new_command(get_node_stats=pb.GetNodeStats(include=list(include)))
+        command = self.hub.new_command(
+            get_node_stats=pb.GetNodeStats(include=list(include))
+        )
         return await self._call(command, "stats")
 
     # ── Model snapshots ──────────────────────────────────────────────────

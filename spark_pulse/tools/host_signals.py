@@ -289,9 +289,7 @@ class SignalSampler:
             return None
         pressure = _psi_pair(stats)
         counters = {k: int(v) for k, v in stats.vm_counters.items()}
-        self._set_status(
-            node_id, None if pressure is not None else (REASON_NO_PSI, "")
-        )
+        self._set_status(node_id, None if pressure is not None else (REASON_NO_PSI, ""))
         if pressure is None and not counters:
             return None
         return self._ring(node_id).append(time.time(), counters, pressure)

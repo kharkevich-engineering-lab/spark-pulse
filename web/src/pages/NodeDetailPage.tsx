@@ -12,18 +12,19 @@ import { Children, useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { RefreshCw, Server, Stethoscope } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { fetchFabric, fetchNodeDiagnostics, fetchNodes } from "@/lib/api";
+import { fetchFabric, fetchNodeDiagnostics, fetchNodeSignals, fetchNodes } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { useNodeStats } from "@/hooks/useNodeStats";
 import { useGpuHistory } from "@/hooks/useGpuHistory";
 import { isLiveRun, useDeployments } from "@/hooks/useDeployments";
 import { memoryLayout, runColors } from "@/lib/memoryLayout";
 import { cn } from "@/lib/utils";
-import type { ClusterNode, FabricResponse, NodeFinding, NodeStats } from "@/lib/types";
+import type { ClusterNode, FabricResponse, NodeFinding, NodeSignalsWindow, NodeStats } from "@/lib/types";
 import { Button, DetailHeader, EmptyState, ErrorLine, NodeState as NodeStateBadge, Section, Spinner, Skeleton } from "@/ui";
 import { FindingLine, NodeActions, STATE_CONDITION, interfaceSummary, useNodeActions } from "@/components/NodeRegistry";
 import { NodeCharts, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
 import { NodeFabricPorts } from "@/components/FabricCard";
+import NodePressure from "@/components/nodes/NodePressure";
 import NodeDoctor from "@/components/NodeDoctor";
 
 /** Two things side by side at a wide width, or the one that is there across
@@ -58,6 +59,32 @@ export default function NodeDetailPage() {
   const [fabricError, setFabricError] = useState<string | null>(null);
   // The doctor is asked when somebody asks: it logs into the machine.
   const [checksRun, setChecksRun] = useState(0);
+
+  // The node's memory pressure, polled while the page is open. A missed poll
+  // keeps the last window.
+  const [signals, setSignals] = useState<NodeSignalsWindow | null>(null);
+  const [signalsLoading, setSignalsLoading] = useState(true);
+  useEffect(() => {
+    let alive = true;
+    setSignals(null);
+    setSignalsLoading(true);
+    const load = () =>
+      fetchNodeSignals(id)
+        .then((w) => {
+          if (!alive) return;
+          setSignals(w && w.node_id === id ? w : null);
+          setSignalsLoading(false);
+        })
+        .catch(() => {
+          if (alive) setSignalsLoading(false);
+        });
+    load();
+    const timer = setInterval(load, 10_000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [id]);
 
   const node = nodes?.find((n) => n.id === id);
   const live: NodeStats | undefined = stats.nodes.find((s) => s.id === id);
@@ -140,6 +167,10 @@ export default function NodeDetailPage() {
         <NodeStatStrip node={node} interfaces={interfaceSummary(node)} stats={live} layout={layout} loading={stats.loading} />
 
         {live && <NodeCharts stats={live} history={history} />}
+
+        <Section title={t("pressure.heading")}>
+          <NodePressure window={signals} loading={signalsLoading} />
+        </Section>
 
         {live && reachable && (
           <Row wide>

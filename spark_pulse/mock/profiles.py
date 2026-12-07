@@ -84,7 +84,9 @@ class NodeProfile:
     #: ``(avg10, avg60, avg300, total_us)``, and the ``/proc/vmstat`` counters
     #: the pressure sampler reads. ``None`` pressure is a kernel booted with
     #: ``psi=0``.
-    pressure: tuple[tuple[float, float, float, int], tuple[float, float, float, int]] | None = (
+    pressure: (
+        tuple[tuple[float, float, float, int], tuple[float, float, float, int]] | None
+    ) = (
         (0.42, 0.31, 0.12, 8_412_000),
         (0.05, 0.04, 0.01, 1_230_000),
     )

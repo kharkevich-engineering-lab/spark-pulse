@@ -54,7 +54,7 @@ And what the *machine* answers, which has no Docker equivalent:
 | Command | Answers |
 |---|---|
 | `GetFacts` | What the node **is** — GPU count, memory size, kernel. Asked once, at enrolment. |
-| `GetNodeStats` | What it is **doing** — utilisation, temperature, free memory, disks, GPU processes. |
+| `GetNodeStats` | What it is **doing** — utilisation, temperature, free memory, disks, GPU processes, memory pressure (PSI) and reclaim counters. An `include` list of sections limits what is read; the pressure sampler asks for `proc_pressure` only, which starts no process. |
 | `ListSnapshot` | The files of one model snapshot: path, resolved size, symlink?, does it resolve?, optionally sha256. |
 | `RemoveSnapshot` | Delete a revision (leaving shared blobs) or a whole repository. |
 | `TerminateProcess` | Signal one process. For the stray holding VRAM that no deployment claims. |

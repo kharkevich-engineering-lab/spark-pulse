@@ -17,6 +17,7 @@ import type { ClusterNode, NodeStats } from "@/lib/types";
 vi.mock("@/lib/api", () => ({
   fetchNodes: vi.fn(),
   fetchNodeDiagnostics: vi.fn(),
+  fetchNodeSignals: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchFabric: vi.fn(),
   fetchMemory: vi.fn(),
   connectMetricsStream: vi.fn(),

@@ -140,6 +140,12 @@ const CASES: Case[] = [
     method: "GET",
   },
   {
+    name: "fetchNodeSignals",
+    call: () => api.fetchNodeSignals("n1", 600),
+    path: "/api/nodes/n1/signals?window=600",
+    method: "GET",
+  },
+  {
     name: "fetchDeploymentEvents",
     call: () => api.fetchDeploymentEvents("abc123", { limit: 50 }),
     path: "/api/deployments/abc123/events?limit=50",
