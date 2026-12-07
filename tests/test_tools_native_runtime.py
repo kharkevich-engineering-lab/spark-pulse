@@ -3156,15 +3156,21 @@ class TestLlamaCppModelSource:
         warning = next(w for w in plan.warnings if "download its own copy" in w)
         assert "--hf-file" in warning
 
-    def test_an_engine_download_run_keeps_the_hub_cache_self_contained(self, native):
-        """The engine fetches into the bind-mounted cache, so it is told not
-        to use the shared blob store; a run handed a path is not (#296)."""
+    def test_every_rank_of_every_run_keeps_the_hub_cache_self_contained(self, native):
+        """Any engine container mounting the hub cache may fetch into it, so
+        the switch is on all of them, whatever the model source (#296)."""
         fetching = native.plan("bonsai-gguf-q8", services=self.node(None))
         assert fetching.model_source == "engine-download"
         assert fetching.container.env["HF_HUB_DISABLE_SHARED_BLOBS"] == "1"
 
         served = native.plan("bonsai-gguf", services=self.node(ONE_GGUF))
-        assert "HF_HUB_DISABLE_SHARED_BLOBS" not in served.container.env
+        assert served.model_source == "hf-cache"
+        assert served.container.env["HF_HUB_DISABLE_SHARED_BLOBS"] == "1"
+
+        multi = native.plan("qwen3-8b-tp3", nodes=NODES, solo=False)
+        assert len(multi.rank_plans) > 1
+        for rank in multi.rank_plans:
+            assert rank.container.env["HF_HUB_DISABLE_SHARED_BLOBS"] == "1"
 
     def test_the_blob_switch_is_not_part_of_what_the_run_is(self, native):
         fetching = native.plan("bonsai-gguf", services=self.node(MANY_GGUF))

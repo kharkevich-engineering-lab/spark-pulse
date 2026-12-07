@@ -526,59 +526,69 @@ class TestDownloadJobs:
         # the next job resumes from.
         assert (snapshot / fetched[0]).exists()
 
-    def test_a_download_leaves_no_link_out_of_its_repository(self, hf_home):
-        """#296: the switch is in the environment when the hub is called, and
-        what lands is a file inside the repository directory."""
-        import os
-
-        repo = hf_home / "hub" / models_tool.repo_dir_name("acme/plain-7b")
-        snapshot = repo / "snapshots" / "abc"
-        snapshot.mkdir(parents=True, exist_ok=True)
-        (repo / "blobs").mkdir(exist_ok=True)
-        seen: list[str | None] = []
-
-        def _fetch(**kwargs):
-            seen.append(os.environ.get("HF_HUB_DISABLE_SHARED_BLOBS"))
-            blob = repo / "blobs" / "deadbeef"
-            blob.write_bytes(b"w" * 100)
-            link = snapshot / kwargs["filename"]
-            link.symlink_to(os.path.relpath(blob, link.parent))
-            return str(link)
-
-        with (
-            patch.object(
-                models_tool,
-                "_plan_files",
-                return_value=[{"path": "w.safetensors", "size": 100}],
-            ),
-            patch("huggingface_hub.hf_hub_download", side_effect=_fetch),
-        ):
-            job = models_tool.start_download("acme/plain-7b")
-            done = _wait_for(job["id"], ("completed", "failed", "cancelled"))
-
-        assert done["status"] == "completed"
-        assert seen == ["1"]
-        root = repo.resolve()
-        for entry in repo.rglob("*"):
-            if entry.is_symlink():
-                assert entry.resolve().is_relative_to(root), entry
-
     def test_the_switch_is_set_before_the_hub_is_imported(self):
-        """In a fresh interpreter, importing the package is enough."""
+        """#296, in a fresh interpreter with the variable unset: importing the
+        package alone is enough for the hub to read it as True. A missing
+        constant (a hub older than 1.32) fails here rather than passing."""
+        import subprocess
+        import sys
+
+        env = {
+            k: v for k, v in os.environ.items() if k != "HF_HUB_DISABLE_SHARED_BLOBS"
+        }
+        out = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import spark_pulse, huggingface_hub.constants as c; "
+                "print(c.HF_HUB_DISABLE_SHARED_BLOBS)",
+            ],
+            check=True,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert out.stdout.strip() == "True"
+
+    def test_an_operators_own_value_wins_and_is_warned_about(self):
         import subprocess
         import sys
 
         code = (
-            "import sys, os; import spark_pulse; "
-            "assert 'huggingface_hub' not in sys.modules; "
-            "assert os.environ['HF_HUB_DISABLE_SHARED_BLOBS'] == '1'; "
-            "import huggingface_hub.constants as c; "
-            "assert getattr(c, 'HF_HUB_DISABLE_SHARED_BLOBS', True) is True"
+            "import os, spark_pulse; "
+            "print(os.environ['HF_HUB_DISABLE_SHARED_BLOBS'], "
+            "bool(spark_pulse.shared_blobs_warning()))"
         )
-        env = {
-            k: v for k, v in os.environ.items() if k != "HF_HUB_DISABLE_SHARED_BLOBS"
-        }
-        subprocess.run([sys.executable, "-c", code], check=True, env=env)
+        for value, expected in (("0", "0 True"), ("1", "1 False")):
+            out = subprocess.run(
+                [sys.executable, "-c", code],
+                check=True,
+                env={**os.environ, "HF_HUB_DISABLE_SHARED_BLOBS": value},
+                capture_output=True,
+                text=True,
+            )
+            assert out.stdout.strip() == expected
+
+    @pytest.mark.skipif(
+        os.environ.get("SPARK_PULSE_NETWORK_TESTS") != "1",
+        reason="needs the network; set SPARK_PULSE_NETWORK_TESTS=1",
+    )
+    def test_a_real_download_leaves_no_link_out_of_its_repository(self, hf_home):
+        """#296 through the real download path: a couple of small files from a
+        tiny public repo, and no symlink resolves outside the repository."""
+        repo_id = "hf-internal-testing/tiny-random-gpt2"
+        repo = hf_home / "hub" / models_tool.repo_dir_name(repo_id)
+        shutil.rmtree(repo, ignore_errors=True)
+        job = models_tool.start_download(
+            repo_id, allow_patterns=["config.json", "*.txt"]
+        )
+        done = _wait_for(job["id"], ("completed", "failed", "cancelled"), timeout=120)
+        assert done["status"] == "completed", done
+        assert any(repo.rglob("config.json"))
+        root = repo.resolve()
+        for entry in repo.rglob("*"):
+            if entry.is_symlink():
+                assert entry.resolve().is_relative_to(root), entry
 
     def test_a_second_request_for_different_files_is_refused_by_id(self, hf_home):
         """Not silently handed the running job — that is the other half of #134.
