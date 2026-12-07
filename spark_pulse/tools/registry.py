@@ -532,15 +532,25 @@ def unavailable_reason() -> str:
 def status(
     settings: RegistrySettings | None = None,
     runner: CommandRunner | None = None,
+    inspect: bool | None = None,
 ) -> dict[str, Any]:
-    """What the registry is, where it listens, and whether it is up."""
+    """What the registry is, where it listens, and whether it is up.
+
+    ``inspect`` says whether to ask Docker about the container. By default it
+    does, except in control-only, where there is no Docker to ask; ``stop``
+    asks anyway, to remove a container an earlier run left.
+    """
     settings = settings or load_settings()
     reason = unavailable_reason()
-    try:
-        record = _inspect_container(settings, runner)
-        error: str | None = None
-    except RegistryError as exc:
-        record, error = None, str(exc)
+    if reason and not inspect:
+        # Control-only has no Docker to ask unless the caller says so.
+        record, error = None, None
+    else:
+        try:
+            record = _inspect_container(settings, runner)
+            error = None
+        except RegistryError as exc:
+            record, error = None, str(exc)
     user, password = upstream_credentials()
     serving = _serving(record, settings)
     if error is None and _is_running(record) and not serving:
@@ -584,8 +594,8 @@ def status(
             port=None,
             base=None,
             url=None,
-            upstream=None,
-            proxy_ttl=None,
+            upstream="",
+            proxy_ttl="",
         )
     return out
 
@@ -663,11 +673,11 @@ def stop(
     settings = settings or load_settings()
     record = _inspect_container(settings, runner)
     if record is None:
-        return status(settings, runner)
+        return status(settings, runner, inspect=True)
     result = _run(runner)(["docker", "rm", "-f", settings.container_name], 120)
     if not result.ok:
         raise RegistryError(f"could not stop the registry: {result.message}")
-    return status(settings, runner)
+    return status(settings, runner, inspect=True)
 
 
 def ensure_running(

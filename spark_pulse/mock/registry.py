@@ -283,10 +283,14 @@ def _settings(settings: RegistrySettings | None) -> RegistrySettings:
 
 
 def status(
-    settings: RegistrySettings | None = None, runner: Any | None = None
+    settings: RegistrySettings | None = None,
+    runner: Any | None = None,
+    inspect: bool | None = None,
 ) -> dict[str, Any]:
     """Registry status, from the simulated container record."""
-    return _real_status(_settings(settings), runner or default_registry().run)
+    return _real_status(
+        _settings(settings), runner or default_registry().run, inspect=inspect
+    )
 
 
 def start(

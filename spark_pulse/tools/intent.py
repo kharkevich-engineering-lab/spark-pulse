@@ -535,6 +535,15 @@ def _apply_schedulable(
             ),
             None,
         )
+        if not config.control_agent_enabled and (
+            (record is not None and tools.node_registry.is_inert_control(record))
+            or (record is None and _is_local(address))
+        ):
+            raise NativeRuntimeError(
+                f"'{address}' is this machine, which runs no agent of its own "
+                "(control-only), so no run is placed on it. Name a node that "
+                "does, or name none and the peers are used"
+            )
         if record is None and control is not None and _is_local(address):
             record = control  # an alias of this machine is the control node
         if record is not None and not record.schedulable:

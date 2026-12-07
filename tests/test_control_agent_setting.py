@@ -323,20 +323,18 @@ class TestControlOnlyThirdReview:
         )
         assert nodes_router._control_address() == "10.9.9.9"
         # A detected address the certificate does not cover gives way to the
-        # certificate's names, minus the docker bridge listed ahead of the LAN.
+        # certificate name on the peer's own subnet, never a guess.
         monkeypatch.setattr(
             nodes_router.tools.discovery, "detect_local_ip", lambda: "10.7.7.7"
         )
-        assert nodes_router._control_address() == "10.1.2.3"
-        monkeypatch.setattr(
-            nodes_router.tools.discovery, "detect_local_ip", lambda: None
-        )
-        assert nodes_router._control_address() == "10.1.2.3"
+        assert nodes_router._control_address("10.1.2.50") == "10.1.2.3"
+        assert nodes_router._control_address("10.5.5.5") == ""
+        assert nodes_router._control_address() == ""
         iface = SimpleNamespace(name="br-abc", ip="10.1.2.3")
         monkeypatch.setattr(
             nodes_router.tools.discovery, "detect_network_interfaces", lambda: [iface]
         )
-        assert nodes_router._control_address() == "10.9.9.9"
+        assert nodes_router._control_address("10.1.2.50") == ""
 
     def test_an_ipv6_address_is_never_handed_out(self, off, monkeypatch):
         from types import SimpleNamespace
@@ -693,3 +691,88 @@ class TestControlOnlySeventhReview:
             CliRunner().invoke(cli.main, ["install", "--control-only"])
         assert seen == ["someone"]
         assert install.call_args.kwargs["user"] == "someone"
+
+
+class TestControlOnlyEighthReview:
+    def test_naming_this_machine_is_refused_with_no_control_row(self, off, monkeypatch):
+        from spark_pulse.tools import intent
+        from spark_pulse.tools.runtime_errors import NativeRuntimeError
+
+        monkeypatch.setattr(intent, "_is_local", lambda a: a == "10.9.9.9")
+        with pytest.raises(NativeRuntimeError, match="runs no agent of its own"):
+            intent._apply_schedulable(["10.9.9.9"], {}, [])
+
+    def test_naming_this_machine_is_refused_with_a_stale_control_row(
+        self, off, monkeypatch
+    ):
+        from spark_pulse import tools
+        from spark_pulse.tools import intent
+        from spark_pulse.tools.runtime_errors import NativeRuntimeError
+
+        stale = real_registry.add_node(
+            name="old", address="10.0.0.1", is_control_plane=True
+        )
+        peers = list(mock_registry.list_nodes())
+        monkeypatch.setattr(tools.node_registry, "list_nodes", lambda: [stale, *peers])
+        with pytest.raises(NativeRuntimeError, match="control-only"):
+            intent._apply_schedulable(["10.0.0.1"], {}, [])
+
+    def test_a_peer_is_still_accepted(self, off):
+        from spark_pulse.tools import intent
+
+        peer = next(n for n in mock_registry.list_nodes() if n.schedulable)
+        assert intent._apply_schedulable([peer.address], {}, []) == [peer.address]
+
+    def test_a_failed_install_restores_the_previous_setting(
+        self, monkeypatch, tmp_path
+    ):
+        from unittest.mock import patch
+
+        from spark_pulse import service
+
+        settings = tmp_path / "settings.json"
+        monkeypatch.setattr(service, "_settings_path", lambda user: settings)
+        with patch.object(cli, "install_systemd", side_effect=PermissionError):
+            result = CliRunner().invoke(cli.main, ["install", "--control-only"])
+        assert result.exit_code == 1
+        assert not service.read_control_only(None), "restored to the previous value"
+        # And the other way round: --with-agent that fails keeps control-only.
+        service.persist_control_only(None, True)
+        with patch.object(cli, "install_systemd", side_effect=PermissionError):
+            CliRunner().invoke(cli.main, ["install", "--with-agent"])
+        assert service.read_control_only(None) is True
+
+    def test_a_symlinked_settings_file_has_its_target_replaced(
+        self, monkeypatch, tmp_path
+    ):
+        import json
+
+        from spark_pulse import service
+
+        target = tmp_path / "real.json"
+        target.write_text(json.dumps({"keep": 1}))
+        link = tmp_path / "settings.json"
+        link.symlink_to(target)
+        monkeypatch.setattr(service, "_settings_path", lambda user: link)
+        service.persist_control_only(None, True)
+        assert link.is_symlink(), "the link itself is kept"
+        assert json.loads(target.read_text())["control_plane"] == {"agent": "off"}
+        assert json.loads(target.read_text())["keep"] == 1
+
+    def test_the_status_asks_no_docker_unless_stop_needs_it(self, off, monkeypatch):
+        import importlib
+
+        real = importlib.import_module("spark_pulse.tools.registry")
+
+        calls = []
+
+        def inspect(settings, runner=None):
+            calls.append(1)
+            return None
+
+        monkeypatch.setattr(real, "_inspect_container", inspect)
+        status = real.status()
+        assert calls == [] and status["available"] is False
+        assert status["upstream"] == "" and status["proxy_ttl"] == ""
+        real.stop()
+        assert calls, "stop does inspect, to remove a leftover container"

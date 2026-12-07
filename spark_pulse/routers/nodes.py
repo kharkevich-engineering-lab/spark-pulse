@@ -375,7 +375,7 @@ async def install_node_agent(node_id: str, body: dict[str, Any] = Body(...)):
         request = onboarding.parse_request(body)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    control_host = request.control_host or _control_address()
+    control_host = request.control_host or _control_address(node.address)
     if not control_host:
         raise HTTPException(
             status_code=400,
@@ -443,22 +443,24 @@ def _peer_or_404(node_id: str) -> Any:
     return node
 
 
-def _control_address() -> str:
+def _control_address(peer: str = "") -> str:
     """The address peers dial.
 
     The control plane's own registry entry when it has an agent of its own.
     With none (control-only) there is no such row, or a stale one, so it is
     the address discovery reports for this machine's route to the LAN when the
-    listener certificate covers it, else a non-loopback, non-bridge IPv4 name
-    from the certificate. The choice and where it came from are logged.
+    listener certificate covers it, else a certificate name on the same /24 as
+    ``peer``, the node being installed. Nothing else is guessed: with no match
+    the answer is empty and the caller asks the operator. The choice and where
+    it came from are logged.
     """
-    address, source = _choose_control_address()
+    address, source = _choose_control_address(peer)
     if address:
         logger.info("control address for an install: %s (%s)", address, source)
     return address
 
 
-def _choose_control_address() -> tuple[str, str]:
+def _choose_control_address(peer: str = "") -> tuple[str, str]:
     if config.control_agent_enabled:
         control = tools.node_registry.self_node()
         address = str(getattr(control, "address", "") or "")
@@ -466,8 +468,8 @@ def _choose_control_address() -> tuple[str, str]:
             return address, "the control node's registry entry"
     # The address the route to the LAN uses is what a node can dial, and wins
     # when the listener certificate covers it (a node verifies the name it
-    # dialled). Otherwise the certificate's own non-bridge names: an address
-    # the certificate does not cover would fail the handshake.
+    # dialled). Otherwise a certificate name on the peer's own subnet; an
+    # address the certificate does not cover would fail the handshake.
     try:
         detected = str(tools.discovery.detect_local_ip() or "")
     except Exception:  # noqa: BLE001 — no address is a 400 for the caller
@@ -481,6 +483,10 @@ def _choose_control_address() -> tuple[str, str]:
     ]
     if detected and detected in names:
         return detected, "the address discovery reports, covered by the certificate"
+    try:
+        peer_net = ipaddress.ip_network(f"{peer}/24", strict=False) if peer else None
+    except ValueError:
+        peer_net = None
     for name in names:
         try:
             ip = ipaddress.ip_address(name)
@@ -488,15 +494,14 @@ def _choose_control_address() -> tuple[str, str]:
             continue
         if (
             ip.version == 4
+            and peer_net is not None
+            and ip in peer_net
             and not ip.is_loopback
             and not ip.is_link_local
             and str(ip) not in bridges
             and ip not in _DOCKER_BRIDGE_NET
         ):
-            return str(ip), "the listener certificate's advertised names"
-    if detected and not names:
-        # No certificate to check against (simulation, an agent-less start).
-        return detected, "the address discovery reports"
+            return str(ip), "a listener certificate name on the node's subnet"
     return "", "no address found"
 
 

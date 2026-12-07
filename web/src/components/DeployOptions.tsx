@@ -555,12 +555,13 @@ export default function DeployOptions({
   const seededFor = useRef<string | null>(null);
   const nodesSeededFor = useRef<string | null>(null);
   // The array the seed wrote, so an edit by the operator is told apart from it.
-  const nodesSeededValue = useRef<string[] | undefined>(undefined);
+  const nodesEdited = useRef(false);
   useEffect(() => {
     let next: DeployOptionsValue | null = null;
     if (seededFor.current !== recipe.id) {
       seededFor.current = recipe.id;
       nodesSeededFor.current = null;
+      nodesEdited.current = false;
       setTpText(String(declared.tensor_parallel));
       setPpText(String(declared.pipeline_parallel));
       setTpTouched(false);
@@ -579,7 +580,7 @@ export default function DeployOptions({
     const seededKey = nodesSeededFor.current;
     const sameRecipe = seededKey?.split("|")[0] === recipe.id;
     const flipped = sameRecipe && seededKey !== `${recipe.id}|${controlOnly}`;
-    const untouched = (next ?? value).nodes === undefined || nodesSeededValue.current === (next ?? value).nodes;
+    const untouched = !nodesEdited.current;
     if (nodes.length > 0 && (!sameRecipe || (flipped && untouched))) {
       nodesSeededFor.current = `${recipe.id}|${controlOnly}`;
       if (controlExcluded) {
@@ -627,7 +628,6 @@ export default function DeployOptions({
         next = { ...(next ?? value), nodes: chosen && chosen.length > 0 ? chosen : undefined, ...fits };
       }
     }
-    nodesSeededValue.current = next?.nodes ?? nodesSeededValue.current;
     if (next) onChange(next);
     // Deliberately only `recipe.id` and the registry: `value` and `onChange`
     // are read fresh from the render that changed it, and re-running on every
@@ -651,6 +651,8 @@ export default function DeployOptions({
   const fit = describeOccupancy(shape, worldSize, i18n);
 
   const toggleNode = (address: string) => {
+    // An emptied selection is an edit too: the operator chose it.
+    nodesEdited.current = true;
     const next = new Set(selectedAddresses);
     if (next.has(address)) next.delete(address);
     else next.add(address);

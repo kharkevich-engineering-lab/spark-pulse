@@ -1191,6 +1191,21 @@ describe("DeployOptions node selection", () => {
     expect(screen.getByLabelText(/spark-03/)).toBeChecked();
   });
 
+  it("treats an emptied selection as the operator's edit when the config lands late", async () => {
+    vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, PEER_NODE, PEER_NODE_2]);
+    const user = userEvent.setup();
+    const { rerender } = render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await user.click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    // Tick a peer and untick it again: nothing is selected, and that is a choice.
+    await user.click(screen.getByLabelText(/spark-02/));
+    await user.click(screen.getByLabelText(/spark-02/));
+    controlAgent = "off";
+    rerender(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    expect(screen.getByLabelText(/spark-02/)).not.toBeChecked();
+  });
+
   it("says so when no node takes runs", async () => {
     vi.mocked(fetchNodes).mockResolvedValue([{ ...CONTROL_NODE, schedulable: false }]);
     render(<ControlledDeployOptions recipe={V1_RECIPE} />);

@@ -161,6 +161,7 @@ def install(host, port, service_user, use_user, no_start, control_only, with_age
         )
         sys.exit(2)
     explicit = control_only or with_agent
+    previous = read_control_only(service_user)
     if not explicit and read_control_only(service_user):
         control_only = True
         click.echo("Keeping the control-only setting (control_plane.agent: off).")
@@ -173,14 +174,23 @@ def install(host, port, service_user, use_user, no_start, control_only, with_age
             click.echo(f"Error: {exc}", err=True)
             sys.exit(1)
     try:
-        install_systemd(
-            host=host,
-            port=port,
-            user=service_user,
-            start=not no_start,
-            scope=scope,
-            control_only=control_only,
-        )
+        try:
+            install_systemd(
+                host=host,
+                port=port,
+                user=service_user,
+                start=not no_start,
+                scope=scope,
+                control_only=control_only,
+            )
+        except Exception:
+            if explicit and previous != control_only:
+                # The install did not happen: put the setting back as it was.
+                try:
+                    persist_control_only(service_user, previous)
+                except SettingsFileError as exc:
+                    click.echo(f"Warning: {exc}", err=True)
+            raise
         click.echo(f"Installed systemd service '{SERVICE_NAME}'.")
         if no_start:
             click.echo(

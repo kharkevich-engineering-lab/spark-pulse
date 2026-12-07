@@ -149,6 +149,8 @@ def persist_control_only(user: str | None, on: bool) -> None:
     import tempfile
 
     path = _settings_path(user)
+    if path.is_symlink():
+        path = path.resolve()  # replace the target, never the link
     existing = None
     try:
         text = path.read_text()
