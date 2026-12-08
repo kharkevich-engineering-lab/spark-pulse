@@ -34,7 +34,7 @@ spark-pulse status
 
 ## The agent
 
-Every machine Spark Pulse acts on runs an agent — **including the machine the control plane itself is on**. This is not an optional extra for clusters: `service_for()` has no local branch, so with no agent enrolled here, nothing can be deployed at all.
+Every machine Spark Pulse acts on runs an agent — **including the machine the control plane itself is on**, unless you run the control plane [on its own](topologies.md), in which case every GPU node runs one and [joins](joining.md). `service_for()` has no local branch, so a node with no agent cannot be acted on at all.
 
 ```mermaid
 sequenceDiagram

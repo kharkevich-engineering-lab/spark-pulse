@@ -2,7 +2,7 @@
 
 Status: proposal, 2026-09-04. Supersedes phase 4 of `native-runtime-plan.md`.
 
-Later decision on leader election and the fence: [Control-plane topologies and HA](architecture/control-plane-ha.md).
+Later decision on leader election and the fence: [Control-plane topologies and HA](architecture/control-plane-ha.md); how to run each: [Topologies](guide/topologies.md).
 
 Research basis: four parallel studies of node enrollment, agent transport and
 identity, cluster state and failure semantics, and artifact distribution,
