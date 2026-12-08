@@ -158,10 +158,27 @@ struct Undo {
     before: Option<Vec<u8>>,
 }
 
-/// Run one step. `Ok(false)` is a step skipped for want of its unit.
-fn run_step(step: &Step, env: &Env, undo: &mut Vec<Undo>) -> Result<bool, String> {
+/// What is left of the change's budget, or why there is none.
+fn remaining(deadline: std::time::Instant) -> Result<Duration, String> {
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    if left.is_zero() {
+        Err("the change ran out of its time budget".to_string())
+    } else {
+        Ok(left)
+    }
+}
+
+/// Run one step, every command in it bounded by what is left before
+/// `deadline`, so a change never outlives the action's own timeout. `Ok(false)`
+/// is a step skipped for want of its unit.
+fn run_step(
+    step: &Step,
+    env: &Env,
+    undo: &mut Vec<Undo>,
+    deadline: std::time::Instant,
+) -> Result<bool, String> {
     if let Some(unit) = step.unit {
-        if unit_missing(env, unit, STEP_TIMEOUT)? {
+        if unit_missing(env, unit, remaining(deadline)?)? {
             return Ok(false);
         }
     }
@@ -172,25 +189,24 @@ fn run_step(step: &Step, env: &Env, undo: &mut Vec<Undo>) -> Result<bool, String
     match *program {
         "/usr/bin/systemctl" => {
             need_systemctl(env)?;
-            run_bounded(&env.systemctl, args, STEP_TIMEOUT)?;
+            run_bounded(&env.systemctl, args, remaining(deadline)?)?;
         }
         "/usr/sbin/sysctl" => {
             if !env.sysctl.exists() {
                 return Err(format!("{NO_SYSCTL}{}", env.sysctl.display()));
             }
-            run_bounded(&env.sysctl, args, STEP_TIMEOUT)?;
+            run_bounded(&env.sysctl, args, remaining(deadline)?)?;
         }
         "/usr/bin/tee" => {
             let [target] = args else {
                 return Err("a tee step names one file".to_string());
             };
             let path = sysctl_file(env, target)?;
-            undo.push(Undo {
-                before: std::fs::read(&path).ok(),
-                path: path.clone(),
-            });
+            let before = std::fs::read(&path).ok();
             std::fs::write(&path, step.stdin.unwrap_or(""))
                 .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            // Only a write that happened is something to put back.
+            undo.push(Undo { path, before });
         }
         "/usr/bin/rm" => {
             let [flag, target] = args else {
@@ -200,12 +216,9 @@ fn run_step(step: &Step, env: &Env, undo: &mut Vec<Undo>) -> Result<bool, String
                 return Err("an rm step is `rm -f <file>`".to_string());
             }
             let path = sysctl_file(env, target)?;
-            undo.push(Undo {
-                before: std::fs::read(&path).ok(),
-                path: path.clone(),
-            });
+            let before = std::fs::read(&path).ok();
             match std::fs::remove_file(&path) {
-                Ok(()) => {}
+                Ok(()) => undo.push(Undo { path, before }),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(format!("cannot remove {}: {e}", path.display())),
             }
@@ -267,11 +280,11 @@ fn change(tuning: &TuningSpec, direction: &str, env: &Env) -> Result<proto::Tuni
         tuning.restore
     };
     let limit = budget(steps.len());
-    let started = std::time::Instant::now();
+    let deadline = std::time::Instant::now() + limit;
     let (mut ran, mut skipped) = (Vec::<String>::new(), 0u32);
     let mut undo = Vec::new();
     for step in steps {
-        if started.elapsed() >= limit {
+        if std::time::Instant::now() >= deadline {
             let undone = roll_back(std::mem::take(&mut undo));
             return Err(stopped(
                 &ran,
@@ -280,7 +293,7 @@ fn change(tuning: &TuningSpec, direction: &str, env: &Env) -> Result<proto::Tuni
                 &undone,
             ));
         }
-        match run_step(step, env, &mut undo) {
+        match run_step(step, env, &mut undo, deadline) {
             Ok(true) => ran.push(shown(step)),
             Ok(false) => skipped += 1,
             Err(why) => {
@@ -727,6 +740,44 @@ mod tests {
         let err = run_bounded(&script, &[], Duration::from_millis(200)).unwrap_err();
         assert!(err.contains("did not finish"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_step_near_the_deadline_gets_only_the_time_left_and_stops_before_the_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = env_in(dir.path());
+        env.systemctl = recorder(
+            dir.path(),
+            "systemctl",
+            "case \"$1\" in show) echo loaded;; *) sleep 5;; esac",
+        );
+        let step = tuning_named("bluetooth").unwrap().apply[0];
+        let started = std::time::Instant::now();
+        let deadline = started + Duration::from_millis(400);
+        let err = run_step(&step, &env, &mut Vec::new(), deadline).unwrap_err();
+        assert!(err.contains("did not finish"), "{err}");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        // Past the deadline nothing starts at all.
+        let past = std::time::Instant::now() - Duration::from_secs(1);
+        assert!(run_step(&step, &env, &mut Vec::new(), past)
+            .unwrap_err()
+            .contains("budget"));
+        assert!(BUDGET_CAP < SetTuning::TIMEOUT);
+    }
+
+    #[test]
+    fn a_tee_that_could_not_write_is_an_ordinary_failure_with_nothing_to_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = env_in(dir.path());
+        env.sysctl_dir = dir.path().join("missing-dir");
+        let err = SetTuning::run(&set("watermark_boost", "apply"), &env).unwrap_err();
+        assert_eq!(err.kind, FailureKind::Failed as i32);
+        assert!(!err.detail.starts_with("partial: "), "{err:?}");
+        assert_eq!(log(dir.path(), "sysctl"), "");
     }
 
     #[test]

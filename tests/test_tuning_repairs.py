@@ -434,3 +434,32 @@ async def test_the_plan_says_a_helper_clean_up_can_fall_back_to_a_login(
     assert plan["tuning-desktop"]["disruptive"] is True
     assert plan["tuning-bluetooth"]["fallback"] == "ssh"
     assert plan["tuning-bluetooth"]["fallback_needs_password"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_first_step_that_changed_nothing_still_falls_back_to_ssh(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    """The helper's tee could not write: nothing ran, so the detail is not
+    ``partial:`` and the login does the whole change."""
+    node, node_id = await enrolled(
+        agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+    )
+    failing_helper(
+        monkeypatch,
+        "FAILED",
+        "tee /etc/sysctl.d/90-watermark-boost.conf: cannot write: denied",
+    )
+    treated = await treat(
+        agent_server,
+        node_id,
+        access=access(),
+        connector=agent_fleet,
+        sudo_password_prompt=password_prompt(PASSWORD),
+        tunings=ALL,
+        apply=["watermark_boost"],
+        auth_enabled=True,
+    )
+    repair = next(r for r in treated.repairs if r.check == "tuning-watermark-boost")
+    assert repair.applied and repair.via != "helper", repair.detail
+    assert treated.get("tuning-watermark-boost").tuning["applied"] is True
