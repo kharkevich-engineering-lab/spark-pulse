@@ -31,11 +31,16 @@ PUBLIC_PATHS = frozenset({"/agent/bin", "/agent/bundle"})
 #: memory, served to anybody who can reach this port, so it is rationed.
 BUNDLE_LIMIT = 6
 BUNDLE_WINDOW_SECONDS = 60.0
+#: The binary is the join command's first fetch and is retried by its curl; it
+#: has a budget of its own so a join that fetches both is never short of one.
+BINARY_LIMIT = 30
 _recent: dict[str, list[float]] = {}
 _recent_lock = threading.Lock()
 
 
-def _wait_for(client: str, *, now: float | None = None) -> float:
+def _wait_for(
+    client: str, *, now: float | None = None, limit: int | None = None
+) -> float:
     """0 when ``client`` may fetch a bundle now, else seconds until it may.
     Only a served bundle counts (:func:`_served`): a bad platform or a missing
     binary costs the caller nothing."""
@@ -45,7 +50,7 @@ def _wait_for(client: str, *, now: float | None = None) -> float:
             _recent.pop(key, None)
         stamps = [t for t in _recent.get(client, []) if t > now - BUNDLE_WINDOW_SECONDS]
         _recent[client] = stamps
-        if len(stamps) >= BUNDLE_LIMIT:
+        if len(stamps) >= (BUNDLE_LIMIT if limit is None else limit):
             return stamps[0] + BUNDLE_WINDOW_SECONDS - now
         return 0.0
 
@@ -102,10 +107,10 @@ def agent_binary_for(
 ):
     """The packaged agent binary for one target, with its SHA-256 in a header.
 
-    What the join command fetches and runs. Rationed with the bundle: both are
-    a few megabytes served to anybody who can reach this port."""
-    client = request.client.host if request.client else "unknown"
-    wait = _wait_for(client)
+    What the join command fetches and runs. Rationed apart from the bundle, with a
+    larger budget: it is served to anybody who can reach this port."""
+    client = "bin:" + (request.client.host if request.client else "unknown")
+    wait = _wait_for(client, limit=BINARY_LIMIT)
     if wait:
         raise HTTPException(
             status_code=429,

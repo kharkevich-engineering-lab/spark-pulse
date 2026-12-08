@@ -20,6 +20,7 @@ import functools
 import hashlib
 import ipaddress
 import logging
+import re
 import shlex
 import time
 from pathlib import Path
@@ -396,6 +397,8 @@ def join_command(
     parsed = urlsplit(base)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ValueError(f"not a usable control plane URL: {web_url!r}")
+    if not re.fullmatch(r"[A-Za-z0-9._:/\[\]-]+", base):
+        raise ValueError(f"not a usable control plane URL: {web_url!r}")
     arms = " ".join(
         f"{'|'.join(_MACHINES_OF[target])}) T={target} H={binaries[target]};;"
         for target in sorted(binaries)
@@ -403,14 +406,15 @@ def join_command(
     )
     pick = (
         f'case "$(uname -m)" in {arms} '
-        '*) echo "no agent is shipped for $(uname -m)" >&2; exit 1;; esac'
+        '*) echo "no agent is shipped for $(uname -m)" >&2; false;; esac'
     )
     hashes = ",".join(
         f"{target}={digest}" for target, digest in sorted(bundles.items())
     )
     parts = [
         pick,
-        f'curl -fsSL "{base}/agent/bin?platform=$T" -o spark-pulse-agent',
+        f'curl -fsSL --retry 5 --retry-all-errors "{base}/agent/bin?platform=$T"'
+        " -o spark-pulse-agent",
         'echo "$H  spark-pulse-agent" | sha256sum -c -',
         "chmod +x spark-pulse-agent",
         (

@@ -90,6 +90,7 @@ from spark_pulse.agent.doctor_checks import (
     helper_cannot_install,
     unknown_helper_findings,
 )
+from spark_pulse.agent.doctor_checks.node import expected_sudoers_commands
 from spark_pulse.agent.hub import Liveness
 from spark_pulse.agent.local import CONTROL_NODE_NAME
 from spark_pulse.agent.operations import NodeOperations
@@ -256,6 +257,9 @@ async def diagnose(
     as ``unknown`` rather than guessed. That is the shape of the control node's
     own case too — it needs no SSH at all.
     """
+    # The first reading of the agent's own drop-in texts runs the binary: not on
+    # the event loop.
+    await asyncio.to_thread(expected_sudoers_commands)
     report, _ = await _diagnose(
         server,
         node_id,

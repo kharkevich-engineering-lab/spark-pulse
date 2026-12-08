@@ -1139,3 +1139,42 @@ async def test_a_failed_prepare_releases_the_listener(client, running, monkeypat
     assert response.status_code == 503
     assert running.server.ledger.live_tokens() == 0
     assert not running.server.enrollment_open
+
+
+def _command(web_url="http://10.0.0.1:8100"):
+    return join.join_command(
+        web_url=web_url,
+        token="tok",
+        control="10.0.0.1:8110",
+        enroll_targets="10.0.0.1:8111",
+        ca_pin="cGlu",
+        bundles={"aarch64-unknown-linux-musl": "ab" * 32},
+        binaries={"aarch64-unknown-linux-musl": "cd" * 32},
+    )
+
+
+def test_the_pasted_command_never_exits_the_operators_shell():
+    command = _command()
+    assert "exit" not in command
+    assert "false;; esac" in command  # the chain stops, the shell stays
+    assert "--retry 5 --retry-all-errors" in command
+
+
+def test_a_control_plane_url_with_shell_characters_is_refused():
+    for bad in ("http://h:1/$(x)", "http://h:1/;rm", "http://h:1/a b", "http://h`x`"):
+        with pytest.raises(ValueError):
+            _command(bad)
+
+
+async def test_the_binary_has_its_own_rate_budget(client, monkeypatch, tmp_path):
+    from spark_pulse.agent import bundle as agent_bundle
+    from spark_pulse.routers import agent_public
+
+    agent_public._recent.clear()
+    monkeypatch.setattr(agent_public, "BUNDLE_LIMIT", 1)
+    binary = tmp_path / "a"
+    binary.write_bytes(b"x")
+    monkeypatch.setattr(agent_bundle, "agent_binary", lambda target="": binary)
+    target = sorted(agent_bundle.TARGETS.values())[0]
+    for _ in range(3):
+        assert (await client.get(f"/agent/bin?platform={target}")).status_code == 200

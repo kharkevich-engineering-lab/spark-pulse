@@ -141,30 +141,21 @@ impl Account {
     /// The invoking user: the home directory is the account's, never `$HOME`,
     /// because a unit written for another home would run as nobody.
     pub fn current() -> Result<Self> {
-        // SAFETY: getuid never fails; the passwd entries are copied out at once.
-        let uid = unsafe { libc::getuid() };
-        let (user, home) = unsafe {
-            let entry = libc::getpwuid(uid);
-            if entry.is_null() {
-                bail!("no passwd entry for uid {uid}");
-            }
-            (
-                std::ffi::CStr::from_ptr((*entry).pw_name)
-                    .to_string_lossy()
-                    .into_owned(),
-                std::ffi::CStr::from_ptr((*entry).pw_dir)
-                    .to_string_lossy()
-                    .into_owned(),
-            )
+        // SAFETY: getuid/getgid never fail.
+        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+        let (user, home) = match passwd_entry(uid) {
+            Some(found) => found,
+            // A static musl binary has no NSS: an account that lives in LDAP or
+            // sssd is invisible to getpwuid, and `getent` is the tool that asks.
+            None => getent("passwd", uid)
+                .and_then(|line| parse_passwd_line(&line))
+                .ok_or_else(|| anyhow!("no passwd entry for uid {uid}"))?,
         };
-        let group = unsafe {
-            let entry = libc::getgrgid(libc::getgid());
-            if entry.is_null() {
-                bail!("no group entry for gid {}", libc::getgid());
-            }
-            std::ffi::CStr::from_ptr((*entry).gr_name)
-                .to_string_lossy()
-                .into_owned()
+        let group = match group_entry(gid) {
+            Some(name) => name,
+            None => getent("group", gid)
+                .and_then(|line| parse_group_line(&line))
+                .ok_or_else(|| anyhow!("no group entry for gid {gid}"))?,
         };
         Ok(Self {
             user,
@@ -172,6 +163,76 @@ impl Account {
             uid,
             home,
         })
+    }
+}
+
+fn passwd_entry(uid: u32) -> Option<(String, String)> {
+    // SAFETY: the entry is copied out before anything else can overwrite it.
+    unsafe {
+        let entry = libc::getpwuid(uid);
+        if entry.is_null() {
+            return None;
+        }
+        Some((
+            std::ffi::CStr::from_ptr((*entry).pw_name)
+                .to_string_lossy()
+                .into_owned(),
+            std::ffi::CStr::from_ptr((*entry).pw_dir)
+                .to_string_lossy()
+                .into_owned(),
+        ))
+    }
+}
+
+fn group_entry(gid: u32) -> Option<String> {
+    // SAFETY: as above.
+    unsafe {
+        let entry = libc::getgrgid(gid);
+        if entry.is_null() {
+            return None;
+        }
+        Some(
+            std::ffi::CStr::from_ptr((*entry).gr_name)
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+}
+
+/// `getent <database> <id>`, run directly (no shell); its first line.
+fn getent(database: &str, id: u32) -> Option<String> {
+    let output = Command::new("getent")
+        .arg(database)
+        .arg(id.to_string())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .next()
+        .map(str::to_string)
+}
+
+/// `name:x:uid:gid:gecos:home:shell` to `(name, home)`.
+pub fn parse_passwd_line(line: &str) -> Option<(String, String)> {
+    let fields: Vec<&str> = line.trim().split(':').collect();
+    match fields.as_slice() {
+        [name, _, _, _, _, home, ..] if !name.is_empty() && !home.is_empty() => {
+            Some((name.to_string(), home.to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// `name:x:gid:members` to `name`.
+pub fn parse_group_line(line: &str) -> Option<String> {
+    let fields: Vec<&str> = line.trim().split(':').collect();
+    match fields.as_slice() {
+        [name, _, _, ..] if !name.is_empty() => Some(name.to_string()),
+        _ => None,
     }
 }
 
@@ -280,17 +341,23 @@ impl Doer<'_> {
         self.steps.last_mut().expect("just pushed")
     }
 
-    fn mkdir(&mut self, path: &Path, mode: u32) -> Result<()> {
+    /// Create `path` with `mode`. An existing directory keeps its mode (never
+    /// loosen `~/.config/systemd/user`) unless `exact` says this one must be
+    /// `mode` (the release and the identity directory, which this installer owns).
+    fn mkdir(&mut self, path: &Path, mode: u32, exact: bool) -> Result<()> {
         self.record("mkdir", &path.display().to_string()).mode = Some(format!("{mode:04o}"));
         if self.dry_run {
             return Ok(());
         }
+        let existed = path.is_dir();
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(mode)
             .create(path)
             .with_context(|| format!("creating {}", path.display()))?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+        if exact || !existed {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+        }
         Ok(())
     }
 
@@ -649,6 +716,37 @@ pub async fn check_standing(control: &str, directory: &Path) -> Result<(String, 
 
 // ── Install ─────────────────────────────────────────────────────────────────
 
+/// A boxed future, so the control plane can be replaced in a test.
+pub type Fut<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<T>> + 'a>>;
+
+/// What the installer asks of the control plane: where the held identity
+/// stands, and to enrol. The real one speaks gRPC; a test says what it likes.
+pub trait Control {
+    fn standing<'a>(&'a self, control: &'a str, directory: &'a Path) -> Fut<'a, (String, String)>;
+    fn enrol<'a>(
+        &'a self,
+        args: &'a InstallArgs,
+        token: &'a str,
+        directory: &'a Path,
+    ) -> Fut<'a, String>;
+}
+
+pub struct RealControl;
+
+impl Control for RealControl {
+    fn standing<'a>(&'a self, control: &'a str, directory: &'a Path) -> Fut<'a, (String, String)> {
+        Box::pin(check_standing(control, directory))
+    }
+    fn enrol<'a>(
+        &'a self,
+        args: &'a InstallArgs,
+        token: &'a str,
+        directory: &'a Path,
+    ) -> Fut<'a, String> {
+        Box::pin(enrol(args, token, directory))
+    }
+}
+
 /// What `install` was handed, resolved: the pieces a test can build directly.
 pub struct Install<'a> {
     pub args: &'a InstallArgs,
@@ -657,6 +755,7 @@ pub struct Install<'a> {
     /// The agent binary to lay out when there is no bundle (no `--join`).
     pub own_binary: PathBuf,
     pub token: Option<String>,
+    pub control: &'a dyn Control,
 }
 
 /// Run the install and return its report. Never prints the report itself.
@@ -786,6 +885,7 @@ async fn install_steps(
             &control,
             token.as_deref().unwrap_or(""),
             &identity_dir,
+            request.control,
         )
         .await?;
     }
@@ -804,8 +904,8 @@ async fn install_steps(
         )
     };
     let release_dir = root.join(&release);
-    doer.mkdir(&release_dir, 0o755)?;
-    doer.mkdir(&PathBuf::from(layout.unit_dir()), 0o755)?;
+    doer.mkdir(&release_dir, 0o755, true)?;
+    doer.mkdir(&PathBuf::from(layout.unit_dir()), 0o755, false)?;
     match &bundle {
         Some(data) => {
             doer.record("extract", &release_dir.display().to_string());
@@ -813,7 +913,7 @@ async fn install_steps(
         }
         None if !args.dry_run => {
             let bin = release_dir.join("bin");
-            doer.mkdir(&bin, 0o755)?;
+            doer.mkdir(&bin, 0o755, true)?;
             let own = std::fs::read(&request.own_binary)?;
             doer.write(&bin.join("spark-pulse-agent"), &own, 0o755)?;
         }
@@ -949,6 +1049,7 @@ async fn settle_identity(
     control: &str,
     token: &str,
     directory: &Path,
+    ctl: &dyn Control,
 ) -> Result<Option<String>> {
     if args.dry_run {
         doer.record(
@@ -970,7 +1071,7 @@ async fn settle_identity(
                     directory.display()
                 );
             }
-            let (standing, reason) = check_standing(control, directory).await?;
+            let (standing, reason) = ctl.standing(control, directory).await?;
             match standing.as_str() {
                 "accepted" | "awaiting" => {
                     doer.say(&format!(
@@ -999,10 +1100,10 @@ async fn settle_identity(
             }
         }
     }
-    doer.mkdir(directory, 0o700)?;
+    doer.mkdir(directory, 0o700, true)?;
     doer.say(&format!("enrolling with {}", args.enroll_target));
     doer.record("enrol", &args.enroll_target);
-    let enrolled = enrol(args, token, directory).await;
+    let enrolled = ctl.enrol(args, token, directory).await;
     match enrolled {
         Ok(id) => Ok(Some(id)),
         Err(error) => {
@@ -1346,6 +1447,7 @@ pub async fn run_install(args: InstallArgs) -> i32 {
         runner: &runner,
         own_binary,
         token,
+        control: &RealControl,
     })
     .await;
     if json {
@@ -1440,6 +1542,96 @@ mod tests {
         }
     }
 
+    /// A control plane no test of the file layout may reach.
+    struct NoControl;
+    impl Control for NoControl {
+        fn standing<'a>(&'a self, _: &'a str, _: &'a Path) -> Fut<'a, (String, String)> {
+            Box::pin(async { bail!("no control plane in this test") })
+        }
+        fn enrol<'a>(&'a self, _: &'a InstallArgs, _: &'a str, _: &'a Path) -> Fut<'a, String> {
+            Box::pin(async { bail!("no control plane in this test") })
+        }
+    }
+
+    /// Says what the standing is and whether enrolment succeeds.
+    struct Says {
+        standing: &'static str,
+        enrols: bool,
+        enrolled: Mutex<u32>,
+    }
+    impl Says {
+        fn new(standing: &'static str, enrols: bool) -> Self {
+            Self {
+                standing,
+                enrols,
+                enrolled: Mutex::new(0),
+            }
+        }
+    }
+    impl Control for Says {
+        fn standing<'a>(&'a self, _: &'a str, _: &'a Path) -> Fut<'a, (String, String)> {
+            let word = self.standing.to_string();
+            Box::pin(async move { Ok((word, "why".to_string())) })
+        }
+        fn enrol<'a>(&'a self, _: &'a InstallArgs, _: &'a str, _: &'a Path) -> Fut<'a, String> {
+            *self.enrolled.lock().unwrap() += 1;
+            let ok = self.enrols;
+            Box::pin(async move {
+                if ok {
+                    Ok("new-node".to_string())
+                } else {
+                    bail!("the control plane refused the token")
+                }
+            })
+        }
+    }
+
+    /// An identity directory as an earlier run left it.
+    fn held_identity(directory: &Path, node_id: &str, pin: &str) {
+        std::fs::create_dir_all(directory).unwrap();
+        let meta = identity::IdentityMeta {
+            node_id: node_id.into(),
+            trust_bundle_pin: pin.into(),
+            ..Default::default()
+        };
+        std::fs::write(
+            directory.join("identity.json"),
+            serde_json::to_vec(&meta).unwrap(),
+        )
+        .unwrap();
+        for name in ["node.crt", "node.key", "ca.pem"] {
+            std::fs::write(directory.join(name), b"x").unwrap();
+        }
+    }
+
+    /// Answers each connection with the next canned response.
+    fn serve(responses: Vec<Vec<u8>>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::Write;
+            for body in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut buffer = [0u8; 2048];
+                let _ = std::io::Read::read(&mut stream, &mut buffer);
+                let _ = stream.write_all(&body);
+            }
+        });
+        url
+    }
+
+    fn http(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
+        let mut out = format!(
+            "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
     fn args(extra: &[&str]) -> InstallArgs {
         use clap::Parser;
         #[derive(Parser)]
@@ -1474,6 +1666,7 @@ mod tests {
             runner,
             own_binary: binary,
             token: token.map(String::from),
+            control: &NoControl,
         })
         .await
     }
@@ -1639,22 +1832,28 @@ mod tests {
 
     #[test]
     fn a_bundle_cannot_write_outside_where_it_is_unpacked() {
-        let mut data = Vec::new();
-        {
-            let gz = flate2::write::GzEncoder::new(&mut data, flate2::Compression::fast());
-            let mut builder = tar::Builder::new(gz);
-            let mut header = tar::Header::new_gnu();
-            header.set_size(2);
-            header.set_mode(0o644);
-            header.set_cksum();
-            builder
-                .append_data(&mut header, "bin/ok", &b"ok"[..])
-                .unwrap();
-            builder.into_inner().unwrap().finish().unwrap();
-        }
+        let build = |name: &[u8]| {
+            let mut data = Vec::new();
+            {
+                let gz = flate2::write::GzEncoder::new(&mut data, flate2::Compression::fast());
+                let mut builder = tar::Builder::new(gz);
+                let mut header = tar::Header::new_gnu();
+                header.set_size(2);
+                header.set_mode(0o644);
+                header.as_gnu_mut().unwrap().name[..name.len()].copy_from_slice(name);
+                header.set_cksum();
+                builder.append(&header, &b"ok"[..]).unwrap();
+                builder.into_inner().unwrap().finish().unwrap();
+            }
+            data
+        };
         let dir = tempfile::tempdir().unwrap();
-        extract_bundle(&data, dir.path()).unwrap();
-        assert!(dir.path().join("bin/ok").is_file());
+        let inner = dir.path().join("inner");
+        let error = extract_bundle(&build(b"../escape"), &inner).unwrap_err();
+        assert!(error.to_string().contains("path traversal"), "{error}");
+        assert!(!dir.path().join("escape").exists(), "nothing outside");
+        extract_bundle(&build(b"bin/ok"), &inner).unwrap();
+        assert!(inner.join("bin/ok").is_file());
     }
 
     #[test]
@@ -1679,5 +1878,196 @@ mod tests {
             doer.privileged(&["visudo", "-c"]),
             argv(&["sudo", "-n", "visudo", "-c"])
         );
+    }
+
+    #[tokio::test]
+    async fn a_busy_control_plane_is_waited_for_then_the_bundle_arrives() {
+        let url = serve(vec![
+            http("429 Too Many Requests", "Retry-After: 0\r\n", b""),
+            http("200 OK", "", b"the-bundle"),
+        ]);
+        assert_eq!(fetch_bundle(&url, "t").await.unwrap(), b"the-bundle");
+    }
+
+    #[tokio::test]
+    async fn a_control_plane_that_keeps_rationing_is_given_up_on() {
+        let busy = || http("429 Too Many Requests", "Retry-After: 0\r\n", b"");
+        let url = serve(vec![busy(), busy(), busy(), busy()]);
+        let error = fetch_bundle(&url, "t").await.unwrap_err();
+        assert!(error.to_string().contains("rationing"), "{error}");
+        let url = serve(vec![http("404 Not Found", "", b"")]);
+        assert!(fetch_bundle(&url, "t")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("404"));
+    }
+
+    #[tokio::test]
+    async fn a_bundle_that_does_not_match_the_commands_hash_is_never_unpacked() {
+        let home = tempfile::tempdir().unwrap();
+        let url = serve(vec![http("200 OK", "", b"not the bundle you pinned")]);
+        let target = target_for_arch(std::env::consts::ARCH).expect("a supported test host");
+        let pinned = format!("{target}={}", "a".repeat(64));
+        let mut a = args(&[
+            "--control",
+            "127.0.0.1:1",
+            "--enroll-target",
+            "127.0.0.1:2",
+            "--pin",
+            "cGlu",
+            "--join",
+            &url,
+            "--bundle-sha256",
+            &pinned,
+        ]);
+        quiet(&mut a);
+        let fake = Fake::new(&[]);
+        let report = run(&a, home.path(), &fake, Some("sp-join-v1.cGlu.s")).await;
+        assert!(!report.ok);
+        assert!(report.error.unwrap().contains("does not match the hash"));
+        assert!(fake.calls().is_empty());
+        assert!(!home.path().join(".local").exists(), "nothing was unpacked");
+    }
+
+    fn settle_args(pin: &str) -> InstallArgs {
+        let mut a = args(&[
+            "--control",
+            "c:1",
+            "--enroll-target",
+            "c:2",
+            "--pin",
+            pin,
+            "--join",
+            "http://c:3",
+        ]);
+        quiet(&mut a);
+        a
+    }
+
+    async fn settle(
+        ctl: &Says,
+        directory: &Path,
+        pin: &str,
+    ) -> (Result<Option<String>>, Vec<String>) {
+        let a = settle_args(pin);
+        let fake = Fake::new(&[]);
+        let mut doer = Doer {
+            dry_run: false,
+            json: true,
+            runner: &fake,
+            root: false,
+            steps: vec![],
+        };
+        let result = settle_identity(&mut doer, &a, "c:1", "tok", directory, ctl).await;
+        (
+            result,
+            doer.steps.iter().map(|s| s.action.clone()).collect(),
+        )
+    }
+
+    #[tokio::test]
+    async fn an_accepted_identity_is_kept_and_the_token_is_not_spent() {
+        let dir = tempfile::tempdir().unwrap();
+        let identity_dir = dir.path().join("id");
+        held_identity(&identity_dir, "old-node", "PIN");
+        let ctl = Says::new("accepted", true);
+        let (result, _) = settle(&ctl, &identity_dir, "PIN").await;
+        assert_eq!(result.unwrap().as_deref(), Some("old-node"));
+        assert_eq!(*ctl.enrolled.lock().unwrap(), 0);
+        assert!(identity_dir.join("identity.json").is_file());
+    }
+
+    #[tokio::test]
+    async fn a_denied_identity_is_moved_aside_and_the_node_enrols_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let identity_dir = dir.path().join("id");
+        held_identity(&identity_dir, "old-node", "PIN");
+        let ctl = Says::new("denied", true);
+        let (result, _) = settle(&ctl, &identity_dir, "PIN").await;
+        assert_eq!(result.unwrap().as_deref(), Some("new-node"));
+        assert_eq!(*ctl.enrolled.lock().unwrap(), 1);
+        let moved: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".bak"))
+            .collect();
+        assert_eq!(moved.len(), 1, "the old identity is kept as a .bak");
+    }
+
+    #[tokio::test]
+    async fn a_refused_enrolment_puts_the_old_identity_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let identity_dir = dir.path().join("id");
+        held_identity(&identity_dir, "old-node", "PIN");
+        let ctl = Says::new("expired", false);
+        let (result, _) = settle(&ctl, &identity_dir, "PIN").await;
+        assert!(result.unwrap_err().to_string().contains("could not enrol"));
+        let restored = identity::AgentIdentity::load(&identity_dir)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.meta.node_id, "old-node");
+    }
+
+    #[tokio::test]
+    async fn another_control_planes_identity_and_an_unaskable_one_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let identity_dir = dir.path().join("id");
+        held_identity(&identity_dir, "old-node", "OTHER");
+        let (result, _) = settle(&Says::new("accepted", true), &identity_dir, "PIN").await;
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("another control plane"));
+        let (result, _) = settle(&Says::new("unreachable", true), &identity_dir, "OTHER").await;
+        assert!(result.unwrap_err().to_string().contains("could not ask"));
+        assert!(
+            identity_dir.join("identity.json").is_file(),
+            "left as it was"
+        );
+    }
+
+    #[test]
+    fn an_existing_directory_is_not_loosened() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("systemd-user");
+        std::fs::create_dir(&existing).unwrap();
+        std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let fake = Fake::new(&[]);
+        let mut doer = Doer {
+            dry_run: false,
+            json: true,
+            runner: &fake,
+            root: false,
+            steps: vec![],
+        };
+        doer.mkdir(&existing, 0o755, false).unwrap();
+        assert_eq!(
+            std::fs::metadata(&existing).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let made = dir.path().join("new");
+        doer.mkdir(&made, 0o755, false).unwrap();
+        assert_eq!(
+            std::fs::metadata(&made).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        doer.mkdir(&existing, 0o755, true).unwrap();
+        assert_eq!(
+            std::fs::metadata(&existing).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
+
+    #[test]
+    fn getent_lines_become_an_account() {
+        assert_eq!(
+            parse_passwd_line("spark:x:1000:1000:Spark,,,:/home/spark:/bin/bash\n"),
+            Some(("spark".into(), "/home/spark".into()))
+        );
+        assert_eq!(parse_passwd_line("broken:x:1"), None);
+        assert_eq!(parse_passwd_line(":x:1:1::/h:/bin/sh"), None);
+        assert_eq!(parse_group_line("spark:x:1000:a,b"), Some("spark".into()));
+        assert_eq!(parse_group_line("spark"), None);
     }
 }

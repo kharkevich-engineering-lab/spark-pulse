@@ -171,7 +171,7 @@ def test_the_shipped_binary_is_what_the_doctor_compares_against(agent):
     """The doctor reads the drop-ins' commands off the agent's own rendering."""
     from spark_pulse.agent.doctor_checks import node
 
-    node.expected_sudoers_commands.cache_clear()
+    node._AGENT_RENDERED = None
     expected = node.expected_sudoers_commands()
     assert set(expected) == {"nmcli", "memory", "tuning"}
     assert "/usr/bin/tee /proc/sys/vm/drop_caches" in expected["memory"]

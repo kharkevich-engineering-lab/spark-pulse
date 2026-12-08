@@ -8,7 +8,6 @@ so the unit and linger checks ask both and read the one that is active.
 
 from __future__ import annotations
 
-import functools
 import re
 from types import SimpleNamespace
 from typing import Sequence
@@ -242,7 +241,9 @@ _SUDO_BLOCKED = ("no new privileges", "must be owned by uid 0")
 SUDO_LIST_COMMAND = "sudo -n -l"
 
 
-@functools.lru_cache(maxsize=1)
+_AGENT_RENDERED: dict[str, tuple[str, ...]] | None = None
+
+
 def expected_sudoers_commands() -> dict[str, tuple[str, ...]]:
     """The literal commands each agent drop-in grants, by drop-in name, as the
     shipped agent renders them (``spark-pulse-agent render sudoers``, #359). Read
@@ -250,17 +251,26 @@ def expected_sudoers_commands() -> dict[str, tuple[str, ...]]:
     agent's renderer is checked. A machine with no agent it can run falls back
     to the SSH install's renderer, which the SSH install still writes through
     (until #360), so the two cannot disagree."""
+    global _AGENT_RENDERED
+    if _AGENT_RENDERED is not None:
+        return _AGENT_RENDERED
     expected: dict[str, tuple[str, ...]] = {}
+    from_agent = True
     for dropin in SUDOERS_DROPINS:
         commands: list[str] = []
         text = agent_render.sudoers(dropin.name, "agent")
         if text is None:
+            from_agent = False
             text = dropin.render("agent")
         for line in text.splitlines():
             if "NOPASSWD:" in line and not line.lstrip().startswith("#"):
                 spec = line.split("NOPASSWD:", 1)[1]
                 commands += [c.strip() for c in spec.split(", ") if c.strip()]
         expected[dropin.name] = tuple(commands)
+    # Only what the agent itself rendered is kept: the fallback is asked again,
+    # so a binary built later is picked up.
+    if from_agent:
+        _AGENT_RENDERED = expected
     return expected
 
 
