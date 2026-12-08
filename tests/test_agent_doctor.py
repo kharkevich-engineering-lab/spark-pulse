@@ -307,7 +307,7 @@ async def test_a_docker_daemon_that_is_down_needs_a_human_on_that_machine(
         agent_server, report.node_id, access=access(), connector=agent_fleet
     )
     socket = found.get("docker-socket")
-    assert socket.status == "broken"
+    assert socket.status == "broken", socket.detail
     assert socket.verdict == NEEDS_HUMAN
     assert "not answering" in socket.detail
     # The daemon's own last word, from `journalctl -u docker`, not just "it

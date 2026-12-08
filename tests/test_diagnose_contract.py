@@ -151,3 +151,38 @@ async def test_the_cache_repair_names_the_agents_user_when_the_login_cannot_act_
     assert not repair.applied
     assert "needs-a-human-on-that-machine" in repair.detail
     assert "spark" in repair.detail and "alice" in repair.detail
+
+
+def test_the_agent_confines_what_it_reads_to_the_home_the_same_way_in_both_languages():
+    for good in ("~/.cache/vllm", "~/a/b.c"):
+        assert diagnosis.confined(good)
+    for bad in ("/etc", "~", "~/", "~/../x", "~/a/../b", "~root/x", "~/a//b", ""):
+        assert not diagnosis.confined(bad), bad
+        with pytest.raises(ValueError):
+            diagnosis.DiagnoseRequest(cache_dirs=[bad]).to_pb()
+    assert "refused_path" in dc.REASON_WORDS
+
+
+def _caches(rows, user="spark"):
+    from spark_pulse.agent.doctor import DoctorReport, _report_engine_caches
+
+    report = DoctorReport(node_id="n")
+    _report_engine_caches(
+        report,
+        {"engine_caches": Reads(values={"user": user}, rows=tuple(rows))},
+        connected=True,
+        repairable=False,
+    )
+    return report.get(doctor.ENGINE_CACHE_CHECK)
+
+
+def test_a_count_that_is_a_floor_says_at_least_and_a_zero_floor_is_unknown():
+    some = _caches([Row("~/.cache/a", "dir", {"count": 3, "lower_bound": True})])
+    assert some.status == "broken" and "at least" in some.detail
+    zero = _caches([Row("~/.cache/a", "dir", {"count": 0, "lower_bound": True})])
+    assert zero.status == "unknown" and "closed to the agent" in zero.detail
+    refused = _caches([Row("/etc", "dir", status="unknown", reason="refused_path")])
+    assert refused.status == "unknown"
+    assert dc.REASON_WORDS["refused_path"] in refused.detail
+    clean = _caches([Row("~/.cache/a", "dir", {"count": 0, "lower_bound": False})])
+    assert clean.status == "ok"

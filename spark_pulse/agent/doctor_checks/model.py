@@ -77,6 +77,7 @@ REASON_WORDS = {
     "deadline": "the agent did not finish this read in time",
     "unmeasured": "the agent could not measure this",
     "unreadable": "the node refused the agent this read",
+    "refused_path": "the agent only reads directories under its own home",
     "invalid_unit": "the unit name was refused by the agent",
     "before_epoch": "the node's clock reads before 1970",
     "unknown_check": "this agent does not know the read; update the agent",

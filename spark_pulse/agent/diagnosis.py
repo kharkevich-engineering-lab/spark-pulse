@@ -64,6 +64,13 @@ HUB_TIMEOUT = DEADLINE_SECONDS + HUB_MARGIN_SECONDS
 UNIT_NAME = re.compile(r"^(?!-)[A-Za-z0-9@._:-]+\.(service|socket|timer|target|path)$")
 
 
+def confined(path: str) -> bool:
+    """A directory the agent will read: ``~/…`` with no ``..`` and no empty
+    component, the same rule as ``confined`` in ``diagnose.rs``."""
+    rest = path[2:] if path.startswith("~/") else ""
+    return bool(rest) and all(part not in ("", "..") for part in rest.split("/"))
+
+
 def valid_unit(name: str) -> bool:
     return bool(UNIT_NAME.fullmatch(name)) and not name.startswith("-")
 
@@ -90,6 +97,9 @@ class DiagnoseRequest:
         for name in (self.unit, *(u for _, units, _ in self.tunings for u in units)):
             if name and not valid_unit(name):
                 raise ValueError(f"not a unit name: {name!r}")
+        for path in (*self.identity_dirs, *self.cache_dirs):
+            if not confined(path):
+                raise ValueError(f"not a directory under the agent's home: {path!r}")
         return pb.Diagnose(
             tier=self.tier,
             checks=self.checks,

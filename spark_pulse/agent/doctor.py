@@ -54,6 +54,7 @@ import asyncio
 import logging
 import shlex
 import time
+from pathlib import Path
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Sequence
 
@@ -97,6 +98,7 @@ from spark_pulse.agent.doctor_checks import (
     CheckContext,
     Finding,
     Reads,
+    reason_words,
     evaluate_helper,
     served_capabilities,
     helper_cannot_install,
@@ -688,10 +690,9 @@ async def _check_catalogue(
     request = diagnosis.DiagnoseRequest(
         tier="full",
         unit=node_checks_module.UNIT,
-        identity_dirs=[
-            node_checks_module.USER_IDENTITY_DIR,
-            node_checks_module.SYSTEM_IDENTITY_DIR,
-        ],
+        # Only the agent's own home is asked about: a system unit's identity
+        # lives outside it, and the disk is then the home's (the fallback).
+        identity_dirs=[node_checks_module.USER_IDENTITY_DIR],
         peers=list(fabric_checks.peers_of(base)),
         counters=list(fabric_checks.COUNTER_NAMES),
         cache_dirs=_engine_cache_dirs(),
@@ -869,7 +870,9 @@ def _check_connection(
             Finding(
                 "agent-connection",
                 "broken",
-                "the agent is not connected to the control plane",
+                "the agent is not connected to the control plane, so the checks "
+                "only it can read (the Docker socket, disk, clock, sudo, fabric, "
+                "engine caches, versions) were not read: unknown, not fine",
                 channel="control-plane",
                 verdict=FIXABLE,
                 remedy="start the agent's unit on the node",
@@ -1324,7 +1327,17 @@ def _engine_cache_dirs() -> list[str]:
     """
     from spark_pulse import tools
 
-    return list(tools.native_runtime.engine_cache_dirs())
+    home = str(Path.home())
+    dirs = []
+    for directory in tools.native_runtime.engine_cache_dirs():
+        # A path under this machine's home is the same place under the node's.
+        if directory.startswith(home + "/"):
+            directory = "~" + directory[len(home) :]
+        # The agent reads only under its own home; a cache bound from anywhere
+        # else (an HF_HOME on another disk) is not something it will walk.
+        if diagnosis.confined(directory):
+            dirs.append(directory)
+    return dirs
 
 
 def _shell_path(path: str) -> str:
@@ -1417,27 +1430,47 @@ def _report_engine_caches(
         )
         return
     rows = read.rows_of("dir")
-    unread = next((r for r in rows if r.status != "ok"), None)
-    if read.status != "ok" or unread is not None:
+    # A directory the agent could not finish (it timed out, was refused the path,
+    # or has a part it may not enter and nothing foreign was seen elsewhere in
+    # it) is unknown, never clean.
+    unread = [
+        r
+        for r in rows
+        if r.status != "ok"
+        or (r.values.get("lower_bound") and not int(r.values.get("count", 0)))
+    ]
+    if read.status != "ok" and not rows:
         report.add(
             Finding(
                 ENGINE_CACHE_CHECK,
                 "unknown",
-                (
-                    f"the agent could not finish counting {unread.subject}"
-                    if unread is not None
-                    else "the agent could not count the engine caches"
-                ),
+                "the agent could not count the engine caches",
                 channel="agent",
             )
         )
         return
     user = read.text("user") or "the agent's user"
     found = [
-        (r.subject, int(r.values.get("count", 0)))
+        (r.subject, int(r.values.get("count", 0)), bool(r.values.get("lower_bound")))
         for r in rows
-        if int(r.values.get("count", 0))
+        if r.status == "ok" and int(r.values.get("count", 0))
     ]
+    if not found and unread:
+        first = unread[0]
+        why = (
+            reason_words(first.reason)
+            if first.status != "ok"
+            else "a part of it is closed to the agent"
+        )
+        report.add(
+            Finding(
+                ENGINE_CACHE_CHECK,
+                "unknown",
+                f"the agent could not finish counting {first.subject}: {why}",
+                channel="agent",
+            )
+        )
+        return
     if not found:
         report.add(
             Finding(
@@ -1449,8 +1482,13 @@ def _report_engine_caches(
             )
         )
         return
-    named = ", ".join(f"{directory} ({_entries(n)})" for directory, n in found)
-    remedy = "run: sudo chown -R $USER " + " ".join(d for d, _ in found)
+    named = ", ".join(
+        f"{directory} ({'at least ' if floor else ''}{_entries(n)})"
+        for directory, n, floor in found
+    )
+    if unread:
+        named += "; not finished: " + ", ".join(r.subject for r in unread)
+    remedy = "run: sudo chown -R $USER " + " ".join(d for d, _, _ in found)
     report.add(
         Finding(
             ENGINE_CACHE_CHECK,

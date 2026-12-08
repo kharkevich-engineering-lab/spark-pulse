@@ -52,6 +52,15 @@ const WALK_BUDGET: Duration = Duration::from_secs(45);
 /// `systemctl show` reports 2**64-1 for a unit with no cgroup yet.
 const UNSET_MEMORY: u64 = 1 << 63;
 
+/// A directory the doctor may ask about: under the agent user's home as `~/…`,
+/// with no `..` component. Anything else — an absolute path, another home, a
+/// climb out of this one — is refused, the way `CleanCache` refuses it.
+pub fn confined(dir: &str) -> bool {
+    dir.strip_prefix("~/").is_some_and(|rest| {
+        !rest.is_empty() && !rest.split('/').any(|part| part == ".." || part.is_empty())
+    })
+}
+
 /// The tier of each read: `light` runs on every sweep, `full` on demand.
 fn tier_of(check: &str) -> &'static str {
     match check {
@@ -140,6 +149,90 @@ pub struct Identity {
     pub uid: u32,
     /// The effective gid, then the supplementary ones: what `id -G` prints.
     pub gids: Vec<u32>,
+    /// The account's groups as the name service lists them (`getgrouplist`):
+    /// what `id -G <user>` prints, primary first.
+    pub account_gids: Vec<u32>,
+    /// A name for each gid above, as the name service gives it (`getgrgid_r`),
+    /// so a group from LDAP or sssd is named and `/etc/group` is never parsed.
+    pub group_names: std::collections::BTreeMap<u32, String>,
+}
+
+/// The name service's name for a group, or `None` for a gid it does not know.
+pub fn nss_group_name(gid: u32) -> Option<String> {
+    let mut buffer = vec![0u8; 4096];
+    loop {
+        // SAFETY: `group` and `result` are valid for the call, and `buffer` is
+        // handed over with its true length.
+        let mut group: libc::group = unsafe { std::mem::zeroed() };
+        let mut result: *mut libc::group = std::ptr::null_mut();
+        let code = unsafe {
+            libc::getgrgid_r(
+                gid as libc::gid_t,
+                &mut group,
+                buffer.as_mut_ptr() as *mut libc::c_char,
+                buffer.len(),
+                &mut result,
+            )
+        };
+        if code == libc::ERANGE && buffer.len() < (1 << 20) {
+            buffer.resize(buffer.len() * 2, 0);
+            continue;
+        }
+        if code != 0 || result.is_null() {
+            return None;
+        }
+        // SAFETY: on success `gr_name` points at a NUL-terminated string inside
+        // `buffer`, which is alive here.
+        let name = unsafe { std::ffi::CStr::from_ptr(group.gr_name) };
+        return Some(name.to_string_lossy().into_owned());
+    }
+}
+
+#[cfg(target_os = "macos")]
+type GroupSlot = libc::c_int;
+#[cfg(not(target_os = "macos"))]
+type GroupSlot = libc::gid_t;
+
+/// The groups the name service says `user` belongs to, the primary one first:
+/// `getgrouplist` over the account's primary gid from `getpwnam_r`.
+pub fn nss_account_gids(user: &str) -> Vec<u32> {
+    let Ok(name) = std::ffi::CString::new(user) else {
+        return Vec::new();
+    };
+    let mut buffer = vec![0u8; 4096];
+    // SAFETY: as for `getgrgid_r` above.
+    let mut passwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    let code = unsafe {
+        libc::getpwnam_r(
+            name.as_ptr(),
+            &mut passwd,
+            buffer.as_mut_ptr() as *mut libc::c_char,
+            buffer.len(),
+            &mut found,
+        )
+    };
+    if code != 0 || found.is_null() {
+        return Vec::new();
+    }
+    let primary = passwd.pw_gid as GroupSlot;
+    let mut count: libc::c_int = 32;
+    loop {
+        let mut groups: Vec<GroupSlot> = vec![0; count as usize];
+        let mut n = count;
+        // SAFETY: `groups` holds `n` slots; the call writes at most that many
+        // and says how many it needed in `n`.
+        let got =
+            unsafe { libc::getgrouplist(name.as_ptr(), primary, groups.as_mut_ptr(), &mut n) };
+        if got >= 0 {
+            groups.truncate(n.max(0) as usize);
+            return groups.into_iter().map(|g| g as u32).collect();
+        }
+        if n <= count {
+            return Vec::new();
+        }
+        count = n;
+    }
 }
 
 impl Identity {
@@ -160,10 +253,18 @@ impl Identity {
                 }
             }
         }
+        let account_gids = nss_account_gids(&host.user);
+        let group_names = gids
+            .iter()
+            .chain(&account_gids)
+            .filter_map(|gid| nss_group_name(*gid).map(|name| (*gid, name)))
+            .collect();
         Self {
             user: host.user.clone(),
             uid: host.uid,
             gids,
+            account_gids,
+            group_names,
         }
     }
 }
@@ -480,53 +581,15 @@ fn docker_socket(env: &Env) -> CheckFinding {
 /// `id -nG` and `id -nG <user>` print. The two differ after a `usermod -aG` that
 /// the running manager has not picked up.
 fn group_names(env: &Env) -> (Vec<String>, Vec<String>) {
-    let table: Vec<(String, u32, Vec<String>)> = env
-        .host
-        .read("/etc/group")
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split(':');
-            let name = fields.next()?.to_string();
-            let _ = fields.next()?;
-            let gid = fields.next()?.parse().ok()?;
-            let members = fields
-                .next()
-                .unwrap_or("")
-                .split(',')
-                .filter(|m| !m.is_empty())
-                .map(str::to_string)
-                .collect();
-            Some((name, gid, members))
-        })
-        .collect();
-    let name_of = |gid: u32| {
-        table
+    let name_of = |gid: &u32| env.identity.group_names.get(gid).cloned();
+    (
+        env.identity.gids.iter().filter_map(name_of).collect(),
+        env.identity
+            .account_gids
             .iter()
-            .find(|(_, g, _)| *g == gid)
-            .map(|(n, _, _)| n.clone())
-    };
-    let process = env
-        .identity
-        .gids
-        .iter()
-        .filter_map(|g| name_of(*g))
-        .collect();
-    let primary: Option<u32> = env.host.read("/etc/passwd").and_then(|passwd| {
-        passwd.lines().find_map(|line| {
-            let f: Vec<&str> = line.split(':').collect();
-            (f.first() == Some(&env.identity.user.as_str()))
-                .then(|| f.get(3).and_then(|g| g.parse().ok()))
-                .flatten()
-        })
-    });
-    let mut account: Vec<String> = primary.and_then(name_of).into_iter().collect();
-    for (name, _, members) in &table {
-        if members.contains(&env.identity.user) && !account.contains(name) {
-            account.push(name.clone());
-        }
-    }
-    (process, account)
+            .filter_map(name_of)
+            .collect(),
+    )
 }
 
 // -- disk and clock ------------------------------------------------------------
@@ -535,7 +598,13 @@ fn group_names(env: &Env) -> (Vec<String>, Vec<String>) {
 /// that exists, else `$HOME`.
 fn agent_disk(env: &Env, dirs: &[String]) -> CheckFinding {
     let home = env.host.home.clone();
-    for dir in dirs.iter().map(String::as_str).chain(std::iter::once("~")) {
+    let refused: Vec<String> = dirs.iter().filter(|d| !confined(d)).cloned().collect();
+    for dir in dirs
+        .iter()
+        .filter(|d| confined(d))
+        .map(String::as_str)
+        .chain(std::iter::once("~"))
+    {
         let expanded = expand_home(dir, &home);
         let expanded = if expanded == "~" {
             home.to_string_lossy().into_owned()
@@ -548,11 +617,22 @@ fn agent_disk(env: &Env, dirs: &[String]) -> CheckFinding {
         if let Some((_, available)) = statvfs(&env.host.at(&expanded)) {
             return read_ok(
                 "agent_disk",
-                vec![int("free_bytes", available), text("path", expanded)],
+                vec![
+                    int("free_bytes", available),
+                    text("path", expanded),
+                    list("refused", &refused),
+                ],
             );
         }
     }
-    unreadable("agent_disk", "unmeasured")
+    unreadable(
+        "agent_disk",
+        if refused.is_empty() {
+            "unmeasured"
+        } else {
+            "refused_path"
+        },
+    )
 }
 
 fn clock() -> CheckFinding {
@@ -688,6 +768,20 @@ fn read_trim(host: &Host, path: &str) -> String {
 /// One finding per RDMA device: its port's state and rate, its netdev, that
 /// netdev's operstate and MTU, and every IPv4 address it holds. A node with no
 /// RDMA device answers the scalar alone.
+/// The netdev behind an RDMA device. A device with several names under
+/// `device/net` is read the same way every time: the first, sorted.
+fn netdev_of(host: &Host, device: &str) -> String {
+    let mut names: Vec<String> = fs::read_dir(host.at(format!("{IB_ROOT}/{device}/device/net")))
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names.into_iter().next().unwrap_or_default()
+}
+
 fn fabric(env: &Env) -> Vec<CheckFinding> {
     let mut findings = vec![read_ok("fabric", vec![])];
     let mut devices: Vec<String> = fs::read_dir(env.host.at(IB_ROOT))
@@ -700,12 +794,7 @@ fn fabric(env: &Env) -> Vec<CheckFinding> {
     devices.sort();
     for device in devices {
         let base = format!("{IB_ROOT}/{device}");
-        let netdev = fs::read_dir(env.host.at(format!("{base}/device/net")))
-            .ok()
-            .and_then(|mut d| d.next())
-            .and_then(|e| e.ok())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let netdev = netdev_of(env.host, &device);
         let mut readings = vec![
             text(
                 "state",
@@ -852,22 +941,18 @@ fn versions(env: &Env) -> CheckFinding {
         }
     };
     let firmware = {
-        let netdev = fs::read_dir(env.host.at(IB_ROOT))
-            .ok()
-            .and_then(|d| {
-                let mut names: Vec<String> = d
-                    .flatten()
+        let mut devices: Vec<String> = fs::read_dir(env.host.at(IB_ROOT))
+            .map(|d| {
+                d.flatten()
                     .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .collect();
-                names.sort();
-                names.into_iter().find_map(|device| {
-                    fs::read_dir(env.host.at(format!("{IB_ROOT}/{device}/device/net")))
-                        .ok()?
-                        .flatten()
-                        .map(|e| e.file_name().to_string_lossy().into_owned())
-                        .next()
-                })
+                    .collect()
             })
+            .unwrap_or_default();
+        devices.sort();
+        let netdev = devices
+            .iter()
+            .map(|device| netdev_of(env.host, device))
+            .find(|netdev| !netdev.is_empty())
             .unwrap_or_default();
         if netdev.is_empty() {
             String::new()
@@ -905,77 +990,123 @@ fn versions(env: &Env) -> CheckFinding {
 
 // -- engine caches -------------------------------------------------------------
 
-/// Why a directory could not be counted.
+/// Why a directory could not be counted at all.
 #[derive(Debug, PartialEq)]
 enum Unread {
     /// The budget ran out.
     Time,
-    /// The node refused: a permission, a broken path. Never read as zero.
-    Error(String),
 }
 
-fn refused(error: std::io::Error) -> Option<Unread> {
-    (error.kind() != std::io::ErrorKind::NotFound).then(|| Unread::Error(error.to_string()))
+/// What was counted under a directory.
+#[derive(Debug, PartialEq)]
+struct Counted {
+    count: u64,
+    /// The count is a floor: something below could not be read (a directory the
+    /// agent may not enter, an error mid-walk), so there may be more.
+    lower_bound: bool,
+}
+
+fn denied(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
+    )
 }
 
 /// How many entries under `dir` are not owned by `uid`, counting up to
 /// `FOREIGN_ENTRY_CAP + 1`. The root is resolved first, so a cache that is a
 /// link to another disk is counted where it is; below it the walk does not
 /// follow symlinks (a symlink is judged by its own owner) and does not cross
-/// filesystems. A directory that is not there is zero; any other refusal is
-/// [`Unread::Error`], and an exhausted budget is [`Unread::Time`].
-fn foreign_count(host: &Host, dir: &str, uid: u32, deadline: Instant) -> Result<u64, Unread> {
+/// filesystems.
+///
+/// Entries are counted as they are met, and the deadline and the cap are checked
+/// per entry, so a huge directory cannot outrun either. A directory the agent
+/// may not enter keeps the count of the entry itself and the walk goes on, with
+/// the result flagged a lower bound; any other error stops the walk and returns
+/// what was counted, flagged the same. A directory that is not there is zero.
+/// Only an exhausted budget is [`Unread::Time`].
+fn foreign_count(host: &Host, dir: &str, uid: u32, deadline: Instant) -> Result<Counted, Unread> {
+    let mut counted = Counted {
+        count: 0,
+        lower_bound: false,
+    };
     let root = match fs::canonicalize(host.at(dir)) {
         Ok(root) => root,
-        Err(error) => return refused(error).map_or(Ok(0), Err),
+        Err(error) => {
+            counted.lower_bound = error.kind() != std::io::ErrorKind::NotFound;
+            return Ok(counted);
+        }
     };
     let meta = match fs::symlink_metadata(&root) {
         Ok(meta) => meta,
-        Err(error) => return refused(error).map_or(Ok(0), Err),
+        Err(error) => {
+            counted.lower_bound = error.kind() != std::io::ErrorKind::NotFound;
+            return Ok(counted);
+        }
     };
     let device = meta.dev();
     let cap = FOREIGN_ENTRY_CAP + 1;
-    let mut count = 0u64;
-    let mut stack = vec![(root, meta)];
-    while let Some((path, meta)) = stack.pop() {
-        if meta.uid() != uid {
-            count += 1;
-            if count >= cap {
-                return Ok(cap);
-            }
-        }
-        if Instant::now() > deadline {
-            return Err(Unread::Time);
-        }
-        if !meta.is_dir() || meta.dev() != device {
-            continue;
-        }
+    if meta.uid() != uid {
+        counted.count += 1;
+    }
+    let mut stack = vec![root];
+    while let Some(path) = stack.pop() {
         let entries = match fs::read_dir(&path) {
             Ok(entries) => entries,
-            Err(error) => match refused(error) {
-                Some(unread) => return Err(unread),
-                None => continue,
-            },
-        };
-        for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => match refused(error) {
-                    Some(unread) => return Err(unread),
-                    None => continue,
-                },
-            };
-            match fs::symlink_metadata(entry.path()) {
-                Ok(child) => stack.push((entry.path(), child)),
-                Err(error) => {
-                    if let Some(unread) = refused(error) {
-                        return Err(unread);
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    counted.lower_bound = true;
+                    if !denied(&error) {
+                        return Ok(counted);
                     }
                 }
+                continue;
+            }
+        };
+        for entry in entries {
+            if counted.count >= cap {
+                counted.count = cap;
+                return Ok(counted);
+            }
+            if Instant::now() > deadline {
+                return Err(Unread::Time);
+            }
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    if error.kind() == std::io::ErrorKind::NotFound {
+                        continue;
+                    }
+                    counted.lower_bound = true;
+                    if denied(&error) {
+                        continue;
+                    }
+                    return Ok(counted);
+                }
+            };
+            let child = match fs::symlink_metadata(entry.path()) {
+                Ok(child) => child,
+                Err(error) => {
+                    if error.kind() == std::io::ErrorKind::NotFound {
+                        continue;
+                    }
+                    counted.lower_bound = true;
+                    if denied(&error) {
+                        continue;
+                    }
+                    return Ok(counted);
+                }
+            };
+            if child.uid() != uid {
+                counted.count += 1;
+            }
+            if child.is_dir() && child.dev() == device {
+                stack.push(entry.path());
             }
         }
     }
-    Ok(count)
+    counted.count = counted.count.min(cap);
+    Ok(counted)
 }
 
 fn engine_caches(env: &Env, dirs: &[String], request_deadline: Instant) -> Vec<CheckFinding> {
@@ -986,27 +1117,32 @@ fn engine_caches(env: &Env, dirs: &[String], request_deadline: Instant) -> Vec<C
             .iter()
             .map(|dir| {
                 scope.spawn(move || {
+                    if !confined(dir) {
+                        return finding(
+                            "engine_caches",
+                            "dir",
+                            UNKNOWN,
+                            "refused_path",
+                            dir,
+                            vec![],
+                        );
+                    }
                     let expanded = expand_home(dir, &env.host.home);
                     match foreign_count(env.host, &expanded, env.identity.uid, deadline) {
-                        Ok(count) => finding(
+                        Ok(counted) => finding(
                             "engine_caches",
                             "dir",
                             OK,
                             "read",
                             dir,
-                            vec![int("count", count)],
+                            vec![
+                                int("count", counted.count),
+                                flag("lower_bound", counted.lower_bound),
+                            ],
                         ),
                         Err(Unread::Time) => {
                             finding("engine_caches", "dir", UNKNOWN, "timeout", dir, vec![])
                         }
-                        Err(Unread::Error(error)) => finding(
-                            "engine_caches",
-                            "dir",
-                            UNKNOWN,
-                            "unreadable",
-                            dir,
-                            vec![text("error", error)],
-                        ),
                     }
                 })
             })
@@ -1257,6 +1393,12 @@ mod tests {
             user: "spark".to_string(),
             uid: 1000,
             gids: vec![1000, 27],
+            account_gids: vec![1000, 27, 4],
+            group_names: BTreeMap::from([
+                (1000, "spark".to_string()),
+                (27, "docker".to_string()),
+                (4, "adm".to_string()),
+            ]),
         };
         let addresses = Cidrs(BTreeMap::from([(
             "enp1s0f0np0".to_string(),
@@ -1360,16 +1502,6 @@ mod tests {
             ),
         ]);
         let root = scratch("docker");
-        write(
-            &root,
-            "/etc/group",
-            "spark:x:1000:\ndocker:x:27:spark\nadm:x:4:spark\n",
-        );
-        write(
-            &root,
-            "/etc/passwd",
-            "spark:x:1000:1000::/home/spark:/bin/bash\n",
-        );
         let found = ask(&root, &exec, "docker_socket", |_| {});
         let f = &found[0];
         assert!(!flag_of(f, "version_ok"));
@@ -1402,10 +1534,7 @@ mod tests {
         let root = scratch("disk");
         fs::create_dir_all(root.join("home/spark/.local")).unwrap();
         let found = ask(&root, &Table::new(&[]), "agent_disk", |req| {
-            req.identity_dirs = vec![
-                "/nowhere/identity".to_string(),
-                "/home/spark/.local".to_string(),
-            ];
+            req.identity_dirs = vec!["~/nowhere/identity".to_string(), "~/.local".to_string()];
         });
         assert!(int_of(&found[0], "free_bytes") > 0);
         assert_eq!(text_of(&found[0], "path"), "/home/spark/.local");
@@ -1414,7 +1543,7 @@ mod tests {
             &Table::new(&[]),
             "agent_disk",
             |req| {
-                req.identity_dirs = vec!["/nowhere".to_string()];
+                req.identity_dirs = vec!["~/nowhere".to_string()];
             },
         );
         // `~` is /home/spark in the fixture host, which does not exist under the root.
@@ -1662,15 +1791,15 @@ mod tests {
         // Owned by the walker: nothing foreign. Owned by somebody else: all of it.
         assert_eq!(
             foreign_count(&host, "/home/spark/.cache/vllm", me, deadline),
-            Ok(0)
+            Ok(counted(0))
         );
         assert_eq!(
             foreign_count(&host, "/home/spark/.cache/vllm", me + 1, deadline),
-            Ok(3)
+            Ok(counted(3))
         );
         assert_eq!(
             foreign_count(&host, "/home/spark/.cache/absent", me, deadline),
-            Ok(0)
+            Ok(counted(0))
         );
     }
 
@@ -1684,7 +1813,10 @@ mod tests {
         let me = fs::metadata(root.join("d")).unwrap().uid();
         let host = Host::for_tests(&root);
         let deadline = Instant::now() + Duration::from_secs(5);
-        assert_eq!(foreign_count(&host, "/d", me + 1, deadline), Ok(41));
+        assert_eq!(
+            foreign_count(&host, "/d", me + 1, deadline),
+            Ok(counted(41))
+        );
     }
 
     #[test]
@@ -1886,25 +2018,138 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         assert_eq!(
             foreign_count(&host, "/home/spark/.cache/vllm", me + 1, deadline),
-            Ok(2)
+            Ok(counted(2))
         );
+    }
+
+    fn counted(count: u64) -> Counted {
+        Counted {
+            count,
+            lower_bound: false,
+        }
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_directory_the_agent_may_not_read_is_unknown_not_zero() {
+    fn a_directory_the_agent_may_not_enter_is_counted_and_the_walk_goes_on() {
         use std::os::unix::fs::PermissionsExt;
         let root = scratch("denied");
         fs::create_dir_all(root.join("d/locked")).unwrap();
+        fs::create_dir_all(root.join("d/open")).unwrap();
+        write(&root, "/d/open/file", "x");
         fs::set_permissions(root.join("d/locked"), fs::Permissions::from_mode(0o000)).unwrap();
         let me = fs::metadata(root.join("d")).unwrap().uid();
         let host = Host::for_tests(&root);
         let deadline = Instant::now() + Duration::from_secs(5);
-        let counted = foreign_count(&host, "/d", me, deadline);
+        // Everything is foreign to the walker: d, locked, open, file.
+        let found = foreign_count(&host, "/d", me + 1, deadline);
         fs::set_permissions(root.join("d/locked"), fs::Permissions::from_mode(0o755)).unwrap();
         if me == 0 {
-            return; // root reads anything: nothing to refuse
+            return; // root enters anything: nothing to refuse
         }
-        assert!(matches!(counted, Err(Unread::Error(_))), "{counted:?}");
+        assert_eq!(
+            found,
+            Ok(Counted {
+                count: 4,
+                lower_bound: true
+            })
+        );
+    }
+
+    #[test]
+    fn the_cap_is_met_while_a_directory_is_still_being_listed() {
+        let root = scratch("innercap");
+        fs::create_dir_all(root.join("d")).unwrap();
+        for i in 0..(FOREIGN_ENTRY_CAP + 50) {
+            fs::write(root.join(format!("d/f{i}")), "").unwrap();
+        }
+        let me = fs::metadata(root.join("d")).unwrap().uid();
+        let host = Host::for_tests(&root);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        assert_eq!(
+            foreign_count(&host, "/d", me + 1, deadline),
+            Ok(counted(FOREIGN_ENTRY_CAP + 1))
+        );
+        // And an expired deadline is met inside the listing, not after it.
+        assert_eq!(
+            foreign_count(&host, "/d", me + 1, Instant::now() - Duration::from_secs(1)),
+            Err(Unread::Time)
+        );
+    }
+
+    #[test]
+    fn only_paths_under_the_home_without_a_climb_are_asked_about() {
+        for good in ["~/.cache/vllm", "~/.config/spark-pulse/agent", "~/a/b.c"] {
+            assert!(confined(good), "{good}");
+        }
+        for bad in [
+            "/etc",
+            "/home/other/.cache",
+            "~",
+            "~/",
+            "~/../etc",
+            "~/a/../../etc",
+            "~root/x",
+            "~/a//b",
+            "cache",
+            "",
+        ] {
+            assert!(!confined(bad), "{bad}");
+        }
+        let exec = Table::new(&[]);
+        let found = ask(&scratch("refuse"), &exec, "engine_caches", |req| {
+            req.cache_dirs = vec!["/etc".to_string(), "~/../x".to_string()];
+        });
+        assert_eq!(found[1].status, "unknown");
+        assert_eq!(found[1].reason_code, "refused_path");
+        assert_eq!(found[2].reason_code, "refused_path");
+        let disk = ask(&scratch("refuse-disk"), &exec, "agent_disk", |req| {
+            req.identity_dirs = vec!["/etc".to_string()];
+        });
+        // `~` is the only candidate left and the fixture has no such home.
+        assert_eq!(disk[0].status, "unknown");
+        assert_eq!(disk[0].reason_code, "refused_path");
+    }
+
+    #[test]
+    fn groups_come_from_the_name_service_not_from_etc_group() {
+        // This process's own primary group is always known to the name service.
+        let egid = unsafe { libc::getegid() } as u32;
+        let name = nss_group_name(egid).expect("the effective group has a name");
+        assert!(!name.is_empty());
+        assert!(nss_group_name(u32::MAX - 7).is_none());
+        // The account's groups list the primary one first and nothing twice.
+        let user = std::env::var("USER").unwrap_or_default();
+        if !user.is_empty() {
+            let gids = nss_account_gids(&user);
+            if !gids.is_empty() {
+                let unique: std::collections::BTreeSet<_> = gids.iter().collect();
+                assert_eq!(unique.len(), gids.len());
+            }
+        }
+        assert!(nss_account_gids("no such user \u{1}").is_empty());
+        // And the finding names what the identity says, whatever /etc/group says.
+        let root = scratch("nss");
+        write(&root, "/etc/group", "spark:x:1000:\ndocker:x:27:\n");
+        let found = ask(&root, &Table::new(&[]), "docker_socket", |_| {});
+        assert_eq!(list_of(&found[0], "groups"), vec!["spark", "docker"]);
+        assert_eq!(
+            list_of(&found[0], "account_groups"),
+            vec!["spark", "docker", "adm"]
+        );
+    }
+
+    #[test]
+    fn the_first_netdev_is_the_first_in_sorted_order() {
+        let root = scratch("netdev");
+        for name in ["enp9s0", "enp1s0f0np0", "enp5s0"] {
+            fs::create_dir_all(
+                root.join(format!("sys/class/infiniband/rocep1s0f0/device/net/{name}")),
+            )
+            .unwrap();
+        }
+        let host = Host::for_tests(&root);
+        assert_eq!(netdev_of(&host, "rocep1s0f0"), "enp1s0f0np0");
+        assert_eq!(netdev_of(&host, "absent"), "");
     }
 }
