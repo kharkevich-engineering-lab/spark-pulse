@@ -1987,3 +1987,11 @@ def test_a_daemon_that_did_not_answer_in_time_is_unknown_not_absent():
     assert "did not answer in time" in found["container-runtime"].detail
     assert "no daemon" not in found["container-runtime"].detail.lower()
     assert found["gpu-access"].status == "unknown"
+
+
+def test_no_ports_wanted_means_no_ports_line_at_all():
+    report = run(
+        probes={CONTROL.id: Mute(CONTROL.address)},
+        plan=make_plan(port=0, rendezvous_port=0),
+    )
+    assert [c for c in report["checks"] if c["id"] == preflight.CHECK_PORTS] == []

@@ -925,7 +925,9 @@ async def _check_runtime(
     from spark_pulse.tools import backends
 
     loop = asyncio.get_running_loop()
-    ops = NodeOperations(server.hub, node_id, timeout=RUNTIME_PROBE_TIMEOUT + 5)
+    ops = NodeOperations(
+        server.hub, node_id, timeout=node_checks.RUNTIME_CHECK_HUB_TIMEOUT
+    )
 
     lost = lost if lost is not None else []
 
@@ -954,7 +956,8 @@ async def _check_runtime(
                 ) from exc
 
         future = asyncio.run_coroutine_threadsafe(ask(), loop)
-        return future.result(timeout=2 * RUNTIME_PROBE_TIMEOUT)
+        # Above the hub's own wait, so the hub answers before this gives up.
+        return future.result(timeout=node_checks.RUNTIME_CHECK_HUB_TIMEOUT + 5)
 
     label = (getattr(entry, "name", "") or node_id) if entry is not None else node_id
     found = await asyncio.to_thread(

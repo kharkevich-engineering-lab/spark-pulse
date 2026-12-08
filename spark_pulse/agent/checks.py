@@ -36,6 +36,18 @@ INTERFACES = "interfaces"
 DISK = "disk"
 FABRIC = "fabric"
 
+#: The agent's own budgets for the runtime check, in seconds. They mirror
+#: ``DAEMON_TIMEOUT`` and ``SYSTEMCTL_TIMEOUT`` in
+#: ``agent/src/executor/checks/runtime.rs``; ``tests/test_runtime_checks.py``
+#: reads that file and fails if the two drift.
+AGENT_DAEMON_TIMEOUT = 20
+AGENT_SYSTEMCTL_TIMEOUT = 10
+
+#: How long the hub waits for ``CheckNode`` when the runtime check is asked:
+#: the agent's worst case (the daemon, then ``systemctl``) and a margin, so a
+#: slow agent answers *unknown* itself rather than the hub giving up first.
+RUNTIME_CHECK_HUB_TIMEOUT = AGENT_DAEMON_TIMEOUT + AGENT_SYSTEMCTL_TIMEOUT + 5
+
 #: ``WantedPath.role`` for "wherever the runtime keeps images".
 IMAGE_STORE = "image_store"
 
@@ -63,7 +75,9 @@ class CheckRequest:
     ports: list[tuple[int, str, bool]] = field(default_factory=list)
     netdevs: list[str] = field(default_factory=list)
     ibdevs: list[str] = field(default_factory=list)
-    #: ``(path, role, need_bytes)``; role ``image_store`` ignores the path.
+    #: ``(path, role, need_bytes)``. The caller sends the path it measures: for
+    #: ``image_store`` the root the runtime check reported, which may be empty
+    #: (then the agent says ``disk.unmeasured``); ``weights`` is a label.
     paths: list[tuple[str, str, int]] = field(default_factory=list)
     disk_headroom: float = 0.0
     shape_fragmented_below_percent: float = 0.0

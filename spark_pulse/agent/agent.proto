@@ -745,9 +745,11 @@ message WantedPort {
 
 message WantedPath {
   string path = 1;
-  // `image_store` means "wherever the runtime keeps images": `path` is then
-  // ignored and the agent substitutes the root it read for the runtime. Any
-  // other role (`weights`) is carried back as a label.
+  // The caller sends the path to measure. For `image_store` that is the root
+  // the runtime check reported (`NodeChecks.storage_root`), which may be empty:
+  // the agent then answers `disk.unmeasured` rather than guessing one. Any
+  // other role (`weights`) is carried back as a label; a path may start with
+  // `~/`, which the agent expands against its own home.
   string role = 2;
   uint64 need_bytes = 3;
 }

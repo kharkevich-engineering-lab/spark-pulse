@@ -50,7 +50,7 @@ impl Host {
             path_dirs: std::env::var_os("PATH")
                 .map(|p| std::env::split_paths(&p).collect())
                 .unwrap_or_default(),
-            home: env_path("HOME").unwrap_or_default(),
+            home: home_dir(uid),
             user: user_name(uid),
             uid,
             xdg_config_home: env_path("XDG_CONFIG_HOME"),
@@ -141,6 +141,11 @@ impl Host {
     /// created is an ordinary state, and the filesystem it will be created on
     /// is the one to measure.
     pub fn measure(&self, path: &str) -> Option<Measured> {
+        if (path == "~" || path.starts_with("~/")) && self.home.as_os_str().is_empty() {
+            // No $HOME and no passwd home: the path cannot be placed, and
+            // walking up from it would answer for `/`.
+            return None;
+        }
         let mut logical = PathBuf::from(expand_home(path, &self.home));
         while !self.at(&logical).is_dir() {
             if !logical.pop() || logical.as_os_str().is_empty() {
@@ -169,17 +174,71 @@ impl Host {
     }
 }
 
-fn user_name(uid: u32) -> String {
-    // SAFETY: getpwuid returns a pointer into static storage or null; the name
-    // is copied out before anything else can overwrite it.
-    unsafe {
-        let entry = libc::getpwuid(uid);
-        if !entry.is_null() {
-            let name = std::ffi::CStr::from_ptr((*entry).pw_name);
-            return name.to_string_lossy().into_owned();
+/// The user's passwd entry (`name`, `home`), read with `getpwuid_r` into a
+/// buffer this function owns, so nothing points into libc's static storage.
+fn passwd_entry(uid: u32) -> Option<(String, String)> {
+    let mut size = match unsafe { libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) } {
+        n if n > 0 => n as usize,
+        _ => 1024,
+    };
+    loop {
+        let mut buffer = vec![0 as libc::c_char; size];
+        // SAFETY: an all-zero passwd is a valid value to be filled in.
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: every pointer is to storage owned here and alive for the call.
+        let code = unsafe {
+            libc::getpwuid_r(
+                uid,
+                &mut entry,
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &mut found,
+            )
+        };
+        if code == libc::ERANGE && size < 1 << 20 {
+            size *= 2;
+            continue;
         }
+        if code != 0 || found.is_null() {
+            return None;
+        }
+        // SAFETY: on success both strings are NUL-terminated inside `buffer`,
+        // and are copied out before it is dropped.
+        let (name, home) = unsafe {
+            (
+                std::ffi::CStr::from_ptr(entry.pw_name)
+                    .to_string_lossy()
+                    .into_owned(),
+                std::ffi::CStr::from_ptr(entry.pw_dir)
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        };
+        return Some((name, home));
     }
-    std::env::var("USER").unwrap_or_default()
+}
+
+fn user_name(uid: u32) -> String {
+    passwd_entry(uid)
+        .map(|(name, _)| name)
+        .filter(|name| !name.is_empty())
+        .or_else(|| std::env::var("USER").ok())
+        .unwrap_or_default()
+}
+
+/// `$HOME`, else the passwd home: an agent started without the variable
+/// still has a home, and an unexpandable `~` must never read as `/`.
+fn home_dir(uid: u32) -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| !home.as_os_str().is_empty())
+        .or_else(|| {
+            passwd_entry(uid)
+                .map(|(_, home)| PathBuf::from(home))
+                .filter(|home| !home.as_os_str().is_empty())
+        })
+        .unwrap_or_default()
 }
 
 fn expand_home(path: &str, home: &Path) -> String {
@@ -1092,6 +1151,33 @@ mod tests {
             judge_disk(&host, &idle, 1.25)[0].reason_code,
             "disk.nothing_to_write"
         );
+    }
+
+    #[test]
+    fn a_tilde_path_with_no_home_is_unmeasured_never_the_root() {
+        let root = fixture();
+        let mut host = Host::for_tests(root.path());
+        host.home = PathBuf::new();
+        assert!(host.measure("~/.cache/huggingface/hub").is_none());
+        let findings = judge_disk(
+            &host,
+            &[WantedPath {
+                path: "~/.cache/huggingface/hub".into(),
+                role: "weights".into(),
+                need_bytes: 10,
+            }],
+            1.25,
+        );
+        assert_eq!(findings[0].reason_code, "disk.unmeasured");
+    }
+
+    #[test]
+    fn the_passwd_entry_of_this_user_has_a_name_and_a_home() {
+        let uid = unsafe { libc::geteuid() };
+        let (name, home) = passwd_entry(uid).expect("this user has a passwd entry");
+        assert!(!name.is_empty() && !home.is_empty());
+        assert_eq!(user_name(uid), name);
+        assert!(passwd_entry(u32::MAX - 7).is_none());
     }
 
     #[test]

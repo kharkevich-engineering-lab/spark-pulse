@@ -924,6 +924,8 @@ def _check_ports(target: NodeTarget, ctx: _Context) -> list[Check]:
     """
     facts = ctx.facts[target.id]
     api_port = int(ctx.plan.get("port") or 0)
+    if not _wanted_ports(target, ctx.plan, ctx.node_count):
+        return []
     checks: list[Check] = []
     for finding in facts.findings("ports"):
         if finding.reason == "ports.unreadable":

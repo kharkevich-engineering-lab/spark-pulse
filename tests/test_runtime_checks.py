@@ -238,3 +238,23 @@ def _podman_fields(**over):
         )
     }
     return {**fields, **over}
+
+
+def test_the_hubs_wait_covers_the_agents_worst_case_and_the_budgets_have_not_drifted():
+    from pathlib import Path
+    import re
+
+    source = (
+        Path(__file__).resolve().parent.parent / "agent/src/executor/checks/runtime.rs"
+    ).read_text()
+
+    def seconds(name: str) -> int:
+        match = re.search(rf"{name}: Duration = Duration::from_secs\((\d+)\)", source)
+        assert match, name
+        return int(match.group(1))
+
+    assert seconds("DAEMON_TIMEOUT") == nc.AGENT_DAEMON_TIMEOUT
+    assert seconds("SYSTEMCTL_TIMEOUT") == nc.AGENT_SYSTEMCTL_TIMEOUT
+    assert nc.RUNTIME_CHECK_HUB_TIMEOUT >= (
+        nc.AGENT_DAEMON_TIMEOUT + nc.AGENT_SYSTEMCTL_TIMEOUT + 5
+    )

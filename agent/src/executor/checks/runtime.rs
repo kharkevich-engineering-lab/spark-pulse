@@ -471,9 +471,6 @@ fn conf_key(conf: &str, key: &str) -> Option<String> {
 
 // ── Nothing answered ─────────────────────────────────────────────────────────
 
-/// A connected agent whose daemon answered nothing. Not "Docker is down": on a
-/// rootless Podman desktop the default socket is rootful Podman's, which the
-/// operator cannot read, and the useful finding is which socket *does* exist.
 /// The daemon was asked and did not answer in time: unknown, which is not
 /// the same as no daemon, and not a failure to act on.
 fn timed_out() -> Vec<CheckFinding> {
@@ -497,6 +494,9 @@ fn timed_out() -> Vec<CheckFinding> {
     ]
 }
 
+/// A connected agent whose daemon answered nothing. Not "Docker is down": on a
+/// rootless Podman desktop the default socket is rootful Podman's, which the
+/// operator cannot read, and the useful finding is which socket *does* exist.
 fn unknown(host: &Host) -> Vec<CheckFinding> {
     let runtime_dir: PathBuf = host
         .xdg_runtime_dir
