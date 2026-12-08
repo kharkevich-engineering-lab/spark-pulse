@@ -23,6 +23,7 @@ from spark_pulse.agent.doctor_checks.model import (
     NEEDS_HUMAN,
     NOTHING_TO_DO,
     PRIVILEGES,
+    REASON_WORDS,
     TIERS,
     Check,
     CheckContext,
@@ -32,6 +33,7 @@ from spark_pulse.agent.doctor_checks.model import (
     FleetFinding,
     Reads,
     Row,
+    reason_words,
 )
 from spark_pulse.agent.doctor_checks.fabric import FABRIC_CHECKS, FLEET_CHECKS
 from spark_pulse.agent.doctor_checks.helper import (
@@ -63,6 +65,7 @@ __all__ = [
     "NEEDS_HUMAN",
     "NOTHING_TO_DO",
     "PRIVILEGES",
+    "REASON_WORDS",
     "SSH_ONLY",
     "AGENT_SERVICE_CHECKS",
     "TIERS",
@@ -107,16 +110,6 @@ def check_for(check_id: str) -> Check | None:
     return None
 
 
-#: What the agent's own ``reason_code`` for a read it could not take says. The
-#: agent produces no English; this is where it becomes the operator's.
-REASON_WORDS = {
-    "timeout": "the agent's read took too long and was stopped",
-    "unmeasured": "the agent could not measure this",
-    "before_epoch": "the node's clock reads before 1970",
-    "unknown_check": "this agent does not know the read; update the agent",
-}
-
-
 def evaluate_reads(
     check: Check, reads: Reads, ctx: CheckContext, *, channel: str
 ) -> Finding | None:
@@ -142,9 +135,7 @@ def evaluate_reads(
         finding = Finding(
             check.id,
             "unknown",
-            REASON_WORDS.get(
-                reads.reason, f"the agent could not read this: {reads.reason}"
-            ),
+            reason_words(reads.reason),
         )
     else:
         found = check.evaluate(reads, ctx)

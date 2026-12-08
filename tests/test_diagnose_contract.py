@@ -1,0 +1,153 @@
+"""The control plane's half of the ``Diagnose`` contract: the one deadline the
+agent and the hub share, what a unit name may be, where the clock reading sits,
+and how a repair acts for the agent's user."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from spark_pulse.agent import diagnosis, doctor, node_tuning
+from spark_pulse.agent import doctor_checks as dc
+from spark_pulse.agent.doctor_checks import CheckContext, FabricRecord, Reads, Row
+
+RUST = Path(__file__).resolve().parents[1] / "agent/src/executor/checks/diagnose.rs"
+
+
+def test_the_hub_waits_for_the_agents_own_deadline_plus_a_margin():
+    """One constant, two languages: the agent answers *unknown* for what is left
+    at its deadline, and the hub must still be waiting to hear it."""
+    found = re.search(
+        r"pub const DEADLINE: Duration = Duration::from_secs\((\d+)\);",
+        RUST.read_text(),
+    )
+    assert found, "the agent's DEADLINE moved or changed shape"
+    assert int(found.group(1)) == diagnosis.DEADLINE_SECONDS
+    assert (
+        diagnosis.HUB_TIMEOUT
+        == diagnosis.DEADLINE_SECONDS + diagnosis.HUB_MARGIN_SECONDS
+    )
+    assert diagnosis.HUB_MARGIN_SECONDS > 0
+
+
+def test_the_agents_unit_rule_is_the_control_planes():
+    text = RUST.read_text()
+    for suffix in ("service", "socket", "timer", "target", "path"):
+        assert f'".{suffix}"' in text
+        assert suffix in diagnosis.UNIT_NAME.pattern
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["spark-pulse-agent.service", "user@1000.service", "a.b:c_d.timer", "cups.path"],
+)
+def test_a_unit_name_is_accepted(name):
+    assert diagnosis.valid_unit(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["--now.service", "-x.service", ".service", "docker", "a b.service", "a;b.service"]
+    + ["x.service\n", "a/b.service", "a.mount", "$(id).service"],
+)
+def test_anything_else_is_refused_before_it_is_sent(name):
+    assert not diagnosis.valid_unit(name)
+    with pytest.raises(ValueError):
+        diagnosis.DiagnoseRequest(unit=name).to_pb()
+    with pytest.raises(ValueError):
+        diagnosis.DiagnoseRequest(tunings=[("x", [name], [])]).to_pb()
+
+
+def test_every_unit_the_catalogue_names_is_a_unit_name():
+    for tuning in node_tuning.TUNINGS:
+        for unit in (*tuning.units, *tuning.stop_units):
+            assert diagnosis.valid_unit(unit), unit
+    assert diagnosis.valid_unit(dc.node.UNIT)
+
+
+def _midpoint(sent, received, handled_ms):
+    request = diagnosis.DiagnoseRequest(sent_at=sent, received_at=received)
+    return doctor._clock_midpoint(
+        request, {"clock": Reads(values={"handled_ms": handled_ms})}
+    )
+
+
+def test_the_clock_is_placed_between_the_network_legs_not_the_whole_call():
+    # A 60s call whose network legs were 2s: the agent read its clock one leg in.
+    assert _midpoint(1000.0, 1060.0, 58_000) == pytest.approx(1001.0)
+    # No handling time reported: the midpoint of the round trip.
+    assert _midpoint(1000.0, 1002.0, 0) == pytest.approx(1001.0)
+    # An agent clock that is ahead of the control plane's by 400s is skewed by 400s
+    # however long the request ran.
+    finding = dc.evaluate_reads(
+        dc.check_for("clock"),
+        Reads(values={"epoch_ms": int((1001.0 + 400) * 1000)}),
+        CheckContext(now=_midpoint(1000.0, 1060.0, 58_000)),
+        channel="agent",
+    )
+    assert finding.status == "broken" and "400s" in finding.detail
+
+
+def test_an_unmeasured_call_falls_back_to_when_it_came_back():
+    request = diagnosis.DiagnoseRequest()
+    assert doctor._clock_midpoint(request, {}) > 0
+
+
+def test_a_ping_that_timed_out_says_so_in_words_not_ping_failed():
+    ctx = CheckContext(
+        fabric=FabricRecord("e", ("d",), ("192.168.100.11",), ("192.168.100.12",))
+    )
+    finding = dc.evaluate_reads(
+        dc.check_for("fabric-peer"),
+        Reads(
+            rows=(Row("192.168.100.12", "peer", status="unknown", reason="timeout"),)
+        ),
+        ctx,
+        channel="agent",
+    )
+    assert finding.status == "unknown"
+    assert dc.REASON_WORDS["timeout"] in finding.detail
+    assert "ping failed" not in finding.detail
+
+
+def test_a_read_that_missed_the_deadline_is_worded_for_the_operator():
+    assert "did not finish" in dc.REASON_WORDS["deadline"]
+
+
+def _step(login, sudo):
+    caps = SimpleNamespace(
+        user=login,
+        uid=1000,
+        sudo=SimpleNamespace(
+            passwordless_all=sudo, passwordless_commands=(), available=sudo
+        ),
+    )
+    return SimpleNamespace(caps=caps)
+
+
+def test_a_login_that_is_another_account_without_root_cannot_chown_for_the_agent(
+    monkeypatch,
+):
+    monkeypatch.setattr(doctor, "_has_sudo_path", lambda caps: caps.sudo.available)
+    assert doctor._cannot_act_as(_step("alice", sudo=False), "spark")
+    assert not doctor._cannot_act_as(_step("alice", sudo=True), "spark")
+    assert not doctor._cannot_act_as(_step("spark", sudo=False), "spark")
+    assert not doctor._cannot_act_as(_step("alice", sudo=False), "")
+
+
+@pytest.mark.asyncio
+async def test_the_cache_repair_names_the_agents_user_when_the_login_cannot_act_as_them(
+    monkeypatch,
+):
+    monkeypatch.setattr(doctor, "_has_sudo_path", lambda caps: caps.sudo.available)
+    step = _step("alice", sudo=False)
+    step.agent_user = "spark"
+    repair = await doctor._ssh_chown_caches(
+        step, dc.Finding(doctor.ENGINE_CACHE_CHECK, "broken", "x")
+    )
+    assert not repair.applied
+    assert "needs-a-human-on-that-machine" in repair.detail
+    assert "spark" in repair.detail and "alice" in repair.detail

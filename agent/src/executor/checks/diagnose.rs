@@ -27,6 +27,12 @@ use super::{finding, flag, int, list, num, text, OK, UNKNOWN};
 use crate::executor::bounded;
 use crate::proto::{CheckFinding, Diagnose, Diagnosis, TuningRead};
 
+/// How long the whole request may take. Every read is bounded by what is left
+/// of it, so a slow one answers `unknown` and the rest of the report stands. The
+/// control plane waits this long plus a margin (`diagnosis.py`'s `HUB_TIMEOUT`;
+/// a test holds the two together).
+pub const DEADLINE: Duration = Duration::from_secs(60);
+
 /// The most one exec of a read may take before it is killed.
 const EXEC_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -73,7 +79,7 @@ impl Ran {
 
 /// The few programs the reads exec, by argv. The real one runs them bounded; the
 /// tests answer from a table.
-pub trait Exec {
+pub trait Exec: Sync {
     fn run(&self, program: &str, args: &[&str], timeout: Duration) -> Ran;
 }
 
@@ -102,6 +108,28 @@ impl Exec for RealExec {
                 timed_out: false,
             },
         }
+    }
+}
+
+/// An [`Exec`] that never runs past the request's deadline: each program gets
+/// the least of its own timeout and what is left, and none starts once nothing
+/// is.
+struct Limited<'a> {
+    inner: &'a dyn Exec,
+    deadline: Instant,
+}
+
+impl Exec for Limited<'_> {
+    fn run(&self, program: &str, args: &[&str], timeout: Duration) -> Ran {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ran {
+                code: -1,
+                timed_out: true,
+                ..Ran::default()
+            };
+        }
+        self.inner.run(program, args, timeout.min(left))
     }
 }
 
@@ -142,7 +170,7 @@ impl Identity {
 
 /// Where the interface addresses come from: `getifaddrs` for real, a table in
 /// the tests.
-pub trait Addresses {
+pub trait Addresses: Sync {
     fn cidrs(&self, netdev: &str) -> Vec<String>;
 }
 
@@ -162,37 +190,99 @@ pub struct Env<'a> {
     pub addresses: &'a dyn Addresses,
 }
 
-/// Answer a `Diagnose` request.
+/// Answer a `Diagnose` request within [`DEADLINE`].
 pub fn run(req: &Diagnose, env: &Env) -> Diagnosis {
-    let mut reply = Diagnosis::default();
-    for check in &req.checks {
-        if req.tier == "light" && tier_of(check) == "full" {
-            continue;
+    run_within(req, env, DEADLINE)
+}
+
+/// Answer a `Diagnose` request within `budget`.
+///
+/// The reads are independent, so they run side by side; each exec is clamped to
+/// what is left of the budget, so nothing outlives it by more than a moment and
+/// a read that did not finish answers `unknown`/`deadline` while the others
+/// stand. The clock is read first, at receipt, and answered beside how long the
+/// whole request then took (`handled_ms`), so the control plane can place the
+/// reading on its own clock at the midpoint of the network legs.
+pub fn run_within(req: &Diagnose, env: &Env, budget: Duration) -> Diagnosis {
+    let received = Instant::now();
+    let deadline = received + budget;
+    let checks: Vec<&String> = req
+        .checks
+        .iter()
+        .filter(|c| !(req.tier == "light" && tier_of(c) == "full"))
+        .collect();
+    let clock_reading = checks.iter().any(|c| c.as_str() == "clock").then(clock);
+    let limited = Limited {
+        inner: env.exec,
+        deadline,
+    };
+    let env = Env {
+        host: env.host,
+        exec: &limited,
+        identity: env.identity,
+        addresses: env.addresses,
+    };
+    let mut answers: Vec<Vec<CheckFinding>> = std::thread::scope(|scope| {
+        let env = &env;
+        let clock_reading = &clock_reading;
+        let handles: Vec<_> = checks
+            .iter()
+            .map(|check| {
+                scope.spawn(move || match check.as_str() {
+                    "clock" => clock_reading.clone().into_iter().collect(),
+                    other => answer(other, req, env, deadline),
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .zip(&checks)
+            .map(|(handle, check)| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_| vec![unreadable(check, "unreadable")])
+            })
+            .collect()
+    });
+    let past = Instant::now() >= deadline;
+    let handled = received.elapsed().as_millis() as i64;
+    for finding in answers.iter_mut().flatten() {
+        if past && finding.status == UNKNOWN && finding.reason_code == "timeout" {
+            finding.reason_code = "deadline".to_string();
         }
-        match check.as_str() {
-            "unit" => reply.findings.push(unit(env, &req.unit)),
-            "linger" => reply.findings.push(linger(env, &req.unit)),
-            "docker_socket" => reply.findings.push(docker_socket(env)),
-            "agent_disk" => reply.findings.push(agent_disk(env, &req.identity_dirs)),
-            "clock" => reply.findings.push(clock()),
-            "agent_privilege" => reply.findings.push(agent_privilege(env)),
-            "fabric" => reply.findings.extend(fabric(env)),
-            "fabric_counters" => reply.findings.push(fabric_counters(env, &req.counters)),
-            "versions" => reply.findings.push(versions(env)),
-            "fabric_peers" => reply.findings.extend(fabric_peers(env, &req.peers)),
-            "engine_caches" => reply.findings.extend(engine_caches(env, &req.cache_dirs)),
-            "tunings" => reply.findings.extend(tunings(env, &req.tunings)),
-            other => reply.findings.push(finding(
-                other,
-                "doctor",
-                UNKNOWN,
-                "unknown_check",
-                "",
-                vec![],
-            )),
+        if finding.check == "clock" {
+            finding
+                .readings
+                .push(int("handled_ms", handled.max(0) as u64));
         }
     }
-    reply
+    Diagnosis {
+        findings: answers.into_iter().flatten().collect(),
+    }
+}
+
+fn answer(check: &str, req: &Diagnose, env: &Env, deadline: Instant) -> Vec<CheckFinding> {
+    match check {
+        "unit" => vec![unit(env, &req.unit)],
+        "linger" => vec![linger(env, &req.unit)],
+        "docker_socket" => vec![docker_socket(env)],
+        "agent_disk" => vec![agent_disk(env, &req.identity_dirs)],
+        "agent_privilege" => vec![agent_privilege(env)],
+        "fabric" => fabric(env),
+        "fabric_counters" => vec![fabric_counters(env, &req.counters)],
+        "versions" => vec![versions(env)],
+        "fabric_peers" => fabric_peers(env, &req.peers),
+        "engine_caches" => engine_caches(env, &req.cache_dirs, deadline),
+        "tunings" => tunings(env, &req.tunings),
+        other => vec![finding(
+            other,
+            "doctor",
+            UNKNOWN,
+            "unknown_check",
+            "",
+            vec![],
+        )],
+    }
 }
 
 fn read_ok(check: &str, readings: Vec<crate::proto::Reading>) -> CheckFinding {
@@ -211,15 +301,45 @@ fn systemctl(env: &Env, args: &[&str]) -> Ran {
     env.exec.run("systemctl", args, EXEC_TIMEOUT)
 }
 
+/// Whether `name` may be handed to `systemctl` as a unit: the characters a unit
+/// name has, one of the four suffixes the doctor reads, and no leading `-` that
+/// a command line would take for an option.
+pub fn valid_unit(name: &str) -> bool {
+    if name.starts_with('-') {
+        return false;
+    }
+    let Some(stem) = [".service", ".socket", ".timer", ".target", ".path"]
+        .iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+    else {
+        return false;
+    };
+    !stem.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "@._:-".contains(c))
+}
+
+/// `systemctl <verb…> -- <unit>`: the `--` keeps a unit from ever being an option.
+fn systemctl_unit(env: &Env, verb: &[&str], unit: &str) -> Ran {
+    let mut args: Vec<&str> = verb.to_vec();
+    args.push("--");
+    args.push(unit);
+    systemctl(env, &args)
+}
+
 // -- unit and linger -----------------------------------------------------------
 
 /// The agent's own unit under both managers: ``active`` and ``enabled`` for the
 /// user's and for the system's. Which scope it lives in is not known here.
 fn unit(env: &Env, unit: &str) -> CheckFinding {
-    let user_active = systemctl(env, &["--user", "is-active", unit]);
-    let user_enabled = systemctl(env, &["--user", "is-enabled", unit]);
-    let system_active = systemctl(env, &["is-active", unit]);
-    let system_enabled = systemctl(env, &["is-enabled", unit]);
+    if !valid_unit(unit) {
+        return unreadable("unit", "invalid_unit");
+    }
+    let user_active = systemctl_unit(env, &["--user", "is-active"], unit);
+    let user_enabled = systemctl_unit(env, &["--user", "is-enabled"], unit);
+    let system_active = systemctl_unit(env, &["is-active"], unit);
+    let system_enabled = systemctl_unit(env, &["is-enabled"], unit);
     if [&user_active, &user_enabled, &system_active, &system_enabled]
         .iter()
         .any(|r| r.timed_out)
@@ -240,8 +360,11 @@ fn unit(env: &Env, unit: &str) -> CheckFinding {
 }
 
 fn linger(env: &Env, unit: &str) -> CheckFinding {
-    let user_active = systemctl(env, &["--user", "is-active", unit]);
-    let system_active = systemctl(env, &["is-active", unit]);
+    if !valid_unit(unit) {
+        return unreadable("linger", "invalid_unit");
+    }
+    let user_active = systemctl_unit(env, &["--user", "is-active"], unit);
+    let system_active = systemctl_unit(env, &["is-active"], unit);
     let user = env.identity.user.clone();
     let linger = if user.is_empty() {
         Ran {
@@ -302,7 +425,7 @@ fn docker_socket(env: &Env) -> CheckFinding {
     } else {
         version.stderr.trim().to_string()
     };
-    let state = systemctl(env, &["is-active", "docker"]);
+    let state = systemctl_unit(env, &["is-active"], "docker");
     let unit_state = {
         let said = first(&state.stdout);
         if said.is_empty() {
@@ -434,7 +557,13 @@ fn agent_disk(env: &Env, dirs: &[String]) -> CheckFinding {
 
 fn clock() -> CheckFinding {
     match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-        Ok(now) => read_ok("clock", vec![int("epoch_seconds", now.as_secs())]),
+        Ok(now) => read_ok(
+            "clock",
+            vec![
+                int("epoch_seconds", now.as_secs()),
+                int("epoch_ms", now.as_millis() as u64),
+            ],
+        ),
         Err(_) => unreadable("clock", "before_epoch"),
     }
 }
@@ -484,6 +613,29 @@ fn agent_privilege(env: &Env) -> CheckFinding {
     )
 }
 
+/// The commands of one `NOPASSWD:` list. sudo separates them with a comma and a
+/// space (or a line end), and a comma inside an argument — `/bin/x a,b` — has
+/// neither, so it stays inside its command. The expected texts and the listing
+/// are split by this one rule.
+fn split_commands(spec: &str) -> Vec<String> {
+    let mut commands = Vec::new();
+    let mut current = String::new();
+    let mut chars = spec.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == ',' && chars.peek().is_none_or(|n| n.is_whitespace()) {
+            commands.push(std::mem::take(&mut current));
+        } else {
+            current.push(c);
+        }
+    }
+    commands.push(current);
+    commands
+        .iter()
+        .map(|c| c.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|c| !c.is_empty())
+        .collect()
+}
+
 /// The literal commands a rendered drop-in grants.
 pub fn expected_commands(rendered: &str) -> Vec<String> {
     let mut commands = Vec::new();
@@ -492,11 +644,7 @@ pub fn expected_commands(rendered: &str) -> Vec<String> {
             continue;
         }
         if let Some((_, spec)) = line.split_once("NOPASSWD:") {
-            commands.extend(
-                spec.split(", ")
-                    .map(|c| c.trim().to_string())
-                    .filter(|c| !c.is_empty()),
-            );
+            commands.extend(split_commands(spec));
         }
     }
     commands
@@ -521,12 +669,7 @@ pub fn listed_commands(listing: &str) -> Vec<String> {
     let mut listed = Vec::new();
     for entry in entries {
         if let Some((_, spec)) = entry.split_once("NOPASSWD:") {
-            for command in spec.split(',') {
-                let command = command.split_whitespace().collect::<Vec<_>>().join(" ");
-                if !command.is_empty() {
-                    listed.push(command);
-                }
-            }
+            listed.extend(split_commands(spec));
         }
     }
     listed
@@ -639,33 +782,57 @@ fn fabric_counters(env: &Env, wanted: &[String]) -> CheckFinding {
 /// cannot carry it fails. `ping` exits 0 when any reply came back and 1 when
 /// every one was lost; any other exit is the tool failing.
 fn fabric_peers(env: &Env, peers: &[String]) -> Vec<CheckFinding> {
+    let valid: Vec<&String> = peers
+        .iter()
+        .take(MAX_PEERS)
+        .filter(|p| p.parse::<std::net::Ipv4Addr>().is_ok())
+        .collect();
+    // Each ping is bounded by its own `-w 6`; side by side, the slowest is the
+    // whole read rather than the sum.
+    let rows: Vec<CheckFinding> = std::thread::scope(|scope| {
+        let handles: Vec<_> = valid
+            .iter()
+            .map(|peer| scope.spawn(move || ping(env, peer)))
+            .collect();
+        handles
+            .into_iter()
+            .zip(&valid)
+            .map(|(handle, peer)| {
+                handle.join().unwrap_or_else(|_| {
+                    finding("fabric_peers", "peer", UNKNOWN, "unreadable", peer, vec![])
+                })
+            })
+            .collect()
+    });
     let mut findings = vec![read_ok("fabric_peers", vec![])];
-    for peer in peers.iter().take(MAX_PEERS) {
-        if peer.parse::<std::net::Ipv4Addr>().is_err() {
-            continue;
-        }
-        let ran = env.exec.run(
-            "ping",
-            &[
-                "-c", "3", "-W", "2", "-w", "6", "-M", "do", "-s", "8972", peer,
-            ],
-            PING_TIMEOUT,
-        );
-        let message = first_line(if ran.stderr.trim().is_empty() {
-            &ran.stdout
-        } else {
-            &ran.stderr
-        });
-        findings.push(finding(
-            "fabric_peers",
-            "peer",
-            OK,
-            "read",
-            peer,
-            vec![int("code", ran.code), text("message", message)],
-        ));
-    }
+    findings.extend(rows);
     findings
+}
+
+fn ping(env: &Env, peer: &str) -> CheckFinding {
+    let ran = env.exec.run(
+        "ping",
+        &[
+            "-c", "3", "-W", "2", "-w", "6", "-M", "do", "-s", "8972", peer,
+        ],
+        PING_TIMEOUT,
+    );
+    if ran.timed_out {
+        return finding("fabric_peers", "peer", UNKNOWN, "timeout", peer, vec![]);
+    }
+    let message = first_line(if ran.stderr.trim().is_empty() {
+        &ran.stdout
+    } else {
+        &ran.stderr
+    });
+    finding(
+        "fabric_peers",
+        "peer",
+        OK,
+        "read",
+        peer,
+        vec![int("code", ran.code), text("message", message)],
+    )
 }
 
 // -- versions ------------------------------------------------------------------
@@ -738,14 +905,33 @@ fn versions(env: &Env) -> CheckFinding {
 
 // -- engine caches -------------------------------------------------------------
 
+/// Why a directory could not be counted.
+#[derive(Debug, PartialEq)]
+enum Unread {
+    /// The budget ran out.
+    Time,
+    /// The node refused: a permission, a broken path. Never read as zero.
+    Error(String),
+}
+
+fn refused(error: std::io::Error) -> Option<Unread> {
+    (error.kind() != std::io::ErrorKind::NotFound).then(|| Unread::Error(error.to_string()))
+}
+
 /// How many entries under `dir` are not owned by `uid`, counting up to
-/// `FOREIGN_ENTRY_CAP + 1`. The walk does not follow symlinks (a symlink is
-/// judged by its own owner) and does not cross filesystems. `None` when the
-/// budget ran out.
-fn foreign_count(host: &Host, dir: &str, uid: u32, deadline: Instant) -> Option<u64> {
-    let root = host.at(dir);
-    let Ok(meta) = fs::symlink_metadata(&root) else {
-        return Some(0);
+/// `FOREIGN_ENTRY_CAP + 1`. The root is resolved first, so a cache that is a
+/// link to another disk is counted where it is; below it the walk does not
+/// follow symlinks (a symlink is judged by its own owner) and does not cross
+/// filesystems. A directory that is not there is zero; any other refusal is
+/// [`Unread::Error`], and an exhausted budget is [`Unread::Time`].
+fn foreign_count(host: &Host, dir: &str, uid: u32, deadline: Instant) -> Result<u64, Unread> {
+    let root = match fs::canonicalize(host.at(dir)) {
+        Ok(root) => root,
+        Err(error) => return refused(error).map_or(Ok(0), Err),
+    };
+    let meta = match fs::symlink_metadata(&root) {
+        Ok(meta) => meta,
+        Err(error) => return refused(error).map_or(Ok(0), Err),
     };
     let device = meta.dev();
     let cap = FOREIGN_ENTRY_CAP + 1;
@@ -755,54 +941,91 @@ fn foreign_count(host: &Host, dir: &str, uid: u32, deadline: Instant) -> Option<
         if meta.uid() != uid {
             count += 1;
             if count >= cap {
-                return Some(cap);
+                return Ok(cap);
             }
         }
         if Instant::now() > deadline {
-            return None;
+            return Err(Unread::Time);
         }
         if !meta.is_dir() || meta.dev() != device {
             continue;
         }
-        let Ok(entries) = fs::read_dir(&path) else {
-            continue;
+        let entries = match fs::read_dir(&path) {
+            Ok(entries) => entries,
+            Err(error) => match refused(error) {
+                Some(unread) => return Err(unread),
+                None => continue,
+            },
         };
-        for entry in entries.flatten() {
-            if let Ok(child) = fs::symlink_metadata(entry.path()) {
-                stack.push((entry.path(), child));
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => match refused(error) {
+                    Some(unread) => return Err(unread),
+                    None => continue,
+                },
+            };
+            match fs::symlink_metadata(entry.path()) {
+                Ok(child) => stack.push((entry.path(), child)),
+                Err(error) => {
+                    if let Some(unread) = refused(error) {
+                        return Err(unread);
+                    }
+                }
             }
         }
     }
-    Some(count)
+    Ok(count)
 }
 
-fn engine_caches(env: &Env, dirs: &[String]) -> Vec<CheckFinding> {
+fn engine_caches(env: &Env, dirs: &[String], request_deadline: Instant) -> Vec<CheckFinding> {
+    let deadline = request_deadline.min(Instant::now() + WALK_BUDGET);
+    // The directories are independent, so they are walked side by side.
+    let rows: Vec<CheckFinding> = std::thread::scope(|scope| {
+        let handles: Vec<_> = dirs
+            .iter()
+            .map(|dir| {
+                scope.spawn(move || {
+                    let expanded = expand_home(dir, &env.host.home);
+                    match foreign_count(env.host, &expanded, env.identity.uid, deadline) {
+                        Ok(count) => finding(
+                            "engine_caches",
+                            "dir",
+                            OK,
+                            "read",
+                            dir,
+                            vec![int("count", count)],
+                        ),
+                        Err(Unread::Time) => {
+                            finding("engine_caches", "dir", UNKNOWN, "timeout", dir, vec![])
+                        }
+                        Err(Unread::Error(error)) => finding(
+                            "engine_caches",
+                            "dir",
+                            UNKNOWN,
+                            "unreadable",
+                            dir,
+                            vec![text("error", error)],
+                        ),
+                    }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .zip(dirs)
+            .map(|(handle, dir)| {
+                handle.join().unwrap_or_else(|_| {
+                    finding("engine_caches", "dir", UNKNOWN, "unreadable", dir, vec![])
+                })
+            })
+            .collect()
+    });
     let mut findings = vec![read_ok(
         "engine_caches",
         vec![text("user", env.identity.user.clone())],
     )];
-    let deadline = Instant::now() + WALK_BUDGET;
-    for dir in dirs {
-        let expanded = expand_home(dir, &env.host.home);
-        match foreign_count(env.host, &expanded, env.identity.uid, deadline) {
-            Some(count) => findings.push(finding(
-                "engine_caches",
-                "dir",
-                OK,
-                "read",
-                dir,
-                vec![int("count", count)],
-            )),
-            None => findings.push(finding(
-                "engine_caches",
-                "dir",
-                UNKNOWN,
-                "timeout",
-                dir,
-                vec![],
-            )),
-        }
-    }
+    findings.extend(rows);
     findings
 }
 
@@ -852,7 +1075,9 @@ fn tunings(env: &Env, requested: &[TuningRead]) -> Vec<CheckFinding> {
     for tuning in requested {
         let wants = |what: &str| tuning.also.iter().any(|a| a == what);
         let mut summary = Vec::new();
-        if !tuning.units.is_empty() {
+        if !tuning.units.is_empty() && !tuning.units.iter().all(|u| valid_unit(u)) {
+            summary.push(flag("units_read", false));
+        } else if !tuning.units.is_empty() {
             let mut args: Vec<&str> = vec![
                 "show",
                 "-p",
@@ -866,6 +1091,7 @@ fn tunings(env: &Env, requested: &[TuningRead]) -> Vec<CheckFinding> {
                 "-p",
                 "MemoryCurrent",
             ];
+            args.push("--");
             args.extend(tuning.units.iter().map(String::as_str));
             let ran = systemctl(env, &args);
             let stanzas = parse_show(&ran.stdout);
@@ -1059,25 +1285,25 @@ mod tests {
     fn the_unit_is_read_under_both_managers() {
         let exec = Table::new(&[
             (
-                "systemctl --user is-active spark-pulse-agent.service",
+                "systemctl --user is-active -- spark-pulse-agent.service",
                 0,
                 "active\n",
                 "",
             ),
             (
-                "systemctl --user is-enabled spark-pulse-agent.service",
+                "systemctl --user is-enabled -- spark-pulse-agent.service",
                 0,
                 "enabled\n",
                 "",
             ),
             (
-                "systemctl is-active spark-pulse-agent.service",
+                "systemctl is-active -- spark-pulse-agent.service",
                 3,
                 "inactive\n",
                 "",
             ),
             (
-                "systemctl is-enabled spark-pulse-agent.service",
+                "systemctl is-enabled -- spark-pulse-agent.service",
                 1,
                 "disabled\n",
                 "",
@@ -1097,13 +1323,13 @@ mod tests {
     fn lingering_is_the_value_after_the_equals_sign() {
         let exec = Table::new(&[
             (
-                "systemctl --user is-active spark-pulse-agent.service",
+                "systemctl --user is-active -- spark-pulse-agent.service",
                 0,
                 "active\n",
                 "",
             ),
             (
-                "systemctl is-active spark-pulse-agent.service",
+                "systemctl is-active -- spark-pulse-agent.service",
                 3,
                 "inactive\n",
                 "",
@@ -1125,7 +1351,7 @@ mod tests {
                 "",
                 "Cannot connect to the Docker daemon at unix:///var/run/docker.sock.\n",
             ),
-            ("systemctl is-active docker", 3, "failed\n", ""),
+            ("systemctl is-active -- docker", 3, "failed\n", ""),
             (
                 "journalctl -u docker --no-pager -n 20",
                 0,
@@ -1163,7 +1389,7 @@ mod tests {
                 "29.2.1\n",
                 "",
             ),
-            ("systemctl is-active docker", 0, "active\n", ""),
+            ("systemctl is-active -- docker", 0, "active\n", ""),
         ]);
         let found = ask(&scratch("docker-ok"), &exec, "docker_socket", |_| {});
         assert!(flag_of(&found[0], "version_ok"));
@@ -1436,15 +1662,15 @@ mod tests {
         // Owned by the walker: nothing foreign. Owned by somebody else: all of it.
         assert_eq!(
             foreign_count(&host, "/home/spark/.cache/vllm", me, deadline),
-            Some(0)
+            Ok(0)
         );
         assert_eq!(
             foreign_count(&host, "/home/spark/.cache/vllm", me + 1, deadline),
-            Some(3)
+            Ok(3)
         );
         assert_eq!(
             foreign_count(&host, "/home/spark/.cache/absent", me, deadline),
-            Some(0)
+            Ok(0)
         );
     }
 
@@ -1458,7 +1684,7 @@ mod tests {
         let me = fs::metadata(root.join("d")).unwrap().uid();
         let host = Host::for_tests(&root);
         let deadline = Instant::now() + Duration::from_secs(5);
-        assert_eq!(foreign_count(&host, "/d", me + 1, deadline), Some(41));
+        assert_eq!(foreign_count(&host, "/d", me + 1, deadline), Ok(41));
     }
 
     #[test]
@@ -1467,7 +1693,7 @@ mod tests {
                      Id=cups.service\nLoadState=not-found\nUnitFileState=\nActiveState=inactive\nMemoryCurrent=[not set]\n";
         let exec = Table::new(&[
             (
-                "systemctl show -p Id -p LoadState -p UnitFileState -p ActiveState -p MemoryCurrent bluetooth.service cups.service",
+                "systemctl show -p Id -p LoadState -p UnitFileState -p ActiveState -p MemoryCurrent -- bluetooth.service cups.service",
                 0,
                 shown,
                 "",
@@ -1507,5 +1733,178 @@ mod tests {
         let found = ask(&scratch("what"), &Table::new(&[]), "does_not_exist", |_| {});
         assert_eq!(found[0].status, "unknown");
         assert_eq!(found[0].reason_code, "unknown_check");
+    }
+
+    #[test]
+    fn the_clock_carries_its_milliseconds_and_how_long_the_request_took() {
+        let found = ask(&scratch("clock2"), &Table::new(&[]), "clock", |_| {});
+        assert!(int_of(&found[0], "epoch_ms") / 1000 >= int_of(&found[0], "epoch_seconds") - 1);
+        assert!(int_of(&found[0], "handled_ms") >= 0);
+    }
+
+    #[test]
+    fn a_unit_name_is_a_unit_name_and_never_an_option() {
+        for good in [
+            "spark-pulse-agent.service",
+            "user@1000.service",
+            "a.b:c_d.timer",
+        ] {
+            assert!(valid_unit(good), "{good}");
+        }
+        for bad in [
+            "--now.service",
+            "-x.service",
+            ".service",
+            "docker",
+            "a b.service",
+            "a;b.service",
+            "x.service\n",
+            "a/b.service",
+            "a.mount",
+            "-x.path",
+        ] {
+            assert!(!valid_unit(bad), "{bad}");
+        }
+        let exec = Table::new(&[]);
+        let found = ask(&scratch("badunit"), &exec, "unit", |req| {
+            req.unit = "--user.service".to_string();
+        });
+        assert_eq!(found[0].status, "unknown");
+        assert_eq!(found[0].reason_code, "invalid_unit");
+    }
+
+    #[test]
+    fn a_comma_inside_an_argument_stays_in_its_command() {
+        assert_eq!(
+            split_commands("/bin/a x,y, /bin/b *,"),
+            vec!["/bin/a x,y", "/bin/b *"]
+        );
+        let listing = "User spark may run the following commands on h:\n    (root) NOPASSWD: /bin/a x,y,\n        /bin/b *\n";
+        assert_eq!(listed_commands(listing), vec!["/bin/a x,y", "/bin/b *"]);
+        let rendered = "spark ALL=(root) NOPASSWD: /bin/a x,y, /bin/b *\n";
+        assert_eq!(expected_commands(rendered), vec!["/bin/a x,y", "/bin/b *"]);
+    }
+
+    struct Hangs;
+    impl Exec for Hangs {
+        fn run(&self, _program: &str, _args: &[&str], timeout: Duration) -> Ran {
+            std::thread::sleep(timeout.min(Duration::from_millis(400)));
+            Ran {
+                code: -1,
+                timed_out: true,
+                ..Ran::default()
+            }
+        }
+    }
+
+    #[test]
+    fn a_ping_that_timed_out_is_a_typed_timeout() {
+        let root = scratch("pingto");
+        let host = Host::for_tests(&root);
+        let identity = Identity::default();
+        let addresses = Cidrs(BTreeMap::new());
+        let env = Env {
+            host: &host,
+            exec: &Hangs,
+            identity: &identity,
+            addresses: &addresses,
+        };
+        let found = fabric_peers(&env, &["192.168.100.12".to_string()]);
+        assert_eq!(found[1].status, "unknown");
+        assert_eq!(found[1].reason_code, "timeout");
+    }
+
+    #[test]
+    fn a_slow_read_does_not_cost_the_others_and_says_it_did_not_finish() {
+        let root = scratch("deadline");
+        let host = Host::for_tests(&root);
+        let identity = Identity::default();
+        let addresses = Cidrs(BTreeMap::new());
+        let env = Env {
+            host: &host,
+            exec: &Hangs,
+            identity: &identity,
+            addresses: &addresses,
+        };
+        let req = Diagnose {
+            tier: "full".to_string(),
+            checks: vec!["docker_socket".to_string(), "clock".to_string()],
+            ..Default::default()
+        };
+        let started = Instant::now();
+        let reply = run_within(&req, &env, Duration::from_millis(100));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let by = |name: &str| reply.findings.iter().find(|f| f.check == name).unwrap();
+        assert_eq!(by("docker_socket").status, "unknown");
+        assert_eq!(by("docker_socket").reason_code, "deadline");
+        assert_eq!(by("clock").status, "ok");
+    }
+
+    #[test]
+    fn the_checks_run_side_by_side_not_one_after_another() {
+        let root = scratch("parallel");
+        let host = Host::for_tests(&root);
+        let identity = Identity::default();
+        let addresses = Cidrs(BTreeMap::new());
+        let env = Env {
+            host: &host,
+            exec: &Hangs,
+            identity: &identity,
+            addresses: &addresses,
+        };
+        let req = Diagnose {
+            tier: "full".to_string(),
+            checks: vec![
+                "docker_socket".to_string(),
+                "agent_privilege".to_string(),
+                "fabric_peers".to_string(),
+            ],
+            peers: vec!["192.168.100.12".to_string(), "192.168.100.13".to_string()],
+            ..Default::default()
+        };
+        let started = Instant::now();
+        let reply = run(&req, &env);
+        // Each exec sleeps 0.4s: serially these are 1.6s or more.
+        assert!(started.elapsed() < Duration::from_millis(1200));
+        assert!(reply.findings.len() >= 5);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cache_that_is_a_link_is_counted_where_it_points() {
+        let root = scratch("linkroot");
+        fs::create_dir_all(root.join("elsewhere/cache")).unwrap();
+        write(&root, "/elsewhere/cache/file", "x");
+        fs::create_dir_all(root.join("home/spark/.cache")).unwrap();
+        std::os::unix::fs::symlink(
+            root.join("elsewhere/cache"),
+            root.join("home/spark/.cache/vllm"),
+        )
+        .unwrap();
+        let me = fs::metadata(root.join("elsewhere/cache")).unwrap().uid();
+        let host = Host::for_tests(&root);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        assert_eq!(
+            foreign_count(&host, "/home/spark/.cache/vllm", me + 1, deadline),
+            Ok(2)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_the_agent_may_not_read_is_unknown_not_zero() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch("denied");
+        fs::create_dir_all(root.join("d/locked")).unwrap();
+        fs::set_permissions(root.join("d/locked"), fs::Permissions::from_mode(0o000)).unwrap();
+        let me = fs::metadata(root.join("d")).unwrap().uid();
+        let host = Host::for_tests(&root);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let counted = foreign_count(&host, "/d", me, deadline);
+        fs::set_permissions(root.join("d/locked"), fs::Permissions::from_mode(0o755)).unwrap();
+        if me == 0 {
+            return; // root reads anything: nothing to refuse
+        }
+        assert!(matches!(counted, Err(Unread::Error(_))), "{counted:?}");
     }
 }

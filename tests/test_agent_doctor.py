@@ -1289,3 +1289,26 @@ async def test_a_registry_failure_makes_the_fabric_checks_unknown_not_absent(
             "could not read the fabric record: the registry is locked" in finding.detail
         )
     assert len(mine) == len({f.check for f in mine})
+
+
+async def test_an_agent_too_old_for_diagnose_says_so_at_the_top_of_the_report(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    from spark_pulse.agent.operations import NodeOperations
+
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+
+    async def old(self, request, timeout=None):
+        raise RuntimeError("command carries no op")
+
+    monkeypatch.setattr(NodeOperations, "diagnose", old)
+    found = await diagnose(agent_server, report.node_id)
+    top = next(f for f in found.findings if f.check == "agent-version")
+    assert top.status == "warn"
+    assert top.detail.startswith("update the agent on ")
+    assert report.node_id in top.remedy and "/update" in top.remedy
+    assert [f.check for f in found.findings].count("agent-version") == 1
+    for check in ("docker-socket", "disk", "clock"):
+        assert found.get(check).status == "unknown"
+        assert "update the agent" in found.get(check).detail

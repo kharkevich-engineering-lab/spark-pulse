@@ -70,6 +70,23 @@ class Finding:
         return self.status == "ok"
 
 
+#: What the agent's own ``reason_code`` for a read it could not take says. The
+#: agent produces no English; this is where it becomes the operator's.
+REASON_WORDS = {
+    "timeout": "the agent's read took too long and was stopped",
+    "deadline": "the agent did not finish this read in time",
+    "unmeasured": "the agent could not measure this",
+    "unreadable": "the node refused the agent this read",
+    "invalid_unit": "the unit name was refused by the agent",
+    "before_epoch": "the node's clock reads before 1970",
+    "unknown_check": "this agent does not know the read; update the agent",
+}
+
+
+def reason_words(reason: str) -> str:
+    return REASON_WORDS.get(reason, f"the agent could not read this: {reason}")
+
+
 @dataclass(frozen=True)
 class Row:
     """One row of a typed read: a device, a peer, a unit."""

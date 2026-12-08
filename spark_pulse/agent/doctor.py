@@ -167,7 +167,6 @@ CACHE_PROBE_TIMEOUT = 60
 #: `journalctl` regardless of the agent's own scope: the daemon these ask
 #: about is always a system service, never the user-scoped unit `paths`
 #: describes for the agent itself.
-_DOCKER_UNIT = "docker"
 
 
 @dataclass(frozen=True)
@@ -417,6 +416,7 @@ async def _diagnose_core(
         )
     if fabric_error:
         unanswered.update(_fabric_unreadable(fabric_error))
+    _explain_outdated(report, reads, node_id, entry)
     _check_certificate(entry, report)
 
     if access is None:
@@ -525,8 +525,10 @@ def _asker(
     async def ask(request: diagnosis.DiagnoseRequest) -> dict[str, Reads]:
         if lost:
             return diagnosis.unreachable(request.checks, lost[0])
+        request.sent_at = time.time()
         try:
             message = await ops.diagnose(request.to_pb())
+            request.received_at = time.time()
         except Exception as exc:  # noqa: BLE001 — every transport failure alike
             reason, outdated = diagnosis.words_of(exc)
             if outdated:
@@ -702,10 +704,9 @@ async def _check_catalogue(
     ]
     reads = await ask(request)
     unanswered: dict[str, Finding] = {}
+    now = _clock_midpoint(request, reads)
     for check in checks:
-        # The clock is read against the moment its own answer came back, not a
-        # moment before the first check began.
-        ctx = replace(base, now=time.time())
+        ctx = replace(base, now=now)
         found = reads.get(check.read, Reads(reachable=False, error="not asked"))
         finding = evaluate_reads(check, found, ctx, channel="agent")
         if finding is None:
@@ -715,6 +716,51 @@ async def _check_catalogue(
         else:
             report.add(finding)
     return unanswered, reads
+
+
+def _explain_outdated(
+    report: DoctorReport, reads: dict[str, Reads], node_id: str, entry: Any
+) -> None:
+    """An agent that predates ``Diagnose`` answers none of the node's reads, so
+    most of the report is *unknown*. Say why at the top, naming the node and the
+    action, in place of the version line that only said the numbers differed."""
+    if not any(diagnosis.OUTDATED_ADVICE in r.error for r in reads.values()):
+        return
+    name = getattr(entry, "name", "") or node_id
+    report.findings = [f for f in report.findings if f.check != "agent-version"]
+    report.findings.insert(
+        0,
+        Finding(
+            "agent-version",
+            "warn",
+            f"update the agent on {name}: it is too old to take the doctor's "
+            "reads, so most of this report is unknown",
+            channel="agent",
+            verdict=FIXABLE,
+            remedy=f"update the agent on {name} (Update agent on the node page, or "
+            f"POST /api/nodes/{node_id}/update); it keeps its identity",
+        ),
+    )
+
+
+def _clock_midpoint(
+    request: diagnosis.DiagnoseRequest, reads: dict[str, Reads]
+) -> float:
+    """Where the agent's clock reading sits on this machine's clock.
+
+    The agent reads its clock on receipt, and says how long it then took to
+    answer (``handled_ms``). What is left of the round trip is the two network
+    legs, and the reading was taken one leg after the request was sent, so that
+    is the instant it is compared with (the midpoint of the network time, not of
+    a call that may have run a minute).
+    """
+    arrived = request.received_at or time.time()
+    if not request.sent_at:
+        return arrived
+    handled = reads["clock"].get("handled_ms") if "clock" in reads else None
+    held = float(handled) / 1000.0 if isinstance(handled, (int, float)) else 0.0
+    network = max(0.0, (arrived - request.sent_at) - held)
+    return request.sent_at + network / 2.0
 
 
 def _gate_helper(report: DoctorReport, reason: str) -> None:
@@ -2036,6 +2082,9 @@ class _SshStep:
     runner: PrivilegedRunner
     caps: NodeCapabilities
     paths: InstallPaths
+    #: The user the node's agent runs as, as the agent reported it: the owner the
+    #: engine caches are given back to, whoever the SSH login is.
+    agent_user: str = ""
 
 
 class _SshGate:
@@ -2141,6 +2190,10 @@ async def _carry_out(
         if transport == doctor_repairs.SSH:
             step = await gate.open(elevate=row.ssh_privileged)
             if step is not None:
+                if row.id == "chown-engine-caches":
+                    step.agent_user = (
+                        await _repair_facts(server, node_id, row, None)
+                    ).user
                 report.repairs.append(await _via_ssh(finding, row, step))
                 return
         line = row.line(finding) or finding.remedy
@@ -2360,7 +2413,9 @@ async def _caches_outcome(
     parts: list[str] = []
     over_ssh = False
     if unsent or refused or partial:
-        text, over_ssh = await _finish_caches(gate, unsent, refused, partial)
+        text, over_ssh = await _finish_caches(
+            gate, facts.user, unsent, refused, partial
+        )
         parts.append(text)
     if reply.skipped:
         shown = ", ".join(f"{e.dir} ({e.reason})" for e in reply.skipped[:5])
@@ -2393,8 +2448,15 @@ async def _caches_outcome(
     return changed, ". ".join([head, *parts])
 
 
+def _cannot_act_as(step: _SshStep, user: str) -> bool:
+    """Whether this SSH login could not hand files to ``user``: it is another
+    account and has no way to root, so a ``chown`` to them is not its to do."""
+    return bool(user) and user != step.caps.user and not _has_sudo_path(step.caps)
+
+
 async def _finish_caches(
     gate: _SshGate,
+    user: str,
     unsent: list[str],
     refused: dict[str, str],
     partial: dict[str, str],
@@ -2412,14 +2474,14 @@ async def _finish_caches(
             step = await gate.open(elevate=True)
         except (SudoDeclined, BootstrapError):
             step = None
-        if step is not None:
-            action = (
-                f"chown -hR {shlex.quote(step.caps.user)}:{shlex.quote(step.caps.user)} "
-                + " ".join(_shell_path(d) for d in unsent)
+        owner = user or (step.caps.user if step is not None else "")
+        if step is not None and not _cannot_act_as(step, owner):
+            action = f"chown -hR {shlex.quote(owner)}:{shlex.quote(owner)} " + " ".join(
+                _shell_path(d) for d in unsent
             )
             try:
                 result = await step.runner.run(
-                    action, why=f"give {', '.join(unsent)} back to {step.caps.user}"
+                    action, why=f"give {', '.join(unsent)} back to {owner}"
                 )
                 done = result.ok
             except (SudoDeclined, BootstrapError):
@@ -2531,7 +2593,7 @@ async def _ssh_move_buildkit(step: _SshStep, finding: Finding) -> Repair:
     # Two separate elevated calls, not one chained with `&&`: `sudo -n` only
     # covers the command it is given, so the restart needs its own grant exactly
     # like the docker-group repair's two steps do.
-    restart = f"systemctl restart {_DOCKER_UNIT}"
+    restart = "systemctl restart docker"
     restarted = await step.runner.run(
         restart, why="restart docker with a fresh buildkit database"
     )
@@ -2590,8 +2652,19 @@ async def _ssh_chown_caches(step: _SshStep, finding: Finding) -> Repair:
     # Re-derived rather than read off the finding: the set to chown is whatever
     # is foreign *now*, and a directory that came right in between the
     # diagnosis and here is one this must not touch.
+    owner = step.agent_user or step.caps.user
+    if _cannot_act_as(step, owner):
+        return Repair(
+            check,
+            "none",
+            False,
+            f"not attempted ({NEEDS_HUMAN}): the agent runs as {owner} and this SSH "
+            f"login is {step.caps.user}, which has no way to root to give files "
+            f"to them; run sudo chown -hR {owner} on that machine",
+            via="human",
+        )
     found, error = await _foreign_owned(
-        _ssh_probe(step.session), _engine_cache_dirs(), step.caps.user
+        _ssh_probe(step.session), _engine_cache_dirs(), owner
     )
     if error or not found:
         return Repair(
@@ -2600,11 +2673,11 @@ async def _ssh_chown_caches(step: _SshStep, finding: Finding) -> Repair:
             False,
             error or "nothing foreign-owned is left in the caches",
         )
-    user = shlex.quote(step.caps.user)
+    user = shlex.quote(owner)
     targets = " ".join(_shell_path(directory) for directory, _ in found)
     action = f"chown -hR {user}:{user} {targets}"
     result = await step.runner.run(
-        action, why=f"give the engine caches back to {step.caps.user}"
+        action, why=f"give the engine caches back to {owner}"
     )
     return Repair(
         check,

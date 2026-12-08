@@ -192,10 +192,15 @@ def evaluate_disk(reads: Reads, ctx: CheckContext) -> Finding:
 
 
 def evaluate_clock(reads: Reads, ctx: CheckContext) -> Finding:
+    millis = reads.get("epoch_ms")
     seconds = reads.get("epoch_seconds")
-    if not isinstance(seconds, int):
+    if isinstance(millis, int):
+        reported = millis / 1000.0
+    elif isinstance(seconds, int):
+        reported = float(seconds)
+    else:
         return Finding("clock", "unknown", "the node did not report its clock")
-    skew = float(seconds) - ctx.now
+    skew = reported - ctx.now
     if abs(skew) > CLOCK_SKEW_SECONDS:
         return Finding(
             "clock",

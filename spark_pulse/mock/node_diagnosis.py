@@ -141,8 +141,16 @@ class _Reads:
         return [_ok("agent_disk", {"free_bytes": free, "path": "/"})]
 
     def clock(self) -> list[Finding]:
+        now = time.time() + self.node.clock_skew
         return [
-            _ok("clock", {"epoch_seconds": int(time.time() + self.node.clock_skew)})
+            _ok(
+                "clock",
+                {
+                    "epoch_seconds": int(now),
+                    "epoch_ms": int(now * 1000),
+                    "handled_ms": 0,
+                },
+            )
         ]
 
     def agent_privilege(self) -> list[Finding]:

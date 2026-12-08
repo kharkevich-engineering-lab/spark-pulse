@@ -16,6 +16,8 @@ operator selected); the wording stays in the checks.
 
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass, field
 from typing import Iterable
 
@@ -43,10 +45,27 @@ READS = (
 #: What an agent that predates the operation answers.
 OUTDATED = "carries no op"
 
-#: The agent's own budgets for the slowest read (``fabric_peers``: at most four
-#: pings of six seconds each, then the rest), and a margin: the hub waits for
-#: the agent to answer *unknown* itself rather than giving up first.
-HUB_TIMEOUT = 90
+#: What the doctor tells an operator whose agent predates the operation.
+OUTDATED_ADVICE = "update the agent"
+
+#: How long the agent gives a whole ``Diagnose`` request before it answers
+#: *unknown* for whatever is left (``DEADLINE`` in ``diagnose.rs``; a test holds
+#: the two equal).
+DEADLINE_SECONDS = 60
+
+#: What the hub waits beyond that: the agent answers for itself rather than the
+#: hub giving up first and losing the whole report.
+HUB_MARGIN_SECONDS = 15
+
+HUB_TIMEOUT = DEADLINE_SECONDS + HUB_MARGIN_SECONDS
+
+#: A unit name the doctor may hand a node: the characters of one, one of the
+#: four suffixes it reads, and no leading ``-``. The agent checks the same rule.
+UNIT_NAME = re.compile(r"^(?!-)[A-Za-z0-9@._:-]+\.(service|socket|timer|target|path)$")
+
+
+def valid_unit(name: str) -> bool:
+    return bool(UNIT_NAME.fullmatch(name)) and not name.startswith("-")
 
 
 @dataclass
@@ -62,8 +81,15 @@ class DiagnoseRequest:
     #: ``(id, units, also)`` per node clean-up.
     tunings: list[tuple[str, list[str], list[str]]] = field(default_factory=list)
     counters: list[str] = field(default_factory=list)
+    #: When the control plane sent it and when the answer arrived, on its own
+    #: clock: the clock read is placed between the two. Never sent.
+    sent_at: float = 0.0
+    received_at: float = 0.0
 
     def to_pb(self) -> pb.Diagnose:
+        for name in (self.unit, *(u for _, units, _ in self.tunings for u in units)):
+            if name and not valid_unit(name):
+                raise ValueError(f"not a unit name: {name!r}")
         return pb.Diagnose(
             tier=self.tier,
             checks=self.checks,

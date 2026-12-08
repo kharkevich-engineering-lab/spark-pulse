@@ -24,6 +24,7 @@ from spark_pulse.agent.doctor_checks.model import (
     FleetCheck,
     FleetFinding,
     Reads,
+    reason_words,
 )
 
 #: ``fabric_plan.FABRIC_MTU``, restated because this package is pure and the
@@ -406,13 +407,18 @@ def evaluate_peer(reads: Reads, ctx: CheckContext) -> Finding | None:
     peers = peers_of(ctx)
     if not peers:
         return None
-    answered = {r.subject: r.values for r in reads.rows_of("peer")}
+    rows = reads.rows_of("peer")
+    # A ping the agent could not finish (it timed out) says why, in words.
+    unanswered = {r.subject: reason_words(r.reason) for r in rows if r.status != "ok"}
+    answered = {r.subject: r.values for r in rows if r.status == "ok"}
 
     def code(address: str) -> int:
         value = answered.get(address, {}).get("code")
         return int(value) if isinstance(value, (int, float)) else -1
 
     def message(address: str) -> str:
+        if address in unanswered:
+            return unanswered[address]
         return str(answered.get(address, {}).get("message") or "ping failed")
 
     # ``ping`` exits zero when any reply came back, and 1 when every one was
