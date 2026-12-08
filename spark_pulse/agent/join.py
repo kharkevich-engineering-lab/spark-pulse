@@ -420,6 +420,7 @@ def join_command(
     )
     parts = [
         pick,
+        _WORKDIR,
         f'curl -fsSL --retry 5 --retry-delay 2 "{base}/agent/bin?platform=$T"'
         " -o spark-pulse-agent",
         'echo "$H  spark-pulse-agent" | sha256sum -c -',
@@ -440,6 +441,19 @@ def join_command(
     # run ``sh`` and quote one word; everything inside is POSIX.
     return f"sh -c {shlex.quote(' && '.join(parts))}"
 
+
+#: Where the command works: a fresh ``mktemp -d`` that is removed on any exit
+#: (``trap``), the first of the temporary directory, ``$XDG_RUNTIME_DIR`` and
+#: ``~/.cache`` that will actually *run* a file (a ``noexec`` mount will not).
+_WORKDIR = (
+    'for B in "${TMPDIR:-/tmp}" "${XDG_RUNTIME_DIR:-/nonexistent}" "$HOME/.cache"; do '
+    'D=$(mktemp -d "$B/spark-pulse-join.XXXXXX" 2>/dev/null) || continue; '
+    'printf \'#!/bin/sh\\n\' > "$D/t" && chmod +x "$D/t" && "$D/t" && break; '
+    'rm -rf "$D"; D=; done '
+    '&& test -n "$D" '
+    "&& trap 'rm -rf \"$D\"' EXIT && trap 'exit 1' INT TERM HUP "
+    '&& cd "$D"'
+)
 
 #: The ``uname -m`` values the command's platform choice recognises, by target.
 _MACHINES_OF = {

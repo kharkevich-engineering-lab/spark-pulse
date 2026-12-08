@@ -9,6 +9,7 @@ so the unit and linger checks ask both and read the one that is active.
 from __future__ import annotations
 
 import re
+import time
 from types import SimpleNamespace
 from typing import Sequence
 
@@ -242,6 +243,10 @@ SUDO_LIST_COMMAND = "sudo -n -l"
 
 
 _AGENT_RENDERED: dict[str, tuple[str, ...]] | None = None
+#: The Python fallback, kept for a while too: asking for it again on every
+#: diagnosis only to find there is still no agent to run is the same cost.
+_FALLBACK_TTL = 300.0
+_FALLBACK_RENDERED: tuple[float, dict[str, tuple[str, ...]]] | None = None
 
 
 def expected_sudoers_commands() -> dict[str, tuple[str, ...]]:
@@ -251,9 +256,14 @@ def expected_sudoers_commands() -> dict[str, tuple[str, ...]]:
     agent's renderer is checked. A machine with no agent it can run falls back
     to the SSH install's renderer, which the SSH install still writes through
     (until #360), so the two cannot disagree."""
-    global _AGENT_RENDERED
+    global _AGENT_RENDERED, _FALLBACK_RENDERED
     if _AGENT_RENDERED is not None:
         return _AGENT_RENDERED
+    if (
+        _FALLBACK_RENDERED is not None
+        and time.monotonic() - _FALLBACK_RENDERED[0] < _FALLBACK_TTL
+    ):
+        return _FALLBACK_RENDERED[1]
     expected: dict[str, tuple[str, ...]] = {}
     from_agent = True
     for dropin in SUDOERS_DROPINS:
@@ -267,10 +277,12 @@ def expected_sudoers_commands() -> dict[str, tuple[str, ...]]:
                 spec = line.split("NOPASSWD:", 1)[1]
                 commands += [c.strip() for c in spec.split(", ") if c.strip()]
         expected[dropin.name] = tuple(commands)
-    # Only what the agent itself rendered is kept: the fallback is asked again,
-    # so a binary built later is picked up.
+    # What the agent rendered is kept for good; the fallback only for five
+    # minutes, so a binary installed later is still picked up.
     if from_agent:
         _AGENT_RENDERED = expected
+    else:
+        _FALLBACK_RENDERED = (time.monotonic(), expected)
     return expected
 
 

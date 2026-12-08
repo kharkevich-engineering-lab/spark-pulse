@@ -9,6 +9,9 @@ lived, shown once), and enrolling with one is not being admitted.
 from __future__ import annotations
 
 import asyncio
+import subprocess
+import os
+import shlex
 import time
 
 import grpc
@@ -1152,7 +1155,10 @@ def _command(web_url="http://10.0.0.1:8100"):
 
 def test_the_pasted_command_never_exits_the_operators_shell():
     command = _command()
-    assert "exit" not in command
+    # The only ``exit`` is the signal trap inside the ``sh -c``; the pasted
+    # line itself never ends the operator's own shell.
+    assert command.startswith("sh -c ") and command.count("exit") == 1
+    assert "trap 'exit 1' INT TERM HUP" in shlex.split(command)[2]
     assert "false;; esac" in command  # the chain stops, the shell stays
     assert "--retry 5 --retry-delay 2" in command
     assert "--retry-all-errors" not in command  # curl 7.68 lacks it
@@ -1201,3 +1207,71 @@ def test_the_pasted_command_is_one_sh_c_that_parses():
         binaries={},
     )
     assert subprocess.run(["sh", "-n", "-c", odd], capture_output=True).returncode == 0
+
+
+def _run_command_with_fake_curl(root, env_extra):
+    """Run the printed command with a ``curl`` that records where it ran and
+    fails, so nothing is fetched."""
+    bin_dir = root / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    record = root / "where"
+    fake = bin_dir / "curl"
+    fake.write_text(f'#!/bin/sh\npwd > "{record}"\nexit 22\n')
+    fake.chmod(0o755)
+    command = join.join_command(
+        web_url="http://10.0.0.1:8100",
+        control="10.0.0.1:8110",
+        enroll_targets="10.0.0.1:8111",
+        ca_pin="cGlu",
+        bundles={t: "ab" * 32 for t in join._MACHINES_OF},
+        binaries={t: "cd" * 32 for t in join._MACHINES_OF},
+    )
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(root / "home"), **env_extra}
+    done = subprocess.run(
+        ["sh", "-c", command], env=env, capture_output=True, text=True, timeout=60
+    )
+    return done, record
+
+
+def test_the_command_works_in_a_temporary_directory_it_removes(tmp_path):
+    (tmp_path / "home").mkdir()
+    scratch = tmp_path / "tmp"
+    scratch.mkdir()
+    done, record = _run_command_with_fake_curl(tmp_path, {"TMPDIR": str(scratch)})
+    assert done.returncode != 0  # the fake curl failed
+    ran_in = record.read_text().strip()
+    assert os.path.realpath(ran_in).startswith(os.path.realpath(scratch))
+    assert "spark-pulse-join." in ran_in
+    assert list(scratch.iterdir()) == [], "removed on exit"
+
+
+def test_a_temporary_directory_that_will_not_run_a_file_is_passed_over(tmp_path):
+    (tmp_path / "home").mkdir()
+    runtime = tmp_path / "run"
+    runtime.mkdir()
+    # A missing temporary directory stands in for a noexec one: the command
+    # moves on to $XDG_RUNTIME_DIR, then ~/.cache.
+    gone = str(tmp_path / "gone")
+    done, record = _run_command_with_fake_curl(
+        tmp_path, {"TMPDIR": gone, "XDG_RUNTIME_DIR": str(runtime)}
+    )
+    assert os.path.realpath(record.read_text().strip()).startswith(
+        os.path.realpath(runtime)
+    )
+    assert list(runtime.iterdir()) == []
+    cache = tmp_path / "home" / ".cache"
+    cache.mkdir()
+    done, record = _run_command_with_fake_curl(
+        tmp_path, {"TMPDIR": gone, "XDG_RUNTIME_DIR": gone}
+    )
+    assert os.path.realpath(record.read_text().strip()).startswith(
+        os.path.realpath(cache)
+    )
+    assert list(cache.iterdir()) == []
+    # Nowhere to run from: the command says so and goes no further.
+    (tmp_path / "home" / ".cache").rmdir()
+    record.unlink()
+    done, record = _run_command_with_fake_curl(
+        tmp_path, {"TMPDIR": gone, "XDG_RUNTIME_DIR": gone}
+    )
+    assert done.returncode != 0 and not record.exists()

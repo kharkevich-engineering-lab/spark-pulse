@@ -200,7 +200,10 @@ def test_token_stdin_with_nothing_piped_is_refused_before_anything_is_fetched(ag
             "--pin",
             "cGlu",
             "--bundle-sha256",
-            "x=" + "a" * 64,
+            "aarch64-unknown-linux-musl="
+            + "a" * 64
+            + ",x86_64-unknown-linux-musl="
+            + "a" * 64,
         ],
         input="",
         capture_output=True,
@@ -210,3 +213,22 @@ def test_token_stdin_with_nothing_piped_is_refused_before_anything_is_fetched(ag
     )
     assert ran.returncode != 0
     assert "token" in ran.stderr
+
+
+def test_the_python_fallback_is_kept_for_five_minutes(monkeypatch):
+    from spark_pulse.agent.doctor_checks import node
+
+    calls = []
+    monkeypatch.setattr(
+        node.agent_render, "sudoers", lambda kind, user: calls.append(kind) or None
+    )
+    monkeypatch.setattr(node, "_AGENT_RENDERED", None)
+    monkeypatch.setattr(node, "_FALLBACK_RENDERED", None)
+    first = node.expected_sudoers_commands()
+    asked = len(calls)
+    assert asked and node.expected_sudoers_commands() is first
+    assert len(calls) == asked, "the fallback is not rendered again"
+    stamp, held = node._FALLBACK_RENDERED
+    monkeypatch.setattr(node, "_FALLBACK_RENDERED", (stamp - 301, held))
+    node.expected_sudoers_commands()
+    assert len(calls) == 2 * asked, "after five minutes it is asked again"

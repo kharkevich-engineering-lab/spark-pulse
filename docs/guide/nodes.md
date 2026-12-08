@@ -50,13 +50,14 @@ A node can also be added by running one command on it, with no SSH login from th
 
 ```sh
 sh -c 'case "$(uname -m)" in aarch64|arm64) T=aarch64-unknown-linux-musl H=<sha256>;; … *) echo "no agent is shipped for $(uname -m)" >&2; false;; esac \
+  && <work in a fresh mktemp -d that runs files, removed on exit: $TMPDIR, else $XDG_RUNTIME_DIR, else ~/.cache> \
   && curl -fsSL --retry 5 --retry-delay 2 "http://<control>:8100/agent/bin?platform=$T" -o spark-pulse-agent \
   && echo "$H  spark-pulse-agent" | sha256sum -c - && chmod +x spark-pulse-agent \
   && ./spark-pulse-agent install --join http://<control>:8100 --control … --enroll-target … \
        --pin <ca pin> --bundle-sha256 <target>=<sha256>,… --token-stdin'
 ```
 
-(It is one line; the wrapper is one `sh -c`, so it also pastes into fish or csh.) The agent then asks `Join token:` and reads it from the terminal with no echo; paste the token printed beside the command. Piped, it reads the first line of stdin; `SPARK_PULSE_JOIN_TOKEN` (checked first) and `--token-file <0600 file>` also work.
+(It is one line, run from a throwaway directory that a `trap` removes; the wrapper is one `sh -c`, so it also pastes into fish or csh.) The agent then asks `Join token:` and reads it from the terminal with no echo; paste the token printed beside the command. Piped, it reads the first line of stdin. Everything that needs `sudo` (the drop-ins, the helper's root-owned copy) is done before the token is spent, and the helper's last steps ask sudo again first; `SPARK_PULSE_JOIN_TOKEN` (checked first) and `--token-file <0600 file>` also work.
 
 Run it as the user the agent should run as. What makes this safe over plain HTTP:
 
