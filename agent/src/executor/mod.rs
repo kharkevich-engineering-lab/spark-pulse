@@ -31,7 +31,6 @@ pub mod labels;
 pub mod libpod;
 pub mod memory;
 pub mod outbound;
-pub mod probe;
 pub mod processes;
 pub mod selfupdate;
 pub mod snapshots;
@@ -757,9 +756,9 @@ impl Executor {
                         let installed = attempt!(blocking!(selfupdate::install(&req)));
                         return ok!(Outcome::BundleInstalled(installed));
                     }
-                    Op::RunHostProbe(req) => {
-                        let probe = blocking!(probe::run(&req));
-                        return ok!(Outcome::HostProbe(probe));
+                    Op::Diagnose(req) => {
+                        let diagnosis = blocking!(checks::diagnose_node(&req));
+                        return ok!(Outcome::Diagnosis(diagnosis));
                     }
                     // The node-local checks read files and exec by argv; none of
                     // them needs the daemon, and a node whose daemon is down is
@@ -852,9 +851,9 @@ impl Executor {
                 let installed = attempt!(blocking!(selfupdate::install(&req)));
                 ok!(Outcome::BundleInstalled(installed))
             }
-            Op::RunHostProbe(req) => {
-                let probe = blocking!(probe::run(&req));
-                ok!(Outcome::HostProbe(probe))
+            Op::Diagnose(req) => {
+                let diagnosis = blocking!(checks::diagnose_node(&req));
+                ok!(Outcome::Diagnosis(diagnosis))
             }
             Op::CheckNode(req) => {
                 let observed = self

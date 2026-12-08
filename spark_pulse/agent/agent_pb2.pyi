@@ -169,7 +169,7 @@ class PullProgress(_message.Message):
     def __init__(self, ref: _Optional[str] = ..., status: _Optional[str] = ..., layers: _Optional[int] = ..., bytes_done: _Optional[int] = ..., bytes_total: _Optional[int] = ..., percent: _Optional[float] = ...) -> None: ...
 
 class Command(_message.Message):
-    __slots__ = ("command_id", "epoch", "timeout_seconds", "run_container", "ensure_directories", "stop_container", "get_container_status", "exec_in_container", "copy_to_container", "copy_dir_to_container", "get_logs", "list_managed_containers", "get_container_by_deployment", "get_container_by_recipe", "image_exists", "image_info", "list_images", "pull_image", "remove_image", "get_facts", "get_node_stats", "list_snapshot", "remove_snapshot", "terminate_process", "configure_fabric", "install_bundle", "run_host_probe", "scan_cache", "clean_cache", "compact_memory", "probe_outbound", "invoke_helper", "get_helper_status", "get_host_events", "probe_serve_process", "check_node")
+    __slots__ = ("command_id", "epoch", "timeout_seconds", "run_container", "ensure_directories", "stop_container", "get_container_status", "exec_in_container", "copy_to_container", "copy_dir_to_container", "get_logs", "list_managed_containers", "get_container_by_deployment", "get_container_by_recipe", "image_exists", "image_info", "list_images", "pull_image", "remove_image", "get_facts", "get_node_stats", "list_snapshot", "remove_snapshot", "terminate_process", "configure_fabric", "install_bundle", "scan_cache", "clean_cache", "compact_memory", "probe_outbound", "invoke_helper", "get_helper_status", "get_host_events", "probe_serve_process", "check_node", "diagnose")
     COMMAND_ID_FIELD_NUMBER: _ClassVar[int]
     EPOCH_FIELD_NUMBER: _ClassVar[int]
     TIMEOUT_SECONDS_FIELD_NUMBER: _ClassVar[int]
@@ -196,7 +196,6 @@ class Command(_message.Message):
     TERMINATE_PROCESS_FIELD_NUMBER: _ClassVar[int]
     CONFIGURE_FABRIC_FIELD_NUMBER: _ClassVar[int]
     INSTALL_BUNDLE_FIELD_NUMBER: _ClassVar[int]
-    RUN_HOST_PROBE_FIELD_NUMBER: _ClassVar[int]
     SCAN_CACHE_FIELD_NUMBER: _ClassVar[int]
     CLEAN_CACHE_FIELD_NUMBER: _ClassVar[int]
     COMPACT_MEMORY_FIELD_NUMBER: _ClassVar[int]
@@ -206,6 +205,7 @@ class Command(_message.Message):
     GET_HOST_EVENTS_FIELD_NUMBER: _ClassVar[int]
     PROBE_SERVE_PROCESS_FIELD_NUMBER: _ClassVar[int]
     CHECK_NODE_FIELD_NUMBER: _ClassVar[int]
+    DIAGNOSE_FIELD_NUMBER: _ClassVar[int]
     command_id: str
     epoch: int
     timeout_seconds: float
@@ -232,7 +232,6 @@ class Command(_message.Message):
     terminate_process: TerminateProcess
     configure_fabric: ConfigureFabric
     install_bundle: InstallBundle
-    run_host_probe: RunHostProbe
     scan_cache: ScanCache
     clean_cache: CleanCache
     compact_memory: CompactMemory
@@ -242,10 +241,11 @@ class Command(_message.Message):
     get_host_events: GetHostEvents
     probe_serve_process: ProbeServeProcess
     check_node: CheckNode
-    def __init__(self, command_id: _Optional[str] = ..., epoch: _Optional[int] = ..., timeout_seconds: _Optional[float] = ..., run_container: _Optional[_Union[RunContainer, _Mapping]] = ..., ensure_directories: _Optional[_Union[EnsureDirectories, _Mapping]] = ..., stop_container: _Optional[_Union[StopContainer, _Mapping]] = ..., get_container_status: _Optional[_Union[GetContainerStatus, _Mapping]] = ..., exec_in_container: _Optional[_Union[ExecInContainer, _Mapping]] = ..., copy_to_container: _Optional[_Union[CopyToContainer, _Mapping]] = ..., copy_dir_to_container: _Optional[_Union[CopyDirToContainer, _Mapping]] = ..., get_logs: _Optional[_Union[GetLogs, _Mapping]] = ..., list_managed_containers: _Optional[_Union[ListManagedContainers, _Mapping]] = ..., get_container_by_deployment: _Optional[_Union[GetContainerByDeployment, _Mapping]] = ..., get_container_by_recipe: _Optional[_Union[GetContainerByRecipe, _Mapping]] = ..., image_exists: _Optional[_Union[ImageExists, _Mapping]] = ..., image_info: _Optional[_Union[ImageInfo, _Mapping]] = ..., list_images: _Optional[_Union[ListImages, _Mapping]] = ..., pull_image: _Optional[_Union[PullImage, _Mapping]] = ..., remove_image: _Optional[_Union[RemoveImage, _Mapping]] = ..., get_facts: _Optional[_Union[GetFacts, _Mapping]] = ..., get_node_stats: _Optional[_Union[GetNodeStats, _Mapping]] = ..., list_snapshot: _Optional[_Union[ListSnapshot, _Mapping]] = ..., remove_snapshot: _Optional[_Union[RemoveSnapshot, _Mapping]] = ..., terminate_process: _Optional[_Union[TerminateProcess, _Mapping]] = ..., configure_fabric: _Optional[_Union[ConfigureFabric, _Mapping]] = ..., install_bundle: _Optional[_Union[InstallBundle, _Mapping]] = ..., run_host_probe: _Optional[_Union[RunHostProbe, _Mapping]] = ..., scan_cache: _Optional[_Union[ScanCache, _Mapping]] = ..., clean_cache: _Optional[_Union[CleanCache, _Mapping]] = ..., compact_memory: _Optional[_Union[CompactMemory, _Mapping]] = ..., probe_outbound: _Optional[_Union[ProbeOutbound, _Mapping]] = ..., invoke_helper: _Optional[_Union[InvokeHelper, _Mapping]] = ..., get_helper_status: _Optional[_Union[GetHelperStatus, _Mapping]] = ..., get_host_events: _Optional[_Union[GetHostEvents, _Mapping]] = ..., probe_serve_process: _Optional[_Union[ProbeServeProcess, _Mapping]] = ..., check_node: _Optional[_Union[CheckNode, _Mapping]] = ...) -> None: ...
+    diagnose: Diagnose
+    def __init__(self, command_id: _Optional[str] = ..., epoch: _Optional[int] = ..., timeout_seconds: _Optional[float] = ..., run_container: _Optional[_Union[RunContainer, _Mapping]] = ..., ensure_directories: _Optional[_Union[EnsureDirectories, _Mapping]] = ..., stop_container: _Optional[_Union[StopContainer, _Mapping]] = ..., get_container_status: _Optional[_Union[GetContainerStatus, _Mapping]] = ..., exec_in_container: _Optional[_Union[ExecInContainer, _Mapping]] = ..., copy_to_container: _Optional[_Union[CopyToContainer, _Mapping]] = ..., copy_dir_to_container: _Optional[_Union[CopyDirToContainer, _Mapping]] = ..., get_logs: _Optional[_Union[GetLogs, _Mapping]] = ..., list_managed_containers: _Optional[_Union[ListManagedContainers, _Mapping]] = ..., get_container_by_deployment: _Optional[_Union[GetContainerByDeployment, _Mapping]] = ..., get_container_by_recipe: _Optional[_Union[GetContainerByRecipe, _Mapping]] = ..., image_exists: _Optional[_Union[ImageExists, _Mapping]] = ..., image_info: _Optional[_Union[ImageInfo, _Mapping]] = ..., list_images: _Optional[_Union[ListImages, _Mapping]] = ..., pull_image: _Optional[_Union[PullImage, _Mapping]] = ..., remove_image: _Optional[_Union[RemoveImage, _Mapping]] = ..., get_facts: _Optional[_Union[GetFacts, _Mapping]] = ..., get_node_stats: _Optional[_Union[GetNodeStats, _Mapping]] = ..., list_snapshot: _Optional[_Union[ListSnapshot, _Mapping]] = ..., remove_snapshot: _Optional[_Union[RemoveSnapshot, _Mapping]] = ..., terminate_process: _Optional[_Union[TerminateProcess, _Mapping]] = ..., configure_fabric: _Optional[_Union[ConfigureFabric, _Mapping]] = ..., install_bundle: _Optional[_Union[InstallBundle, _Mapping]] = ..., scan_cache: _Optional[_Union[ScanCache, _Mapping]] = ..., clean_cache: _Optional[_Union[CleanCache, _Mapping]] = ..., compact_memory: _Optional[_Union[CompactMemory, _Mapping]] = ..., probe_outbound: _Optional[_Union[ProbeOutbound, _Mapping]] = ..., invoke_helper: _Optional[_Union[InvokeHelper, _Mapping]] = ..., get_helper_status: _Optional[_Union[GetHelperStatus, _Mapping]] = ..., get_host_events: _Optional[_Union[GetHostEvents, _Mapping]] = ..., probe_serve_process: _Optional[_Union[ProbeServeProcess, _Mapping]] = ..., check_node: _Optional[_Union[CheckNode, _Mapping]] = ..., diagnose: _Optional[_Union[Diagnose, _Mapping]] = ...) -> None: ...
 
 class CommandResult(_message.Message):
-    __slots__ = ("command_id", "failure", "container", "strings", "boolean", "status", "exec", "text", "containers", "image", "images", "pull", "facts", "stats", "snapshot", "removal", "termination", "fabric", "bundle_installed", "host_probe", "cache_scan", "cache_clean", "memory_compaction", "outbound", "helper_answer", "helper_status", "host_events", "serve_probe", "node_checks")
+    __slots__ = ("command_id", "failure", "container", "strings", "boolean", "status", "exec", "text", "containers", "image", "images", "pull", "facts", "stats", "snapshot", "removal", "termination", "fabric", "bundle_installed", "cache_scan", "cache_clean", "memory_compaction", "outbound", "helper_answer", "helper_status", "host_events", "serve_probe", "node_checks", "diagnosis")
     COMMAND_ID_FIELD_NUMBER: _ClassVar[int]
     FAILURE_FIELD_NUMBER: _ClassVar[int]
     CONTAINER_FIELD_NUMBER: _ClassVar[int]
@@ -265,7 +265,6 @@ class CommandResult(_message.Message):
     TERMINATION_FIELD_NUMBER: _ClassVar[int]
     FABRIC_FIELD_NUMBER: _ClassVar[int]
     BUNDLE_INSTALLED_FIELD_NUMBER: _ClassVar[int]
-    HOST_PROBE_FIELD_NUMBER: _ClassVar[int]
     CACHE_SCAN_FIELD_NUMBER: _ClassVar[int]
     CACHE_CLEAN_FIELD_NUMBER: _ClassVar[int]
     MEMORY_COMPACTION_FIELD_NUMBER: _ClassVar[int]
@@ -275,6 +274,7 @@ class CommandResult(_message.Message):
     HOST_EVENTS_FIELD_NUMBER: _ClassVar[int]
     SERVE_PROBE_FIELD_NUMBER: _ClassVar[int]
     NODE_CHECKS_FIELD_NUMBER: _ClassVar[int]
+    DIAGNOSIS_FIELD_NUMBER: _ClassVar[int]
     command_id: str
     failure: CommandFailure
     container: ContainerRef
@@ -294,7 +294,6 @@ class CommandResult(_message.Message):
     termination: ProcessTermination
     fabric: FabricResult
     bundle_installed: BundleInstalled
-    host_probe: HostProbeResult
     cache_scan: CacheScan
     cache_clean: CacheClean
     memory_compaction: MemoryCompaction
@@ -304,7 +303,8 @@ class CommandResult(_message.Message):
     host_events: HostEvents
     serve_probe: ServeProcessProbe
     node_checks: NodeChecks
-    def __init__(self, command_id: _Optional[str] = ..., failure: _Optional[_Union[CommandFailure, _Mapping]] = ..., container: _Optional[_Union[ContainerRef, _Mapping]] = ..., strings: _Optional[_Union[StringList, _Mapping]] = ..., boolean: _Optional[_Union[BoolValue, _Mapping]] = ..., status: _Optional[_Union[ContainerStatus, _Mapping]] = ..., exec: _Optional[_Union[ExecOutcome, _Mapping]] = ..., text: _Optional[_Union[StringValue, _Mapping]] = ..., containers: _Optional[_Union[ContainerList, _Mapping]] = ..., image: _Optional[_Union[ImageRef, _Mapping]] = ..., images: _Optional[_Union[ImageList, _Mapping]] = ..., pull: _Optional[_Union[PullOutcome, _Mapping]] = ..., facts: _Optional[_Union[NodeFacts, _Mapping]] = ..., stats: _Optional[_Union[NodeStats, _Mapping]] = ..., snapshot: _Optional[_Union[SnapshotListing, _Mapping]] = ..., removal: _Optional[_Union[SnapshotRemoval, _Mapping]] = ..., termination: _Optional[_Union[ProcessTermination, _Mapping]] = ..., fabric: _Optional[_Union[FabricResult, _Mapping]] = ..., bundle_installed: _Optional[_Union[BundleInstalled, _Mapping]] = ..., host_probe: _Optional[_Union[HostProbeResult, _Mapping]] = ..., cache_scan: _Optional[_Union[CacheScan, _Mapping]] = ..., cache_clean: _Optional[_Union[CacheClean, _Mapping]] = ..., memory_compaction: _Optional[_Union[MemoryCompaction, _Mapping]] = ..., outbound: _Optional[_Union[OutboundReach, _Mapping]] = ..., helper_answer: _Optional[_Union[HelperAnswer, _Mapping]] = ..., helper_status: _Optional[_Union[HelperStatus, _Mapping]] = ..., host_events: _Optional[_Union[HostEvents, _Mapping]] = ..., serve_probe: _Optional[_Union[ServeProcessProbe, _Mapping]] = ..., node_checks: _Optional[_Union[NodeChecks, _Mapping]] = ...) -> None: ...
+    diagnosis: Diagnosis
+    def __init__(self, command_id: _Optional[str] = ..., failure: _Optional[_Union[CommandFailure, _Mapping]] = ..., container: _Optional[_Union[ContainerRef, _Mapping]] = ..., strings: _Optional[_Union[StringList, _Mapping]] = ..., boolean: _Optional[_Union[BoolValue, _Mapping]] = ..., status: _Optional[_Union[ContainerStatus, _Mapping]] = ..., exec: _Optional[_Union[ExecOutcome, _Mapping]] = ..., text: _Optional[_Union[StringValue, _Mapping]] = ..., containers: _Optional[_Union[ContainerList, _Mapping]] = ..., image: _Optional[_Union[ImageRef, _Mapping]] = ..., images: _Optional[_Union[ImageList, _Mapping]] = ..., pull: _Optional[_Union[PullOutcome, _Mapping]] = ..., facts: _Optional[_Union[NodeFacts, _Mapping]] = ..., stats: _Optional[_Union[NodeStats, _Mapping]] = ..., snapshot: _Optional[_Union[SnapshotListing, _Mapping]] = ..., removal: _Optional[_Union[SnapshotRemoval, _Mapping]] = ..., termination: _Optional[_Union[ProcessTermination, _Mapping]] = ..., fabric: _Optional[_Union[FabricResult, _Mapping]] = ..., bundle_installed: _Optional[_Union[BundleInstalled, _Mapping]] = ..., cache_scan: _Optional[_Union[CacheScan, _Mapping]] = ..., cache_clean: _Optional[_Union[CacheClean, _Mapping]] = ..., memory_compaction: _Optional[_Union[MemoryCompaction, _Mapping]] = ..., outbound: _Optional[_Union[OutboundReach, _Mapping]] = ..., helper_answer: _Optional[_Union[HelperAnswer, _Mapping]] = ..., helper_status: _Optional[_Union[HelperStatus, _Mapping]] = ..., host_events: _Optional[_Union[HostEvents, _Mapping]] = ..., serve_probe: _Optional[_Union[ServeProcessProbe, _Mapping]] = ..., node_checks: _Optional[_Union[NodeChecks, _Mapping]] = ..., diagnosis: _Optional[_Union[Diagnosis, _Mapping]] = ...) -> None: ...
 
 class CommandFailure(_message.Message):
     __slots__ = ("type", "message")
@@ -980,23 +980,41 @@ class NodeChecks(_message.Message):
     interfaces: _containers.RepeatedCompositeFieldContainer[NetworkInterface]
     def __init__(self, findings: _Optional[_Iterable[_Union[CheckFinding, _Mapping]]] = ..., runtime: _Optional[str] = ..., storage_root: _Optional[str] = ..., gpus: _Optional[_Iterable[_Union[GpuReading, _Mapping]]] = ..., mem_total_bytes: _Optional[int] = ..., mem_available_bytes: _Optional[int] = ..., listening_read: _Optional[bool] = ..., listening: _Optional[_Iterable[int]] = ..., roce_links: _Optional[_Iterable[_Union[RoceLink, _Mapping]]] = ..., interfaces: _Optional[_Iterable[_Union[NetworkInterface, _Mapping]]] = ...) -> None: ...
 
-class RunHostProbe(_message.Message):
-    __slots__ = ("command", "timeout_seconds")
-    COMMAND_FIELD_NUMBER: _ClassVar[int]
-    TIMEOUT_SECONDS_FIELD_NUMBER: _ClassVar[int]
-    command: str
-    timeout_seconds: int
-    def __init__(self, command: _Optional[str] = ..., timeout_seconds: _Optional[int] = ...) -> None: ...
+class Diagnose(_message.Message):
+    __slots__ = ("tier", "checks", "unit", "identity_dirs", "peers", "cache_dirs", "tunings", "counters")
+    TIER_FIELD_NUMBER: _ClassVar[int]
+    CHECKS_FIELD_NUMBER: _ClassVar[int]
+    UNIT_FIELD_NUMBER: _ClassVar[int]
+    IDENTITY_DIRS_FIELD_NUMBER: _ClassVar[int]
+    PEERS_FIELD_NUMBER: _ClassVar[int]
+    CACHE_DIRS_FIELD_NUMBER: _ClassVar[int]
+    TUNINGS_FIELD_NUMBER: _ClassVar[int]
+    COUNTERS_FIELD_NUMBER: _ClassVar[int]
+    tier: str
+    checks: _containers.RepeatedScalarFieldContainer[str]
+    unit: str
+    identity_dirs: _containers.RepeatedScalarFieldContainer[str]
+    peers: _containers.RepeatedScalarFieldContainer[str]
+    cache_dirs: _containers.RepeatedScalarFieldContainer[str]
+    tunings: _containers.RepeatedCompositeFieldContainer[TuningRead]
+    counters: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, tier: _Optional[str] = ..., checks: _Optional[_Iterable[str]] = ..., unit: _Optional[str] = ..., identity_dirs: _Optional[_Iterable[str]] = ..., peers: _Optional[_Iterable[str]] = ..., cache_dirs: _Optional[_Iterable[str]] = ..., tunings: _Optional[_Iterable[_Union[TuningRead, _Mapping]]] = ..., counters: _Optional[_Iterable[str]] = ...) -> None: ...
 
-class HostProbeResult(_message.Message):
-    __slots__ = ("exit_code", "stdout", "stderr")
-    EXIT_CODE_FIELD_NUMBER: _ClassVar[int]
-    STDOUT_FIELD_NUMBER: _ClassVar[int]
-    STDERR_FIELD_NUMBER: _ClassVar[int]
-    exit_code: int
-    stdout: str
-    stderr: str
-    def __init__(self, exit_code: _Optional[int] = ..., stdout: _Optional[str] = ..., stderr: _Optional[str] = ...) -> None: ...
+class TuningRead(_message.Message):
+    __slots__ = ("id", "units", "also")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    UNITS_FIELD_NUMBER: _ClassVar[int]
+    ALSO_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    units: _containers.RepeatedScalarFieldContainer[str]
+    also: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, id: _Optional[str] = ..., units: _Optional[_Iterable[str]] = ..., also: _Optional[_Iterable[str]] = ...) -> None: ...
+
+class Diagnosis(_message.Message):
+    __slots__ = ("findings",)
+    FINDINGS_FIELD_NUMBER: _ClassVar[int]
+    findings: _containers.RepeatedCompositeFieldContainer[CheckFinding]
+    def __init__(self, findings: _Optional[_Iterable[_Union[CheckFinding, _Mapping]]] = ...) -> None: ...
 
 class ScanCache(_message.Message):
     __slots__ = ("paths",)

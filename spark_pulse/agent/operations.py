@@ -621,24 +621,18 @@ class NodeOperations:
         )
         return await self._call(command, "fabric", timeout=timeout)
 
-    async def run_host_probe(
-        self, command_line: str, timeout_seconds: int = 0
-    ) -> pb.HostProbeResult:
-        """Run one read-only host diagnostic on the node through its agent.
+    async def diagnose(
+        self, request: pb.Diagnose, *, timeout: float | None = None
+    ) -> pb.Diagnosis:
+        """The doctor's node-local reads, taken by the node's agent (#366).
 
-        This is how the pre-flight reads a node's host facts — the docker
-        version, the GPU, free memory, listening ports, interfaces, free disk —
-        now that it no longer logs in over SSH. The agent runs ``command_line``
-        as its own unprivileged user with a hard timeout and returns the exit
-        code, stdout and stderr verbatim; a non-zero exit is a fact to read, not
-        an error to raise.
+        The agent reads ``/proc``, ``/sys`` and ``statvfs`` and execs the few
+        programs it needs by argv, and answers typed findings: nothing sent here
+        is ever run as a command line. An agent older than the operation answers
+        "command carries no op", which the caller reads as "update the agent".
         """
-        command = self.hub.new_command(
-            run_host_probe=pb.RunHostProbe(
-                command=command_line, timeout_seconds=int(timeout_seconds)
-            )
-        )
-        return await self._call(command, "host_probe")
+        command = self.hub.new_command(diagnose=request)
+        return await self._call(command, "diagnosis", timeout=timeout)
 
     async def check_node(self, request: pb.CheckNode) -> pb.NodeChecks:
         """The node-local checks, read and judged by the agent (#364, #365).

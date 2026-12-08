@@ -621,15 +621,6 @@ async def lifespan(app: FastAPI):
         f"({'HA, term ' + str(lease.term) if lease.ha else 'single process'})"
     )
 
-    # The agent's own drop-in texts are read by running its binary; do it once,
-    # off the loop, so a doctor treat never spawns a process on it.
-    try:
-        from spark_pulse.agent.doctor_checks.node import expected_sudoers_commands
-
-        await asyncio.to_thread(expected_sudoers_commands)
-    except Exception as e:  # noqa: BLE001 — the doctor asks again when it needs them
-        print(f"Warning: could not read the agent's drop-in texts: {e}")
-
     yield
 
     # The standby proxy's connection pool belongs to this lifespan.

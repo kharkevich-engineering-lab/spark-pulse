@@ -26,7 +26,7 @@ from spark_pulse.mock import profiles
 from spark_pulse.mock.bootstrap_node import (
     SudoPolicy,
     _split_operators,
-    host_probe_handler,
+    agent_stub_handler,
     spark_like_node,
 )
 from tests.agent_bootstrap_fixtures import (
@@ -253,6 +253,7 @@ def changed(node, since: int) -> list[str]:
 async def enrolled(agent_server, agent_fleet, agent_bundle, tmp_path, **kwargs):
     kwargs.setdefault("profile", profiles.SPARK)
     node = make_node(tmp_path, **kwargs)
+    node.answers_diagnose = True
     report = await do_install(agent_server, agent_fleet, node, agent_bundle)
     return node, report.node_id
 
@@ -288,7 +289,7 @@ async def test_selected_clean_ups_are_read_and_nothing_is_changed(
         assert finding.verdict == (
             NEEDS_HUMAN if finding.tuning["id"] == "splash" else FIXABLE
         )
-        assert finding.channel == "ssh"
+        assert finding.channel == "agent"
         assert finding.tuning["present"] and not finding.tuning["applied"]
         assert "sudo " in finding.remedy and finding.remedy.startswith(
             ("run: ", "do: ")
@@ -699,7 +700,7 @@ async def test_the_control_node_is_read_over_its_own_agent_and_given_the_command
 ):
     node, node_id = await enrolled(agent_server, agent_fleet, agent_bundle, tmp_path)
     stub = node.agent_runner.agent_for(node.host)
-    stub.handler = host_probe_handler(node, USER)
+    stub.handler = agent_stub_handler(node, USER)
 
     found = await diagnose(agent_server, node_id, tunings=ALL)
 
@@ -720,7 +721,9 @@ async def test_the_control_node_is_read_over_its_own_agent_and_given_the_command
 async def test_an_agent_that_cannot_run_the_probe_leaves_each_item_unknown(
     agent_server, agent_fleet, agent_bundle, tmp_path
 ):
-    node, node_id = await enrolled(agent_server, agent_fleet, agent_bundle, tmp_path)
+    node = make_node(tmp_path, profile=profiles.SPARK)
+    node.answers_diagnose = False
+    node_id = (await do_install(agent_server, agent_fleet, node, agent_bundle)).node_id
 
     found = await diagnose(agent_server, node_id, tunings=["desktop", "snapd"])
 
