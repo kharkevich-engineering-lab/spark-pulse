@@ -492,7 +492,8 @@ fn any_one_unit_behind_needs_a_restart_and_all_current_does_not() {
         digests[1] = None;
         digests
     }
-    let probes: [(fn() -> Vec<Option<[u8; 32]>>, bool); 6] = [
+    type Probe = fn() -> Vec<Option<[u8; 32]>>;
+    let probes: [(Probe, bool); 6] = [
         (all_current, false),
         (|| one_behind(0), true),
         (|| one_behind(1), true),
