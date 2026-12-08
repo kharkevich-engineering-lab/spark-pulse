@@ -591,12 +591,61 @@ def test_a_two_kind_push_that_fails_on_the_second_says_it_is_partial(
 
     monkeypatch.setattr(library_store, "push", push)
     oci.RECIPES_DIR.mkdir(parents=True, exist_ok=True)
-    with pytest.raises(RuntimeError, match="partial.*oci-recipes.*registries"):
+    with pytest.raises(
+        library_store.PartialPush, match="partial.*oci-recipes.*registries"
+    ) as err:
         with library_store.syncing(library_store.OCI_RECIPES, library_store.REGISTRIES):
             (oci.RECIPES_DIR / "one.yaml").write_text("name: one\n")
             oci.REGISTRIES_CONFIG.write_text("registries: []\n")
+    assert isinstance(err.value, RuntimeError)
+    assert err.value.pushed == [library_store.OCI_RECIPES]
+    assert err.value.failed == [library_store.REGISTRIES]
+    assert "database went away" in str(err.value.__cause__)
     # the kind that pushed keeps its file and rows; the other is put back
     assert (oci.RECIPES_DIR / "one.yaml").exists()
     assert rows(library_store.OCI_RECIPES) == ["one.yaml"]
     assert not oci.REGISTRIES_CONFIG.exists()
     assert rows(library_store.REGISTRIES) == []
+
+
+def test_a_failed_push_of_one_kind_leaves_no_rows_of_it(ha, two, monkeypatch):
+    """push(kind) is one transaction: a failure part-way writes nothing, so a
+    later pull cannot lay half-written rows over the restored files."""
+    a, _ = two
+    a.use()
+    oci.RECIPES_DIR.mkdir(parents=True, exist_ok=True)
+    (oci.RECIPES_DIR / "keep.yaml").write_text("name: keep\n")
+    library_store.push(library_store.OCI_RECIPES)
+    before = rows(library_store.OCI_RECIPES)
+
+    (oci.RECIPES_DIR / "a.yaml").write_text("name: a\n")
+    (oci.RECIPES_DIR / "b.yaml").write_text("name: b\n")
+    real = library_store._encode
+    seen = []
+
+    def encode(kind, path, data):
+        seen.append(path)
+        if path == "b.yaml":
+            raise RuntimeError("encode failed")
+        return real(kind, path, data)
+
+    monkeypatch.setattr(library_store, "_encode", encode)
+    with pytest.raises(RuntimeError, match="encode failed"):
+        library_store.push(library_store.OCI_RECIPES)
+    assert "a.yaml" in seen  # the first row was staged before the failure
+    assert rows(library_store.OCI_RECIPES) == before
+
+
+def test_a_partial_push_is_answered_as_partial_by_the_app():
+    import asyncio
+    import json
+
+    from spark_pulse.app import create_app
+
+    handler = create_app().exception_handlers[library_store.PartialPush]
+    exc = library_store.PartialPush(["a"], ["b"], RuntimeError("down"))
+    response = asyncio.run(handler(None, exc))
+    body = json.loads(response.body)
+    assert response.status_code == 502
+    assert body["partial"] is True and "partial" in body["detail"]
+    assert body["pushed"] == ["a"] and body["failed"] == ["b"]

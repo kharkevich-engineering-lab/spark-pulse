@@ -58,6 +58,7 @@ compare by the digest substring after ``@``, never by the registry host.
 from __future__ import annotations
 
 import functools
+import contextlib
 import json
 import logging
 import re
@@ -367,19 +368,27 @@ def _host_node(host: str) -> Any:
     kept = _host_nodes.get(host)
     if kept is not None and now - kept[0] < _HOST_NODE_TTL:
         return kept[1]
-    try:
-        record = tools.node_registry.get_node(host)
-    except Exception as exc:  # pragma: no cover - the registry is best effort
-        logger.debug("could not read node %s: %s", host, exc)
-        return None
-    if record is None:
-        return None
-    # A node awaiting approval, or an inert control row, hosts nothing.
-    if not tools.node_registry.admitted_of([record]):
-        _host_nodes.pop(host, None)
-        return None
-    _host_nodes[host] = (now, record)
-    return record
+    # Read and remember under the registry's mutation lock: a write holds it
+    # until its commit and drops this memory on leaving, so a read taken before
+    # a commit can never be remembered after that drop. In HA a deny on another
+    # replica is still seen up to _HOST_NODE_TTL late; that is accepted.
+    lock = (
+        getattr(tools.node_registry, "_MUTATION_LOCK", None) or contextlib.nullcontext()
+    )
+    with lock:
+        try:
+            record = tools.node_registry.get_node(host)
+        except Exception as exc:  # pragma: no cover - the registry is best effort
+            logger.debug("could not read node %s: %s", host, exc)
+            return None
+        if record is None:
+            return None
+        # A node awaiting approval, or an inert control row, hosts nothing.
+        if not tools.node_registry.admitted_of([record]):
+            _host_nodes.pop(host, None)
+            return None
+        _host_nodes[host] = (time.monotonic(), record)
+        return record
 
 
 def resolve_host(raw: Any = None) -> str:
@@ -648,10 +657,12 @@ class AgentRunner:
         if verb == "ps":
             return self._ps(argv)
         if verb == "start":
-            # A node's agent has no start verb: failing here makes `start()`
-            # take its recreate path, which is how a stopped registry comes
-            # back on a node (the data is a volume, nothing is lost).
-            return CommandResult(1, "", "docker start is not offered on a node")
+            # A node's agent has no start verb, so a start is a removal: the
+            # caller then finds no container and recreates it, which is how a
+            # stopped registry comes back on a node (the data is a volume,
+            # nothing is lost). Every caller gets this, not only `start()`.
+            self.service.stop_container(argv[-1])
+            return CommandResult(0, argv[-1] + "\n", "")
         if verb == "rm":
             self.service.stop_container(argv[-1])
             return CommandResult(0, argv[-1] + "\n", "")
@@ -1041,13 +1052,13 @@ def start(
         return status(settings, runner)
     if record is not None and not _is_running(record):
         result = run(["docker", "start", settings.container_name], 60)
-        if not result.ok and not settings.on_node:
+        if not result.ok:
             raise RegistryError(
                 f"could not start the registry container: {result.message}"
             )
-        # On a node the agent has no start verb, so the failure above is
-        # ignored: the status is read again and anything not serving is
-        # recreated below, never assumed started.
+        # The status is read again and anything not serving is recreated
+        # below, never assumed started (on a node the runner's `start` removes
+        # the container, so there is nothing left and it is created afresh).
         record = _inspect_container(settings, runner)
         if _serving(record, settings):
             return status(settings, runner)

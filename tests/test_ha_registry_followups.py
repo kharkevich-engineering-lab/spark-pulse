@@ -172,13 +172,106 @@ def test_the_registry_container_does_not_hold_an_image(monkeypatch):
     assert images.images_in_use() == {}
 
 
-def test_starting_a_stopped_registry_on_a_node_takes_the_recreate_path():
+def test_a_docker_start_on_a_node_removes_the_container_for_every_caller():
+    removed = []
     service = SimpleNamespace(
-        stop_container=lambda name, timeout=30: pytest.fail("start must not stop")
+        stop_container=lambda name, timeout=30: removed.append(name)
     )
     runner = registry.AgentRunner(SimpleNamespace(), service)
     result = runner(["docker", "start", "spark-pulse-registry"], 5)
-    assert not result.ok
+    assert result.ok and removed == ["spark-pulse-registry"]
+
+
+def test_ensure_running_on_a_node_recreates_a_stopped_registry(monkeypatch):
+    from tests.test_registry_placement import FakeService, _host
+
+    monkeypatch.setattr(
+        registry,
+        "_host_node",
+        lambda host: SimpleNamespace(
+            id="node-b", address="10.0.0.2", is_control_plane=False
+        ),
+    )
+    from spark_pulse.config import config
+
+    monkeypatch.setitem(config._data, "image_registry", {})
+    _host("node-b")
+    settings = registry.load_settings()
+    service = FakeService()
+    service.containers[settings.container_name] = "exited"
+    state = registry.ensure_running(settings, registry.AgentRunner(settings, service))
+    assert settings.container_name in service.removed
+    assert len(service.runs) == 1 and state["running"] is True
+
+
+def test_startup_with_an_unusable_key_but_no_ha_is_not_an_ha_refusal(monkeypatch):
+    import asyncio
+
+    from spark_pulse.app import create_app, lifespan
+
+    state = {"warm_failed": False}
+
+    def broken():
+        state["warm_failed"] = True
+        raise RuntimeError("x")
+
+    def ha_mode():
+        # only the question asked after the warm failed meets the bad key
+        if state["warm_failed"]:
+            state["warm_failed"] = False
+            raise cluster.ClusterKeyError("stale key path")
+        return False
+
+    monkeypatch.setattr(config_store, "warm", broken)
+    monkeypatch.setattr(config_store, "check_not_orphaned", lambda: None)
+    monkeypatch.setattr(cluster, "ha_mode", ha_mode)
+    monkeypatch.setattr(cluster, "ha_configured", lambda: False)
+
+    async def run():
+        async with lifespan(create_app()):
+            pass
+
+    asyncio.run(run())  # no HaConfigError: a warning, and the app starts
+
+
+def test_check_ready_does_not_word_a_key_fault_as_ha_when_no_key_is_configured(
+    monkeypatch,
+):
+    def bad():
+        raise cluster.ClusterKeyError("stale")
+
+    monkeypatch.setattr(cluster, "ha_mode", bad)
+    monkeypatch.setattr(cluster, "ha_configured", lambda: False)
+    with pytest.raises(config_store.ConfigImportError) as err:
+        config_store.check_ready()
+    assert "HA" not in str(err.value) and "cluster key is unusable" in str(err.value)
+    monkeypatch.setattr(cluster, "ha_configured", lambda: True)
+    with pytest.raises(config_store.ConfigImportError, match="in HA mode"):
+        config_store.check_ready()
+
+
+def test_a_host_node_read_before_a_commit_is_not_remembered_after_it(monkeypatch):
+    """The read and the remembering happen under the registry's mutation lock,
+    so a write that commits and forgets cannot be followed by a stale fill."""
+    registry._forget_host_nodes()
+    node_registry = importlib.import_module("spark_pulse.tools.node_registry")
+    held = []
+
+    def get(host):
+        held.append(node_registry._MUTATION_LOCK._is_owned())
+        return SimpleNamespace(id="n", address="10.0.0.2")
+
+    monkeypatch.setattr(tools.node_registry, "get_node", get)
+    monkeypatch.setattr(tools.node_registry, "admitted_of", lambda rows: rows)
+    monkeypatch.setattr(
+        tools.node_registry,
+        "_MUTATION_LOCK",
+        node_registry._MUTATION_LOCK,
+        raising=False,
+    )
+    registry._host_node("n")
+    assert held == [True]
+    registry._forget_host_nodes()
 
 
 def test_a_node_record_is_read_once_in_a_burst(monkeypatch):
@@ -205,6 +298,9 @@ def test_start_on_a_node_with_a_stopped_container_recreates_and_serves(monkeypat
         )
     }
     monkeypatch.setattr(registry, "_host_node", lambda host: nodes.get(host))
+    from spark_pulse.config import config
+
+    monkeypatch.setitem(config._data, "image_registry", {})
     _host("node-b")
     settings = registry.load_settings()
     service = FakeService()
@@ -254,7 +350,11 @@ def test_a_hub_alias_entry_with_no_host_is_skipped_and_the_canonical_name_return
     monkeypatch.setattr(tools.node_facts, "facts_for", lambda node_id: None)
     monkeypatch.setattr(tools.node_facts, "facts_age", lambda node_id: 0.0)
     target = SimpleNamespace(id="node-b")
-    assert preflight._upstream_unreachable(target, "vllm/vllm-openai") == "docker.io"
+    # the node's own name for the host is shown; the canonical one only matched
+    assert (
+        preflight._upstream_unreachable(target, "vllm/vllm-openai")
+        == "registry.hub.docker.com"
+    )
     # an entry with no host alone never matches a bare (Docker Hub) image
     reach["registries"] = [{"host": "", "state": "unreachable"}]
     assert preflight._upstream_unreachable(target, "vllm/vllm-openai") == ""

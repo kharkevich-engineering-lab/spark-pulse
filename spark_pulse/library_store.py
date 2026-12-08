@@ -484,6 +484,23 @@ def _advisory(kind: str):
                 conn.invalidate()
 
 
+class PartialPush(RuntimeError):
+    """A change reached the cluster store for some kinds and not for others.
+
+    The kinds that pushed keep the change (their rows have it); the rest were
+    put back as they were. ``__cause__`` is the push that failed, and
+    ``pushed``/``failed`` name the kinds on each side.
+    """
+
+    def __init__(self, pushed: list[str], failed: list[str], cause: BaseException):
+        self.pushed = sorted(pushed)
+        self.failed = sorted(failed)
+        super().__init__(
+            f"the change is partial: {self.pushed} reached the cluster store, "
+            f"{self.failed} did not ({cause})"
+        )
+
+
 def _restore(snapshots: dict[str, dict[str, bytes]]) -> None:
     """Put the files of each kind back as the snapshot had them: a file the body
     created goes, one it changed or removed returns with its prior bytes. A
@@ -611,10 +628,8 @@ def syncing(*kinds: str):
                     except Exception:
                         logger.exception("could not restore after a failed push")
                     if pushed:
-                        raise RuntimeError(
-                            f"the change is partial: {sorted(pushed)} reached the "
-                            f"cluster store, {sorted(set(changed) - set(pushed))} "
-                            f"did not ({exc})"
+                        raise PartialPush(
+                            pushed, sorted(set(changed) - set(pushed)), exc
                         ) from exc
                     raise
 
