@@ -2836,20 +2836,35 @@ def _fetch_manifest_once(
             else str(revision or "main")
         )
         _store_manifest(model, fetched["commit"], ref, fetched["trees"], scope)
-        # Say that the filter of this copy is unknown, not "none": a full
-        # download leaves no marker, so without this the two look alike.
+    except Exception:  # noqa: BLE001 — the hub cannot be asked: unverifiable
+        return None
+    _mark_filter_unknown(model, scope, fetched["commit"])
+    return _stored_copy(model, scope, revision or fetched["commit"])
+
+
+def _mark_filter_unknown(model: str, scope: str, commit: str) -> None:
+    """Say that a fetched manifest's filter is unknown, not "none".
+
+    A full download leaves no marker, so without this the two look alike. A
+    marker that is already there is never replaced: one carrying
+    ``allow_patterns`` is the recorded filter. A failed write costs only the
+    node-marker fallback, never the manifest that was stored.
+    """
+    repo = str(store_marker_repo(model, scope, commit))
+    try:
+        if Path(hub_cache.marker_path(repo)).exists():
+            return
         hub_cache.write_marker(
-            str(store_marker_repo(model, scope, fetched["commit"])),
+            repo,
             {
                 "model": model,
-                "revision": fetched["commit"],
+                "revision": commit,
                 "source": _FETCHED_SOURCE,
                 "allow_patterns": None,
             },
         )
-    except Exception:  # noqa: BLE001 — the hub cannot be asked: unverifiable
-        return None
-    return _stored_copy(model, scope, revision or fetched["commit"])
+    except Exception:  # noqa: BLE001
+        logger.warning("could not record the fetched manifest's marker for %s", model)
 
 
 def presence(

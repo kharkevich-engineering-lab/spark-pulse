@@ -310,3 +310,31 @@ def test_a_failed_fetch_leaves_the_copy_unverifiable_and_is_not_retried(
     result = _presence_with(_listing([("config.json", 10)]), monkeypatch)
     assert result["nodes"][0]["present"] is False
     assert models_tool._fetch_manifest_once("acme/standby", "n9", None) is None
+
+
+def test_a_presence_fetch_never_replaces_a_recorded_filter(hub, monkeypatch):
+    models_tool._manifest_fetches.clear()
+    monkeypatch.setattr(
+        models_tool, "get_source", lambda name=None: dict(SOURCE, type="hf_hub")
+    )
+    from spark_pulse.tools import hub_cache
+
+    repo = str(models_tool.store_marker_repo("acme/standby", "n9", COMMIT))
+    hub_cache.write_marker(repo, {"revision": COMMIT, "allow_patterns": ["*.gguf"]})
+    _presence_with(_listing([("m.gguf", 90)]), monkeypatch)
+    kept = hub_cache.read_marker(repo)
+    assert kept["allow_patterns"] == ["*.gguf"] and "source" not in kept
+
+
+def test_a_failed_marker_write_still_returns_the_stored_copy(hub, monkeypatch):
+    models_tool._manifest_fetches.clear()
+    monkeypatch.setattr(
+        models_tool, "get_source", lambda name=None: dict(SOURCE, type="hf_hub")
+    )
+
+    def boom(*a, **k):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(models_tool.hub_cache, "write_marker", boom)
+    found = models_tool._fetch_manifest_once("acme/standby", "n9", None)
+    assert found is not None and found[0] == COMMIT
