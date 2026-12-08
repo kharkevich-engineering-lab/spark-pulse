@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from typing import Any, Callable
 
 from spark_pulse import tools
@@ -76,6 +77,12 @@ INTENT_STOP = "stop"
 #: How often the loop sweeps. Fast enough that a delete looks immediate, slow
 #: enough that a four-node cluster is not being interrogated continuously.
 SWEEP_INTERVAL_SECONDS = 5.0
+
+#: How often a ``running`` run is asked whether its engine is still there
+#: (#354). Readiness is observed once, and the engine is an ``exec`` in a
+#: keepalive container, so without this a run whose engine died stays
+#: *running* for ever. Each pass is one process-table read per rank.
+LIVENESS_INTERVAL_SECONDS = 15.0
 
 
 def sync_state(record: dict[str, Any]) -> str:
@@ -134,6 +141,7 @@ class Reconciler:
         self._lock = threading.Lock()
         #: Set for tests and diagnostics: how many sweeps have completed.
         self.sweeps = 0
+        self._last_liveness = time.monotonic()
 
     # -- lifecycle ------------------------------------------------------------
 
@@ -204,7 +212,54 @@ class Reconciler:
                 continue
             if result is not None:
                 touched.append(result)
+        if time.monotonic() - self._last_liveness >= LIVENESS_INTERVAL_SECONDS:
+            touched.extend(self.check_liveness())
         self.sweeps += 1
+        return touched
+
+    def check_liveness(self) -> list[dict[str, Any]]:
+        """Ask every ``running`` run whether its engine is still there (#354).
+
+        *Dead* is evidence and the backend has already moved the run to
+        ``error``. *Could not ask* keeps the phase and sets ``sync`` to
+        ``unknown`` with the reason, which is what ``phase_verified: false``
+        reads; the next pass that gets an answer settles it again. Unknown is
+        not dead.
+        """
+        self._last_liveness = time.monotonic()
+        touched: list[dict[str, Any]] = []
+        for record in tools.deployment_records.load() or []:
+            deployment_id = str(record.get("id") or "")
+            if not deployment_id or record.get("status") != "running":
+                continue
+            if record.get("sync") in (SYNC_IN_PROGRESS, SYNC_DELETING):
+                continue
+            try:
+                result = tools.deploy_dispatch.check_liveness(deployment_id)
+            except leadership.WriteContended as exc:
+                logger.debug("liveness of %s deferred: %s", deployment_id, exc)
+                continue
+            except leadership.LeadershipError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — a backend that would not answer
+                logger.debug("liveness of %s failed: %s", deployment_id, exc)
+                continue
+            verdict = result.get("verdict")
+            reason = str(result.get("reason") or "")
+            if verdict == "dead":
+                touched.append({"id": deployment_id, "error": True})
+            elif verdict == "unknown":
+                if (
+                    record.get("sync") != SYNC_UNKNOWN
+                    or record.get("sync_reason") != reason
+                ):
+                    updated = mark(deployment_id, SYNC_UNKNOWN, reason)
+                    if updated is not None:
+                        touched.append(updated)
+            elif verdict == "alive" and record.get("sync") == SYNC_UNKNOWN:
+                updated = mark(deployment_id, SYNC_OK)
+                if updated is not None:
+                    touched.append(updated)
         return touched
 
     def _converge(self, record: dict[str, Any], state: str) -> dict[str, Any] | None:

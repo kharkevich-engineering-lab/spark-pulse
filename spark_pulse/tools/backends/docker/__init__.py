@@ -108,6 +108,9 @@ class DockerBackend:
     def status(self, run_id: str) -> dict[str, Any] | None:
         return tools.native_runtime.status(run_id)
 
+    def check_liveness(self, run_id: str) -> dict[str, Any]:
+        return tools.native_runtime.check_liveness(run_id)
+
     def stop(self, run_id: str) -> dict[str, Any] | None:
         return tools.native_runtime.stop_deployment(run_id)
 

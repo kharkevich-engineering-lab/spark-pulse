@@ -353,3 +353,70 @@ class TestTheLoop:
         rc.stop_reconciler()
 
         rc.nudge()  # must not raise
+
+
+# ── After readiness (#354) ───────────────────────────────────────────────────
+
+
+class TestLiveness:
+    def test_a_dead_engine_is_the_backends_to_report(self, records):
+        _record()
+
+        with patch.object(
+            tools.deploy_dispatch,
+            "check_liveness",
+            return_value={"verdict": "dead", "reason": "gone"},
+        ):
+            touched = rc.Reconciler().check_liveness()
+
+        assert touched == [{"id": "d1", "error": True}]
+
+    def test_a_node_that_cannot_be_asked_leaves_the_phase_and_says_why(self, records):
+        _record()
+
+        with patch.object(
+            tools.deploy_dispatch,
+            "check_liveness",
+            return_value={"verdict": "unknown", "reason": "rank 1 could not be asked"},
+        ):
+            rc.Reconciler().check_liveness()
+
+        record = tools.deployment_records.get("d1")
+        assert record["status"] == "running"
+        fields = tools.run_state.phase_fields(record)
+        assert fields["phase"] == "running"
+        assert fields["phase_verified"] is False
+        assert fields["phase_reason"] == "rank 1 could not be asked"
+
+    def test_the_next_answer_settles_it_again(self, records):
+        _record()
+        rc.mark("d1", rc.SYNC_UNKNOWN, "rank 1 could not be asked")
+
+        with patch.object(
+            tools.deploy_dispatch,
+            "check_liveness",
+            return_value={"verdict": "alive", "reason": ""},
+        ):
+            rc.Reconciler().check_liveness()
+
+        assert tools.deployment_records.get("d1")["sync"] == rc.SYNC_OK
+
+    def test_only_running_runs_are_asked(self, records):
+        _record(status="stopped")
+
+        with patch.object(tools.deploy_dispatch, "check_liveness") as asked:
+            rc.Reconciler().check_liveness()
+
+        asked.assert_not_called()
+
+    def test_the_sweep_runs_the_pass_on_its_own_interval(self, records):
+        _record()
+        reconciler = rc.Reconciler()
+
+        with patch.object(tools.deploy_dispatch, "check_liveness") as asked:
+            reconciler.sweep()
+            asked.assert_not_called()
+            reconciler._last_liveness -= rc.LIVENESS_INTERVAL_SECONDS + 1
+            asked.return_value = {"verdict": "alive", "reason": ""}
+            reconciler.sweep()
+            asked.assert_called_once_with("d1")

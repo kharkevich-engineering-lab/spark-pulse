@@ -95,6 +95,14 @@ class RunBackend(Protocol):
         """One run as the nodes report it now, or ``None`` if it is gone."""
         ...
 
+    def check_liveness(self, run_id: str) -> dict[str, Any]:
+        """Whether a ready run still has its engine (#354).
+
+        ``{"verdict": alive | dead | unknown | skip, "reason": str}``; *dead*
+        has already moved the run to ``error``.
+        """
+        ...
+
     def stop(self, run_id: str) -> dict[str, Any] | None:
         """Stop a run's containers and keep its record."""
         ...

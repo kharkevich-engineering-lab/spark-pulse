@@ -751,23 +751,12 @@ class TestServeProcessLiveness:
     readiness deadline, minutes later, with no reason attached.
     """
 
-    def test_the_pattern_matches_the_program_and_not_the_probe(self):
-        """``pgrep -f`` would otherwise find the shell asking the question."""
-        import re
-
-        pattern = nr._self_excluding_pattern("llama-server")
-
-        assert re.search(pattern, "llama-server --model /m/q.gguf")
-        # The probe's own command line carries the pattern *literally*.
-        assert not re.search(pattern, f"bash -lc pgrep -f {pattern}")
-
-    def test_the_script_path_is_matched_too(self):
-        import re
-
-        pattern = nr._self_excluding_pattern(nr.SCRIPT_PATH)
-
-        assert re.search(pattern, f"bash {nr.SCRIPT_PATH}")
-        assert not re.search(pattern, f"pgrep -f {pattern}")
+    def test_the_patterns_are_the_script_and_the_program(self):
+        """Plain substrings of a command line: the agent matches them."""
+        assert nr.serve_patterns("llama-server --port 8000") == [
+            nr.SCRIPT_PATH,
+            "llama-server",
+        ]
 
     def test_the_program_is_the_command_not_its_environment(self):
         """A recipe may prefix its command; an environment is not a process."""
@@ -779,22 +768,18 @@ class TestServeProcessLiveness:
         assert nr.serve_program("") == ""
 
     def test_a_probe_that_cannot_answer_is_not_a_dead_process(self, docker):
-        """An image without ``pgrep`` must not fail every deploy onto it.
-
-        Three answers, and the third is the point: only *no such process*
-        fails a deploy. Anything else is a probe that could not tell.
-        """
-        from spark_pulse.tools.docker import ExecResult
+        """Only *no such process* fails a run; an unread table is not that."""
+        from spark_pulse.agent import agent_pb2 as pb
 
         with patch.object(
             docker,
-            "exec_in_container",
-            return_value=ExecResult(returncode=nr.PROBE_CANNOT_TELL),
+            "probe_serve_process",
+            return_value=pb.ServeProcessProbe(answered=False, detail="no table"),
         ):
             assert nr.serve_process_alive(docker, "c", "llama-server") is None
 
         with patch.object(
-            docker, "exec_in_container", side_effect=RuntimeError("node is gone")
+            docker, "probe_serve_process", side_effect=RuntimeError("node is gone")
         ):
             assert nr.serve_process_alive(docker, "c", "llama-server") is None
 
@@ -811,9 +796,9 @@ class TestServeProcessLiveness:
         container.serve_process_running = False
         assert nr.serve_process_alive(docker, name, command) is False
 
-        # A probe is a question, not a command: none of it reaches the log
-        # the error message is about to quote.
-        assert not [line for line in container.log_lines if "pgrep" in line]
+        # The agent reads the daemon's process table; nothing is exec'd in the
+        # container, so nothing reaches the log the error is about to quote.
+        assert not [line for line in container.executed_commands if "pgrep" in line]
 
     def test_a_dead_serve_process_fails_the_deploy_within_one_poll(
         self, native, docker
@@ -849,6 +834,107 @@ class TestServeProcessLiveness:
         assert "--draft-max" in record["error_message"]
         # The whole point: it did not sit out the sixty-second deadline.
         assert elapsed < 10, "the deploy waited for the readiness deadline"
+
+    # ── After readiness (#354) ──────────────────────────────────────────
+
+    def _running_run(self, native, docker):
+        plan = native.plan("qwen3-8b")
+        record = native.start(plan, docker=docker, wait=True)
+        assert record["status"] == "running"
+        return plan, docker.client.containers.get(plan.container.name)
+
+    def test_a_healthy_run_is_alive(self, native, docker):
+        plan, _ = self._running_run(native, docker)
+
+        result = native.check_liveness(plan.deployment_id, services=lambda _n: docker)
+
+        assert result["verdict"] == "alive"
+
+    def test_an_engine_that_exits_after_readiness_ends_in_error(self, native, docker):
+        plan, container = self._running_run(native, docker)
+        container.log_lines.append("RuntimeError: NCCL watchdog abort on rank 1")
+        container.serve_process_running = False
+
+        result = native.check_liveness(plan.deployment_id, services=lambda _n: docker)
+
+        assert result["verdict"] == "dead"
+        record = native.get_deployment(plan.deployment_id)
+        assert record["status"] == "error"
+        assert "rank 0" in record["error_message"]
+        assert "NCCL watchdog abort" in record["error_message"]
+
+    def test_a_silent_node_keeps_the_run_and_says_why(self, native, docker):
+        plan, _ = self._running_run(native, docker)
+
+        with patch.object(
+            docker, "get_container_status", side_effect=RuntimeError("node is silent")
+        ):
+            result = native.check_liveness(
+                plan.deployment_id, services=lambda _n: docker
+            )
+
+        assert result["verdict"] == "unknown"
+        assert "node is silent" in result["reason"]
+        assert native.get_deployment(plan.deployment_id)["status"] == "running"
+
+    def test_a_table_that_cannot_be_read_is_not_a_death(self, native, docker):
+        from spark_pulse.agent import agent_pb2 as pb
+
+        plan, _ = self._running_run(native, docker)
+
+        with patch.object(
+            docker,
+            "probe_serve_process",
+            return_value=pb.ServeProcessProbe(answered=False, detail="no table"),
+        ):
+            result = native.check_liveness(
+                plan.deployment_id, services=lambda _n: docker
+            )
+
+        assert result["verdict"] == "unknown"
+        assert native.get_deployment(plan.deployment_id)["status"] == "running"
+
+    def test_consecutive_refusals_of_the_readiness_url_end_in_error(
+        self, native, docker
+    ):
+        plan, _ = self._running_run(native, docker)
+
+        with patch.object(docker_lifecycle, "probe_ready", return_value=False):
+            for _ in range(docker_lifecycle.LIVENESS_REFUSALS - 1):
+                result = native.check_liveness(
+                    plan.deployment_id, services=lambda _n: docker
+                )
+                assert result["verdict"] == "alive"
+            result = native.check_liveness(
+                plan.deployment_id, services=lambda _n: docker
+            )
+
+        assert result["verdict"] == "dead"
+        record = native.get_deployment(plan.deployment_id)
+        assert record["status"] == "error"
+        assert "refused" in record["error_message"]
+
+    def test_an_answer_in_between_resets_the_refusals(self, native, docker):
+        plan, _ = self._running_run(native, docker)
+        services = lambda _n: docker  # noqa: E731
+
+        with patch.object(docker_lifecycle, "probe_ready", return_value=False):
+            for _ in range(docker_lifecycle.LIVENESS_REFUSALS - 1):
+                native.check_liveness(plan.deployment_id, services=services)
+        native.check_liveness(plan.deployment_id, services=services)
+        with patch.object(docker_lifecycle, "probe_ready", return_value=False):
+            result = native.check_liveness(plan.deployment_id, services=services)
+
+        assert result["verdict"] == "alive"
+
+    def test_a_run_that_is_not_running_is_not_judged(self, native, docker):
+        plan, container = self._running_run(native, docker)
+        container.serve_process_running = False
+        native.stop_deployment(plan.deployment_id, docker=docker)
+
+        result = native.check_liveness(plan.deployment_id, services=lambda _n: docker)
+
+        assert result["verdict"] == "skip"
 
     @staticmethod
     def _engine_dies_in(docker):
@@ -2485,15 +2571,12 @@ class TestSizeOneIsUnchanged:
         name = plan.container.name
         # Create the idle container, make the folder the script goes into
         # (an image need not have it), copy the script in, chmod it, exec it —
-        # the pre-rank sequence — and then one more exec per readiness poll,
-        # which is the serve-process liveness probe. It is an exec rather than
-        # anything new because a process inside a container can only be asked
-        # about from inside that container.
+        # the pre-rank sequence. The serve-process liveness probe is not an
+        # exec: the agent reads the daemon's process table (#354).
         assert journal == [
             ("run_container", "", name),
             ("exec_in_container", "", name),
             ("copy_to_container", "", name),
-            ("exec_in_container", "", name),
             ("exec_in_container", "", name),
             ("exec_in_container", "", name),
         ]

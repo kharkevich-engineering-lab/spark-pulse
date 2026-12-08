@@ -20,14 +20,14 @@ use bollard::models::{
 use bollard::query_parameters::{
     CreateContainerOptionsBuilder, InspectContainerOptions, ListContainersOptionsBuilder,
     LogsOptionsBuilder, RemoveContainerOptionsBuilder, StartContainerOptions,
-    StopContainerOptionsBuilder,
+    StopContainerOptionsBuilder, TopOptions,
 };
 use bollard::Docker;
 use futures_util::StreamExt;
 
 use super::labels;
 use super::{DockerResult, OpError};
-use crate::proto::{ContainerInfo, ContainerStatus, ExecOutcome, RunContainer};
+use crate::proto::{ContainerInfo, ContainerStatus, ExecOutcome, RunContainer, ServeProcessProbe};
 
 /// Bytes in a gigabyte, as `DockerService._gb_to_bytes` computes it.
 fn gb_to_bytes(gb: f64) -> i64 {
@@ -434,6 +434,69 @@ pub async fn exec_in_container(
     })
 }
 
+/// Whether the process a launch script exec'd is still in `container`.
+///
+/// The engine is an `exec` inside a keepalive container, so the container
+/// outlives it; this is how the control plane tells the two apart without
+/// running anything inside the container (no shell, no `pgrep` in the image).
+/// The daemon's own process table answers: `answered` is false whenever it
+/// could not be read — a missing or stopped container, a silent daemon, no
+/// pattern to look for — and only `answered && !alive` is evidence of death.
+pub async fn probe_serve_process(
+    docker: &Docker,
+    container: &str,
+    patterns: &[String],
+) -> ServeProcessProbe {
+    let patterns: Vec<&str> = patterns
+        .iter()
+        .map(String::as_str)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if patterns.is_empty() {
+        return unanswered("no command to look for");
+    }
+    match docker.top_processes(container, None::<TopOptions>).await {
+        Ok(top) => serve_probe_from(
+            top.titles.as_deref().unwrap_or_default(),
+            top.processes.as_deref().unwrap_or_default(),
+            &patterns,
+        ),
+        Err(error) => unanswered(&format!("could not read the process table: {error}")),
+    }
+}
+
+fn unanswered(detail: &str) -> ServeProcessProbe {
+    ServeProcessProbe {
+        answered: false,
+        alive: false,
+        detail: detail.to_string(),
+    }
+}
+
+/// Pure half of [`probe_serve_process`]: look for `patterns` in the command
+/// column of a `top` answer (the whole row when no column is named so).
+fn serve_probe_from(
+    titles: &[String],
+    processes: &[Vec<String>],
+    patterns: &[&str],
+) -> ServeProcessProbe {
+    let column = titles
+        .iter()
+        .position(|t| matches!(t.to_ascii_uppercase().as_str(), "CMD" | "COMMAND" | "ARGS"));
+    let alive = processes.iter().any(|row| {
+        let text = match column.and_then(|i| row.get(i)) {
+            Some(cell) => cell.clone(),
+            None => row.join(" "),
+        };
+        patterns.iter().any(|p| text.contains(p))
+    });
+    ServeProcessProbe {
+        answered: true,
+        alive,
+        detail: String::new(),
+    }
+}
+
 /// The tail of a container's stdout and stderr, interleaved as Docker sends it.
 pub async fn get_logs(docker: &Docker, name: &str, tail: Option<i32>) -> DockerResult<String> {
     let options = LogsOptionsBuilder::default()
@@ -587,6 +650,44 @@ mod tests {
 
     fn host(req: &RunContainer) -> HostConfig {
         config_for(req).0.host_config.unwrap()
+    }
+
+    fn row(pid: &str, cmd: &str) -> Vec<String> {
+        vec!["1000".into(), pid.into(), cmd.into()]
+    }
+
+    fn titles() -> Vec<String> {
+        ["UID", "PID", "CMD"].map(String::from).to_vec()
+    }
+
+    #[test]
+    fn the_serve_process_is_found_by_its_program() {
+        let table = vec![
+            row("1", "sleep infinity"),
+            row("9", "python3 -m vllm.entrypoints serve m"),
+        ];
+        let got = serve_probe_from(&titles(), &table, &["/tmp/launch.sh", "vllm"]);
+        assert!(got.answered && got.alive);
+    }
+
+    #[test]
+    fn a_table_with_only_the_keepalive_says_the_engine_is_gone() {
+        let table = vec![row("1", "sleep infinity")];
+        let got = serve_probe_from(&titles(), &table, &["/tmp/launch.sh", "vllm"]);
+        assert!(got.answered && !got.alive);
+    }
+
+    #[test]
+    fn a_pid_column_cannot_match_a_pattern() {
+        let table = vec![row("4242", "sleep infinity")];
+        let got = serve_probe_from(&titles(), &table, &["4242"]);
+        assert!(got.answered && !got.alive);
+    }
+
+    #[test]
+    fn nothing_to_look_for_is_not_an_answer() {
+        let got = unanswered("no command to look for");
+        assert!(!got.answered && !got.detail.is_empty());
     }
 
     #[test]

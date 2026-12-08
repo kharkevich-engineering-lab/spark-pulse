@@ -538,6 +538,10 @@ class NodeService(Protocol):
         """Host events after a cursor, from the node agent's ring (#254)."""
         ...
 
+    def probe_serve_process(self, container: str, patterns: list[str]) -> Any:
+        """Whether a run's serve process is still in ``container`` (#354)."""
+        ...
+
 
 #: The method names the three implementations must agree on.
 NODE_SERVICE_METHODS: tuple[str, ...] = (
@@ -585,6 +589,7 @@ NODE_MACHINE_METHODS: tuple[str, ...] = (
     "invoke_helper",
     "get_helper_status",
     "get_host_events",
+    "probe_serve_process",
 )
 
 

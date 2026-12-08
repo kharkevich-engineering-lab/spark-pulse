@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shlex
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -708,6 +709,49 @@ def _record_from_plan(plan_obj: DeployPlan, status: str) -> dict[str, Any]:
     }
 
 
+#: Leading words that are not the program: ``env`` and its friends, and the
+#: ``VAR=value`` assignments a recipe may prefix its command with.
+_COMMAND_WRAPPERS = frozenset({"env", "exec", "nohup", "setsid", "stdbuf", "time"})
+
+
+def serve_program(command: str) -> str:
+    """The program a rendered launch command actually runs.
+
+    ``pgrep -f`` matches a command line, and an engine's command line starts
+    with its program: ``llama-server``, ``ggml-rpc-server``, ``vllm``. Leading
+    environment assignments are skipped because they are not *in* a command
+    line at all — they are the environment — and a probe looking for
+    ``NCCL_DEBUG=INFO`` would find nothing and call a healthy engine dead.
+    """
+    try:
+        tokens = shlex.split(command)
+    except ValueError:  # an unbalanced quote in a recipe's template
+        tokens = command.split()
+    for token in tokens:
+        if token.startswith("-"):
+            continue
+        if "=" in token and not token.startswith("/"):
+            continue
+        if token in _COMMAND_WRAPPERS:
+            continue
+        return token
+    return ""
+
+
+def serve_patterns(command: str) -> list[str]:
+    """What identifies a run's serve process in a container's process table.
+
+    Two, because bash may or may not have replaced itself with the engine by
+    the time anyone looks: the launch script's own path, and the program the
+    script runs. Plain substrings of a command line, matched by the agent.
+    """
+    patterns = [SCRIPT_PATH]
+    program = serve_program(command)
+    if program:
+        patterns.append(program)
+    return patterns
+
+
 def _rank_record(rank_plan: RankPlan) -> dict[str, Any]:
     """The persisted shape of one rank."""
     return {
@@ -716,4 +760,7 @@ def _rank_record(rank_plan: RankPlan) -> dict[str, Any]:
         "host": rank_plan.host,
         "container_name": rank_plan.container.name,
         "is_head": rank_plan.is_head,
+        # What identifies the engine in this rank's process table, kept so a
+        # later liveness pass can ask without the plan (#354).
+        "serve_patterns": serve_patterns(rank_plan.command),
     }

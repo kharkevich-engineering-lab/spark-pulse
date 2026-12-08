@@ -866,6 +866,9 @@ impl Executor {
                     containers::get_container_status(docker, &req.name).await
                 ))
             }
+            Op::ProbeServeProcess(req) => ok!(Outcome::ServeProbe(
+                containers::probe_serve_process(docker, &req.container, &req.patterns).await
+            )),
             Op::ExecInContainer(req) => {
                 let command = req
                     .command

@@ -1269,6 +1269,23 @@ class MockDockerService(DockerService):
             checked_unix=int(time.time()),
         )
 
+    def probe_serve_process(self, container: str, patterns: Any) -> Any:
+        """The simulated container's serve process, as the agent would say.
+
+        ``serve_process_running`` is the switch: flip it off and the probe
+        answers *no such process* while the container stays up, which is the
+        failure it exists to catch. A container this node does not hold is
+        an unanswered question, never a death.
+        """
+        from spark_pulse.agent import agent_pb2 as pb
+
+        found = self.client.containers._containers.get(str(container))
+        if found is None or not [p for p in patterns or [] if p]:
+            return pb.ServeProcessProbe(answered=False, detail="cannot tell")
+        return pb.ServeProcessProbe(
+            answered=True, alive=bool(found.serve_process_running)
+        )
+
     def run_host_probe(self, command_line: str, timeout_seconds: int = 0) -> Any:
         """Run a host probe on a simulated node.
 
