@@ -1018,3 +1018,192 @@ fn trailing_text_after_a_whole_version_is_ignored() {
     assert_eq!(parse_version("2.6.0.dev3"), Some((vec![2, 6, 0], (0, 3))));
     assert_eq!(parse_version("2.6.0-alpha"), Some((vec![2, 6, 0], (1, 0))));
 }
+
+// ── Review round 1 ──────────────────────────────────────────────────────────
+
+/// A probe that could not run at all, a few times and then for good.
+struct Unaskable {
+    until: usize,
+    asked: Mutex<usize>,
+}
+
+impl Answers for Unaskable {
+    fn ask(&self, plan: &Plan) -> Result<BTreeMap<String, (bool, String)>> {
+        let mut asked = self.asked.lock().unwrap();
+        *asked += 1;
+        if *asked <= self.until {
+            bail!("exec format error");
+        }
+        ALL_ANSWER.ask(plan)
+    }
+}
+
+#[test]
+fn a_probe_that_cannot_run_is_one_failed_poll_and_is_tried_again() {
+    let node = Node::new();
+    let flaky = Unaskable {
+        until: 2,
+        asked: Mutex::new(0),
+    };
+    let report = node.install_with(
+        &plan_of("1.0.0", b"h"),
+        false,
+        false,
+        &Machine::new(),
+        &flaky,
+        None,
+    );
+    assert!(report.ok, "{report:?}");
+    assert_eq!(*flaky.asked.lock().unwrap(), 3);
+}
+
+#[test]
+fn a_probe_that_never_runs_names_why_on_every_unit() {
+    let node = Node::new();
+    let dead = Unaskable {
+        until: usize::MAX,
+        asked: Mutex::new(0),
+    };
+    let report = node.install_with(
+        &plan_of("1.0.0", b"h"),
+        false,
+        false,
+        &Machine::new(),
+        &dead,
+        None,
+    );
+    assert_eq!(report.status, "failed");
+    assert_eq!(report.answers.len(), 3);
+    assert!(report
+        .answers
+        .iter()
+        .all(|a| !a.answered && a.detail.contains("could not ask: exec format error")));
+}
+
+#[test]
+fn a_restore_that_fails_is_reported_as_failed_not_as_restored() {
+    let node = Node::new();
+    assert!(
+        node.install(&plan_of("1.0.0", b"old"), false, &Machine::new())
+            .ok
+    );
+    let sabotage = |layout: &Layout| {
+        unit_dir_becomes_writable(layout);
+        // The name the restore writes through is taken by a directory.
+        std::fs::create_dir(layout.at(&format!("{CONFIG_PATH}.new"))).unwrap();
+    };
+    let report = node.install_with(
+        &plan_of("1.1.0", b"new"),
+        false,
+        false,
+        &Machine::new(),
+        &ALL_ANSWER,
+        Some(&sabotage),
+    );
+    assert_eq!(report.status, "failed");
+    assert!(report.reason.contains("FAILED"), "{}", report.reason);
+    assert!(
+        !report.reason.contains("were restored"),
+        "{}",
+        report.reason
+    );
+    assert!(report.reason.contains("left disabled"), "{}", report.reason);
+}
+
+#[test]
+fn a_planted_staging_directory_link_is_refused_and_not_followed() {
+    let node = Node::new();
+    node.dir(STATE_DIR, 0o755);
+    let victim = node.layout.at("/victim");
+    std::fs::create_dir(&victim).unwrap();
+    std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink(&victim, node.layout.at(STAGE_DIR)).unwrap();
+    let report = node.install(&plan_of("1.0.0", b"h"), false, &Machine::new());
+    assert_eq!(report.status, "failed", "{report:?}");
+    assert_eq!(report.refused.as_deref(), Some("unsafe"));
+    assert!(report.reason.contains("symbolic link"), "{}", report.reason);
+    let mode = std::fs::metadata(&victim).unwrap().mode() & 0o7777;
+    assert_eq!(mode, 0o755, "the target of the link was not chmodded");
+}
+
+#[test]
+fn a_planted_link_where_a_root_directory_belongs_is_refused_too() {
+    let node = Node::new();
+    let victim = node.layout.at("/victim");
+    std::fs::create_dir(&victim).unwrap();
+    std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o700)).unwrap();
+    node.dir("/etc", 0o755);
+    std::os::unix::fs::symlink(&victim, node.layout.at(Plan::config_dir())).unwrap();
+    let report = node.install(&plan_of("1.0.0", b"h"), false, &Machine::new());
+    assert_eq!(report.status, "failed", "{report:?}");
+    assert_eq!(
+        std::fs::metadata(&victim).unwrap().mode() & 0o7777,
+        0o700,
+        "the link's target was left alone"
+    );
+}
+
+// ── Who the installer runs as, and who the probe runs as ───────────────────
+
+#[test]
+fn the_sudo_command_names_the_account_the_caller_named() {
+    let named = InstallHelperArgs {
+        agent_user: Some("agent".into()),
+        bundle: Some(PathBuf::from("/b.tar.gz")),
+        bundle_sha256: Some("ab".repeat(32)),
+        ..Default::default()
+    };
+    let exe = Path::new("/opt/spark-pulse-agent");
+    let apply = sudo_command(&named, exe, "login", false);
+    let account = apply
+        .iter()
+        .position(|a| a == "--agent-user")
+        .map(|i| apply[i + 1].clone());
+    // The plan (`--dry-run`) was made for the named account; so is the apply.
+    assert_eq!(account, named.agent_user, "{apply:?}");
+    assert!(!apply.contains(&"login".to_string()));
+    let unnamed = InstallHelperArgs {
+        agent_user: None,
+        ..named
+    };
+    let apply = sudo_command(&unnamed, exe, "login", true);
+    assert!(apply.windows(2).any(|w| w == ["--agent-user", "login"]));
+}
+
+#[test]
+fn the_probe_copy_is_root_owned_and_executable_by_anyone() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("agent");
+    std::fs::write(&exe, b"binary").unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let copy = place_probe(dir.path(), &exe).unwrap();
+    let meta = std::fs::metadata(&copy).unwrap();
+    assert_eq!(meta.mode() & 0o7777, 0o755);
+    assert_eq!(meta.uid(), me().0);
+    assert_eq!(std::fs::read(&copy).unwrap(), b"binary");
+}
+
+/// Needs root: the probe has to become the agent user, groups and all. CI's
+/// node agent job runs the `as_root_` tests again under sudo.
+#[test]
+fn as_root_the_probe_runs_with_the_agent_users_uid_gid_and_groups() {
+    if me().0 != 0 {
+        eprintln!("skipped: not running as root");
+        return;
+    }
+    let Some((uid, gid, _)) = passwd_by_name("nobody") else {
+        eprintln!("skipped: no `nobody` account");
+        return;
+    };
+    let id = |flag: &str| -> String {
+        let out = spawn_as(Path::new("/usr/bin/id"), &[flag], "nobody", uid, gid).unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    assert_eq!(id("-u"), uid.to_string());
+    assert_eq!(id("-g"), gid.to_string());
+    let held: BTreeSet<u32> = id("-G")
+        .split_whitespace()
+        .map(|g| g.parse().unwrap())
+        .collect();
+    assert_eq!(held, groups_of("nobody", gid), "root's groups were dropped");
+}

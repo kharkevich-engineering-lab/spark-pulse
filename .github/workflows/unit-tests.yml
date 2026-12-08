@@ -376,6 +376,11 @@ jobs:
       - name: Run Rust tests
         run: cargo test
         working-directory: agent
+      - name: Run the tests that need root, as root
+        # The helper installer's probe must become the agent user (uid, gid and
+        # groups); that is only observable from a root process (#361).
+        run: sudo -E env "PATH=$PATH" cargo test --lib as_root_
+        working-directory: agent
 
   agent-release-build:
     name: Build the node agent for a node (${{ matrix.target }})

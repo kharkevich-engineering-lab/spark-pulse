@@ -144,6 +144,7 @@ ENROL_ANSWER_GRACE = 1.5
 INSTALL_TIMEOUT = 300.0
 #: The helper install restarts three sockets and waits for their services.
 HELPER_TIMEOUT = 300.0
+HELPER_ROOT_DIR = "/var/lib/spark-pulse-installer"
 
 #: Stopping the unit and removing the tree.
 UNINSTALL_TIMEOUT = 120.0
@@ -1258,48 +1259,103 @@ async def _run_helper_installer(
     from spark_pulse.agent import helper_agent
     from spark_pulse.agent.bootstrap_probe import SudoDeclined
 
-    installer = await _stage_installer(session, paths, bundle_binary(bundle), report)
+    binary = bundle_binary(bundle)
+    installer = await _stage_installer(session, paths, binary, report)
     bundle_path = f"{paths.staging}/helper-bundle-{uuid.uuid4().hex[:12]}.tar.gz"
+    root_dir = ""
+
+    def skipped(status: str, reason: str) -> dict[str, Any]:
+        return {
+            "status": status,
+            "reason": reason,
+            "steps": [],
+            "version": "",
+            "sha256": "",
+        }
+
     try:
         await session.upload(bundle.data, bundle_path, mode=0o600)
-        command = shlex.join(
-            helper_agent.install_argv(
-                installer,
-                agent_user=caps.user,
-                bundle=bundle_path,
-                bundle_sha256=hashlib.sha256(bundle.data).hexdigest(),
-                force=force,
-            )
+        # Root runs a copy it owns, after checking the copy's digest: the file
+        # the login user uploaded stays theirs to replace until the moment it
+        # is executed, so root never execs it.
+        make = f"mktemp -d {HELPER_ROOT_DIR}.XXXXXX"
+        probe = helper_agent.install_argv(
+            f"{HELPER_ROOT_DIR}.XXXXXX/spark-pulse-agent",
+            agent_user=caps.user,
+            bundle=bundle_path,
+            bundle_sha256=hashlib.sha256(bundle.data).hexdigest(),
+            force=force,
         )
-        if not runner.can(command):
-            return {
-                "status": "skipped",
-                "reason": "no root through systemd for `install-helper`: "
-                + runner.why_not(command),
-                "steps": [],
-                "version": "",
-                "sha256": "",
-            }
+        for command in (make, shlex.join(probe)):
+            if not runner.can(command):
+                return skipped(
+                    "skipped",
+                    "no root through systemd for `install-helper`: "
+                    + runner.why_not(command),
+                )
         try:
+            made = await runner.run(
+                make, why="make a root-owned directory for the installer", timeout=60
+            )
+            root_dir = made.stdout.strip()
+            if not made.ok or not root_dir.startswith("/"):
+                return skipped("failed", "could not make a root-owned directory")
+            copy = f"{root_dir}/spark-pulse-agent"
+            put = await runner.run(
+                shlex.join(
+                    ["install", "-m", "0755", "-o", "root", "-g", "root"]
+                    + [installer, copy]
+                ),
+                why="copy the installer where only root can change it",
+                timeout=120,
+            )
+            if not put.ok:
+                return skipped(
+                    "failed",
+                    f"could not copy the installer: {put.stderr.strip()[:200]}",
+                )
+            summed = await runner.run(
+                f"sha256sum {shlex.quote(copy)}",
+                why="check the copy of the installer",
+                timeout=120,
+            )
+            held = summed.stdout.split()[0] if summed.ok and summed.stdout else ""
+            if held != hashlib.sha256(binary).hexdigest():
+                return skipped(
+                    "failed",
+                    "the installer changed on the node between the upload and the "
+                    "root copy; nothing was installed",
+                )
             done = await runner.run(
-                command,
+                shlex.join(
+                    helper_agent.install_argv(
+                        copy,
+                        agent_user=caps.user,
+                        bundle=bundle_path,
+                        bundle_sha256=hashlib.sha256(bundle.data).hexdigest(),
+                        force=force,
+                    )
+                ),
                 why="install the privileged helper's root services",
                 timeout=HELPER_TIMEOUT,
             )
         except SudoDeclined as exc:
-            return {
-                "status": "failed",
-                "reason": f"root was declined ({exc.reason})",
-                "steps": [],
-                "version": "",
-                "sha256": "",
-            }
+            return skipped("failed", f"root was declined ({exc.reason})")
         return helper_agent.outcome_of(
             helper_agent.parse_report(done.stdout),
             code=done.returncode,
             stderr=done.stderr,
         )
     finally:
+        if root_dir.startswith("/var/lib/"):
+            try:
+                await runner.run(
+                    f"rm -rf {shlex.quote(root_dir)}",
+                    why="remove the root copy of the installer",
+                    timeout=60,
+                )
+            except Exception:  # noqa: BLE001 - cleanup must not hide the real error
+                logger.warning("could not remove %s", root_dir, exc_info=True)
         await _remove_staged(session, installer, bundle_path)
 
 

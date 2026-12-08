@@ -675,3 +675,45 @@ def test_helper_install_py_is_gone():
     assert not (
         Path(__file__).parent.parent / "spark_pulse/agent/helper_install.py"
     ).exists()
+
+
+async def test_root_runs_a_copy_it_owns_after_checking_its_digest(
+    agent_server, agent_fleet, tmp_path, shipped
+):
+    node = sudoer(tmp_path)
+    report = await install(agent_server, agent_fleet, node, shipped)
+    assert report.helper["status"] == "installed", report.helper
+    sudo_ran = [e["command"] for e in node.commands if e["command"].startswith("sudo ")]
+    run = next(c for c in sudo_ran if " install-helper " in c)
+    assert "-p '' /var/lib/spark-pulse-installer." in run, run
+    assert any("sha256sum /var/lib/spark-pulse-installer." in c for c in sudo_ran)
+    assert f"'' {node.home(USER)}" not in run, "root never execs the uploaded file"
+    left = [p.name for p in node.path("/var/lib", "root").iterdir()]
+    assert not [n for n in left if n.startswith("spark-pulse-installer.")]
+
+
+async def test_an_installer_that_changed_before_root_copied_it_is_refused(
+    agent_server, agent_fleet, tmp_path, shipped, monkeypatch
+):
+    from spark_pulse.mock.bootstrap_node import RunResult
+
+    real = SimulatedSession._cmd_sha256sum
+
+    async def swapped(self, parts, stdin, as_root):
+        done = await real(self, parts, stdin, as_root)
+        if "spark-pulse-installer." in " ".join(parts):
+            return RunResult(0, f"{'0' * 64}  {parts[-1]}\n", "")
+        return done
+
+    monkeypatch.setattr(SimulatedSession, "_cmd_sha256sum", swapped)
+    node = sudoer(tmp_path)
+    report = await install(agent_server, agent_fleet, node, shipped)
+
+    assert report.connected
+    assert report.helper["status"] == "failed"
+    assert "changed on the node" in report.helper["reason"]
+    assert not any(
+        " install-helper " in e["command"] and e["command"].startswith("sudo ")
+        for e in node.commands
+    )
+    assert not node.exists("/etc/spark-pulse/helper.toml")

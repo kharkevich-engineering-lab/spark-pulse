@@ -894,7 +894,70 @@ pub trait Answers {
 /// Probes the real sockets. The helper answers one uid, so root runs the probe
 /// as a child with the agent's uid and groups; the agent user itself asks
 /// directly.
-pub struct AsAgent;
+pub struct AsAgent {
+    /// A root-owned 0755 directory the agent user can search: the probe runs
+    /// from a copy of this binary placed there, never from wherever the
+    /// installer was uploaded (an operator-private path the agent uid may not
+    /// be able to execute, and one root must not re-exec after the digest
+    /// check).
+    pub dir: PathBuf,
+}
+
+/// Run `exe args...` as `name` (`uid:gid`): supplementary groups first, then
+/// the gid, then the uid. The order matters: once the uid is dropped the
+/// process may no longer change its groups. `Command::uid()` alone would
+/// leave root's supplementary groups on the child.
+pub fn spawn_as(
+    exe: &Path,
+    args: &[&str],
+    name: &str,
+    uid: u32,
+    gid: u32,
+) -> Result<std::process::Output> {
+    let user = std::ffi::CString::new(name)?;
+    let mut command = Command::new(exe);
+    command.args(args).stdin(std::process::Stdio::null());
+    // SAFETY: only libc calls between fork and exec, on data made before it.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::initgroups(user.as_ptr(), gid as _) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::setgid(gid as libc::gid_t) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::setuid(uid as libc::uid_t) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command
+        .output()
+        .with_context(|| format!("running {}", exe.display()))
+}
+
+/// Copy this binary to `dir/.answer-check-<pid>` as a root-owned 0755 file.
+fn place_probe(dir: &Path, exe: &Path) -> Result<PathBuf> {
+    let target = dir.join(format!(".answer-check-{}", std::process::id()));
+    let _ = std::fs::remove_file(&target);
+    let mut source = std::fs::File::open(exe).context("opening this binary")?;
+    let mut copy = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .mode(0o700)
+        .open(&target)
+        .with_context(|| format!("writing {}", target.display()))?;
+    std::io::copy(&mut source, &mut copy)?;
+    // SAFETY: geteuid/getegid never fail.
+    fchown(&copy, unsafe { libc::geteuid() }, unsafe {
+        libc::getegid()
+    })?;
+    copy.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+    copy.sync_all()?;
+    Ok(target)
+}
 
 /// Every unit's `Hello`, in this process.
 pub fn probe_all() -> BTreeMap<String, (bool, String)> {
@@ -919,29 +982,22 @@ impl Answers for AsAgent {
             return Ok(probe_all());
         }
         let exe = std::env::current_exe().context("finding this binary")?;
-        let name = std::ffi::CString::new(plan.user.clone())?;
-        let (uid, gid) = (plan.uid, plan.gid);
-        let mut command = Command::new(exe);
-        command
-            .args(["install-helper", "--answer-check"])
-            .stdin(std::process::Stdio::null())
-            .uid(uid)
-            .gid(gid);
-        // SAFETY: only async-signal-safe calls between fork and exec.
-        unsafe {
-            command.pre_exec(move || {
-                if libc::initgroups(name.as_ptr(), gid as _) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let output = command
-            .output()
-            .context("asking the helper as the agent user")?;
-        let found: BTreeMap<String, (bool, String)> = serde_json::from_slice(&output.stdout)
-            .context("the helper probe printed no answers")?;
-        Ok(found)
+        let probe = place_probe(&self.dir, &exe)?;
+        let output = spawn_as(
+            &probe,
+            &["install-helper", "--answer-check"],
+            &plan.user,
+            plan.uid,
+            plan.gid,
+        );
+        let _ = std::fs::remove_file(&probe);
+        let output = output.context("asking the helper as the agent user")?;
+        serde_json::from_slice(&output.stdout).with_context(|| {
+            format!(
+                "the helper probe printed no answers: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )
+        })
     }
 }
 
@@ -1010,12 +1066,18 @@ impl<'a> Installer<'a> {
 
     /// Create `path` and any missing parent as root:root, and make `path`
     /// itself exactly `mode` owned by `uid:gid` (`install -d`).
+    ///
+    /// Nothing here follows a link: a directory is made with `mkdir` (which
+    /// fails on an existing name, a link included), then opened with
+    /// `O_NOFOLLOW|O_DIRECTORY` and changed through the descriptor, so a
+    /// planted symlink where a directory belongs is refused rather than
+    /// chowned through to wherever it points.
     fn directory(&mut self, path: &str, mode: u32, uid: u32, gid: u32) -> Result<()> {
         let target = self.layout.at(path);
         let mut missing = Vec::new();
         let mut cursor = Some(target.as_path());
         while let Some(dir) = cursor {
-            if dir.exists() || dir == self.layout.at("/") {
+            if std::fs::symlink_metadata(dir).is_ok() || dir == self.layout.at("/") {
                 break;
             }
             missing.push(dir.to_path_buf());
@@ -1023,11 +1085,13 @@ impl<'a> Installer<'a> {
         }
         for dir in missing.iter().rev() {
             std::fs::create_dir(dir).with_context(|| format!("creating {}", dir.display()))?;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755))?;
-            chown(dir, self.layout.root_uid, self.layout.root_gid)?;
+            let fd = open_directory(dir)?;
+            fchmod_dir(&fd, 0o755)?;
+            fchown(&fd, self.layout.root_uid, self.layout.root_gid)?;
         }
-        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode))?;
-        chown(&target, uid, gid)?;
+        let fd = open_directory(&target)?;
+        fchmod_dir(&fd, mode)?;
+        fchown(&fd, uid, gid)?;
         Ok(())
     }
 
@@ -1197,7 +1261,20 @@ impl<'a> Installer<'a> {
             .collect();
         let mut last = BTreeMap::new();
         for poll in 0..self.polls.min(40) {
-            last = self.answers.ask(plan)?;
+            // A probe that could not even run is one failed poll, with its
+            // reason on every unit, and is tried again like a silent unit.
+            last = match self.answers.ask(plan) {
+                Ok(found) => found,
+                Err(error) => wanted
+                    .iter()
+                    .map(|(_, unit)| {
+                        (
+                            unit.to_string(),
+                            (false, format!("could not ask: {error:#}")),
+                        )
+                    })
+                    .collect(),
+            };
             if wanted
                 .iter()
                 .all(|(_, unit)| last.get(*unit).is_some_and(|(ok, _)| *ok))
@@ -1386,11 +1463,16 @@ impl<'a> Installer<'a> {
             } else {
                 // Everything the previous helper had goes back before anything
                 // stops: never leave the new, unchecked one reachable.
-                let _ = self.restore(&previous);
-                format!(
-                    "{said}; the previous files and link ({}) were restored and the helper left disabled",
-                    facts.link
-                )
+                match self.restore(&previous) {
+                    Ok(()) => format!(
+                        "{said}; the previous files and link ({}) were restored and the helper left disabled",
+                        facts.link
+                    ),
+                    Err(error) => format!(
+                        "{said}; restoring the previous files and link ({}) FAILED ({error:#}), so what is on the node is a mix of old and new, with the helper left disabled",
+                        facts.link
+                    ),
+                }
             };
             self.deactivate(&plan);
             return Err(refused("unsafe", false, message));
@@ -1410,14 +1492,35 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
     path.with_file_name(name)
 }
 
-fn chown(path: &Path, uid: u32, gid: u32) -> Result<()> {
-    let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
-    // SAFETY: `c` is a valid NUL-terminated path.
-    if unsafe { libc::chown(c.as_ptr(), uid as _, gid as _) } != 0 {
-        return Err(std::io::Error::last_os_error())
-            .with_context(|| format!("setting the owner of {}", path.display()));
-    }
-    Ok(())
+/// Open a directory without following a link at its last component.
+fn open_directory(path: &Path) -> Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(path)
+        .map_err(|error| {
+            let linked = std::fs::symlink_metadata(path)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false);
+            if linked {
+                refused(
+                    "unsafe",
+                    false,
+                    format!(
+                        "{} is a symbolic link where a directory belongs; nothing was changed through it",
+                        path.display()
+                    ),
+                )
+            } else {
+                anyhow::Error::new(error)
+                    .context(format!("opening the directory {}", path.display()))
+            }
+        })
+}
+
+fn fchmod_dir(dir: &std::fs::File, mode: u32) -> Result<()> {
+    dir.set_permissions(std::fs::Permissions::from_mode(mode))
+        .context("setting the mode of a directory")
 }
 
 fn fchown(file: &std::fs::File, uid: u32, gid: u32) -> Result<()> {
@@ -1527,6 +1630,31 @@ pub fn run_here(
     report
 }
 
+/// The `sudo` command that re-runs this install as root. The account is the one
+/// the caller named, so a plan (`--dry-run`) and its apply name the same agent;
+/// the invoking account is only the default.
+fn sudo_command(
+    args: &InstallHelperArgs,
+    exe: &Path,
+    invoking_user: &str,
+    with_password: bool,
+) -> Vec<String> {
+    let user = args.agent_user.as_deref().unwrap_or(invoking_user);
+    let mut command = sudo_prefix(with_password);
+    command.push(exe.display().to_string());
+    command.extend(argv(&["install-helper", "--json", "--agent-user", user]));
+    if let Some(bundle) = &args.bundle {
+        command.extend(["--bundle".to_string(), bundle.display().to_string()]);
+    }
+    if let Some(digest) = &args.bundle_sha256 {
+        command.extend(["--bundle-sha256".to_string(), digest.clone()]);
+    }
+    if args.force {
+        command.push("--force".to_string());
+    }
+    command
+}
+
 /// The same command re-run under `sudo` from a login user, its report read back.
 fn via_sudo(args: &InstallHelperArgs, password: Option<String>) -> HelperReport {
     let mut report = HelperReport::default();
@@ -1539,23 +1667,7 @@ fn via_sudo(args: &InstallHelperArgs, password: Option<String>) -> HelperReport 
     let result = (|| -> Result<HelperReport> {
         let exe = std::env::current_exe().context("finding this binary")?;
         let account = Account::current()?;
-        let mut command = sudo_prefix(password.is_some());
-        command.push(exe.display().to_string());
-        command.extend(argv(&[
-            "install-helper",
-            "--json",
-            "--agent-user",
-            &account.user,
-        ]));
-        if let Some(bundle) = &args.bundle {
-            command.extend(["--bundle".to_string(), bundle.display().to_string()]);
-        }
-        if let Some(digest) = &args.bundle_sha256 {
-            command.extend(["--bundle-sha256".to_string(), digest.clone()]);
-        }
-        if args.force {
-            command.push("--force".to_string());
-        }
+        let command = sudo_command(args, &exe, &account.user, password.is_some());
         let outcome = match &password {
             Some(password) => runner.run_with_input(&command, &format!("{password}\n"))?,
             None => runner.run(&command)?,
@@ -1604,7 +1716,13 @@ pub fn run_install_helper(args: InstallHelperArgs) -> i32 {
     // SAFETY: geteuid never fails.
     let euid = unsafe { libc::geteuid() };
     let report = if euid == 0 || args.dry_run {
-        run_here(&args, Layout::system(), &SystemRunner, &AsAgent)
+        {
+            let layout = Layout::system();
+            let answers = AsAgent {
+                dir: layout.at(Plan::binary_dir()),
+            };
+            run_here(&args, layout, &SystemRunner, &answers)
+        }
     } else {
         match read_password(args.sudo_password_stdin) {
             Ok(password) => via_sudo(&args, password),
