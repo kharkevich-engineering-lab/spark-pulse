@@ -55,6 +55,32 @@ fn percent_encode(text: &str) -> String {
     out
 }
 
+/// Whether nothing listens on Docker's socket: it is absent or refuses the
+/// connection. A socket that exists and cannot be opened for another reason
+/// (permission, a daemon that hangs) is not this.
+fn not_listening(socket: &Path) -> bool {
+    matches!(
+        UnixStream::connect(socket).map_err(|e| e.kind()),
+        Err(std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused)
+    )
+}
+
+/// What `systemctl is-active` says of Docker's unit, whatever its exit status
+/// (it exits non-zero for every state but `active`).
+fn docker_unit_down(env: &Env) -> bool {
+    let output = Command::new(&env.systemctl)
+        .args(["is-active", DOCKER_UNIT])
+        .env_clear()
+        .output();
+    match output {
+        Ok(out) => matches!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "inactive" | "failed"
+        ),
+        Err(_) => false,
+    }
+}
+
 /// How many managed containers Docker says are running, or why it could not be
 /// asked. One `GET /containers/json` over the daemon's unix socket.
 pub fn managed_running(socket: &Path) -> Result<u32, String> {
@@ -148,6 +174,11 @@ fn restart_gate(env: &Env, force: bool) -> Result<Option<u32>, Failure> {
              restart stops them; decide, then send it forced"
         ))),
         Err(_) if force => Ok(None),
+        // A daemon that is down (the unit is inactive or failed and nothing
+        // listens) runs nothing: there is nothing to decide, and a daemon that
+        // crash-loops is exactly what is being repaired. Only a daemon that is
+        // up and does not answer is unknown.
+        Err(_) if not_listening(&env.docker_socket) && docker_unit_down(env) => Ok(Some(0)),
         Err(why) => Err(refused(format!(
             "not restarting Docker: it could not be asked whether a managed \
              container is running ({why}); decide, then send it forced"
@@ -192,7 +223,9 @@ impl Action for RestartDocker {
     fn dry_run(_req: &Self::Req, env: &Env) -> Result<(), String> {
         need_systemctl(env)?;
         load_state(env, DOCKER_UNIT)?;
-        if env.docker_socket.exists() {
+        // A dead daemon is the usual case this repairs: only a socket that
+        // is listening has to answer.
+        if env.docker_socket.exists() && !not_listening(&env.docker_socket) {
             managed_running(&env.docker_socket)?;
         }
         Ok(())
@@ -357,13 +390,14 @@ impl Action for MoveAsideBuildkitDb {
             ))
         })?;
         let moved_to = target.display().to_string();
-        systemctl(env, &["restart", DOCKER_UNIT]).map_err(|e| {
-            failed(format!(
-                "the database was moved to {moved_to}, but restarting Docker failed: {e}"
-            ))
-        })?;
+        // The move is done whatever the restart does: a failed restart is a
+        // reply of its own (never a failure, which a caller may retry another
+        // way over a database that is no longer there).
+        let restart_error = systemctl(env, &["restart", DOCKER_UNIT]).err();
         Ok(proto::BuildkitMoved {
             moved_to,
+            restart_failed: restart_error.is_some(),
+            restart_error: restart_error.unwrap_or_default(),
             managed_running: running.unwrap_or(0),
             managed_running_known: running.is_some(),
         })
@@ -505,7 +539,7 @@ mod tests {
         // No socket at all.
         let err = RestartDocker::run(&proto::RestartDocker { force: false }, &env).unwrap_err();
         assert_eq!(err.kind, FailureKind::Refused as i32, "{err:?}");
-        assert_eq!(log(dir.path(), "systemctl"), "");
+        assert!(!log(dir.path(), "systemctl").contains("restart"));
         // An error answer is not "none running" either.
         docker_answering(&env.docker_socket, "500 Internal Server Error", "boom");
         let err = RestartDocker::run(&proto::RestartDocker { force: false }, &env).unwrap_err();
@@ -525,7 +559,7 @@ mod tests {
         let err = MoveAsideBuildkitDb::run(&unforced, &env).unwrap_err();
         assert_eq!(err.kind, FailureKind::Refused as i32, "{err:?}");
         assert!(env.docker_dir.join("buildkit").exists());
-        assert_eq!(log(dir.path(), "systemctl"), "");
+        assert!(!log(dir.path(), "systemctl").contains("restart"));
         // A running managed container refuses it too.
         docker_answering(&env.docker_socket, "200 OK", r#"[{"Id":"abc"}]"#);
         let err = MoveAsideBuildkitDb::run(&unforced, &env).unwrap_err();
@@ -535,6 +569,68 @@ mod tests {
         let done =
             MoveAsideBuildkitDb::run(&proto::MoveAsideBuildkitDb { force: true }, &env).unwrap();
         assert!(done.managed_running_known && done.managed_running == 1);
+        assert!(!env.docker_dir.join("buildkit").exists());
+    }
+
+    fn down_env(dir: &Path) -> Env {
+        let mut env = env_in(dir);
+        // `systemctl is-active docker.service` says the unit is failed.
+        env.systemctl = recorder(dir, "systemctl", "failed");
+        env
+    }
+
+    #[test]
+    fn a_daemon_that_is_down_is_restarted_unforced() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = down_env(dir.path());
+        fs::create_dir_all(env.docker_dir.join("buildkit")).unwrap();
+        // No socket, unit failed: nothing is running, so nothing to decide.
+        let done = RestartDocker::run(&proto::RestartDocker { force: false }, &env).unwrap();
+        assert!(done.managed_running_known && done.managed_running == 0);
+        let moved =
+            MoveAsideBuildkitDb::run(&proto::MoveAsideBuildkitDb { force: false }, &env).unwrap();
+        assert!(moved.managed_running_known && !moved.restart_failed);
+        assert!(!env.docker_dir.join("buildkit").exists());
+        // A stale socket file (a crashed daemon's) refuses the connection: the
+        // same answer.
+        drop(UnixListener::bind(&env.docker_socket).unwrap());
+        assert!(RestartDocker::run(&proto::RestartDocker { force: false }, &env).is_ok());
+    }
+
+    #[test]
+    fn the_dry_run_tolerates_a_dead_daemons_stale_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env_in(dir.path());
+        drop(UnixListener::bind(&env.docker_socket).unwrap());
+        assert!(RestartDocker::dry_run(&RestartDocker::sample(), &env).is_ok());
+    }
+
+    #[test]
+    fn a_daemon_that_is_up_and_does_not_answer_still_needs_force() {
+        let dir = tempfile::tempdir().unwrap();
+        // The unit is active; the socket answers an error.
+        let env = env_in(dir.path());
+        docker_answering(&env.docker_socket, "500 Internal Server Error", "boom");
+        let err = RestartDocker::run(&proto::RestartDocker { force: false }, &env).unwrap_err();
+        assert_eq!(err.kind, FailureKind::Refused as i32, "{err:?}");
+    }
+
+    #[test]
+    fn a_restart_that_fails_after_the_move_is_its_own_result_not_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = env_in(dir.path());
+        let broken = dir.path().join("systemctl-broken");
+        fs::write(&broken, "#!/bin/sh\necho nope >&2\nexit 1\n").unwrap();
+        fs::set_permissions(&broken, fs::Permissions::from_mode(0o755)).unwrap();
+        env.systemctl = broken;
+        fs::create_dir_all(env.docker_dir.join("buildkit")).unwrap();
+        let done =
+            MoveAsideBuildkitDb::run(&proto::MoveAsideBuildkitDb { force: true }, &env).unwrap();
+        assert!(
+            done.restart_failed && done.restart_error.contains("nope"),
+            "{done:?}"
+        );
+        assert!(Path::new(&done.moved_to).exists());
         assert!(!env.docker_dir.join("buildkit").exists());
     }
 

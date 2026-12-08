@@ -2511,6 +2511,14 @@ async def _helper_detail(
         )
     if row.id == "add-docker-group":
         return await _group_outcome(reply, facts, gate, ask, env, ops)
+    if row.id == "move-buildkit-database" and reply.restart_failed:
+        # The move is done and the database is aside: nothing is retried over
+        # it (a second move would find none), so no next transport either.
+        return False, (
+            f"moved buildkit's database aside to {reply.moved_to}, but restarting "
+            f"docker failed: {reply.restart_error}; run "
+            "sudo systemctl restart docker on that machine"
+        )
     if row.id == "move-buildkit-database":
         return True, (
             f"moved buildkit's database aside to {reply.moved_to} and restarted "
@@ -2572,7 +2580,7 @@ async def _group_outcome(
             return True, added + "; " + restarted
     # Only where the plan said so: no login, a system unit or root is a line.
     step = None
-    if env.manager_restart:
+    if env.manager_restart and not env.control_node:
         step = gate.step or await gate.open(elevate=True)
     return True, added + "; " + await _apply_group(step, facts)
 

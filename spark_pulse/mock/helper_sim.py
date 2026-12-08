@@ -440,22 +440,13 @@ def _add_agent_user_to_group(request: Any, node: Any) -> Any:
 
 def _restart_gate(node: Any, force: bool) -> tuple[Any, int | None]:
     """The real helper's gate: ``(failure, None)`` when it refuses, else
-    ``(None, running)`` where ``running`` is ``None`` for a Docker that could not
-    be asked and was forced anyway (unknown, not none)."""
-    running = node.managed_running if node.docker_running else None
-    if running == 0 or (running is not None and force):
+    ``(None, running)``. A daemon that is down runs nothing, so it restarts
+    unforced (a simulated daemon is either answering or down)."""
+    if not node.docker_running:
+        return None, 0
+    running = node.managed_running
+    if running == 0 or force:
         return None, running
-    if running is None and force:
-        return None, None
-    if running is None:
-        return (
-            _failure(
-                helper_pb2.REFUSED,
-                "not restarting Docker: it could not be asked whether a managed "
-                "container is running; decide, then send it forced",
-            ),
-            None,
-        )
     return (
         _failure(
             helper_pb2.REFUSED,

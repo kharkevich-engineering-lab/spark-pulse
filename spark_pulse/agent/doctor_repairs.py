@@ -326,9 +326,12 @@ class RepairEnv:
         helper (#307): the agent is a user unit of a non-root user (the same
         ``manager_restart`` the SSH step needs, so a system-unit agent keeps its
         line), the helper offers it, and the restart is disruptive, so sign-in
-        has to be on."""
+        has to be on. Never on the control node: its user manager hosts the
+        control plane, so restarting it ends the repair and the process that
+        asked for it; that is a line for a person."""
         return (
             self.manager_restart
+            and not self.control_node
             and self.auth_enabled
             and self.offers_action("RestartUserManager")
         )
@@ -432,6 +435,7 @@ def plan_entry(finding: Finding, env: RepairEnv) -> dict[str, Any] | None:
         row.id == "add-docker-group"
         and transport == HELPER
         and env.manager_restart
+        and not env.control_node
         and not env.helper_restarts_manager
     )
     entry: dict[str, Any] = {

@@ -352,14 +352,18 @@ class MoveAsideBuildkitDb(_message.Message):
     def __init__(self, force: _Optional[bool] = ...) -> None: ...
 
 class BuildkitMoved(_message.Message):
-    __slots__ = ("moved_to", "managed_running", "managed_running_known")
+    __slots__ = ("moved_to", "managed_running", "managed_running_known", "restart_failed", "restart_error")
     MOVED_TO_FIELD_NUMBER: _ClassVar[int]
     MANAGED_RUNNING_FIELD_NUMBER: _ClassVar[int]
     MANAGED_RUNNING_KNOWN_FIELD_NUMBER: _ClassVar[int]
+    RESTART_FAILED_FIELD_NUMBER: _ClassVar[int]
+    RESTART_ERROR_FIELD_NUMBER: _ClassVar[int]
     moved_to: str
     managed_running: int
     managed_running_known: bool
-    def __init__(self, moved_to: _Optional[str] = ..., managed_running: _Optional[int] = ..., managed_running_known: _Optional[bool] = ...) -> None: ...
+    restart_failed: bool
+    restart_error: str
+    def __init__(self, moved_to: _Optional[str] = ..., managed_running: _Optional[int] = ..., managed_running_known: _Optional[bool] = ..., restart_failed: _Optional[bool] = ..., restart_error: _Optional[str] = ...) -> None: ...
 
 class ConfigureFabricPort(_message.Message):
     __slots__ = ("netdev", "cidr", "mtu", "validate_only")

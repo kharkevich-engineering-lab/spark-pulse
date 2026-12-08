@@ -362,8 +362,9 @@ message GroupAdded {
 
 // Restart `docker.service`. Refused (`REFUSED`) while a container the agent
 // manages (`spark-pulse.managed=true`) is running, unless `force`: the helper
-// asks Docker's socket itself, and when it cannot ask it refuses, because
-// unknown is not "none running". The doctor reports that refusal as
+// asks Docker's socket itself, and when it is up and cannot ask it refuses,
+// because unknown is not "none running". A daemon that is down (its unit
+// inactive or failed, nothing listening) runs nothing: it restarts unforced. The doctor reports that refusal as
 // `needs-a-decision`. Disruptive: whatever the daemon runs stops.
 message RestartDocker {
   option (action) = {
@@ -406,8 +407,9 @@ message UserManagerRestarting {
 // aside to `buildkit.bak-<unix time>` beside it, then restart `docker.service`
 // so it opens a fresh one. Only the build cache is lost. The caller names no
 // path. The restart is gated like `RestartDocker`: refused (`REFUSED`) while a
-// managed container is running or when Docker cannot be asked (a daemon that is
-// down is the usual case here), unless `force`. Disruptive: the daemon restarts.
+// managed container is running or when Docker is up and cannot be asked,
+// unless `force`; a daemon that is down (its unit inactive or failed, nothing
+// listening) runs nothing and is restarted unforced. Disruptive: the daemon restarts.
 message MoveAsideBuildkitDb {
   option (action) = {
     capability: "action.move_aside_buildkit_db"
@@ -423,6 +425,10 @@ message BuildkitMoved {
   string moved_to = 1;
   uint32 managed_running = 2;
   bool managed_running_known = 3;
+  // The move is done but `systemctl restart docker.service` failed: the
+  // database is already aside at `moved_to`, so nothing is retried over it.
+  bool restart_failed = 4;
+  string restart_error = 5;
 }
 
 // Give one ConnectX port its fabric address through NetworkManager (#306): quiet
