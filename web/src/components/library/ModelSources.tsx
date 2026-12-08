@@ -34,6 +34,7 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
   const { data: nodes } = useQuery(fetchNodes);
   const [draft, setDraft] = useState<ModelSource[] | null>(null);
   const [downloadDraft, setDownloadDraft] = useState<string | null>(null);
+  const [viaDraft, setViaDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -57,8 +58,13 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
 
   const savedDownloadOn = settings?.models?.download_on ?? "control";
   const downloadOn = downloadDraft ?? savedDownloadOn;
+  const savedVia = settings?.models?.replicate_via ?? "auto";
+  const via = viaDraft ?? savedVia;
   const sourcesDirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(saved);
-  const dirty = sourcesDirty || (downloadDraft !== null && downloadDraft !== savedDownloadOn);
+  const dirty =
+    sourcesDirty ||
+    (downloadDraft !== null && downloadDraft !== savedDownloadOn) ||
+    (viaDraft !== null && viaDraft !== savedVia);
   const peers = (nodes ?? []).filter((n) => !n.is_control_plane);
   // A saved `node:<id>` whose node has since been removed stays selectable, as
   // what it is, rather than the select silently showing another value.
@@ -74,11 +80,15 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
     setError(null);
     try {
       if (draft && sourcesDirty) await saveModelSources(draft);
+      const models: { download_on?: string; replicate_via?: string } = {};
       if (downloadDraft !== null && downloadDraft !== savedDownloadOn) {
-        await updateSettings({ models: { download_on: downloadDraft } });
+        models.download_on = downloadDraft;
       }
+      if (viaDraft !== null && viaDraft !== savedVia) models.replicate_via = viaDraft;
+      if (Object.keys(models).length > 0) await updateSettings({ models });
       setDraft(null);
       setDownloadDraft(null);
+      setViaDraft(null);
       await Promise.all([refetch(), refetchSettings()]);
     } catch (e) {
       setError(e instanceof Error ? e.message : t("common.unknownError"));
@@ -166,6 +176,17 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
             )}
           </Select>
         </SettingRow>
+        <SettingRow label={t("models.replicateVia")} hint={t("models.replicateViaHint")}>
+          <Select
+            aria-label={t("models.replicateVia")}
+            value={via}
+            onChange={(e) => setViaDraft(e.target.value)}
+          >
+            <option value="auto">{t("models.replicateViaAuto")}</option>
+            <option value="pull">{t("models.replicateViaPull")}</option>
+            <option value="rsync">{t("models.replicateViaRsync")}</option>
+          </Select>
+        </SettingRow>
       </SettingsSection>
 
       <SourcesSaveBar
@@ -176,6 +197,7 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
         onDiscard={() => {
           setDraft(null);
           setDownloadDraft(null);
+          setViaDraft(null);
           setError(null);
         }}
       />

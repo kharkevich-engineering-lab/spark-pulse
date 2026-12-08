@@ -16,6 +16,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from spark_pulse import tools
+from spark_pulse.tools import intent as run_intent
 from spark_pulse.tools.native_runtime import NativeRuntimeError
 
 logger = logging.getLogger(__name__)
@@ -132,7 +133,10 @@ def schedule_deploy(req: dict) -> dict[str, Any]:
             source=req.get("source"),
             revision=req.get("revision"),
             allow_patterns=patterns,
-            run_nodes=list(plan.get("nodes") or []),
+            # Where the run lands: its own nodes, or for a solo run the control
+            # node, so a `download_on: node:<peer>` pin cannot put the model on
+            # a machine the run will not use (#392).
+            run_nodes=run_intent.landing_nodes(list(plan.get("nodes") or [])),
         )
     except tools.models.DownloadInProgress as exc:
         raise HTTPException(

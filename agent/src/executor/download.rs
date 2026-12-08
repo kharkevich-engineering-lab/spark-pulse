@@ -68,9 +68,10 @@ pub async fn run(
     request: DownloadSnapshot,
     cancel: Arc<AtomicBool>,
     progress: Option<ProgressFn>,
+    identity: Option<super::serve::Identity>,
 ) -> Result<SnapshotTransfer, OpError> {
     let token = request.token.clone();
-    let result = run_inner(request, cancel, progress).await;
+    let result = run_inner(request, cancel, progress, identity).await;
     // Whatever failed, the message is scrubbed on the way out: a library error
     // that echoed a header would otherwise carry the token to the control plane.
     result.map_err(|error| OpError {
@@ -83,6 +84,7 @@ async fn run_inner(
     request: DownloadSnapshot,
     cancel: Arc<AtomicBool>,
     progress: Option<ProgressFn>,
+    identity: Option<super::serve::Identity>,
 ) -> Result<SnapshotTransfer, OpError> {
     let plan = Plan::from_request(&request)?;
     if cancel.load(Ordering::SeqCst) {
@@ -94,12 +96,35 @@ async fn run_inner(
     }
     make_dir(&plan.snapshot)?;
 
-    let client = super::outbound::download_client(CONNECT_TIMEOUT)
-        .ok_or_else(|| OpError::new("RuntimeError", "could not build an HTTP client"))?;
+    // From the Hub, or from one peer's listener (#313). Either way the plan,
+    // the hashes and the layout are the same; only where the bytes come from
+    // and whom the connection is trusted to be differ.
+    let (client, peer) = match &request.peer {
+        Some(source) => {
+            let identity = identity.ok_or_else(|| {
+                OpError::new(
+                    "RuntimeError",
+                    "this node has no identity to dial a peer with",
+                )
+            })?;
+            let dialled = super::peer::connect(source, &identity, CONNECT_TIMEOUT).await?;
+            (dialled.client.clone(), Some(dialled))
+        }
+        None => (
+            super::outbound::download_client(CONNECT_TIMEOUT)
+                .ok_or_else(|| OpError::new("RuntimeError", "could not build an HTTP client"))?,
+            None,
+        ),
+    };
+    let address_used = peer
+        .as_ref()
+        .map(|p| p.address_used.clone())
+        .unwrap_or_default();
 
     let shared = Arc::new(Shared {
         client,
         token: request.token.clone(),
+        peer,
         cancel,
         // Unique bytes: a blob two paths share is fetched, and counted, once.
         total_bytes: plan.groups.iter().map(|g| plan.entries[g[0]].size).sum(),
@@ -161,15 +186,150 @@ async fn run_inner(
     // sent, and only now: a ref or a marker for a snapshot that is not there
     // would be a claim nothing backs.
     finish_layout(&plan, &request)?;
+    // Every file hashed to the manifest's and the layout is complete: swap the
+    // staged copy in. A failure before this leaves the old copy untouched.
+    let (repo_path, snapshot_path) = match &plan.publish_to {
+        Some(published) => {
+            publish(&plan.repo, published, &plan.revision)?;
+            (
+                published.clone(),
+                published.join("snapshots").join(&plan.revision),
+            )
+        }
+        None => (plan.repo.clone(), plan.snapshot.clone()),
+    };
     shared.report(true, "");
 
     Ok(SnapshotTransfer {
         files_done: shared.files_done.load(Ordering::SeqCst) as u32,
         bytes_done: shared.bytes_done.load(Ordering::SeqCst),
-        repo_path: plan.repo.to_string_lossy().to_string(),
-        snapshot_path: plan.snapshot.to_string_lossy().to_string(),
+        repo_path: repo_path.to_string_lossy().to_string(),
+        snapshot_path: snapshot_path.to_string_lossy().to_string(),
         failed_paths: Vec::new(),
+        address_used,
     })
+}
+
+/// `<hub>/.spark-pulse-staging/<repo name>`: beside the repository, on the same
+/// filesystem, so the swap is a rename. Stable, so a failed pull resumes.
+fn staging_of(repo: &Path) -> Result<PathBuf, OpError> {
+    let (Some(hub), Some(name)) = (repo.parent(), repo.file_name()) else {
+        return Err(value_error("repo_path has no hub directory to stage in"));
+    };
+    Ok(hub.join(".spark-pulse-staging").join(name))
+}
+
+/// Merge a staged pull into the published repository.
+///
+/// Only what this pull fetched is touched: its blobs are moved in beside the
+/// ones already there, its revision's snapshot directory replaces that one
+/// revision's (the old one is kept until the new one is whole and swapped), and
+/// its manifest, refs and marker are written. Other revisions' snapshots and
+/// blobs, and files outside a filter, stay where they are. A reader sees the
+/// previous snapshot of this revision or the new one, never half of each.
+fn publish(staging: &Path, published: &Path, revision: &str) -> Result<(), OpError> {
+    for sub in ["blobs", "snapshots", "refs", "trees"] {
+        make_dir(&published.join(sub))?;
+    }
+    // Blobs first: the snapshot's links must never point at a blob not there.
+    move_tree(&staging.join("blobs"), &published.join("blobs"))?;
+
+    let fresh = staging.join("snapshots").join(revision);
+    let current = published.join("snapshots").join(revision);
+    let aside = published
+        .join("snapshots")
+        .join(format!("{revision}.sp-replaced"));
+    let _ = std::fs::remove_dir_all(&aside);
+    let had_previous = std::fs::symlink_metadata(&current).is_ok();
+    if had_previous {
+        std::fs::rename(&current, &aside).map_err(|e| io_error(&current, published, &e))?;
+    }
+    if let Err(error) = std::fs::rename(&fresh, &current) {
+        if had_previous {
+            let _ = std::fs::rename(&aside, &current);
+        }
+        return Err(io_error(&current, published, &error));
+    }
+    let _ = std::fs::remove_dir_all(&aside);
+
+    move_tree(&staging.join("trees"), &published.join("trees"))?;
+    move_tree(&staging.join("refs"), &published.join("refs"))?;
+
+    let marker = published.join(".spark-pulse").join("replica.json");
+    let staged_marker = staging.join(".spark-pulse").join("replica.json");
+    if staged_marker.is_file() {
+        if let Some(parent) = marker.parent() {
+            make_dir(parent)?;
+        }
+        std::fs::rename(&staged_marker, &marker).map_err(|e| io_error(&marker, published, &e))?;
+    } else {
+        // An unfiltered pull: a filter an earlier one recorded no longer holds.
+        match std::fs::remove_file(&marker) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error(&marker, published, &error)),
+        }
+    }
+    let _ = std::fs::remove_dir_all(staging);
+    Ok(())
+}
+
+/// Move every file under `from` to the same place under `to`, replacing a file
+/// of the same name; leftovers of an interrupted fetch stay behind.
+fn move_tree(from: &Path, to: &Path) -> Result<(), OpError> {
+    let Ok(entries) = std::fs::read_dir(from) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let source = entry.path();
+        let target = to.join(&name);
+        let kind = entry.file_type().map_err(|e| io_error(&source, from, &e))?;
+        if kind.is_dir() {
+            make_dir(&target)?;
+            move_tree(&source, &target)?;
+        } else if !name.to_string_lossy().ends_with(".incomplete") {
+            std::fs::rename(&source, &target).map_err(|e| io_error(&target, to, &e))?;
+        }
+    }
+    Ok(())
+}
+
+/// Reuse a blob the published copy already holds, by hard link, when it is the
+/// right size, nothing is to be distrusted *and it hashes to the manifest's*:
+/// the published copy is not taken on trust, because a pull that reuses a
+/// corrupt blob would publish it again under a verified-looking name.
+async fn seed_from_published(plan: &Plan, entry: &Entry, blob: &Path) -> Result<(), OpError> {
+    let Some(published) = &plan.publish_to else {
+        return Ok(());
+    };
+    if plan.force || tokio::fs::metadata(blob).await.is_ok() {
+        return Ok(());
+    }
+    let old = published.join("blobs").join(&entry.blob);
+    if let Ok(meta) = tokio::fs::metadata(&old).await {
+        if meta.is_file()
+            && meta.len() == entry.size
+            && tokio::fs::hard_link(&old, blob).await.is_ok()
+        {
+            // A link that does not hash is removed (only the staged name) and
+            // the file is fetched.
+            rehash_matches(blob, entry).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether a blob that is there hashes to the manifest's; one that does not is
+/// removed so the file is fetched again.
+async fn rehash_matches(blob: &Path, entry: &Entry) -> Result<bool, OpError> {
+    let mut hasher = Hasher::new(&entry.check, entry.size);
+    let read = resume_point(blob, entry.size, &mut hasher).await?;
+    if read == entry.size && hasher.finish() == entry.expected() {
+        return Ok(true);
+    }
+    let _ = tokio::fs::remove_file(blob).await;
+    Ok(false)
 }
 
 fn cancelled() -> OpError {
@@ -189,7 +349,13 @@ pub fn scrub(message: &str, token: &str) -> String {
 
 /// What a request means once its paths are expanded and checked.
 struct Plan {
+    /// Where the bytes are written. For a pull from a peer this is a staging
+    /// directory beside the hub, not the published repository.
     repo: PathBuf,
+    /// The published repository a staged copy is swapped into once it is
+    /// whole; `None` for a Hub download, which writes in place.
+    publish_to: Option<PathBuf>,
+    force: bool,
     snapshot: PathBuf,
     model_id: String,
     revision: String,
@@ -243,6 +409,14 @@ impl Plan {
             "" => DEFAULT_ENDPOINT.to_string(),
             other => other.trim_end_matches('/').to_string(),
         };
+        // A pull is staged: the previous verified copy stays where it is,
+        // readable, until every file has landed and hashed, and one swap then
+        // puts the new one in its place (the rsync route does the same).
+        let (repo, publish_to) = if request.peer.is_some() {
+            (staging_of(&repo)?, Some(repo))
+        } else {
+            (repo, None)
+        };
         let snapshot = repo.join("snapshots").join(&revision);
         let mut groups: Vec<Vec<usize>> = Vec::new();
         let mut by_blob: std::collections::HashMap<String, usize> =
@@ -267,6 +441,8 @@ impl Plan {
         }
         Ok(Self {
             repo,
+            publish_to,
+            force: request.force,
             snapshot,
             model_id,
             revision,
@@ -287,6 +463,17 @@ impl Plan {
             .collect::<Vec<_>>();
         url.push_str(&segments.join("/"));
         url
+    }
+
+    /// A file on a peer's listener: `/v1/read/<snapshot-relative path>`.
+    fn peer_url(&self, base: &str, entry: &Entry) -> String {
+        let path = entry
+            .path
+            .split('/')
+            .map(encode_segment)
+            .collect::<Vec<_>>()
+            .join("/");
+        format!("{base}/v1/read/{path}")
     }
 
     fn blob(&self, entry: &Entry) -> PathBuf {
@@ -361,6 +548,8 @@ fn encode_segment(segment: &str) -> String {
 struct Shared {
     client: reqwest::Client,
     token: String,
+    /// Set when the bytes come from another node rather than the Hub.
+    peer: Option<super::peer::Peer>,
     cancel: Arc<AtomicBool>,
     total_bytes: u64,
     total_files: u32,
@@ -371,6 +560,15 @@ struct Shared {
 }
 
 impl Shared {
+    /// Who is being asked, for the words of an error.
+    fn origin(&self) -> &'static str {
+        if self.peer.is_some() {
+            "the source node"
+        } else {
+            "the Hub"
+        }
+    }
+
     fn report(&self, force: bool, current: &str) {
         let Some(sink) = &self.progress else {
             return;
@@ -421,10 +619,21 @@ async fn fetch(shared: &Shared, plan: &Plan, group: &[usize]) -> Result<(), OpEr
         return Err(cancelled());
     }
     let blob = plan.blob(entry);
+    seed_from_published(plan, entry, &blob).await?;
     match tokio::fs::metadata(&blob).await {
         // A blob under its hash's name that is the right size already passed
-        // this check when it landed.
-        Ok(meta) if meta.is_file() && meta.len() == entry.size => {
+        // this check when it landed, unless the caller said to trust nothing.
+        Ok(meta) if meta.is_file() && meta.len() == entry.size && !plan.force => {
+            shared.bytes_done.fetch_add(entry.size, Ordering::SeqCst);
+            link_group(shared, plan, group)?;
+            shared.report(true, &entry.path);
+            return Ok(());
+        }
+        Ok(meta)
+            if meta.is_file()
+                && meta.len() == entry.size
+                && rehash_matches(&blob, entry).await? =>
+        {
             shared.bytes_done.fetch_add(entry.size, Ordering::SeqCst);
             link_group(shared, plan, group)?;
             shared.report(true, &entry.path);
@@ -521,10 +730,20 @@ async fn download_into(
     hasher: &mut Hasher,
     have: u64,
 ) -> Result<u64, OpError> {
-    let mut request = shared.client.get(plan.url(entry));
-    if !shared.token.is_empty() {
-        request = request.bearer_auth(&shared.token);
-    }
+    let mut request = match &shared.peer {
+        Some(peer) => shared
+            .client
+            .get(plan.peer_url(&peer.base, entry))
+            .header("X-Snapshot-Ticket", &peer.ticket),
+        None => {
+            let request = shared.client.get(plan.url(entry));
+            if shared.token.is_empty() {
+                request
+            } else {
+                request.bearer_auth(&shared.token)
+            }
+        }
+    };
     if have > 0 {
         request = request.header("Range", format!("bytes={have}-"));
     }
@@ -547,6 +766,21 @@ async fn download_into(
                 have = 0;
                 let _ = tokio::fs::remove_file(incomplete).await;
             }
+        }
+        _ if shared.peer.is_some() => {
+            let why = response
+                .headers()
+                .get("x-refusal")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            return Err(OpError::new(
+                "RuntimeError",
+                format!(
+                    "the source node answered HTTP {}{}{why}",
+                    status.as_u16(),
+                    if why.is_empty() { "" } else { ": " },
+                ),
+            ));
         }
         401 | 403 => {
             return Err(OpError::new(
@@ -587,7 +821,12 @@ async fn download_into(
         }
         let next = tokio::time::timeout(CHUNK_TIMEOUT, response.chunk())
             .await
-            .map_err(|_| OpError::new("RuntimeError", "the Hub stopped sending (timed out)"))?
+            .map_err(|_| {
+                OpError::new(
+                    "RuntimeError",
+                    format!("{} stopped sending (timed out)", shared.origin()),
+                )
+            })?
             .map_err(|error| {
                 OpError::new(
                     "RuntimeError",
@@ -599,7 +838,8 @@ async fn download_into(
             return Err(OpError::new(
                 "RuntimeError",
                 format!(
-                    "the Hub sent more than the {} bytes the manifest lists",
+                    "{} sent more than the {} bytes the manifest lists",
+                    shared.origin(),
                     entry.size
                 ),
             ));
@@ -973,6 +1213,8 @@ mod tests {
             marker_json: "{\"allow_patterns\":[\"*.json\"]}".into(),
             parallel_files: 2,
             want_progress: false,
+            peer: None,
+            force: false,
         }
     }
 
@@ -1010,7 +1252,7 @@ mod tests {
                 ("sub/config.json", &config, false),
             ],
         );
-        let done = run(req, not_cancelled(), None).await.unwrap();
+        let done = run(req, not_cancelled(), None, None).await.unwrap();
         assert_eq!(done.files_done, 2);
         assert_eq!(done.bytes_done, (weights.len() + config.len()) as u64);
 
@@ -1049,7 +1291,7 @@ mod tests {
         let hub = hub(files(&[("a.json", &a), ("b.bin", &b)]), false, true).await;
         let dir = tempfile::tempdir().unwrap();
         let req = request(&hub, &dir.path().join("r"), &[("a.json", &a, false)]);
-        run(req, not_cancelled(), None).await.unwrap();
+        run(req, not_cancelled(), None, None).await.unwrap();
         let seen = hub.seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         assert!(seen[0].path.ends_with("/a.json"));
@@ -1071,7 +1313,7 @@ mod tests {
         )
         .unwrap();
 
-        run(req, not_cancelled(), None).await.unwrap();
+        run(req, not_cancelled(), None, None).await.unwrap();
 
         let seen = hub.seen.lock().unwrap();
         assert_eq!(seen[0].range.as_deref(), Some("bytes=100000-"));
@@ -1093,7 +1335,7 @@ mod tests {
             &weights[..1000],
         )
         .unwrap();
-        run(req, not_cancelled(), None).await.unwrap();
+        run(req, not_cancelled(), None, None).await.unwrap();
         let landed = std::fs::read(repo.join("snapshots").join(REV).join("w.bin")).unwrap();
         assert_eq!(landed, weights);
     }
@@ -1105,7 +1347,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("r");
         let req = request(&hub, &repo, &[("w.bin", &weights, true)]);
-        let error = run(req, not_cancelled(), None).await.unwrap_err();
+        let error = run(req, not_cancelled(), None, None).await.unwrap_err();
         assert_eq!(error.kind, "HashMismatch");
         assert!(error.message.contains("w.bin"), "{}", error.message);
         let blob = sha256_hex(&weights);
@@ -1130,7 +1372,7 @@ mod tests {
             &dir.path().join("r"),
             &[("config.json", &config, false)],
         );
-        let error = run(req, not_cancelled(), None).await.unwrap_err();
+        let error = run(req, not_cancelled(), None, None).await.unwrap_err();
         assert_eq!(error.kind, "HashMismatch");
     }
 
@@ -1151,7 +1393,7 @@ mod tests {
                 flag.store(true, Ordering::SeqCst);
             }
         });
-        let error = run(req, cancel, Some(progress)).await.unwrap_err();
+        let error = run(req, cancel, Some(progress), None).await.unwrap_err();
         assert_eq!(error.kind, "DownloadCancelled");
         assert!(repo.join("snapshots").join(REV).join("a.json").exists());
         assert!(
@@ -1174,7 +1416,7 @@ mod tests {
         let frames = Arc::new(Mutex::new(Vec::<String>::new()));
         let sink = Arc::clone(&frames);
         let progress: ProgressFn = Arc::new(move |p| sink.lock().unwrap().push(format!("{p:?}")));
-        let done = run(req.clone(), not_cancelled(), Some(progress))
+        let done = run(req.clone(), not_cancelled(), Some(progress), None)
             .await
             .unwrap();
 
@@ -1199,7 +1441,7 @@ mod tests {
         );
         req.endpoint = "http://127.0.0.1:1/hf_supersecrettoken123".into();
         req.repo_path = dir.path().join("elsewhere").to_string_lossy().to_string();
-        let error = run(req, not_cancelled(), None).await.unwrap_err();
+        let error = run(req, not_cancelled(), None, None).await.unwrap_err();
         assert!(!error.message.contains("supersecret"), "{}", error.message);
     }
 
@@ -1211,14 +1453,17 @@ mod tests {
         for bad in ["../escape", "/abs", "a/../../b", "a//b", ""] {
             let mut req = request(&hub, &dir.path().join("r"), &[("a", &a, false)]);
             req.files[0].path = bad.into();
-            let error = run(req, not_cancelled(), None).await.unwrap_err();
+            let error = run(req, not_cancelled(), None, None).await.unwrap_err();
             assert_eq!(error.kind, "ValueError", "{bad}");
         }
         // A hash that is not hex cannot name a blob outside blobs/.
         let mut req = request(&hub, &dir.path().join("r"), &[("a", &a, true)]);
         req.files[0].sha256 = "../../etc/passwd".into();
         assert_eq!(
-            run(req, not_cancelled(), None).await.unwrap_err().kind,
+            run(req, not_cancelled(), None, None)
+                .await
+                .unwrap_err()
+                .kind,
             "ValueError"
         );
         assert!(hub.seen.lock().unwrap().is_empty());
@@ -1231,8 +1476,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("r");
         let req = request(&hub, &repo, &[("a.json", &a, false)]);
-        run(req.clone(), not_cancelled(), None).await.unwrap();
-        run(req, not_cancelled(), None).await.unwrap();
+        run(req.clone(), not_cancelled(), None, None).await.unwrap();
+        run(req, not_cancelled(), None, None).await.unwrap();
         assert_eq!(hub.seen.lock().unwrap().len(), 1);
     }
 
@@ -1242,13 +1487,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let a = b"x".to_vec();
         let req = request(&hub, &dir.path().join("r"), &[("a.json", &a, false)]);
-        let error = run(req, not_cancelled(), None).await.unwrap_err();
+        let error = run(req, not_cancelled(), None, None).await.unwrap_err();
         assert!(error.message.contains("404"), "{}", error.message);
     }
 
     #[test]
     fn urls_encode_each_segment() {
         let plan = Plan {
+            publish_to: None,
+            force: false,
             repo: PathBuf::from("/r"),
             snapshot: PathBuf::from("/r/s"),
             model_id: "org/name".into(),
@@ -1286,7 +1533,7 @@ mod tests {
             &[("a/one.bin", &same, true), ("b/two.bin", &same, true)],
         );
         req.parallel_files = 2;
-        let done = run(req, not_cancelled(), None).await.unwrap();
+        let done = run(req, not_cancelled(), None, None).await.unwrap();
         assert_eq!(hub.seen.lock().unwrap().len(), 1, "one GET for one blob");
         assert_eq!(done.files_done, 2);
         assert_eq!(done.bytes_done, same.len() as u64);
@@ -1304,7 +1551,7 @@ mod tests {
         let repo = dir.path().join("hub/models--org--name");
         let mut req = request(&hub, &repo, &[("a.txt", b"", false), ("b.txt", b"", false)]);
         req.parallel_files = 2;
-        let done = run(req, not_cancelled(), None).await.unwrap();
+        let done = run(req, not_cancelled(), None, None).await.unwrap();
         assert_eq!(done.files_done, 2);
         for path in ["a.txt", "b.txt"] {
             let at = repo.join("snapshots").join(REV).join(path);
@@ -1322,7 +1569,7 @@ mod tests {
         other.path = "b".into();
         other.size_bytes = 3;
         req.files.push(other);
-        let error = run(req, not_cancelled(), None).await.unwrap_err();
+        let error = run(req, not_cancelled(), None, None).await.unwrap_err();
         assert!(error.message.contains("two sizes"), "{}", error.message);
     }
 
@@ -1333,11 +1580,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("hub/models--org--name");
         let mut req = request(&hub, &repo, &[("a.json", &a, false)]);
-        run(req.clone(), not_cancelled(), None).await.unwrap();
+        run(req.clone(), not_cancelled(), None, None).await.unwrap();
         let marker = repo.join(".spark-pulse/replica.json");
         assert!(marker.is_file(), "the filtered download wrote its filter");
         req.marker_json = String::new();
-        run(req, not_cancelled(), None).await.unwrap();
+        run(req, not_cancelled(), None, None).await.unwrap();
         assert!(!marker.exists(), "an unfiltered download has no filter");
     }
 
@@ -1355,7 +1602,7 @@ mod tests {
             &weights,
         )
         .unwrap();
-        let done = run(req, not_cancelled(), None).await.unwrap();
+        let done = run(req, not_cancelled(), None, None).await.unwrap();
         assert_eq!(done.bytes_done, weights.len() as u64);
         assert!(hub.seen.lock().unwrap().is_empty());
     }

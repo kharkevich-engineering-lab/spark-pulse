@@ -532,6 +532,28 @@ message DownloadSnapshot {
   string marker_json = 9;
   uint32 parallel_files = 10;
   bool want_progress = 11;
+  // Read the files from another node's snapshot listener instead of the Hub
+  // (#313). `endpoint` and `token` are then unused: no credential is sent to a
+  // peer. The plan, the hashes, the layout and the marker are as for a Hub
+  // download, so a pull verifies exactly as a download does.
+  PeerSource peer = 12;
+  // Trust nothing already on this node (#313): a blob that is there is hashed
+  // again and replaced when it is not the manifest's, rather than accepted for
+  // having the right size, and nothing is reused from an earlier copy.
+  bool force = 13;
+}
+
+// Where a pull reads from: one source node's listener (ServeSnapshot), over
+// mTLS. The destination tries `addresses` in order and keeps the first that
+// accepts a connection; the certificate it then sees must be `source_node_id`'s.
+message PeerSource {
+  // The source agent's id (the SPIFFE id of its certificate).
+  string source_node_id = 1;
+  repeated string addresses = 2;
+  uint32 port = 3;
+  // The ticket the control plane minted for this destination (see
+  // spark_pulse/tools/snapshot_ticket.py).
+  string ticket = 4;
 }
 
 // Serve one snapshot to one peer, over mTLS, for one ticket. The first
@@ -562,6 +584,8 @@ message SnapshotTransfer {
   string repo_path = 3;
   string snapshot_path = 4;
   repeated string failed_paths = 5;
+  // The source address a pull connected to; empty for a Hub download.
+  string address_used = 6;
 }
 
 message SnapshotServed {

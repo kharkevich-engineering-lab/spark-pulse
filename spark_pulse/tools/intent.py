@@ -276,7 +276,7 @@ def resolve_intent(
     if version_reason:
         warnings.append(version_reason)
 
-    landing = _landing_nodes(node_list)
+    landing = landing_nodes(node_list)
     resolved_model, model_present, lacking = _resolve_model(
         recipe, model, allow_missing_model, warnings, landing
     )
@@ -459,7 +459,7 @@ def _resolve_model(
     return resolved, True, []
 
 
-def _landing_nodes(node_list: list[str]) -> list[str]:
+def landing_nodes(node_list: list[str]) -> list[str]:
     """The nodes the run actually lands on: its own, or the control node.
 
     A solo run names no node and runs on the machine this process runs on, so

@@ -949,7 +949,12 @@
     "downloadOnHint": "Where a model download runs. Automatic uses the control plane when it has room; a multi-node run it cannot serve downloads on each node that lacks the model.",
     "downloadOnAuto": "Automatic",
     "downloadOnControl": "Control plane",
-    "downloadOnUnknown": "{id} (unknown node)"
+    "downloadOnUnknown": "{id} (unknown node)",
+    "replicateVia": "Copy between nodes",
+    "replicateViaHint": "How a model reaches a node from another. Automatic uses the agents when both support it and falls back to SSH with a note; the others force one way.",
+    "replicateViaAuto": "Automatic",
+    "replicateViaPull": "Agents only",
+    "replicateViaRsync": "SSH (rsync)"
   },
   "mcp": {
     "status": "Server status",

@@ -54,6 +54,7 @@ EVENT_REPLICATION_STARTED = EventType.MODEL_REPLICATION_STARTED
 EVENT_REPLICATION_PROGRESS = EventType.MODEL_REPLICATION_PROGRESS
 EVENT_REPLICATION_VERIFIED = EventType.MODEL_REPLICATION_VERIFIED
 EVENT_REPLICATION_FAILED = EventType.MODEL_REPLICATION_FAILED
+EVENT_REPLICATION_PULL_FAILED = EventType.MODEL_REPLICATION_PULL_FAILED
 
 _PROGRESS_INTERVAL = 1.0
 
@@ -1931,8 +1932,20 @@ def replicate_to_nodes(
     deep: bool = False,
     force: bool = False,
     on_progress: Callable[[dict[str, Any]], None] | None = None,
+    via: str | None = None,
+    services: Any | None = None,
 ) -> dict[str, Any]:
     """Replicate a model's cache entry to each node, verified before publish.
+
+    How the bytes travel is ``models.replicate_via`` (``via`` overrides it).
+    ``auto`` has the destination's agent *pull* the snapshot from this machine's
+    agent (:func:`_replicate_pull`: mTLS, a ticket, hashes checked as it lands)
+    when both agents have the ``peer_pull`` capability, and uses rsync over SSH,
+    with a warning on the result, for an agent that lacks it. ``rsync`` is
+    always SSH; ``pull`` is always the agents and reports its failure rather
+    than falling back. Verification and the completion marker mean the same in
+    both: the node's own listing is judged here against the manifest, and a
+    filtered download's subset travels with its filter.
 
     Per node: stage, transfer, verify on the node, then one rename to publish.
     A node that already holds a verified copy of the same commit is skipped, so
@@ -1955,6 +1968,8 @@ def replicate_to_nodes(
         deep: Hash every file on the node as well as checking sizes.
         force: Re-transfer even to a node that already verifies.
         on_progress: Called with a progress dict as bytes land on each node.
+        via: ``auto``, ``rsync`` or ``pull``; ``None`` reads the setting.
+        services: Node-service resolver for the agent path (tests inject one).
 
     Returns:
         A result dict with one entry per node carrying its state, byte counts
@@ -1992,7 +2007,20 @@ def replicate_to_nodes(
     bytes_total = int(hub_cache.tree_bytes(str(repo_path))["bytes"])
     manifest_bytes = int(source["bytes_expected"])
 
-    ssh = client or _make_ssh_client(ssh_user)
+    via = (via or config.models_replicate_via).strip().lower()
+    if via not in REPLICATE_VIA:
+        raise ValueError(f"replicate via must be one of {', '.join(REPLICATE_VIA)}")
+    ssh_holder: list[SSHClient] = []
+    ssh_lock = threading.Lock()
+
+    def _ssh() -> SSHClient:
+        # Only a node that is copied to over SSH needs a client at all, and
+        # the nodes are copied to in parallel: one client, built once.
+        with ssh_lock:
+            if not ssh_holder:
+                ssh_holder.append(client or _make_ssh_client(ssh_user))
+            return ssh_holder[0]
+
     final_dir = f"{hub_dir()}/{repo_dir_name(model_id)}"
     staging_dir = f"{_staging_root()}/{repo_dir_name(model_id)}"
     # The node is shipped exactly what is here, which for a filtered download
@@ -2008,6 +2036,95 @@ def replicate_to_nodes(
 
     def _one(node: str) -> dict[str, Any]:
         started = time.monotonic()
+        warnings: list[str] = []
+        mode, why = _choose_transport(model_id, node, via)
+        if mode == "pull":
+            publish_event(
+                EVENT_REPLICATION_STARTED,
+                model_id,
+                {
+                    "model": model_id,
+                    "node": node,
+                    "bytes_total": bytes_total,
+                    "transfer_via": "pull",
+                },
+            )
+            try:
+                entry = _replicate_pull(
+                    model_id=model_id,
+                    node=node,
+                    local_repo=repo_path,
+                    commit=commit,
+                    patterns=source.get("allow_patterns"),
+                    marker=marker,
+                    bytes_total=bytes_total,
+                    deep=deep,
+                    force=force,
+                    on_progress=on_progress,
+                    services=services,
+                )
+            except (_PullTransferError, _PullUnavailable) as exc:
+                # Only a failure to serve or to transfer is the agents' route
+                # being unavailable; what is wrong with the node afterwards
+                # (a verdict that could not be had) is not cured by copying again.
+                reason = _scrub_error(exc)
+                if via == "pull":
+                    entry = _node_result(
+                        node,
+                        revision=commit,
+                        bytes_total=bytes_total,
+                        transfer_via="pull",
+                        error=reason,
+                        reason="could not pull from the source node",
+                    )
+                else:
+                    logger.warning("pull to %s failed, using SSH: %s", node, reason)
+                    warnings.append(
+                        f"the agents could not copy {model_id} to {node} ({reason}); "
+                        "SSH was used instead"
+                    )
+                    publish_event(
+                        EVENT_REPLICATION_PULL_FAILED,
+                        model_id,
+                        {"model": model_id, "node": node, "error": reason},
+                    )
+                    mode = "rsync"
+            except (
+                Exception
+            ) as exc:  # noqa: BLE001 — the copy may have landed; say what failed
+                entry = _node_result(
+                    node,
+                    revision=commit,
+                    bytes_total=bytes_total,
+                    transfer_via="pull",
+                    error=_scrub_error(exc),
+                    reason="the copy could not be checked",
+                )
+        elif mode == "refused":
+            entry = _node_result(
+                node,
+                revision=commit,
+                bytes_total=bytes_total,
+                transfer_via="pull",
+                error=why,
+                reason="the agents cannot copy this model",
+            )
+        else:
+            if why:
+                warnings.append(why)
+        if mode == "rsync":
+            entry = _rsync_one(node)
+        entry["warnings"] = warnings
+        entry["duration_s"] = round(time.monotonic() - started, 2)
+        publish_event(
+            EVENT_REPLICATION_VERIFIED if entry["ok"] else EVENT_REPLICATION_FAILED,
+            model_id,
+            dict(entry),
+        )
+        return entry
+
+    def _rsync_one(node: str) -> dict[str, Any]:
+        ssh = _ssh()
         # Which address the bytes travel over is decided here, once per node,
         # and reported: a 22 GB model over a Wi-Fi management NIC is fifteen
         # minutes and over the ConnectX fabric it is under one, and an
@@ -2040,12 +2157,6 @@ def replicate_to_nodes(
             timeout=timeout,
             on_progress=on_progress,
         )
-        entry["duration_s"] = round(time.monotonic() - started, 2)
-        publish_event(
-            EVENT_REPLICATION_VERIFIED if entry["ok"] else EVENT_REPLICATION_FAILED,
-            model_id,
-            dict(entry),
-        )
         return entry
 
     with ThreadPoolExecutor(max_workers=max(1, len(nodes))) as pool:
@@ -2060,6 +2171,7 @@ def replicate_to_nodes(
         "local": source,
         "results": results,
         "ok": all(r["ok"] for r in results),
+        "warnings": [w for r in results for w in r.get("warnings", [])],
     }
 
 
@@ -2072,6 +2184,325 @@ def _transfer_route(node: str) -> Any:
     from spark_pulse import tools
 
     return tools.node_service.transfer_route(node)
+
+
+# ── Copying between nodes through the agents (#313) ─────────────────────────
+
+#: ``models.replicate_via``.
+REPLICATE_VIA = ("auto", "rsync", "pull")
+
+#: The agent capability that says it answers ``DownloadSnapshot.peer``.
+CAP_PEER_PULL = "peer_pull"
+
+#: A serve lives at most this long (the agent refuses more), so a transfer
+#: slower than that is carried over several serves, each resuming the last.
+PULL_TTL_SECONDS = 900
+
+#: Serves one pull may use before it gives up.
+MAX_PULL_ATTEMPTS = 12
+
+#: Failures a second serve cannot cure.
+_FINAL_PULL_ERRORS = frozenset({"HashMismatch", "ValueError", "DownloadCancelled"})
+
+
+class _PullUnavailable(Exception):
+    """The agents cannot copy this snapshot (before a byte was asked for)."""
+
+
+class _PullTransferError(Exception):
+    """Serving or transferring through the agents failed."""
+
+
+_SECRET_SHAPES = re.compile(
+    r"v1\.[A-Za-z0-9_\-=]+\.[A-Za-z0-9_\-=]*|[Bb]earer\s+\S+", re.ASCII
+)
+
+
+def _scrub_error(exc: BaseException) -> str:
+    """An error's text without a ticket or a bearer credential, then truncated.
+
+    Redaction comes first: truncating a long ticket would leave a prefix of it
+    that no pattern recognises.
+    """
+    text = _SECRET_SHAPES.sub("[REDACTED]", str(exc) or type(exc).__name__)
+    return text[:500]
+
+
+def _record_for(node: str) -> Any | None:
+    """The registry record a node named by id or address is."""
+    from spark_pulse import tools
+
+    try:
+        # registry-all: looks up a node a copy was already addressed to
+        records = tools.node_registry.list_nodes()
+    except Exception:  # noqa: BLE001 — no registry: nothing is known
+        return None
+    return next((r for r in records if node in (r.id, r.address)), None)
+
+
+def _control_record() -> Any | None:
+    from spark_pulse import tools
+
+    try:
+        # registry-all: the control node is the source whatever its admission state
+        records = tools.node_registry.list_nodes()
+    except Exception:  # noqa: BLE001
+        return None
+    return next((r for r in records if r.is_control_plane), None)
+
+
+def _can_pull(record: Any) -> bool | None:
+    """Whether a node's agent has ``peer_pull``: ``None`` when it never said."""
+    from spark_pulse import tools
+
+    try:
+        facts = tools.node_facts.facts_for(record.id)
+    except Exception:  # noqa: BLE001 — never asked is unknown
+        return None
+    if facts is None:
+        return None
+    return CAP_PEER_PULL in list(getattr(facts, "capabilities", None) or [])
+
+
+def _label_of(record: Any) -> str:
+    return str(getattr(record, "name", "") or getattr(record, "id", ""))
+
+
+def _choose_transport(model_id: str, node: str, via: str) -> tuple[str, str]:
+    """``(mode, note)``: ``pull``, ``rsync`` or ``refused``, and why when it matters.
+
+    The agents' route needs both ends to answer ``peer_pull``. An agent that
+    *reported* it lacks the capability is the one case that is said aloud
+    (``auto`` copies over SSH and warns; ``pull`` is refused); an agent nothing
+    is known about (simulation, an SSH-only node) is not judged, and ``auto``
+    keeps the SSH route it always had.
+    """
+    if via == "rsync":
+        return "rsync", ""
+    source, dest = _control_record(), _record_for(node)
+    if source is None or dest is None or getattr(dest, "is_control_plane", False):
+        if via == "pull":
+            return "refused", f"{node} is not a node this control plane can pull to"
+        return "rsync", ""
+    verdicts = [(source, _can_pull(source)), (dest, _can_pull(dest))]
+    old = [r for r, can in verdicts if can is False]
+    if old:
+        names = ", ".join(_label_of(r) for r in old)
+        if via == "pull":
+            return "refused", (
+                f"the agent on {names} predates node-to-node copies "
+                f"(no {CAP_PEER_PULL} capability); update it, or set "
+                "models.replicate_via to auto or rsync"
+            )
+        return "rsync", (
+            f"the agent on {names} predates node-to-node copies "
+            f"(no {CAP_PEER_PULL} capability), so {model_id} was copied over SSH; "
+            "update the agent to use the agents' own route"
+        )
+    if via == "auto" and any(can is None for _r, can in verdicts):
+        return "rsync", ""
+    return "pull", ""
+
+
+def _pull_plan(
+    local_repo: Path, commit: str, patterns: list[str] | None
+) -> tuple[list[dict[str, Any]], str, str]:
+    """``(files, trees_json, ref)`` for the copy of ``commit`` held at ``local_repo``.
+
+    The files are the manifest narrowed by the marker's filter, each with the
+    hash the destination will hold the bytes to. A manifest that is missing, or
+    a file in it with no hash, is a snapshot nothing could vouch for in flight.
+    """
+    repo = str(local_repo)
+    manifest = hub_cache.read_manifest(repo, commit)
+    if manifest is None:
+        raise _PullUnavailable(
+            "the copy here carries no readable manifest, so nothing could "
+            "check the bytes as they land"
+        )
+    files: list[dict[str, Any]] = []
+    for path, entry in sorted(hub_cache.filter_manifest(manifest, patterns).items()):
+        sha256 = str(entry.get("lfs_sha256") or "").lower()
+        git_sha1 = "" if sha256 else str(entry.get("blob_id") or "").lower()
+        if not (sha256 or git_sha1):
+            raise _PullUnavailable(f"{path} has no hash in the manifest")
+        files.append(
+            {
+                "path": path,
+                "size": int(entry.get("size") or 0),
+                "sha256": sha256,
+                "git_sha1": git_sha1,
+            }
+        )
+    if not files:
+        raise _PullUnavailable("the manifest lists no file to copy")
+    trees = Path(hub_cache.manifest_path(repo, commit)).read_text(encoding="utf-8")
+    ref = ""
+    refs = local_repo / "refs"
+    if (refs / "main").is_file() and (refs / "main").read_text().strip() == commit:
+        ref = "main"
+    return files, trees, ref
+
+
+def _replicate_pull(
+    *,
+    model_id: str,
+    node: str,
+    local_repo: Path,
+    commit: str,
+    patterns: list[str] | None,
+    marker: dict[str, Any],
+    bytes_total: int,
+    deep: bool,
+    force: bool,
+    on_progress: Callable[[dict[str, Any]], None] | None,
+    services: Any | None,
+) -> dict[str, Any]:
+    """Copy one node's replica through the two agents, then judge it here.
+
+    The control plane mints a ticket and has the source agent open a one-peer
+    listener (:func:`snapshot_ticket.serve_to_peer`); the destination agent
+    dials it, reads exactly the manifest's files, hashes them as they land and
+    writes the layout and the completion marker (the marker carries a filtered
+    copy's filter, as the rsync path's does). Then the node's own listing goes
+    through :func:`hub_cache.verify_listing`: only that makes the model present.
+    """
+    from spark_pulse.agent.errors import NodeOperationError
+    from spark_pulse.tools import snapshot_ticket
+    from spark_pulse.tools.download_target import node_ref
+
+    source, dest = _control_record(), _record_for(node)
+    if source is None or dest is None:
+        raise _PullUnavailable("the source or the destination is not registered")
+    result = _node_result(
+        node, revision=commit, bytes_total=bytes_total, transfer_via="pull"
+    )
+    if not force:
+        row = presence(model_id, [node], revision=commit, deep=deep, services=services)[
+            "nodes"
+        ][0]
+        if row["state"] == hub_cache.STATE_VERIFIED:
+            return _node_result(
+                node,
+                ok=True,
+                skipped=True,
+                published=True,
+                state=row["state"],
+                reason="node already holds a verified copy of this revision",
+                revision=commit,
+                bytes_done=bytes_total,
+                bytes_total=bytes_total,
+                bytes_verified=int(row.get("bytes_present") or 0),
+                verified_at=row.get("verified_at"),
+                transfer_via="pull",
+            )
+
+    files, trees_json, ref = _pull_plan(local_repo, commit, patterns)
+    paths = [f["path"] for f in files]
+    resolve = _node_services(services)
+    dest_service = resolve(node_ref(dest))
+    source_repo = node_repo_dir(model_id, source.address)
+    dest_repo = node_repo_dir(model_id, node)
+    plan_bytes = sum(int(f["size"]) for f in files)
+
+    def _progress(frame: dict[str, Any]) -> None:
+        update = {
+            "model": model_id,
+            "node": node,
+            "bytes_done": int(frame.get("bytes_done") or 0),
+            "bytes_total": bytes_total or plan_bytes,
+        }
+        if on_progress is not None:
+            on_progress(dict(update))
+        publish_event(EVENT_REPLICATION_PROGRESS, model_id, update)
+
+    done: Any = None
+    served: dict[str, Any] = {}
+    try:
+        for attempt in range(1, MAX_PULL_ATTEMPTS + 1):
+            served = snapshot_ticket.serve_to_peer(
+                source=source,
+                dest=dest,
+                repo_path=source_repo,
+                revision=commit,
+                files=paths,
+                ttl_seconds=PULL_TTL_SECONDS,
+                services=resolve,
+            )
+            began = time.monotonic()
+            try:
+                done = dest_service.download_snapshot(
+                    dest_repo,
+                    model_id,
+                    commit,
+                    files,
+                    ref=ref,
+                    trees_json=trees_json,
+                    marker_json=json.dumps(marker, sort_keys=True),
+                    parallel_files=NODE_PARALLEL_FILES,
+                    progress=_progress,
+                    force=force or deep,
+                    peer={
+                        "source_node_id": snapshot_ticket.agent_id_of(source),
+                        "addresses": served["addresses"],
+                        "port": served["port"],
+                        "ticket": served["ticket"],
+                    },
+                )
+                break
+            except NodeOperationError as exc:
+                # A serve that ran out its time mid-transfer is carried on by the
+                # next one: the destination resumes from what it already holds.
+                outlived = time.monotonic() - began >= PULL_TTL_SECONDS - 60
+                if exc.error_type in _FINAL_PULL_ERRORS or not outlived:
+                    raise
+                if attempt == MAX_PULL_ATTEMPTS:
+                    raise
+            finally:
+                try:
+                    snapshot_ticket.stop_serve(
+                        source, served["serve_id"], services=resolve
+                    )
+                except Exception as exc:  # noqa: BLE001 — closing is best effort
+                    logger.debug(
+                        "could not stop serve %s: %s", served.get("serve_id"), exc
+                    )
+    except Exception as exc:  # noqa: BLE001 — serving or transferring failed
+        # Only this part is "the agents could not copy it": what happens
+        # after (the verdict) is judged on its own and never re-copies.
+        raise _PullTransferError(_scrub_error(exc)) from exc
+
+    address = str(getattr(done, "address_used", "") or "")
+    result.update(
+        {
+            "bytes_done": int(getattr(done, "bytes_done", 0) or 0),
+            "transfer_address": address or (served.get("addresses") or [""])[0],
+            "transfer_via_fabric": bool(served.get("via_fabric")),
+            "transfer_reason": str(served.get("address_reason") or ""),
+        }
+    )
+    row = presence(model_id, [node], revision=commit, deep=deep, services=services)[
+        "nodes"
+    ][0]
+    result.update(
+        {
+            "state": row["state"],
+            "reason": row.get("reason", ""),
+            "missing": row.get("missing") or [],
+            "missing_count": int(row.get("missing_count") or 0),
+            "bytes_verified": int(row.get("bytes_present") or 0),
+        }
+    )
+    if row["state"] != hub_cache.STATE_VERIFIED:
+        result["error"] = (
+            f"verification failed on {node}: "
+            f"{row.get('reason') or row.get('error') or 'unknown'}"
+        )
+        return result
+    result.update(
+        {"ok": True, "published": True, "verified_at": row.get("verified_at")}
+    )
+    return result
 
 
 def _control_hostname() -> str:
@@ -2108,6 +2539,9 @@ def _node_result(node: str, **fields: Any) -> dict[str, Any]:
         "transfer_address": "",
         "transfer_via_fabric": False,
         "transfer_reason": "",
+        # How: ``rsync`` over SSH, or ``pull`` through the two agents (#313).
+        "transfer_via": "rsync",
+        "warnings": [],
     }
     base.update(fields)
     return base

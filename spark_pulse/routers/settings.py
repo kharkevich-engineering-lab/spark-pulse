@@ -98,9 +98,11 @@ _ALLOWED_MOD_KEYS = frozenset({"network_policy"})
 
 _MOD_NETWORK_POLICIES = ("allow", "warn", "deny")
 
-#: The keys the `models:` block may carry: where a download runs. (#313 adds
-#: `replicate_via` beside it.)
-_ALLOWED_MODELS_KEYS = frozenset({"download_on"})
+#: The keys the `models:` block may carry: where a download runs, and how a
+#: model is copied from one node to another.
+_ALLOWED_MODELS_KEYS = frozenset({"download_on", "replicate_via"})
+
+_REPLICATE_VIA = ("auto", "rsync", "pull")
 
 #: The keys the `memory:` block may carry: three booleans, a wait in seconds,
 #: and `node_tuning`, a list of ids from the doctor's catalogue.
@@ -327,7 +329,10 @@ def _settings_response() -> dict:
         "engines": config.engines,
         "docker": _docker_block(),
         "mod": {"network_policy": config.mod_network_policy},
-        "models": {"download_on": config.models_download_on},
+        "models": {
+            "download_on": config.models_download_on,
+            "replicate_via": config.models_replicate_via,
+        },
         "memory": {
             "compact_before_launch": config.memory_compact_before_launch,
             "check_before_launch": config.memory_check_before_launch,
@@ -406,6 +411,16 @@ def update_settings(req: dict):
         block = _checked_block("models", incoming["models"], _ALLOWED_MODELS_KEYS)
         if "download_on" in block:
             block["download_on"] = _checked_download_on(block["download_on"])
+        if "replicate_via" in block:
+            # null clears the field back to its default.
+            via = "auto" if block["replicate_via"] is None else block["replicate_via"]
+            if via not in _REPLICATE_VIA:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"models.replicate_via must be one of "
+                    f"{', '.join(_REPLICATE_VIA)}",
+                )
+            block["replicate_via"] = via
         incoming["models"] = block
     if "memory" in incoming:
         block = _checked_block("memory", incoming["memory"], _ALLOWED_MEMORY_KEYS)

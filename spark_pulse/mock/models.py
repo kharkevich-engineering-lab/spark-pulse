@@ -765,8 +765,14 @@ def replicate_to_nodes(
     deep: bool = False,
     force: bool = False,
     on_progress: Any = None,
+    via: str | None = None,
+    services: Any = None,
 ) -> dict[str, Any]:
-    """Simulated replication, in the real function's three-state shape."""
+    """Simulated replication, in the real function's three-state shape.
+
+    A simulated pair has agents, so the copy is reported as the agents' own
+    (a pull over the fabric) unless ``via`` forces SSH.
+    """
     entry = get_model(model_id)
     if entry is None:
         raise ValueError(f"Model not in local cache: {model_id}")
@@ -803,6 +809,11 @@ def replicate_to_nodes(
                 "skipped": False,
                 "token_sent": False,
                 "duration_s": 12.5 + i,
+                "transfer_via": "rsync" if via == "rsync" else "pull",
+                "transfer_address": f"10.10.10.{11 + i}",
+                "transfer_via_fabric": via != "rsync",
+                "transfer_reason": "simulated",
+                "warnings": [],
             }
         )
     return {
@@ -814,6 +825,7 @@ def replicate_to_nodes(
         "local": {"state": VERIFIED, "revision": commit, "evidence": "manifest"},
         "results": results,
         "ok": True,
+        "warnings": [],
     }
 
 

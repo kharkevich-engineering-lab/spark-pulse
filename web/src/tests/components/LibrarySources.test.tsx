@@ -198,6 +198,19 @@ describe("ModelSources", () => {
     expect(saveModelSources).not.toHaveBeenCalled();
   });
 
+  it("saves how a model is copied between nodes as its own key", async () => {
+    const user = userEvent.setup();
+    render(<ModelSources />);
+    const select = await screen.findByLabelText("Copy between nodes");
+    expect(select).toHaveValue("auto");
+    await user.selectOptions(select, "pull");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenCalledWith({ models: { replicate_via: "pull" } }),
+    );
+    expect(saveModelSources).not.toHaveBeenCalled();
+  });
+
   it("keeps a saved node that has been removed, labelled unknown", async () => {
     vi.mocked(fetchSettings).mockResolvedValue({ models: { download_on: "node:gone" } } as never);
     render(<ModelSources />);
