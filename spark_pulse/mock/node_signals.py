@@ -107,7 +107,14 @@ class NodeSignals:
     pswpout: int = 0
     journal: list[JournalLine] = field(default_factory=list)
     driver_version: str = "580.95.05"
-    persistence: bool = True
+    gpu_name: str = "NVIDIA GB10"
+    #: ``None`` is a healthy node: the CDI spec was generated for the loaded
+    #: driver. Anything else is the version an older spec names.
+    cdi_driver_version: str | None = None
+    #: Whether a CDI spec file exists (``nvidia-ctk cdi generate`` ran).
+    cdi_spec_present: bool = True
+    #: ``True`` and ``False`` are Enabled and Disabled; ``None`` is ``N/A``.
+    persistence: bool | None = True
     ctk_version: str = "1.18.0"
     cdi_specs: list[str] = field(default_factory=lambda: ["nvidia.com/gpu=all"])
     ntp_synchronized: bool = True
@@ -135,6 +142,7 @@ class NodeSignals:
         signals.cma_total_kb = getattr(profile, "cma_total_kb", 0)
         signals.cma_free_kb = signals.cma_total_kb
         signals.driver_version = getattr(profile, "driver_version", "")
+        signals.gpu_name = getattr(profile, "gpu_name", "") or signals.gpu_name
         signals.ctk_version = getattr(profile, "ctk_version", "")
         signals.container_runtime = getattr(profile, "container_runtime", "docker")
         store = getattr(profile, "store_root", "")
@@ -267,6 +275,8 @@ def answer(
     if verb == "nvidia-smi":
         return _nvidia_smi(signals, args)
     if verb == "nvidia-ctk":
+        if args == ["--version"] and not signals.ctk_version:
+            return 127, "", "nvidia-ctk: command not found\n"
         if args == ["--version"]:
             version = signals.ctk_version
             return _OK, f"NVIDIA Container Toolkit CLI version {version}\n", ""
@@ -380,12 +390,29 @@ def _timedatectl(signals: NodeSignals, args: list[str]) -> str:
     return "".join(f"{k}={values[k]}\n" for k in keys)
 
 
+def _persistence_word(signals: NodeSignals) -> str:
+    if signals.persistence is None:
+        return "N/A"
+    return "Enabled" if signals.persistence else "Disabled"
+
+
 def _nvidia_smi(signals: NodeSignals, args: list[str]) -> Answer | None:
+    if args == ["-q", "-d", "PERSISTENCE_MODE"]:
+        return (
+            _OK,
+            "==============NVSMI LOG==============\n\n"
+            f"Driver Version                            : {signals.driver_version}\n"
+            "Attached GPUs                             : 1\n"
+            "GPU 00000000:0F:00.0\n"
+            f"    Persistence Mode                      : {_persistence_word(signals)}\n",
+            "",
+        )
     query = next((a.split("=", 1)[1] for a in args if a.startswith("--query-gpu=")), "")
     fields = [f for f in query.split(",") if f]
     known = {
         "driver_version": signals.driver_version,
-        "persistence_mode": "Enabled" if signals.persistence else "Disabled",
+        "persistence_mode": _persistence_word(signals),
+        "name": signals.gpu_name,
     }
     if not fields or any(f not in known for f in fields):
         return None
@@ -462,6 +489,8 @@ def _cat(node: "SimulatedNode", signals: NodeSignals, target: str) -> Answer | N
     }
     if target in static:
         return _OK, static[target](), ""
+    if target in ("/var/run/cdi/nvidia.yaml", "/etc/cdi/nvidia.yaml"):
+        return cdi_spec(signals, target)
     if m := _NET_MTU.match(target):
         if m.group(1) not in signals.ports.values():
             return None
@@ -471,6 +500,20 @@ def _cat(node: "SimulatedNode", signals: NodeSignals, target: str) -> Answer | N
     if m := _NVME.match(target):
         return _nvme(signals, m.group(1), m.group(2))
     return None
+
+
+def cdi_spec(signals: NodeSignals, target: str) -> Answer | None:
+    """The CDI spec ``nvidia-ctk cdi generate`` wrote, as far as the doctor
+    reads it: the driver library the spec mounts names its version."""
+    if not signals.cdi_spec_present or target != "/var/run/cdi/nvidia.yaml":
+        return None
+    version = signals.cdi_driver_version or signals.driver_version
+    return (
+        _OK,
+        "cdiVersion: 0.5.0\nkind: nvidia.com/gpu\ncontainerEdits:\n  mounts:\n"
+        f"  - hostPath: /usr/lib/x86_64-linux-gnu/libcuda.so.{version}\n",
+        "",
+    )
 
 
 def _infiniband(signals: NodeSignals, dev: str, leaf: str) -> Answer | None:
@@ -590,6 +633,15 @@ class FaultInjectors:
 
     def with_toolkit(self, version: str):
         self.signals.ctk_version = version
+        return self
+
+    def with_cdi_driver(self, version: str):
+        """The CDI spec was generated for another driver than the loaded one."""
+        self.signals.cdi_driver_version = version
+        return self
+
+    def with_persistence_not_reported(self):
+        self.signals.persistence = None
         return self
 
     def with_cdi(self, specs: list[str]):

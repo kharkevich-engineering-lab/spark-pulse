@@ -36,6 +36,7 @@ from spark_pulse.agent.doctor_checks.model import (
     reason_words,
 )
 from spark_pulse.agent.doctor_checks.fabric import FABRIC_CHECKS, FLEET_CHECKS
+from spark_pulse.agent.doctor_checks.gpu import GPU_CHECKS
 from spark_pulse.agent.doctor_checks.helper import (
     CHECK_IDS as HELPER_CHECK_IDS,
     evaluate_helper,
@@ -59,6 +60,7 @@ __all__ = [
     "CHECKS",
     "FABRIC_CHECKS",
     "FLEET_CHECKS",
+    "GPU_CHECKS",
     "HELPER_CHECK_IDS",
     "CLOCK_SKEW_SECONDS",
     "FIXABLE",
@@ -92,7 +94,7 @@ __all__ = [
 ]
 
 #: Every catalogued check, in the order the doctor reports them.
-CHECKS: tuple[Check, ...] = NODE_CHECKS + FABRIC_CHECKS
+CHECKS: tuple[Check, ...] = NODE_CHECKS + FABRIC_CHECKS + GPU_CHECKS
 
 #: The checks about the agent's own service: the unit and lingering. They are
 #: what the agent cannot say when it is down, so these two alone are read over

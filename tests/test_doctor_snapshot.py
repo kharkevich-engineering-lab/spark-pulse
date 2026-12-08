@@ -95,6 +95,30 @@ def _low_disk(tmp_path):
     return node
 
 
+def _gpu_xid(tmp_path):
+    node = make_node(tmp_path)
+    node.with_xid(79, 2).with_xid(13)
+    return node
+
+
+def _gpu_log_unreadable(tmp_path):
+    node = make_node(tmp_path)
+    node.with_journal_unreadable()
+    return node
+
+
+def _gpu_stack_stale(tmp_path):
+    node = make_node(tmp_path)
+    node.with_cdi_driver("575.51.03").with_persistence(False)
+    return node
+
+
+def _gpu_persistence_not_reported(tmp_path):
+    node = make_node(tmp_path)
+    node.with_persistence_not_reported()
+    return node
+
+
 SCENARIOS = {
     "spark": _spark,
     "workstation": _workstation,
@@ -107,6 +131,10 @@ SCENARIOS = {
     "fabric-recorded": _fabric_node,
     "fabric-down": _fabric_down,
     "low-disk": _low_disk,
+    "gpu-xid": _gpu_xid,
+    "gpu-log-unreadable": _gpu_log_unreadable,
+    "gpu-stack-stale": _gpu_stack_stale,
+    "gpu-persistence-not-reported": _gpu_persistence_not_reported,
 }
 
 KEYS = (
