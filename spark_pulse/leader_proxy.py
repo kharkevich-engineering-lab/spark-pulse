@@ -305,26 +305,24 @@ class ProxySignature:
             return
         refusal: str | None = None
         body = b""
-        if not cluster.key_configured():
-            refusal = "this control plane does not accept proxied requests"
+        read = await _read_body(receive)
+        if read is None:
+            refusal = "unreadable proxied body"
         else:
-            read = await _read_body(receive)
-            if read is None:
-                refusal = "unreadable proxied body"
-            else:
-                body = read
-                try:
-                    verify(
-                        header,
-                        scope["method"],
-                        _target(scope),
-                        body,
-                        forwarded=forwarded_of(scope),
-                    )
-                except ProxyRefused as exc:
-                    refusal = str(exc)
-                except cluster.ClusterKeyError as exc:
-                    refusal = f"no cluster key: {exc}"
+            body = read
+            try:
+                verify(
+                    header,
+                    scope["method"],
+                    _target(scope),
+                    body,
+                    forwarded=forwarded_of(scope),
+                )
+            except ProxyRefused as exc:
+                refusal = str(exc)
+            except cluster.ClusterKeyError as exc:
+                # No cluster key: this process cannot be anybody's leader.
+                refusal = f"no cluster key: {exc}"
         if refusal is not None:
             logger.warning("refused a proxied request: %s", refusal)
             await JSONResponse({"detail": refusal}, status_code=403)(

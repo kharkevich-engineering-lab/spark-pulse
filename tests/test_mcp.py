@@ -970,8 +970,8 @@ class TestThroughAStandby:
         from spark_pulse import cluster
         from standby_fixtures import standby_of
 
-        key = cluster.generate_key_file(tmp_path / "cluster.key")
-        monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(key))
+        # Only the key, not HA mode: these apps are real but run without a lease.
+        monkeypatch.setattr(cluster, "cluster_key", lambda: b"k" * 32)
         leader_app = create_app()
         standby_app, _http = standby_of(leader_app)
         with TestClient(leader_app) as leader, TestClient(standby_app) as standby:

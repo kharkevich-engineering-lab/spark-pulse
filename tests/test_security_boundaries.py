@@ -407,8 +407,8 @@ def replicas(tmp_path, monkeypatch):
 
     from spark_pulse import cluster
 
-    key = cluster.generate_key_file(tmp_path / "cluster.key")
-    monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(key))
+    # Only the key, not HA mode: these apps are real but run without a lease.
+    monkeypatch.setattr(cluster, "cluster_key", lambda: b"k" * 32)
     leader_app = create_app()
     standby_app, http = standby_of(leader_app)
     reached = []
