@@ -21,7 +21,7 @@
 //! `--dry-run` plans without touching anything; `--json` reports every step.
 
 use std::collections::BTreeMap;
-use std::io::IsTerminal;
+use std::io::{BufRead, IsTerminal};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -63,6 +63,11 @@ pub struct InstallArgs {
     #[arg(long, value_delimiter = ',', value_name = "KIND,...")]
     pub sudoers: Vec<String>,
 
+    /// Only write the --sudoers drop-ins (the doctor's repair): no release, no
+    /// unit, no enrolment, nothing started. Needs sudo; --control is not asked.
+    #[arg(long)]
+    pub sudoers_only: bool,
+
     /// Install the privileged helper too (needs sudo and a bundle).
     #[arg(long)]
     pub helper: bool,
@@ -76,11 +81,12 @@ pub struct InstallArgs {
     #[arg(long, value_name = "HOST:PORT")]
     pub control: Option<String>,
 
-    /// The enrolment listener (HOST:PORT, comma separated). With --join.
+    /// The enrolment listener (HOST:PORT, comma separated). With --join, or
+    /// alone to enrol and lay out this binary (the SSH install's way).
     #[arg(long, value_name = "HOST:PORT", default_value = "")]
     pub enroll_target: String,
 
-    /// SPKI pin of the cluster CA. With --join: there is no way to skip it.
+    /// SPKI pin of the cluster CA. When enrolling: there is no way to skip it.
     #[arg(long, default_value = "")]
     pub pin: String,
 
@@ -91,6 +97,16 @@ pub struct InstallArgs {
     /// Read the token from this 0600 file instead of the environment.
     #[arg(long, value_name = "PATH")]
     pub token_file: Option<PathBuf>,
+
+    /// Read the sudo password from the first line of stdin and feed it to every
+    /// `sudo` the installer runs (`sudo -S`), for a node whose sudo asks for
+    /// one. Never an argument, and not with `--token-stdin`.
+    #[arg(long)]
+    pub sudo_password_stdin: bool,
+
+    /// The node's name, written into the unit's description.
+    #[arg(long, default_value = "")]
+    pub name: String,
 
     /// Read the token from stdin: asked for at a prompt, with no echo, when
     /// stdin is a terminal; the first line when it is piped. What the printed
@@ -262,6 +278,10 @@ pub trait Runner {
     fn run(&self, argv: &[String]) -> Result<Outcome>;
     /// A command that may ask the operator something (`sudo -v`).
     fn interactive(&self, argv: &[String]) -> Result<bool>;
+    /// A command fed `input` on stdin (a sudo password for `sudo -S`).
+    fn run_with_input(&self, argv: &[String], _input: &str) -> Result<Outcome> {
+        self.run(argv)
+    }
 }
 
 pub struct SystemRunner;
@@ -284,6 +304,38 @@ impl Runner for SystemRunner {
     fn interactive(&self, argv: &[String]) -> Result<bool> {
         let (program, rest) = argv.split_first().context("an empty command")?;
         Ok(Command::new(program).args(rest).status()?.success())
+    }
+
+    fn run_with_input(&self, argv: &[String], input: &str) -> Result<Outcome> {
+        use std::io::Write;
+        let (program, rest) = argv.split_first().context("an empty command")?;
+        let mut child = Command::new(program)
+            .args(rest)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .with_context(|| format!("running {program}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            // A command that never reads (sudo with a warm cache) closes the
+            // pipe first: that is not a failure.
+            let _ = stdin.write_all(input.as_bytes());
+        }
+        let output = child.wait_with_output()?;
+        Ok(Outcome {
+            code: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+}
+
+/// `sudo -n`, or `sudo -S -p ''` when the password arrives on stdin.
+fn sudo_prefix(with_password: bool) -> Vec<String> {
+    if with_password {
+        argv(&["sudo", "-S", "-p", ""])
+    } else {
+        argv(&["sudo", "-n"])
     }
 }
 
@@ -316,6 +368,12 @@ pub struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub steps: Vec<Step>,
+    /// Things that did not stop the run but cost something: sudo not usable
+    /// (the drop-ins skipped), lingering not enabled.
+    pub warnings: Vec<String>,
+    /// For `uninstall`: whether an installation was found at all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub found: Option<bool>,
 }
 
 /// Records every step and, unless this is a dry run, performs it.
@@ -324,9 +382,17 @@ struct Doer<'a> {
     json: bool,
     runner: &'a dyn Runner,
     steps: Vec<Step>,
+    warnings: Vec<String>,
+    /// The sudo password read from stdin, when the node's sudo asks for one.
+    sudo_password: Option<String>,
 }
 
 impl Doer<'_> {
+    fn warn(&mut self, message: &str) {
+        self.say(&format!("warning: {message}"));
+        self.warnings.push(message.to_string());
+    }
+
     fn say(&self, message: &str) {
         if self.json {
             eprintln!("spark-pulse install: {message}");
@@ -407,7 +473,7 @@ impl Doer<'_> {
     /// `argv` as root: always `sudo -n`. The installer refuses to run as root, so
     /// there is no second path to keep right.
     fn privileged(&self, parts: &[&str]) -> Vec<String> {
-        let mut command = argv(&["sudo", "-n"]);
+        let mut command = sudo_prefix(self.sudo_password.is_some());
         command.extend(argv(parts));
         command
     }
@@ -417,7 +483,12 @@ impl Doer<'_> {
         if self.dry_run {
             return Ok(Outcome::default());
         }
-        self.runner.run(&command)
+        match (&self.sudo_password, command.first().map(String::as_str)) {
+            (Some(password), Some("sudo")) => self
+                .runner
+                .run_with_input(&command, &format!("{password}\n")),
+            _ => self.runner.run(&command),
+        }
     }
 
     fn run_ok(&mut self, command: Vec<String>, what: &str) -> Result<Outcome> {
@@ -478,14 +549,16 @@ pub fn validate_inputs(control: &str, enroll_target: &str, pin: &str, web: &str)
     if control.is_empty() || !hostport(control) || !hostport(enroll_target) {
         bail!("--control and --enroll-target take host:port addresses, comma separated");
     }
-    if !(web.starts_with("http://") || web.starts_with("https://")) {
-        bail!("--join is a http:// or https:// URL");
-    }
-    if !web
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"._:/[]-".contains(&b))
-    {
-        bail!("--join holds characters a control plane address does not");
+    if !web.is_empty() {
+        if !(web.starts_with("http://") || web.starts_with("https://")) {
+            bail!("--join is a http:// or https:// URL");
+        }
+        if !web
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/[]-".contains(&b))
+        {
+            bail!("--join holds characters a control plane address does not");
+        }
     }
     if pin.is_empty() {
         bail!("--pin is required: there is no way to skip verifying the cluster");
@@ -883,20 +956,39 @@ pub fn validate_install(args: &InstallArgs, account: &Account) -> Result<Checked
         }
     }
     let joining = args.join.is_some();
+    // Enrolling is what --join does, and what an SSH install asks for by naming
+    // the enrolment listener without a join: it lays out the binary it was
+    // uploaded as and enrols, with no bundle to fetch.
+    let enrolling = joining || !args.enroll_target.is_empty();
     if args.helper && !joining {
         bail!("--helper installs from the bundle a --join fetches");
     }
-    let control = args
-        .control
-        .clone()
-        .ok_or_else(|| anyhow!("--control is required"))?;
+    if args.sudo_password_stdin && args.token_stdin {
+        bail!("--sudo-password-stdin and --token-stdin cannot both read stdin");
+    }
+    if !args.name.is_empty() && args.name.contains(['\r', '\n', '\0']) {
+        bail!("--name may not contain a newline or a null byte");
+    }
+    if args.sudoers_only && (args.sudoers.is_empty() || args.helper || args.join.is_some()) {
+        bail!("--sudoers-only writes the drop-ins named by --sudoers and nothing else");
+    }
+    let control = match (&args.control, args.sudoers_only) {
+        (Some(control), _) => control.clone(),
+        (None, true) => String::new(),
+        (None, false) => bail!("--control is required"),
+    };
     let web = args.join.clone().unwrap_or_default();
     let mut expected = String::new();
     let mut target = "";
-    if joining {
+    if enrolling {
         validate_inputs(&control, &args.enroll_target, &args.pin, &web)?;
         if args.enroll_target.is_empty() {
             bail!("--enroll-target is required with --join");
+        }
+    }
+    if joining {
+        if web.is_empty() {
+            bail!("--join is a http:// or https:// URL");
         }
         if args.bundle_sha256.is_empty() {
             bail!("--bundle-sha256 is required: the bundle is trusted only by its hash");
@@ -904,9 +996,10 @@ pub fn validate_install(args: &InstallArgs, account: &Account) -> Result<Checked
         target = target_for_arch(std::env::consts::ARCH)
             .ok_or_else(|| anyhow!("no agent is shipped for {}", std::env::consts::ARCH))?;
         expected = expected_hash(&args.bundle_sha256, target)?;
-    } else if control
-        .bytes()
-        .any(|b| !(b.is_ascii_alphanumeric() || b"._:,[]-".contains(&b)))
+    } else if !enrolling
+        && control
+            .bytes()
+            .any(|b| !(b.is_ascii_alphanumeric() || b"._:,[]-".contains(&b)))
     {
         bail!("--control takes host:port addresses, comma separated");
     }
@@ -925,6 +1018,8 @@ pub struct Install<'a> {
     /// The agent binary to lay out when there is no bundle (no `--join`).
     pub own_binary: PathBuf,
     pub token: Option<String>,
+    /// The sudo password, when the node's sudo asks for one.
+    pub sudo_password: Option<String>,
     pub control: &'a dyn Control,
 }
 
@@ -936,6 +1031,8 @@ pub async fn install(request: Install<'_>) -> Report {
         json: args.json,
         runner: request.runner,
         steps: Vec::new(),
+        warnings: Vec::new(),
+        sudo_password: request.sudo_password.clone(),
     };
     let mut node_id = None;
     let outcome = install_steps(&request, &mut doer, &mut node_id).await;
@@ -945,6 +1042,8 @@ pub async fn install(request: Install<'_>) -> Report {
         node_id,
         error: outcome.err().map(|error| format!("{error:#}")),
         steps: doer.steps,
+        warnings: doer.warnings,
+        found: None,
     }
 }
 
@@ -958,6 +1057,7 @@ async fn install_steps(
     let checked = validate_install(args, account)?;
     let layout = UserLayout::new(&account.home);
     let joining = args.join.is_some();
+    let enrolling = joining || !args.enroll_target.is_empty();
     let Checked {
         control,
         web,
@@ -966,7 +1066,7 @@ async fn install_steps(
     } = checked;
     let target = target.as_str();
     // The token is checked before anything is fetched, never after.
-    let token = if joining && !args.dry_run {
+    let token = if enrolling && !args.dry_run {
         Some(read_token(
             request.token.clone(),
             args.token_file.as_deref(),
@@ -979,20 +1079,32 @@ async fn install_steps(
     // before the token is spent, not after.
     let mut sudoers = args.sudoers.clone();
     if (!sudoers.is_empty() || args.helper) && !args.dry_run {
-        if let Err(why) = check_sudo(request.runner) {
+        if let Err(why) = check_sudo(request.runner, doer.sudo_password.as_deref()) {
             if args.helper {
                 bail!(
                     "--helper needs sudo ({why}); drop the flag or fix sudo (nothing was enrolled)"
                 );
             }
-            doer.say(&format!(
-                "warning: {why}; skipping the sudoers drop-ins (the doctor's repairs will not work until they are installed)"
+            doer.warn(&format!(
+                "{why}; skipping the sudoers drop-ins (the doctor's repairs will not work until they are installed)"
             ));
             sudoers.clear();
         }
     }
 
+    if args.sudoers_only && sudoers.is_empty() {
+        bail!("the sudoers drop-ins were not written: sudo cannot be used here");
+    }
     let work = Work::create(args.dry_run)?;
+    if args.sudoers_only {
+        for kind in &sudoers {
+            stage_dropin(doer, &work, kind, &account.user)?;
+        }
+        for kind in &sudoers {
+            install_dropin(doer, &work, kind)?;
+        }
+        return Ok(());
+    }
     let unpacked = work.path.join("unpacked");
     let mut bundle: Option<Vec<u8>> = None;
     let mut info = BundleInfo::default();
@@ -1054,6 +1166,19 @@ async fn install_steps(
         for kind in &sudoers {
             install_dropin(doer, &work, kind)?;
         }
+        // Enrol before anything is installed or started, and after every
+        // privileged step: the token is spent last.
+        if enrolling {
+            *node_id = settle_identity(
+                doer,
+                args,
+                &control,
+                token.as_deref().unwrap_or(""),
+                &identity_dir,
+                request.control,
+            )
+            .await?;
+        }
     }
 
     // The release, laid out as the SSH installer lays it out and made current.
@@ -1098,7 +1223,7 @@ async fn install_steps(
     }
     let placed_and_pointed = (|| -> Result<()> {
         doer.symlink(&root.join("current"), &release)?;
-        let unit = render::unit(&layout, &control, "")?;
+        let unit = render::unit(&layout, &control, &args.name)?;
         doer.write(Path::new(&layout.unit_path()), unit.as_bytes(), 0o644)
     })();
     if let Err(error) = placed_and_pointed {
@@ -1113,7 +1238,7 @@ async fn install_steps(
     if let Some(plan) = helper_plan {
         // Whatever sudo cached when the token was spent may be gone: ask again
         // immediately before the last privileged steps.
-        if let Err(why) = check_sudo(request.runner) {
+        if let Err(why) = check_sudo(request.runner, doer.sudo_password.as_deref()) {
             bail!(
                 "the helper's final steps need sudo ({why}); this node is enrolled, so run the same command again"
             );
@@ -1205,8 +1330,15 @@ pub fn place_release(data: &[u8], unpacked: &Path, root: &Path, release: &str) -
 }
 
 /// `sudo -n true`, falling back to one `sudo -v` when there is a terminal.
-fn check_sudo(runner: &dyn Runner) -> std::result::Result<(), String> {
-    let probe = runner.run(&argv(&["sudo", "-n", "true"]));
+fn check_sudo(runner: &dyn Runner, password: Option<&str>) -> std::result::Result<(), String> {
+    let probe = match password {
+        Some(password) => {
+            let mut command = sudo_prefix(true);
+            command.push("true".to_string());
+            runner.run_with_input(&command, &format!("{password}\n"))
+        }
+        None => runner.run(&argv(&["sudo", "-n", "true"])),
+    };
     match probe {
         Ok(outcome) if outcome.ok() => return Ok(()),
         Err(_) => return Err("sudo is not installed".into()),
@@ -1432,7 +1564,7 @@ fn start_unit(doer: &mut Doer<'_>, account: &Account) -> Result<()> {
     }
     let linger = doer.run(argv(&["loginctl", "enable-linger", &account.user]));
     if !doer.dry_run && !matches!(&linger, Ok(outcome) if outcome.ok()) {
-        doer.say("could not enable lingering; the agent will stop when you log out");
+        doer.warn("could not enable lingering; the agent will stop when you log out");
     }
     if !doer.dry_run {
         // Lingering starts the user's systemd instance; give its bus a moment.
@@ -1766,6 +1898,24 @@ fn finish_helper(doer: &mut Doer<'_>, plan: &HelperPlan, _account: &Account) -> 
 
 // ── Entry points ────────────────────────────────────────────────────────────
 
+/// The sudo password, from the first line of stdin, when asked for. Never from
+/// an argument or the environment.
+fn read_sudo_password(asked: bool) -> Result<Option<String>> {
+    if !asked {
+        return Ok(None);
+    }
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .context("reading the sudo password")?;
+    let password = line.trim_end_matches(['\r', '\n']).to_string();
+    if password.is_empty() {
+        bail!("no sudo password was given on stdin");
+    }
+    Ok(Some(password))
+}
+
 /// `spark-pulse-agent install`. Returns the process exit code.
 pub async fn run_install(args: InstallArgs) -> i32 {
     let account = match Account::current() {
@@ -1785,6 +1935,8 @@ pub async fn run_install(args: InstallArgs) -> i32 {
                 node_id: None,
                 error: Some(format!("{error:#}")),
                 steps: Vec::new(),
+                warnings: Vec::new(),
+                found: None,
             };
             println!(
                 "{}",
@@ -1810,6 +1962,13 @@ pub async fn run_install(args: InstallArgs) -> i32 {
     // The token is read once and leaves the environment: nothing the installer
     // starts afterwards inherits it.
     std::env::remove_var(TOKEN_ENV);
+    let sudo_password = match read_sudo_password(args.sudo_password_stdin) {
+        Ok(password) => password,
+        Err(error) => {
+            eprintln!("spark-pulse-agent: {error:#}");
+            return 1;
+        }
+    };
     let runner = SystemRunner;
     let json = args.json;
     let report = install(Install {
@@ -1818,6 +1977,7 @@ pub async fn run_install(args: InstallArgs) -> i32 {
         runner: &runner,
         own_binary,
         token,
+        sudo_password,
         control: &RealControl,
     })
     .await;
@@ -1828,6 +1988,206 @@ pub async fn run_install(args: InstallArgs) -> i32 {
         );
     } else if let Some(error) = &report.error {
         eprintln!("spark-pulse install: {error}");
+    }
+    if report.ok {
+        0
+    } else {
+        1
+    }
+}
+
+// ── Uninstall ───────────────────────────────────────────────────────────────
+
+#[derive(Debug, Args)]
+pub struct UninstallArgs {
+    /// Also remove the node's identity: the node must enrol again to rejoin.
+    /// Without it the identity is kept and installing again rejoins as the
+    /// same node.
+    #[arg(long)]
+    pub remove_identity: bool,
+
+    /// Read the sudo password from the first line of stdin (`sudo -S`).
+    #[arg(long)]
+    pub sudo_password_stdin: bool,
+
+    /// Report what would be removed and remove none of it.
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Print the report as JSON on stdout.
+    #[arg(long)]
+    pub json: bool,
+}
+
+impl Doer<'_> {
+    /// Remove a file or a directory tree. Absent is not an error.
+    fn remove(&mut self, path: &Path) -> Result<()> {
+        self.record("remove", &path.display().to_string());
+        if self.dry_run {
+            return Ok(());
+        }
+        // A symlink (`current`) is unlinked, never followed.
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path)
+                .with_context(|| format!("removing {}", path.display())),
+            Ok(_) => {
+                std::fs::remove_file(path).with_context(|| format!("removing {}", path.display()))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).with_context(|| format!("removing {}", path.display())),
+        }
+    }
+}
+
+/// Stop and remove the agent this user installed: the unit, the release tree,
+/// the sudoers drop-ins, and, only when asked, the identity.
+pub fn uninstall(
+    args: &UninstallArgs,
+    account: &Account,
+    runner: &dyn Runner,
+    sudo_password: Option<String>,
+) -> Report {
+    let mut doer = Doer {
+        dry_run: args.dry_run,
+        json: args.json,
+        runner,
+        steps: Vec::new(),
+        warnings: Vec::new(),
+        sudo_password,
+    };
+    let mut node_id = None;
+    let mut found = false;
+    let outcome = uninstall_steps(args, account, &mut doer, &mut node_id, &mut found);
+    Report {
+        ok: outcome.is_ok(),
+        dry_run: args.dry_run,
+        node_id,
+        error: outcome.err().map(|error| format!("{error:#}")),
+        steps: doer.steps,
+        warnings: doer.warnings,
+        found: Some(found),
+    }
+}
+
+fn uninstall_steps(
+    args: &UninstallArgs,
+    account: &Account,
+    doer: &mut Doer<'_>,
+    node_id: &mut Option<String>,
+    found: &mut bool,
+) -> Result<()> {
+    if account.uid == 0 {
+        bail!("run this as the user the agent runs as, not as root (sudo -u <user> ...)");
+    }
+    validate_account(account)?;
+    let layout = UserLayout::new(&account.home);
+    let unit_path = PathBuf::from(layout.unit_path());
+    let root = PathBuf::from(layout.install_root());
+    let identity_dir = PathBuf::from(layout.identity_dir());
+    *found = unit_path.exists() || root.exists();
+    if let Ok(Some(held)) = identity::AgentIdentity::load(&identity_dir) {
+        *node_id = Some(held.meta.node_id.clone());
+    }
+    if !*found {
+        doer.say("no spark-pulse agent unit found on this node");
+        return Ok(());
+    }
+
+    let runtime = std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| format!("/run/user/{}", account.uid));
+    if !doer.dry_run {
+        std::env::set_var("XDG_RUNTIME_DIR", &runtime);
+    }
+    // A unit that is not loaded fails `disable`: that is the state wanted.
+    let _ = doer.run(argv(&[
+        "systemctl",
+        "--user",
+        "disable",
+        "--now",
+        render::UNIT_NAME,
+    ]));
+    doer.remove(&unit_path)?;
+    let _ = doer.run(argv(&["systemctl", "--user", "daemon-reload"]));
+    doer.remove(&root)?;
+    doer.say(&format!(
+        "removed {} and {}",
+        root.display(),
+        unit_path.display()
+    ));
+
+    if args.remove_identity {
+        doer.remove(&identity_dir)?;
+        doer.say(&format!(
+            "wiped {}; this node must be enrolled again to rejoin",
+            identity_dir.display()
+        ));
+    } else {
+        doer.say(&format!(
+            "kept {}; installing again rejoins as the same node",
+            identity_dir.display()
+        ));
+    }
+
+    // The drop-ins live where only root can look, so they are removed through
+    // sudo, and left (said so) when sudo cannot be used.
+    let files: Vec<String> = render::DROPINS
+        .iter()
+        .map(|(_, file)| format!("{SUDOERS_DIR}/{file}"))
+        .collect();
+    if doer.dry_run {
+        let mut command = doer.privileged(&["rm", "-f"]);
+        command.extend(files);
+        doer.run(command)?;
+    } else {
+        match check_sudo(doer.runner, doer.sudo_password.as_deref()) {
+            Ok(()) => {
+                let mut command = doer.privileged(&["rm", "-f"]);
+                command.extend(files);
+                match doer.run(command) {
+                    Ok(done) if done.ok() => doer.say("removed the sudoers drop-ins"),
+                    Ok(done) => doer.warn(&format!(
+                        "could not remove the sudoers drop-ins: {}",
+                        done.stderr.trim()
+                    )),
+                    Err(error) => {
+                        doer.warn(&format!("could not remove the sudoers drop-ins: {error:#}"))
+                    }
+                }
+            }
+            Err(why) => doer.warn(&format!(
+                "{why}; the sudoers drop-ins under {SUDOERS_DIR} were left in place"
+            )),
+        }
+    }
+    Ok(())
+}
+
+/// `spark-pulse-agent uninstall`. Returns the process exit code.
+pub fn run_uninstall(args: UninstallArgs) -> i32 {
+    let account = match Account::current() {
+        Ok(account) => account,
+        Err(error) => {
+            eprintln!("spark-pulse-agent: {error:#}");
+            return 1;
+        }
+    };
+    let sudo_password = match read_sudo_password(args.sudo_password_stdin) {
+        Ok(password) => password,
+        Err(error) => {
+            eprintln!("spark-pulse-agent: {error:#}");
+            return 1;
+        }
+    };
+    let report = uninstall(&args, &account, &SystemRunner, sudo_password);
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+    } else if let Some(error) = &report.error {
+        eprintln!("spark-pulse uninstall: {error}");
     }
     if report.ok {
         0
@@ -1867,9 +2227,13 @@ pub fn run_render(what: RenderWhat) -> i32 {
 }
 
 #[cfg(test)]
+#[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    /// The tests that point XDG_RUNTIME_DIR at their own directory take turns.
+    static ENV: Mutex<()> = Mutex::new(());
 
     /// Records every command; fails those a test names.
     struct Fake {
@@ -2055,6 +2419,7 @@ mod tests {
             runner,
             own_binary: binary,
             token: token.map(String::from),
+            sudo_password: None,
             control: &NoControl,
         })
         .await
@@ -2095,6 +2460,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_local_install_writes_the_release_the_unit_and_the_drop_ins() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
         let mut a = args(&["--control", "10.0.0.1:8110", "--sudoers", "nmcli"]);
         quiet(&mut a);
@@ -2255,6 +2621,8 @@ mod tests {
             json: true,
             runner: &fake,
             steps: vec![],
+            warnings: vec![],
+            sudo_password: None,
         };
         assert_eq!(
             doer.privileged(&["visudo", "-c"]),
@@ -2326,6 +2694,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_sudo_step_runs_before_the_token_is_spent_and_the_last_ones_check_again() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let helper = b"helper-bytes";
         let digest = hex(&Sha256::digest(helper));
         let mut data = Vec::new();
@@ -2386,6 +2755,7 @@ mod tests {
             runner: &fake,
             own_binary: binary,
             token: Some("sp-join-v1.cGlu.s".into()),
+            sudo_password: None,
             control: &Marks(&fake),
         })
         .await;
@@ -2441,6 +2811,8 @@ mod tests {
             json: true,
             runner: &fake,
             steps: vec![],
+            warnings: vec![],
+            sudo_password: None,
         };
         let result = settle_identity(&mut doer, &a, "c:1", "tok", directory, ctl).await;
         (
@@ -2522,6 +2894,8 @@ mod tests {
             json: true,
             runner: &fake,
             steps: vec![],
+            warnings: vec![],
+            sudo_password: None,
         };
         doer.mkdir(&existing, 0o755, false).unwrap();
         assert_eq!(
@@ -2676,6 +3050,8 @@ mod tests {
             json: true,
             runner: &fake,
             steps: vec![],
+            warnings: vec![],
+            sudo_password: None,
         };
         let error = prepare_helper(&mut doer, &unpacked, &info, &who)
             .err()
@@ -2695,6 +3071,8 @@ mod tests {
             json: true,
             runner: &fake,
             steps: vec![],
+            warnings: vec![],
+            sudo_password: None,
         };
         let plan = prepare_helper(&mut doer, &unpacked, &info, &who).unwrap();
         finish_helper(&mut doer, &plan, &who).unwrap();
@@ -2734,6 +3112,8 @@ mod tests {
             json: true,
             runner: &fake,
             steps: vec![],
+            warnings: vec![],
+            sudo_password: None,
         };
         let error = install_dropin(&mut doer, &work, "memory").unwrap_err();
         assert!(error
@@ -2751,10 +3131,258 @@ mod tests {
             json: true,
             runner: &fake,
             steps: vec![],
+            warnings: vec![],
+            sudo_password: None,
         };
         install_dropin(&mut doer, &work, "memory").unwrap();
         let calls = fake.calls();
         assert!(calls[1].starts_with("sudo -n visudo -cf") && calls[2].contains("mv -T"));
         assert!(calls[2].ends_with("/etc/sudoers.d/spark-pulse-agent-memory"));
+    }
+
+    /// Records the argv and what was fed on stdin, apart.
+    struct Typed {
+        argv: Mutex<Vec<String>>,
+        input: Mutex<Vec<String>>,
+    }
+    impl Runner for Typed {
+        fn run(&self, command: &[String]) -> Result<Outcome> {
+            self.argv.lock().unwrap().push(command.join(" "));
+            Ok(Outcome::default())
+        }
+        fn interactive(&self, _: &[String]) -> Result<bool> {
+            Ok(false)
+        }
+        fn run_with_input(&self, command: &[String], input: &str) -> Result<Outcome> {
+            self.argv.lock().unwrap().push(command.join(" "));
+            self.input.lock().unwrap().push(input.to_string());
+            Ok(Outcome::default())
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ssh_install_takes_every_sudo_step_before_the_token_and_names_the_unit() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let mut a = args(&[
+            "--control",
+            "10.0.0.1:8110",
+            "--enroll-target",
+            "10.0.0.1:8111",
+            "--pin",
+            "cGlu",
+            "--sudoers",
+            "nmcli,memory",
+            "--name",
+            "spark-02",
+        ]);
+        quiet(&mut a);
+        std::env::set_var("SPARK_PULSE_JOIN_BUS_WAIT", "0");
+        let runtime = home.path().join("run");
+        std::fs::create_dir_all(&runtime).unwrap();
+        std::fs::write(runtime.join("bus"), b"").unwrap();
+        std::env::set_var("XDG_RUNTIME_DIR", &runtime);
+        let fake = Fake::new(&[]);
+        let binary = home.path().join("agent-bin");
+        std::fs::write(&binary, b"binary").unwrap();
+        let report = install(Install {
+            args: &a,
+            account: account(home.path()),
+            runner: &fake,
+            own_binary: binary,
+            token: Some("sp-join-v1.cGlu.s".into()),
+            sudo_password: None,
+            control: &Marks(&fake),
+        })
+        .await;
+        assert!(report.ok, "{:?}", report.error);
+        assert_eq!(report.node_id.as_deref(), Some("new-node"));
+        let calls = fake.calls();
+        let enrol = calls.iter().position(|c| c == "ENROL").unwrap();
+        assert!(calls[..enrol]
+            .iter()
+            .any(|c| c.contains("mv -T /etc/sudoers.d/.spark-pulse-agent-nmcli.new")));
+        assert!(!calls[enrol..].iter().any(|c| c.contains("sudoers.d")));
+        let unit = std::fs::read_to_string(
+            home.path()
+                .join(".config/systemd/user/spark-pulse-agent.service"),
+        )
+        .unwrap();
+        assert!(unit.contains("(spark-02)") && unit.contains("--control 10.0.0.1:8110"));
+        assert!(home
+            .path()
+            .join(".local/share/spark-pulse/agent/current/bin/spark-pulse-agent")
+            .exists());
+    }
+
+    #[tokio::test]
+    async fn the_sudo_password_travels_on_stdin_and_never_in_an_argument() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let mut a = args(&[
+            "--control",
+            "10.0.0.1:8110",
+            "--sudoers",
+            "nmcli",
+            "--sudo-password-stdin",
+        ]);
+        quiet(&mut a);
+        std::env::set_var("SPARK_PULSE_JOIN_BUS_WAIT", "0");
+        let runtime = home.path().join("run");
+        std::fs::create_dir_all(&runtime).unwrap();
+        std::fs::write(runtime.join("bus"), b"").unwrap();
+        std::env::set_var("XDG_RUNTIME_DIR", &runtime);
+        let typed = Typed {
+            argv: Mutex::new(Vec::new()),
+            input: Mutex::new(Vec::new()),
+        };
+        let binary = home.path().join("agent-bin");
+        std::fs::write(&binary, b"binary").unwrap();
+        let report = install(Install {
+            args: &a,
+            account: account(home.path()),
+            runner: &typed,
+            own_binary: binary,
+            token: None,
+            sudo_password: Some("hunter2".into()),
+            control: &NoControl,
+        })
+        .await;
+        assert!(report.ok, "{:?}", report.error);
+        let argv = typed.argv.lock().unwrap().clone();
+        assert!(argv.iter().all(|c| !c.contains("hunter2")), "{argv:#?}");
+        assert!(report.steps.iter().all(|s| !s.target.contains("hunter2")));
+        let sudo: Vec<&String> = argv.iter().filter(|c| c.starts_with("sudo")).collect();
+        assert!(!sudo.is_empty());
+        assert!(
+            sudo.iter().all(|c| c.starts_with("sudo -S -p ")),
+            "{sudo:?}"
+        );
+        let fed = typed.input.lock().unwrap().clone();
+        assert_eq!(fed.len(), sudo.len());
+        assert!(fed.iter().all(|line| line == "hunter2\n"));
+    }
+
+    #[tokio::test]
+    async fn sudoers_only_writes_the_drop_ins_and_nothing_else() {
+        let home = tempfile::tempdir().unwrap();
+        let mut a = args(&["--sudoers-only", "--sudoers", "nmcli,memory"]);
+        quiet(&mut a);
+        let fake = Fake::new(&[]);
+        let report = run(&a, home.path(), &fake, None).await;
+        assert!(report.ok, "{:?}", report.error);
+        assert!(!home.path().join(".local").exists());
+        assert!(!home.path().join(".config").exists());
+        let calls = fake.calls();
+        assert!(calls
+            .iter()
+            .any(|c| c.contains("mv -T /etc/sudoers.d/.spark-pulse-agent-memory.new")));
+        assert!(!calls.iter().any(|c| c.contains("systemctl")));
+        // Without sudo there is nothing else to do, so it is a failure.
+        let broken = Fake::new(&["sudo -n true"]);
+        let report = run(&a, home.path(), &broken, None).await;
+        assert!(!report.ok);
+        // And it takes nothing but drop-ins.
+        let mut none = args(&["--sudoers-only"]);
+        quiet(&mut none);
+        assert!(!run(&none, home.path(), &fake, None).await.ok);
+    }
+
+    #[tokio::test]
+    async fn a_node_whose_sudo_is_unusable_installs_without_drop_ins_and_says_so() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let mut a = args(&["--control", "10.0.0.1:8110", "--sudoers", "nmcli"]);
+        quiet(&mut a);
+        std::env::set_var("SPARK_PULSE_JOIN_BUS_WAIT", "0");
+        let runtime = home.path().join("run");
+        std::fs::create_dir_all(&runtime).unwrap();
+        std::fs::write(runtime.join("bus"), b"").unwrap();
+        std::env::set_var("XDG_RUNTIME_DIR", &runtime);
+        let fake = Fake::new(&["sudo -n true"]);
+        let report = run(&a, home.path(), &fake, None).await;
+        assert!(report.ok, "{:?}", report.error);
+        assert!(report
+            .warnings
+            .iter()
+            .any(|w| w.contains("skipping the sudoers drop-ins")));
+        assert!(!fake.calls().iter().any(|c| c.contains("sudoers.d")));
+    }
+
+    #[test]
+    fn uninstall_removes_the_unit_the_tree_and_the_drop_ins_and_keeps_the_identity() {
+        let home = tempfile::tempdir().unwrap();
+        let layout = UserLayout::new(&home.path().display().to_string());
+        std::fs::create_dir_all(layout.install_root()).unwrap();
+        std::fs::write(format!("{}/marker", layout.install_root()), b"x").unwrap();
+        std::fs::create_dir_all(layout.unit_dir()).unwrap();
+        std::fs::write(layout.unit_path(), b"unit").unwrap();
+        held_identity(Path::new(&layout.identity_dir()), "node-7", "cGlu");
+        let u = UninstallArgs {
+            remove_identity: false,
+            sudo_password_stdin: false,
+            dry_run: false,
+            json: true,
+        };
+        let fake = Fake::new(&[]);
+        let report = uninstall(&u, &account(home.path()), &fake, None);
+        assert!(report.ok, "{:?}", report.error);
+        assert_eq!(report.found, Some(true));
+        assert_eq!(report.node_id.as_deref(), Some("node-7"));
+        assert!(!Path::new(&layout.unit_path()).exists());
+        assert!(!Path::new(&layout.install_root()).exists());
+        assert!(Path::new(&layout.identity_dir())
+            .join("identity.json")
+            .exists());
+        let calls = fake.calls();
+        assert!(calls
+            .iter()
+            .any(|c| c.contains("systemctl --user disable --now spark-pulse-agent.service")));
+        assert!(calls.iter().any(|c| c.starts_with("sudo -n rm -f")
+            && c.contains("/etc/sudoers.d/spark-pulse-agent-nmcli")
+            && c.contains("/etc/sudoers.d/spark-pulse-agent-tuning")));
+        // And again with the identity wiped.
+        std::fs::create_dir_all(layout.install_root()).unwrap();
+        let wipe = UninstallArgs {
+            remove_identity: true,
+            ..u
+        };
+        let report = uninstall(&wipe, &account(home.path()), &Fake::new(&[]), None);
+        assert!(report.ok, "{:?}", report.error);
+        assert!(!Path::new(&layout.identity_dir()).exists());
+    }
+
+    #[test]
+    fn uninstall_on_a_node_with_no_agent_says_so_and_touches_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let u = UninstallArgs {
+            remove_identity: true,
+            sudo_password_stdin: false,
+            dry_run: false,
+            json: true,
+        };
+        let fake = Fake::new(&[]);
+        let report = uninstall(&u, &account(home.path()), &fake, None);
+        assert!(report.ok);
+        assert_eq!(report.found, Some(false));
+        assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn uninstall_leaves_the_drop_ins_and_warns_when_sudo_cannot_be_used() {
+        let home = tempfile::tempdir().unwrap();
+        let layout = UserLayout::new(&home.path().display().to_string());
+        std::fs::create_dir_all(layout.install_root()).unwrap();
+        let u = UninstallArgs {
+            remove_identity: false,
+            sudo_password_stdin: false,
+            dry_run: false,
+            json: true,
+        };
+        let fake = Fake::new(&["sudo -n true"]);
+        let report = uninstall(&u, &account(home.path()), &fake, None);
+        assert!(report.ok, "{:?}", report.error);
+        assert!(report.warnings.iter().any(|w| w.contains("left in place")));
+        assert!(!fake.calls().iter().any(|c| c.contains("rm -f")));
     }
 }

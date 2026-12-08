@@ -895,8 +895,20 @@ async def test_agent_privilege_reads_four_states_from_the_simulated_node(
 
 @pytest.mark.asyncio
 async def test_missing_drop_ins_are_written_again_over_ssh_and_verified(
-    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+    agent_server,
+    agent_fleet,
+    agent_bundle,
+    tmp_path,
+    helper_fleet,
+    stand_in_agent_binary,
+    monkeypatch,
 ):
+    from spark_pulse.agent import bootstrap
+
+    # The repair uploads the shipped binary; this machine ships the stand-in.
+    monkeypatch.setattr(
+        bootstrap, "agent_binary", lambda _target: stand_in_agent_binary
+    )
     node = make_node(tmp_path)
     report = await install(agent_server, agent_fleet, node, agent_bundle)
     helper_fleet.node = node

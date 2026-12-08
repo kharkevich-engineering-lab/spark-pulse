@@ -56,6 +56,7 @@ __all__ = [
     "MissingAgentBinary",
     "TARGETS",
     "VERIFY_COMMAND",
+    "bundle_binary",
     "agent_binary",
     "is_current",
     "target_for_machine",
@@ -602,6 +603,17 @@ def _add_bytes(tar: tarfile.TarFile, arcname: str, data: bytes, mode: int) -> No
     info.uid = info.gid = 0
     info.uname = info.gname = "root"
     tar.addfile(info, io.BytesIO(data))
+
+
+def bundle_binary(bundle: AgentBundle) -> bytes:
+    """The agent binary inside ``bundle``: the one file an SSH install uploads
+    and runs (``spark-pulse-agent install``), since the installer lays the
+    release out itself."""
+    with tarfile.open(fileobj=io.BytesIO(bundle.data), mode="r:gz") as tar:
+        member = tar.extractfile("bin/spark-pulse-agent")
+        if member is None:
+            raise MissingAgentBinary("the bundle carries no bin/spark-pulse-agent")
+        return member.read()
 
 
 def unpack_for_test(bundle: AgentBundle, destination: Path) -> Path:

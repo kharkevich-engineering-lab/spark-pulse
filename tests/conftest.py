@@ -376,9 +376,13 @@ async def agent_server(tmp_path):
         hub=AgentHub(cluster_id=ca.cluster_id, epoch=3),
     )
     await control.start()
+    from spark_pulse.mock import agent_node
+
+    agent_node.offer_trust_bundle(control)
     try:
         yield control
     finally:
+        agent_node.TRUST_BUNDLES.pop(control.trust_bundle_pin, None)
         await control.stop(grace=0)
 
 
