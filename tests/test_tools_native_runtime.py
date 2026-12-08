@@ -2208,6 +2208,83 @@ class TestTeardownDoesNotStrandAContainer:
         )
         assert native.get_deployment("fresh-pull")["status"] == "pulling"
 
+    def test_a_long_memory_gate_wait_is_not_abandonment(self, native, docker, records):
+        from datetime import datetime, timedelta, timezone
+
+        from spark_pulse.tools import deployment_records
+
+        def stamped(seconds_ago: float) -> str:
+            return (
+                datetime.now(timezone.utc) - timedelta(seconds=seconds_ago)
+            ).isoformat()
+
+        deployment_records.upsert(
+            {
+                "id": "waiting",
+                "recipe_id": "qwen3-8b",
+                "status": "starting",
+                "runtime": "native",
+                "created_at": stamped(3600),
+                "progress_at": stamped(200),  # inside 120 s + the 90 s gate wait
+            }
+        )
+        deployment_records.upsert(
+            {
+                "id": "silent",
+                "recipe_id": "qwen3-8b",
+                "status": "starting",
+                "runtime": "native",
+                "created_at": stamped(3600),
+                "progress_at": stamped(400),
+            }
+        )
+        with _one_service(docker):
+            native.list_deployments(docker=docker)
+        assert native.get_deployment("waiting")["status"] == "starting"
+        assert native.get_deployment("silent")["status"] == "error"
+
+    def test_a_standby_never_settles_a_mid_creation_run(
+        self, native, docker, records, monkeypatch
+    ):
+        from datetime import datetime, timedelta, timezone
+
+        from spark_pulse.tools import deployment_records, leadership
+
+        old = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        deployment_records.upsert(
+            {
+                "id": "theirs",
+                "recipe_id": "qwen3-8b",
+                "status": "pulling",
+                "runtime": "native",
+                "created_at": old,
+            }
+        )
+        monkeypatch.setattr(leadership, "is_leader", lambda: False)
+        with _one_service(docker):
+            native.list_deployments(docker=docker)
+        assert native.get_deployment("theirs")["status"] == "pulling"
+
+    def test_a_readiness_watcher_stops_at_once_when_the_lease_is_lost(
+        self, native, docker, records
+    ):
+        from spark_pulse.tools import leadership
+        from spark_pulse.tools.backends.docker import lifecycle
+
+        plan_obj = native.plan("qwen3-8b")
+        calls: list[int] = []
+
+        class Deposed:
+            def get_container_status(self, name):
+                calls.append(1)
+                raise leadership.NotLeader("this control plane is not the leader")
+
+        started = time.monotonic()
+        with pytest.raises(leadership.NotLeader):
+            lifecycle._wait_ready(lambda node: Deposed(), plan_obj, 30)
+        assert time.monotonic() - started < 5
+        assert len(calls) == 1
+
     def test_watch_does_not_overwrite_a_stopped_status(self, native, docker, records):
         """A readiness timeout after a deliberate stop is not a crash.
 

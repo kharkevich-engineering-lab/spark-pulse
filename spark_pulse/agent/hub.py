@@ -276,7 +276,10 @@ class AgentHub:
         """
         # The lock guards the epoch, never the database call: the lease's
         # fenced writers can hold the hub's lock's counterpart (the lease row)
-        # while this waits on it. Read, release, ask, then apply monotonically.
+        # while this waits on it. The node's one raise is claimed under the lock
+        # before it is released, so a second request from it is refused while
+        # the first is in flight; the claim is given back only if the term
+        # source refuses, so the node may try again.
         with self._term_lock:
             if floor <= self.epoch:
                 return self.epoch
@@ -286,23 +289,21 @@ class AgentHub:
                     "term once since it started"
                 )
             base = self.epoch
-        # A refusal (a standby holds no term) leaves the epoch and the
-        # per-node raise record exactly as they were.
-        if self._term_source is not None:
-            new = self._term_source(floor)
-        else:
-            new = control_state.next_term(floor, base=base)
-        with self._term_lock:
-            # Another caller may have raised the term while this one asked the
-            # database: if what it reached already covers the floor, or this
-            # node's one raise is spent, there is nothing left to apply.
-            if floor <= self.epoch:
-                return self.epoch
-            if node_id and node_id in self._term_raisers:
-                return self.epoch
-            self.epoch = max(self.epoch, new)
             if node_id:
                 self._term_raisers.add(node_id)
+        try:
+            if self._term_source is not None:
+                new = self._term_source(floor)
+            else:
+                new = control_state.next_term(floor, base=base)
+        except BaseException:
+            if node_id:
+                with self._term_lock:
+                    self._term_raisers.discard(node_id)
+            raise
+        with self._term_lock:
+            self.epoch = max(self.epoch, new)
+            if node_id:
                 self.term_write_failures.discard(node_id)
             return self.epoch
 
@@ -311,10 +312,10 @@ class AgentHub:
         with self._term_lock:
             # Monotonic: callbacks can arrive out of order, and an epoch an
             # agent has seen must never be lowered.
-            new = max(self.epoch, epoch, 1)
-            if new > self.epoch:
-                self._term_raisers.clear()
-            self.epoch = new
+            # (The per-node raise record is not touched: a node that has raised
+            # the term in this process has used its one raise, whatever the
+            # lease does later.)
+            self.epoch = max(self.epoch, epoch, 1)
 
     def close_all(
         self, detail: str = "this control plane is no longer the leader"
@@ -402,8 +403,10 @@ class AgentHub:
         Returns the :class:`CommandResult` the node sent — which may carry a
         ``failure``, and that is a *definite* failure on a reachable node.
 
-        Raises :class:`NodeUnreachable`, and only that, when no result
-        arrives. There is no third thing this can do.
+        Raises :class:`NodeUnreachable` when no result arrives, and
+        :class:`~spark_pulse.agent.leadership.NotLeader` when this control
+        plane may not command at all (the lease gate is closed). There is no
+        third thing this can do.
         """
         if self.command_gate is not None and not self.command_gate():
             # Not "the node is unreachable": this process may not command at

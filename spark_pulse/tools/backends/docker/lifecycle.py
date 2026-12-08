@@ -341,6 +341,8 @@ def serve_process_alive(docker: Any, name: str, command: str) -> bool | None:
         result = docker.exec_in_container(
             name, ["bash", "-lc", script], timeout=LIVENESS_PROBE_TIMEOUT
         )
+    except NotLeader:
+        raise  # a deposed leader stops here; nothing below is its to settle
     except Exception as exc:
         logger.debug("could not probe the serve process in %s: %s", name, exc)
         return None
@@ -438,6 +440,8 @@ def _wait_rpc_workers(
             name = rank_plan.container.name
             try:
                 status = docker.get_container_status(name)
+            except NotLeader:
+                raise  # a deposed leader stops here; nothing below is its to settle
             except Exception as exc:  # a node that stopped answering
                 logger.debug("could not check rank %s: %s", rank_plan.rank, exc)
                 status = {}
@@ -567,6 +571,8 @@ def _readiness_deadline_message(
             )
     try:
         tail = _log_tail(services(head.node), head.container.name)
+    except NotLeader:
+        raise  # a deposed leader stops here; nothing below is its to settle
     except Exception as exc:  # pragma: no cover - a node that stopped answering
         logger.debug("could not read the logs of %s: %s", head.container.name, exc)
         return message
@@ -602,6 +608,8 @@ def _wait_ready(
             name = rank_plan.container.name
             try:
                 status = docker.get_container_status(name)
+            except NotLeader:
+                raise  # a deposed leader stops here; nothing below is its to settle
             except Exception as exc:  # pragma: no cover - transport specific
                 logger.debug("could not check rank %s: %s", rank_plan.rank, exc)
                 continue
@@ -682,6 +690,8 @@ def _stale_names(
         containers = docker.list_managed_containers(
             {DEPLOYMENT_LABEL: plan_obj.deployment_id}
         )
+    except NotLeader:
+        raise  # a deposed leader stops here; nothing below is its to settle
     except Exception as exc:
         raise NativeRuntimeError(
             f"could not list containers on {rank_plan.node or 'this machine'} "
@@ -700,6 +710,8 @@ def _stale_names(
             # loudly rather than racing a container that may still hold the
             # GPU. The asymmetry with `_is_confirmed_gone` is the point.
             present = not _is_confirmed_gone(docker.get_container_status(target))
+        except NotLeader:
+            raise  # a deposed leader stops here; nothing below is its to settle
         except Exception:  # pragma: no cover - defensive
             present = False
         if present:
@@ -749,6 +761,8 @@ def _final_logs(docker: Any, name: str) -> str:
     """
     try:
         text = docker.get_logs(name, tail=FINAL_LOG_LINES)
+    except NotLeader:
+        raise  # a deposed leader stops here; nothing below is its to settle
     except Exception as exc:  # pragma: no cover - best effort by definition
         logger.debug("could not read the final logs of %s: %s", name, exc)
         return ""
@@ -771,12 +785,16 @@ def _teardown_entry(docker: Any, entry: dict[str, Any]) -> dict[str, Any] | None
     entry["final_logs"] = _final_logs(docker, name)
     try:
         docker.stop_container(name)
+    except NotLeader:
+        raise  # a deposed leader stops here; nothing below is its to settle
     except Exception as exc:
         logger.warning("Stopping %s failed: %s", name, exc)
         return _orphan(entry, f"the node could not be reached: {exc}")
     try:
         if _confirm_gone(docker, name):
             return None
+    except NotLeader:
+        raise  # a deposed leader stops here; nothing below is its to settle
     except Exception as exc:
         logger.warning("Could not confirm %s is gone: %s", name, exc)
         return _orphan(entry, f"removal could not be confirmed: {exc}")
@@ -828,6 +846,8 @@ def _teardown_entries(
     for entry in sorted(entries, key=lambda e: int(e.get("rank", 0))):
         try:
             docker = services(str(entry.get("node") or ""))
+        except NotLeader:
+            raise  # a deposed leader stops here; nothing below is its to settle
         except Exception as exc:
             orphans.append(_orphan(entry, f"the node could not be reached: {exc}"))
             continue
@@ -1840,29 +1860,37 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
     return native
 
 
-#: How old a pulling/starting record must be before "no thread of mine is on
-#: it" is read as "nobody is".
+#: How long a pulling or starting run may go without a progress stamp before
+#: the leader reads it as abandoned; a memory-gate wait adds its own budget.
 ABANDONED_AFTER_SECONDS = 120.0
 
 
 def _abandoned_mid_creation(record: dict[str, Any]) -> bool:
-    """A pulling or not-yet-launched record that nothing in this process works on."""
+    """A pulling or not-yet-launched run that has made no progress for long
+    enough that whoever was starting it is gone (a deposed leader, a crashed
+    process). Judged on the record's own ``progress_at`` stamp, never on this
+    process's threads, and only by the leader: a standby does not know."""
+    from spark_pulse.tools import leadership
+
+    if not leadership.is_leader():
+        return False
     dep_id = str(record.get("id") or "")
     if not dep_id:
-        return False
-    names = {f"native-deploy-{dep_id}", f"native-ready-{dep_id}"}
-    if any(t.name in names for t in threading.enumerate()):
         return False
     lock = _lifecycle_lock(dep_id)
     if not lock.acquire(blocking=False):
         return False  # a start or stop holds it right now
     lock.release()
+    stamp = record.get("progress_at") or record.get("created_at")
     try:
-        created = datetime.fromisoformat(str(record.get("created_at") or ""))
-        age = (datetime.now(timezone.utc) - created).total_seconds()
+        last = datetime.fromisoformat(str(stamp or ""))
+        age = (datetime.now(timezone.utc) - last).total_seconds()
     except (ValueError, TypeError):
         return False
-    return age >= ABANDONED_AFTER_SECONDS
+    allowance = ABANDONED_AFTER_SECONDS
+    if config.memory_check_before_launch:
+        allowance += float(config.memory_launch_wait_seconds)
+    return age >= allowance
 
 
 def sweep_orphans(

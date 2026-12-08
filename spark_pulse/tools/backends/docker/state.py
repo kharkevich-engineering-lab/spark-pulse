@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from spark_pulse import tools
-from spark_pulse.agent.leadership import WriteContended
+from spark_pulse.agent.leadership import NotLeader, WriteContended
 from spark_pulse.tools.docker import (
     AGENT_USER,
 )
@@ -556,6 +556,10 @@ def _update_record(deployment_id: str, **fields: Any) -> dict[str, Any] | None:
                 for record in records:
                     if record.get("id") == deployment_id:
                         record.update(fields)
+                        if record.get("status") in ("pulling", "starting"):
+                            # Every write of an in-flight run is progress: a
+                            # new leader judges abandonment on this stamp.
+                            record["progress_at"] = _now()
                         _save_records(records)
                         return record
                 return None
@@ -566,6 +570,27 @@ def _update_record(deployment_id: str, **fields: Any) -> dict[str, Any] | None:
                 raise
             time.sleep(WRITE_RETRY_SECONDS * (attempt + 1))
     return None  # pragma: no cover - the loop returns or raises
+
+
+#: Least seconds between two bare progress stamps of one run.
+PROGRESS_STAMP_SECONDS = 10.0
+_last_stamp: dict[str, float] = {}
+
+
+def touch_progress(deployment_id: str) -> None:
+    """Stamp ``progress_at`` on an in-flight run (pull progress, a memory-gate
+    wait tick): "this run is alive", throttled, and never a reason to fail the
+    work that called it."""
+    now = time.monotonic()
+    if now - _last_stamp.get(deployment_id, -1e9) < PROGRESS_STAMP_SECONDS:
+        return
+    _last_stamp[deployment_id] = now
+    try:
+        _update_record(deployment_id)
+    except NotLeader:
+        raise
+    except Exception as exc:  # noqa: BLE001 — a stamp is best effort
+        logger.debug("could not stamp progress on %s: %s", deployment_id, exc)
 
 
 #: Tries at one record write that met a busy lease row, and the base backoff.

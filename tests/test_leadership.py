@@ -865,12 +865,11 @@ def test_the_hub_epoch_only_rises():
     hub = AgentHub(cluster_id="c", epoch=1)
     hub._term_raisers.add("node-1")
     hub.set_epoch(7)
-    assert hub.epoch == 7 and hub._term_raisers == set()
-    hub._term_raisers.add("node-2")
+    assert hub.epoch == 7
     hub.set_epoch(5)  # an older callback arriving late
     hub.set_epoch(0)
     assert hub.epoch == 7
-    assert hub._term_raisers == {"node-2"}  # cleared only when the epoch rose
+    assert hub._term_raisers == {"node-1"}  # a spent raise is never given back
 
 
 def test_one_fence_per_save_commit(held_lease, monkeypatch):
@@ -1208,31 +1207,52 @@ def test_a_stopped_lease_never_restarts_its_renew_thread():
     assert a._thread is None
 
 
-def test_two_concurrent_raises_with_one_floor_apply_once():
+def test_two_nodes_raising_with_one_floor_both_get_the_term():
     from spark_pulse.agent.hub import AgentHub
 
     gate = threading.Barrier(2)
-    sources: list[int] = []
 
     def source(floor):
-        sources.append(floor)
         gate.wait(5)  # both callers are past the first look
         return floor + 1
 
     hub = AgentHub(cluster_id="c", epoch=1, term_source=source)
     results: list[int] = []
 
-    def raise_it():
-        results.append(hub.raise_term(5, "n1"))
+    def raise_it(node):
+        results.append(hub.raise_term(5, node))
 
-    threads = [threading.Thread(target=raise_it) for _ in range(2)]
+    threads = [threading.Thread(target=raise_it, args=(n,)) for n in ("n1", "n2")]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
     assert results == [6, 6]
     assert hub.epoch == 6
-    assert hub._term_raisers == {"n1"}
+    assert hub._term_raisers == {"n1", "n2"}
+
+
+def test_a_node_cannot_raise_twice_even_while_the_first_is_in_flight():
+    from spark_pulse.agent import control_state
+    from spark_pulse.agent.hub import AgentHub
+
+    inside = threading.Event()
+    release = threading.Event()
+
+    def source(floor):
+        inside.set()
+        release.wait(5)
+        return floor + 1
+
+    hub = AgentHub(cluster_id="c", epoch=1, term_source=source)
+    first = threading.Thread(target=lambda: hub.raise_term(5, "n1"))
+    first.start()
+    assert inside.wait(5)
+    with pytest.raises(control_state.TermFloorRefused):
+        hub.raise_term(6, "n1")
+    release.set()
+    first.join()
+    assert hub.epoch == 6
 
 
 # ── Review round 9 ───────────────────────────────────────────────────────────
@@ -1402,3 +1422,63 @@ def test_a_writer_is_refused_until_the_gain_is_ready(monkeypatch):
         leadership.uninstall(a)
         a.runtime_started()
         a.stop()
+
+
+# ── Review round 11 ──────────────────────────────────────────────────────────
+
+
+def test_a_busy_lease_row_defers_one_record_not_the_sweep(monkeypatch):
+    from spark_pulse import tools
+    from spark_pulse.tools import reconciler
+
+    records = [
+        {"id": "a", "status": "running", "sync": "in_progress", "sync_intent": "stop"},
+        {"id": "b", "status": "running", "sync": "in_progress", "sync_intent": "stop"},
+    ]
+    monkeypatch.setattr(tools.deployment_records, "load", lambda: records)
+    seen: list[str] = []
+
+    def converge(self, record, state):
+        seen.append(record["id"])
+        if record["id"] == "a":
+            raise leadership.WriteContended("busy")
+        return {"id": record["id"]}
+
+    monkeypatch.setattr(reconciler.Reconciler, "_converge", converge)
+    touched = reconciler.Reconciler().sweep()
+    assert seen == ["a", "b"]
+    assert touched == [{"id": "b"}]
+
+
+def test_losing_the_lease_ends_the_sweep(monkeypatch):
+    from spark_pulse import tools
+    from spark_pulse.tools import reconciler
+
+    records = [
+        {"id": "a", "status": "running", "sync": "in_progress", "sync_intent": "stop"},
+        {"id": "b", "status": "running", "sync": "in_progress", "sync_intent": "stop"},
+    ]
+    monkeypatch.setattr(tools.deployment_records, "load", lambda: records)
+    seen: list[str] = []
+
+    def converge(self, record, state):
+        seen.append(record["id"])
+        raise NotLeader("deposed")
+
+    monkeypatch.setattr(reconciler.Reconciler, "_converge", converge)
+    with pytest.raises(NotLeader):
+        reconciler.Reconciler().sweep()
+    assert seen == ["a"]
+
+
+def test_a_refused_term_source_gives_the_nodes_raise_back():
+    from spark_pulse.agent.hub import AgentHub
+
+    def refuse(floor):
+        raise NotLeader("standby")
+
+    hub = AgentHub(cluster_id="c", epoch=1, term_source=refuse)
+    for _ in range(2):  # the claim was given back: the node may try again
+        with pytest.raises(NotLeader):
+            hub.raise_term(5, "n1")
+    assert hub._term_raisers == set()

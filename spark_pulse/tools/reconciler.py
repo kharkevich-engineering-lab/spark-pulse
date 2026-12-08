@@ -194,7 +194,14 @@ class Reconciler:
             state = sync_state(record)
             if state == SYNC_OK:
                 continue
-            result = self._converge(record, state)
+            try:
+                result = self._converge(record, state)
+            except leadership.WriteContended as exc:
+                # The lease row was busy: this record waits for the next sweep
+                # and the others go on. Losing the lease (NotLeader) still ends
+                # the whole sweep.
+                logger.debug("%s deferred: %s", record.get("id"), exc)
+                continue
             if result is not None:
                 touched.append(result)
         self.sweeps += 1

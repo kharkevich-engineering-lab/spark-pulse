@@ -179,6 +179,14 @@ def _not_leader_response(exc: Exception) -> JSONResponse:
     )
 
 
+async def _release_lease(lease: leadership.Leadership) -> None:
+    """Give the lease up and uninstall it: the start-up that took it is failing."""
+    try:
+        await asyncio.to_thread(lease.stop)
+    finally:
+        leadership.uninstall(lease)
+
+
 async def _acquire_before_runtime(
     lease: leadership.Leadership, stop: threading.Event | None = None
 ) -> None:
@@ -375,23 +383,27 @@ async def lifespan(app: FastAPI):
     # not an empty cluster: coming up with an empty view while containers are
     # still running is what lets a control plane tear down live work.
     try:
-        tools.deployment_records.check_state_file()
-    except OperationalError as e:
-        # `check_state_file` now also opens the database, and an unreachable
-        # one raises from SQLAlchemy rather than as a StateFileError. Without
-        # this the operator got a raw traceback instead of the sentence below,
-        # which is the whole point of catching anything here.
-        print(f"FATAL: cannot open the state database: {e}")
-        print("FATAL: refusing to start with an empty view of running deployments.")
-        raise
-    except StateFileError as e:
-        print(f"FATAL: cannot read deployment state file {e.path}: {e.reason}")
-        if e.quarantine_path is not None:
-            print(
-                f"FATAL: the unreadable file was moved aside to {e.quarantine_path}. "
-                "Inspect or restore it, then restart Spark Pulse."
-            )
-        print("FATAL: refusing to start with an empty view of running deployments.")
+        try:
+            tools.deployment_records.check_state_file()
+        except OperationalError as e:
+            # `check_state_file` now also opens the database, and an unreachable
+            # one raises from SQLAlchemy rather than as a StateFileError. Without
+            # this the operator got a raw traceback instead of the sentence below,
+            # which is the whole point of catching anything here.
+            print(f"FATAL: cannot open the state database: {e}")
+            print("FATAL: refusing to start with an empty view of running deployments.")
+            raise
+        except StateFileError as e:
+            print(f"FATAL: cannot read deployment state file {e.path}: {e.reason}")
+            if e.quarantine_path is not None:
+                print(
+                    f"FATAL: the unreadable file was moved aside to {e.quarantine_path}. "
+                    "Inspect or restore it, then restart Spark Pulse."
+                )
+            print("FATAL: refusing to start with an empty view of running deployments.")
+            raise
+    except BaseException:
+        await _release_lease(lease)
         raise
 
     # The lease comes before anything this process would publish: the node
@@ -479,7 +491,11 @@ async def lifespan(app: FastAPI):
     # this certificate, so a name missing here is an enrolment that fails.
     from spark_pulse.agent.advertise import advertised_names
 
-    dns_names, ip_addresses = advertised_names()
+    try:
+        dns_names, ip_addresses = advertised_names()
+    except BaseException:
+        await _release_lease(lease)
+        raise
     try:
         app.state.control_plane = await agent_runtime.start_runtime(
             leadership=lease,

@@ -6,7 +6,7 @@ import time
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from spark_pulse import cluster, db, tools
 from spark_pulse.app import create_app
@@ -744,3 +744,42 @@ def test_a_standbys_nodes_are_not_reported_offline(ha):
         agent = node.get("agent") or {}
         if agent.get("enrolled") is not None and "standby" in agent:
             assert agent["standby"] is True
+
+
+def test_an_older_schema_as_a_sole_ha_replica_leads_migrates_then_starts(
+    ha, monkeypatch
+):
+    steps: list[str] = []
+    url = db.database_url()
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 1)
+    monkeypatch.setattr(db, "MIGRATIONS", {})
+    db.configure(url)
+    db.engine()
+    monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
+    monkeypatch.setattr(db, "MIGRATIONS", {2: lambda conn: steps.append("migrate")})
+    db.configure(url)
+    monkeypatch.setattr(
+        tools.deployment_records,
+        "check_state_file",
+        lambda: steps.append("check_state_file"),
+    )
+    with TestClient(create_app()) as client:
+        lease = leadership.current()
+        assert lease.wait_settled(10)
+        assert lease.is_leader()
+        assert client.get("/health").json()["role"] == "leader"
+    assert steps[:2] == ["migrate", "check_state_file"]
+
+
+def test_a_failure_reading_the_state_file_releases_the_lease(ha, monkeypatch):
+    def boom():
+        raise RuntimeError("cannot read")
+
+    monkeypatch.setattr(tools.deployment_records, "check_state_file", boom)
+    with pytest.raises(RuntimeError):
+        with TestClient(create_app()):
+            pass
+    assert leadership.current() is None
+    with db.session_scope() as session:
+        row = session.execute(select(ControlLease)).scalars().first()
+    assert row is None or row.expires_at <= time.time() + 1

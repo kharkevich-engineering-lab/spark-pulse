@@ -412,6 +412,7 @@ def _pull_image_if_missing(
     last: dict[str, Any] = {}
 
     def _progress(snapshot: dict[str, Any]) -> None:
+        state.touch_progress(dep_id)
         last.update(snapshot)
         state.publish_event(
             EventType.IMAGE_PULL_PROGRESS,
