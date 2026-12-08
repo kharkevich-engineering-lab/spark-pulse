@@ -76,12 +76,17 @@ async def test_a_standby_answers_like_the_leader_on_the_real_lease(pair):
 
 
 async def test_a_signed_request_is_good_once_on_the_leader(pair):
-    _a, _b, leader_app, _standby = pair
-    header = leader_proxy.sign("GET", "/api/config", b"")
+    a, _b, leader_app, _standby = pair
+    audience = leader_proxy.audience_of(a.holder, a.term)
+    header = leader_proxy.sign("GET", "/api/config", b"", audience=audience)
+    # Signed for another leader, the same header is refused.
+    other = leader_proxy.sign("GET", "/api/config", b"", audience="x|1")
     async with web(leader_app) as leader:
         sent = {leader_proxy.PROXY_HEADER: header}
         assert (await leader.get("/api/config", headers=sent)).status_code == 200
         assert (await leader.get("/api/config", headers=sent)).status_code == 403
+        wrong = {leader_proxy.PROXY_HEADER: other}
+        assert (await leader.get("/api/config", headers=wrong)).status_code == 403
         forged = {leader_proxy.PROXY_HEADER: "v1.1.n.00"}
         assert (await leader.get("/api/config", headers=forged)).status_code == 403
 
