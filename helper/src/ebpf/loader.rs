@@ -6,14 +6,24 @@
 //! unavailable instead of failing to build. Nothing is compiled on a node.
 
 use super::btf::VictimOffsets;
+use super::rdma::Target;
+use super::reclaim::{HistCell, Plan, StallSource};
 use super::{Loader, RingSource};
-use aya::maps::{MapData, RingBuf};
-use aya::programs::{RawTracePoint, TracePoint};
+use aya::maps::{Array, MapData, PerCpuHashMap, RingBuf};
+use aya::programs::{KProbe, RawTracePoint, TracePoint};
 use aya::{Ebpf, EbpfLoader};
+use spark_pulse_ebpf_common as common;
 use std::os::fd::{AsRawFd, RawFd};
 
 /// The OOM programs, from `build.rs` (empty when none was built).
 static OOM_OBJECT: &[u8] = aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/oom.bpf.o"));
+
+/// The reclaim and compaction programs (empty when none was built).
+static RECLAIM_OBJECT: &[u8] =
+    aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/reclaim.bpf.o"));
+
+/// The RDMA registration programs (empty when none was built).
+static RDMA_OBJECT: &[u8] = aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/rdma.bpf.o"));
 
 pub struct AyaLoader;
 
@@ -76,6 +86,141 @@ impl Loader for AyaLoader {
             _ebpf: ebpf,
         }))
     }
+
+    fn load_reclaim(&self, plan: &Plan) -> Result<Box<dyn StallSource>, String> {
+        if RECLAIM_OBJECT.is_empty() {
+            return Err(
+                "this helper was built without its BPF object (helper/ebpf/prebuilt/reclaim.bpf.o)"
+                    .to_string(),
+            );
+        }
+        let mut ebpf = EbpfLoader::new()
+            .set_global("ORDER_OFFSET_RECLAIM", &plan.reclaim_order_offset, true)
+            .set_global("ORDER_OFFSET_COMPACT", &plan.compact_order_offset, true)
+            .load(RECLAIM_OBJECT)
+            .map_err(|e| format!("loading the BPF object: {e}"))?;
+        let (category, begin) = super::reclaim::RECLAIM_BEGIN;
+        load_tracepoint(&mut ebpf, "reclaim_begin", category, begin)?;
+        let (category, end) = super::reclaim::RECLAIM_END;
+        load_tracepoint(&mut ebpf, "reclaim_end", category, end)?;
+        // Compaction is an addition: a kernel without those tracepoints, or one
+        // that refuses them, still has the reclaim half.
+        if plan.compaction {
+            let (category, begin) = super::reclaim::COMPACTION_BEGIN;
+            let (_, end) = super::reclaim::COMPACTION_END;
+            let attached = load_tracepoint(&mut ebpf, "compaction_begin", category, begin)
+                .and_then(|()| load_tracepoint(&mut ebpf, "compaction_end", category, end));
+            if let Err(e) = attached {
+                eprintln!("spark-pulse-helper: ebpf.reclaim: no compaction stalls ({e})");
+            } else if plan.compact_order_offset != 0 {
+                let (category, name) = super::reclaim::COMPACTION_ORDER;
+                // Without it a compaction stall simply carries order 0.
+                let _ = load_tracepoint(&mut ebpf, "compaction_order", category, name);
+            }
+        }
+        let mut config: Array<MapData, u64> = Array::try_from(
+            ebpf.take_map("CONFIG")
+                .ok_or("the BPF object has no CONFIG map")?,
+        )
+        .map_err(|e| format!("CONFIG is not an array: {e}"))?;
+        config
+            .set(0, plan.threshold_ns, 0)
+            .map_err(|e| format!("setting the stall threshold: {e}"))?;
+        let hist: PerCpuHashMap<MapData, [u8; common::STALL_KEY_LEN], u64> =
+            PerCpuHashMap::try_from(
+                ebpf.take_map("HIST")
+                    .ok_or("the BPF object has no HIST map")?,
+            )
+            .map_err(|e| format!("HIST is not a per-CPU hash map: {e}"))?;
+        let ring = RingBuf::try_from(
+            ebpf.take_map("EVENTS")
+                .ok_or("the BPF object has no EVENTS ring buffer")?,
+        )
+        .map_err(|e| format!("EVENTS is not a ring buffer: {e}"))?;
+        Ok(Box::new(AyaStalls {
+            ring,
+            hist,
+            config,
+            _ebpf: ebpf,
+        }))
+    }
+
+    fn load_rdma(&self, targets: &[Target]) -> Result<Box<dyn RingSource>, String> {
+        if RDMA_OBJECT.is_empty() {
+            return Err(
+                "this helper was built without its BPF object (helper/ebpf/prebuilt/rdma.bpf.o)"
+                    .to_string(),
+            );
+        }
+        let mut ebpf = EbpfLoader::new()
+            .load(RDMA_OBJECT)
+            .map_err(|e| format!("loading the BPF object: {e}"))?;
+        let mut attached = 0;
+        for target in targets {
+            match attach_kprobe_pair(&mut ebpf, target) {
+                Ok(()) => attached += 1,
+                // The one every kernel with RDMA has fails the probe; an
+                // optional driver function that will not attach is an addition
+                // that is left off.
+                Err(e) if target.required => return Err(e),
+                Err(e) => eprintln!(
+                    "spark-pulse-helper: ebpf.rdma: {} is left off ({e})",
+                    target.function
+                ),
+            }
+        }
+        if attached == 0 {
+            return Err("no registration function could be attached".to_string());
+        }
+        let ring = RingBuf::try_from(
+            ebpf.take_map("EVENTS")
+                .ok_or("the BPF object has no EVENTS ring buffer")?,
+        )
+        .map_err(|e| format!("EVENTS is not a ring buffer: {e}"))?;
+        Ok(Box::new(AyaRing {
+            ring,
+            victim_walk: false,
+            _ebpf: ebpf,
+        }))
+    }
+}
+
+fn load_tracepoint(
+    ebpf: &mut Ebpf,
+    program: &str,
+    category: &str,
+    name: &str,
+) -> Result<(), String> {
+    let program: &mut TracePoint = ebpf
+        .program_mut(program)
+        .ok_or_else(|| format!("the BPF object has no {program} program"))?
+        .try_into()
+        .map_err(|e| format!("{program} is not a tracepoint program: {e}"))?;
+    program
+        .load()
+        .map_err(|e| format!("loading {category}:{name}: {e}"))?;
+    program
+        .attach(category, name)
+        .map_err(|e| format!("attaching {category}:{name}: {e}"))?;
+    Ok(())
+}
+
+/// An entry kprobe and a kretprobe on one function.
+fn attach_kprobe_pair(ebpf: &mut Ebpf, target: &Target) -> Result<(), String> {
+    for program in [target.enter, target.exit] {
+        let probe: &mut KProbe = ebpf
+            .program_mut(program)
+            .ok_or_else(|| format!("the BPF object has no {program} program"))?
+            .try_into()
+            .map_err(|e| format!("{program} is not a kprobe program: {e}"))?;
+        probe
+            .load()
+            .map_err(|e| format!("loading {program}: {e}"))?;
+        probe
+            .attach(target.function, 0)
+            .map_err(|e| format!("attaching {program} to {}: {e}", target.function))?;
+    }
+    Ok(())
 }
 
 fn attach_victim_walk(ebpf: &mut Ebpf) -> Result<(), String> {
@@ -109,5 +254,55 @@ impl RingSource for AyaRing {
 
     fn victim_walk(&self) -> bool {
         self.victim_walk
+    }
+}
+
+/// The stall programs' ring, histogram and threshold, and the loaded object
+/// that keeps them attached.
+struct AyaStalls {
+    ring: RingBuf<MapData>,
+    hist: PerCpuHashMap<MapData, [u8; common::STALL_KEY_LEN], u64>,
+    config: Array<MapData, u64>,
+    _ebpf: Ebpf,
+}
+
+impl RingSource for AyaStalls {
+    fn next_record(&mut self) -> Option<Vec<u8>> {
+        self.ring.next().map(|item| item.to_vec())
+    }
+
+    fn raw_fd(&self) -> Option<RawFd> {
+        Some(self.ring.as_raw_fd())
+    }
+}
+
+impl StallSource for AyaStalls {
+    fn set_threshold_ns(&mut self, ns: u64) -> Result<(), String> {
+        self.config
+            .set(0, ns, 0)
+            .map_err(|e| format!("setting the stall threshold: {e}"))
+    }
+
+    /// Read every cell (summed over the CPUs) and delete it. A stall added
+    /// between the read and the delete of its cell is lost: the histogram is a
+    /// rate, not a ledger.
+    fn take_histograms(&mut self) -> Vec<HistCell> {
+        let keys: Vec<[u8; common::STALL_KEY_LEN]> =
+            self.hist.keys().filter_map(Result::ok).collect();
+        let mut cells = Vec::with_capacity(keys.len());
+        for bytes in keys {
+            let key = common::StallKey::from_bytes(bytes);
+            if let Ok(values) = self.hist.get(&bytes, 0) {
+                let value = values.iter().fold(0u64, |acc, v| acc.saturating_add(*v));
+                cells.push(HistCell {
+                    cgroup_id: key.cgroup_id,
+                    kind: key.kind,
+                    bucket: key.bucket,
+                    value,
+                });
+            }
+            let _ = self.hist.remove(&bytes);
+        }
+        cells
     }
 }

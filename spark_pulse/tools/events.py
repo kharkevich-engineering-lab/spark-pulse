@@ -56,6 +56,10 @@ class EventType(str, Enum):
     # reconciler is working on it.
     DEPLOYMENT_SYNC = "deployment_sync"
     DEPLOYMENT_DELETED = "deployment_deleted"
+    #: Something the host's kernel did to this run's container (#258): an OOM
+    #: kill, a reclaim stall, a failed RDMA registration. Published once, when
+    #: the node's event is first stored and attributed to the run.
+    HOST_EVENT = "host_event"
 
     # Health
     HEALTH_CHECK_FAILED = "health_check_failed"
@@ -108,6 +112,7 @@ WARNING_EVENTS = frozenset(
         EventType.MODEL_DOWNLOAD_CANCELLED,
         EventType.IMAGE_PULL_CANCELLED,
         EventType.DEPLOYMENT_MEMORY_WAIT,
+        EventType.HOST_EVENT,
     }
 )
 

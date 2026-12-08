@@ -22,6 +22,7 @@
     "save": "Enregistrer",
     "saved": "Enregistré !",
     "saving": "Enregistrement…",
+    "milliseconds": "millisecondes",
     "seconds": "secondes",
     "uninstall": "Désinstaller",
     "unknownError": "Erreur inconnue",
@@ -1174,7 +1175,15 @@
     "notFoundHint": "Elle a peut-être été supprimée.",
     "recentEvents": "Derniers événements",
     "allEvents": "Tous les événements",
-    "noEvents": "Aucun événement pour l'instant."
+    "noEvents": "Aucun événement pour l'instant.",
+    "hostEvents": "Événements de l'hôte",
+    "noHostEvents": "Le noyau n'a rien fait au conteneur de cette exécution.",
+    "hostKind": {
+      "mem_oom_kill": "Arrêt par manque de mémoire",
+      "mem_reclaim_stall": "Blocage de récupération",
+      "net_rdma_reg_mr_failed": "Enregistrement RDMA",
+      "other": "Événement de l'hôte"
+    }
   },
   "library": {
     "cacheUnreachable": "Injoignable",
@@ -1507,7 +1516,9 @@
     "checkLaunch": "Vérifier la mémoire avant le lancement",
     "checkLaunchHelp": "Attend de la mémoire libre, en vidant les caches au besoin, avant le démarrage d'une exécution.",
     "launchWait": "Attente de mémoire",
-    "launchWaitHelp": "Secondes qu'un lancement attend la mémoire avant d'échouer. 0 vérifie une seule fois."
+    "launchWaitHelp": "Secondes qu'un lancement attend la mémoire avant d'échouer. 0 vérifie une seule fois.",
+    "stallEvent": "Seuil d'événement de blocage",
+    "stallEventHelp": "Un blocage de récupération ou de compaction d'au moins cette durée est enregistré comme événement du nœud. Les plus courts ne comptent que dans les totaux."
   },
   "nodeCleanup": {
     "title": "Nettoyage du nœud",

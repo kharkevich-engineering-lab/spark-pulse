@@ -360,6 +360,47 @@ pub fn invoke(paths: &Paths, req: &InvokeHelper) -> Result<HelperAnswer, OpError
     }
 }
 
+/// One `ReadStallSummaries` to the `serve` unit (#256): the reclaim and
+/// compaction stalls of the last minute, or **why there are none**. The reason
+/// is the helper's own when its probe is not attached, and the transport's when
+/// there is no helper to ask; either way the caller reports it rather than a
+/// zero.
+pub fn read_stalls(paths: &Paths, stall_event_ms: u32) -> Result<hp::StallSummaries, String> {
+    let request = hp::HelperRequest {
+        id: 1,
+        action: Some(hp::helper_request::Action::ReadStallSummaries(
+            hp::ReadStallSummaries { stall_event_ms },
+        )),
+    }
+    .encode_to_vec();
+    let invoke = InvokeHelper {
+        unit: hp::Unit::Serve as i32,
+        request,
+    };
+    let answer = self::invoke(paths, &invoke).map_err(|e| e.message)?;
+    match hp::HelperReply::decode(answer.reply.as_slice()) {
+        Ok(hp::HelperReply {
+            outcome: Some(hp::helper_reply::Outcome::Stalls(stalls)),
+            ..
+        }) => {
+            if stalls.unavailable.is_empty() {
+                Ok(stalls)
+            } else {
+                Err(stalls.unavailable)
+            }
+        }
+        Ok(hp::HelperReply {
+            outcome: Some(hp::helper_reply::Outcome::Failure(failure)),
+            ..
+        }) => Err(format!(
+            "the helper refused ReadStallSummaries: {}",
+            failure.detail
+        )),
+        Ok(_) => Err("the helper answered ReadStallSummaries with something else".to_string()),
+        Err(e) => Err(format!("the helper's reply does not decode: {e}")),
+    }
+}
+
 /// The last status, refreshed in the background at most once per
 /// [`STATUS_TTL`], so a heartbeat reads a cache and never connects.
 #[derive(Clone)]
@@ -827,5 +868,59 @@ mod tests {
         let f = fixture();
         let error = invoke(&f.paths, &invoke_of(hp::Unit::Serve, hello_bytes())).unwrap_err();
         assert_eq!(error.kind, NOT_DELIVERED);
+    }
+
+    fn stalls_reply(unavailable: &str) -> Vec<u8> {
+        hp::HelperReply {
+            id: 1,
+            outcome: Some(hp::helper_reply::Outcome::Stalls(hp::StallSummaries {
+                summaries: if unavailable.is_empty() {
+                    vec![hp::StallSummary {
+                        container_id: "abc123abc123".into(),
+                        kind: "reclaim".into(),
+                        count: 2,
+                        total_ns: 5_000_000,
+                        buckets: vec![0, 2],
+                    }]
+                } else {
+                    vec![]
+                },
+                window_seconds: 60,
+                unavailable: unavailable.into(),
+            })),
+        }
+        .encode_to_vec()
+    }
+
+    #[test]
+    fn stall_summaries_are_read_from_the_serve_unit_with_the_threshold() {
+        let f = fixture();
+        f.listen(hp::Unit::Serve, Behaviour::Reply(stalls_reply("")));
+        let got = read_stalls(&f.paths, 250).unwrap();
+        assert_eq!(got.summaries.len(), 1);
+        assert_eq!(got.summaries[0].container_id, "abc123abc123");
+        let sent = f.requests.lock().unwrap().clone();
+        let request = hp::HelperRequest::decode(sent[0].as_slice()).unwrap();
+        assert!(matches!(
+            request.action,
+            Some(hp::helper_request::Action::ReadStallSummaries(r)) if r.stall_event_ms == 250
+        ));
+    }
+
+    #[test]
+    fn a_probe_that_is_not_attached_is_its_reason_and_an_absent_helper_is_its_own() {
+        let f = fixture();
+        f.listen(
+            hp::Unit::Serve,
+            Behaviour::Reply(stalls_reply("this kernel has no BTF")),
+        );
+        assert_eq!(
+            read_stalls(&f.paths, 0).unwrap_err(),
+            "this kernel has no BTF"
+        );
+        // No helper at all: the transport says so.
+        let none = fixture();
+        let reason = read_stalls(&none.paths, 0).unwrap_err();
+        assert!(reason.contains("ABSENT"), "{reason}");
     }
 }

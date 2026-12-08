@@ -732,7 +732,8 @@ impl Executor {
                     // node whose Docker is down is exactly when an operator
                     // wants to see its GPU and its free space.
                     Op::GetNodeStats(req) => {
-                        let stats = blocking!(stats::collect(&req.include));
+                        let paths = self.helper.paths().clone();
+                        let stats = blocking!(stats::collect_with_stalls(&req, &paths));
                         return ok!(Outcome::Stats(stats));
                     }
                     Op::ListSnapshot(req) => {
@@ -826,7 +827,8 @@ impl Executor {
             // present, which is the wrong gate for them — see the `docker`
             // binding, which lets `GetFacts` through for exactly this reason.
             Op::GetNodeStats(req) => {
-                let stats = blocking!(stats::collect(&req.include));
+                let paths = self.helper.paths().clone();
+                let stats = blocking!(stats::collect_with_stalls(&req, &paths));
                 ok!(Outcome::Stats(stats))
             }
             Op::ListSnapshot(req) => {

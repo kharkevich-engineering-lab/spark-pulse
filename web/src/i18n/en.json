@@ -22,6 +22,7 @@
     "save": "Save",
     "saved": "Saved!",
     "saving": "Saving…",
+    "milliseconds": "milliseconds",
     "seconds": "seconds",
     "uninstall": "Uninstall",
     "unknownError": "Unknown error",
@@ -1174,7 +1175,15 @@
     "notFoundHint": "It may have been removed.",
     "recentEvents": "Latest events",
     "allEvents": "All events",
-    "noEvents": "No events yet."
+    "noEvents": "No events yet.",
+    "hostEvents": "Host events",
+    "noHostEvents": "The kernel has done nothing to this run's container.",
+    "hostKind": {
+      "mem_oom_kill": "OOM kill",
+      "mem_reclaim_stall": "Reclaim stall",
+      "net_rdma_reg_mr_failed": "RDMA registration",
+      "other": "Host event"
+    }
   },
   "library": {
     "cacheUnreachable": "Could not ask",
@@ -1507,7 +1516,9 @@
     "checkLaunch": "Check memory before launch",
     "checkLaunchHelp": "Waits for free memory, dropping caches if needed, before a run starts.",
     "launchWait": "Memory wait",
-    "launchWaitHelp": "Seconds a launch waits for memory before it fails. 0 checks once."
+    "launchWaitHelp": "Seconds a launch waits for memory before it fails. 0 checks once.",
+    "stallEvent": "Stall event threshold",
+    "stallEventHelp": "A single reclaim or compaction stall at least this long is recorded as a node event. Shorter ones only count in the totals."
   },
   "nodeCleanup": {
     "title": "Node clean-up",

@@ -36,6 +36,8 @@ export enum EventType {
   DEPLOYMENT_CANCELLED = "deployment_cancelled",
   DEPLOYMENT_ROLLBACK = "deployment_rollback",
   DEPLOYMENT_MEMORY_WAIT = "deployment_memory_wait",
+  /** The host's kernel did something to this run's container: an OOM kill, a stall, a failed RDMA registration. */
+  HOST_EVENT = "host_event",
 
   // Container events
   CONTAINER_START = "container_start",

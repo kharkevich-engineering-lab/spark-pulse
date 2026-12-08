@@ -13,9 +13,11 @@
 //! reason in `HelloReply.unavailable` (`ebpf.oom unavailable: <reason>`) and
 //! nothing else changes. So is a probe the guard dropped for flooding.
 //!
-//! Probes live in this module, one file each: [`oom`] is the first. The others
-//! (reclaim and compaction stalls #256, RDMA registration failures #257) add a
-//! file and one line in [`ProbeSet::host`].
+//! Probes live in this module, one file each: [`oom`] is the first, then
+//! [`reclaim`] (direct reclaim and compaction stalls, #256, aggregated in the
+//! kernel) and [`rdma`] (RDMA registration failures, #257, experimental and
+//! symbol-gated). Each is gated on its own and reports `ebpf.<name>
+//! unavailable: <reason>` on its own.
 
 pub mod btf;
 pub mod cgroup;
@@ -23,6 +25,8 @@ pub mod guard;
 #[cfg(target_os = "linux")]
 pub mod loader;
 pub mod oom;
+pub mod rdma;
+pub mod reclaim;
 
 use crate::proto::{HelperEvents, HostEvent};
 use cgroup::Resolver;
@@ -52,6 +56,8 @@ pub struct ProbeEnv {
     pub tracefs: Vec<PathBuf>,
     /// `/proc/self/status`, for the effective capability set.
     pub proc_status: PathBuf,
+    /// `/sys/class/infiniband`: whether the node has RDMA (RoCE) links.
+    pub infiniband: PathBuf,
     pub page_size: u64,
 }
 
@@ -65,6 +71,7 @@ impl ProbeEnv {
                 PathBuf::from("/sys/kernel/debug/tracing"),
             ],
             proc_status: PathBuf::from("/proc/self/status"),
+            infiniband: PathBuf::from("/sys/class/infiniband"),
             page_size: if page > 0 { page as u64 } else { 4096 },
         }
     }
@@ -128,6 +135,16 @@ pub trait Loader {
     /// walk's program does nothing.
     fn load_oom(&self, offsets: Option<&btf::VictimOffsets>)
         -> Result<Box<dyn RingSource>, String>;
+
+    /// Load and attach the reclaim and compaction stall programs (#256).
+    fn load_reclaim(&self, _plan: &reclaim::Plan) -> Result<Box<dyn reclaim::StallSource>, String> {
+        Err("eBPF is not supported by this loader".to_string())
+    }
+
+    /// Load the RDMA registration programs and attach the named targets (#257).
+    fn load_rdma(&self, _targets: &[rdma::Target]) -> Result<Box<dyn RingSource>, String> {
+        Err("eBPF is not supported by this loader".to_string())
+    }
 }
 
 /// A BPF ring buffer, read a record at a time.
@@ -265,6 +282,8 @@ pub struct ProbeSet {
     /// Bumped when a probe is attached again, so the drain thread rebuilds the
     /// descriptors it waits on.
     generation: std::sync::atomic::AtomicU64,
+    /// What `ReadStallSummaries` answers from (#256).
+    stalls: Arc<reclaim::StallShared>,
 }
 
 impl ProbeSet {
@@ -278,12 +297,19 @@ impl ProbeSet {
     /// wakes when a ring buffer is readable.
     pub fn host() -> Arc<ProbeSet> {
         let env = ProbeEnv::host();
-        let probes: Vec<Box<dyn Probe>> = vec![Box::new(oom::OomProbe)];
+        let stalls = reclaim::StallShared::new();
+        let probes: Vec<Box<dyn Probe>> = vec![
+            Box::new(oom::OomProbe),
+            Box::new(reclaim::ReclaimProbe {
+                shared: Arc::clone(&stalls),
+            }),
+            Box::new(rdma::RdmaProbe),
+        ];
         #[cfg(target_os = "linux")]
         let loader = loader::AyaLoader;
         #[cfg(not(target_os = "linux"))]
         let loader = NoLoader;
-        let set = Self::attach(&probes, &env, &loader, guard::DEFAULT_LIMIT);
+        let set = Self::attach_with(&probes, &env, &loader, guard::DEFAULT_LIMIT, stalls);
         // A probe the rate guard drops comes back after the cool-down.
         #[cfg(target_os = "linux")]
         for (index, probe) in probes.into_iter().enumerate() {
@@ -303,6 +329,17 @@ impl ProbeSet {
         env: &ProbeEnv,
         loader: &dyn Loader,
         limit: u32,
+    ) -> Arc<ProbeSet> {
+        Self::attach_with(probes, env, loader, limit, reclaim::StallShared::new())
+    }
+
+    /// [`ProbeSet::attach`], with the stall state the reclaim probe shares.
+    pub fn attach_with(
+        probes: &[Box<dyn Probe>],
+        env: &ProbeEnv,
+        loader: &dyn Loader,
+        limit: u32,
+        stalls: Arc<reclaim::StallShared>,
     ) -> Arc<ProbeSet> {
         let mut status = Vec::new();
         let mut live = Vec::new();
@@ -338,7 +375,29 @@ impl ProbeSet {
             },
             live: Mutex::new(live),
             generation: Default::default(),
+            stalls,
         })
+    }
+
+    /// The stall summaries of the last minute, or why there are none: the
+    /// reclaim probe's own reason when it is not attached. A threshold other
+    /// than 0 is handed to the probe and applied on its next pass.
+    pub fn stall_summaries(&self, threshold_ms: u32) -> Result<Vec<reclaim::Summary>, String> {
+        let status = self
+            .report()
+            .into_iter()
+            .find(|(capability, _)| *capability == reclaim::NAME);
+        match status {
+            None => Err(format!(
+                "{} is not one of this unit's probes",
+                reclaim::NAME
+            )),
+            Some((_, Err(reason))) => Err(reason),
+            Some((_, Ok(()))) => {
+                self.stalls.request_threshold_ms(threshold_ms);
+                Ok(self.stalls.summaries(Instant::now()))
+            }
+        }
     }
 
     /// How probe `index` is attached again after the rate guard dropped it.
@@ -597,6 +656,14 @@ impl Loader for NoLoader {
     fn load_oom(&self, _: Option<&btf::VictimOffsets>) -> Result<Box<dyn RingSource>, String> {
         Err("eBPF is not supported on this platform".to_string())
     }
+
+    fn load_reclaim(&self, _: &reclaim::Plan) -> Result<Box<dyn reclaim::StallSource>, String> {
+        Err("eBPF is not supported on this platform".to_string())
+    }
+
+    fn load_rdma(&self, _: &[rdma::Target]) -> Result<Box<dyn RingSource>, String> {
+        Err("eBPF is not supported on this platform".to_string())
+    }
 }
 
 #[cfg(test)]
@@ -632,6 +699,7 @@ mod tests {
             btf,
             tracefs: vec![tracefs],
             proc_status: status,
+            infiniband: dir.path().join("infiniband"),
             page_size: 4096,
         };
         Scratch { dir, env }

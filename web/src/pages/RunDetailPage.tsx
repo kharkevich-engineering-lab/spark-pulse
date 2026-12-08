@@ -30,7 +30,7 @@ import {
   fetchEngineMetrics,
   stopDeployment,
 } from "@/lib/api";
-import { eventFromFrame, latestPullProgress, mergeEvents } from "@/lib/operations";
+import { EventType, eventFromFrame, latestPullProgress, mergeEvents } from "@/lib/operations";
 import type { DeploymentEvent } from "@/lib/operations";
 import { cn, formatSize, servesChat } from "@/lib/utils";
 import { useQuery } from "@/hooks/useQuery";
@@ -236,6 +236,7 @@ export default function RunDetailPage() {
     );
     return { events: merged, total: Math.max(history?.total ?? 0, merged.length) };
   }, [events, history, id]);
+  const hostEvents = useMemo(() => timeline.events.filter((e) => e.event_type === EventType.HOST_EVENT), [timeline]);
 
   // ── The log stream, for as long as the page is open ──────────────────────
   const [logs, setLogs] = useState<string[]>([]);
@@ -504,6 +505,26 @@ export default function RunDetailPage() {
                       e.severity === "error" ? "text-bad" : e.severity === "warning" ? "text-warn" : "text-muted",
                     )}
                   >
+                    {e.message}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          )}
+        </Section>
+        <Section flush title={t("runs.hostEvents")} data-testid="run-host-events">
+          {hostEvents.length === 0 ? (
+            <p className="px-3 py-3 text-[12.5px] text-muted">{historyLoading ? t("common.loading") : t("runs.noHostEvents")}</p>
+          ) : (
+            <ol className="divide-y divide-line">
+              {hostEvents.slice(0, RECENT_EVENTS).map((e) => (
+                <li key={e.event_id} className="flex flex-wrap gap-x-3 px-3 py-1.5 text-[12.5px]">
+                  <span className="w-11 shrink-0 font-mono tabular-nums text-muted">{clockOf(e.timestamp)}</span>
+                  <span className="shrink-0 rounded bg-surface px-1.5 font-mono text-[11.5px] text-muted">
+                    {t(`runs.hostKind.${String(e.metadata?.kind ?? "other").replace(/[^a-z_]/g, "_")}`)}
+                  </span>
+                  {e.node ? <span className="shrink-0 font-mono text-muted">{e.node}</span> : null}
+                  <span title={e.message} className="min-w-0 truncate text-warn">
                     {e.message}
                   </span>
                 </li>

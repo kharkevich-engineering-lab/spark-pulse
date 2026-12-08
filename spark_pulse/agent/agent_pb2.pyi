@@ -523,10 +523,12 @@ class GetFacts(_message.Message):
     def __init__(self) -> None: ...
 
 class GetNodeStats(_message.Message):
-    __slots__ = ("include",)
+    __slots__ = ("include", "stall_event_ms")
     INCLUDE_FIELD_NUMBER: _ClassVar[int]
+    STALL_EVENT_MS_FIELD_NUMBER: _ClassVar[int]
     include: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, include: _Optional[_Iterable[str]] = ...) -> None: ...
+    stall_event_ms: int
+    def __init__(self, include: _Optional[_Iterable[str]] = ..., stall_event_ms: _Optional[int] = ...) -> None: ...
 
 class ListSnapshot(_message.Message):
     __slots__ = ("repo_path", "revision", "deep")
@@ -772,7 +774,7 @@ class DiskStat(_message.Message):
     def __init__(self, mount: _Optional[str] = ..., total_bytes: _Optional[int] = ..., used_bytes: _Optional[int] = ..., free_bytes: _Optional[int] = ...) -> None: ...
 
 class NodeStats(_message.Message):
-    __slots__ = ("gpus", "memory", "disks", "processes", "cpu_count", "load_average_1m", "unavailable", "buddy", "pressure", "vm_counters")
+    __slots__ = ("gpus", "memory", "disks", "processes", "cpu_count", "load_average_1m", "unavailable", "buddy", "pressure", "vm_counters", "stalls", "stalls_window_seconds")
     class VmCountersEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -790,6 +792,8 @@ class NodeStats(_message.Message):
     BUDDY_FIELD_NUMBER: _ClassVar[int]
     PRESSURE_FIELD_NUMBER: _ClassVar[int]
     VM_COUNTERS_FIELD_NUMBER: _ClassVar[int]
+    STALLS_FIELD_NUMBER: _ClassVar[int]
+    STALLS_WINDOW_SECONDS_FIELD_NUMBER: _ClassVar[int]
     gpus: _containers.RepeatedCompositeFieldContainer[GpuStat]
     memory: MemoryStat
     disks: _containers.RepeatedCompositeFieldContainer[DiskStat]
@@ -800,7 +804,23 @@ class NodeStats(_message.Message):
     buddy: BuddyInfo
     pressure: PressureStat
     vm_counters: _containers.ScalarMap[str, int]
-    def __init__(self, gpus: _Optional[_Iterable[_Union[GpuStat, _Mapping]]] = ..., memory: _Optional[_Union[MemoryStat, _Mapping]] = ..., disks: _Optional[_Iterable[_Union[DiskStat, _Mapping]]] = ..., processes: _Optional[_Iterable[_Union[GpuProcess, _Mapping]]] = ..., cpu_count: _Optional[int] = ..., load_average_1m: _Optional[float] = ..., unavailable: _Optional[_Iterable[str]] = ..., buddy: _Optional[_Union[BuddyInfo, _Mapping]] = ..., pressure: _Optional[_Union[PressureStat, _Mapping]] = ..., vm_counters: _Optional[_Mapping[str, int]] = ...) -> None: ...
+    stalls: _containers.RepeatedCompositeFieldContainer[StallSummary]
+    stalls_window_seconds: int
+    def __init__(self, gpus: _Optional[_Iterable[_Union[GpuStat, _Mapping]]] = ..., memory: _Optional[_Union[MemoryStat, _Mapping]] = ..., disks: _Optional[_Iterable[_Union[DiskStat, _Mapping]]] = ..., processes: _Optional[_Iterable[_Union[GpuProcess, _Mapping]]] = ..., cpu_count: _Optional[int] = ..., load_average_1m: _Optional[float] = ..., unavailable: _Optional[_Iterable[str]] = ..., buddy: _Optional[_Union[BuddyInfo, _Mapping]] = ..., pressure: _Optional[_Union[PressureStat, _Mapping]] = ..., vm_counters: _Optional[_Mapping[str, int]] = ..., stalls: _Optional[_Iterable[_Union[StallSummary, _Mapping]]] = ..., stalls_window_seconds: _Optional[int] = ...) -> None: ...
+
+class StallSummary(_message.Message):
+    __slots__ = ("container_id", "kind", "count", "total_ns", "buckets")
+    CONTAINER_ID_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    COUNT_FIELD_NUMBER: _ClassVar[int]
+    TOTAL_NS_FIELD_NUMBER: _ClassVar[int]
+    BUCKETS_FIELD_NUMBER: _ClassVar[int]
+    container_id: str
+    kind: str
+    count: int
+    total_ns: int
+    buckets: _containers.RepeatedScalarFieldContainer[int]
+    def __init__(self, container_id: _Optional[str] = ..., kind: _Optional[str] = ..., count: _Optional[int] = ..., total_ns: _Optional[int] = ..., buckets: _Optional[_Iterable[int]] = ...) -> None: ...
 
 class PressureStat(_message.Message):
     __slots__ = ("some", "full")

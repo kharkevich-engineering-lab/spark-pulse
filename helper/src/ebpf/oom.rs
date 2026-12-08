@@ -873,6 +873,7 @@ print fmt: \"pid=%d\", REC->pid
             btf: dir.path().join("vmlinux"),
             tracefs: vec![dir.path().join("tracing")],
             proc_status: dir.path().join("status"),
+            infiniband: dir.path().join("infiniband"),
             page_size: 4096,
         };
         let seen = std::sync::Mutex::new(None);

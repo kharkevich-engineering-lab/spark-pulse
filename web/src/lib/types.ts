@@ -545,6 +545,8 @@ export interface MemorySettings {
   check_before_launch?: boolean;
   /** How long the launch waits for memory, 0 to 3600. */
   launch_wait_seconds?: number;
+  /** A single reclaim or compaction stall at least this long (ms) becomes a node event. */
+  stall_event_ms?: number;
   /** Which node clean-ups the doctor checks. Checking changes nothing. */
   node_tuning?: NodeTuningId[];
 }

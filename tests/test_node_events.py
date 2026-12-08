@@ -1109,20 +1109,21 @@ def test_the_simulated_serve_unit_answers_poll_events_with_the_same_kill():
             None,
         )
     )
-    assert [e.kind for e in reply.events.events] == ["mem.oom_kill"]
-    assert reply.events.next_cursor == 1 and reply.events.events[0].seq == 1
+    kinds = [e.kind for e in reply.events.events]
+    assert kinds == ["mem.oom_kill", "mem.reclaim_stall", "net.rdma_reg_mr_failed"]
+    assert reply.events.next_cursor == 3 and reply.events.events[0].seq == 1
     # Read from the cursor: nothing new.
     again = helper_pb2.HelperReply.FromString(
         helper_sim.dispatch(
             helper_pb2.SERVE,
             helper_pb2.HelperRequest(
-                id=4, poll_events=helper_pb2.PollEvents(after_cursor=1)
+                id=4, poll_events=helper_pb2.PollEvents(after_cursor=3)
             ).SerializeToString(),
             profiles.SPARK_WITH_HELPER,
             None,
         )
     )
-    assert not again.events.events and again.events.next_cursor == 1
+    assert not again.events.events and again.events.next_cursor == 3
 
 
 def test_the_ebpf_probe_is_a_capability_or_says_why_not():
@@ -1144,3 +1145,73 @@ def test_the_ebpf_probe_is_a_capability_or_says_why_not():
         "ebpf.oom",
         "this kernel has no BTF",
     )
+
+
+# ── Host events on the run's timeline (#258) ─────────────────────────────────
+
+
+def _published(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        tools.native_runtime,
+        "publish_event",
+        lambda event_type, run, message="", metadata=None: seen.append(
+            (event_type, run, message, metadata)
+        ),
+    )
+    return seen
+
+
+def _attributed(kinds):
+    answer = _answer([(i + 1, kind) for i, kind in enumerate(kinds)], len(kinds))
+    for stamped in answer.events:
+        stamped.event.container_id = "abcdef123456789"
+        stamped.event.detail["duration_ms"] = "1840"
+    return answer
+
+
+def test_a_run_attributed_host_event_lands_on_the_runs_timeline_once(monkeypatch):
+    seen = _published(monkeypatch)
+    owners = {"abcdef123456": "run-9"}
+    answer = _attributed(
+        ["mem.oom_kill", "mem.reclaim_stall", "net.rdma_reg_mr_failed"]
+    )
+    node_events.record("n1", answer, owners)
+    assert [(e[0].value, e[1]) for e in seen] == [("host_event", "run-9")] * 3
+    assert "OOM killer" in seen[0][2]
+    assert "direct reclaim for 1840 ms" in seen[1][2]
+    assert seen[2][3]["kind"] == "net.rdma_reg_mr_failed" and seen[2][3]["node"] == "n1"
+    # Read again from the same source: stored once, published once.
+    node_events.record("n1", answer, owners)
+    assert len(seen) == 3
+
+
+def test_an_event_with_no_run_or_of_another_kind_is_not_published(monkeypatch):
+    seen = _published(monkeypatch)
+    node_events.record("n1", _attributed(["mem.oom_kill"]), {})
+    node_events.record(
+        "n2", _attributed(["ebpf.something_else"]), {"abcdef123456": "run-9"}
+    )
+    assert seen == []
+
+
+def test_a_publish_that_fails_does_not_lose_the_stored_event(monkeypatch):
+    def boom(*_a, **_k):
+        raise RuntimeError("no broadcaster")
+
+    monkeypatch.setattr(tools.native_runtime, "publish_event", boom)
+    written = node_events.record(
+        "n1", _attributed(["mem.oom_kill"]), {"abcdef123456": "run-9"}
+    )
+    assert written == 1
+    assert _kinds("n1") == ["mem.oom_kill"]
+
+
+def test_the_run_event_messages_read_as_sentences():
+    msg = node_events.run_event_message
+    assert msg("mem.oom_kill", "", 0, {}) == "The kernel's OOM killer killed a process"
+    assert "compaction for 12 ms" in msg(
+        "mem.reclaim_stall", "x", 3, {"kind": "compaction", "duration_ms": "12"}
+    )
+    assert "ENOMEM" in msg("net.rdma_reg_mr_failed", "x", 3, {"errno_name": "ENOMEM"})
+    assert msg("other", "x", 0, {}) == "other: x"

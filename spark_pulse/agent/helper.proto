@@ -72,6 +72,8 @@ message HelperRequest {
     AddAgentUserToGroup add_agent_user_to_group = 22;
 
     ConfigureFabricPort configure_fabric_port = 7;
+    // Reclaim and compaction stall histograms, per container (#256).
+    ReadStallSummaries read_stall_summaries = 8;
   }
 }
 
@@ -90,6 +92,7 @@ message HelperReply {
     GroupAdded group_added = 22;
 
     FabricPortConfigured fabric_port = 8;
+    StallSummaries stalls = 9;
   }
 }
 
@@ -186,6 +189,47 @@ message PollEvents {
   };
   uint64 after_cursor = 1;
   uint32 max = 2;
+}
+
+// Direct-reclaim and compaction stalls, aggregated in the kernel per cgroup
+// (#256) and read here: what a launch that "hung for a minute" cost, and in
+// which container. Only histogram buckets and totals: no percentile is
+// claimed, and no per-event record exists besides the `mem.reclaim_stall`
+// host event for a single stall above `stall_event_ms`. It reads the probe's
+// aggregates and writes nothing on the host.
+message ReadStallSummaries {
+  option (action) = {
+    capability: "stalls.read"
+    unit: SERVE
+    capabilities: ["CAP_BPF", "CAP_PERFMON", "CAP_DAC_READ_SEARCH"]
+    disruptive: false
+  };
+  // A single stall at least this many milliseconds long becomes an event.
+  // 0 leaves the threshold the probe already has.
+  uint32 stall_event_ms = 1;
+}
+
+message StallSummaries {
+  repeated StallSummary summaries = 1;
+  // How much time the summaries cover (the helper keeps one minute).
+  uint32 window_seconds = 2;
+  // Why there are no summaries when the probe is not attached. Empty when it
+  // is, so an idle node answers `summaries: []` and `unavailable: ""`, and a
+  // node without the probe never answers a zero.
+  string unavailable = 3;
+}
+
+// One container's (or the host's, with an empty container id) stalls of one
+// kind over the window. `buckets[i]` counts stalls of at least 2^i and under
+// 2^(i+1) microseconds (bucket 0 also holds anything under 2 microseconds, the
+// last bucket anything longer).
+message StallSummary {
+  string container_id = 1;
+  // `reclaim` or `compaction`.
+  string kind = 2;
+  uint64 count = 3;
+  uint64 total_ns = 4;
+  repeated uint64 buckets = 5;
 }
 
 message HelperEvents {

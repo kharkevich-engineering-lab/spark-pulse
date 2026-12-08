@@ -773,6 +773,27 @@ export default function SettingsPage() {
                 </div>
               )}
             </SettingRow>
+            <SettingRow label={t("memorySettings.stallEvent")} hint={<Brief text={t("memorySettings.stallEventHelp")} />}>
+              {(control) => (
+                <div className="flex items-center gap-2">
+                  <div className="w-28 shrink-0">
+                    <Input
+                      {...control}
+                      mono
+                      type="number"
+                      min="10"
+                      max="60000"
+                      value={memoryCfg.stall_event_ms ?? 500}
+                      onChange={(e) => {
+                        const n = parseInt(e.target.value, 10);
+                        setMemory({ stall_event_ms: Number.isNaN(n) ? 500 : Math.min(60000, Math.max(10, n)) });
+                      }}
+                    />
+                  </div>
+                  <span className="shrink-0 text-[14px] text-muted">{t("common.milliseconds")}</span>
+                </div>
+              )}
+            </SettingRow>
           </SettingsSection>
           <SettingsSection title={t("nodeCleanup.title")} hint={<Brief text={t("nodeCleanup.settingsHint")} />}>
             {NODE_TUNING_IDS.map((id) => (

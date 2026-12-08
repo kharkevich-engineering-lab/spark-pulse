@@ -363,7 +363,73 @@ def record(node_id: str, answer: Any, owners: dict[str, str] | None = None) -> i
     return written
 
 
+#: The host events that are about a run's own container and say something an
+#: operator reading the run needs (#258): the kernel killed it, stalled it, or
+#: refused to register its memory with the fabric.
+RUN_EVENT_KINDS = frozenset(
+    {"mem.oom_kill", "mem.reclaim_stall", "net.rdma_reg_mr_failed"}
+)
+
+
+def run_event_message(kind: str, comm: str, pid: int, detail: dict[str, str]) -> str:
+    """One line for the run's timeline; the structured fields stay on the node
+    event. English, like every other deployment event message."""
+    who = f"{comm or 'a process'} (pid {pid})" if pid else (comm or "a process")
+    if kind == "mem.oom_kill":
+        return f"The kernel's OOM killer killed {who}"
+    if kind == "mem.reclaim_stall":
+        ms = detail.get("duration_ms", "")
+        what = "compaction" if detail.get("kind") == "compaction" else "direct reclaim"
+        return f"{who} stalled in {what}" + (f" for {ms} ms" if ms else "")
+    if kind == "net.rdma_reg_mr_failed":
+        name = detail.get("errno_name") or detail.get("errno") or "an error"
+        return f"RDMA memory registration failed for {who}: {name}"
+    return f"{kind}: {who}"
+
+
+def _publish_for_runs(node_id: str, attributed: list[NodeEventRow]) -> None:
+    """Put each newly stored, run-attributed host event on its run's timeline.
+
+    Called after the store committed, and only for rows that were new in it, so
+    an event read twice from the helper is published once. A failure here is
+    logged and dropped: the node's record is the truth, the timeline a view.
+    """
+    from spark_pulse import tools
+    from spark_pulse.tools.events import EventType
+
+    for row in attributed:
+        try:
+            detail = json.loads(row.detail or "{}")
+            tools.native_runtime.publish_event(
+                EventType.HOST_EVENT,
+                row.run_id,
+                run_event_message(row.kind, row.comm, int(row.pid), detail),
+                {
+                    "node": node_id,
+                    "kind": row.kind,
+                    "pid": int(row.pid),
+                    "comm": row.comm,
+                    "container_id": row.container_id,
+                    "severity": int(row.severity),
+                    "detail": detail,
+                    "time_unix_ms": int(row.time_unix_ms),
+                },
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("could not publish host event %s: %s", row.kind, exc)
+
+
 def _store(node_id: str, answer: Any, owners: dict[str, str], now: float) -> int:
+    written, attributed = _store_rows(node_id, answer, owners, now)
+    if attributed:
+        _publish_for_runs(node_id, attributed)
+    return written
+
+
+def _store_rows(
+    node_id: str, answer: Any, owners: dict[str, str], now: float
+) -> tuple[int, list[NodeEventRow]]:
+    attributed: list[NodeEventRow] = []
     try:
         with session_scope() as db:
             cursor = db.get(NodeEventCursor, node_id)
@@ -425,6 +491,8 @@ def _store(node_id: str, answer: Any, owners: dict[str, str], now: float) -> int
                 row.boot_epoch = int(answer.boot_epoch)
                 db.add(row)
                 written += 1
+                if row.run_id and row.kind in RUN_EVENT_KINDS:
+                    attributed.append(row)
             for (origin, epoch), top in advanced.items():
                 mark = db.get(NodeEventMark, (node_id, origin, epoch))
                 if mark is None:
@@ -447,8 +515,8 @@ def _store(node_id: str, answer: Any, owners: dict[str, str], now: float) -> int
             cursor.seq = int(answer.next_seq)
     except Exception as exc:  # noqa: BLE001
         logger.debug("could not record node events for %s: %s", node_id, exc)
-        return -1
-    return written
+        return -1, []
+    return written, attributed
 
 
 def _prune_marks(db: Any, node_id: str, origins: set[str]) -> None:

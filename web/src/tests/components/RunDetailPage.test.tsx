@@ -499,6 +499,45 @@ describe("RunDetailPage events", () => {
     expect(screen.getByRole("tab", { name: /^Events/ })).toHaveAttribute("aria-selected", "true");
   });
 
+  it("lists what the host's kernel did to the run in its own section", async () => {
+    const frame = (id: string, kind: string, message: string) => ({
+      event_id: id,
+      timestamp: "2026-01-01T00:30:00Z",
+      type: "host_event",
+      message,
+      resource: "d1",
+      resource_type: "deployment",
+      node: "spark-a",
+      severity: "warning",
+      metadata: { kind, node: "spark-a" },
+    });
+    vi.mocked(fetchDeploymentEvents).mockResolvedValue({
+      resource: "d1",
+      events: [
+        frame("h1", "mem.oom_kill", "The kernel's OOM killer killed VLLM (pid 4)"),
+        frame("h2", "net.rdma_reg_mr_failed", "RDMA memory registration failed: ENOMEM"),
+      ],
+      total: 2,
+      limit: 200,
+    });
+    show();
+    await expand("first job");
+
+    const hosts = await screen.findByTestId("run-host-events");
+    expect(await within(hosts).findByText("OOM kill")).toBeInTheDocument();
+    expect(within(hosts).getByText("RDMA registration")).toBeInTheDocument();
+    expect(within(hosts).getByText(/OOM killer killed VLLM/)).toBeInTheDocument();
+    expect(within(hosts).getAllByText("spark-a")).toHaveLength(2);
+  });
+
+  it("says the kernel did nothing when a run has no host events", async () => {
+    vi.mocked(fetchDeploymentEvents).mockResolvedValue({ resource: "d1", events: [], total: 0, limit: 200 });
+    show();
+    await expand("first job");
+    const hosts = await screen.findByTestId("run-host-events");
+    expect(await within(hosts).findByText(/has done nothing to this run/)).toBeInTheDocument();
+  });
+
   it("says so when a run has no events yet", async () => {
     vi.mocked(fetchDeploymentEvents).mockResolvedValue({ resource: "d1", events: [], total: 0, limit: 200 });
     show();

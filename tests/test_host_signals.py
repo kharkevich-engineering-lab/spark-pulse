@@ -8,6 +8,7 @@ keeps the agent from starting ``nvidia-smi``.
 
 from __future__ import annotations
 
+import dataclasses
 import threading
 import time
 
@@ -36,7 +37,7 @@ class Service:
         self.answers = list(answers)
         self.includes: list[list[str]] = []
 
-    def get_node_stats(self, include=()):
+    def get_node_stats(self, include=(), **_):
         self.includes.append(list(include))
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
@@ -163,11 +164,12 @@ def test_the_window_trims_the_series(sampler, monkeypatch):
     assert len(sampler.snapshot("n1", window=3600)["series"]) == 3
 
 
-def test_the_sampler_asks_for_proc_pressure_only(sampler, monkeypatch):
-    """So the agent reads two files and never forks nvidia-smi."""
+def test_the_sampler_asks_for_proc_pressure_and_stalls_only(sampler, monkeypatch):
+    """So the agent reads two files, asks the helper for its stalls and never
+    forks nvidia-smi."""
     service = Service([_stats({"oom_kill": 0}, some=1.0)])
     _sample(sampler, service, monkeypatch, at=0.0)
-    assert service.includes == [["proc_pressure"]]
+    assert service.includes == [["proc_pressure", "stalls"]]
 
 
 def test_a_node_nobody_has_sampled_says_so(sampler):
@@ -250,7 +252,7 @@ def test_a_slow_node_delays_nobody_and_each_node_keeps_its_own_clock(monkeypatch
     release = threading.Event()
 
     class Slow:
-        def get_node_stats(self, include=()):
+        def get_node_stats(self, include=(), **_):
             release.wait(5)
             return _stats({"oom_kill": 0}, some=1.0)
 
@@ -458,3 +460,131 @@ def test_a_stopped_sampler_sweeps_nothing(sampler, monkeypatch):
     sampler.stop()
     sampler.sample_once(services=lambda _n: service)
     assert sampler._pool is None
+
+
+# -- Stalls from the helper's reclaim probe (#256) ---------------------------
+
+
+def _stalled(reclaim_ns=0, compaction_ns=0, window=60, unavailable=None):
+    stats = _stats({"oom_kill": 0}, some=1.0)
+    if window:
+        stats.stalls_window_seconds = window
+        if reclaim_ns:
+            stats.stalls.add(
+                container_id="c1", kind="reclaim", count=2, total_ns=reclaim_ns
+            )
+        if compaction_ns:
+            stats.stalls.add(
+                container_id="", kind="compaction", count=1, total_ns=compaction_ns
+            )
+    if unavailable:
+        stats.unavailable.append(f"stalls: {unavailable}")
+    return stats
+
+
+def test_stall_time_becomes_milliseconds_per_minute(sampler, monkeypatch):
+    service = Service([_stalled(2_500_000_000, 40_000_000)])
+    reading = _sample(sampler, service, monkeypatch, at=0.0)
+    assert reading.reclaim_stall_ms_per_min == pytest.approx(2500.0)
+    assert reading.compaction_stall_ms_per_min == pytest.approx(40.0)
+    assert sampler.snapshot("n1")["stalls"] == {"available": True, "reason": None}
+
+
+def test_an_idle_node_whose_probe_answers_has_a_real_zero(sampler, monkeypatch):
+    service = Service([_stalled()])
+    reading = _sample(sampler, service, monkeypatch, at=0.0)
+    assert reading.reclaim_stall_ms_per_min == 0.0
+    assert reading.compaction_stall_ms_per_min == 0.0
+    assert sampler.snapshot("n1")["stalls"]["available"] is True
+
+
+def test_a_node_without_the_probe_has_no_stall_number_and_the_reason(
+    sampler, monkeypatch
+):
+    service = Service([_stalled(window=0, unavailable="symbol x not found")])
+    reading = _sample(sampler, service, monkeypatch, at=0.0)
+    # Pressure still samples; the stall number is unknown, never a zero.
+    assert reading.psi_some_avg10 == 1.0
+    assert reading.reclaim_stall_ms_per_min is None
+    assert reading.compaction_stall_ms_per_min is None
+    shown = sampler.snapshot("n1")
+    assert shown["available"] is True
+    assert shown["stalls"] == {"available": False, "reason": "symbol x not found"}
+    assert shown["series"][0]["reclaim_stall_ms_per_min"] is None
+
+
+def test_an_agent_that_says_nothing_about_stalls_is_named(sampler, monkeypatch):
+    service = Service([_stalled(window=0)])
+    _sample(sampler, service, monkeypatch, at=0.0)
+    assert sampler.snapshot("n1")["stalls"] == {
+        "available": False,
+        "reason": host_signals.STALLS_UNKNOWN,
+    }
+    assert sampler.snapshot("never")["stalls"]["available"] is False
+
+
+def test_the_sampler_hands_the_agent_the_configured_event_threshold(
+    sampler, monkeypatch
+):
+    from spark_pulse.config import config
+
+    seen = []
+
+    class Recording(Service):
+        def get_node_stats(self, include=(), stall_event_ms=-1):
+            seen.append(stall_event_ms)
+            return super().get_node_stats(include)
+
+    monkeypatch.setattr(
+        type(config), "memory_stall_event_ms", property(lambda self: 750)
+    )
+    _sample(sampler, Recording([_stalled()]), monkeypatch, at=0.0)
+    assert seen == [750]
+
+
+def test_simulation_answers_the_stall_series_for_a_node_with_the_helper(monkeypatch):
+    from spark_pulse.mock import profiles
+    from spark_pulse.mock.docker import MockDockerClient, MockDockerService
+
+    profiles.use("10.9.9.8", profiles.SPARK_WITH_HELPER)
+    try:
+        service = MockDockerService(MockDockerClient())
+        service.address = "10.9.9.8"
+        stats = service.get_node_stats(["proc_pressure", "stalls"])
+    finally:
+        profiles.reset()
+    assert stats.stalls_window_seconds == 60
+    kinds = {(s.container_id[:12], s.kind) for s in stats.stalls}
+    assert ("5f0c1d2e3a4b", "reclaim") in kinds and ("", "compaction") in kinds
+    reclaim, compaction = host_signals.stall_rates(stats)
+    assert reclaim == pytest.approx(2450.0) and compaction == pytest.approx(3.0)
+    assert host_signals.stalls_unavailable(stats) is None
+
+
+def test_simulation_says_why_a_node_without_the_probe_has_no_stalls():
+    from spark_pulse.mock import profiles
+    from spark_pulse.mock.docker import MockDockerClient, MockDockerService
+
+    # A node with no helper at all, and one whose probe could not attach.
+    bare = MockDockerService(MockDockerClient())
+    bare.address = "10.9.9.7"
+    stats = bare.get_node_stats(["stalls"])
+    assert not stats.stalls and stats.stalls_window_seconds == 0
+    assert any(u.startswith("stalls: ") for u in stats.unavailable)
+    refused = dataclasses.replace(
+        profiles.SPARK_WITH_HELPER,
+        helper_ebpf=("ebpf.oom",),
+        helper_unavailable=(("ebpf.reclaim", "this kernel has no BTF"),),
+    )
+    profiles.use("10.9.9.6", refused)
+    try:
+        service = MockDockerService(MockDockerClient())
+        service.address = "10.9.9.6"
+        stats = service.get_node_stats(["stalls"])
+    finally:
+        profiles.reset()
+    assert "stalls: this kernel has no BTF" in stats.unavailable
+    assert host_signals.stalls_unavailable(stats) == "this kernel has no BTF"
+    # Without the mask the call is as it was: no stalls, no line about them.
+    plain = bare.get_node_stats(["proc_pressure"])
+    assert not any(u.startswith("stalls") for u in plain.unavailable)

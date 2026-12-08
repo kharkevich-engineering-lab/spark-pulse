@@ -66,3 +66,193 @@ impl OomRecord {
 
 // No padding: the sum of the fields is the size.
 const _: () = assert!(RECORD_LEN == 4 + 4 + 8 + 4 + 4 + 8 + DATA_LEN);
+
+// ── Reclaim and compaction stalls (#256) ─────────────────────────────────────
+
+/// `StallKey.kind`, and `StallRecord.kind`.
+pub const STALL_RECLAIM: u32 = 1;
+pub const STALL_COMPACTION: u32 = 2;
+
+/// Histogram buckets: bucket `i` holds stalls of at least `2^i` and under
+/// `2^(i+1)` microseconds (bucket 0 also anything shorter, the last anything
+/// longer). 32 buckets reach past half an hour.
+pub const STALL_BUCKETS: u32 = 32;
+/// The `StallKey.bucket` that holds the cgroup's summed stall time in
+/// nanoseconds rather than a count.
+pub const BUCKET_TOTAL_NS: u32 = 0xFFFF;
+
+/// The key of the per-cgroup histogram map: 16 bytes, no padding. The value is
+/// a `u64` (a count, or nanoseconds for `BUCKET_TOTAL_NS`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StallKey {
+    pub cgroup_id: u64,
+    pub kind: u32,
+    pub bucket: u32,
+}
+
+pub const STALL_KEY_LEN: usize = size_of::<StallKey>();
+const _: () = assert!(STALL_KEY_LEN == 16);
+
+impl StallKey {
+    /// The key as the userspace map reads it: little-endian bytes.
+    pub fn from_bytes(bytes: [u8; STALL_KEY_LEN]) -> StallKey {
+        let cgroup = u64::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]);
+        StallKey {
+            cgroup_id: cgroup,
+            kind: u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]),
+            bucket: u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]),
+        }
+    }
+}
+
+/// The histogram bucket of a stall of `ns` nanoseconds.
+#[inline(always)]
+pub const fn stall_bucket(ns: u64) -> u32 {
+    let us = ns / 1000;
+    if us < 2 {
+        return 0;
+    }
+    let b = 63 - us.leading_zeros();
+    if b >= STALL_BUCKETS {
+        STALL_BUCKETS - 1
+    } else {
+        b
+    }
+}
+
+/// How long a stall lasted, given when its `begin` was seen (if it was) and
+/// when its `end` was. `None` for an `end` with no `begin` (the program
+/// attached mid-stall, or the start was evicted) and for a clock that went
+/// backwards: neither is a stall to count.
+#[inline(always)]
+pub const fn stall_duration(began: Option<u64>, now: u64) -> Option<u64> {
+    match began {
+        Some(b) if now >= b => Some(now - b),
+        _ => None,
+    }
+}
+
+/// A single stall above the threshold: the only per-event record. Little-endian,
+/// no padding.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StallRecord {
+    pub kind: u32,
+    /// The allocation order the stall was for (0 when the kernel did not say).
+    pub order: u32,
+    /// `CLOCK_MONOTONIC` when the stall ended.
+    pub ktime_ns: u64,
+    pub duration_ns: u64,
+    pub tgid: u32,
+    pub tid: u32,
+    pub cgroup_id: u64,
+}
+
+pub const STALL_RECORD_LEN: usize = size_of::<StallRecord>();
+pub const STALL_OFF_KIND: usize = offset_of!(StallRecord, kind);
+pub const STALL_OFF_ORDER: usize = offset_of!(StallRecord, order);
+pub const STALL_OFF_KTIME: usize = offset_of!(StallRecord, ktime_ns);
+pub const STALL_OFF_DURATION: usize = offset_of!(StallRecord, duration_ns);
+pub const STALL_OFF_TGID: usize = offset_of!(StallRecord, tgid);
+pub const STALL_OFF_TID: usize = offset_of!(StallRecord, tid);
+pub const STALL_OFF_CGROUP: usize = offset_of!(StallRecord, cgroup_id);
+
+const _: () = assert!(STALL_RECORD_LEN == 4 + 4 + 8 + 8 + 4 + 4 + 8);
+
+impl StallRecord {
+    pub const fn zeroed() -> StallRecord {
+        StallRecord {
+            kind: 0,
+            order: 0,
+            ktime_ns: 0,
+            duration_ns: 0,
+            tgid: 0,
+            tid: 0,
+            cgroup_id: 0,
+        }
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        // SAFETY: `repr(C)`, no padding (asserted above), plain integers.
+        unsafe { core::slice::from_raw_parts(self as *const Self as *const u8, STALL_RECORD_LEN) }
+    }
+}
+
+/// What a begin probe remembers per thread: when it started and, for
+/// compaction, the order the allocation asked for.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StallStart {
+    pub ts_ns: u64,
+    pub order: u32,
+    pub _pad: u32,
+}
+
+// ── RDMA memory registration failures (#257) ─────────────────────────────────
+
+/// Which registration function failed (`RdmaRecord.symbol`).
+pub const SYM_IB_UMEM_GET: u32 = 1;
+pub const SYM_MLX5_REG_USER_MR: u32 = 2;
+pub const SYM_MLX5_REG_USER_MR_DMABUF: u32 = 3;
+
+/// A registration that returned an error. Only failures are written: a
+/// successful registration costs one map lookup and no record.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RdmaRecord {
+    pub symbol: u32,
+    /// The errno, positive (`ENOMEM` is 12).
+    pub errno: u32,
+    pub ktime_ns: u64,
+    /// The length argument the entry probe saw; 0 when it did not.
+    pub length: u64,
+    pub tgid: u32,
+    pub tid: u32,
+    pub cgroup_id: u64,
+}
+
+pub const RDMA_RECORD_LEN: usize = size_of::<RdmaRecord>();
+pub const RDMA_OFF_SYMBOL: usize = offset_of!(RdmaRecord, symbol);
+pub const RDMA_OFF_ERRNO: usize = offset_of!(RdmaRecord, errno);
+pub const RDMA_OFF_KTIME: usize = offset_of!(RdmaRecord, ktime_ns);
+pub const RDMA_OFF_LENGTH: usize = offset_of!(RdmaRecord, length);
+pub const RDMA_OFF_TGID: usize = offset_of!(RdmaRecord, tgid);
+pub const RDMA_OFF_TID: usize = offset_of!(RdmaRecord, tid);
+pub const RDMA_OFF_CGROUP: usize = offset_of!(RdmaRecord, cgroup_id);
+
+const _: () = assert!(RDMA_RECORD_LEN == 4 + 4 + 8 + 8 + 4 + 4 + 8);
+
+impl RdmaRecord {
+    pub const fn zeroed() -> RdmaRecord {
+        RdmaRecord {
+            symbol: 0,
+            errno: 0,
+            ktime_ns: 0,
+            length: 0,
+            tgid: 0,
+            tid: 0,
+            cgroup_id: 0,
+        }
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        // SAFETY: `repr(C)`, no padding (asserted above), plain integers.
+        unsafe { core::slice::from_raw_parts(self as *const Self as *const u8, RDMA_RECORD_LEN) }
+    }
+}
+
+/// Is `ret` (a kernel function's return value) an `ERR_PTR`: one of the top
+/// 4095 values of the address space (`IS_ERR_VALUE`)? `-ret` is then the errno.
+#[inline(always)]
+pub const fn is_err_ptr(ret: u64) -> bool {
+    ret >= (-4095i64) as u64
+}
+
+/// The errno an `ERR_PTR`, or a negative int return, carries.
+#[inline(always)]
+pub const fn errno_of(ret: u64) -> u32 {
+    (-(ret as i64)) as u32
+}
