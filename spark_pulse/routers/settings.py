@@ -59,6 +59,7 @@ _ALLOWED_SETTING_KEYS = frozenset(
         "engines",
         "docker",
         "mod",
+        "models",
         "memory",
     }
 )
@@ -92,6 +93,10 @@ _ALLOWED_DOCKER_KEYS = frozenset(
 _ALLOWED_MOD_KEYS = frozenset({"network_policy"})
 
 _MOD_NETWORK_POLICIES = ("allow", "warn", "deny")
+
+#: The keys the `models:` block may carry: where a download runs. (#313 adds
+#: `replicate_via` beside it.)
+_ALLOWED_MODELS_KEYS = frozenset({"download_on"})
 
 #: The keys the `memory:` block may carry: three booleans, a wait in seconds,
 #: and `node_tuning`, a list of ids from the doctor's catalogue.
@@ -273,6 +278,32 @@ def _cluster_block() -> dict:
     }
 
 
+def _checked_download_on(value: Any) -> str:
+    """``models.download_on``: ``control``, ``auto`` or a registered ``node:<id>``."""
+    from spark_pulse.tools import download_target
+
+    if value is None:
+        # null clears the field back to its default.
+        return download_target.MODE_CONTROL
+    try:
+        mode, node_id = download_target.parse_mode(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if mode == "node":
+        known = {
+            n.id
+            for n in tools.node_registry.admitted_of(tools.node_registry.list_nodes())
+        }
+        if node_id not in known:
+            raise HTTPException(
+                status_code=400,
+                detail=f"models.download_on names node {node_id!r}, which is not a "
+                "registered node; use control, auto or node:<id> of a node on "
+                "the Nodes page",
+            )
+    return f"node:{node_id}" if mode == "node" else mode
+
+
 def _settings_response() -> dict:
     return {
         "default_port_range_start": config.default_port_range_start,
@@ -291,6 +322,7 @@ def _settings_response() -> dict:
         "engines": config.engines,
         "docker": _docker_block(),
         "mod": {"network_policy": config.mod_network_policy},
+        "models": {"download_on": config.models_download_on},
         "memory": {
             "compact_before_launch": config.memory_compact_before_launch,
             "check_before_launch": config.memory_check_before_launch,
@@ -364,6 +396,11 @@ def update_settings(req: dict):
                 f"{', '.join(_MOD_NETWORK_POLICIES)}",
             )
         incoming["mod"] = block
+    if "models" in incoming:
+        block = _checked_block("models", incoming["models"], _ALLOWED_MODELS_KEYS)
+        if "download_on" in block:
+            block["download_on"] = _checked_download_on(block["download_on"])
+        incoming["models"] = block
     if "memory" in incoming:
         block = _checked_block("memory", incoming["memory"], _ALLOWED_MEMORY_KEYS)
         tuning = block.get("node_tuning")

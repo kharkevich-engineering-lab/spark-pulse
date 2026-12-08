@@ -77,6 +77,16 @@ memory:
   # a node is changed only when an operator applies one from its doctor.
   node_tuning: []
 
+# ── Models ───────────────────────────────────────────────────────────────────
+models:
+  # Where a download runs. "control" (the default): this machine, as it always
+  # did; nothing then asks a node whether it reaches the Hub. "auto":
+  # this machine when it has an agent and room; else the node the run will
+  # start on; else the node with the most free disk that reaches the Hub.
+  # "node:<id>" pins one registered node. A node downloads through its own
+  # agent, and the Hub token goes to that node only.
+  download_on: control
+
 # ── Image registry (control node) ────────────────────────────────────────────
 # Images are seeded into a registry on the control node and pulled from there
 # by every other node. Workers pull anonymously — registry credentials never

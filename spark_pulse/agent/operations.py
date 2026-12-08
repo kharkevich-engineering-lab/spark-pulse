@@ -40,12 +40,22 @@ from spark_pulse.tools.docker import ContainerInfo, ContainerMetadata, ExecResul
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["NodeOperations", "NODE_OPERATIONS", "CANCEL_POLL_INTERVAL"]
+__all__ = [
+    "NodeOperations",
+    "NODE_OPERATIONS",
+    "CANCEL_POLL_INTERVAL",
+    "DOWNLOAD_TIMEOUT",
+]
 
 #: How often a ``cancel`` callback is polled while a pull is in flight. A
 #: teardown wants the pull to stop promptly; the callback is cheap, and the
 #: node stops on the first Cancel it sees.
 CANCEL_POLL_INTERVAL = 0.5
+
+#: How long a model download may run before the control plane stops waiting.
+#: The node reports progress while it works and the result is what ends it; a
+#: hundred gigabytes over a slow link is hours, not minutes.
+DOWNLOAD_TIMEOUT = 12 * 60 * 60.0
 
 #: Every operation the protocol carries, in the order they appear below. The
 #: fifteen ``NodeService`` methods plus ``copy_dir_to_container`` and
@@ -432,6 +442,111 @@ class NodeOperations:
             remove_snapshot=pb.RemoveSnapshot(repo_path=repo_path, revision=revision)
         )
         return await self._call(command, "removal")
+
+    async def download_snapshot(
+        self,
+        repo_path: str,
+        model_id: str,
+        revision: str,
+        files: Sequence[dict[str, Any]],
+        *,
+        ref: str = "main",
+        endpoint: str = "",
+        token: str = "",
+        trees_json: str = "",
+        marker_json: str = "",
+        parallel_files: int = 2,
+        progress: Callable[[dict[str, Any]], None] | None = None,
+        timeout: float | None = None,
+        cancel: Callable[[], bool] | None = None,
+    ) -> pb.SnapshotTransfer:
+        """Download a model snapshot onto the node, from the Hub (#287).
+
+        ``files`` is the control plane's plan, already narrowed by
+        ``allow_patterns``: ``{path, size, sha256, git_sha1}`` each. The node
+        fetches exactly those, refuses a file whose hash is not the manifest's
+        and writes the layout the verifier reads. ``token`` goes to this node
+        only and is never logged; ``repo_path`` may be ``~/...`` and the answer
+        says where the bytes are. ``cancel`` is polled here and a ``Cancel``
+        sent to the node when it fires, and then the result is awaited: the
+        node answers a cancelled download with ``DownloadCancelled``.
+        """
+        if cancel is not None and cancel():
+            raise NodeOperationError(
+                self.node_id, "DownloadCancelled", "the download was cancelled"
+            )
+        message = pb.DownloadSnapshot(
+            repo_path=repo_path,
+            model_id=model_id,
+            revision=revision,
+            ref=ref,
+            endpoint=endpoint,
+            token=token,
+            trees_json=trees_json,
+            marker_json=marker_json,
+            parallel_files=parallel_files,
+            want_progress=progress is not None,
+            files=[
+                pb.SnapshotEntry(
+                    path=str(entry["path"]),
+                    size_bytes=int(entry.get("size") or 0),
+                    sha256=str(entry.get("sha256") or ""),
+                    git_sha1=str(entry.get("git_sha1") or ""),
+                )
+                for entry in files
+            ],
+        )
+        command = self.hub.new_command(download_snapshot=message)
+        call = asyncio.ensure_future(
+            self._call(
+                command,
+                "snapshot_transfer",
+                timeout=timeout if timeout is not None else DOWNLOAD_TIMEOUT,
+                progress=progress,
+            )
+        )
+        watcher = (
+            None
+            if cancel is None
+            else asyncio.ensure_future(
+                self._watch_for_cancel(command.command_id, cancel, 1.0)
+            )
+        )
+        try:
+            return await call
+        finally:
+            if watcher is not None:
+                watcher.cancel()
+
+    async def serve_snapshot(
+        self,
+        repo_path: str,
+        revision: str,
+        bind_addresses: Sequence[str],
+        ticket_verifier: bytes,
+        ttl_seconds: int,
+    ) -> pb.SnapshotServed:
+        """Open one listener on the node to serve a snapshot to one peer (#294).
+
+        The first inbound surface an agent opens for a peer, so the node
+        refuses an empty or unspecified address list and a ttl over 900.
+        ``ticket_verifier`` is the key the control plane minted for this serve.
+        """
+        command = self.hub.new_command(
+            serve_snapshot=pb.ServeSnapshot(
+                repo_path=repo_path,
+                revision=revision,
+                bind_addresses=list(bind_addresses),
+                ticket_verifier=bytes(ticket_verifier),
+                ttl_seconds=int(ttl_seconds),
+            )
+        )
+        return await self._call(command, "snapshot_served")
+
+    async def stop_serve(self, serve_id: str) -> bool:
+        """Close a serve. False when it had already expired or finished."""
+        command = self.hub.new_command(stop_serve=pb.StopServe(serve_id=serve_id))
+        return (await self._call(command, "boolean")).value
 
     # ── Caches ───────────────────────────────────────────────────────────
 

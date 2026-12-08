@@ -276,14 +276,9 @@ class TestTheDownloadFinishing:
         assert settled["status"] == "failed"
         assert "no disk" in settled["error"]
 
-    def test_the_model_arriving_by_another_route_still_deploys(self):
-        """What the entry waits for is the model, not one particular job.
-
-        An operator who cancels the offered download and fetches the model
-        from the Models page instead has done the thing that was being waited
-        for; refusing to notice would strand the deployment behind a job that
-        no longer exists.
-        """
+    def test_a_download_by_another_route_does_not_deploy_from_the_hook(self):
+        """An entry acts on its own jobs only; startup reconcile still notices a
+        model that arrived any other way."""
         present = tools.models.list_models()[0]["id"]
         entry = scheduled_deploys.schedule(
             model=present,
@@ -294,8 +289,10 @@ class TestTheDownloadFinishing:
         scheduled_deploys.on_download_finished(
             {"id": "some-other-job", "model": present, "status": "completed"}
         )
+        assert scheduled_deploys.get(entry["id"])["status"] == "waiting"
 
-        assert scheduled_deploys.get(entry["id"])["status"] == "done"
+        scheduled_deploys.reconcile()
+        assert _settles(entry["id"]) == "done"
 
     def test_another_jobs_failure_does_not_settle_this_one(self):
         """A failure says nothing about the download this is actually behind."""

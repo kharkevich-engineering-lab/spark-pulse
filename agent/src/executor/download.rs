@@ -1,0 +1,1362 @@
+//! Downloading a model snapshot onto this node, from the Hub (#287).
+//!
+//! **The control plane is the plan.** It holds the manifest, narrows it by
+//! `allow_patterns` and sends the files it wants; this module fetches exactly
+//! those, one `resolve/` GET each, and decides nothing about what a snapshot
+//! *means*. What it does guarantee is the part only the node can: a file lands
+//! only if the bytes it streamed hash to the manifest's.
+//!
+//! * **Resumable.** A file in flight is `blobs/<name>.incomplete`, renamed on
+//!   success. A killed download leaves it, and the next one primes its hash
+//!   from those bytes and asks for the rest with `Range`. A server that
+//!   answers 200 to a ranged request starts the file over.
+//! * **Refuses a wrong hash.** sha256 (the Hub's LFS/Xet digest) or the VCS
+//!   blob sha1 (small files), computed while streaming. A mismatch deletes the
+//!   `.incomplete` and fails the file; nothing is renamed and no link is made.
+//! * **Cancellable.** The flag is read before each file and between chunks. A
+//!   cancel leaves `.incomplete` where it is: it is what the next job resumes.
+//! * **Confined.** A manifest path with `..`, an absolute path or an empty
+//!   component is refused, a blob name is hex only, and the link a snapshot
+//!   entry gets is always `../…/blobs/<name>` inside the repository directory
+//!   (#296): this module never writes a symlink that resolves outside it.
+//! * **The token is for the request line and nothing else.** It is sent as a
+//!   bearer header to the Hub (reqwest drops it when a redirect leaves the
+//!   host), is never put in a log line, a progress frame or an error, and any
+//!   message that would carry it is scrubbed first.
+//!
+//! After the files, and only then, the layout the control plane's verifier
+//! expects is completed from bytes the control plane provides: `refs/<ref>`,
+//! `trees/<revision>.json` and the completion marker, so `marker_patterns`
+//! keeps its meaning.
+
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use crate::proto::{DownloadSnapshot, SnapshotEntry, SnapshotProgress, SnapshotTransfer};
+
+use super::{cache, OpError};
+
+/// The Hub, when the request names no endpoint.
+pub const DEFAULT_ENDPOINT: &str = "https://huggingface.co";
+
+/// Most files in flight at once, whatever the request asks for.
+const MAX_PARALLEL: usize = 8;
+
+/// How long a connection may take to open.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a body may stay silent before the file fails (and can be resumed).
+const CHUNK_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How long the Hub may take to answer a request for a file.
+const SEND_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Progress is offered at most this often per download.
+const PROGRESS_EVERY: Duration = Duration::from_millis(500);
+
+/// Where progress goes. `None` is a caller that did not ask for it.
+pub type ProgressFn = Arc<dyn Fn(SnapshotProgress) + Send + Sync>;
+
+/// Run one `DownloadSnapshot`.
+pub async fn run(
+    request: DownloadSnapshot,
+    cancel: Arc<AtomicBool>,
+    progress: Option<ProgressFn>,
+) -> Result<SnapshotTransfer, OpError> {
+    let token = request.token.clone();
+    let result = run_inner(request, cancel, progress).await;
+    // Whatever failed, the message is scrubbed on the way out: a library error
+    // that echoed a header would otherwise carry the token to the control plane.
+    result.map_err(|error| OpError {
+        kind: error.kind,
+        message: scrub(&error.message, &token),
+    })
+}
+
+async fn run_inner(
+    request: DownloadSnapshot,
+    cancel: Arc<AtomicBool>,
+    progress: Option<ProgressFn>,
+) -> Result<SnapshotTransfer, OpError> {
+    let plan = Plan::from_request(&request)?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err(cancelled());
+    }
+
+    for sub in ["blobs", "snapshots", "refs", "trees"] {
+        make_dir(&plan.repo.join(sub))?;
+    }
+    make_dir(&plan.snapshot)?;
+
+    let client = super::outbound::download_client(CONNECT_TIMEOUT)
+        .ok_or_else(|| OpError::new("RuntimeError", "could not build an HTTP client"))?;
+
+    let shared = Arc::new(Shared {
+        client,
+        token: request.token.clone(),
+        cancel,
+        // Unique bytes: a blob two paths share is fetched, and counted, once.
+        total_bytes: plan.groups.iter().map(|g| plan.entries[g[0]].size).sum(),
+        total_files: plan.entries.len() as u32,
+        bytes_done: AtomicU64::new(0),
+        files_done: AtomicUsize::new(0),
+        last_report: std::sync::Mutex::new(Instant::now() - PROGRESS_EVERY),
+        progress,
+    });
+
+    let parallel = (request.parallel_files as usize).clamp(1, MAX_PARALLEL);
+    let plan = Arc::new(plan);
+    let mut queue = (0..plan.groups.len()).collect::<Vec<_>>().into_iter();
+    let mut running = tokio::task::JoinSet::new();
+    let mut failed: Option<(String, OpError)> = None;
+    loop {
+        while running.len() < parallel {
+            let Some(index) = queue.next() else { break };
+            let (shared, plan) = (Arc::clone(&shared), Arc::clone(&plan));
+            running.spawn(async move { fetch_file(&shared, &plan, &plan.groups[index]).await });
+        }
+        let Some(joined) = running.join_next().await else {
+            break;
+        };
+        match joined {
+            Ok(Ok(())) => {}
+            Ok(Err(failure)) => {
+                // The first failure ends the job; files already in flight are
+                // dropped and leave their `.incomplete` behind.
+                failed = Some(failure);
+                break;
+            }
+            Err(error) => {
+                failed = Some((
+                    String::new(),
+                    OpError::new("RuntimeError", format!("a download task failed: {error}")),
+                ));
+                break;
+            }
+        }
+    }
+    running.shutdown().await;
+    if let Some((path, error)) = failed {
+        let message = if path.is_empty() {
+            error.message
+        } else {
+            format!("{path}: {}", error.message)
+        };
+        return Err(OpError {
+            kind: error.kind,
+            message,
+        });
+    }
+    if shared.cancel.load(Ordering::SeqCst) {
+        return Err(cancelled());
+    }
+
+    // The layout the verifier reads, completed from what the control plane
+    // sent, and only now: a ref or a marker for a snapshot that is not there
+    // would be a claim nothing backs.
+    finish_layout(&plan, &request)?;
+    shared.report(true, "");
+
+    Ok(SnapshotTransfer {
+        files_done: shared.files_done.load(Ordering::SeqCst) as u32,
+        bytes_done: shared.bytes_done.load(Ordering::SeqCst),
+        repo_path: plan.repo.to_string_lossy().to_string(),
+        snapshot_path: plan.snapshot.to_string_lossy().to_string(),
+        failed_paths: Vec::new(),
+    })
+}
+
+fn cancelled() -> OpError {
+    OpError::new("DownloadCancelled", "the download was cancelled")
+}
+
+/// Replace every occurrence of the token in a message.
+pub fn scrub(message: &str, token: &str) -> String {
+    let token = token.trim();
+    if token.len() < 4 {
+        return message.to_string();
+    }
+    message.replace(token, "[REDACTED]")
+}
+
+// ── The plan ─────────────────────────────────────────────────────────────────
+
+/// What a request means once its paths are expanded and checked.
+struct Plan {
+    repo: PathBuf,
+    snapshot: PathBuf,
+    model_id: String,
+    revision: String,
+    endpoint: String,
+    entries: Vec<Entry>,
+    /// Entry indices that share one blob, the first being the one fetched: a
+    /// blob is downloaded once and every path that names it is linked.
+    groups: Vec<Vec<usize>>,
+}
+
+struct Entry {
+    path: String,
+    size: u64,
+    /// The blob's file name: the sha256, else the VCS sha1.
+    blob: String,
+    /// How the bytes are checked, and what they must come to.
+    check: Check,
+}
+
+#[derive(Clone, Debug)]
+enum Check {
+    Sha256(String),
+    GitSha1(String),
+}
+
+impl Plan {
+    fn from_request(request: &DownloadSnapshot) -> Result<Self, OpError> {
+        let model_id = request.model_id.trim().to_string();
+        if model_id.is_empty() || model_id.split('/').any(|part| !safe_component(part)) {
+            return Err(value_error("model_id is required and must be org/name"));
+        }
+        let revision = request.revision.trim().to_string();
+        if !safe_component(&revision) {
+            return Err(value_error(
+                "revision must name a commit (letters, digits, '-', '_', '.')",
+            ));
+        }
+        if request.files.is_empty() {
+            return Err(value_error("there are no files to download"));
+        }
+        let repo = cache::expand(&request.repo_path, cache::home_dir().as_deref())
+            .map_err(|message| value_error(&message))?;
+        if !repo.is_absolute() {
+            return Err(value_error("repo_path must be absolute or start with ~/"));
+        }
+        let mut entries = Vec::with_capacity(request.files.len());
+        for file in &request.files {
+            entries.push(Entry::from_proto(file)?);
+        }
+        let endpoint = match request.endpoint.trim() {
+            "" => DEFAULT_ENDPOINT.to_string(),
+            other => other.trim_end_matches('/').to_string(),
+        };
+        let snapshot = repo.join("snapshots").join(&revision);
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        let mut by_blob: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for (index, entry) in entries.iter().enumerate() {
+            match by_blob.get(&entry.blob) {
+                Some(&group) => {
+                    let first = &entries[groups[group][0]];
+                    if first.size != entry.size {
+                        return Err(value_error(&format!(
+                            "{} and {} name one blob with two sizes",
+                            first.path, entry.path
+                        )));
+                    }
+                    groups[group].push(index);
+                }
+                None => {
+                    by_blob.insert(entry.blob.clone(), groups.len());
+                    groups.push(vec![index]);
+                }
+            }
+        }
+        Ok(Self {
+            repo,
+            snapshot,
+            model_id,
+            revision,
+            endpoint,
+            entries,
+            groups,
+        })
+    }
+
+    fn url(&self, entry: &Entry) -> String {
+        let mut url = format!("{}/", self.endpoint);
+        let segments = self
+            .model_id
+            .split('/')
+            .chain(["resolve", self.revision.as_str()])
+            .chain(entry.path.split('/'))
+            .map(encode_segment)
+            .collect::<Vec<_>>();
+        url.push_str(&segments.join("/"));
+        url
+    }
+
+    fn blob(&self, entry: &Entry) -> PathBuf {
+        self.repo.join("blobs").join(&entry.blob)
+    }
+
+    fn incomplete(&self, entry: &Entry) -> PathBuf {
+        self.repo
+            .join("blobs")
+            .join(format!("{}.incomplete", entry.blob))
+    }
+}
+
+impl Entry {
+    fn from_proto(file: &SnapshotEntry) -> Result<Self, OpError> {
+        let path = file.path.trim().to_string();
+        if path.is_empty() || path.split('/').any(|part| !safe_component(part)) {
+            return Err(value_error(&format!(
+                "{path:?} is not a path inside the repository"
+            )));
+        }
+        let sha256 = file.sha256.trim().to_lowercase();
+        let git = file.git_sha1.trim().to_lowercase();
+        let (blob, check) = if !sha256.is_empty() {
+            (sha256.clone(), Check::Sha256(sha256))
+        } else if !git.is_empty() {
+            (git.clone(), Check::GitSha1(git))
+        } else {
+            return Err(value_error(&format!(
+                "{path} carries no hash, so nothing could vouch for its bytes"
+            )));
+        };
+        if blob.len() > 64 || !blob.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(value_error(&format!(
+                "the hash of {path} is not a hex digest"
+            )));
+        }
+        Ok(Self {
+            path,
+            size: file.size_bytes,
+            blob,
+            check,
+        })
+    }
+}
+
+/// One path component that stays where it is put: not empty, not `.` or `..`,
+/// no separator, no NUL.
+fn safe_component(part: &str) -> bool {
+    !part.is_empty() && part != "." && part != ".." && !part.contains(['/', '\\', '\0'])
+}
+
+fn value_error(message: &str) -> OpError {
+    OpError::new("ValueError", message)
+}
+
+/// Percent-encode one URL path segment (everything but RFC 3986 unreserved).
+fn encode_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+// ── One file ─────────────────────────────────────────────────────────────────
+
+struct Shared {
+    client: reqwest::Client,
+    token: String,
+    cancel: Arc<AtomicBool>,
+    total_bytes: u64,
+    total_files: u32,
+    bytes_done: AtomicU64,
+    files_done: AtomicUsize,
+    last_report: std::sync::Mutex<Instant>,
+    progress: Option<ProgressFn>,
+}
+
+impl Shared {
+    fn report(&self, force: bool, current: &str) {
+        let Some(sink) = &self.progress else {
+            return;
+        };
+        {
+            let mut last = self.last_report.lock().unwrap_or_else(|e| e.into_inner());
+            if !force && last.elapsed() < PROGRESS_EVERY {
+                return;
+            }
+            *last = Instant::now();
+        }
+        sink(SnapshotProgress {
+            current_file: current.to_string(),
+            files_done: self.files_done.load(Ordering::SeqCst) as u32,
+            files_total: self.total_files,
+            // Never more than the plan's own size: a resume counts what was
+            // already there, and a server that said more is an error elsewhere.
+            bytes_done: self
+                .bytes_done
+                .load(Ordering::SeqCst)
+                .min(self.total_bytes.max(1)),
+            bytes_total: self.total_bytes,
+        });
+    }
+}
+
+type FileResult = Result<(), (String, OpError)>;
+
+async fn fetch_file(shared: &Shared, plan: &Plan, group: &[usize]) -> FileResult {
+    let entry = &plan.entries[group[0]];
+    fetch(shared, plan, group)
+        .await
+        .map_err(|error| (entry.path.clone(), error))
+}
+
+/// Link every path of a group to its blob, counting each as a file done.
+fn link_group(shared: &Shared, plan: &Plan, group: &[usize]) -> Result<(), OpError> {
+    for &index in group {
+        link(plan, &plan.entries[index])?;
+        shared.files_done.fetch_add(1, Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+async fn fetch(shared: &Shared, plan: &Plan, group: &[usize]) -> Result<(), OpError> {
+    let entry = &plan.entries[group[0]];
+    if shared.cancel.load(Ordering::SeqCst) {
+        return Err(cancelled());
+    }
+    let blob = plan.blob(entry);
+    match tokio::fs::metadata(&blob).await {
+        // A blob under its hash's name that is the right size already passed
+        // this check when it landed.
+        Ok(meta) if meta.is_file() && meta.len() == entry.size => {
+            shared.bytes_done.fetch_add(entry.size, Ordering::SeqCst);
+            link_group(shared, plan, group)?;
+            shared.report(true, &entry.path);
+            return Ok(());
+        }
+        Ok(_) => {
+            let _ = tokio::fs::remove_file(&blob).await;
+        }
+        Err(_) => {}
+    }
+
+    let incomplete = plan.incomplete(entry);
+    let mut hasher = Hasher::new(&entry.check, entry.size);
+    let mut have = resume_point(&incomplete, entry.size, &mut hasher).await?;
+
+    if have < entry.size || entry.size == 0 {
+        have = download_into(shared, plan, entry, &incomplete, &mut hasher, have).await?;
+    } else {
+        // The leftover is the whole file: what it holds counts as done.
+        shared.bytes_done.fetch_add(have, Ordering::SeqCst);
+    }
+    if have != entry.size {
+        return Err(OpError::new(
+            "RuntimeError",
+            format!("got {have} bytes, the manifest says {}", entry.size),
+        ));
+    }
+
+    let got = std::mem::replace(&mut hasher, Hasher::new(&entry.check, entry.size)).finish();
+    if got != entry.expected() {
+        // Not renamed, not linked, and not kept: these bytes are not the
+        // manifest's, so resuming them would only resume the wrong file.
+        let _ = tokio::fs::remove_file(&incomplete).await;
+        return Err(OpError::new(
+            "HashMismatch",
+            format!(
+                "the bytes hash to {got}, the manifest says {}; the file was refused",
+                entry.expected()
+            ),
+        ));
+    }
+    tokio::fs::rename(&incomplete, &blob)
+        .await
+        .map_err(|e| io_error(&blob, &plan.repo, &e))?;
+    link_group(shared, plan, group)?;
+    shared.report(true, &entry.path);
+    Ok(())
+}
+
+impl Entry {
+    fn expected(&self) -> &str {
+        match &self.check {
+            Check::Sha256(hex) | Check::GitSha1(hex) => hex,
+        }
+    }
+}
+
+/// How much of `incomplete` is usable, with `hasher` primed from it.
+///
+/// A leftover longer than the file is not a prefix of it: it is removed.
+async fn resume_point(incomplete: &Path, size: u64, hasher: &mut Hasher) -> Result<u64, OpError> {
+    let Ok(meta) = tokio::fs::metadata(incomplete).await else {
+        return Ok(0);
+    };
+    if !meta.is_file() || meta.len() > size {
+        let _ = tokio::fs::remove_file(incomplete).await;
+        return Ok(0);
+    }
+    let mut file = tokio::fs::File::open(incomplete)
+        .await
+        .map_err(|e| io_error(incomplete, incomplete, &e))?;
+    let mut buffer = vec![0_u8; 1 << 20];
+    let mut read = 0_u64;
+    loop {
+        let n = file
+            .read(&mut buffer)
+            .await
+            .map_err(|e| io_error(incomplete, incomplete, &e))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+        read += n as u64;
+    }
+    Ok(read)
+}
+
+/// Fetch the rest of one file into `incomplete`, from `have` bytes in.
+async fn download_into(
+    shared: &Shared,
+    plan: &Plan,
+    entry: &Entry,
+    incomplete: &Path,
+    hasher: &mut Hasher,
+    have: u64,
+) -> Result<u64, OpError> {
+    let mut request = shared.client.get(plan.url(entry));
+    if !shared.token.is_empty() {
+        request = request.bearer_auth(&shared.token);
+    }
+    if have > 0 {
+        request = request.header("Range", format!("bytes={have}-"));
+    }
+    let mut response = send_cancellable(&shared.cancel, request)
+        .await?
+        .map_err(|error| {
+            OpError::new(
+                "RuntimeError",
+                format!("requesting the file: {}", describe(&error)),
+            )
+        })?;
+    let status = response.status();
+    let mut have = have;
+    match status.as_u16() {
+        206 => {}
+        200 => {
+            if have > 0 {
+                // The server ignored the range: start the file over.
+                *hasher = Hasher::new(&entry.check, entry.size);
+                have = 0;
+                let _ = tokio::fs::remove_file(incomplete).await;
+            }
+        }
+        401 | 403 => {
+            return Err(OpError::new(
+                "RuntimeError",
+                format!(
+                    "the Hub refused the request (HTTP {}): the repository is gated or \
+                     the token is missing or has no access",
+                    status.as_u16()
+                ),
+            ))
+        }
+        404 => {
+            return Err(OpError::new(
+                "RuntimeError",
+                "the Hub has no such file at this revision (HTTP 404)",
+            ))
+        }
+        other => {
+            return Err(OpError::new(
+                "RuntimeError",
+                format!("the Hub answered HTTP {other}"),
+            ))
+        }
+    }
+
+    let mut file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(incomplete)
+        .await
+        .map_err(|e| io_error(incomplete, &plan.repo, &e))?;
+    shared.bytes_done.fetch_add(have, Ordering::SeqCst);
+
+    loop {
+        if shared.cancel.load(Ordering::SeqCst) {
+            let _ = file.flush().await;
+            return Err(cancelled());
+        }
+        let next = tokio::time::timeout(CHUNK_TIMEOUT, response.chunk())
+            .await
+            .map_err(|_| OpError::new("RuntimeError", "the Hub stopped sending (timed out)"))?
+            .map_err(|error| {
+                OpError::new(
+                    "RuntimeError",
+                    format!("reading the file: {}", describe(&error)),
+                )
+            })?;
+        let Some(chunk) = next else { break };
+        if have + chunk.len() as u64 > entry.size {
+            return Err(OpError::new(
+                "RuntimeError",
+                format!(
+                    "the Hub sent more than the {} bytes the manifest lists",
+                    entry.size
+                ),
+            ));
+        }
+        hasher.update(&chunk);
+        file.write_all(&chunk)
+            .await
+            .map_err(|e| io_error(incomplete, &plan.repo, &e))?;
+        have += chunk.len() as u64;
+        shared
+            .bytes_done
+            .fetch_add(chunk.len() as u64, Ordering::SeqCst);
+        shared.report(false, &entry.path);
+    }
+    file.flush()
+        .await
+        .map_err(|e| io_error(incomplete, &plan.repo, &e))?;
+    file.sync_all()
+        .await
+        .map_err(|e| io_error(incomplete, &plan.repo, &e))?;
+    Ok(have)
+}
+
+/// Send a request, giving up after [`SEND_TIMEOUT`] and the moment the job is
+/// cancelled: a Hub that accepts the connection and says nothing must not hold
+/// a cancel hostage until the connect and read timeouts run out.
+async fn send_cancellable(
+    cancel: &AtomicBool,
+    request: reqwest::RequestBuilder,
+) -> Result<Result<reqwest::Response, reqwest::Error>, OpError> {
+    let send = request.send();
+    tokio::pin!(send);
+    let deadline = tokio::time::sleep(SEND_TIMEOUT);
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            result = &mut send => return Ok(result),
+            _ = &mut deadline => {
+                return Err(OpError::new(
+                    "RuntimeError",
+                    "the Hub did not answer in time (timed out)",
+                ))
+            }
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(cancelled());
+                }
+            }
+        }
+    }
+}
+
+/// A reqwest error without the chain's URL query or any header.
+fn describe(error: &reqwest::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = std::error::Error::source(error);
+    while let Some(inner) = source {
+        message.push_str(": ");
+        message.push_str(&inner.to_string());
+        source = inner.source();
+    }
+    message
+}
+
+/// A filesystem failure, with the remedy when the cache is not ours.
+///
+/// A hub cache an engine container wrote as root is what `EACCES` means here,
+/// and "permission denied" alone sends an operator looking for a bug.
+fn io_error(path: &Path, repo: &Path, error: &std::io::Error) -> OpError {
+    let message = format!("{}: {error}", path.display());
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        let hub = repo.parent().unwrap_or(repo);
+        return OpError::new(
+            "PermissionError",
+            format!(
+                "{message} — the Hugging Face cache at {} is not writable by the user \
+                 running the agent, which is what an engine container that ran as root \
+                 leaves behind; run: sudo chown -R $USER '{}'",
+                hub.display(),
+                hub.display()
+            ),
+        );
+    }
+    OpError::new("OSError", message)
+}
+
+fn make_dir(path: &Path) -> Result<(), OpError> {
+    std::fs::create_dir_all(path).map_err(|e| io_error(path, path, &e))
+}
+
+// ── The snapshot's links and the layout around them ──────────────────────────
+
+/// `snapshots/<revision>/<path>` -> `../…/blobs/<name>`, relative, inside the repo.
+fn link(plan: &Plan, entry: &Entry) -> Result<(), OpError> {
+    let at = plan.snapshot.join(&entry.path);
+    let depth = entry.path.split('/').count();
+    let target = format!("{}blobs/{}", "../".repeat(depth + 1), entry.blob);
+    if let Some(parent) = at.parent() {
+        make_dir(parent)?;
+    }
+    match std::fs::symlink_metadata(&at) {
+        Ok(meta) if meta.is_dir() => {
+            return Err(OpError::new(
+                "OSError",
+                format!("{} is a directory, not a file", at.display()),
+            ))
+        }
+        Ok(_) => {
+            std::fs::remove_file(&at).map_err(|e| io_error(&at, &plan.repo, &e))?;
+        }
+        Err(_) => {}
+    }
+    std::os::unix::fs::symlink(&target, &at).map_err(|e| io_error(&at, &plan.repo, &e))?;
+    // Belt and braces for #296: the link just made must resolve to a blob of
+    // this repository, whatever the manifest said.
+    debug_assert!(resolves_inside(&at, &plan.repo.join("blobs")));
+    Ok(())
+}
+
+/// Whether `link` resolves to somewhere under `root`: by the filesystem when
+/// the blob is there, and by the path it names when it is not yet.
+pub fn resolves_inside(link: &Path, root: &Path) -> bool {
+    if let (Ok(resolved), Ok(root)) = (std::fs::canonicalize(link), std::fs::canonicalize(root)) {
+        return resolved.starts_with(root);
+    }
+    let Ok(target) = std::fs::read_link(link) else {
+        return false;
+    };
+    if target.is_absolute() {
+        return false;
+    }
+    let mut at = link.parent().map(Path::to_path_buf).unwrap_or_default();
+    for component in target.components() {
+        match component {
+            Component::ParentDir => {
+                at.pop();
+            }
+            Component::Normal(part) => at.push(part),
+            Component::CurDir => {}
+            _ => return false,
+        }
+    }
+    at.starts_with(root)
+}
+
+fn finish_layout(plan: &Plan, request: &DownloadSnapshot) -> Result<(), OpError> {
+    let reference = request.r#ref.trim();
+    if !reference.is_empty() {
+        if reference.split('/').any(|part| !safe_component(part)) {
+            return Err(value_error("ref is not a name inside refs/"));
+        }
+        write_atomic(
+            &plan.repo.join("refs").join(reference),
+            &plan.revision,
+            &plan.repo,
+        )?;
+    }
+    if !request.trees_json.trim().is_empty() {
+        write_atomic(
+            &plan
+                .repo
+                .join("trees")
+                .join(format!("{}.json", plan.revision)),
+            &request.trees_json,
+            &plan.repo,
+        )?;
+    }
+    let marker = plan.repo.join(".spark-pulse").join("replica.json");
+    if !request.marker_json.trim().is_empty() {
+        write_atomic(&marker, &request.marker_json, &plan.repo)?;
+    } else {
+        // A full download has no filter. A marker an earlier filtered one left
+        // would keep telling the verifier to expect only a subset, so it goes.
+        match std::fs::remove_file(&marker) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error(&marker, &plan.repo, &error)),
+        }
+    }
+    Ok(())
+}
+
+/// Write beside the target and rename over it: a reader sees the old file or
+/// the new one, never half of either.
+fn write_atomic(path: &Path, content: &str, repo: &Path) -> Result<(), OpError> {
+    let parent = path.parent().unwrap_or(repo);
+    make_dir(parent)?;
+    let tmp = parent.join(format!(
+        ".{}.tmp",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("write")
+    ));
+    std::fs::write(&tmp, content).map_err(|e| io_error(&tmp, repo, &e))?;
+    std::fs::rename(&tmp, path).map_err(|e| io_error(path, repo, &e))
+}
+
+// ── Hashing ──────────────────────────────────────────────────────────────────
+
+enum Hasher {
+    Sha256(Sha256),
+    Git(Sha1),
+}
+
+impl Hasher {
+    /// `size` matters for the VCS blob hash, which is over `blob <size>\0` + bytes.
+    fn new(check: &Check, size: u64) -> Self {
+        match check {
+            Check::Sha256(_) => Self::Sha256(Sha256::new()),
+            Check::GitSha1(_) => {
+                let mut sha1 = Sha1::new();
+                sha1.update(format!("blob {size}\0").as_bytes());
+                Self::Git(sha1)
+            }
+        }
+    }
+
+    fn update(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Sha256(h) => h.update(bytes),
+            Self::Git(h) => h.update(bytes),
+        }
+    }
+
+    fn finish(self) -> String {
+        match self {
+            Self::Sha256(h) => format!("{:x}", h.finalize()),
+            Self::Git(h) => format!("{:x}", h.finalize()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    use http_body_util::Full;
+    use hyper::body::Bytes;
+    use hyper::service::service_fn;
+    use hyper_util::rt::TokioIo;
+
+    /// What a request to the test Hub looked like.
+    #[derive(Clone, Debug, Default)]
+    struct Seen {
+        path: String,
+        range: Option<String>,
+        authorization: Option<String>,
+    }
+
+    struct Hub {
+        base: String,
+        seen: Arc<Mutex<Vec<Seen>>>,
+    }
+
+    /// A Hub that serves `files` (path -> bytes) under `/org/name/resolve/<rev>/`,
+    /// honouring `Range`, optionally flipping one byte of what it sends.
+    async fn hub(files: HashMap<String, Vec<u8>>, corrupt: bool, honour_range: bool) -> Hub {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        let files = Arc::new(files);
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let files = Arc::clone(&files);
+                let log = Arc::clone(&log);
+                tokio::spawn(async move {
+                    let service = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+                        let files = Arc::clone(&files);
+                        let log = Arc::clone(&log);
+                        async move {
+                            let path = req.uri().path().to_string();
+                            let range = req
+                                .headers()
+                                .get("range")
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_string);
+                            log.lock().unwrap().push(Seen {
+                                path: path.clone(),
+                                range: range.clone(),
+                                authorization: req
+                                    .headers()
+                                    .get("authorization")
+                                    .and_then(|v| v.to_str().ok())
+                                    .map(str::to_string),
+                            });
+                            let name = path
+                                .split("/resolve/")
+                                .nth(1)
+                                .and_then(|r| r.split_once('/'));
+                            let Some(body) = name.and_then(|(_, file)| files.get(file)) else {
+                                return Ok::<_, std::convert::Infallible>(
+                                    hyper::Response::builder()
+                                        .status(404)
+                                        .body(Full::new(Bytes::new()))
+                                        .unwrap(),
+                                );
+                            };
+                            let mut body = body.clone();
+                            let mut status = 200;
+                            if let (Some(range), true) = (range, honour_range) {
+                                if let Some(start) = range
+                                    .strip_prefix("bytes=")
+                                    .and_then(|r| r.strip_suffix('-'))
+                                    .and_then(|n| n.parse::<usize>().ok())
+                                {
+                                    body = body[start.min(body.len())..].to_vec();
+                                    status = 206;
+                                }
+                            }
+                            if corrupt && !body.is_empty() {
+                                body[0] ^= 0xff;
+                            }
+                            Ok(hyper::Response::builder()
+                                .status(status)
+                                .body(Full::new(Bytes::from(body)))
+                                .unwrap())
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+        Hub { base, seen }
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    fn git_hex(bytes: &[u8]) -> String {
+        let mut h = Sha1::new();
+        h.update(format!("blob {}\0", bytes.len()).as_bytes());
+        h.update(bytes);
+        format!("{:x}", h.finalize())
+    }
+
+    fn big() -> Vec<u8> {
+        (0..300_000_u32).map(|i| (i % 251) as u8).collect()
+    }
+
+    const REV: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn request(hub: &Hub, repo: &Path, files: &[(&str, &[u8], bool)]) -> DownloadSnapshot {
+        DownloadSnapshot {
+            repo_path: repo.to_string_lossy().to_string(),
+            model_id: "org/name".into(),
+            revision: REV.into(),
+            r#ref: "main".into(),
+            endpoint: hub.base.clone(),
+            token: String::new(),
+            files: files
+                .iter()
+                .map(|(path, bytes, lfs)| SnapshotEntry {
+                    path: path.to_string(),
+                    size_bytes: bytes.len() as u64,
+                    sha256: if *lfs {
+                        sha256_hex(bytes)
+                    } else {
+                        String::new()
+                    },
+                    git_sha1: if *lfs { String::new() } else { git_hex(bytes) },
+                })
+                .collect(),
+            trees_json: "{\"format_version\":1,\"files\":{}}".into(),
+            marker_json: "{\"allow_patterns\":[\"*.json\"]}".into(),
+            parallel_files: 2,
+            want_progress: false,
+        }
+    }
+
+    fn files(entries: &[(&str, &[u8])]) -> HashMap<String, Vec<u8>> {
+        entries
+            .iter()
+            .map(|(p, b)| (p.to_string(), b.to_vec()))
+            .collect()
+    }
+
+    fn not_cancelled() -> Arc<AtomicBool> {
+        Arc::new(AtomicBool::new(false))
+    }
+
+    #[tokio::test]
+    async fn a_download_lands_the_layout_the_verifier_reads() {
+        let weights = big();
+        let config = b"{\"a\":1}".to_vec();
+        let hub = hub(
+            files(&[
+                ("model.safetensors", &weights),
+                ("sub/config.json", &config),
+            ]),
+            false,
+            true,
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("hub/models--org--name");
+        let req = request(
+            &hub,
+            &repo,
+            &[
+                ("model.safetensors", &weights, true),
+                ("sub/config.json", &config, false),
+            ],
+        );
+        let done = run(req, not_cancelled(), None).await.unwrap();
+        assert_eq!(done.files_done, 2);
+        assert_eq!(done.bytes_done, (weights.len() + config.len()) as u64);
+
+        let snapshot = repo.join("snapshots").join(REV);
+        assert_eq!(
+            std::fs::read(snapshot.join("model.safetensors")).unwrap(),
+            weights
+        );
+        assert_eq!(
+            std::fs::read(snapshot.join("sub/config.json")).unwrap(),
+            config
+        );
+        // Relative links, into this repository's own blobs.
+        let link = std::fs::read_link(snapshot.join("sub/config.json")).unwrap();
+        assert!(link.starts_with("../../../blobs/"), "{link:?}");
+        for entry in ["model.safetensors", "sub/config.json"] {
+            assert!(resolves_inside(&snapshot.join(entry), &repo.join("blobs")));
+        }
+        assert_eq!(
+            std::fs::read_to_string(repo.join("refs/main")).unwrap(),
+            REV
+        );
+        assert!(repo.join("trees").join(format!("{REV}.json")).is_file());
+        assert!(repo.join(".spark-pulse/replica.json").is_file());
+        assert!(!repo.join("blobs").read_dir().unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".incomplete")));
+    }
+
+    #[tokio::test]
+    async fn only_the_listed_files_are_requested() {
+        let a = b"aaaa".to_vec();
+        let b = b"bbbb".to_vec();
+        let hub = hub(files(&[("a.json", &a), ("b.bin", &b)]), false, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let req = request(&hub, &dir.path().join("r"), &[("a.json", &a, false)]);
+        run(req, not_cancelled(), None).await.unwrap();
+        let seen = hub.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].path.ends_with("/a.json"));
+    }
+
+    #[tokio::test]
+    async fn a_killed_download_resumes_from_its_incomplete() {
+        let weights = big();
+        let hub = hub(files(&[("w.bin", &weights)]), false, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("r");
+        let req = request(&hub, &repo, &[("w.bin", &weights, true)]);
+        // What a kill -9 left behind.
+        std::fs::create_dir_all(repo.join("blobs")).unwrap();
+        let blob = sha256_hex(&weights);
+        std::fs::write(
+            repo.join("blobs").join(format!("{blob}.incomplete")),
+            &weights[..100_000],
+        )
+        .unwrap();
+
+        run(req, not_cancelled(), None).await.unwrap();
+
+        let seen = hub.seen.lock().unwrap();
+        assert_eq!(seen[0].range.as_deref(), Some("bytes=100000-"));
+        let landed = std::fs::read(repo.join("snapshots").join(REV).join("w.bin")).unwrap();
+        assert_eq!(landed, weights);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_ignores_range_starts_the_file_over() {
+        let weights = big();
+        let hub = hub(files(&[("w.bin", &weights)]), false, false).await;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("r");
+        let req = request(&hub, &repo, &[("w.bin", &weights, true)]);
+        std::fs::create_dir_all(repo.join("blobs")).unwrap();
+        std::fs::write(
+            repo.join("blobs")
+                .join(format!("{}.incomplete", sha256_hex(&weights))),
+            &weights[..1000],
+        )
+        .unwrap();
+        run(req, not_cancelled(), None).await.unwrap();
+        let landed = std::fs::read(repo.join("snapshots").join(REV).join("w.bin")).unwrap();
+        assert_eq!(landed, weights);
+    }
+
+    #[tokio::test]
+    async fn a_file_whose_hash_differs_is_refused_and_never_lands() {
+        let weights = big();
+        let hub = hub(files(&[("w.bin", &weights)]), true, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("r");
+        let req = request(&hub, &repo, &[("w.bin", &weights, true)]);
+        let error = run(req, not_cancelled(), None).await.unwrap_err();
+        assert_eq!(error.kind, "HashMismatch");
+        assert!(error.message.contains("w.bin"), "{}", error.message);
+        let blob = sha256_hex(&weights);
+        assert!(!repo.join("blobs").join(&blob).exists());
+        assert!(!repo
+            .join("blobs")
+            .join(format!("{blob}.incomplete"))
+            .exists());
+        assert!(std::fs::symlink_metadata(repo.join("snapshots").join(REV).join("w.bin")).is_err());
+        // And no claim was made about a snapshot that is not there.
+        assert!(!repo.join("refs/main").exists());
+        assert!(!repo.join(".spark-pulse").exists());
+    }
+
+    #[tokio::test]
+    async fn a_git_hashed_file_is_checked_too() {
+        let config = b"{\"hidden\":true}".to_vec();
+        let hub = hub(files(&[("config.json", &config)]), true, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let req = request(
+            &hub,
+            &dir.path().join("r"),
+            &[("config.json", &config, false)],
+        );
+        let error = run(req, not_cancelled(), None).await.unwrap_err();
+        assert_eq!(error.kind, "HashMismatch");
+    }
+
+    #[tokio::test]
+    async fn a_cancel_stops_before_the_next_file_and_keeps_what_landed() {
+        let a = b"first file".to_vec();
+        let b = b"second file".to_vec();
+        let hub = hub(files(&[("a.json", &a), ("b.json", &b)]), false, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("r");
+        let mut req = request(&hub, &repo, &[("a.json", &a, false), ("b.json", &b, false)]);
+        req.parallel_files = 1;
+        let cancel = not_cancelled();
+        // Cancel as soon as the first file has been reported done.
+        let flag = Arc::clone(&cancel);
+        let progress: ProgressFn = Arc::new(move |p| {
+            if p.files_done >= 1 {
+                flag.store(true, Ordering::SeqCst);
+            }
+        });
+        let error = run(req, cancel, Some(progress)).await.unwrap_err();
+        assert_eq!(error.kind, "DownloadCancelled");
+        assert!(repo.join("snapshots").join(REV).join("a.json").exists());
+        assert!(
+            std::fs::symlink_metadata(repo.join("snapshots").join(REV).join("b.json")).is_err()
+        );
+        assert_eq!(hub.seen.lock().unwrap().len(), 1);
+        assert!(
+            !repo.join("refs/main").exists(),
+            "a cancelled job records no ref"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_token_is_sent_to_the_hub_and_appears_nowhere_else() {
+        let a = b"private".to_vec();
+        let hub = hub(files(&[("a.json", &a)]), false, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = request(&hub, &dir.path().join("r"), &[("a.json", &a, false)]);
+        req.token = "hf_supersecrettoken123".into();
+        let frames = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&frames);
+        let progress: ProgressFn = Arc::new(move |p| sink.lock().unwrap().push(format!("{p:?}")));
+        let done = run(req.clone(), not_cancelled(), Some(progress))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            hub.seen.lock().unwrap()[0].authorization.as_deref(),
+            Some("Bearer hf_supersecrettoken123")
+        );
+        assert!(!format!("{done:?}").contains("supersecret"));
+        assert!(frames
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|f| !f.contains("supersecret")));
+
+        // A failure that would echo it is scrubbed.
+        assert_eq!(
+            scrub(
+                "Bearer hf_supersecrettoken123 refused",
+                "hf_supersecrettoken123"
+            ),
+            "Bearer [REDACTED] refused"
+        );
+        req.endpoint = "http://127.0.0.1:1/hf_supersecrettoken123".into();
+        req.repo_path = dir.path().join("elsewhere").to_string_lossy().to_string();
+        let error = run(req, not_cancelled(), None).await.unwrap_err();
+        assert!(!error.message.contains("supersecret"), "{}", error.message);
+    }
+
+    #[tokio::test]
+    async fn a_path_that_would_leave_the_repository_is_refused() {
+        let a = b"x".to_vec();
+        let hub = hub(files(&[("a", &a)]), false, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        for bad in ["../escape", "/abs", "a/../../b", "a//b", ""] {
+            let mut req = request(&hub, &dir.path().join("r"), &[("a", &a, false)]);
+            req.files[0].path = bad.into();
+            let error = run(req, not_cancelled(), None).await.unwrap_err();
+            assert_eq!(error.kind, "ValueError", "{bad}");
+        }
+        // A hash that is not hex cannot name a blob outside blobs/.
+        let mut req = request(&hub, &dir.path().join("r"), &[("a", &a, true)]);
+        req.files[0].sha256 = "../../etc/passwd".into();
+        assert_eq!(
+            run(req, not_cancelled(), None).await.unwrap_err().kind,
+            "ValueError"
+        );
+        assert!(hub.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_blob_already_there_is_not_fetched_again() {
+        let a = b"cached bytes".to_vec();
+        let hub = hub(files(&[("a.json", &a)]), false, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("r");
+        let req = request(&hub, &repo, &[("a.json", &a, false)]);
+        run(req.clone(), not_cancelled(), None).await.unwrap();
+        run(req, not_cancelled(), None).await.unwrap();
+        assert_eq!(hub.seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_gated_repository_is_named_as_such() {
+        let hub = hub(HashMap::new(), false, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let a = b"x".to_vec();
+        let req = request(&hub, &dir.path().join("r"), &[("a.json", &a, false)]);
+        let error = run(req, not_cancelled(), None).await.unwrap_err();
+        assert!(error.message.contains("404"), "{}", error.message);
+    }
+
+    #[test]
+    fn urls_encode_each_segment() {
+        let plan = Plan {
+            repo: PathBuf::from("/r"),
+            snapshot: PathBuf::from("/r/s"),
+            model_id: "org/name".into(),
+            revision: "abc".into(),
+            endpoint: "https://hub".into(),
+            entries: Vec::new(),
+            groups: Vec::new(),
+        };
+        let entry = Entry {
+            path: "dir/a b+c.gguf".into(),
+            size: 1,
+            blob: "ab".into(),
+            check: Check::Sha256("ab".into()),
+        };
+        assert_eq!(
+            plan.url(&entry),
+            "https://hub/org/name/resolve/abc/dir/a%20b%2Bc.gguf"
+        );
+    }
+
+    #[tokio::test]
+    async fn two_paths_naming_one_blob_download_it_once_and_both_link() {
+        let same = big();
+        let hub = hub(
+            files(&[("a/one.bin", &same), ("b/two.bin", &same)]),
+            false,
+            true,
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("hub/models--org--name");
+        let mut req = request(
+            &hub,
+            &repo,
+            &[("a/one.bin", &same, true), ("b/two.bin", &same, true)],
+        );
+        req.parallel_files = 2;
+        let done = run(req, not_cancelled(), None).await.unwrap();
+        assert_eq!(hub.seen.lock().unwrap().len(), 1, "one GET for one blob");
+        assert_eq!(done.files_done, 2);
+        assert_eq!(done.bytes_done, same.len() as u64);
+        for path in ["a/one.bin", "b/two.bin"] {
+            let at = repo.join("snapshots").join(REV).join(path);
+            assert_eq!(std::fs::read(&at).unwrap(), same);
+            assert!(resolves_inside(&at, &repo.join("blobs")));
+        }
+    }
+
+    #[tokio::test]
+    async fn two_empty_files_are_one_blob_with_two_links() {
+        let hub = hub(files(&[("a.txt", b""), ("b.txt", b"")]), false, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("hub/models--org--name");
+        let mut req = request(&hub, &repo, &[("a.txt", b"", false), ("b.txt", b"", false)]);
+        req.parallel_files = 2;
+        let done = run(req, not_cancelled(), None).await.unwrap();
+        assert_eq!(done.files_done, 2);
+        for path in ["a.txt", "b.txt"] {
+            let at = repo.join("snapshots").join(REV).join(path);
+            assert_eq!(std::fs::read(&at).unwrap(), b"");
+        }
+        assert!(hub.seen.lock().unwrap().len() <= 1);
+    }
+
+    #[tokio::test]
+    async fn one_blob_with_two_sizes_is_refused() {
+        let hub = hub(HashMap::new(), false, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = request(&hub, &dir.path().join("r"), &[("a", b"xx", true)]);
+        let mut other = req.files[0].clone();
+        other.path = "b".into();
+        other.size_bytes = 3;
+        req.files.push(other);
+        let error = run(req, not_cancelled(), None).await.unwrap_err();
+        assert!(error.message.contains("two sizes"), "{}", error.message);
+    }
+
+    #[tokio::test]
+    async fn a_full_download_removes_the_marker_a_filtered_one_left() {
+        let a = b"{\"a\":1}".to_vec();
+        let hub = hub(files(&[("a.json", &a)]), false, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("hub/models--org--name");
+        let mut req = request(&hub, &repo, &[("a.json", &a, false)]);
+        run(req.clone(), not_cancelled(), None).await.unwrap();
+        let marker = repo.join(".spark-pulse/replica.json");
+        assert!(marker.is_file(), "the filtered download wrote its filter");
+        req.marker_json = String::new();
+        run(req, not_cancelled(), None).await.unwrap();
+        assert!(!marker.exists(), "an unfiltered download has no filter");
+    }
+
+    #[tokio::test]
+    async fn a_leftover_that_is_the_whole_file_counts_as_done() {
+        let weights = big();
+        let hub = hub(files(&[("m.bin", &weights)]), false, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("hub/models--org--name");
+        let req = request(&hub, &repo, &[("m.bin", &weights, true)]);
+        std::fs::create_dir_all(repo.join("blobs")).unwrap();
+        std::fs::write(
+            repo.join("blobs")
+                .join(format!("{}.incomplete", sha256_hex(&weights))),
+            &weights,
+        )
+        .unwrap();
+        let done = run(req, not_cancelled(), None).await.unwrap();
+        assert_eq!(done.bytes_done, weights.len() as u64);
+        assert!(hub.seen.lock().unwrap().is_empty());
+    }
+}

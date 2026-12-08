@@ -265,3 +265,50 @@ class TestSseRoute:
         from spark_pulse.sse import router
 
         assert "/sse/models" in {r.path for r in router.routes}
+
+
+class TestDownloadsOnANode:
+    def _peer(self, client):
+        nodes = client.get("/api/nodes").json()
+        nodes = nodes.get("nodes", nodes) if isinstance(nodes, dict) else nodes
+        return next(n for n in nodes if not n.get("is_control_plane"))
+
+    def test_a_request_can_name_the_node_and_the_job_says_so(self, client):
+        peer = self._peer(client)
+        response = client.post(
+            "/api/models/download",
+            json={"model": "acme/tiny", "source": "hf", "node": peer["id"]},
+        )
+        assert response.status_code == 200, response.text
+        job = response.json()
+        assert job["target"] == "node" and job["node"] == peer["id"]
+        done = _wait(client, job["id"], ("completed", "failed", "cancelled"))
+        assert done["status"] == "completed", done
+
+    def test_an_unknown_node_is_a_400_naming_it(self, client):
+        response = client.post(
+            "/api/models/download", json={"model": "acme/tiny", "node": "nowhere"}
+        )
+        assert response.status_code == 400
+        assert "nowhere" in response.text
+
+    def test_the_setting_is_validated_and_reported(self, client):
+        assert client.get("/api/settings").json()["models"] == {
+            "download_on": "control"
+        }
+        bad = client.put("/api/settings", json={"models": {"download_on": "elsewhere"}})
+        assert bad.status_code == 400 and "control, auto or node" in bad.text
+        ghost = client.put(
+            "/api/settings", json={"models": {"download_on": "node:ghost"}}
+        )
+        assert ghost.status_code == 400
+        padded = client.put(
+            "/api/settings", json={"models": {"download_on": "  auto "}}
+        )
+        assert padded.json()["models"]["download_on"] == "auto"
+        cleared = client.put("/api/settings", json={"models": {"download_on": None}})
+        assert cleared.status_code == 200
+        assert cleared.json()["models"]["download_on"] == "control"
+        ok = client.put("/api/settings", json={"models": {"download_on": "auto"}})
+        assert ok.status_code == 200
+        assert client.get("/api/settings").json()["models"]["download_on"] == "auto"

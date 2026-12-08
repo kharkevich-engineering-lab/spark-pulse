@@ -329,7 +329,7 @@ fn resolve(path: &Path) -> PathBuf {
     }
 }
 
-fn home_dir() -> Option<PathBuf> {
+pub(super) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
@@ -340,7 +340,7 @@ fn home_dir() -> Option<PathBuf> {
 /// The control plane sends the tilde form because it cannot know a peer's
 /// home; an absolute path is passed through unchanged, which is what lets a
 /// test — and an operator debugging one node — name a directory directly.
-fn expand(raw: &str, home: Option<&Path>) -> Result<PathBuf, String> {
+pub(super) fn expand(raw: &str, home: Option<&Path>) -> Result<PathBuf, String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Err("empty path".into());

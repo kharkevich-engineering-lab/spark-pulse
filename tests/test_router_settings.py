@@ -64,6 +64,7 @@ class TestGetSettings:
             "docker_pull_stall_timeout_seconds",
             "docker",
             "mod",
+            "models",
             "memory",
             "env_managed",
             "environment",

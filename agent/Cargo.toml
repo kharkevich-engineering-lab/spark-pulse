@@ -35,7 +35,7 @@ tokio-stream = "0.1"
 bollard = "0.21"
 # Podman's own API, on the same unix socket, for the one call its compat API
 # cannot make (#167). Already in the tree through bollard.
-hyper = { version = "1", features = ["client", "http1"] }
+hyper = { version = "1", features = ["client", "server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 rcgen = { version = "0.14", features = ["pem"] }
@@ -48,6 +48,10 @@ tower-service = "0.3"
 http = "1"
 x509-parser = "0.17"
 sha2 = "0.10"
+# The VCS blob hash of a small file (its manifest check and its blob name), and
+# the ticket MAC of the peer listener.
+sha1 = "0.10"
+hmac = "0.12"
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
@@ -81,6 +85,8 @@ tonic-prost-build = "0.14"
 # The TLS server the certificate test talks to.
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
 tempfile = "3"
+# The destination's verifier rule in tests/snapshot_peer.rs checks a signature.
+x509-parser = { version = "0.17", features = ["verify"] }
 serde_json = "1"
 # The test-only server stubs, switched on for `cargo test` without a flag.
 spark-pulse-agent = { path = ".", features = ["test-server"] }
