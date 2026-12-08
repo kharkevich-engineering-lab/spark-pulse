@@ -22,7 +22,9 @@ from pathlib import Path
 import pytest
 
 from spark_pulse.agent.bootstrap import NodeAccess
+from spark_pulse.agent import doctor
 from spark_pulse.agent.doctor import diagnose
+from spark_pulse.agent.doctor_checks import FabricRecord
 from spark_pulse.agent.node_tuning import TUNING_IDS
 from spark_pulse.mock import profiles
 from tests.agent_bootstrap_fixtures import USER, make_node
@@ -74,6 +76,19 @@ def _fabric_faults(tmp_path):
     return node
 
 
+def _fabric_node(tmp_path):
+    node = make_node(tmp_path)
+    node.addresses["enp1s0f0np0"] = "192.168.100.11/24"
+    return node
+
+
+def _fabric_down(tmp_path):
+    node = _fabric_node(tmp_path)
+    node.with_port_down("rocep1s0f1").with_link_errors("symbol_error", 5)
+    node.with_mtu_mismatch(1500, "rocep1s0f0")
+    return node
+
+
 def _low_disk(tmp_path):
     node = make_node(tmp_path)
     node.free_bytes = 2 * 1024**3
@@ -89,6 +104,8 @@ SCENARIOS = {
     "clock-and-privilege": _clock_and_privilege,
     "sudo-blocked": _sudo_blocked,
     "fabric-faults": _fabric_faults,
+    "fabric-recorded": _fabric_node,
+    "fabric-down": _fabric_down,
     "low-disk": _low_disk,
 }
 
@@ -117,6 +134,7 @@ def _dump(report) -> list[dict]:
 
 
 async def _findings(agent_server, agent_fleet, agent_bundle, node, *, ssh: bool):
+
     report = await install(agent_server, agent_fleet, node, agent_bundle)
     return _dump(
         await diagnose(
@@ -132,9 +150,14 @@ async def _findings(agent_server, agent_fleet, agent_bundle, node, *, ssh: bool)
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
 @pytest.mark.parametrize("ssh", [True, False], ids=["ssh", "agent-only"])
 async def test_the_doctor_says_what_it_said_before(
-    name, ssh, agent_server, agent_fleet, agent_bundle, tmp_path
+    name, ssh, agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
 ):
     profiles.reset()
+    if name.startswith("fabric-") and name != "fabric-faults":
+        record = FabricRecord(
+            "enp1s0f0np0", ("rocep1s0f0",), ("192.168.100.11",), ("192.168.100.12",)
+        )
+        monkeypatch.setattr(doctor, "fabric_record_for", lambda *a, **k: record)
     node = SCENARIOS[name](tmp_path)
     found = await _findings(agent_server, agent_fleet, agent_bundle, node, ssh=ssh)
     profiles.reset()
