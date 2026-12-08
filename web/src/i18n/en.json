@@ -1535,6 +1535,7 @@
     "noFindings": "No findings.",
     "sweepStale": "Could not ask this node at the last sweep: {reason}.",
     "sweepNoReason": "no answer",
+    "sweepOff": "The health sweep is off, so these findings may be out of date.",
     "sweepKept": "These are its findings from {when}.",
     "sweepOpenDoctor": "Open the doctor",
     "healthDot": "The health sweep found something on this node.",

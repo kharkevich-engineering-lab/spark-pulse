@@ -1535,6 +1535,7 @@
     "noFindings": "Aucun constat.",
     "sweepStale": "Ce nœud n'a pas pu être interrogé au dernier balayage : {reason}.",
     "sweepNoReason": "aucune réponse",
+    "sweepOff": "Le balayage de santé est désactivé : ces constats peuvent être périmés.",
     "sweepKept": "Ce sont ses constats du {when}.",
     "sweepOpenDoctor": "Ouvrir le docteur",
     "healthDot": "Le balayage de santé a trouvé quelque chose sur ce nœud.",

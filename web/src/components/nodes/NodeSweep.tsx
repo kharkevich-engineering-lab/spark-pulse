@@ -50,7 +50,9 @@ export default function NodeSweep({
     <div className="space-y-1.5" data-testid={`node-sweep-${nodeId}`}>
       {health.stale && (
         <p role="note" className="text-[13px] text-warn" data-testid={`node-sweep-stale-${nodeId}`}>
-          {t("nodesPage.sweepStale", { reason: health.reason || t("nodesPage.sweepNoReason") })}
+          {health.off
+            ? t("nodesPage.sweepOff")
+            : t("nodesPage.sweepStale", { reason: health.reason || t("nodesPage.sweepNoReason") })}
           {checked ? ` ${t("nodesPage.sweepKept", { when: checked })}` : ""}
         </p>
       )}

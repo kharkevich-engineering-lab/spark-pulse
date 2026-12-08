@@ -695,3 +695,35 @@ def test_a_simulated_node_answers_the_light_read_from_its_profile(monkeypatch):
     assert service.diagnoses
     health = node_health.health_of("sim")
     assert not health["stale"] and health["findings"]
+
+
+def test_with_the_sweep_off_a_stored_ok_row_reads_stale_and_turning_it_on_clears_it(
+    client, fleet, monkeypatch
+):
+    sweep(fleet, clock=lambda: 50.0)
+    assert not node_health.health_of("a")["stale"]
+    box = {"every": 0}
+    monkeypatch.setattr(node_health, "_interval", lambda: box["every"])
+    health = node_health.health_of("a")
+    assert health["stale"] and health["reason"] == "the health sweep is off"
+    assert health["off"] and health["checked_at"] == 50.0 and health["findings"]
+    assert node_health.all_health()["a"]["stale"]
+    assert node_health.worst_status("a") == "warn"
+    # The route reads it the same way, and the listing draws the warn.
+    node = client.get("/api/nodes").json()[0]
+    node_health._write(
+        node["id"],
+        findings=[],
+        readings={},
+        checked_at=1.0,
+        stale=False,
+        reason="",
+        now=1.0,
+    )
+    body = client.get(f"/api/nodes/{node['id']}/health").json()
+    assert body["stale"] and body["reason"] == "the health sweep is off"
+    listed = next(n for n in client.get("/api/nodes").json() if n["id"] == node["id"])
+    assert listed["health"] == "warn"
+    # Switched back on, the row is current again with nothing to undo.
+    box["every"] = 600
+    assert not node_health.health_of("a")["stale"]

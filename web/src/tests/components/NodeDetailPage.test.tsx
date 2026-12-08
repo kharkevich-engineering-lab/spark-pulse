@@ -176,6 +176,17 @@ describe("NodeDetailPage", () => {
     await waitFor(() => expect(fetchNodeDoctor).toHaveBeenCalledWith("peer"));
   });
 
+  it("says the findings may be out of date when the sweep is off, with their age", async () => {
+    vi.mocked(fetchNodeHealth).mockResolvedValue({
+      node_id: "peer", checked_at: 1_700_000_000, stale: true, reason: "the health sweep is off", swept: true, off: true,
+      findings: [],
+    });
+    renderAt("/cluster/peer");
+    const stale = await screen.findByTestId("node-sweep-stale-peer");
+    expect(stale).toHaveTextContent("The health sweep is off, so these findings may be out of date.");
+    expect(stale).toHaveTextContent("These are its findings from");
+  });
+
   it("lists what a check could not say, without counting it as a problem", async () => {
     vi.mocked(fetchNodeHealth).mockResolvedValue({
       node_id: "peer", checked_at: 1_700_000_000, stale: false, reason: "", swept: true,

@@ -1642,6 +1642,8 @@ export interface NodeHealth {
   reason: string;
   /** False for a node the sweep has not reached yet. */
   swept: boolean;
+  /** The sweep is switched off, so what is stored is not current. */
+  off?: boolean;
 }
 
 /** The sweep's one word for a node: empty before the first sweep. */

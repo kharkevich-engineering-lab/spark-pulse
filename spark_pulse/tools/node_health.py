@@ -102,6 +102,15 @@ class NodeHealthRow(Base):
 # ── What a read of the table says ────────────────────────────────────────────
 
 
+#: What a stored row says while the sweep is switched off. Computed on read, so
+#: turning the sweep back on clears it at the next sweep with nothing to undo.
+SWEEP_OFF_REASON = "the health sweep is off"
+
+
+def _sweep_off() -> bool:
+    return _interval() <= 0
+
+
 def health_of(node_id: str) -> dict[str, Any]:
     """What the sweep last found on a node, in the shape the route returns.
 
@@ -118,14 +127,17 @@ def health_of(node_id: str) -> dict[str, Any]:
                 "stale": False,
                 "reason": "",
                 "swept": False,
+                "off": _sweep_off(),
             }
+        off = _sweep_off()
         return {
             "node_id": node_id,
             "findings": [dict(f) for f in (row.findings or [])],
             "checked_at": row.checked_at,
-            "stale": bool(row.stale),
-            "reason": row.stale_reason or "",
+            "stale": bool(row.stale) or off,
+            "reason": SWEEP_OFF_REASON if off else (row.stale_reason or ""),
             "swept": True,
+            "off": off,
         }
 
 
@@ -133,10 +145,11 @@ def all_health() -> dict[str, dict[str, Any]]:
     """Every node's row, keyed by node id, for the Nodes list."""
     with session_scope() as db:
         rows = db.execute(select(NodeHealthRow)).scalars().all()
+        off = _sweep_off()
         return {
             r.node_id: {
                 "findings": [dict(f) for f in (r.findings or [])],
-                "stale": bool(r.stale),
+                "stale": bool(r.stale) or off,
                 "checked_at": r.checked_at,
             }
             for r in rows
