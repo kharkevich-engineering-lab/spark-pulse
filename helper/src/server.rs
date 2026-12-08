@@ -7,8 +7,8 @@
 
 use crate::catalogue::{self, Env, Registered};
 use crate::proto::{
-    helper_reply::Outcome, helper_request, Failure, FailureKind, HelloReply, HelperEvents,
-    HelperReply, HelperRequest, Pong, Unavailable, Unit,
+    helper_reply::Outcome, helper_request, Failure, FailureKind, HelloReply, HelperReply,
+    HelperRequest, Pong, Unavailable, Unit,
 };
 use prost::Message;
 use std::io::{Read, Write};
@@ -18,7 +18,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// A frame larger than this is refused unread.
 pub const MAX_FRAME: usize = 1 << 20;
@@ -233,7 +233,7 @@ pub struct Server {
     unit: Unit,
     agent_uid: u32,
     env: Env,
-    epoch: u64,
+    probes: Arc<crate::ebpf::ProbeSet>,
 }
 
 impl Server {
@@ -289,18 +289,21 @@ impl Server {
         agent_uid: u32,
         env: Env,
     ) -> Server {
-        let epoch = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
         Server {
             listener,
             socket_path,
             unit,
             agent_uid,
             env,
-            epoch,
+            probes: crate::ebpf::ProbeSet::empty(),
         }
+    }
+
+    /// Serve events from `probes` (the `serve` unit's eBPF set, #255) and
+    /// report what each could not do in `Hello`.
+    pub fn with_probes(mut self, probes: Arc<crate::ebpf::ProbeSet>) -> Server {
+        self.probes = probes;
+        self
     }
 
     /// Bind the unit's socket in `dir` itself, for tests and development:
@@ -453,12 +456,9 @@ impl Server {
         let outcome = match &action {
             helper_request::Action::Hello(_) => Outcome::Hello(self.hello()),
             helper_request::Action::Ping(_) => Outcome::Pong(Pong {}),
-            helper_request::Action::PollEvents(poll) => Outcome::Events(HelperEvents {
-                events: Vec::new(),
-                next_cursor: poll.after_cursor,
-                epoch: self.epoch,
-                gap: false,
-            }),
+            helper_request::Action::PollEvents(poll) => {
+                Outcome::Events(self.probes.poll(poll.after_cursor, poll.max))
+            }
             other => return self.run_action(id, name, other, peer, actions),
         };
         HelperReply {
@@ -567,6 +567,17 @@ impl Server {
                 Ok(()) => capabilities.push(spec.capability.to_string()),
                 Err(reason) => unavailable.push(Unavailable {
                     capability: spec.capability.to_string(),
+                    reason,
+                }),
+            }
+        }
+        // Probes are not actions: each is a capability of its own (`ebpf.oom`)
+        // that is offered when it attached and otherwise says why not.
+        for (capability, status) in self.probes.report() {
+            match status {
+                Ok(()) => capabilities.push(capability.to_string()),
+                Err(reason) => unavailable.push(Unavailable {
+                    capability: capability.to_string(),
                     reason,
                 }),
             }
