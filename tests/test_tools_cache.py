@@ -231,7 +231,7 @@ class TestANodeThatCannotBeAsked:
     def test_an_agent_too_old_for_the_operation_is_told_to_update(self, fleet):
         # A pre-1.29 agent answers "command carries no op", which is true and
         # unhelpful. The remedy is an agent update, so that is what it says —
-        # the same reading `AgentHostProbe` gives a missing `RunHostProbe`.
+        # the same reading the doctor gives a missing `Diagnose`.
         fleet["services"]["10.0.0.11"] = Unreachable("command carries no op")
 
         status = cache.get_cache_status(lambda node: fleet["services"][node.address])

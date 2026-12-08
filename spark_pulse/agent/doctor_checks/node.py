@@ -259,9 +259,7 @@ def evaluate_agent_privilege(reads: Reads, ctx: CheckContext) -> Finding:
         return Finding(
             "agent-privilege",
             "ok",
-            "the agent can use all three sudoers drop-ins ("
-            + ", ".join(dropins)
-            + ")",
+            "the agent can use all three sudoers drop-ins (" + ", ".join(dropins) + ")",
         )
     # A job the running, current helper already serves is not a gap.
     served = [

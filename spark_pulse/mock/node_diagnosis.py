@@ -141,7 +141,9 @@ class _Reads:
         return [_ok("agent_disk", {"free_bytes": free, "path": "/"})]
 
     def clock(self) -> list[Finding]:
-        return [_ok("clock", {"epoch_seconds": int(time.time() + self.node.clock_skew)})]
+        return [
+            _ok("clock", {"epoch_seconds": int(time.time() + self.node.clock_skew)})
+        ]
 
     def agent_privilege(self) -> list[Finding]:
         node, user = self.node, self.user
@@ -281,11 +283,21 @@ class _Reads:
 
         node = self.node
         found = [_ok("tunings", {})]
-        properties = ["Id", "LoadState", "UnitFileState", "ActiveState", "MemoryCurrent"]
+        properties = [
+            "Id",
+            "LoadState",
+            "UnitFileState",
+            "ActiveState",
+            "MemoryCurrent",
+        ]
         for tuning_id, units, also in self.request.tunings:
             summary: dict[str, Any] = {}
             if units:
-                shown = node_tuning.parse_show(_show_text(node, units, properties))
+                shown = (
+                    node_tuning.parse_show(_show_text(node, units, properties))
+                    if node.system_manager
+                    else {}
+                )
                 summary["units_read"] = bool(shown)
                 for unit in shown.values():
                     row: dict[str, Any] = {
@@ -296,7 +308,9 @@ class _Reads:
                     }
                     if unit.memory_bytes is not None:
                         row["memory_bytes"] = unit.memory_bytes
-                    found.append(Finding("tunings", "unit", "ok", "read", tuning_id, row))
+                    found.append(
+                        Finding("tunings", "unit", "ok", "read", tuning_id, row)
+                    )
             if "default_target" in also:
                 summary["default_target"] = node.default_target
             if "watermark" in also:
@@ -310,5 +324,7 @@ class _Reads:
             if "snaps" in also:
                 summary["snaps_read"] = node.snaps is not None
                 summary["snaps"] = list(node.snaps or [])
-            found.append(Finding("tunings", "summary", "ok", "read", tuning_id, summary))
+            found.append(
+                Finding("tunings", "summary", "ok", "read", tuning_id, summary)
+            )
         return found

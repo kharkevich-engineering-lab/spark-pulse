@@ -482,9 +482,7 @@ async def _diagnose_core(
             if check_id not in AGENT_SERVICE_CHECKS:
                 report.add(finding)
         repairable = _has_sudo_path(caps)
-        _report_engine_caches(
-            report, reads, connected=connected, repairable=repairable
-        )
+        _report_engine_caches(report, reads, connected=connected, repairable=repairable)
         _report_tunings(
             report, reads, tunings, connected=connected, repairable=repairable
         )
@@ -911,7 +909,7 @@ async def _check_runtime(
     the daemon, the CDI directories and the subuid files itself and answers
     ``CheckNode`` with typed findings, which the backend words. Nothing is sent
     as shell. The control node is covered over its own agent, so there is no
-    SSH at all. ``lost`` is the guard :func:`_agent_probe` keeps: the first
+    SSH at all. ``lost`` is the guard :func:`_asker` keeps: the first
     time the hub gets no answer from the agent it is written to, and nothing
     else is asked of that node, so a silent agent costs one timeout.
     """
@@ -1379,9 +1377,11 @@ def _report_engine_caches(
             Finding(
                 ENGINE_CACHE_CHECK,
                 "unknown",
-                f"the agent could not finish counting {unread.subject}"
-                if unread is not None
-                else "the agent could not count the engine caches",
+                (
+                    f"the agent could not finish counting {unread.subject}"
+                    if unread is not None
+                    else "the agent could not count the engine caches"
+                ),
                 channel="agent",
             )
         )

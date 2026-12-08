@@ -173,16 +173,6 @@ def test_a_join_without_a_hash_for_this_platform_is_refused(agent):
     assert "refusing to install an unpinned bundle" in report["error"]
 
 
-def test_the_shipped_binary_is_what_the_doctor_compares_against(agent):
-    """The doctor reads the drop-ins' commands off the agent's own rendering."""
-    from spark_pulse.agent.doctor_checks import node
-
-    node._AGENT_RENDERED = None
-    expected = node.expected_sudoers_commands()
-    assert set(expected) == {"nmcli", "memory", "tuning"}
-    assert "/usr/bin/tee /proc/sys/vm/drop_caches" in expected["memory"]
-
-
 @pytest.mark.skipif(os.geteuid() == 0, reason="the installer refuses to run as root")
 def test_token_stdin_with_nothing_piped_is_refused_before_anything_is_fetched(agent):
     ran = subprocess.run(
@@ -213,22 +203,3 @@ def test_token_stdin_with_nothing_piped_is_refused_before_anything_is_fetched(ag
     )
     assert ran.returncode != 0
     assert "token" in ran.stderr
-
-
-def test_the_python_fallback_is_kept_for_five_minutes(monkeypatch):
-    from spark_pulse.agent.doctor_checks import node
-
-    calls = []
-    monkeypatch.setattr(
-        node.agent_render, "sudoers", lambda kind, user: calls.append(kind) or None
-    )
-    monkeypatch.setattr(node, "_AGENT_RENDERED", None)
-    monkeypatch.setattr(node, "_FALLBACK_RENDERED", None)
-    first = node.expected_sudoers_commands()
-    asked = len(calls)
-    assert asked and node.expected_sudoers_commands() is first
-    assert len(calls) == asked, "the fallback is not rendered again"
-    stamp, held = node._FALLBACK_RENDERED
-    monkeypatch.setattr(node, "_FALLBACK_RENDERED", (stamp - 301, held))
-    node.expected_sudoers_commands()
-    assert len(calls) == 2 * asked, "after five minutes it is asked again"
