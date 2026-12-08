@@ -14,6 +14,11 @@ from spark_pulse.agent import runtime as agent_runtime
 from spark_pulse.agent.control_state import TermCorrupt
 from spark_pulse.config import config, assert_safe_startup
 from spark_pulse.engines import get_registry
+from spark_pulse.leader_proxy import (
+    LeaderProxy,
+    ProxySignature,
+    close_shared_client,
+)
 from spark_pulse.routers import (
     recipes,
     deployments,
@@ -38,7 +43,7 @@ from spark_pulse.routers import (
 )
 from spark_pulse.auth import AuthMiddleware, CsrfMiddleware, router as auth_router
 from spark_pulse.sse import router as sse_router
-from spark_pulse import oauth, tools
+from spark_pulse import mcp_tasks, oauth, tools
 from spark_pulse.tools import leadership
 from spark_pulse.tools import is_simulation
 from sqlalchemy.exc import OperationalError
@@ -49,8 +54,6 @@ from spark_pulse.tools.oci_registry import (
     stop_background_updater,
 )
 from spark_pulse.version import get_version
-from spark_pulse import mcp_tasks
-from spark_pulse.leader_proxy import LeaderProxy, ProxySignature
 from spark_pulse.mcp_http import MCP_PATH, handle_http, sse_event
 from spark_pulse.mcp_http import Stream as McpStream
 from spark_pulse.mcp_tools import TOOLS as MCP_TOOLS
@@ -592,6 +595,9 @@ async def lifespan(app: FastAPI):
     )
 
     yield
+
+    # The standby proxy's connection pool belongs to this lifespan.
+    await close_shared_client()
 
     # Cleanup on shutdown: stop the loops and give the lease up first, so a
     # standby takes over now rather than after the TTL.

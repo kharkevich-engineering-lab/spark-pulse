@@ -1065,3 +1065,35 @@ class TestPendingAuthorisations:
             "/oauth/authorize", data={"request_id": old, "decision": "allow"}
         )
         assert "expired" in response.text
+
+
+class TestSingleUse:
+    """Two replicas answering the same consent or callback: one wins."""
+
+    @staticmethod
+    def race(take, key, workers=8):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        gate = threading.Barrier(workers)
+
+        def attempt():
+            gate.wait()
+            return take(key)
+
+        with ThreadPoolExecutor(workers) as pool:
+            return [f.result() for f in [pool.submit(attempt) for _ in range(workers)]]
+
+    def test_only_one_taker_gets_a_consent_request(self):
+        for round_ in range(10):
+            key = f"req-{round_}"
+            oauth_store.put_pending(key, "session", {"n": round_}, 600)
+            got = [r for r in self.race(oauth_store.take_pending, key) if r is not None]
+            assert got == [(oauth_store.digest("session"), {"n": round_})]
+
+    def test_only_one_taker_gets_a_login(self):
+        for round_ in range(10):
+            state = f"state-{round_}"
+            oauth_store.put_login(state, "nonce", "/x", 600)
+            got = [r for r in self.race(oauth_store.take_login, state) if r is not None]
+            assert got == [("nonce", "/x")]

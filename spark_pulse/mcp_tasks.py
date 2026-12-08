@@ -327,9 +327,19 @@ def _row_record(row: McpTask) -> TaskRecord:
     )
 
 
-def _sweep(now: float | None = None) -> None:
-    """Drop finished tasks past their time to live."""
+#: Between two sweeps of finished tasks past their time to live. A read never
+#: waits on one: it filters the expired out itself.
+SWEEP_SECONDS = 60.0
+_last_sweep = 0.0
+
+
+def _sweep(now: float | None = None, *, force: bool = False) -> None:
+    """Drop finished tasks past their time to live, at most once a minute."""
+    global _last_sweep
     now = time.time() if now is None else now
+    if not force and now - _last_sweep < SWEEP_SECONDS:
+        return
+    _last_sweep = now
     with session_scope() as db:
         ids = list(
             db.execute(
@@ -369,17 +379,33 @@ def _save(record: TaskRecord) -> bool:
         return bool(done.rowcount)
 
 
-def get(task_id: Any, subject: str) -> TaskRecord | None:
-    """The task, if it exists and belongs to ``subject``."""
+def load(task_id: Any, subject: str) -> TaskRecord | None:
+    """The task, if it exists and belongs to ``subject``. Blocks on the
+    database: call it from a thread, or use :func:`get`."""
     if not isinstance(task_id, str):
         return None
-    _sweep()
     with session_scope() as db:
         row = db.get(McpTask, task_id)
         record = None if row is None else _row_record(row)
     if record is None or not secrets.compare_digest(record.subject, subject):
         return None
+    if record.finished is not None and time.time() - record.finished > TTL_MS / 1000:
+        return None
     return record
+
+
+async def get(task_id: Any, subject: str) -> TaskRecord | None:
+    return await run_in_threadpool(load, task_id, subject)
+
+
+def _adopt(record: TaskRecord) -> None:
+    """Take the stored row's state: another process ended the task first."""
+    with session_scope() as db:
+        row = db.get(McpTask, record.task_id)
+        stored = None if row is None else _row_record(row)
+    if stored is not None:
+        for name in _COLUMNS:
+            setattr(record, name, getattr(stored, name))
 
 
 def watch(task_id: str) -> asyncio.Queue:
@@ -407,19 +433,63 @@ def _notify(record: TaskRecord) -> None:
         queue.put_nowait(record.wire())
 
 
-def _changed(record: TaskRecord) -> None:
+def _persist(record: TaskRecord) -> None:
+    """Write the change; when the stored task had already ended (a new leader
+    failed it, a cancel won) the stored state is the truth, and what watchers
+    hear."""
     _touch(record)
-    _save(record)
+    if not _save(record):
+        _adopt(record)
+
+
+def _changed(record: TaskRecord) -> None:
+    _persist(record)
     _notify(record)
 
 
 async def _changed_async(record: TaskRecord) -> None:
-    _touch(record)
-    await run_in_threadpool(_save, record)
+    await run_in_threadpool(_persist, record)
     _notify(record)
 
 
-def start(
+#: Tries to write a task's last state, and the pause between them.
+FINAL_ATTEMPTS = 4
+FINAL_RETRY_SECONDS = 0.5
+
+
+async def _write_final(record: TaskRecord) -> None:
+    """Make sure the task's terminal state reaches the database.
+
+    A failed write must not leave a task ``working`` for ever: retry briefly,
+    and if the state itself cannot be stored (a result the database refuses)
+    record the task as failed with that reason instead.
+    """
+    for attempt in range(FINAL_ATTEMPTS):
+        try:
+            await _changed_async(record)
+            return
+        except Exception:
+            logger.exception(
+                "could not record MCP task %s as %s (try %d)",
+                record.task_id,
+                record.status,
+                attempt + 1,
+            )
+            if attempt == FINAL_ATTEMPTS // 2 and record.status == "completed":
+                record.status = "failed"
+                record.result = None
+                record.error = {
+                    "code": -32603,
+                    "message": "Internal error: the result could not be recorded",
+                }
+            await asyncio.sleep(FINAL_RETRY_SECONDS)
+    logger.error(
+        "MCP task %s was left unrecorded; the next leader will fail it",
+        record.task_id,
+    )
+
+
+async def start(
     subject: str,
     work: Callable[[Report], Awaitable[dict[str, Any]]],
     *,
@@ -431,17 +501,26 @@ def start(
     JSON-RPC error. The record is stored before this returns, so a
     ``tasks/get`` for its id resolves the moment the handle is sent.
     """
-    _sweep()
     record = TaskRecord(
         task_id=secrets.token_urlsafe(24), subject=subject, term=_term()
     )
     record.status_message = message
-    _insert(record)
+
+    def store() -> None:
+        _sweep()
+        _insert(record)
+
+    await run_in_threadpool(store)
 
     async def report(text: str) -> None:
         if record.status == "working" and text != record.status_message:
             record.status_message = text
-            await _changed_async(record)
+            try:
+                await _changed_async(record)
+            except Exception:  # a progress note is not worth the task
+                logger.exception(
+                    "could not record MCP task %s progress", record.task_id
+                )
 
     async def run() -> None:
         try:
@@ -457,13 +536,13 @@ def start(
                         "code": -32603,
                         "message": f"Internal error: {exc}",
                     }
-                    await _changed_async(record)
+                    await _write_final(record)
                 return
             if record.status == "working":
                 record.status = "completed"
                 record.result = result
                 record.status_message = ""
-                await _changed_async(record)
+                await _write_final(record)
         finally:
             _workers.pop(record.task_id, None)
 
@@ -471,7 +550,7 @@ def start(
     return record
 
 
-def cancel(record: TaskRecord) -> None:
+async def cancel(record: TaskRecord) -> None:
     """Stop following. The operation itself is not undone: a run keeps
     converging and a download keeps going until stopped with its own tool."""
     if record.status in TERMINAL:
@@ -484,7 +563,7 @@ def cancel(record: TaskRecord) -> None:
     worker = _workers.get(record.task_id)
     if worker is not None:
         worker.cancel()
-    _changed(record)
+    await _changed_async(record)
 
 
 RESTARTED = "control plane restarted"
@@ -535,6 +614,7 @@ __all__ = [
     "follow",
     "followed_result",
     "get",
+    "load",
     "start",
     "unwatch",
     "watch",

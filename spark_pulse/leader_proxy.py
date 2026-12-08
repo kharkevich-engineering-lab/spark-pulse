@@ -21,15 +21,20 @@ middlewares keep that true:
   claims to come from a standby unless it proves it.
 
 **The signature** is an HMAC-SHA256 under the cluster key's ``proxy-mac``
-HKDF subkey over the method, the path and query, a timestamp, a random nonce
-and the SHA-256 of the body, carried in one header
+HKDF subkey over the method, the path and query, the forwarded scheme, host
+and client, a timestamp, a random nonce and the SHA-256 of the body, carried
+in one header
 (``X-Spark-Pulse-Proxy: v1.<timestamp>.<nonce>.<mac>``). The leader accepts
 it within :data:`SKEW_SECONDS` of its own clock, once per nonce, and
 recomputes the body digest from what it received, so a replayed header cannot
 carry another body, another path or another method. A request with the header
 and no valid proof is refused ``403`` before anything else sees it, and a
 signed request is never proxied again, so two replicas that disagree about
-who leads cannot bounce a request between them.
+who leads cannot bounce a request between them. Once it has verified, the
+leader takes the request's scheme, host and client from the signed forwarded
+values, so an OIDC ``redirect_uri``, an OAuth issuer and a CSRF check come out
+as they would have for a request that arrived directly. A verified request on
+a process that is not the leader is answered ``503``, never run.
 
 Real-only: it needs the lease and the cluster key, neither of which exists in
 simulation, and appears in neither tools ``__init__`` list.
@@ -38,6 +43,7 @@ simulation, and appears in neither tools ``__init__`` list.
 from __future__ import annotations
 
 import asyncio
+import collections
 import hashlib
 import hmac
 import logging
@@ -55,6 +61,8 @@ from spark_pulse import cluster, mcp_auth
 logger = logging.getLogger(__name__)
 
 PROXY_HEADER = "x-spark-pulse-proxy"
+#: The signed forwarded string of a hop that names no scheme, host or client.
+NO_FORWARDED = "\n\n"
 VERSION = "v1"
 #: How far a signature's timestamp may be from the verifier's clock.
 SKEW_SECONDS = 30.0
@@ -94,7 +102,13 @@ def is_proxied_path(path: str) -> bool:
 
 
 def _mac(
-    key: bytes, method: str, target: str, timestamp: str, nonce: str, body: bytes
+    key: bytes,
+    method: str,
+    target: str,
+    forwarded: str,
+    timestamp: str,
+    nonce: str,
+    body: bytes,
 ) -> str:
     message = "\n".join(
         (
@@ -102,6 +116,7 @@ def _mac(
             VERSION,
             method.upper(),
             target,
+            forwarded,
             timestamp,
             nonce,
             hashlib.sha256(body).hexdigest(),
@@ -115,29 +130,41 @@ def sign(
     target: str,
     body: bytes,
     *,
+    forwarded: str = NO_FORWARDED,
     key: bytes | None = None,
     now: float | None = None,
     nonce: str | None = None,
 ) -> str:
-    """The header value for a request: ``target`` is the path plus any query."""
+    """The header value for a request: ``target`` is the path plus any query,
+    ``forwarded`` the scheme, host and client the leader will act on."""
     key = key if key is not None else cluster.subkey("proxy-mac")
     timestamp = str(int(time.time() if now is None else now))
     nonce = nonce or secrets.token_hex(16)
-    return f"{VERSION}.{timestamp}.{nonce}.{_mac(key, method, target, timestamp, nonce, body)}"
+    mac = _mac(key, method, target, forwarded, timestamp, nonce, body)
+    return f"{VERSION}.{timestamp}.{nonce}.{mac}"
 
 
 class NonceCache:
-    """Nonces seen inside the skew window, so a captured header is good once."""
+    """Nonces seen inside the skew window, so a captured header is good once.
+
+    Per process: a replica remembers only what it was sent, which is enough
+    because a header is accepted only by the process it was signed for.
+    Entries are kept in the order they expire and dropped lazily from the
+    front, so a check costs the entries that have just lapsed, not the cache.
+    """
 
     def __init__(self, lifetime: float = 2 * SKEW_SECONDS) -> None:
         self.lifetime = lifetime
-        self._seen: dict[str, float] = {}
+        self._seen: collections.OrderedDict[str, float] = collections.OrderedDict()
         self._lock = threading.Lock()
 
     def first_use(self, nonce: str, now: float) -> bool:
         with self._lock:
-            for old in [n for n, until in self._seen.items() if until <= now]:
-                del self._seen[old]
+            while self._seen:
+                oldest = next(iter(self._seen))
+                if self._seen[oldest] > now:
+                    break
+                del self._seen[oldest]
             if nonce in self._seen:
                 return False
             self._seen[nonce] = now + self.lifetime
@@ -157,6 +184,7 @@ def verify(
     target: str,
     body: bytes,
     *,
+    forwarded: str = NO_FORWARDED,
     key: bytes | None = None,
     now: float | None = None,
     nonces: NonceCache | None = None,
@@ -167,14 +195,13 @@ def verify(
     if len(parts) != 4 or parts[0] != VERSION:
         raise ProxyRefused("malformed proxy header")
     _, timestamp, nonce, presented = parts
-    try:
-        stamped = float(timestamp)
-    except ValueError:
-        raise ProxyRefused("malformed proxy timestamp") from None
+    if not (timestamp.isascii() and timestamp.isdigit() and len(timestamp) <= 12):
+        raise ProxyRefused("malformed proxy timestamp")
+    stamped = int(timestamp)
     if abs(now - stamped) > SKEW_SECONDS:
         raise ProxyRefused("stale proxy signature")
     key = key if key is not None else cluster.subkey("proxy-mac")
-    expected = _mac(key, method, target, timestamp, nonce, body)
+    expected = _mac(key, method, target, forwarded, timestamp, nonce, body)
     if not hmac.compare_digest(expected, presented):
         raise ProxyRefused("bad proxy signature")
     # Only a signature that verified may spend a nonce, or anybody could burn
@@ -232,11 +259,41 @@ def _header(scope: Scope, name: str) -> str | None:
     return None
 
 
-class ProxySignature:
-    """Refuse a request that carries the proxy header without proving it."""
+FORWARDED_PROTO = "x-forwarded-proto"
+FORWARDED_HOST = "x-forwarded-host"
+FORWARDED_FOR = "x-forwarded-for"
 
-    def __init__(self, app: ASGIApp) -> None:
+
+def forwarded_of(scope: Scope) -> str:
+    """The scheme, host and client a hop claims, as one signed string."""
+    return "\n".join(
+        _header(scope, name) or ""
+        for name in (FORWARDED_PROTO, FORWARDED_HOST, FORWARDED_FOR)
+    )
+
+
+def _adopt_forwarded(scope: Scope) -> None:
+    """Act on the signed forwarded values, as a direct request would have."""
+    proto = (_header(scope, FORWARDED_PROTO) or "").lower()
+    host = _header(scope, FORWARDED_HOST)
+    client = _header(scope, FORWARDED_FOR)
+    if proto in ("http", "https"):
+        scope["scheme"] = proto
+    if client:
+        scope["client"] = (client, 0)
+    if host:
+        scope["headers"] = [(k, v) for k, v in scope["headers"] if k != b"host"] + [
+            (b"host", host.encode("latin-1"))
+        ]
+
+
+class ProxySignature:
+    """Refuse a request that carries the proxy header without proving it, and
+    run a proven one as the request the client made."""
+
+    def __init__(self, app: ASGIApp, *, lease: Callable[[], Any] | None = None) -> None:
         self.app = app
+        self._lease = lease or _current_lease
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -257,7 +314,13 @@ class ProxySignature:
             else:
                 body = read
                 try:
-                    verify(header, scope["method"], _target(scope), body)
+                    verify(
+                        header,
+                        scope["method"],
+                        _target(scope),
+                        body,
+                        forwarded=forwarded_of(scope),
+                    )
                 except ProxyRefused as exc:
                     refusal = str(exc)
                 except cluster.ClusterKeyError as exc:
@@ -268,11 +331,40 @@ class ProxySignature:
                 scope, receive, send
             )
             return
+        lease = self._lease()
+        if lease is not None and getattr(lease, "ha", False) and not lease.is_leader():
+            # The sender's view of who leads is out of date. Running it here
+            # would act as a leader that is not one.
+            await _unavailable(scope, receive, send, "this replica is not the leader")
+            return
         scope.setdefault("state", {})["via_replica"] = True
+        _adopt_forwarded(scope)
         await self.app(scope, _replay(body, receive), send)
 
 
 Client = Callable[[], httpx.AsyncClient]
+
+_SHARED: httpx.AsyncClient | None = None
+
+
+def shared_client() -> httpx.AsyncClient:
+    """The one connection pool a standby's hops share, made on first use."""
+    global _SHARED
+    if _SHARED is None or _SHARED.is_closed:
+        _SHARED = httpx.AsyncClient(
+            timeout=httpx.Timeout(10.0, read=None, write=60.0),
+            follow_redirects=False,
+            limits=httpx.Limits(max_connections=200),
+        )
+    return _SHARED
+
+
+async def close_shared_client() -> None:
+    """Close the pool at shutdown, so no connection outlives the lifespan."""
+    global _SHARED
+    client, _SHARED = _SHARED, None
+    if client is not None:
+        await client.aclose()
 
 
 class LeaderProxy:
@@ -288,18 +380,11 @@ class LeaderProxy:
         self.app = app
         self._client_factory = client
         self._lease = lease or _current_lease
-        self._client: httpx.AsyncClient | None = None
 
     def _http(self) -> httpx.AsyncClient:
         if self._client_factory is not None:
             return self._client_factory()
-        if self._client is None:
-            self._client = httpx.AsyncClient(
-                timeout=httpx.Timeout(10.0, read=None, write=60.0),
-                follow_redirects=False,
-                limits=httpx.Limits(max_connections=200),
-            )
-        return self._client
+        return shared_client()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or not is_proxied_path(scope["path"]):
@@ -336,19 +421,30 @@ class LeaderProxy:
             )(scope, receive, send)
             return
         target = _target(scope)
+        # What this replica understood the request to be (after its own proxy
+        # headers were applied): the scheme, the host the client asked for and
+        # the client. Signed, so the leader may act on them.
+        out = _outbound_headers(scope)
+        client_ip = (scope.get("client") or ("", 0))[0] or ""
+        forwarded = {
+            FORWARDED_PROTO: scope.get("scheme", "http"),
+            FORWARDED_HOST: _header(scope, "host") or "",
+            FORWARDED_FOR: client_ip,
+        }
+        out.extend((k, v) for k, v in forwarded.items() if v)
         try:
-            signed = sign(scope["method"], target, body)
+            signed = sign(
+                scope["method"],
+                target,
+                body,
+                forwarded="\n".join(forwarded.values()),
+            )
         except cluster.ClusterKeyError as exc:
             await _unavailable(
                 scope, receive, send, f"cannot sign for the leader: {exc}"
             )
             return
-        out = _outbound_headers(scope)
         out.append((PROXY_HEADER, signed))
-        client_ip = (scope.get("client") or ("", 0))[0]
-        if client_ip:
-            out.append(("x-forwarded-for", client_ip))
-        out.append(("x-forwarded-proto", scope.get("scheme", "http")))
         http = self._http()
         request = http.build_request(
             scope["method"], url + target, headers=out, content=body
@@ -472,6 +568,9 @@ __all__ = [
     "LeaderProxy",
     "NonceCache",
     "PROXY_HEADER",
+    "close_shared_client",
+    "forwarded_of",
+    "shared_client",
     "ProxyRefused",
     "ProxySignature",
     "SKEW_SECONDS",

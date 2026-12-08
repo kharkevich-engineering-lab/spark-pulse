@@ -136,9 +136,9 @@ def test_a_task_the_old_leader_left_working_ends_when_the_new_one_takes_over(ha_
     second.tick()
     assert second.term == 2
     assert mcp_tasks.fail_stale(second.term) == 1
-    ended = mcp_tasks.get("t-1", "s")
+    ended = mcp_tasks.load("t-1", "s")
     assert ended.status == "failed" and mcp_tasks.RESTARTED in ended.error["message"]
-    assert mcp_tasks.get("t-2", "s").status == "completed"
+    assert mcp_tasks.load("t-2", "s").status == "completed"
     # A late write from the deposed follower does not reopen it.
     record.status = "completed"
     assert mcp_tasks._save(record) is False
@@ -148,4 +148,4 @@ def test_a_finished_task_is_swept_after_its_time_to_live(ha_env):
     old = mcp_tasks.TaskRecord(task_id="old", subject="s", status="completed")
     old.finished = time.time() - mcp_tasks.TTL_MS / 1000 - 1
     mcp_tasks._insert(old)
-    assert mcp_tasks.get("old", "s") is None
+    assert mcp_tasks.load("old", "s") is None

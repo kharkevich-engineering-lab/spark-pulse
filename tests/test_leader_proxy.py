@@ -264,7 +264,7 @@ class TestStandby:
             "/mcp",
             "/oauth/authorize",
             "/auth/login",
-            "/agent/bundle",
+            "/agent/download",
         ):
             status, _, body = await body_of(standby(), "GET", path)
             assert (status, body["who"], body["path"]) == (200, "leader", path)
@@ -512,3 +512,84 @@ class TestStreaming:
         }
         await asyncio.wait_for(app(scope, receive, send), 5)
         assert closed.is_set()
+
+
+class TestForwarding:
+    """The leader acts on the scheme, host and client the standby signed."""
+
+    @staticmethod
+    async def seen_by_leader(headers=None, *, scheme="https"):
+        seen = {}
+
+        async def leader_app(scope, receive, send):
+            seen["scheme"] = scope["scheme"]
+            seen["client"] = scope["client"]
+            seen["host"] = dict(scope["headers"]).get(b"host", b"").decode()
+            await echo(scope, receive, send)
+
+        http = client_to(ProxySignature(leader_app))
+        app = LeaderProxy(local, client=lambda: http, lease=lambda: Lease())
+        await asgi(app, "GET", "/api/x", headers=headers or {"Host": "spark.example"})
+        return seen
+
+    async def test_the_leader_sees_the_original_scheme_host_and_client(self):
+        seen = await self.seen_by_leader()
+        assert seen == {
+            "scheme": "https",
+            "client": ("203.0.113.9", 0),
+            "host": "spark.example",
+        }
+
+    async def test_a_clients_own_forwarding_headers_are_not_passed_on(self):
+        seen = await self.seen_by_leader(
+            {
+                "Host": "spark.example",
+                "X-Forwarded-Proto": "http",
+                "X-Forwarded-For": "6.6.6.6",
+            }
+        )
+        assert seen["scheme"] == "https" and seen["client"][0] == "203.0.113.9"
+
+    async def test_changed_forwarded_values_break_the_signature(self):
+        header = sign(
+            "GET", "/api/x", b"", forwarded="https\nspark.example\n203.0.113.9"
+        )
+        app = ProxySignature(echo)
+        headers = {
+            leader_proxy.PROXY_HEADER: header,
+            "X-Forwarded-Proto": "https",
+            "X-Forwarded-Host": "spark.example",
+            "X-Forwarded-For": "6.6.6.6",
+        }
+        assert (await asgi(app, "GET", "/api/x", headers=headers))[0] == 403
+
+    async def test_a_verified_request_on_a_replica_that_is_not_the_leader_is_a_503(
+        self,
+    ):
+        app = ProxySignature(echo, lease=lambda: Lease(leader=False))
+        headers = {leader_proxy.PROXY_HEADER: sign("GET", "/api/x", b"")}
+        status, response_headers, _ = await asgi(app, "GET", "/api/x", headers=headers)
+        assert status == 503 and dict(response_headers)[b"retry-after"] == b"3"
+
+    async def test_a_verified_request_on_the_leader_runs(self):
+        app = ProxySignature(echo, lease=lambda: Lease(leader=True))
+        headers = {leader_proxy.PROXY_HEADER: sign("GET", "/api/x", b"")}
+        assert (await asgi(app, "GET", "/api/x", headers=headers))[0] == 200
+
+
+class TestTimestamps:
+    @pytest.mark.parametrize(
+        "stamp", ["nan", "inf", "-5", "1e3", "1.5", "", "٣", "9" * 30]
+    )
+    def test_only_whole_positive_seconds_are_accepted(self, stamp):
+        header = f"v1.{stamp}.n.00"
+        with pytest.raises(ProxyRefused, match="malformed"):
+            verify(header, "GET", "/api/x", b"", key=KEY, now=1000, nonces=NonceCache())
+
+
+async def test_the_shared_client_is_closed_at_shutdown():
+    client = leader_proxy.shared_client()
+    assert leader_proxy.shared_client() is client and not client.is_closed
+    await leader_proxy.close_shared_client()
+    assert client.is_closed
+    await leader_proxy.close_shared_client()

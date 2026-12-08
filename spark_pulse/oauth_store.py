@@ -460,16 +460,20 @@ def put_pending(
 
 
 def take_pending(key: str) -> tuple[str, dict[str, Any]] | None:
-    """The request and its session's digest, once; None when absent or expired."""
+    """The request and its session's digest, once; None when absent or expired.
+
+    One ``DELETE ... RETURNING``: of two replicas answering the same consent
+    at once, the database lets exactly one see the row.
+    """
     now = time.time()
     with session_scope() as db:
         db.execute(delete(OAuthPending).where(OAuthPending.expires_at < now))
-        row = db.get(OAuthPending, digest(key))
-        if row is None:
-            return None
-        found = (row.session_hash, dict(row.payload or {}))
-        db.delete(row)
-    return found
+        row = db.execute(
+            delete(OAuthPending)
+            .where(OAuthPending.key_hash == digest(key))
+            .returning(OAuthPending.session_hash, OAuthPending.payload)
+        ).first()
+    return None if row is None else (row[0], dict(row[1] or {}))
 
 
 def put_login(state: str, nonce: str, return_to: str, ttl: float) -> None:
@@ -487,16 +491,19 @@ def put_login(state: str, nonce: str, return_to: str, ttl: float) -> None:
 
 
 def take_login(state: str) -> tuple[str, str] | None:
-    """``(nonce, return_to)`` of an issued state, once; None if unknown or old."""
+    """``(nonce, return_to)`` of an issued state, once; None if unknown or old.
+
+    Atomic like :func:`take_pending`.
+    """
     now = time.time()
     with session_scope() as db:
         db.execute(delete(AuthPending).where(AuthPending.expires_at < now))
-        row = db.get(AuthPending, digest(state))
-        if row is None:
-            return None
-        found = (row.nonce, row.return_to or "")
-        db.delete(row)
-    return found
+        row = db.execute(
+            delete(AuthPending)
+            .where(AuthPending.state_hash == digest(state))
+            .returning(AuthPending.nonce, AuthPending.return_to)
+        ).first()
+    return None if row is None else (row[0], row[1] or "")
 
 
 def clear() -> None:
