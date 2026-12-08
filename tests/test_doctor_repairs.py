@@ -1897,7 +1897,10 @@ async def test_with_sign_in_off_a_daemon_down_is_a_line_and_force_does_not_chang
     )
     repair = next(r for r in treated.repairs if r.check == "docker-socket")
     assert not repair.applied and repair.via == "human", repair.detail
-    assert "systemctl restart docker" in repair.detail
+    assert (
+        doctor.NEEDS_HUMAN in repair.detail
+        and "the daemon itself is down" in repair.detail
+    )
     assert node.docker_restarts == 0
 
 

@@ -215,10 +215,6 @@ REPAIRS: tuple[RepairAction, ...] = (
         # helper restarts it unless it cannot tell nothing is running, which is
         # a decision for a person (`force`).
         when=_daemon_down,
-        line=lambda finding: (
-            "sudo systemctl restart docker (it stops whatever the daemon "
-            "is still running)"
-        ),
     ),
     RepairAction(
         id="chown-engine-caches",
