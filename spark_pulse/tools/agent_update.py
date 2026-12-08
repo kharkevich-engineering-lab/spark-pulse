@@ -963,6 +963,35 @@ def stale_peers() -> list[Any]:
     return stale
 
 
+def lacks_liveness_probe(node: str) -> bool:
+    """Whether a connected agent says it cannot answer ``ProbeServeProcess``.
+
+    Decided only from what the agent reports: its ``capabilities`` list (#354).
+    An agent that sends none predates the list, which is *can't tell*, not
+    "lacks it" — and a digest that differs from the shipped one says nothing
+    about which operations a build answers. There is no fallback for a node
+    that cannot answer (the control plane never sends it a shell), so this is
+    what lets a plan and a pre-flight say *update the agent* up front.
+    ``node`` is a registry id or an address.
+    """
+    from spark_pulse import tools
+    from spark_pulse.agent import runtime as agent_runtime
+
+    current = agent_runtime.current()
+    if current is None or not node:
+        return False
+    connection = current.hub.get(node)
+    if connection is None:
+        try:
+            connection = current.hub.get(tools.node_service.node_for(node).id)
+        except Exception:  # noqa: BLE001 — an address nothing here knows
+            connection = None
+    if connection is None:
+        return False
+    capabilities = list(getattr(connection.facts, "capabilities", None) or [])
+    return bool(capabilities) and "probe_serve_process" not in capabilities
+
+
 def _connected_peers() -> list[Any]:
     from spark_pulse.agent import runtime as agent_runtime
     from spark_pulse.tools import node_registry

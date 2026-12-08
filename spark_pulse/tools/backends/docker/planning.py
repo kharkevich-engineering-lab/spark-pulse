@@ -540,6 +540,18 @@ def realise(
             )
         )
 
+    for stale in sorted(
+        {
+            rp.node
+            for rp in rank_plans
+            if rp.node and tools.agent_update.lacks_liveness_probe(rp.node)
+        }
+    ):
+        warnings.append(
+            f"update the agent on {stale}: it is too old to say whether this "
+            "run's engine is still alive once it is ready"
+        )
+
     # The scalar container spec is rank zero's, by identity rather than by
     # copy, so every existing reader keeps working.
     container = rank_plans[0].container

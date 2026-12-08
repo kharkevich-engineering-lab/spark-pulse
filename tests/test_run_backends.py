@@ -123,6 +123,10 @@ class _Recorder:
         self._note("status", run_id)
         return {"id": run_id}
 
+    def check_liveness(self, run_id):
+        self._note("check_liveness", run_id)
+        return {"verdict": "alive", "reason": ""}
+
     def stop(self, run_id):
         self._note("stop", run_id)
         return {"id": run_id}

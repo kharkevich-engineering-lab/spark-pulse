@@ -238,6 +238,7 @@ message Command {
     InvokeHelper invoke_helper = 38;
     GetHelperStatus get_helper_status = 39;
     GetHostEvents get_host_events = 40;
+    ProbeServeProcess probe_serve_process = 41;
   }
 }
 
@@ -273,6 +274,7 @@ message CommandResult {
     HelperAnswer helper_answer = 25;
     HelperStatus helper_status = 26;
     HostEvents host_events = 27;
+    ServeProcessProbe serve_probe = 28;
   }
 }
 
@@ -1031,6 +1033,10 @@ message NodeFacts {
   // helper that verifies signatures cannot install a stage that does not.
   // `optional`: an agent that does not send it is unknown, not "unsigned".
   optional bool helper_stage_signed = 29;
+  // The agent's own list of the operations it answers, by their `Command`
+  // field names (`probe_serve_process`, ...). Empty means the agent predates
+  // the list, which is unknown, never "answers none". Added with #354.
+  repeated string capabilities = 30;
 }
 
 // ── The privileged helper (#249) ────────────────────────────────────────────
@@ -1130,6 +1136,25 @@ message HostEvents {
   // The ring dropped events the caller never saw (it was polled too rarely
   // for its capacity), or a source reported that it did.
   bool gap = 4;
+}
+
+// Whether the process a run's launch script exec'd is still in a container.
+// The engine is an exec inside a keepalive container, so the container outlives
+// it. The agent asks the daemon for the container's process table and looks
+// for a command line containing any of `patterns`; nothing is executed inside
+// the container.
+message ProbeServeProcess {
+  string container = 1;
+  repeated string patterns = 2;
+}
+
+message ServeProcessProbe {
+  // False when the table could not be read (no such container, a container
+  // that is not running, a daemon that did not answer, no pattern to look
+  // for): `alive` then means nothing and `detail` says why.
+  bool answered = 1;
+  bool alive = 2;
+  string detail = 3;
 }
 
 // Run one outbound-reachability check now: one HEAD of a small public

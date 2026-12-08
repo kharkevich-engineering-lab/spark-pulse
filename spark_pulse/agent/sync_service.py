@@ -455,6 +455,10 @@ class AgentNodeService:
         """Host events after a cursor, from the agent's ring (#254)."""
         return self._run(self.ops.get_host_events(after_seq, max_events, boot_epoch))
 
+    def probe_serve_process(self, container: str, patterns: list[str]) -> Any:
+        """Whether a run's serve process is still in ``container`` (#354)."""
+        return self._run(self.ops.probe_serve_process(container, patterns))
+
     def terminate_process(self, pid: int, force: bool = False) -> Any:
         """Signal one process on the node."""
         return self._run(self.ops.terminate_process(pid, force))

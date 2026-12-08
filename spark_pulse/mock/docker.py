@@ -71,8 +71,8 @@ class MockContainer:
     #: keepalive container outlives the engine inside it — that is the whole
     #: of the failure ``native_runtime.serve_process_alive`` exists to catch —
     #: so a simulation that could not show a live container with a dead serve
-    #: process could not show the bug either. Flip it to ``False`` and the
-    #: liveness probe below answers the way a real ``pgrep`` would.
+    #: process could not show the bug either. Flip it to ``False`` and
+    #: ``MockDockerService.probe_serve_process`` answers *no such process*.
     serve_process_running: bool = True
     #: Docker's ``--user``, as resolved by the service before the call.
     user: str | None = None
@@ -118,13 +118,6 @@ class MockContainer:
         text = command if isinstance(command, str) else " ".join(command)
         self.executed_commands.append(text)
         self.executed_as.append((text, user))
-        if "pgrep -f" in text:
-            # A liveness probe is a question, not a command: the answer is the
-            # exit code, and nothing of it reaches ``docker logs`` — an exec's
-            # output does not on a real daemon either.
-            code = 0 if self.serve_process_running else 1
-            out = b"1\n" if code == 0 else b""
-            return MockExecResult(exit_code=code, output=(out, None) if demux else out)
         self.log_lines.append(f"[mock] exec: {text}")
         output = f"{text.split()[-1] if text else ''}\n".encode()
         return MockExecResult(exit_code=0, output=(output, None) if demux else output)
@@ -1267,6 +1260,23 @@ class MockDockerService(DockerService):
                 for host in registries or []
             ],
             checked_unix=int(time.time()),
+        )
+
+    def probe_serve_process(self, container: str, patterns: Any) -> Any:
+        """The simulated container's serve process, as the agent would say.
+
+        ``serve_process_running`` is the switch: flip it off and the probe
+        answers *no such process* while the container stays up, which is the
+        failure it exists to catch. A container this node does not hold is
+        an unanswered question, never a death.
+        """
+        from spark_pulse.agent import agent_pb2 as pb
+
+        found = self.client.containers._containers.get(str(container))
+        if found is None or not [p for p in patterns or [] if p]:
+            return pb.ServeProcessProbe(answered=False, detail="cannot tell")
+        return pb.ServeProcessProbe(
+            answered=True, alive=bool(found.serve_process_running)
         )
 
     def run_host_probe(self, command_line: str, timeout_seconds: int = 0) -> Any:

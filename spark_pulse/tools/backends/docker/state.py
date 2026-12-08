@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shlex
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -541,13 +542,23 @@ def _save_records(records: list[dict[str, Any]]) -> None:
     tools.deployment_records.save(records)
 
 
-def _update_record(deployment_id: str, **fields: Any) -> dict[str, Any] | None:
+def _update_record(
+    deployment_id: str,
+    only_if: Callable[[dict[str, Any]], bool] | None = None,
+    **fields: Any,
+) -> dict[str, Any] | None:
     """Change one record's fields, or answer None if it is no longer there.
 
     The whole load-modify-save runs under the record store's mutex. Without
     it, a background pull thread that had already loaded the list would write
     back a deployment the API thread deleted in the meantime — and the caller
     saw a successful delete followed by the record reappearing.
+
+    ``only_if`` makes it a compare-and-set: it is judged on the stored record
+    inside the same mutex, and a record it refuses is left untouched (``None``
+    comes back, as for a record that is gone). A liveness verdict reached over
+    a slow probe uses it so it cannot write over a stop or delete that landed
+    while it was waiting (#354).
     """
     for attempt in range(WRITE_ATTEMPTS):
         try:
@@ -555,6 +566,8 @@ def _update_record(deployment_id: str, **fields: Any) -> dict[str, Any] | None:
                 records = _load_records()
                 for record in records:
                     if record.get("id") == deployment_id:
+                        if only_if is not None and not only_if(record):
+                            return None
                         record.update(fields)
                         if record.get("status") in ("pulling", "starting"):
                             # Every write of an in-flight run is progress: a
@@ -613,7 +626,10 @@ def _error_text(message: Any) -> str:
 
 
 def _record_error(
-    deployment_id: str, message: Any, **fields: Any
+    deployment_id: str,
+    message: Any,
+    only_if: Callable[[dict[str, Any]], bool] | None = None,
+    **fields: Any,
 ) -> dict[str, Any] | None:
     """Move a record to ``error`` — the one state that has to say why.
 
@@ -624,14 +640,20 @@ def _record_error(
     ``docker logs``; an empty message is refused here rather than written.
     """
     text = _error_text(message)
-    publish_event(EventType.DEPLOYMENT_ERROR, deployment_id, text)
-    return _update_record(
+    if only_if is None:
+        publish_event(EventType.DEPLOYMENT_ERROR, deployment_id, text)
+    updated = _update_record(
         deployment_id,
+        only_if=only_if,
         status="error",
         error_message=text,
         stopped_at=_now(),
         **fields,
     )
+    if only_if is not None and updated is not None:
+        # A guarded write that was refused is not an error to announce.
+        publish_event(EventType.DEPLOYMENT_ERROR, deployment_id, text)
+    return updated
 
 
 def get_deployment(deployment_id: str) -> dict[str, Any] | None:
@@ -708,6 +730,87 @@ def _record_from_plan(plan_obj: DeployPlan, status: str) -> dict[str, Any]:
     }
 
 
+#: Leading words that are not the program: ``env`` and its friends, and the
+#: ``VAR=value`` assignments a recipe may prefix its command with.
+_COMMAND_WRAPPERS = frozenset({"env", "exec", "nohup", "setsid", "stdbuf", "time"})
+
+
+def serve_program(command: str) -> str:
+    """The program a rendered launch command actually runs.
+
+    A process table lists command lines, and an engine's command line starts
+    with its program: ``llama-server``, ``ggml-rpc-server``, ``vllm``. Leading
+    environment assignments are skipped because they are not *in* a command
+    line at all — they are the environment — and a probe looking for
+    ``NCCL_DEBUG=INFO`` would find nothing and call a healthy engine dead.
+    """
+    try:
+        tokens = shlex.split(command)
+    except ValueError:  # an unbalanced quote in a recipe's template
+        tokens = command.split()
+    for token in tokens:
+        if token.startswith("-"):
+            continue
+        if "=" in token and not token.startswith("/"):
+            continue
+        if token in _COMMAND_WRAPPERS:
+            continue
+        return token
+    return ""
+
+
+#: First tokens that are not the engine: a shell, a builtin, a wrapper. A
+#: command that starts with one has no program we can find in a process table
+#: by name, so its ranks are judged by their container alone.
+_NOT_AN_ENGINE = frozenset(
+    {"cd", "bash", "sh", "zsh", "dash", "exec", "env", "source", ".", "eval"}
+)
+_PYTHONS = ("python", "python3")
+
+
+def serve_patterns(command: str) -> list[str]:
+    """What identifies a run's serve process in a container's process table.
+
+    Two, because bash may or may not have replaced itself with the engine by
+    the time anyone looks: the launch script's own path, and the program the
+    script runs, by its *basename* — matched by the agent at a word boundary,
+    so ``vllm`` finds ``/usr/local/bin/vllm serve`` and not ``vllm-bench``.
+
+    Empty when the program cannot be named: a shell, a builtin or a wrapper
+    first, or ``python`` with no script. With only the script path to look
+    for, a healthy engine that has exec'd away from it would read as gone.
+    """
+    program = serve_program(command)
+    if not program or os.path.basename(program) in _NOT_AN_ENGINE:
+        return []
+    name = os.path.basename(program)
+    if name in _PYTHONS or name.startswith("python3."):
+        script = _python_script(command)
+        if not script:
+            return []
+        name = os.path.basename(script)
+    return [SCRIPT_PATH, name]
+
+
+def _python_script(command: str) -> str:
+    """The script a ``python`` command runs, or ``""`` (``-m``, ``-c``, none)."""
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        tokens = command.split()
+    seen = False
+    for token in tokens:
+        if not seen:
+            seen = os.path.basename(token).startswith("python") and "=" not in token
+            continue
+        if token in ("-m", "-c"):
+            return ""
+        if token.startswith("-"):
+            continue
+        return token
+    return ""
+
+
 def _rank_record(rank_plan: RankPlan) -> dict[str, Any]:
     """The persisted shape of one rank."""
     return {
@@ -716,4 +819,7 @@ def _rank_record(rank_plan: RankPlan) -> dict[str, Any]:
         "host": rank_plan.host,
         "container_name": rank_plan.container.name,
         "is_head": rank_plan.is_head,
+        # What identifies the engine in this rank's process table, kept so a
+        # later liveness pass can ask without the plan (#354).
+        "serve_patterns": serve_patterns(rank_plan.command),
     }

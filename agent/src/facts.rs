@@ -968,6 +968,10 @@ fn unquote(value: &str) -> String {
         .to_string()
 }
 
+/// Operations added after the first release that a control plane may want to
+/// know this agent answers before it asks (#354). Older agents send none.
+pub const CAPABILITIES: &[&str] = &["probe_serve_process"];
+
 /// Describe this machine. Never fails.
 pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
     let machine_id = read_machine_id();
@@ -1005,6 +1009,7 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
         helper_staged_runs,
         helper_stage_reason,
         helper_stage_signed: Some(stage_signed(Path::new(HELPER_STAGE_DIR))),
+        capabilities: CAPABILITIES.iter().map(|c| c.to_string()).collect(),
         // Set by the executor, which owns the cached helper status (#249).
         helper_units: Vec::new(),
     }
