@@ -967,6 +967,23 @@ class TestInstallHelper:
         assert "root" in result.stderr
         assert env.state.calls == []
 
+    def test_print_mode_repeats_the_unsigned_updates_notice(self, runner, env):
+        env.state.reply["notices"] = ["helper updates are unsigned until signing"]
+        result = self.invoke(runner, env)
+        assert result.exit_code == 0, result.output
+        assert "Note: helper updates are unsigned until signing" in result.output
+
+    def test_an_unknown_machine_is_refused_even_with_a_binary(
+        self, runner, env, monkeypatch
+    ):
+        from spark_pulse.agent import bundle as bundle_module
+
+        monkeypatch.setattr(bundle_module, "target_for_machine", lambda _m: None)
+        result = self.invoke(runner, env)
+        assert result.exit_code == 1
+        assert "ships no agent for" in result.stderr
+        assert env.state.calls == []
+
     def test_a_package_with_no_helper_for_this_machine_says_so(
         self, runner, env, monkeypatch
     ):
@@ -1356,6 +1373,59 @@ class TestInstallRolesReinstall:
         assert kept["SPARK_PULSE_DATABASE_URL"] == "postgresql+psycopg://u:p w@db/sp"
         assert kept["SPARK_PULSE_REPLICA"] == "1"
         assert install.call_args.kwargs["control_only"] is True
+
+    def test_an_older_control_only_install_gets_its_role_written(
+        self, runner, monkeypatch, tmp_path
+    ):
+        from spark_pulse import service
+
+        # settings.json says control-only, the env file has no role line: the
+        # reinstall writes the role so `status` agrees with the unit.
+        env = tmp_path / "e.env"
+        env.write_text("WEBUI_PORT=8100\n")
+        monkeypatch.setattr(service, "_get_env_file", lambda scope="system": env)
+        with (
+            patch.object(cli, "install_systemd") as install,
+            patch.object(cli, "read_control_only", return_value=True),
+        ):
+            result = runner.invoke(main, ["install", "--no-start"])
+        assert result.exit_code == 0, result.output
+        assert install.call_args.kwargs["control_only"] is True
+        assert install.call_args.kwargs["env_extra"] == {"SPARK_PULSE_ROLE": "control"}
+
+    def test_an_agent_install_that_times_out_says_the_node_may_be_enrolled_and_keeps_its_work_dir(
+        self, runner, monkeypatch, tmp_path
+    ):
+        import os
+        import subprocess
+
+        from spark_pulse.agent import bundle
+
+        binary = tmp_path / "agent"
+        binary.write_bytes(b"x")
+        monkeypatch.setenv("SPARK_PULSE_JOIN_TOKEN", "tok")
+        monkeypatch.setattr(cli.Path, "home", lambda: tmp_path)
+        monkeypatch.setattr(os, "geteuid", lambda: 1000)
+        monkeypatch.setattr(bundle, "agent_binary", lambda _t: binary)
+        monkeypatch.setattr(bundle, "target_for_machine", lambda _m: "t-musl")
+
+        def hang(argv, **_):
+            raise subprocess.TimeoutExpired(argv, 1800)
+
+        monkeypatch.setattr("subprocess.run", hang)
+        result = runner.invoke(
+            main,
+            [
+                "install", "--role", "agent", "--join", "http://c:8100",
+                "--control", "c:8101", "--enroll-target", "c:8102",
+                "--pin", "P", "--bundle-sha256", "t=h",
+            ],
+        )  # fmt: skip
+        assert result.exit_code == 1
+        assert "may already be enrolled" in result.output
+        left = list((tmp_path / ".cache" / "spark-pulse").glob("agent-install-*"))
+        assert len(left) == 1 and (left[0] / "spark-pulse-agent").exists()
+        assert str(left[0]) in result.output
 
     def test_an_explicit_role_replaces_them(self, runner, monkeypatch, tmp_path):
         from spark_pulse import service

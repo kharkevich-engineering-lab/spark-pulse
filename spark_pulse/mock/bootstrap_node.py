@@ -2815,6 +2815,11 @@ class _SimulatedHelperInstaller:
         else:
             if self.version and recorded != self.version:
                 reasons.append(f"{self.VERSION} does not record {self.version}")
+            elif not self.version and recorded:
+                reasons.append(
+                    f"{self.VERSION} records {recorded}, and this bundle ships "
+                    "no version"
+                )
             if link != versioned_name:
                 reasons.append(f"the installed binary is not {self.sha256[:12]}")
             if held != config:

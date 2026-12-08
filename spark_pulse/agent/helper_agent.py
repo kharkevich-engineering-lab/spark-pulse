@@ -124,7 +124,7 @@ def outcome_of(report: dict[str, Any] | None, *, code: int, stderr: str = "") ->
     """The outcome dict the onboarding report and the doctor carry:
     ``{"status": installed|unchanged|skipped|failed|dry_run, "reason", "steps",
     "version", "sha256"}``, plus ``refused`` (``downgrade`` · ``invalid_switch``
-    · ``unsafe`` · ``stage_mismatch``), ``note`` (a concession the install made),
+    · ``unsafe`` · ``stage_mismatch`` · ``activation_failed``), ``note`` (a concession the install made),
     ``notices``, ``answers`` and, for a dry run, ``action`` and ``reasons``."""
     if report is None:
         said = stderr.strip()[:300]

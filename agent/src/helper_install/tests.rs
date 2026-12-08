@@ -1111,6 +1111,314 @@ fn a_restore_that_fails_is_reported_as_failed_not_as_restored() {
 }
 
 #[test]
+fn a_restore_that_fails_on_one_file_still_reloads_systemd_and_points_the_link_back() {
+    let node = Node::new();
+    let old = plan_of("1.0.0", b"old");
+    assert!(node.install(&old, false, &Machine::new()).ok);
+    let sabotage = |layout: &Layout| {
+        unit_dir_becomes_writable(layout);
+        std::fs::create_dir(layout.at(&format!("{CONFIG_PATH}.new"))).unwrap();
+    };
+    let machine = Machine::new();
+    let report = node.install_with(
+        &plan_of("1.1.0", b"new"),
+        false,
+        false,
+        &machine,
+        &ALL_ANSWER,
+        Some(&sabotage),
+    );
+    assert!(report.reason.contains("FAILED"), "{}", report.reason);
+    // The config could not go back, but nothing after it was skipped.
+    assert_eq!(node.link(), old.versioned_name());
+    assert_eq!(node.read(VERSION_PATH), "1.0.0\n");
+    let calls = machine.calls();
+    let reloads = calls
+        .iter()
+        .filter(|c| c.as_str() == "systemctl daemon-reload")
+        .count();
+    assert_eq!(
+        reloads, 2,
+        "once after the writes, once after the restore: {calls:?}"
+    );
+}
+
+#[test]
+fn a_failed_activation_restores_the_previous_helper_and_starts_its_sockets_again() {
+    let node = Node::new();
+    let old = plan_of("1.0.0", b"old");
+    assert!(node.install(&old, false, &Machine::new()).ok);
+    let config = node.read(CONFIG_PATH);
+    let machine = Machine::new();
+    let silent = Hello {
+        silent: vec!["ACTIONS"],
+    };
+    let report = node.install_with(
+        &plan_of("1.1.0", b"new"),
+        false,
+        false,
+        &machine,
+        &silent,
+        None,
+    );
+    assert_eq!(report.status, "failed");
+    assert_eq!(report.refused.as_deref(), Some("activation_failed"));
+    assert!(
+        report.reason.contains("spark-pulse-actions.service"),
+        "{}",
+        report.reason
+    );
+    assert!(
+        report
+            .reason
+            .contains("were restored and its sockets started again"),
+        "{}",
+        report.reason
+    );
+    assert_eq!(node.link(), old.versioned_name());
+    assert_eq!(node.read(VERSION_PATH), "1.0.0\n");
+    assert_eq!(node.read(CONFIG_PATH), config);
+    let calls = machine.calls();
+    let last_reload = calls
+        .iter()
+        .rposition(|c| c == "systemctl daemon-reload")
+        .unwrap();
+    let enable = calls
+        .iter()
+        .rposition(|c| c.starts_with("systemctl enable --now "))
+        .unwrap();
+    assert!(
+        enable > last_reload,
+        "the sockets come back after the reload: {calls:?}"
+    );
+    // The previous binary was kept, so it is still there to run.
+    assert!(node.exists(&old.versioned_path()));
+}
+
+#[test]
+fn a_failed_activation_on_a_fresh_install_disables_the_helper() {
+    let node = Node::new();
+    let machine = Machine::new();
+    let silent = Hello {
+        silent: vec!["SERVE"],
+    };
+    let report = node.install_with(
+        &plan_of("1.0.0", b"h"),
+        false,
+        false,
+        &machine,
+        &silent,
+        None,
+    );
+    assert_eq!(report.refused.as_deref(), Some("activation_failed"));
+    assert!(report
+        .reason
+        .contains("the files were left in place, with the helper disabled"));
+    assert!(machine
+        .calls()
+        .iter()
+        .any(|c| c.starts_with("systemctl disable --now ")));
+}
+
+#[test]
+fn an_unmapped_service_or_no_service_fails_the_answer_check() {
+    let node = Node::new();
+    let mut plan = plan_of("1.0.0", b"h");
+    let machine = Machine::new();
+    let mut report = HelperReport::default();
+    plan.units
+        .insert("spark-pulse-mystery.service".into(), String::new());
+    let hello = Hello { silent: Vec::new() };
+    let mut installer = Installer::new(node.layout.clone(), &machine, &hello);
+    installer.pace = Duration::ZERO;
+    let error = installer.check_answers(&plan, &mut report).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("spark-pulse-mystery.service"),
+        "{error:#}"
+    );
+    plan.units.retain(|name, _| name.ends_with(".socket"));
+    let error = installer.check_answers(&plan, &mut report).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("no helper service"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn a_bundle_with_no_version_over_a_recorded_one_is_an_install_that_forgets_it() {
+    let node = Node::new();
+    assert!(
+        node.install(&plan_of("1.0.0", b"same"), false, &Machine::new())
+            .ok
+    );
+    let unversioned = plan_of("", b"same");
+    let report = node.install(&unversioned, false, &Machine::new());
+    assert_eq!(report.status, "installed", "{report:?}");
+    assert!(
+        report
+            .reasons
+            .iter()
+            .any(|r| r.contains("ships no version")),
+        "{:?}",
+        report.reasons
+    );
+    assert!(!node.exists(VERSION_PATH));
+    // And now the node and the bundle agree.
+    let again = node.install(&unversioned, false, &Machine::new());
+    assert_eq!(again.status, "unchanged", "{again:?}");
+}
+
+/// Counts how many times the probe was told the polling was over.
+struct Counting {
+    finished: Mutex<u32>,
+}
+
+impl Answers for Counting {
+    fn ask(&self, plan: &Plan) -> Result<BTreeMap<String, (bool, String)>> {
+        ALL_ANSWER.ask(plan)
+    }
+    fn finish(&self) {
+        *self.finished.lock().unwrap() += 1;
+    }
+}
+
+#[test]
+fn the_probe_is_told_once_the_polling_is_over() {
+    let node = Node::new();
+    let counting = Counting {
+        finished: Mutex::new(0),
+    };
+    let report = node.install_with(
+        &plan_of("1.0.0", b"h"),
+        false,
+        false,
+        &Machine::new(),
+        &counting,
+        None,
+    );
+    assert!(report.ok, "{report:?}");
+    assert_eq!(*counting.finished.lock().unwrap(), 1);
+}
+
+#[test]
+fn the_probe_copy_is_placed_once_for_every_poll_and_removed_at_the_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent = AsAgent::new(dir.path().to_path_buf());
+    let first = agent.probe_path().unwrap();
+    let second = agent.probe_path().unwrap();
+    assert_eq!(first, second);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    agent.finish();
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_version_part_above_u64_is_not_a_version_so_the_downgrade_check_is_skipped() {
+    let huge = "99999999999999999999.0.0";
+    assert!(parse_version(huge).is_none());
+    assert!(parse_version("1.0.0-rc.99999999999999999999").is_none());
+    assert!(!refuses_downgrade(huge, "1.0.0"));
+    assert!(parse_version("18446744073709551615.0.0").is_some());
+}
+
+// ── Running from a root-owned copy ──────────────────────────────────────────
+
+type Calls = std::sync::Arc<Mutex<Vec<String>>>;
+
+/// `sudo` as a node answers it: the directory root made, the digest of the
+/// copy, and nothing else.
+fn root_script(
+    copy_digest: String,
+    mktemp_ok: bool,
+) -> (Calls, impl FnMut(&[&str]) -> Result<Outcome>) {
+    let calls: Calls = Default::default();
+    let seen = calls.clone();
+    let run = move |parts: &[&str]| -> Result<Outcome> {
+        let text = parts.join(" ");
+        seen.lock().unwrap().push(text.clone());
+        let (code, stdout) = if text.starts_with("mktemp") {
+            if mktemp_ok {
+                (0, "/var/lib/spark-pulse-installer.k3\n".to_string())
+            } else {
+                (1, String::new())
+            }
+        } else if text.starts_with("sha256sum") {
+            (0, format!("{copy_digest}  copy\n"))
+        } else {
+            (0, String::new())
+        };
+        Ok(Outcome {
+            code,
+            stdout,
+            stderr: String::new(),
+        })
+    };
+    (calls, run)
+}
+
+fn agent_file(dir: &Path) -> PathBuf {
+    let exe = dir.join("agent");
+    std::fs::write(&exe, b"binary").unwrap();
+    exe
+}
+
+#[test]
+fn root_runs_a_checked_copy_of_the_installer_and_removes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = agent_file(dir.path());
+    let (calls, mut run) = root_script(hex(&Sha256::digest(b"binary")), true);
+    let outcome = run_from_root_copy(&exe, &mut run, &|copy| {
+        vec![copy.to_string(), "install-helper".into()]
+    })
+    .unwrap();
+    assert!(outcome.ok());
+    let calls = calls.lock().unwrap().clone();
+    assert!(calls[0].starts_with("mktemp -d /var/lib/spark-pulse-installer."));
+    assert!(calls[1].starts_with("install -m 0755 -o root -g root "));
+    assert!(calls[1].ends_with("/var/lib/spark-pulse-installer.k3/spark-pulse-agent"));
+    assert!(calls[2].starts_with("sha256sum "));
+    assert_eq!(
+        calls[3],
+        "/var/lib/spark-pulse-installer.k3/spark-pulse-agent install-helper"
+    );
+    assert_eq!(calls[4], "rm -rf /var/lib/spark-pulse-installer.k3");
+}
+
+#[test]
+fn a_copy_that_does_not_match_is_never_run_and_is_still_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = agent_file(dir.path());
+    let (calls, mut run) = root_script("0".repeat(64), true);
+    let error = run_from_root_copy(&exe, &mut run, &|copy| {
+        vec![copy.to_string(), "install-helper".into()]
+    })
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("changed"), "{error:#}");
+    let calls = calls.lock().unwrap().clone();
+    assert!(
+        !calls.iter().any(|c| c.contains("install-helper")),
+        "{calls:?}"
+    );
+    assert_eq!(
+        calls.last().unwrap(),
+        "rm -rf /var/lib/spark-pulse-installer.k3"
+    );
+}
+
+#[test]
+fn no_root_directory_means_nothing_is_copied_or_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = agent_file(dir.path());
+    let (calls, mut run) = root_script(String::new(), false);
+    let error = run_from_root_copy(&exe, &mut run, &|copy| vec![copy.to_string()]).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("root-owned directory"),
+        "{error:#}"
+    );
+    assert_eq!(calls.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn a_planted_staging_directory_link_is_refused_and_not_followed() {
     let node = Node::new();
     node.dir(STATE_DIR, 0o755);

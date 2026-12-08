@@ -438,6 +438,10 @@ pub struct Step {
 pub struct Warning {
     pub capability: String,
     pub message: String,
+    /// For a sudoers warning about one drop-in: its kind (`nmcli`, `memory`,
+    /// `tuning`), so the control plane can say what that one costs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dropin: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -503,7 +507,15 @@ impl Doer<'_> {
         self.warnings.push(Warning {
             capability: capability.into(),
             message: message.to_string(),
+            dropin: None,
         });
+    }
+
+    fn warn_dropin(&mut self, kind: &str, message: &str) {
+        self.warn("sudoers", message);
+        if let Some(last) = self.warnings.last_mut() {
+            last.dropin = Some(kind.to_string());
+        }
     }
 
     fn say(&self, message: &str) {
@@ -584,8 +596,9 @@ impl Doer<'_> {
         Ok(())
     }
 
-    /// `argv` as root: always `sudo -n`. The installer refuses to run as root, so
-    /// there is no second path to keep right.
+    /// `argv` as root: unchanged when the installer already is root, otherwise
+    /// behind `sudo -n`, or `sudo -S -p ''` when the sudo password was handed in
+    /// (it is then written to the command's stdin by `run`).
     fn privileged(&self, parts: &[&str]) -> Vec<String> {
         if self.is_root {
             return argv(parts);
@@ -1547,13 +1560,13 @@ fn place_dropins(
     strict: bool,
 ) -> Result<()> {
     let mut written: Vec<String> = Vec::new();
-    let mut failures: Vec<String> = Vec::new();
+    let mut failures: Vec<(String, String)> = Vec::new();
     for kind in kinds {
         let placed = stage_dropin(doer, work, kind, &account.user)
             .and_then(|()| install_dropin(doer, work, kind));
         match placed {
             Ok(()) => written.push(kind.clone()),
-            Err(error) => failures.push(format!("{error:#}")),
+            Err(error) => failures.push((kind.clone(), format!("{error:#}"))),
         }
     }
     if !written.is_empty() {
@@ -1574,11 +1587,12 @@ fn place_dropins(
     // agent: the install goes on, and says so. The doctor's repair, whose whole
     // job is the drop-ins, fails instead.
     if strict && !failures.is_empty() {
-        bail!("{}", failures.join("; "));
+        let texts: Vec<&str> = failures.iter().map(|(_, text)| text.as_str()).collect();
+        bail!("{}", texts.join("; "));
     }
-    for failure in failures {
-        doer.warn(
-            "sudoers",
+    for (kind, failure) in failures {
+        doer.warn_dropin(
+            &kind,
             &format!("{failure}; carrying on without that sudoers drop-in"),
         );
     }
@@ -1819,20 +1833,29 @@ fn run_helper(
     digest: &str,
     account: &Account,
 ) -> Result<()> {
-    let exe = exe.display().to_string();
     let bundle = bundle_file.display().to_string();
-    let command = doer.privileged(&[
-        &exe,
-        "install-helper",
-        "--json",
-        "--agent-user",
-        &account.user,
-        "--bundle",
-        &bundle,
-        "--bundle-sha256",
-        digest,
-    ]);
-    let outcome = doer.run(command)?;
+    // Root runs a copy of the agent it owns, after checking the copy's digest:
+    // the binary this user holds stays theirs to replace until it is executed.
+    let outcome = crate::helper_install::run_from_root_copy(
+        exe,
+        &mut |parts| {
+            let command = doer.privileged(parts);
+            doer.run(command)
+        },
+        &|copy| {
+            argv(&[
+                copy,
+                "install-helper",
+                "--json",
+                "--agent-user",
+                &account.user,
+                "--bundle",
+                &bundle,
+                "--bundle-sha256",
+                digest,
+            ])
+        },
+    )?;
     let report: crate::helper_install::HelperReport = serde_json::from_str(&outcome.stdout)
         .map_err(|_| {
             anyhow!(
@@ -2661,10 +2684,9 @@ mod tests {
         let fake = Fake::new(&["mv -T /etc/sudoers.d/.spark-pulse-agent-nmcli.new"]);
         let report = run(&a, home.path(), &fake, None).await;
         assert!(report.ok, "{:?}", report.error);
-        assert!(report
-            .warnings
-            .iter()
-            .any(|w| w.capability == "sudoers" && w.message.contains("nmcli")));
+        assert!(report.warnings.iter().any(|w| w.capability == "sudoers"
+            && w.message.contains("nmcli")
+            && w.dropin.as_deref() == Some("nmcli")));
         // The other drop-in was placed, and recorded; the failed one was not.
         let layout = UserLayout::new(&home.path().display().to_string());
         assert_eq!(
@@ -2977,10 +2999,16 @@ mod tests {
         std::fs::create_dir_all(&runtime).unwrap();
         std::fs::write(runtime.join("bus"), b"").unwrap();
         std::env::set_var("XDG_RUNTIME_DIR", &runtime);
-        let fake = Fake::new(&[]).saying(
-            "install-helper",
-            "{\"ok\": true, \"status\": \"installed\"}",
-        );
+        let fake = Fake::new(&[])
+            .saying("mktemp", "/var/lib/spark-pulse-installer.abc123\n")
+            .saying(
+                "sha256sum",
+                &format!("{}  copy\n", hex(&Sha256::digest(b"binary"))),
+            )
+            .saying(
+                "install-helper",
+                "{\"ok\": true, \"status\": \"installed\"}",
+            );
         let binary = home.path().join("agent-bin");
         std::fs::write(&binary, b"binary").unwrap();
         let report = install(Install {
@@ -3011,6 +3039,19 @@ mod tests {
             .iter()
             .position(|c| c.starts_with("sudo -n ") && c.contains("install-helper"))
             .unwrap();
+        // Root runs a copy of the agent it made and checked, never the file the
+        // user holds, and removes the copy again.
+        assert!(
+            after[helper].starts_with(
+                "sudo -n /var/lib/spark-pulse-installer.abc123/spark-pulse-agent install-helper"
+            ),
+            "{calls:#?}"
+        );
+        let step = |needle: &str| after.iter().position(|c| c.contains(needle)).unwrap();
+        assert!(step("mktemp -d") < step("install -m 0755 -o root -g root"));
+        assert!(step("install -m 0755 -o root -g root") < step("sha256sum"));
+        assert!(step("sha256sum") < helper);
+        assert!(helper < step("rm -rf /var/lib/spark-pulse-installer.abc123"));
         assert!(after[helper].contains("--bundle-sha256"), "{calls:#?}");
         assert!(after[helper].contains("--agent-user spark"));
         assert!(

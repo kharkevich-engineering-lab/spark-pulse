@@ -214,6 +214,24 @@ def test_read_role_checks_both_scopes_before_the_agent_unit(monkeypatch, tmp_pat
     assert service.read_role("user") == "control"
 
 
+def test_read_role_answers_from_the_requested_scope_alone_when_its_file_exists(
+    monkeypatch, tmp_path
+):
+    # A leftover system file says control; the user scope's own file has no role
+    # line (both). `status --user` must not print the system file's role.
+    system_env = tmp_path / "system.env"
+    system_env.write_text("SPARK_PULSE_ROLE=control\n")
+    user_env = tmp_path / "user.env"
+    user_env.write_text("WEBUI_PORT=8100\n")
+    monkeypatch.setattr(
+        service,
+        "_get_env_file",
+        lambda scope="system": system_env if scope == "system" else user_env,
+    )
+    assert service.read_role("user") == "both"
+    assert service.read_role("system") == "control"
+
+
 def test_a_database_url_makes_a_reinstalled_env_file_0600_and_none_leaves_0644(
     monkeypatch, tmp_path
 ):

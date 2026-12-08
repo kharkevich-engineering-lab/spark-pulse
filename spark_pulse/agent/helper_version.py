@@ -20,6 +20,10 @@ _VERSION = re.compile(
     re.IGNORECASE,
 )
 # PEP 440's order: dev < a < b < rc < the release itself.
+#: The largest number a part may carry: the agent's installer reads them as
+#: ``u64`` and reads anything above as not a version, so this side does too, and
+#: the two downgrade rules cannot disagree about a huge one.
+_MAX_PART = 2**64 - 1
 _PHASES = {
     "dev": 0,
     "a": 1,
@@ -48,9 +52,12 @@ def parse_version(text: str) -> tuple[tuple[int, ...], tuple[int, int]] | None:
     else:
         return None
     numbers = tuple(int(p) for p in found.group(1).split("."))
+    counter = int(found.group(3) or 0)
+    if max(numbers) > _MAX_PART or counter > _MAX_PART:
+        return None
     if not found.group(2):
         return numbers, (4, 0)
-    return numbers, (_PHASES[found.group(2).lower()], int(found.group(3) or 0))
+    return numbers, (_PHASES[found.group(2).lower()], counter)
 
 
 def refuses_downgrade(installed_line: str, shipped: str) -> bool:
