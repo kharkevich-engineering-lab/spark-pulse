@@ -575,13 +575,30 @@ def fail_stale(term: int) -> int:
     Run by the process that has just taken the lease at ``term``: the process
     that was following those tasks is gone (or deposed), so they will never
     finish, and a client polling one is owed a definite answer rather than
-    ``working`` for ever. Returns how many it ended.
+    ``working`` for ever. A task whose follower is alive on *this* process
+    (the same replica regaining the lease) is not ended: it is re-stamped with
+    the new term and runs on. Returns how many it ended.
     """
     now = time.time()
+    mine = [task_id for task_id, worker in _workers.items() if not worker.done()]
     with session_scope() as db:
+        if mine:
+            db.execute(
+                update(McpTask)
+                .where(
+                    McpTask.task_id.in_(mine),
+                    McpTask.status == "working",
+                    McpTask.term < term,
+                )
+                .values(term=term)
+            )
         done = db.execute(
             update(McpTask)
-            .where(McpTask.status == "working", McpTask.term < term)
+            .where(
+                McpTask.status == "working",
+                McpTask.term < term,
+                McpTask.task_id.notin_(mine),
+            )
             .values(
                 status="failed",
                 status_message="",

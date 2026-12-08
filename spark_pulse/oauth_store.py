@@ -30,6 +30,7 @@ from sqlalchemy import (
     String,
     Text,
     delete,
+    func,
     select,
     update,
 )
@@ -439,16 +440,66 @@ def forget_unused_clients(created_before: float) -> int:
 # ── Pending authorisations and logins (#286) ─────────────────────────────────
 
 
+#: Most pending rows a table keeps; past it the oldest are dropped, so
+#: somebody starting logins in a loop cannot grow the table without bound.
+MAX_PENDING = 1000
+#: Between two sweeps of expired rows. A take never waits on one: it refuses an
+#: expired row itself.
+SWEEP_SECONDS = 30.0
+_last_sweep: dict[str, float] = {}
+
+
+def _supports_returning(db) -> bool:
+    """Whether ``DELETE ... RETURNING`` runs here: PostgreSQL always, SQLite
+    from 3.35."""
+    if db.get_bind().dialect.name != "sqlite":
+        return True
+    import sqlite3
+
+    return sqlite3.sqlite_version_info >= (3, 35, 0)
+
+
+def _keep_bounded(db, model, key_column, *, now: float) -> None:
+    """The write-side upkeep of a pending table: sweep (throttled), then cap."""
+    name = model.__tablename__
+    if now - _last_sweep.get(name, 0.0) >= SWEEP_SECONDS:
+        _last_sweep[name] = now
+        db.execute(delete(model).where(model.expires_at < now))
+    count = db.execute(select(func.count()).select_from(model)).scalar() or 0
+    if count >= MAX_PENDING:
+        # Room for the row about to be added: the oldest go.
+        oldest = (
+            select(key_column).order_by(model.expires_at).limit(count - MAX_PENDING + 1)
+        )
+        keys = list(db.execute(oldest).scalars())
+        db.execute(delete(model).where(key_column.in_(keys)))
+
+
+def _take(db, model, key_column, key_value, columns: tuple, now: float):
+    """Delete one unexpired row by key and return ``columns``, or None.
+
+    Atomic: one ``DELETE ... RETURNING`` where the database has it, else a
+    ``SELECT`` and a ``DELETE`` whose row count must be one, in the same
+    transaction. Either way, of two callers exactly one gets the row.
+    """
+    where = (key_column == key_value, model.expires_at >= now)
+    if _supports_returning(db):
+        row = db.execute(delete(model).where(*where).returning(*columns)).first()
+        return None if row is None else tuple(row)
+    row = db.execute(select(*columns).where(*where)).first()
+    if row is None:
+        return None
+    gone = db.execute(delete(model).where(*where))
+    return tuple(row) if gone.rowcount == 1 else None
+
+
 def put_pending(
     key: str, session_token: str, payload: dict[str, Any], ttl: float
 ) -> None:
-    """Remember a consent request until it is answered or ``ttl`` passes.
-
-    Expired rows are swept on this write, so nothing needs a timer.
-    """
+    """Remember a consent request until it is answered or ``ttl`` passes."""
     now = time.time()
     with session_scope() as db:
-        db.execute(delete(OAuthPending).where(OAuthPending.expires_at < now))
+        _keep_bounded(db, OAuthPending, OAuthPending.key_hash, now=now)
         db.add(
             OAuthPending(
                 key_hash=digest(key),
@@ -460,26 +511,23 @@ def put_pending(
 
 
 def take_pending(key: str) -> tuple[str, dict[str, Any]] | None:
-    """The request and its session's digest, once; None when absent or expired.
-
-    One ``DELETE ... RETURNING``: of two replicas answering the same consent
-    at once, the database lets exactly one see the row.
-    """
-    now = time.time()
+    """The request and its session's digest, once; None when absent or expired."""
     with session_scope() as db:
-        db.execute(delete(OAuthPending).where(OAuthPending.expires_at < now))
-        row = db.execute(
-            delete(OAuthPending)
-            .where(OAuthPending.key_hash == digest(key))
-            .returning(OAuthPending.session_hash, OAuthPending.payload)
-        ).first()
+        row = _take(
+            db,
+            OAuthPending,
+            OAuthPending.key_hash,
+            digest(key),
+            (OAuthPending.session_hash, OAuthPending.payload),
+            time.time(),
+        )
     return None if row is None else (row[0], dict(row[1] or {}))
 
 
 def put_login(state: str, nonce: str, return_to: str, ttl: float) -> None:
     now = time.time()
     with session_scope() as db:
-        db.execute(delete(AuthPending).where(AuthPending.expires_at < now))
+        _keep_bounded(db, AuthPending, AuthPending.state_hash, now=now)
         db.add(
             AuthPending(
                 state_hash=digest(state),
@@ -491,23 +539,22 @@ def put_login(state: str, nonce: str, return_to: str, ttl: float) -> None:
 
 
 def take_login(state: str) -> tuple[str, str] | None:
-    """``(nonce, return_to)`` of an issued state, once; None if unknown or old.
-
-    Atomic like :func:`take_pending`.
-    """
-    now = time.time()
+    """``(nonce, return_to)`` of an issued state, once; None if unknown or old."""
     with session_scope() as db:
-        db.execute(delete(AuthPending).where(AuthPending.expires_at < now))
-        row = db.execute(
-            delete(AuthPending)
-            .where(AuthPending.state_hash == digest(state))
-            .returning(AuthPending.nonce, AuthPending.return_to)
-        ).first()
+        row = _take(
+            db,
+            AuthPending,
+            AuthPending.state_hash,
+            digest(state),
+            (AuthPending.nonce, AuthPending.return_to),
+            time.time(),
+        )
     return None if row is None else (row[0], row[1] or "")
 
 
 def clear() -> None:
     """Every row, for tests."""
+    _last_sweep.clear()
     with session_scope() as db:
         for model in (OAuthToken, OAuthCode, OAuthClient, OAuthPending, AuthPending):
             db.execute(delete(model))

@@ -1051,6 +1051,7 @@ class TestPendingAuthorisations:
         assert "expired" in response.text
 
     def test_an_old_request_is_refused_and_swept_on_write(self, signed_in, monkeypatch):
+        monkeypatch.setattr(oauth_store, "SWEEP_SECONDS", 0)
         old = self.start(signed_in)
         from sqlalchemy import update
 
@@ -1097,3 +1098,39 @@ class TestSingleUse:
             oauth_store.put_login(state, "nonce", "/x", 600)
             got = [r for r in self.race(oauth_store.take_login, state) if r is not None]
             assert got == [("nonce", "/x")]
+
+    def test_the_fallback_without_returning_is_as_single_use(self, monkeypatch):
+        """SQLite before 3.35 has no ``DELETE ... RETURNING``."""
+        monkeypatch.setattr(oauth_store, "_supports_returning", lambda db: False)
+        for round_ in range(5):
+            key = f"fb-{round_}"
+            oauth_store.put_pending(key, "session", {"n": round_}, 600)
+            got = [r for r in self.race(oauth_store.take_pending, key) if r is not None]
+            assert got == [(oauth_store.digest("session"), {"n": round_})]
+        oauth_store.put_login("fb-state", "nonce", "/x", 600)
+        assert oauth_store.take_login("fb-state") == ("nonce", "/x")
+        assert oauth_store.take_login("fb-state") is None
+
+    def test_an_expired_row_is_refused_even_before_a_sweep(self):
+        oauth_store.put_login("old", "n", "", -1)
+        oauth_store.put_pending("old", "s", {}, -1)
+        assert oauth_store.take_login("old") is None
+        assert oauth_store.take_pending("old") is None
+
+    def test_pending_rows_are_capped_and_the_oldest_go(self, monkeypatch):
+        from sqlalchemy import select
+
+        from spark_pulse.db import session_scope
+
+        monkeypatch.setattr(oauth_store, "MAX_PENDING", 5)
+        for i in range(8):
+            oauth_store.put_login(f"s{i}", "n", "", 600 + i)
+        with session_scope() as db:
+            kept = set(db.execute(select(oauth_store.AuthPending.state_hash)).scalars())
+        assert len(kept) == 5
+        assert oauth_store.digest("s7") in kept and oauth_store.digest("s0") not in kept
+        for i in range(8):
+            oauth_store.put_pending(f"p{i}", "s", {}, 600 + i)
+        with session_scope() as db:
+            rows = list(db.execute(select(oauth_store.OAuthPending.key_hash)).scalars())
+        assert len(rows) == 5

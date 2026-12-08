@@ -76,16 +76,6 @@ def _issue_state(return_to: str = "") -> tuple[str, str]:
     return state, nonce
 
 
-def _consume_state(state: str) -> str | None:
-    """The nonce issued with ``state``, or None if we did not issue it.
-
-    Single-use: a state redeemed twice is a replayed callback, and the second
-    attempt gets None.
-    """
-    taken = oauth_store.take_login(state)
-    return None if taken is None else taken[0]
-
-
 def _consume_login(state: str) -> tuple[str, str] | None:
     """``(nonce, return_to)`` for an issued ``state``, once, else None."""
     taken = oauth_store.take_login(state)

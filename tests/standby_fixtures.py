@@ -5,18 +5,25 @@ from __future__ import annotations
 import httpx
 
 from spark_pulse.app import create_app
-from spark_pulse.leader_proxy import LeaderProxy
+from spark_pulse.leader_proxy import LeaderProxy, ProxySignature
 
 
 class FakeLease:
     """What the proxy asks of a lease: a role, a holder and a hint."""
 
     ha = True
-    holder = "standby:1:aa"
 
-    def __init__(self, *, leader: bool = False, url: str = "http://leader.example"):
+    def __init__(
+        self,
+        *,
+        leader: bool = False,
+        url: str = "http://leader.example",
+        holder: str | None = None,
+    ):
         self._leader = leader
         self._url = url
+        self.holder = holder or ("leader:2:bb" if leader else "standby:1:aa")
+        self.term = 3
 
     def is_leader(self) -> bool:
         return self._leader
@@ -40,4 +47,9 @@ def standby_of(leader_app, lease: FakeLease | None = None):
     for entry in app.user_middleware:
         if entry.cls is LeaderProxy:
             entry.kwargs.update(client=lambda: http, lease=lambda: chosen)
+    # The leader side knows itself as the replica the standby's hint names.
+    on_leader = FakeLease(leader=True)
+    for entry in leader_app.user_middleware:
+        if entry.cls in (LeaderProxy, ProxySignature):
+            entry.kwargs.update(lease=lambda: on_leader)
     return app, http

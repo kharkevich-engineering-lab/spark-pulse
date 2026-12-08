@@ -16,7 +16,7 @@ from sqlalchemy import update
 
 from spark_pulse import db, leader_proxy, mcp_tasks, oauth_store
 from spark_pulse.app import create_app
-from spark_pulse.leader_proxy import LeaderProxy
+from spark_pulse.leader_proxy import LeaderProxy, ProxySignature
 from spark_pulse.tools import leadership
 from spark_pulse.tools.leadership import ControlLease, Leadership
 
@@ -42,6 +42,8 @@ def build(own: Leadership, other_app=None):
     for entry in app.user_middleware:
         if entry.cls is LeaderProxy:
             entry.kwargs.update(lease=lambda: own, client=lambda: http)
+        elif entry.cls is ProxySignature:
+            entry.kwargs.update(lease=lambda: own)
     return app
 
 
@@ -109,7 +111,8 @@ def test_a_login_outlives_the_leader_that_started_it(ha_env):
     assert oauth_store.take_login("state-1") is None
 
 
-def test_an_expired_pending_row_is_swept_by_the_next_write(ha_env):
+def test_an_expired_pending_row_is_swept_by_the_next_write(ha_env, monkeypatch):
+    monkeypatch.setattr(oauth_store, "SWEEP_SECONDS", 0)
     oauth_store.put_pending("old", "s", {}, ttl=-1)
     oauth_store.put_login("old-state", "n", "", ttl=-1)
     oauth_store.put_pending("new", "s", {}, 600)

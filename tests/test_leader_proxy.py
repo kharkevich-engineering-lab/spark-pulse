@@ -201,6 +201,7 @@ class Lease:
     ):
         self._leader = leader
         self.holder = me
+        self.term = 7
         self._hint = {"leader": url, "holder": holder, "term": 7}
 
     def is_leader(self):
@@ -210,12 +211,26 @@ class Lease:
         return self._hint
 
 
+class _LeaderSide:
+    """The lease of the replica the standby's hint names (``Lease`` below)."""
+
+    ha = True
+    holder = "other"
+    term = 7
+
+    def is_leader(self):
+        return True
+
+
+LEADER = _LeaderSide()
+
+
 def client_to(app):
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app))
 
 
 def standby(lease=None, upstream=None):
-    upstream = upstream or ProxySignature(echo)
+    upstream = upstream or ProxySignature(echo, lease=lambda: LEADER)
     http = client_to(upstream)
     return LeaderProxy(local, client=lambda: http, lease=lambda: lease or Lease())
 
@@ -527,7 +542,7 @@ class TestForwarding:
             seen["host"] = dict(scope["headers"]).get(b"host", b"").decode()
             await echo(scope, receive, send)
 
-        http = client_to(ProxySignature(leader_app))
+        http = client_to(ProxySignature(leader_app, lease=lambda: LEADER))
         app = LeaderProxy(local, client=lambda: http, lease=lambda: Lease())
         await asgi(app, "GET", "/api/x", headers=headers or {"Host": "spark.example"})
         return seen
@@ -567,13 +582,15 @@ class TestForwarding:
         self,
     ):
         app = ProxySignature(echo, lease=lambda: Lease(leader=False))
-        headers = {leader_proxy.PROXY_HEADER: sign("GET", "/api/x", b"")}
+        mine = leader_proxy.audience_of("me", 7)
+        headers = {leader_proxy.PROXY_HEADER: sign("GET", "/api/x", b"", audience=mine)}
         status, response_headers, _ = await asgi(app, "GET", "/api/x", headers=headers)
         assert status == 503 and dict(response_headers)[b"retry-after"] == b"3"
 
     async def test_a_verified_request_on_the_leader_runs(self):
         app = ProxySignature(echo, lease=lambda: Lease(leader=True))
-        headers = {leader_proxy.PROXY_HEADER: sign("GET", "/api/x", b"")}
+        mine = leader_proxy.audience_of("me", 7)
+        headers = {leader_proxy.PROXY_HEADER: sign("GET", "/api/x", b"", audience=mine)}
         assert (await asgi(app, "GET", "/api/x", headers=headers))[0] == 200
 
 
@@ -593,3 +610,81 @@ async def test_the_shared_client_is_closed_at_shutdown():
     await leader_proxy.close_shared_client()
     assert client.is_closed
     await leader_proxy.close_shared_client()
+
+
+class TestWhatIsSigned:
+    """The signature covers the bytes sent, not the bytes the client sent us."""
+
+    async def test_a_raw_quote_in_the_query_survives_the_hop(self):
+        status, _, body = await body_of(
+            standby(), "GET", "/api/x", query=b'q="a b"&r=1'
+        )
+        assert status == 200 and body["who"] == "leader"
+
+    async def test_dot_segments_in_the_path_survive_the_hop(self):
+        status, _, body = await body_of(standby(), "GET", "/api/./x/../y")
+        assert status == 200 and body["who"] == "leader"
+
+    async def test_other_awkward_targets_survive_the_hop(self):
+        for path, query in (
+            ("/api/a%2Fb", b""),
+            ("/api/x y", b""),
+            ("/api/caf\u00e9", b"n=\xc3\xa9"),
+            ("/api/x", b"a=%7B%7D&b=[1]&c=|"),
+        ):
+            status, _, _ = await asgi(standby(), "GET", path, query=query)
+            assert status == 200, (path, query)
+
+
+class TestRecipient:
+    """A header is for one leader at one term."""
+
+    async def test_a_header_replayed_to_a_new_leader_is_refused(self):
+        header = sign(
+            "GET", "/api/x", b"", audience=leader_proxy.audience_of("other", 7)
+        )
+        headers = {leader_proxy.PROXY_HEADER: header}
+        newer = _LeaderSide()
+        newer.term = 8
+        elsewhere = _LeaderSide()
+        elsewhere.holder = "someone-else"
+        for lease in (newer, elsewhere):
+            app = ProxySignature(echo, lease=lambda lease=lease: lease)
+            assert (await asgi(app, "GET", "/api/x", headers=headers))[0] == 403
+        app = ProxySignature(echo, lease=lambda: LEADER)
+        assert (await asgi(app, "GET", "/api/x", headers=headers))[0] == 200
+
+
+class TestBodies:
+    async def test_a_client_that_leaves_mid_body_is_not_answered(self):
+        sent = []
+
+        async def receive():
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/x",
+            "raw_path": b"/api/x",
+            "query_string": b"",
+            "headers": [(leader_proxy.PROXY_HEADER.encode(), b"v1.1.n.00")],
+            "scheme": "http",
+            "state": {},
+        }
+        await ProxySignature(echo)(scope, receive, send)
+        scope["headers"] = []
+        await standby()(scope, receive, send)
+        assert sent == []
+
+    async def test_a_body_that_is_too_large_is_refused_by_both(self, monkeypatch):
+        monkeypatch.setattr(leader_proxy, "MAX_BODY_BYTES", 4)
+        headers = {leader_proxy.PROXY_HEADER: sign("POST", "/api/x", b"12345")}
+        status, _, _ = await asgi(
+            ProxySignature(echo), "POST", "/api/x", headers=headers, body=b"12345"
+        )
+        assert status == 403
+        assert (await asgi(standby(), "POST", "/api/x", body=b"12345"))[0] == 413

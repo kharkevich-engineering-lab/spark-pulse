@@ -204,8 +204,8 @@ def test_a_second_login_does_not_reuse_the_first_ones_state(client):
         == 302
     )
     # The first state was never redeemed and is still live; the second is spent.
-    assert auth._consume_state(second_state) is None
-    assert auth._consume_state(first_state) is not None
+    assert auth._consume_login(second_state) is None
+    assert auth._consume_login(first_state) is not None
 
 
 def test_a_replayed_callback_is_refused(client):

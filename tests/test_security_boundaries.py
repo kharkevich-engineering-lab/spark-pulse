@@ -467,7 +467,12 @@ def test_a_proxy_header_from_outside_is_refused(replicas):
         assert forged.status_code == 403
     from spark_pulse import leader_proxy
 
-    header = leader_proxy.sign("GET", "/api/config", b"")
+    header = leader_proxy.sign(
+        "GET",
+        "/api/config",
+        b"",
+        audience=leader_proxy.audience_of("leader:2:bb", 3),
+    )
     assert (
         leader.get("/api/config", headers={"X-Spark-Pulse-Proxy": header}).status_code
         == 200

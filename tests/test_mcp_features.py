@@ -1258,3 +1258,26 @@ class TestTaskWrites:
         assert TestTasksInTheDatabase.stored("e2") is not None
         assert mcp_tasks.load("e2", "s") is None
         assert await mcp_tasks.get("e2", "s") is None
+
+    async def test_a_task_followed_on_this_process_survives_its_own_new_term(self):
+        """The same replica losing and regaining the lease: its follower is
+        alive, so the task is re-stamped and finishes, not failed."""
+        release = asyncio.Event()
+
+        async def work(report):
+            await release.wait()
+            return {"ok": True}
+
+        record = await mcp_tasks.start("s", work, message="m")
+        assert mcp_tasks.fail_stale(record.term + 1) == 0
+        assert mcp_tasks.load(record.task_id, "s").term == record.term + 1
+        assert mcp_tasks.load(record.task_id, "s").status == "working"
+        release.set()
+        await record.worker
+        done = mcp_tasks.load(record.task_id, "s")
+        assert done.status == "completed" and done.result == {"ok": True}
+
+    async def test_a_task_whose_follower_is_elsewhere_still_fails(self):
+        mcp_tasks._insert(mcp_tasks.TaskRecord(task_id="foreign", subject="s", term=1))
+        assert mcp_tasks.fail_stale(2) == 1
+        assert mcp_tasks.load("foreign", "s").status == "failed"

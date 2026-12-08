@@ -22,7 +22,7 @@ middlewares keep that true:
 
 **The signature** is an HMAC-SHA256 under the cluster key's ``proxy-mac``
 HKDF subkey over the method, the path and query, the forwarded scheme, host
-and client, a timestamp, a random nonce and the SHA-256 of the body, carried
+and client, the leader it is for (holder id and term), a timestamp, a random nonce and the SHA-256 of the body, carried
 in one header
 (``X-Spark-Pulse-Proxy: v1.<timestamp>.<nonce>.<mac>``). The leader accepts
 it within :data:`SKEW_SECONDS` of its own clock, once per nonce, and
@@ -63,6 +63,15 @@ logger = logging.getLogger(__name__)
 PROXY_HEADER = "x-spark-pulse-proxy"
 #: The signed forwarded string of a hop that names no scheme, host or client.
 NO_FORWARDED = "\n\n"
+#: The audience of a header signed for nobody in particular (outside HA).
+NO_AUDIENCE = ""
+
+
+def audience_of(holder: str, term: int) -> str:
+    """The leader a header is for: its holder id and its term."""
+    return f"{holder}|{int(term)}"
+
+
 VERSION = "v1"
 #: How far a signature's timestamp may be from the verifier's clock.
 SKEW_SECONDS = 30.0
@@ -106,6 +115,7 @@ def _mac(
     method: str,
     target: str,
     forwarded: str,
+    audience: str,
     timestamp: str,
     nonce: str,
     body: bytes,
@@ -117,6 +127,7 @@ def _mac(
             method.upper(),
             target,
             forwarded,
+            audience,
             timestamp,
             nonce,
             hashlib.sha256(body).hexdigest(),
@@ -131,6 +142,7 @@ def sign(
     body: bytes,
     *,
     forwarded: str = NO_FORWARDED,
+    audience: str = NO_AUDIENCE,
     key: bytes | None = None,
     now: float | None = None,
     nonce: str | None = None,
@@ -140,7 +152,7 @@ def sign(
     key = key if key is not None else cluster.subkey("proxy-mac")
     timestamp = str(int(time.time() if now is None else now))
     nonce = nonce or secrets.token_hex(16)
-    mac = _mac(key, method, target, forwarded, timestamp, nonce, body)
+    mac = _mac(key, method, target, forwarded, audience, timestamp, nonce, body)
     return f"{VERSION}.{timestamp}.{nonce}.{mac}"
 
 
@@ -185,6 +197,7 @@ def verify(
     body: bytes,
     *,
     forwarded: str = NO_FORWARDED,
+    audience: str = NO_AUDIENCE,
     key: bytes | None = None,
     now: float | None = None,
     nonces: NonceCache | None = None,
@@ -201,7 +214,7 @@ def verify(
     if abs(now - stamped) > SKEW_SECONDS:
         raise ProxyRefused("stale proxy signature")
     key = key if key is not None else cluster.subkey("proxy-mac")
-    expected = _mac(key, method, target, forwarded, timestamp, nonce, body)
+    expected = _mac(key, method, target, forwarded, audience, timestamp, nonce, body)
     if not hmac.compare_digest(expected, presented):
         raise ProxyRefused("bad proxy signature")
     # Only a signature that verified may spend a nonce, or anybody could burn
@@ -221,19 +234,28 @@ def _target(scope: Scope) -> str:
     return path + ("?" + query.decode("latin-1") if query else "")
 
 
-async def _read_body(receive: Receive) -> bytes | None:
-    """The whole request body, or None when it is over :data:`MAX_BODY_BYTES`
-    or the client went away before finishing."""
+class BodyTooLarge(Exception):
+    """The request body is over :data:`MAX_BODY_BYTES`."""
+
+
+class ClientGone(Exception):
+    """The client disconnected before it finished sending."""
+
+
+async def _read_body(receive: Receive) -> bytes:
+    """The whole request body. Raises :class:`BodyTooLarge` or
+    :class:`ClientGone`: they are different answers, the first a refusal and
+    the second nobody to answer."""
     chunks: list[bytes] = []
     size = 0
     while True:
         message = await receive()
         if message["type"] == "http.disconnect":
-            return None
+            raise ClientGone()
         chunks.append(message.get("body", b""))
         size += len(chunks[-1])
         if size > MAX_BODY_BYTES:
-            return None
+            raise BodyTooLarge()
         if not message.get("more_body"):
             return b"".join(chunks)
 
@@ -295,6 +317,14 @@ class ProxySignature:
         self.app = app
         self._lease = lease or _current_lease
 
+    def _audience(self) -> str:
+        """Who a header must have been signed *for*: this process, as the
+        leader it is, at its term. Outside HA there is no one to name."""
+        lease = self._lease()
+        if lease is None or not getattr(lease, "ha", False):
+            return NO_AUDIENCE
+        return audience_of(lease.holder, lease.term)
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
@@ -305,11 +335,14 @@ class ProxySignature:
             return
         refusal: str | None = None
         body = b""
-        read = await _read_body(receive)
-        if read is None:
-            refusal = "unreadable proxied body"
+        try:
+            body = await _read_body(receive)
+        except ClientGone:
+            logger.debug("a proxied client left before sending its body")
+            return
+        except BodyTooLarge:
+            refusal = "proxied body too large"
         else:
-            body = read
             try:
                 verify(
                     header,
@@ -317,6 +350,7 @@ class ProxySignature:
                     _target(scope),
                     body,
                     forwarded=forwarded_of(scope),
+                    audience=self._audience(),
                 )
             except ProxyRefused as exc:
                 refusal = str(exc)
@@ -412,13 +446,16 @@ class LeaderProxy:
                 scope, receive, send, "no leader is known yet; retry shortly"
             )
             return
-        body = await _read_body(receive)
-        if body is None:
-            await JSONResponse(
-                {"detail": "request body too large or interrupted"}, status_code=413
-            )(scope, receive, send)
+        try:
+            body = await _read_body(receive)
+        except ClientGone:
+            logger.debug("a client left before sending its body")
             return
-        target = _target(scope)
+        except BodyTooLarge:
+            await JSONResponse({"detail": "request body too large"}, status_code=413)(
+                scope, receive, send
+            )
+            return
         # What this replica understood the request to be (after its own proxy
         # headers were applied): the scheme, the host the client asked for and
         # the client. Signed, so the leader may act on them.
@@ -430,23 +467,26 @@ class LeaderProxy:
             FORWARDED_FOR: client_ip,
         }
         out.extend((k, v) for k, v in forwarded.items() if v)
+        http = self._http()
+        request = http.build_request(
+            scope["method"], url + _target(scope), headers=out, content=body
+        )
+        # Sign what will be sent, not what was received: the client library
+        # may have rewritten the path or the query (encoding, dot segments),
+        # and the leader verifies the bytes it gets.
         try:
-            signed = sign(
+            request.headers[PROXY_HEADER] = sign(
                 scope["method"],
-                target,
+                request.url.raw_path.decode("ascii"),
                 body,
                 forwarded="\n".join(forwarded.values()),
+                audience=audience_of(hint.get("holder") or "", hint.get("term") or 0),
             )
         except cluster.ClusterKeyError as exc:
             await _unavailable(
                 scope, receive, send, f"cannot sign for the leader: {exc}"
             )
             return
-        out.append((PROXY_HEADER, signed))
-        http = self._http()
-        request = http.build_request(
-            scope["method"], url + target, headers=out, content=body
-        )
         try:
             response = await http.send(request, stream=True)
         except httpx.HTTPError as exc:
@@ -520,6 +560,7 @@ async def _relay(response: httpx.Response, receive: Receive, send: Send) -> None
 
     watcher = asyncio.ensure_future(watch_client())
     left = asyncio.ensure_future(gone.wait())
+    next_chunk: asyncio.Future | None = None
     try:
         headers = [
             (k, v)
@@ -542,7 +583,6 @@ async def _relay(response: httpx.Response, receive: Receive, send: Send) -> None
                 return_when=asyncio.FIRST_COMPLETED,
             )
             if next_chunk not in done:
-                next_chunk.cancel()
                 return
             try:
                 chunk = next_chunk.result()
@@ -557,14 +597,21 @@ async def _relay(response: httpx.Response, receive: Receive, send: Send) -> None
         if started:
             await send({"type": "http.response.body", "body": b"", "more_body": False})
     finally:
-        watcher.cancel()
-        left.cancel()
+        for pending in (next_chunk, watcher, left):
+            if pending is not None and not pending.done():
+                pending.cancel()
+        # Consume what ended so nothing is reported as never retrieved.
+        await asyncio.gather(
+            *(f for f in (next_chunk, watcher, left) if f is not None),
+            return_exceptions=True,
+        )
         await response.aclose()
 
 
 __all__ = [
     "LeaderProxy",
     "NonceCache",
+    "audience_of",
     "PROXY_HEADER",
     "close_shared_client",
     "forwarded_of",

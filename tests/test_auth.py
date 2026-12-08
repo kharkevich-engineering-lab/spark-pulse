@@ -344,11 +344,11 @@ class TestOidcState:
     def test_a_state_is_single_use(self):
         state, nonce = auth._issue_state()
 
-        assert auth._consume_state(state) == nonce
-        assert auth._consume_state(state) is None, "a replayed state is refused"
+        assert auth._consume_login(state) == (nonce, "/")
+        assert auth._consume_login(state) is None, "a replayed state is refused"
 
     def test_a_state_we_never_issued_is_refused(self):
-        assert auth._consume_state("not-one-of-ours") is None
+        assert auth._consume_login("not-one-of-ours") is None
 
     def test_a_state_expires(self, monkeypatch):
         state, _nonce = auth._issue_state()
@@ -359,7 +359,7 @@ class TestOidcState:
         with session_scope() as db:
             db.execute(update(oauth_store.AuthPending).values(expires_at=1.0))
 
-        assert auth._consume_state(state) is None
+        assert auth._consume_login(state) is None
 
     def test_each_login_gets_its_own_nonce(self):
         """The nonce ties the ID token to *this* login, so it cannot be shared."""
@@ -464,7 +464,8 @@ class TestLoginStateInTheDatabase:
         state, nonce = auth._issue_state()
         assert auth._consume_login(state) == (nonce, "/")
 
-    def test_expired_states_are_swept_on_write(self):
+    def test_expired_states_are_swept_on_write(self, monkeypatch):
+        monkeypatch.setattr(oauth_store, "SWEEP_SECONDS", 0)
         from sqlalchemy import update
 
         from spark_pulse.db import session_scope
@@ -474,4 +475,4 @@ class TestLoginStateInTheDatabase:
             db.execute(update(oauth_store.AuthPending).values(expires_at=1.0))
         new, _ = auth._issue_state()
         assert [r.state_hash for r in self.rows()] == [oauth_store.digest(new)]
-        assert auth._consume_state(old) is None
+        assert auth._consume_login(old) is None
