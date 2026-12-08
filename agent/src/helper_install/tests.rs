@@ -1,0 +1,1020 @@
+//! The helper install, against a scratch root that stands for `/`.
+//!
+//! The uid and gid that stand for root are the test's own, so ownership is
+//! really set and really read back without being root.
+
+use super::*;
+use std::sync::Mutex;
+
+fn me() -> (u32, u32) {
+    // SAFETY: neither call can fail.
+    unsafe { (libc::geteuid(), libc::getegid()) }
+}
+
+fn account() -> Account {
+    Account {
+        user: "spark".into(),
+        group: "spark".into(),
+        uid: me().0,
+        home: "/home/spark".into(),
+    }
+}
+
+const UNITS: [&str; 6] = [
+    "spark-pulse-helper.socket",
+    "spark-pulse-helper.service",
+    "spark-pulse-actions.socket",
+    "spark-pulse-actions.service",
+    "spark-pulse-caches.socket",
+    "spark-pulse-caches.service",
+];
+
+fn archive(files: Vec<(String, Vec<u8>)>) -> Vec<u8> {
+    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::fast(),
+    ));
+    for (name, data) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, name, data.as_slice())
+            .unwrap();
+    }
+    builder.into_inner().unwrap().finish().unwrap()
+}
+
+/// A bundle as the build leaves one: the helper, a manifest naming its digest
+/// and version, and the templates with their sentinels.
+fn bundle(version: &str, helper: &[u8]) -> Vec<u8> {
+    let digest = hex(&Sha256::digest(helper));
+    let manifest = format!(
+        "{{\"version\": \"1.0.0\", \"helper_sha256\": \"{digest}\", \"helper_version\": \"{version}\"}}"
+    );
+    let mut files: Vec<(String, Vec<u8>)> = vec![
+        ("BUNDLE.json".into(), manifest.into_bytes()),
+        ("bin/spark-pulse-helper".into(), helper.to_vec()),
+        (
+            "helper/helper.toml.in".into(),
+            format!("[helper]\nuid = {SENTINEL_UID}\nallow_unsigned_updates = true\n").into_bytes(),
+        ),
+    ];
+    for unit in UNITS {
+        files.push((
+            format!("helper/{unit}.in"),
+            format!("[Unit]\nDescription={unit} for {SENTINEL_UID}\n[Service]\nGroup={SENTINEL_GROUP}\nReadWritePaths={SENTINEL_HOME}/.cache\n")
+                .into_bytes(),
+        ));
+    }
+    archive(files)
+}
+
+fn plan_of(version: &str, helper: &[u8]) -> Plan {
+    let parts = read_parts(&bundle(version, helper)).unwrap();
+    plan(&parts, &account(), me().1).unwrap()
+}
+
+/// A fake `systemctl`: records every command and answers `is-active` from a
+/// queue per unit.
+struct Machine {
+    calls: Mutex<Vec<String>>,
+    active: Mutex<BTreeMap<String, Vec<&'static str>>>,
+}
+
+impl Machine {
+    fn new() -> Self {
+        Self {
+            calls: Mutex::new(Vec::new()),
+            active: Mutex::new(BTreeMap::new()),
+        }
+    }
+    /// What `is-active unit` says on its next calls.
+    fn says(self, unit: &str, replies: &[&'static str]) -> Self {
+        self.active
+            .lock()
+            .unwrap()
+            .insert(unit.to_string(), replies.iter().rev().copied().collect());
+        self
+    }
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl Runner for Machine {
+    fn run(&self, command: &[String]) -> Result<Outcome> {
+        self.calls.lock().unwrap().push(command.join(" "));
+        let mut stdout = String::new();
+        match command.get(1).map(String::as_str) {
+            Some("is-enabled") => stdout = "enabled\n".into(),
+            Some("is-active") => {
+                let unit = command[2].clone();
+                let queued = self
+                    .active
+                    .lock()
+                    .unwrap()
+                    .get_mut(&unit)
+                    .and_then(|queue| queue.pop());
+                stdout = queued
+                    .unwrap_or(if unit.ends_with(".socket") {
+                        "active"
+                    } else {
+                        "inactive"
+                    })
+                    .to_string();
+            }
+            _ => {}
+        }
+        Ok(Outcome {
+            code: 0,
+            stdout,
+            stderr: String::new(),
+        })
+    }
+    fn interactive(&self, _: &[String]) -> Result<bool> {
+        Ok(false)
+    }
+}
+
+/// Every unit answers, or the named ones do not.
+struct Hello {
+    silent: Vec<&'static str>,
+}
+
+impl Answers for Hello {
+    fn ask(&self, _: &Plan) -> Result<BTreeMap<String, (bool, String)>> {
+        Ok(["SERVE", "ACTIONS", "CACHES"]
+            .into_iter()
+            .map(|unit| {
+                let silent = self.silent.contains(&unit);
+                (
+                    unit.to_string(),
+                    (
+                        !silent,
+                        if silent {
+                            "refused".into()
+                        } else {
+                            String::new()
+                        },
+                    ),
+                )
+            })
+            .collect())
+    }
+}
+
+const ALL_ANSWER: Hello = Hello { silent: Vec::new() };
+
+struct Node {
+    _dir: tempfile::TempDir,
+    layout: Layout,
+}
+
+impl Node {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let (uid, gid) = me();
+        let layout = Layout::scratch(dir.path(), uid, gid);
+        let node = Self { _dir: dir, layout };
+        node.dir("/", 0o755);
+        node.dir("/etc/systemd/system", 0o755);
+        node
+    }
+    fn dir(&self, path: &str, mode: u32) {
+        let at = self.layout.at(path);
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    fn read(&self, path: &str) -> String {
+        std::fs::read_to_string(self.layout.at(path)).unwrap()
+    }
+    fn mode(&self, path: &str) -> u32 {
+        std::fs::metadata(self.layout.at(path)).unwrap().mode() & 0o7777
+    }
+    fn exists(&self, path: &str) -> bool {
+        std::fs::symlink_metadata(self.layout.at(path)).is_ok()
+    }
+    fn link(&self) -> String {
+        std::fs::read_link(self.layout.at(BINARY))
+            .map(|t| t.display().to_string())
+            .unwrap_or_default()
+    }
+    fn install(&self, plan: &Plan, force: bool, machine: &Machine) -> HelperReport {
+        self.install_with(plan, force, false, machine, &ALL_ANSWER, None)
+    }
+    fn install_with(
+        &self,
+        plan: &Plan,
+        force: bool,
+        dry_run: bool,
+        machine: &dyn Runner,
+        answers: &dyn Answers,
+        tamper: Option<&dyn Fn(&Layout)>,
+    ) -> HelperReport {
+        let mut installer = Installer::new(self.layout.clone(), machine, answers);
+        installer.pace = Duration::ZERO;
+        installer.tamper = tamper;
+        let mut report = HelperReport::default();
+        let outcome = installer.run(plan.clone(), force, dry_run, &mut report);
+        report.steps = std::mem::take(&mut installer.steps);
+        if let Err(error) = outcome {
+            finish(&mut report, error);
+        }
+        report
+    }
+}
+
+fn unit_dir_becomes_writable(layout: &Layout) {
+    std::fs::set_permissions(layout.at(UNIT_DIR), std::fs::Permissions::from_mode(0o777)).unwrap();
+}
+
+// ── What is written, and who owns it ────────────────────────────────────────
+
+#[test]
+fn every_helper_file_is_written_root_owned_with_its_mode() {
+    let node = Node::new();
+    let plan = plan_of("1.2.0", b"helper-one");
+    let report = node.install(&plan, false, &Machine::new());
+    assert!(report.ok, "{report:?}");
+    assert_eq!(report.status, "installed");
+    let (uid, gid) = me();
+    let owned = |path: &str| {
+        let meta = std::fs::metadata(node.layout.at(path)).unwrap();
+        assert_eq!((meta.uid(), meta.gid()), (uid, gid), "{path}");
+    };
+    assert_eq!(node.mode(&plan.versioned_path()), 0o755);
+    owned(&plan.versioned_path());
+    assert_eq!(node.link(), plan.versioned_name());
+    for path in [CONFIG_PATH, VERSION_PATH] {
+        assert_eq!(node.mode(path), 0o644, "{path}");
+        owned(path);
+    }
+    assert_eq!(node.read(VERSION_PATH), "1.2.0\n");
+    for name in UNITS {
+        let path = format!("{UNIT_DIR}/{name}");
+        assert_eq!(node.mode(&path), 0o644, "{path}");
+        owned(&path);
+        let text = node.read(&path);
+        assert!(
+            !text.contains("SPARKPULSE") && !text.contains("4294967294"),
+            "{text}"
+        );
+        assert!(text.contains("Group=spark") && text.contains("/home/spark/.cache"));
+    }
+    assert_eq!(node.mode(STAGE_DIR), 0o700);
+    assert_eq!(node.mode(STATE_DIR), 0o755);
+    assert_eq!(node.mode(Plan::binary_dir()), 0o755);
+    assert_eq!(node.mode(Plan::config_dir()), 0o755);
+    // No temporary name is left behind.
+    assert!(!node.exists(&format!("{BINARY}.new")));
+    assert!(!node.exists(&format!("{CONFIG_PATH}.new")));
+}
+
+#[test]
+fn the_binary_is_written_before_the_config_that_may_name_a_new_key() {
+    let node = Node::new();
+    let report = node.install(&plan_of("1.0.0", b"h"), false, &Machine::new());
+    let at = |why: &str| report.steps.iter().position(|s| s == why).unwrap();
+    assert!(at("install the helper binary") < at("point the helper path at it"));
+    assert!(at("point the helper path at it") < at("write helper.toml"));
+    assert!(at("write helper.toml") < at("enable and start the helper sockets"));
+}
+
+#[test]
+fn a_write_never_goes_through_a_planted_link() {
+    let node = Node::new();
+    node.dir(Plan::config_dir(), 0o755);
+    let victim = node.layout.at("/victim");
+    std::fs::write(&victim, "mine").unwrap();
+    std::os::unix::fs::symlink(&victim, node.layout.at(&format!("{CONFIG_PATH}.new"))).unwrap();
+    let report = node.install(&plan_of("1.0.0", b"h"), false, &Machine::new());
+    assert!(report.ok, "{report:?}");
+    assert_eq!(std::fs::read_to_string(victim).unwrap(), "mine");
+    assert!(node.read(CONFIG_PATH).contains("allow_unsigned_updates"));
+}
+
+#[test]
+fn a_second_install_changes_nothing() {
+    let node = Node::new();
+    let plan = plan_of("1.2.0", b"helper-one");
+    assert!(node.install(&plan, false, &Machine::new()).ok);
+    let machine = Machine::new();
+    let again = node.install(&plan, false, &machine);
+    assert_eq!(again.status, "unchanged", "{again:?}");
+    assert!(again.steps.is_empty());
+    assert!(machine
+        .calls()
+        .iter()
+        .all(|c| !c.contains("stop") && !c.contains("start")));
+}
+
+#[test]
+fn a_dry_run_says_why_and_writes_nothing() {
+    let node = Node::new();
+    let plan = plan_of("1.2.0", b"helper-one");
+    let report = node.install_with(&plan, false, true, &Machine::new(), &ALL_ANSWER, None);
+    assert!(report.ok);
+    assert_eq!(
+        (report.status.as_str(), report.action.as_str()),
+        ("dry_run", "install")
+    );
+    assert_eq!(report.reasons, ["the helper is not installed"]);
+    assert!(!node.exists(BINARY) && !node.exists(CONFIG_PATH) && !node.exists(STAGE_DIR));
+}
+
+#[test]
+fn force_reinstalls_an_identical_helper() {
+    let node = Node::new();
+    let plan = plan_of("1.2.0", b"helper-one");
+    assert!(node.install(&plan, false, &Machine::new()).ok);
+    let forced = node.install(&plan, true, &Machine::new());
+    assert_eq!(forced.status, "installed");
+    assert_eq!(
+        forced.reasons,
+        ["--force: reinstalling with no checks of the old one"]
+    );
+}
+
+// ── Repair, replacement and the version rule ────────────────────────────────
+
+#[test]
+fn an_unhealthy_helper_is_repaired_not_left_alone() {
+    let node = Node::new();
+    let plan = plan_of("1.2.0", b"helper-one");
+    assert!(node.install(&plan, false, &Machine::new()).ok);
+    // The socket was disabled by hand.
+    struct Disabled(Machine);
+    impl Runner for Disabled {
+        fn run(&self, c: &[String]) -> Result<Outcome> {
+            if c.get(1).map(String::as_str) == Some("is-enabled") {
+                return Ok(Outcome {
+                    code: 1,
+                    stdout: "disabled\n".into(),
+                    stderr: String::new(),
+                });
+            }
+            self.0.run(c)
+        }
+        fn interactive(&self, _: &[String]) -> Result<bool> {
+            Ok(false)
+        }
+    }
+    let report = node.install_with(
+        &plan,
+        false,
+        false,
+        &Disabled(Machine::new()),
+        &ALL_ANSWER,
+        None,
+    );
+    assert_eq!(report.status, "installed");
+    assert!(
+        report
+            .reasons
+            .iter()
+            .any(|r| r.contains("is not enabled and active")),
+        "{:?}",
+        report.reasons
+    );
+}
+
+#[test]
+fn a_missing_versioned_binary_is_repaired() {
+    let node = Node::new();
+    let plan = plan_of("1.2.0", b"helper-one");
+    assert!(node.install(&plan, false, &Machine::new()).ok);
+    std::fs::remove_file(node.layout.at(&plan.versioned_path())).unwrap();
+    let report = node.install(&plan, false, &Machine::new());
+    assert_eq!(report.status, "installed");
+    assert!(node.exists(&plan.versioned_path()));
+}
+
+#[test]
+fn a_new_binary_replaces_the_old_and_every_unit_restarts() {
+    let node = Node::new();
+    assert!(
+        node.install(&plan_of("1.0.0", b"old"), false, &Machine::new())
+            .ok
+    );
+    let new = plan_of("1.1.0", b"new");
+    let machine = Machine::new();
+    let report = node.install(&new, false, &machine);
+    assert_eq!(report.status, "installed", "{report:?}");
+    assert_eq!(node.link(), new.versioned_name());
+    assert_eq!(node.read(VERSION_PATH), "1.1.0\n");
+    let calls = machine.calls();
+    let stop = calls
+        .iter()
+        .position(|c| c.starts_with("systemctl stop "))
+        .unwrap();
+    let start = calls
+        .iter()
+        .position(|c| c.starts_with("systemctl start "))
+        .unwrap();
+    assert!(stop < start, "{calls:?}");
+    for unit in UNITS {
+        assert!(
+            calls[stop].contains(unit),
+            "{unit} is stopped: {}",
+            calls[stop]
+        );
+    }
+    for socket in new.sockets() {
+        assert!(calls[start].contains(&socket));
+    }
+    for service in new.services() {
+        assert!(!calls[start].contains(&service), "only the sockets start");
+    }
+    assert!(
+        calls.iter().all(|c| !c.contains(" restart ")),
+        "never restarted directly: {calls:?}"
+    );
+    assert!(report.answers.iter().all(|a| a.answered) && report.answers.len() == 3);
+}
+
+#[test]
+fn a_socket_is_not_started_while_its_service_is_still_stopping() {
+    let node = Node::new();
+    let plan = plan_of("1.0.0", b"h");
+    let machine = Machine::new().says(
+        "spark-pulse-actions.service",
+        &["deactivating", "deactivating", "inactive"],
+    );
+    let report = node.install(&plan, false, &machine);
+    assert!(report.ok, "{report:?}");
+    let calls = machine.calls();
+    let polls = calls
+        .iter()
+        .filter(|c| c.as_str() == "systemctl is-active spark-pulse-actions.service")
+        .count();
+    // Once to read the facts is for sockets only: the service is polled here.
+    assert_eq!(polls, 3);
+    let last_poll = calls
+        .iter()
+        .rposition(|c| c.starts_with("systemctl is-active spark-pulse-"))
+        .unwrap();
+    let start = calls
+        .iter()
+        .position(|c| c.starts_with("systemctl start "))
+        .unwrap();
+    assert!(last_poll < start, "{calls:?}");
+}
+
+#[test]
+fn a_service_that_will_not_stop_is_named_and_its_socket_is_not_started() {
+    let node = Node::new();
+    let plan = plan_of("1.0.0", b"h");
+    let machine = Machine::new().says("spark-pulse-caches.service", &["deactivating"; 200]);
+    let report = node.install(&plan, false, &machine);
+    assert_eq!(report.status, "failed");
+    assert!(
+        report
+            .reason
+            .contains("spark-pulse-caches.service did not stop"),
+        "{}",
+        report.reason
+    );
+    assert!(machine
+        .calls()
+        .iter()
+        .all(|c| !c.starts_with("systemctl start ")));
+}
+
+#[test]
+fn a_unit_that_does_not_answer_a_hello_fails_the_install_by_name() {
+    let node = Node::new();
+    let plan = plan_of("1.0.0", b"h");
+    let silent = Hello {
+        silent: vec!["ACTIONS"],
+    };
+    let report = node.install_with(&plan, false, false, &Machine::new(), &silent, None);
+    assert_eq!(report.status, "failed");
+    assert!(
+        report
+            .reason
+            .contains("spark-pulse-actions.service (refused)"),
+        "{}",
+        report.reason
+    );
+    assert!(!report.reason.contains("spark-pulse-helper.service"));
+}
+
+#[test]
+fn a_newer_installed_helper_is_not_downgraded_unless_forced() {
+    let node = Node::new();
+    assert!(
+        node.install(&plan_of("2.5.0", b"new"), false, &Machine::new())
+            .ok
+    );
+    let older = plan_of("2.4.0", b"old");
+    let machine = Machine::new();
+    let report = node.install(&older, false, &machine);
+    assert_eq!(report.status, "skipped");
+    assert_eq!(report.refused.as_deref(), Some("downgrade"));
+    assert!(
+        report.reason.contains("2.5.0") && report.reason.contains("--force"),
+        "{}",
+        report.reason
+    );
+    assert_eq!(node.read(VERSION_PATH), "2.5.0\n");
+    assert!(machine.calls().iter().all(|c| !c.contains("stop")));
+    let forced = node.install(&older, true, &Machine::new());
+    assert_eq!(forced.status, "installed");
+    assert_eq!(node.read(VERSION_PATH), "2.4.0\n");
+}
+
+#[test]
+fn an_unrecorded_installed_version_proceeds_and_says_so() {
+    let node = Node::new();
+    assert!(
+        node.install(&plan_of("1.0.0", b"old"), false, &Machine::new())
+            .ok
+    );
+    std::fs::remove_file(node.layout.at(VERSION_PATH)).unwrap();
+    let report = node.install(&plan_of("1.1.0", b"new"), false, &Machine::new());
+    assert_eq!(report.status, "installed");
+    assert_eq!(
+        report.note.as_deref(),
+        Some("downgrade check skipped: no recorded version on the node")
+    );
+}
+
+#[test]
+fn an_unparsable_recorded_version_is_reported_by_the_decision() {
+    let plan = plan_of("1.0.0", b"h");
+    let facts = Facts {
+        link: "x".into(),
+        recorded_version: "banana".into(),
+        ..Default::default()
+    };
+    let decision = assess(&plan, &facts, false, 0).unwrap();
+    assert!(
+        decision.notes[0].contains("is not a version"),
+        "{decision:?}"
+    );
+}
+
+#[test]
+fn a_changed_agent_uid_is_a_change() {
+    let node = Node::new();
+    let plan = plan_of("1.0.0", b"h");
+    assert!(node.install(&plan, false, &Machine::new()).ok);
+    let facts = gather(&node.layout, &plan, &Machine::new());
+    let mut other = plan.clone();
+    other.config = other.config.replace(&me().0.to_string(), "424242");
+    let decision = assess(&other, &facts, false, me().0).unwrap();
+    assert_eq!(decision.action, "install");
+    assert!(decision
+        .reasons
+        .iter()
+        .any(|r| r.contains("helper.toml differs")));
+}
+
+#[test]
+fn superseded_binaries_are_pruned_keeping_current_and_previous() {
+    let node = Node::new();
+    assert!(
+        node.install(&plan_of("1.0.0", b"one"), false, &Machine::new())
+            .ok
+    );
+    let first = node.link();
+    assert!(
+        node.install(&plan_of("1.1.0", b"two"), false, &Machine::new())
+            .ok
+    );
+    let second = node.link();
+    assert!(
+        node.install(&plan_of("1.2.0", b"three"), false, &Machine::new())
+            .ok
+    );
+    let third = node.link();
+    let at = |name: &str| node.exists(&format!("{}/{name}", Plan::binary_dir()));
+    assert!(!at(&first), "the oldest is pruned");
+    assert!(at(&second), "the previous is kept");
+    assert!(at(&third));
+}
+
+#[test]
+fn stale_binaries_are_chosen_purely() {
+    let plan = plan_of("1.0.0", b"h");
+    let current = plan.versioned_name();
+    let names: Vec<String> = [
+        "spark-pulse-helper",
+        "spark-pulse-helper.new",
+        "spark-pulse-helper-aaaaaaaaaaaa",
+        "spark-pulse-helper-bbbbbbbbbbbb",
+        "spark-pulse-helper-notahexdigest",
+        "spark-pulse-helper-AAAAAAAAAAAA",
+        &current,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    assert_eq!(
+        plan.stale_binaries(&names, "spark-pulse-helper-aaaaaaaaaaaa"),
+        [format!(
+            "{}/spark-pulse-helper-bbbbbbbbbbbb",
+            Plan::binary_dir()
+        )]
+    );
+}
+
+// ── The switch ──────────────────────────────────────────────────────────────
+
+#[test]
+fn a_fresh_install_writes_the_switch_true_and_says_updates_are_unsigned() {
+    let node = Node::new();
+    let report = node.install(&plan_of("1.0.0", b"h"), false, &Machine::new());
+    assert!(node
+        .read(CONFIG_PATH)
+        .contains("allow_unsigned_updates = true"));
+    assert_eq!(report.notices, [UNSIGNED_NOTICE]);
+}
+
+#[test]
+fn a_reinstall_keeps_an_explicit_false_for_unsigned_updates() {
+    let node = Node::new();
+    assert!(
+        node.install(&plan_of("1.0.0", b"one"), false, &Machine::new())
+            .ok
+    );
+    let config = node.read(CONFIG_PATH).replace("= true", "= false # mine");
+    std::fs::write(node.layout.at(CONFIG_PATH), config).unwrap();
+    let report = node.install(&plan_of("1.1.0", b"two"), false, &Machine::new());
+    assert_eq!(report.status, "installed", "{report:?}");
+    assert!(node
+        .read(CONFIG_PATH)
+        .contains("allow_unsigned_updates = false"));
+    assert!(
+        report.notices.is_empty(),
+        "false installs nothing to warn about"
+    );
+    // And a forced reinstall keeps it too: only root turns the switch back on.
+    assert!(
+        node.install(&plan_of("1.1.0", b"two"), true, &Machine::new())
+            .ok
+    );
+    assert!(node
+        .read(CONFIG_PATH)
+        .contains("allow_unsigned_updates = false"));
+}
+
+#[test]
+fn an_unparseable_switch_is_refused_never_rewritten_to_true() {
+    let node = Node::new();
+    assert!(
+        node.install(&plan_of("1.0.0", b"one"), false, &Machine::new())
+            .ok
+    );
+    let config = node.read(CONFIG_PATH).replace("= true", "= maybe");
+    std::fs::write(node.layout.at(CONFIG_PATH), &config).unwrap();
+    let machine = Machine::new();
+    let report = node.install(&plan_of("1.1.0", b"two"), true, &machine);
+    assert_eq!(report.refused.as_deref(), Some("invalid_switch"));
+    assert_eq!(report.status, "skipped");
+    assert_eq!(node.read(CONFIG_PATH), config);
+    assert!(machine.calls().iter().all(|c| !c.contains("stop")));
+}
+
+// ── The safety check ────────────────────────────────────────────────────────
+
+#[test]
+fn a_replaceable_parent_directory_writes_nothing() {
+    let node = Node::new();
+    node.dir("/usr/local/lib", 0o777);
+    let machine = Machine::new();
+    let report = node.install(&plan_of("1.0.0", b"h"), false, &machine);
+    assert_eq!(report.status, "failed");
+    assert_eq!(report.refused.as_deref(), Some("unsafe"));
+    assert!(
+        report.reason.contains("nothing was written")
+            && report.reason.contains("/usr/local/lib is other-writable"),
+        "{}",
+        report.reason
+    );
+    assert!(!node.exists(BINARY) && !node.exists(CONFIG_PATH));
+    assert!(machine
+        .calls()
+        .iter()
+        .all(|c| !c.starts_with("systemctl stop") && !c.starts_with("systemctl enable")));
+}
+
+fn safe_stats(plan: &Plan) -> Stats {
+    let mut stats = Stats::new();
+    for path in plan.stat_targets() {
+        stats.insert(path, Some((0o755, 0, 0)));
+    }
+    stats.insert(STAGE_DIR.into(), Some((0o700, plan.uid, 0)));
+    stats
+}
+
+#[test]
+fn a_group_writable_parent_blocks_only_if_the_agent_is_in_the_group() {
+    let plan = plan_of("1.0.0", b"h");
+    let mut stats = safe_stats(&plan);
+    stats.insert("/usr/local/lib".into(), Some((0o775, 0, 50)));
+    assert!(unsafe_paths(&plan, &stats, &BTreeSet::from([20]), 0).is_empty());
+    let found = unsafe_paths(&plan, &stats, &BTreeSet::from([20, 50]), 0);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].contains("writable by group 50") && found[0].contains("spark is in"));
+}
+
+#[test]
+fn a_path_that_could_not_be_read_is_a_failure_naming_it_and_a_foreign_owner_is_too() {
+    let plan = plan_of("1.0.0", b"h");
+    let mut stats = safe_stats(&plan);
+    stats.insert(CONFIG_PATH.into(), None);
+    stats.insert(UNIT_DIR.into(), Some((0o755, 1000, 0)));
+    let found = unsafe_paths(&plan, &stats, &BTreeSet::new(), 0);
+    assert!(found.contains(&format!(
+        "{CONFIG_PATH} is missing or could not be inspected"
+    )));
+    assert!(found.contains(&format!("{UNIT_DIR} is owned by uid 1000, not root")));
+    stats.insert(STAGE_DIR.into(), Some((0o755, plan.uid, 0)));
+    assert!(unsafe_paths(&plan, &stats, &BTreeSet::new(), 0)
+        .iter()
+        .any(|p| p.contains("not the agent's own at mode 0700")));
+}
+
+#[test]
+fn the_directories_checked_before_writing_are_the_ones_the_install_does_not_make() {
+    let plan = plan_of("1.0.0", b"h");
+    let paths = plan.preflight_paths();
+    for expected in [
+        "/usr/local/lib",
+        "/usr/local",
+        "/etc",
+        "/var/lib",
+        "/var",
+        "/",
+        UNIT_DIR,
+        "/etc/systemd",
+    ] {
+        assert!(
+            paths.iter().any(|p| p == expected),
+            "{expected} in {paths:?}"
+        );
+    }
+    for repaired in [Plan::binary_dir(), Plan::config_dir(), STATE_DIR] {
+        assert!(
+            !paths.iter().any(|p| p == repaired),
+            "{repaired} is made as root"
+        );
+    }
+}
+
+#[test]
+fn an_operator_owned_state_directory_is_repaired_and_passes() {
+    let node = Node::new();
+    node.dir(STATE_DIR, 0o777);
+    let report = node.install(&plan_of("1.0.0", b"h"), false, &Machine::new());
+    assert_eq!(report.status, "installed", "{report:?}");
+    assert_eq!(node.mode(STATE_DIR), 0o755);
+}
+
+#[test]
+fn a_failed_post_check_restores_the_previous_files_and_link_then_stops() {
+    let node = Node::new();
+    let old = plan_of("1.0.0", b"old");
+    assert!(node.install(&old, false, &Machine::new()).ok);
+    let before = node.read(CONFIG_PATH);
+    let machine = Machine::new();
+    let new = plan_of("1.1.0", b"new");
+    // Something makes the unit directory writable between the writes and the check.
+    let report = node.install_with(
+        &new,
+        false,
+        false,
+        &machine,
+        &ALL_ANSWER,
+        Some(&unit_dir_becomes_writable),
+    );
+    assert_eq!(report.status, "failed");
+    assert_eq!(report.refused.as_deref(), Some("unsafe"));
+    assert!(
+        report
+            .reason
+            .contains("were restored and the helper left disabled"),
+        "{}",
+        report.reason
+    );
+    assert_eq!(
+        node.link(),
+        old.versioned_name(),
+        "the link is back on the previous binary"
+    );
+    assert_eq!(node.read(CONFIG_PATH), before);
+    assert_eq!(node.read(VERSION_PATH), "1.0.0\n");
+    let calls = machine.calls();
+    assert!(calls
+        .iter()
+        .any(|c| c.starts_with("systemctl disable --now ")
+            && c.contains("spark-pulse-helper.socket")));
+    assert!(calls
+        .iter()
+        .any(|c| c.starts_with("systemctl stop spark-pulse-")));
+    assert!(
+        calls.iter().all(|c| !c.starts_with("systemctl enable")),
+        "never enabled over unchecked files"
+    );
+}
+
+#[test]
+fn a_failed_post_check_on_a_fresh_install_leaves_the_files_and_disables_the_helper() {
+    let node = Node::new();
+    let machine = Machine::new();
+    let report = node.install_with(
+        &plan_of("1.0.0", b"h"),
+        false,
+        false,
+        &machine,
+        &ALL_ANSWER,
+        Some(&unit_dir_becomes_writable),
+    );
+    assert_eq!(report.status, "failed");
+    assert!(report
+        .reason
+        .contains("the files were left in place, with the helper disabled"));
+    assert!(node.exists(BINARY));
+    assert!(machine
+        .calls()
+        .iter()
+        .any(|c| c.starts_with("systemctl disable --now")));
+}
+
+// ── The bundle and the plan ─────────────────────────────────────────────────
+
+#[test]
+fn the_plan_names_no_sentinel() {
+    let plan = plan_of("1.0.0", b"h");
+    let everything = format!("{:?}{:?}", plan.units, plan.config);
+    for sentinel in [SENTINEL_UID, SENTINEL_GROUP, SENTINEL_HOME] {
+        assert!(!everything.contains(sentinel), "{sentinel}");
+    }
+    assert!(plan.config.contains(&format!("uid = {}", me().0)));
+    assert_eq!(plan.sockets().len(), 3);
+    assert_eq!(plan.services().len(), 3);
+}
+
+#[test]
+fn a_home_or_group_a_unit_cannot_hold_is_refused() {
+    let parts = read_parts(&bundle("1.0.0", b"h")).unwrap();
+    for home in [
+        "/home/a b",
+        "/home/a:b",
+        "/home/a%b",
+        "/home/$x",
+        "/home/\"q",
+        "relative",
+    ] {
+        let who = Account {
+            home: home.into(),
+            ..account()
+        };
+        assert!(plan(&parts, &who, 1).is_err(), "{home}");
+    }
+    for group in ["a:b", "a b", "", "a\nb"] {
+        let who = Account {
+            group: group.into(),
+            ..account()
+        };
+        assert!(plan(&parts, &who, 1).is_err(), "{group:?}");
+    }
+    let who = Account {
+        user: "bad user".into(),
+        ..account()
+    };
+    assert!(plan(&parts, &who, 1).is_err());
+}
+
+#[test]
+fn a_bundle_without_the_helper_or_with_one_that_does_not_match_is_refused() {
+    let no_helper = archive(vec![("BUNDLE.json".into(), b"{}".to_vec())]);
+    assert!(read_parts(&no_helper)
+        .unwrap_err()
+        .to_string()
+        .contains("carries no helper"));
+    let manifest = format!(
+        "{{\"version\": \"1.0.0\", \"helper_sha256\": \"{}\"}}",
+        "0".repeat(64)
+    );
+    let lying = archive(vec![
+        ("BUNDLE.json".into(), manifest.into_bytes()),
+        ("bin/spark-pulse-helper".into(), b"x".to_vec()),
+    ]);
+    assert!(read_parts(&lying)
+        .unwrap_err()
+        .to_string()
+        .contains("does not match the digest"));
+}
+
+#[test]
+fn a_bundle_is_held_to_the_digest_it_was_sent_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bundle.tar.gz");
+    let data = bundle("1.0.0", b"h");
+    std::fs::write(&path, &data).unwrap();
+    let args = |digest: Option<String>| InstallHelperArgs {
+        bundle: Some(path.clone()),
+        bundle_sha256: digest,
+        ..Default::default()
+    };
+    assert_eq!(
+        load_bundle(&args(Some(hex(&Sha256::digest(&data))))).unwrap(),
+        data
+    );
+    let error = load_bundle(&args(Some("0".repeat(64))))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("does not match the digest it was sent with"),
+        "{error}"
+    );
+    assert!(load_bundle(&args(None))
+        .unwrap_err()
+        .to_string()
+        .contains("--bundle-sha256"));
+    assert!(load_bundle(&InstallHelperArgs::default())
+        .unwrap_err()
+        .to_string()
+        .contains("--bundle"));
+}
+
+// ── Versions ────────────────────────────────────────────────────────────────
+
+#[test]
+fn versions_are_compared_padded_and_prereleases_sit_below_their_release() {
+    assert!(!refuses_downgrade("2.9", "2.9.0"));
+    assert!(!refuses_downgrade("2.9.0", "2.9"));
+    assert!(refuses_downgrade("2.10.0", "2.9.9"));
+    assert!(refuses_downgrade("2.6.0", "2.6.0.dev3"));
+    assert!(!refuses_downgrade("2.6.0.dev3", "2.6.0"));
+    assert!(refuses_downgrade("2.6.0", "2.6.0-rc.1"));
+    assert!(refuses_downgrade("2.6.0rc2", "2.6.0rc1"));
+    assert!(
+        !refuses_downgrade("2.6.0-rc.1", "2.6.0rc1"),
+        "semver and PEP 440 spell one release"
+    );
+    assert!(!refuses_downgrade("", "1.0.0") && !refuses_downgrade("1.0.0", ""));
+    assert!(!refuses_downgrade("banana", "1.0.0"));
+}
+
+#[test]
+fn dev_and_prerelease_versions_order_as_pep_440() {
+    let order = [
+        "2.6.0.dev1",
+        "2.6.0.dev3",
+        "2.6.0a1",
+        "2.6.0b2",
+        "2.6.0rc1",
+        "2.6.0",
+    ];
+    for pair in order.windows(2) {
+        assert!(
+            !refuses_downgrade(pair[0], pair[1]),
+            "{} then {}",
+            pair[0],
+            pair[1]
+        );
+        assert!(
+            refuses_downgrade(pair[1], pair[0]),
+            "{} over {}",
+            pair[1],
+            pair[0]
+        );
+    }
+}
+
+#[test]
+fn unrecognised_text_after_the_numbers_is_not_a_version() {
+    for text in [
+        "2.6.0foo",
+        "2.6.0.",
+        "2.6.0-",
+        "abc",
+        "",
+        "2.6.0+",
+        "2.6.0-rc.x",
+        "2..6",
+    ] {
+        assert!(parse_version(text).is_none(), "{text:?}");
+    }
+}
+
+#[test]
+fn trailing_text_after_a_whole_version_is_ignored() {
+    assert_eq!(
+        parse_version("spark-pulse-helper 2.9.1 (build abc)"),
+        Some((vec![2, 9, 1], (4, 0)))
+    );
+    assert_eq!(
+        parse_version("v2.9.1+local.7"),
+        Some((vec![2, 9, 1], (4, 0)))
+    );
+    assert_eq!(parse_version("2.6.0-rc.1"), Some((vec![2, 6, 0], (3, 1))));
+    assert_eq!(parse_version("2.6.0rc1"), Some((vec![2, 6, 0], (3, 1))));
+    assert_eq!(parse_version("2.6.0.dev3"), Some((vec![2, 6, 0], (0, 3))));
+    assert_eq!(parse_version("2.6.0-alpha"), Some((vec![2, 6, 0], (1, 0))));
+}

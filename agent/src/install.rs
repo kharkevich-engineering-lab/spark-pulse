@@ -20,7 +20,6 @@
 //!
 //! `--dry-run` plans without touching anything; `--json` reports every step.
 
-use std::collections::BTreeMap;
 use std::io::{BufRead, IsTerminal};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -41,15 +40,6 @@ pub const TOKEN_ENV: &str = "SPARK_PULSE_JOIN_TOKEN";
 
 /// Where sudo reads its drop-ins.
 const SUDOERS_DIR: &str = "/etc/sudoers.d";
-
-/// The privileged helper's root-owned layout (moves into the agent with #361).
-const HELPER_DIR: &str = "/usr/local/lib/spark-pulse";
-
-/// Stand-ins in the helper templates a bundle carries, replaced with the
-/// agent's uid, group and home.
-const HELPER_SENTINEL_UID: &str = "4294967294";
-const HELPER_SENTINEL_GROUP: &str = "SPARKPULSE_AGENT_GROUP";
-const HELPER_SENTINEL_HOME: &str = "/SPARKPULSE_AGENT_HOME";
 
 // ── Arguments ───────────────────────────────────────────────────────────────
 
@@ -160,6 +150,25 @@ pub struct Account {
 }
 
 impl Account {
+    /// The account called `name`, for an installer that runs as root on behalf
+    /// of somebody else. The home directory is the account's own.
+    pub fn named(name: &str) -> Result<Self> {
+        let (uid, gid, home) =
+            passwd_by_name(name).ok_or_else(|| anyhow!("there is no account named {name:?}"))?;
+        let group = match group_entry(gid) {
+            Some(group) => group,
+            None => getent("group", gid)
+                .and_then(|line| parse_group_line(&line))
+                .ok_or_else(|| anyhow!("{name:?} has gid {gid}, which names no group"))?,
+        };
+        Ok(Self {
+            user: name.to_string(),
+            group,
+            uid,
+            home,
+        })
+    }
+
     /// The invoking user: the home directory is the account's, never `$HOME`,
     /// because a unit written for another home would run as nobody.
     pub fn current() -> Result<Self> {
@@ -186,6 +195,37 @@ impl Account {
             home,
         })
     }
+}
+
+/// The account called `name`: uid, primary group and home, from the passwd
+/// database (and `getent`, for a static binary that has no NSS).
+pub(crate) fn passwd_by_name(name: &str) -> Option<(u32, u32, String)> {
+    let cname = std::ffi::CString::new(name).ok()?;
+    // SAFETY: the entry is copied out before anything else can overwrite it.
+    let found = unsafe {
+        let entry = libc::getpwnam(cname.as_ptr());
+        if entry.is_null() {
+            None
+        } else {
+            Some((
+                (*entry).pw_uid,
+                (*entry).pw_gid,
+                std::ffi::CStr::from_ptr((*entry).pw_dir)
+                    .to_string_lossy()
+                    .into_owned(),
+            ))
+        }
+    };
+    found.or_else(|| {
+        let line = getent("passwd", name)?;
+        let fields: Vec<&str> = line.trim().split(':').collect();
+        match fields.as_slice() {
+            [_, _, uid, gid, _, home, ..] => {
+                Some((uid.parse().ok()?, gid.parse().ok()?, home.to_string()))
+            }
+            _ => None,
+        }
+    })
 }
 
 fn passwd_entry(uid: u32) -> Option<(String, String)> {
@@ -222,10 +262,10 @@ fn group_entry(gid: u32) -> Option<String> {
 }
 
 /// `getent <database> <id>`, run directly (no shell); its first line.
-fn getent(database: &str, id: u32) -> Option<String> {
+fn getent(database: &str, key: impl ToString) -> Option<String> {
     let output = Command::new("getent")
         .arg(database)
-        .arg(id.to_string())
+        .arg(key.to_string())
         .stdin(std::process::Stdio::null())
         .output()
         .ok()?;
@@ -354,13 +394,13 @@ impl Runner for SystemRunner {
 /// Whether `home` can be written into the helper's unit files: no whitespace,
 /// `:`, `%`, `$`, quotes or backslash (the same refusal as the control plane's
 /// `_unit_value`, and wider).
-fn helper_home_safe(home: &str) -> bool {
+pub(crate) fn helper_home_safe(home: &str) -> bool {
     home.bytes()
         .all(|b| b.is_ascii_alphanumeric() || b"._/-@+,=~".contains(&b))
 }
 
 /// `sudo -n`, or `sudo -S -p ''` when the password arrives on stdin.
-fn sudo_prefix(with_password: bool) -> Vec<String> {
+pub(crate) fn sudo_prefix(with_password: bool) -> Vec<String> {
     if with_password {
         argv(&["sudo", "-S", "-p", ""])
     } else {
@@ -368,7 +408,7 @@ fn sudo_prefix(with_password: bool) -> Vec<String> {
     }
 }
 
-fn argv(parts: &[&str]) -> Vec<String> {
+pub(crate) fn argv(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|part| part.to_string()).collect()
 }
 
@@ -581,7 +621,7 @@ impl Doer<'_> {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -864,7 +904,11 @@ pub struct BundleInfo {
 pub fn read_bundle_info(unpacked: &Path) -> Result<BundleInfo> {
     let raw = std::fs::read_to_string(unpacked.join("BUNDLE.json"))
         .context("the agent bundle is missing BUNDLE.json")?;
-    let value: serde_json::Value = serde_json::from_str(&raw).context("BUNDLE.json")?;
+    parse_bundle_info(&raw)
+}
+
+pub fn parse_bundle_info(raw: &str) -> Result<BundleInfo> {
+    let value: serde_json::Value = serde_json::from_str(raw).context("BUNDLE.json")?;
     let field = |name: &str| value[name].as_str().unwrap_or("").to_string();
     let info = BundleInfo {
         version: field("version"),
@@ -1194,7 +1238,6 @@ async fn install_steps(
     let mut bundle: Option<Vec<u8>> = None;
     let mut info = BundleInfo::default();
     let identity_dir = PathBuf::from(layout.identity_dir());
-    let mut helper_plan: Option<HelperPlan> = None;
 
     if joining {
         doer.say(&format!("fetching the {target} agent bundle"));
@@ -1214,19 +1257,14 @@ async fn install_steps(
             info = read_bundle_info(&unpacked)?;
             bundle = Some(data);
         }
-        // Everything that needs root is done *now*, before the token is spent:
-        // the drop-ins staged, checked and installed, the helper's root-owned
-        // copy staged and hashed. What follows the enrolment is the user's own.
+        // The drop-ins are staged, checked and installed *now*, before the token
+        // is spent. What follows the enrolment is the user's own, and the helper.
         place_dropins(doer, &work, &sudoers, account, false)?;
-        let mut prepared = None;
         if args.helper {
             doer.record(
                 "helper",
-                "the privileged helper (installed as before; moves into the agent in #361)",
+                "the privileged helper (the agent's install-helper, after enrolment)",
             );
-            if !args.dry_run {
-                prepared = Some(prepare_helper(doer, &unpacked, &info, account)?);
-            }
         }
         // Enrol before anything is installed or started.
         *node_id = settle_identity(
@@ -1238,7 +1276,6 @@ async fn install_steps(
             request.control,
         )
         .await?;
-        helper_plan = prepared;
     } else {
         place_dropins(doer, &work, &sudoers, account, false)?;
         // Enrol before anything is installed or started, and after every
@@ -1310,15 +1347,19 @@ async fn install_steps(
         return Err(error);
     }
 
-    if let Some(plan) = helper_plan {
+    if let (true, Some(data)) = (args.helper && !args.dry_run, &bundle) {
         // Whatever sudo cached when the token was spent may be gone: ask again
-        // immediately before the last privileged steps.
+        // immediately before the last privileged step.
         if let Err(why) = check_sudo(request.runner, doer.sudo_password.as_deref()) {
             bail!(
-                "the helper's final steps need sudo ({why}); this node is enrolled, so run the same command again"
+                "the helper's install needs sudo ({why}); this node is enrolled, so run the same command again"
             );
         }
-        finish_helper(doer, &plan, account)?;
+        // The bundle goes where only this user can write and root reads it
+        // once, held to the digest the command pinned.
+        let file = work.path.join("bundle.tar.gz");
+        std::fs::write(&file, data)?;
+        run_helper(doer, &request.own_binary, &file, &expected, account)?;
     }
 
     start_unit(doer, account)?;
@@ -1405,7 +1446,10 @@ pub fn place_release(data: &[u8], unpacked: &Path, root: &Path, release: &str) -
 }
 
 /// `sudo -n true`, falling back to one `sudo -v` when there is a terminal.
-fn check_sudo(runner: &dyn Runner, password: Option<&str>) -> std::result::Result<(), String> {
+pub(crate) fn check_sudo(
+    runner: &dyn Runner,
+    password: Option<&str>,
+) -> std::result::Result<(), String> {
     let probe = match password {
         Some(password) => {
             let mut command = sudo_prefix(true);
@@ -1744,300 +1788,58 @@ fn start_unit(doer: &mut Doer<'_>, account: &Account) -> Result<()> {
     Ok(())
 }
 
-/// The privileged helper, installed as the join script installed it: the
-/// bundle's templates filled in for this account, the config keeping an
-/// explicit `allow_unsigned_updates = false`, every step through sudo.
-/// Moves into the agent's own helper installer with #361.
-/// What `prepare_helper` leaves for `finish_helper`: everything staged and
-/// checked, nothing yet switched.
-struct HelperPlan {
-    versioned: String,
-    staged_helper: String,
-    config_text: String,
-    version_file: Option<String>,
-    unit_files: Vec<(String, PathBuf)>,
-    sockets: Vec<String>,
-    services: Vec<String>,
-}
-
-fn prepare_helper(
+/// The privileged helper, through the agent's own helper installer (#361): the
+/// bundle this run fetched, held to the digest the command pinned, is handed to
+/// `install-helper` under sudo, which reads it once and does everything as root.
+fn run_helper(
     doer: &mut Doer<'_>,
-    unpacked: &Path,
-    info: &BundleInfo,
+    exe: &Path,
+    bundle_file: &Path,
+    digest: &str,
     account: &Account,
-) -> Result<HelperPlan> {
-    let helper_bin = unpacked.join("bin/spark-pulse-helper");
-    if !helper_bin.is_file() {
-        bail!("the agent bundle carries no helper for this platform");
+) -> Result<()> {
+    let exe = exe.display().to_string();
+    let bundle = bundle_file.display().to_string();
+    let command = doer.privileged(&[
+        &exe,
+        "install-helper",
+        "--json",
+        "--agent-user",
+        &account.user,
+        "--bundle",
+        &bundle,
+        "--bundle-sha256",
+        digest,
+    ]);
+    let outcome = doer.run(command)?;
+    let report: crate::helper_install::HelperReport = serde_json::from_str(&outcome.stdout)
+        .map_err(|_| {
+            anyhow!(
+                "the helper installer printed no report (exit {}): {}",
+                outcome.code,
+                outcome.stderr.trim()
+            )
+        })?;
+    for notice in &report.notices {
+        doer.say(notice);
     }
-    if info.helper_sha256.is_empty() {
-        bail!("the agent bundle names no helper digest");
-    }
-    if hex(&Sha256::digest(std::fs::read(&helper_bin)?)) != info.helper_sha256 {
-        bail!("the helper does not match the digest the bundle names");
-    }
-    let template_dir = unpacked.join("helper");
-    if !template_dir.join("helper.toml.in").is_file() {
-        bail!("the agent bundle is missing helper/helper.toml.in");
-    }
-    let mut units: BTreeMap<String, bool> = BTreeMap::new(); // name -> is a socket
-    for entry in std::fs::read_dir(&template_dir)? {
-        let name = entry?.file_name().to_string_lossy().into_owned();
-        if let Some(unit) = name.strip_suffix(".in") {
-            if unit.ends_with(".socket") {
-                units.insert(unit.to_string(), true);
-            } else if unit.ends_with(".service") {
-                units.insert(unit.to_string(), false);
-            }
+    match report.status.as_str() {
+        "installed" | "unchanged" => {
+            doer.say("installed the privileged helper");
+            Ok(())
         }
-    }
-    let sockets: Vec<String> = units
-        .iter()
-        .filter(|(_, s)| **s)
-        .map(|(n, _)| n.clone())
-        .collect();
-    let services: Vec<String> = units
-        .iter()
-        .filter(|(_, s)| !**s)
-        .map(|(n, _)| n.clone())
-        .collect();
-    if sockets.is_empty() {
-        bail!("the agent bundle carries no helper units");
-    }
-    let fill = |text: String| {
-        text.replace(HELPER_SENTINEL_UID, &account.uid.to_string())
-            .replace(HELPER_SENTINEL_GROUP, &account.group)
-            .replace(HELPER_SENTINEL_HOME, &account.home)
-    };
-    let stage = unpacked.parent().unwrap_or(unpacked).join("helper-out");
-    std::fs::create_dir_all(&stage)?;
-    let mut config = fill(std::fs::read_to_string(
-        template_dir.join("helper.toml.in"),
-    )?);
-    // Root's switch, read through sudo: a 0600 file or a directory the operator
-    // cannot traverse must neither read as "no switch" nor stop a join.
-    let conf_path = "/etc/spark-pulse/helper.toml";
-    let exists = doer.run(doer.privileged(&["test", "-e", conf_path]))?.ok()
-        || doer.run(doer.privileged(&["test", "-L", conf_path]))?.ok();
-    if exists {
-        let read = doer.run(doer.privileged(&["cat", conf_path]))?;
-        if !read.ok() {
-            bail!("cannot read {conf_path} to keep its allow_unsigned_updates setting");
+        "skipped" => {
+            doer.warn(
+                "helper",
+                &format!("the helper was not installed: {}", report.reason),
+            );
+            Ok(())
         }
-        config = keep_helper_switch(&read.stdout, &config, conf_path)?;
+        _ => bail!(
+            "the helper was not installed: {}; this node is enrolled, so run the same command again",
+            report.reason
+        ),
     }
-    if config.lines().any(|line| {
-        line.trim_start().starts_with("allow_unsigned_updates") && line.contains("true")
-    }) {
-        doer.say("helper updates are unsigned until release signing lands; set allow_unsigned_updates = false in /etc/spark-pulse/helper.toml to require a reinstall instead");
-    }
-    let config_file = stage.join("helper.toml");
-    std::fs::write(&config_file, &config)?;
-    let mut unit_files = Vec::new();
-    for name in units.keys() {
-        let path = stage.join(name);
-        std::fs::write(
-            &path,
-            fill(std::fs::read_to_string(
-                template_dir.join(format!("{name}.in")),
-            )?),
-        )?;
-        unit_files.push((name.clone(), path));
-    }
-    let versioned = format!("spark-pulse-helper-{}", &info.helper_sha256[..12]);
-    let helper_bin_text = helper_bin.display().to_string();
-    let config_text = config_file.display().to_string();
-    doer.run_ok(
-        doer.privileged(&[
-            "install",
-            "-d",
-            "-m",
-            "0755",
-            "-o",
-            "root",
-            "-g",
-            "root",
-            HELPER_DIR,
-            "/etc/spark-pulse",
-        ]),
-        "could not create the helper's directories",
-    )?;
-    // The bytes were hashed in a directory the operator's account owns, so they
-    // are copied to a root-owned name first and hashed again *there*: only a
-    // file nobody but root can write is moved into place.
-    let staged_helper = format!("{HELPER_DIR}/{versioned}.stage");
-    doer.run_ok(
-        doer.privileged(&[
-            "install",
-            "-m",
-            "0755",
-            "-o",
-            "root",
-            "-g",
-            "root",
-            &helper_bin_text,
-            &staged_helper,
-        ]),
-        "could not install the helper",
-    )?;
-    let hashed = doer.run_ok(
-        doer.privileged(&["sha256sum", &staged_helper]),
-        "could not hash the installed helper",
-    )?;
-    if hashed.stdout.split_whitespace().next() != Some(info.helper_sha256.as_str()) {
-        let _ = doer.run(doer.privileged(&["rm", "-f", &staged_helper]));
-        bail!("the helper changed between the check and the install; nothing was put in place");
-    }
-    // Root-owned directories the finish needs, made now while sudo is warm.
-    doer.run_ok(
-        doer.privileged(&[
-            "install",
-            "-d",
-            "-m",
-            "0755",
-            "-o",
-            "root",
-            "-g",
-            "root",
-            "/var/lib/spark-pulse",
-        ]),
-        "could not create /var/lib/spark-pulse",
-    )?;
-    doer.run_ok(
-        doer.privileged(&[
-            "install",
-            "-d",
-            "-m",
-            "0700",
-            "-o",
-            &account.user,
-            "-g",
-            &account.group,
-            "/var/lib/spark-pulse/helper-stage",
-        ]),
-        "could not create the helper's stage directory",
-    )?;
-    let mut version_file = None;
-    if !info.helper_version.is_empty() {
-        let path = stage.join("helper.version");
-        std::fs::write(&path, format!("{}\n", info.helper_version))?;
-        version_file = Some(path.display().to_string());
-    }
-    Ok(HelperPlan {
-        versioned,
-        staged_helper,
-        config_text,
-        version_file,
-        unit_files,
-        sockets,
-        services,
-    })
-}
-
-/// The steps that switch the helper in. Run last, after a fresh sudo check.
-fn finish_helper(doer: &mut Doer<'_>, plan: &HelperPlan, _account: &Account) -> Result<()> {
-    let HelperPlan {
-        versioned,
-        staged_helper,
-        config_text,
-        version_file,
-        unit_files,
-        sockets,
-        services,
-    } = plan;
-    let conf_path = "/etc/spark-pulse/helper.toml";
-    doer.run_ok(
-        doer.privileged(&[
-            "mv",
-            "-T",
-            staged_helper,
-            &format!("{HELPER_DIR}/{versioned}"),
-        ]),
-        "could not place the helper",
-    )?;
-    let new_link = format!("{HELPER_DIR}/spark-pulse-helper.new");
-    doer.run_ok(
-        doer.privileged(&["ln", "-sfn", versioned, &new_link]),
-        "could not link the helper",
-    )?;
-    doer.run_ok(
-        doer.privileged(&[
-            "mv",
-            "-T",
-            &new_link,
-            &format!("{HELPER_DIR}/spark-pulse-helper"),
-        ]),
-        "could not switch the helper",
-    )?;
-    doer.run_ok(
-        doer.privileged(&[
-            "install",
-            "-m",
-            "0644",
-            "-o",
-            "root",
-            "-g",
-            "root",
-            config_text,
-            conf_path,
-        ]),
-        "could not install helper.toml",
-    )?;
-    if let Some(version_file) = version_file {
-        doer.run_ok(
-            doer.privileged(&[
-                "install",
-                "-m",
-                "0644",
-                "-o",
-                "root",
-                "-g",
-                "root",
-                version_file,
-                "/etc/spark-pulse/helper.version",
-            ]),
-            "could not record the helper version",
-        )?;
-    }
-    for (name, path) in unit_files {
-        doer.run_ok(
-            doer.privileged(&[
-                "install",
-                "-m",
-                "0644",
-                "-o",
-                "root",
-                "-g",
-                "root",
-                &path.display().to_string(),
-                &format!("/etc/systemd/system/{name}"),
-            ]),
-            &format!("could not install {name}"),
-        )?;
-    }
-    doer.run_ok(
-        doer.privileged(&["systemctl", "daemon-reload"]),
-        "daemon-reload",
-    )?;
-    let mut enable = vec!["systemctl", "enable", "--now"];
-    enable.extend(sockets.iter().map(String::as_str));
-    doer.run_ok(
-        doer.privileged(&enable),
-        "could not enable the helper's sockets",
-    )?;
-    // Sockets and services stop together, then only the sockets start: a
-    // service restarted beside its socket starts without the inherited fd and
-    // cannot bind, and a socket left up lets a connection re-activate a service
-    // on the old fd in between.
-    let mut stop = vec!["systemctl", "stop"];
-    stop.extend(sockets.iter().map(String::as_str));
-    stop.extend(services.iter().map(String::as_str));
-    doer.run_ok(doer.privileged(&stop), "could not stop the helper")?;
-    let mut start = vec!["systemctl", "start"];
-    start.extend(sockets.iter().map(String::as_str));
-    doer.run_ok(doer.privileged(&start), "could not start the helper")?;
-    doer.say("installed the privileged helper");
-    Ok(())
 }
 
 // ── Entry points ────────────────────────────────────────────────────────────
@@ -3154,7 +2956,10 @@ mod tests {
         std::fs::create_dir_all(&runtime).unwrap();
         std::fs::write(runtime.join("bus"), b"").unwrap();
         std::env::set_var("XDG_RUNTIME_DIR", &runtime);
-        let fake = Fake::new(&[]).saying("sha256sum", &format!("{digest} /x\n"));
+        let fake = Fake::new(&[]).saying(
+            "install-helper",
+            "{\"ok\": true, \"status\": \"installed\"}",
+        );
         let binary = home.path().join("agent-bin");
         std::fs::write(&binary, b"binary").unwrap();
         let report = install(Install {
@@ -3171,25 +2976,30 @@ mod tests {
         let calls = fake.calls();
         let enrol = calls.iter().position(|c| c == "ENROL").unwrap();
         let before = &calls[..enrol];
-        // The drop-ins are in place and the helper's root copy staged and hashed.
+        // The drop-ins are in place before the token is spent.
         assert!(before
             .iter()
             .any(|c| c.contains("mv -T /etc/sudoers.d/.spark-pulse-agent-memory.new")));
-        assert!(before.iter().any(|c| c.contains("sha256sum")));
-        // Nothing after the enrolment writes a drop-in or stages anything.
+        assert!(!before.iter().any(|c| c.contains("install-helper")));
+        // Nothing after the enrolment writes a drop-in.
         let after = &calls[enrol..];
-        assert!(!after
+        assert!(!after.iter().any(|c| c.contains("sudoers.d")));
+        // The helper is installed by the agent's own installer, from the
+        // bundle the command pinned, after a fresh check of sudo.
+        let helper = after
             .iter()
-            .any(|c| c.contains("sudoers.d") || c.contains("sha256sum")));
-        // What is privileged after the enrolment is preceded by a fresh check.
-        let first = after
-            .iter()
-            .position(|c| c.starts_with("sudo") && !c.starts_with("sudo -n true"))
+            .position(|c| c.starts_with("sudo -n ") && c.contains("install-helper"))
             .unwrap();
+        assert!(after[helper].contains("--bundle-sha256"), "{calls:#?}");
+        assert!(after[helper].contains("--agent-user spark"));
         assert!(
-            after[..first].iter().any(|c| c == "sudo -n true"),
+            after[..helper].iter().any(|c| c == "sudo -n true"),
             "{calls:#?}"
         );
+        // And it is the last privileged step: the unit starts after it.
+        assert!(after[helper..]
+            .iter()
+            .any(|c| c.contains("systemctl --user")));
     }
 
     fn settle_args(pin: &str) -> InstallArgs {
@@ -3431,75 +3241,6 @@ mod tests {
                 0o755
             );
         }
-    }
-
-    #[test]
-    fn the_helper_is_hashed_again_where_only_root_can_write_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let unpacked = dir.path().join("unpacked");
-        std::fs::create_dir_all(unpacked.join("bin")).unwrap();
-        std::fs::create_dir_all(unpacked.join("helper")).unwrap();
-        std::fs::write(unpacked.join("bin/spark-pulse-helper"), b"helper").unwrap();
-        std::fs::write(
-            unpacked.join("helper/helper.toml.in"),
-            "allow_unsigned_updates = true\n",
-        )
-        .unwrap();
-        std::fs::write(unpacked.join("helper/h.socket.in"), "[Socket]\n").unwrap();
-        std::fs::write(unpacked.join("helper/h.service.in"), "[Service]\n").unwrap();
-        let digest = hex(&Sha256::digest(b"helper"));
-        let info = BundleInfo {
-            version: "1".into(),
-            helper_sha256: digest.clone(),
-            helper_version: String::new(),
-        };
-        let who = account(dir.path());
-        // The root-owned copy hashes to something else: swapped in between.
-        let fake = Fake::new(&[]).saying("sha256sum", &format!("{} /x\n", "b".repeat(64)));
-        let mut doer = Doer {
-            dry_run: false,
-            json: true,
-            runner: &fake,
-            steps: vec![],
-            warnings: vec![],
-            sudo_password: None,
-            is_root: false,
-        };
-        let error = prepare_helper(&mut doer, &unpacked, &info, &who)
-            .err()
-            .unwrap();
-        assert!(error.to_string().contains("changed between"), "{error}");
-        let calls = fake.calls();
-        assert!(calls
-            .iter()
-            .any(|c| c.contains("sudo -n rm -f") && c.ends_with(".stage")));
-        assert!(!calls
-            .iter()
-            .any(|c| c.contains("mv -T") && c.contains("spark-pulse-helper-")));
-        // The right bytes are moved in, from the root-owned copy.
-        let fake = Fake::new(&[]).saying("sha256sum", &format!("{digest} /x\n"));
-        let mut doer = Doer {
-            dry_run: false,
-            json: true,
-            runner: &fake,
-            steps: vec![],
-            warnings: vec![],
-            sudo_password: None,
-            is_root: false,
-        };
-        let plan = prepare_helper(&mut doer, &unpacked, &info, &who).unwrap();
-        finish_helper(&mut doer, &plan, &who).unwrap();
-        let calls = fake.calls();
-        let stage = calls
-            .iter()
-            .position(|c| c.contains("install -m 0755") && c.ends_with(".stage"))
-            .unwrap();
-        let hash = calls.iter().position(|c| c.contains("sha256sum")).unwrap();
-        let place = calls
-            .iter()
-            .position(|c| c.contains("mv -T") && c.contains(".stage"))
-            .unwrap();
-        assert!(stage < hash && hash < place);
     }
 
     #[test]

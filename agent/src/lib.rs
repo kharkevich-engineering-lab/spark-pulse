@@ -7,6 +7,7 @@ pub mod endpoints;
 pub mod enroll;
 pub mod executor;
 pub mod facts;
+pub mod helper_install;
 pub mod identity;
 pub mod install;
 pub mod proto;

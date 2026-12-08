@@ -303,22 +303,32 @@ def install(host, port, service_user, use_user, no_start, control_only, with_age
 def install_helper(apply_, force, agent_user, binary):
     """Install the privileged helper's root units on this machine.
 
-    The control node is never reached over SSH. Without --apply this reads
-    what is installed, makes the very decision --apply would make (current and
-    healthy, a downgrade, a repair) and prints what would change with the one
-    command to run. With --apply it does it, under sudo. Safe to run twice: an
-    installed, healthy, current helper is left alone, and a newer helper is
-    never replaced without --force.
+    The control node is never reached over SSH. This runs the agent binary this
+    package ships (``spark-pulse-agent install-helper``) with the bundle it
+    ships: without --apply it reads what is installed, makes the very decision
+    --apply would make (current and healthy, a downgrade, a repair) and prints
+    what would change with the one command to run. With --apply the agent does
+    it, under sudo. Safe to run twice: an installed, healthy, current helper is
+    left alone, and a newer helper is never replaced without --force.
     """
-    import grp
+    import hashlib
     import platform
     import pwd
+    import shlex
+    import shutil
+    import subprocess
+    import tempfile
 
-    from spark_pulse.agent import helper_install
-    from spark_pulse.agent.bootstrap import HelperUnitError
-    from spark_pulse.agent.bundle import helper_binary, target_for_machine
+    from spark_pulse.agent import helper_agent
+    from spark_pulse.agent.bundle import (
+        MissingAgentBinary,
+        build_bundle,
+        bundle_binary,
+        helper_binary,
+        target_for_machine,
+    )
 
-    detected = helper_install.control_agent_user()
+    detected = helper_agent.control_agent_user()
     name = (
         agent_user
         or detected
@@ -344,10 +354,8 @@ def install_helper(apply_, force, agent_user, binary):
             err=True,
         )
         sys.exit(1)
-    binary_given = binary is not None
-    if binary is None:
-        binary = helper_binary(target_for_machine(platform.machine()))
-    if binary is None:
+    target = target_for_machine(platform.machine())
+    if binary is None and (not target or helper_binary(target) is None):
         click.echo(
             "Error: this package ships no helper for "
             f"{platform.machine()}; pass --binary.",
@@ -355,68 +363,96 @@ def install_helper(apply_, force, agent_user, binary):
         )
         sys.exit(1)
     try:
-        group = grp.getgrgid(account.pw_gid).gr_name
-    except KeyError:
-        click.echo(
-            f"Error: {name!r} has gid {account.pw_gid}, which names no group.",
-            err=True,
-        )
-        sys.exit(1)
-    try:
-        plan = helper_install.plan_install(
-            binary.read_bytes(),
-            user=name,
-            group=group,
-            uid=account.pw_uid,
-            home=account.pw_dir,
-            version=helper_install.shipped_version(binary),
-        )
-    except (HelperUnitError, OSError) as exc:
+        bundle = build_bundle(target=target, helper=binary)
+    except (MissingAgentBinary, OSError, ValueError) as exc:
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
+    if bundle.helper_error:
+        click.echo(f"Error: the helper is not shipped: {bundle.helper_error}", err=True)
+        sys.exit(1)
 
-    if not apply_:
+    # A private directory under the operator's own cache (not /tmp, which may be
+    # mounted noexec): the agent binary and the bundle it reads, removed after.
+    base = Path.home() / ".cache" / "spark-pulse"
+    base.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="helper-install-", dir=base))
+    try:
+        installer = work / "spark-pulse-agent"
+        installer.write_bytes(bundle_binary(bundle))
+        installer.chmod(0o700)
+        archive = work / "bundle.tar.gz"
+        archive.write_bytes(bundle.data)
+        archive.chmod(0o600)
+        argv = helper_agent.install_argv(
+            str(installer),
+            agent_user=name,
+            bundle=str(archive),
+            bundle_sha256=hashlib.sha256(bundle.data).hexdigest(),
+            force=force,
+            dry_run=not apply_,
+        )
         try:
-            decision = helper_install.assess_locally(plan, force=force)
-        except helper_install.HelperDowngrade as exc:
-            click.echo(f"Error: {exc}", err=True)
+            done = subprocess.run(
+                argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                timeout=900,
+            )  # fmt: skip
+        except (OSError, subprocess.SubprocessError) as exc:
+            click.echo(f"Error: the install stopped: {exc}", err=True)
             sys.exit(1)
-        if decision.action == "unchanged":
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    outcome = helper_agent.outcome_of(
+        helper_agent.parse_report(done.stdout),
+        code=done.returncode,
+        stderr=done.stderr,
+    )
+    status = outcome["status"]
+    sha12 = outcome["sha256"][:12]
+
+    def echo_notes() -> None:
+        for note in [outcome.get("note"), *(outcome.get("notices") or ())]:
+            if note:
+                click.echo(f"Note: {note}")
+
+    if status == "dry_run":
+        if outcome.get("action") == "unchanged":
             click.echo("The helper is installed, current and healthy. Nothing to do.")
             return
         click.echo(
-            f"Would install the helper {plan.version or '(version unknown)'} "
-            f"({plan.sha12}) for {name}:"
+            f"Would install the helper {outcome['version'] or '(version unknown)'} "
+            f"({sha12}) for {name}:"
         )
-        for reason in decision.reasons[:8]:
+        for reason in (outcome.get("reasons") or [])[:8]:
             click.echo(f"  - {reason}")
-        for note in decision.notes:
-            click.echo(f"  ({note})")
+        for note in [outcome.get("note")]:
+            if note:
+                click.echo(f"  ({note})")
+        again = ["spark-pulse", "install-helper", "--apply", "--agent-user", name]
+        if force:
+            again.append("--force")
+        if binary is not None:
+            again += ["--binary", str(binary)]
         click.echo("Run:")
+        click.echo("  " + shlex.join(again))
+        return
+    if status in ("installed", "unchanged"):
+        echo_notes()
         click.echo(
-            "  "
-            + helper_install.apply_command(
-                name, force=force, binary=str(binary) if binary_given else None
-            )
+            "The helper is already installed and current."
+            if status == "unchanged"
+            else f"Installed the helper ({sha12}) and started its sockets."
         )
         return
-    notes: list[str] = []
-    try:
-        outcome = helper_install.apply_locally(plan, force=force, notes=notes)
-    except helper_install.HelperDowngrade as exc:
-        click.echo(f"Error: {exc}", err=True)
-        sys.exit(1)
-    except Exception as exc:  # a sudo or systemctl step that failed
-        click.echo(f"Error: the install stopped: {exc}", err=True)
-        sys.exit(1)
-    for note in notes:
-        click.echo(f"Note: {note}")
+    reason = outcome["reason"] or "the helper installer said nothing"
     click.echo(
-        "The helper is already installed and current."
-        if outcome == "unchanged"
-        else f"Installed the helper ({plan.sha12}) and started its sockets."
+        (
+            f"Error: {reason}"
+            if outcome.get("refused") or status == "skipped"
+            else f"Error: the install stopped: {reason}"
+        ),
+        err=True,
     )
-    return
+    sys.exit(1)
 
 
 @main.command()

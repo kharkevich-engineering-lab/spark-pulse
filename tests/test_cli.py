@@ -717,87 +717,80 @@ class TestOciRegistries:
         assert "Registry 'ghost' not found." in result.stderr
 
 
-# ── install-helper (#250) ────────────────────────────────────────────────────
+# ── install-helper (#250, #361) ──────────────────────────────────────────────
 
 
 class TestInstallHelper:
-    """Hermetic: nothing here reads the machine's helper install or runs sudo."""
+    """Hermetic: the agent binary is not run. ``subprocess.run`` stands for it
+    and prints the JSON the real one would; the command's job is what it hands
+    the agent and what it makes of the answer."""
 
     @pytest.fixture
     def env(self, tmp_path, monkeypatch):
+        import dataclasses
         import hashlib
+        import json
+        import subprocess
         from pathlib import Path
 
-        from spark_pulse.agent import bootstrap, helper_install
+        from spark_pulse.agent import bundle as bundle_module
+        from spark_pulse.agent import helper_agent
 
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
         binary = tmp_path / "helper"
         binary.write_bytes(b"fake helper")
-        (tmp_path / "helper.version").write_text("2.9.1\n")
-        state = {
-            "link": "",
-            "recorded": "",
-            "unit_user": "",
-            "swap": False,
-            "calls": [],
-            "healthy": False,
-            "sources": {},
-            "timeouts": [],
-            "hang": False,
-            "unsafe": None,
-        }
-        monkeypatch.setattr(helper_install, "installed_link", lambda: state["link"])
-        monkeypatch.setattr(
-            helper_install,
-            "_read_local",
-            lambda path: (
-                state["recorded"] or None
-                if path == helper_install.VERSION_PATH
-                else None
-            ),
+        shipped = bundle_module.AgentBundle(
+            version="1.0.0",
+            digest="d" * 64,
+            data=b"the bundle's bytes",
+            target="aarch64-unknown-linux-musl",
         )
-        monkeypatch.setattr(
-            helper_install, "_agent_gids_local", lambda user: frozenset({0})
-        )
-        monkeypatch.setattr(
-            helper_install,
-            "_stat_local",
-            lambda path: (
-                (0o700, 0, 0)
-                if path == helper_install.STAGE_DIR
-                else (0o777, 0, 0) if path == state["unsafe"] else (0o755, 0, 0)
-            ),
+        monkeypatch.setattr(bundle_module, "build_bundle", lambda **kw: shipped)
+        monkeypatch.setattr(bundle_module, "bundle_binary", lambda _b: b"agent bytes")
+        monkeypatch.setattr(bundle_module, "helper_binary", lambda _t: binary)
+        monkeypatch.setattr(helper_agent, "control_agent_user", lambda *a: "")
+
+        state = types.SimpleNamespace(
+            reply={
+                "ok": True,
+                "status": "dry_run",
+                "action": "install",
+                "reasons": ["the helper is not installed"],
+                "version": "2.9.1",
+                "sha256": "ab" * 32,
+                "steps": [],
+                "dry_run": True,
+            },
+            raw=None,
+            calls=[],
+            seen={},
+            fail=None,
+            unit_user="",
+            digest=hashlib.sha256(shipped.data).hexdigest(),
+            dataclasses=dataclasses,
         )
 
         def fake_run(argv, **kwargs):
-            state["calls"].append(list(argv))
-            state["timeouts"].append((argv[0], kwargs.get("timeout")))
-            out = ""
-            if state["hang"] and argv[0] == "systemctl":
-                raise helper_install.subprocess.TimeoutExpired(argv, 10)
-            if argv[:3] == ["sudo", "install", "-m"] and argv[3] == "0600":
-                state["sources"][argv[-1].rsplit("/", 1)[1]] = argv[-2]
-            assert argv[0] not in (
-                str(binary),
-                bootstrap.HELPER_BINARY,
-            ), "a helper binary was executed"
-            if argv[:2] == ["systemctl", "show"]:
-                out = state["unit_user"]
-            elif argv[0] == "systemctl":
-                out = ("enabled" if argv[1] == "is-enabled" else "active") + "\n"
-            elif argv[0] == "sudo" and argv[1] == "mktemp":
-                out = "/var/lib/spark-pulse-stage.t00001\n"
-            elif argv[0] == "sudo" and argv[1] == "sha256sum":
-                for path in argv[2:]:
-                    name = path.rsplit("/", 1)[1]
-                    data = open(state["sources"][name], "rb").read()
-                    if state["swap"] and name == "spark-pulse-helper":
-                        data = b"swapped"
-                    out += f"{hashlib.sha256(data).hexdigest()}  {path}\n"
-            return Mock(returncode=0, stdout=out)
+            state.calls.append(list(argv))
+            if state.fail:
+                raise state.fail
+            # What the installer would find on disk when it starts.
+            files = {
+                "installer": Path(argv[0]),
+                "bundle": Path(argv[argv.index("--bundle") + 1]),
+            }
+            state.seen = {
+                name: (path.read_bytes(), path.stat().st_mode & 0o777)
+                for name, path in files.items()
+            }
+            state.dirs = {p.parent for p in files.values()}
+            out = state.raw if state.raw is not None else json.dumps(state.reply)
+            return Mock(
+                returncode=0 if state.reply.get("ok") else 1, stdout=out, stderr=""
+            )
 
-        monkeypatch.setattr(helper_install.subprocess, "run", fake_run)
+        monkeypatch.setattr(subprocess, "run", fake_run)
         return types.SimpleNamespace(binary=binary, state=state, home=tmp_path)
 
     def invoke(self, runner, env, *args):
@@ -813,8 +806,16 @@ class TestInstallHelper:
             ],
         )
 
-    def sudo_calls(self, env):
-        return [c[1:] for c in env.state["calls"] if c[0] == "sudo"]
+    def applied(self, env, **reply):
+        env.state.reply = {
+            "ok": True,
+            "status": "installed",
+            "version": "2.9.1",
+            "sha256": "ab" * 32,
+            "steps": ["install the helper binary"],
+            "dry_run": False,
+            **reply,
+        }
 
     def test_print_mode_says_what_would_change_and_the_one_command(self, runner, env):
         result = self.invoke(runner, env)
@@ -822,206 +823,160 @@ class TestInstallHelper:
         assert "Would install the helper 2.9.1" in result.output
         assert "the helper is not installed" in result.output
         command = next(line for line in result.output.splitlines() if "--apply" in line)
-        assert command.strip().startswith("sudo ")
-        assert "install-helper --apply --agent-user root" in command
-        assert f"--binary {env.binary}" in command
-        assert self.sudo_calls(env) == [], "print mode runs nothing as root"
-        assert env.state["sources"] == {}, "print mode stages nothing"
+        assert command.strip().startswith("spark-pulse install-helper --apply")
+        assert "--agent-user root" in command and f"--binary {env.binary}" in command
+        (argv,) = env.state.calls
+        assert "--dry-run" in argv, "print mode asks for a decision and nothing else"
+        assert argv[1] == "install-helper" and "--json" in argv
 
-    def test_print_mode_reports_unchanged_when_installed_and_healthy(
-        self, runner, env, monkeypatch
+    def test_the_installer_is_handed_the_bundle_and_the_digest_it_is_held_to(
+        self, runner, env
     ):
-        import hashlib
+        result = self.invoke(runner, env)
+        assert result.exit_code == 0, result.output
+        (argv,) = env.state.calls
+        assert argv[argv.index("--bundle-sha256") + 1] == env.state.digest
+        data, mode = env.state.seen["bundle"]
+        assert data == b"the bundle's bytes" and mode == 0o600
+        data, mode = env.state.seen["installer"]
+        assert data == b"agent bytes" and mode == 0o700
 
-        from spark_pulse.agent import helper_install
+    def test_the_staging_directory_is_private_and_gone_afterwards(self, runner, env):
+        self.invoke(runner, env)
+        (directory,) = env.state.dirs
+        assert not directory.exists(), "the agent binary and bundle are removed"
+        assert directory.parent == env.home / ".cache" / "spark-pulse"
 
-        plan = helper_install.plan_install(
-            env.binary.read_bytes(),
-            user="root",
-            group=__import__("grp").getgrgid(0).gr_name,
-            uid=0,
-            home=__import__("pwd").getpwnam("root").pw_dir,
-            version="2.9.1",
-        )
-        env.state["link"] = (
-            f"spark-pulse-helper-{hashlib.sha256(b'fake helper').hexdigest()[:12]}"
-        )
-        monkeypatch.setattr(
-            helper_install,
-            "_read_local",
-            lambda path: (
-                "2.9.1\n"
-                if path == helper_install.VERSION_PATH
-                else (
-                    plan.config
-                    if path == helper_install.CONFIG_PATH
-                    else plan.units.get(path.rsplit("/", 1)[1])
-                )
-            ),
-        )
+    def test_print_mode_reports_unchanged_when_installed_and_healthy(self, runner, env):
+        env.state.reply.update(action="unchanged", reasons=[])
         result = self.invoke(runner, env)
         assert result.exit_code == 0, result.output
         assert "Nothing to do" in result.output
 
     def test_print_mode_makes_the_same_downgrade_decision_as_apply(self, runner, env):
-        env.state.update(link="old", recorded="999.0.0")
+        env.state.reply = {
+            "ok": False,
+            "status": "skipped",
+            "refused": "downgrade",
+            "reason": "the installed helper (999.0.0) is newer than 2.9.1; "
+            "`--force` replaces it",
+            "version": "2.9.1",
+            "sha256": "ab" * 32,
+            "dry_run": True,
+        }
         printed = self.invoke(runner, env)
         applied = self.invoke(runner, env, "--apply")
         assert printed.exit_code == applied.exit_code == 1
         assert "newer" in printed.stderr and "newer" in applied.stderr
 
-    def test_force_is_in_the_command_print_mode_gives(self, runner, env):
-        env.state.update(link="old", recorded="999.0.0")
+    def test_force_is_passed_on_and_is_in_the_command_print_mode_gives(
+        self, runner, env
+    ):
         result = self.invoke(runner, env, "--force")
         assert result.exit_code == 0, result.output
+        assert "--force" in env.state.calls[0]
         assert "--force" in next(
             line for line in result.output.splitlines() if "--apply" in line
         )
 
-    def test_apply_stages_in_a_root_directory_checks_then_enables(self, runner, env):
+    def test_apply_has_the_agent_do_it_and_says_so(self, runner, env):
+        self.applied(env)
         result = self.invoke(runner, env, "--apply")
         assert result.exit_code == 0, result.output
-        sudo = self.sudo_calls(env)
-        assert sudo[0][:2] == ["mktemp", "-d"]
-        enable = next(i for i, c in enumerate(sudo) if c[:2] == ["systemctl", "enable"])
-        assert all(
-            "/var/lib/spark-pulse-stage.t00001/" in " ".join(c)
-            for c in sudo
-            if c[0] == "install"
-            and "-d" not in c
-            and c[c.index("-m") + 1] in ("0644", "0755")
-            and c[-1].startswith(("/etc/", "/usr/"))
-        )
-        assert sudo[-1][:3] == ["rm", "-rf", "/var/lib/spark-pulse-stage.t00001"]
-        assert enable < len(sudo) - 1
-        stop = next(
-            i
-            for i, c in enumerate(sudo)
-            if c[:2] == ["systemctl", "stop"]
-            and any(a.endswith(".socket") for a in c)
-            and any(a.endswith(".service") for a in c)
-        )
-        start = next(
-            i
-            for i, c in enumerate(sudo)
-            if i > stop
-            and c[:2] == ["systemctl", "start"]
-            and not any(a.endswith(".service") for a in c)
-        )
-        assert stop < start
-        assert not any(c[:2] == ["systemctl", "restart"] for c in sudo)
-        assert "Installed the helper" in result.output
+        (argv,) = env.state.calls
+        assert "--dry-run" not in argv
+        assert "Installed the helper (abababababab)" in result.output
 
-    def test_a_swapped_staged_file_is_refused_and_nothing_is_enabled(self, runner, env):
-        env.state["swap"] = True
+    def test_an_unchanged_helper_is_said_to_be_current(self, runner, env):
+        self.applied(env, status="unchanged")
+        result = self.invoke(runner, env, "--apply")
+        assert result.exit_code == 0
+        assert "already installed and current" in result.output
+
+    def test_a_concession_the_install_made_is_said(self, runner, env):
+        self.applied(
+            env,
+            note="downgrade check skipped: no recorded version on the node",
+            notices=["helper updates are unsigned until release signing lands"],
+        )
+        result = self.invoke(runner, env, "--apply")
+        assert result.exit_code == 0, result.output
+        assert "downgrade check skipped: no recorded version" in result.output
+        assert "unsigned until release signing lands" in result.output
+
+    def test_a_failed_install_is_an_error_line_and_exit_one(self, runner, env):
+        env.state.reply = {
+            "ok": False,
+            "status": "failed",
+            "reason": "spark-pulse-actions.service (refused) did not answer a hello",
+            "dry_run": False,
+            "refused": None,
+        }
         result = self.invoke(runner, env, "--apply")
         assert result.exit_code == 1
-        assert "not the file the control plane sent" in result.stderr
-        assert not any(c[:2] == ["systemctl", "enable"] for c in self.sudo_calls(env))
+        assert "the install stopped" in result.stderr
+        assert "did not answer a hello" in result.stderr
 
-    def test_the_default_agent_user_is_the_one_the_unit_runs_as(self, runner, env):
+    def test_an_installer_that_printed_nothing_is_an_error_not_a_traceback(
+        self, runner, env
+    ):
+        env.state.raw = "not json at all"
+        result = self.invoke(runner, env, "--apply")
+        assert result.exit_code == 1
+        assert "printed no report" in result.stderr
+
+    def test_a_command_that_cannot_run_is_an_error_line(self, runner, env):
+        env.state.fail = OSError("exec format error")
+        result = self.invoke(runner, env, "--apply")
+        assert result.exit_code == 1
+        assert "exec format error" in result.stderr
+
+    def test_the_default_agent_user_is_the_one_the_unit_runs_as(
+        self, runner, env, monkeypatch
+    ):
         import pwd
 
+        from spark_pulse.agent import helper_agent
+
         other = next(a.pw_name for a in pwd.getpwall() if a.pw_uid != 0)
-        env.state["unit_user"] = f"{other}\n"
+        monkeypatch.setattr(helper_agent, "control_agent_user", lambda *a: other)
         result = runner.invoke(main, ["install-helper", "--binary", str(env.binary)])
         assert result.exit_code == 0, result.output
         assert f"--agent-user {other}" in result.output
+        assert env.state.calls[0][env.state.calls[0].index("--agent-user") + 1] == other
         assert "Warning" not in result.stderr
 
-    def test_a_different_account_than_the_units_warns(self, runner, env):
+    def test_a_different_account_than_the_units_warns(self, runner, env, monkeypatch):
         import pwd
 
+        from spark_pulse.agent import helper_agent
+
         other = next(a.pw_name for a in pwd.getpwall() if a.pw_name not in ("root", ""))
-        env.state["unit_user"] = "root\n"
+        monkeypatch.setattr(helper_agent, "control_agent_user", lambda *a: "root")
         result = runner.invoke(
             main,
             ["install-helper", "--agent-user", other, "--binary", str(env.binary)],
         )
         assert "agent runs as 'root'" in result.stderr
 
-    def test_a_gid_with_no_group_is_an_error_line_not_a_traceback(
-        self, runner, env, monkeypatch
-    ):
-        import grp
-
-        def nogroup(_gid):
-            raise KeyError("getgrgid(): gid not found")
-
-        monkeypatch.setattr(grp, "getgrgid", nogroup)
-        result = self.invoke(runner, env)
-        assert result.exit_code == 1
-        assert "Error:" in result.stderr and "gid" in result.stderr
-
-    def test_an_unrecorded_installed_version_is_unknown_and_says_so(self, runner, env):
-        env.state["link"] = "old"  # installed, but no helper.version on record
-        result = self.invoke(runner, env, "--apply")
-        assert result.exit_code == 0, result.output
-        assert "downgrade check skipped: no recorded version" in result.output
-
-    def test_force_replaces_it_with_no_version_or_signature_question(self, runner, env):
-        env.state.update(link="old", recorded="999.0.0")
-        result = self.invoke(runner, env, "--apply", "--force")
-        assert result.exit_code == 0, result.output
-        calls = env.state["calls"]
-        assert any(c[:3] == ["sudo", "ln", "-sfn"] for c in calls)
-        assert any(c[1:3] == ["systemctl", "start"] for c in calls)
-        assert not any("restart" in c or "try-restart" in c for c in calls)
-
     def test_root_is_not_the_agent_unless_named(self, runner, env, monkeypatch):
-        from spark_pulse.agent import helper_install
-
         monkeypatch.setattr(os, "getuid", lambda: 0)
-        monkeypatch.setattr(helper_install, "control_agent_user", lambda *a: "")
         monkeypatch.delenv("SUDO_USER", raising=False)
         result = runner.invoke(main, ["install-helper", "--binary", str(env.binary)])
         assert result.exit_code == 1
         assert "root" in result.stderr
+        assert env.state.calls == []
 
-    def test_apply_never_stages_in_the_old_location_or_follows_a_planted_symlink(
-        self, runner, env
+    def test_a_package_with_no_helper_for_this_machine_says_so(
+        self, runner, env, monkeypatch
     ):
-        old = env.home / ".cache" / "spark-pulse" / "helper-install"
-        old.mkdir(parents=True)
-        victim = env.home / "victim"
-        victim.write_text("precious")
-        (old / "spark-pulse-helper").symlink_to(victim)
+        from spark_pulse.agent import bundle as bundle_module
 
-        result = self.invoke(runner, env, "--apply")
-        assert result.exit_code == 0, result.output
-        assert victim.read_text() == "precious"
-        sources = env.state["sources"].values()
-        assert sources and not any(str(old) in s for s in sources)
-        # The private staging directory, binary included, is gone afterwards.
-        assert not any(os.path.exists(s) for s in sources)
-
-    def test_an_unsafe_parent_writes_nothing(self, runner, env):
-        env.state["unsafe"] = "/usr/local/lib"
-        result = self.invoke(runner, env, "--apply")
+        monkeypatch.setattr(bundle_module, "helper_binary", lambda _t: None)
+        result = runner.invoke(main, ["install-helper", "--agent-user", "root"])
         assert result.exit_code == 1
-        assert "nothing was written" in result.stderr
-        assert self.sudo_calls(env) == []
-
-    def test_an_unsafe_path_deactivates_like_a_peer_does(self, runner, env):
-        from spark_pulse.agent import helper_install
-
-        env.state["unsafe"] = helper_install.CONFIG_PATH
-        result = self.invoke(runner, env, "--apply")
-        assert result.exit_code == 1
-        assert "other-writable" in result.stderr
-        sudo = self.sudo_calls(env)
-        assert ["systemctl", "disable", "--now"] == next(
-            c[:3] for c in sudo if c[:2] == ["systemctl", "disable"]
-        )
-        assert not any(c[:2] == ["systemctl", "enable"] for c in sudo)
-        assert sudo[-1][:2] == ["rm", "-rf"]
-
-    def test_every_local_read_has_a_timeout_and_a_hang_is_unknown(self, runner, env):
-        env.state["hang"] = True
-        result = self.invoke(runner, env)
-        assert result.exit_code == 0, result.output
-        timed = [t for prog, t in env.state["timeouts"] if prog == "systemctl"]
-        assert timed and all(t for t in timed)
+        assert "ships no helper" in result.stderr
+        assert env.state.calls == []
 
 
 class TestControlOnlyFlag:

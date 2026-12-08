@@ -146,6 +146,9 @@ enum InstallCommand {
     /// Install this agent for the current user: release, unit, sudoers
     /// drop-ins, enrolment. `--dry-run --json` reports what it would do.
     Install(Box<install::InstallArgs>),
+    /// Install the privileged helper's root services from an agent bundle.
+    /// Re-runs itself under sudo when it is not root.
+    InstallHelper(spark_pulse_agent::helper_install::InstallHelperArgs),
     /// Stop and remove the agent this user installed; the identity is kept
     /// unless `--remove-identity`.
     Uninstall(install::UninstallArgs),
@@ -174,6 +177,9 @@ fn run_subcommand(cli: InstallCli) -> ExitCode {
             }
             runtime.block_on(install::run_install(*args))
         }
+        InstallCommand::InstallHelper(args) => {
+            spark_pulse_agent::helper_install::run_install_helper(args)
+        }
         InstallCommand::Uninstall(args) => install::run_uninstall(args),
         InstallCommand::Render { what } => install::run_render(what),
     };
@@ -183,7 +189,7 @@ fn run_subcommand(cli: InstallCli) -> ExitCode {
 fn main() -> ExitCode {
     if matches!(
         std::env::args().nth(1).as_deref(),
-        Some("install") | Some("uninstall") | Some("render")
+        Some("install") | Some("install-helper") | Some("uninstall") | Some("render")
     ) {
         return run_subcommand(InstallCli::parse());
     }
