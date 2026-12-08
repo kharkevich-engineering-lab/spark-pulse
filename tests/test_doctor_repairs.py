@@ -883,7 +883,7 @@ async def test_agent_privilege_reads_four_states_from_the_simulated_node(
     # The simulated helper serves the fabric and memory jobs, so only tuning is
     # a gap; with no helper to count, all three are missing (#353).
     served = await read()
-    assert served.status == "warn" and "missing tuning" in served.detail
+    assert served.status == "warn" and "missing: tuning" in served.detail
     monkeypatch.setattr(doctor, "_helper_capabilities", lambda *_a: frozenset())
     assert "absent" in (await read()).detail
     node.agent_dropins = None
@@ -1733,16 +1733,13 @@ _SERVED = ("action.configure_fabric_port", "action.write_kernel_knobs")
 def test_a_helper_serving_the_fabric_and_memory_leaves_only_tuning_a_gap():
     found = _privilege(_NO_DROPINS, _SERVED)
     assert found.status == "warn"
-    assert (
-        "missing tuning" in found.detail and "nmcli" not in found.detail.split(";")[0]
-    )
-    assert "the helper serves nmcli, memory" in found.detail
+    assert "absent; the helper serves nmcli, memory; missing: tuning" in found.detail
 
 
 def test_a_helper_missing_one_capability_leaves_that_drop_in_a_gap():
     found = _privilege(_NO_DROPINS, ("action.configure_fabric_port",))
-    assert "missing memory, tuning" in found.detail
-    assert "the helper serves nmcli" in found.detail
+    assert "partial" not in found.detail and "absent;" in found.detail
+    assert "the helper serves nmcli; missing: memory, tuning" in found.detail
 
 
 def test_with_no_helper_the_privilege_finding_is_unchanged():
@@ -1753,7 +1750,6 @@ def test_with_no_helper_the_privilege_finding_is_unchanged():
 
 
 def test_a_helper_covering_every_missing_drop_in_is_ok():
-    from spark_pulse.agent import bootstrap
     from spark_pulse.agent.doctor_checks.node import expected_sudoers_commands
 
     commands = expected_sudoers_commands()
@@ -1761,5 +1757,12 @@ def test_a_helper_covering_every_missing_drop_in_is_ok():
         f"    (ALL) NOPASSWD: {c}\n" for c in commands["tuning"]
     )
     found = _privilege(listing, _SERVED)
-    assert found.status == "ok" and "helper serves" in found.detail
-    assert bootstrap.SUDOERS_DROPINS
+    assert found.status == "ok"
+    assert "nmcli, memory" in found.detail and "helper serves" in found.detail
+
+
+def test_a_helper_reading_of_any_shape_serves_nothing():
+    from types import SimpleNamespace
+
+    for reading in (None, SimpleNamespace(), SimpleNamespace(units=()), object()):
+        assert doctor._helper_capabilities(reading, None) == frozenset()

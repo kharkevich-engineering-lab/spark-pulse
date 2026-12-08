@@ -776,10 +776,11 @@ async def _check_helper(
 def _helper_capabilities(helper: Any, facts: Any) -> frozenset[str]:
     """What the node's running, current helper serves (empty when it could not
     be read)."""
-    if helper is None:
+    units = getattr(helper, "units", None)
+    if not units:
         return frozenset()
     current, shipped = helper_standing(str(getattr(facts, "platform", "") or ""))
-    return served_capabilities(helper.units, current, shipped)
+    return served_capabilities(units, current, shipped)
 
 
 def helper_standing(platform: str) -> tuple[Any, str]:
