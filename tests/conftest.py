@@ -6,6 +6,7 @@ different working tree.
 """
 
 import atexit
+import importlib
 import shutil
 import sys
 import tempfile
@@ -269,6 +270,10 @@ def isolate_managed_recipe_dirs(tmp_path, monkeypatch):
     monkeypatch.setattr(custom, "_CUSTOM_RECIPES_DIR", tmp_path / "_custom-recipes")
     monkeypatch.setattr(custom, "_CUSTOM_MODS_DIR", tmp_path / "_custom-mods")
     monkeypatch.setattr(oci, "RECIPES_DIR", tmp_path / "_oci-recipes")
+    # The manifests a node download leaves for the verifier (#287).
+    real_models = importlib.import_module("spark_pulse.tools.models")
+
+    monkeypatch.setattr(real_models, "_MANIFEST_STORE", tmp_path / "_model-manifests")
 
 
 @pytest.fixture(autouse=True)

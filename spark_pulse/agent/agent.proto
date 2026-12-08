@@ -187,6 +187,18 @@ message Cancel {
 message Progress {
   string command_id = 1;
   PullProgress pull = 2;
+  // A snapshot download's progress (DownloadSnapshot).
+  SnapshotProgress snapshot = 3;
+}
+
+// Where a model download has got: counted against the control plane's file
+// list, never against whatever else sits in the cache entry.
+message SnapshotProgress {
+  string current_file = 1;
+  uint32 files_done = 2;
+  uint32 files_total = 3;
+  uint64 bytes_done = 4;
+  uint64 bytes_total = 5;
 }
 
 message PullProgress {
@@ -240,6 +252,9 @@ message Command {
     ProbeServeProcess probe_serve_process = 41;
     CheckNode check_node = 42;
     Diagnose diagnose = 43;
+    DownloadSnapshot download_snapshot = 44;
+    ServeSnapshot serve_snapshot = 45;
+    StopServe stop_serve = 46;
   }
   // 33 was RunHostProbe, a shell line the control plane chose and the agent ran
   // under /bin/sh. Removed (#366): nothing sends a node a command to run.
@@ -281,6 +296,8 @@ message CommandResult {
     ServeProcessProbe serve_probe = 28;
     NodeChecks node_checks = 29;
     Diagnosis diagnosis = 30;
+    SnapshotTransfer snapshot_transfer = 31;
+    SnapshotServed snapshot_served = 32;
   }
   reserved 20;
   reserved "host_probe";
@@ -477,6 +494,84 @@ message RemoveSnapshot {
   string revision = 2;
 }
 
+// One file of a snapshot the control plane wants on a node: what the hub
+// lists for the revision, already narrowed by `allow_patterns`.
+message SnapshotEntry {
+  // Repo-relative path.
+  string path = 1;
+  uint64 size_bytes = 2;
+  // The hub's LFS/Xet sha256. Empty for a small file tracked by the hub's VCS.
+  string sha256 = 3;
+  // The VCS blob sha1; the blob's name and its check when `sha256` is empty.
+  string git_sha1 = 4;
+}
+
+// Download a model snapshot onto this node, from the Hub, file by file.
+//
+// The control plane holds the manifest and is the plan: this agent fetches
+// exactly `files`, hashes each as it streams and refuses one whose hash is not
+// the manifest's. The token travels in this command to this node only; the
+// agent never logs it, persists it or puts it in a progress frame.
+message DownloadSnapshot {
+  // `~/...` or absolute. The control plane cannot know this node's $HOME, so
+  // the agent expands it and reports where the bytes are.
+  string repo_path = 1;
+  string model_id = 2;
+  // The resolved commit, never a ref.
+  string revision = 3;
+  // Written to refs/<ref>; empty writes none.
+  string ref = 4;
+  // Empty is https://huggingface.co.
+  string endpoint = 5;
+  string token = 6;
+  repeated SnapshotEntry files = 7;
+  // The exact trees/<revision>.json bytes the control plane holds.
+  string trees_json = 8;
+  // The completion marker's bytes; empty writes none (an unfiltered download
+  // needs no marker).
+  string marker_json = 9;
+  uint32 parallel_files = 10;
+  bool want_progress = 11;
+}
+
+// Serve one snapshot to one peer, over mTLS, for one ticket. The first
+// listener an agent opens for a peer: one ephemeral port on the listed
+// addresses only, closed on StopServe, on expiry or when the ticket's file set
+// has been read once.
+message ServeSnapshot {
+  // `~/...` or absolute.
+  string repo_path = 1;
+  string revision = 2;
+  // Fabric first. Empty, or any unspecified address (0.0.0.0, ::), is refused.
+  repeated string bind_addresses = 3;
+  // The key the control plane minted for this serve; the agent keeps no
+  // long-lived secret.
+  bytes ticket_verifier = 4;
+  // At most 900.
+  uint32 ttl_seconds = 5;
+}
+
+message StopServe {
+  string serve_id = 1;
+}
+
+message SnapshotTransfer {
+  uint32 files_done = 1;
+  uint64 bytes_done = 2;
+  // Where the bytes are on this node (the expanded repo_path).
+  string repo_path = 3;
+  string snapshot_path = 4;
+  repeated string failed_paths = 5;
+}
+
+message SnapshotServed {
+  string serve_id = 1;
+  uint32 port = 2;
+  int64 expires_unix = 3;
+  // The addresses actually bound.
+  repeated string addresses = 4;
+}
+
 // ── Shared shapes ───────────────────────────────────────────────────────────
 
 message Cmd {
@@ -653,11 +748,23 @@ message NodeStats {
   // compact_fail, oom_kill, pgmajfault, pswpin, pswpout), cumulative since
   // boot. A counter the kernel does not have is simply not in the map.
   map<string, uint64> vm_counters = 10;
+  // The filesystem the Hugging Face hub cache lives on (statvfs of that
+  // directory, or of its nearest existing parent): where a model downloaded on
+  // this node would land, which `disks` cannot say because it lists mounts.
+  // Absent from an agent older than the field, and when it could not be read.
+  HubSpace hub = 11;
   // Direct-reclaim and compaction stalls over the last minute, per container,
   // from the helper's eBPF probe (#256). Present only when `stalls` was asked
   // for; why there are none is in `unavailable` (`stalls: <reason>`).
-  repeated StallSummary stalls = 11;
-  uint32 stalls_window_seconds = 12;
+  repeated StallSummary stalls = 12;
+  uint32 stalls_window_seconds = 13;
+}
+
+message HubSpace {
+  // The hub directory this answers for.
+  string path = 1;
+  uint64 total_bytes = 2;
+  uint64 free_bytes = 3;
 }
 
 // The same shape the helper's `StallSummary` has: log2 microsecond buckets and

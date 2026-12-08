@@ -690,6 +690,7 @@ class TestDiskSpaceGuard:
             patch.object(
                 models_tool, "check_disk_space", side_effect=ValueError("no space")
             ),
+            patch.object(type(models_tool.config), "models_download_on", new="control"),
         ):
             with pytest.raises(ValueError, match="no space"):
                 models_tool.start_download("acme/plain-7b")

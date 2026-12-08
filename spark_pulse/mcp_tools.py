@@ -1149,6 +1149,11 @@ TOOLS: list[Tool] = [
             "allow_patterns": _strings(
                 'Only files matching these globs, e.g. ["*Q4_K_M.gguf"]'
             ),
+            "node": _s(
+                "Download on this node, through its agent (default: models."
+                "download_on decides: the control node, else the run's first "
+                "node, else the node with the most free disk that reaches the Hub)"
+            ),
         },
         required=("model",),
         open_world=True,

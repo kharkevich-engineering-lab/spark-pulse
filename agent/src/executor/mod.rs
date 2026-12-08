@@ -23,6 +23,7 @@ pub mod cache;
 pub mod checks;
 pub mod containers;
 pub mod copy;
+pub mod download;
 pub mod fabric;
 pub mod helper;
 pub mod host_events;
@@ -33,6 +34,7 @@ pub mod memory;
 pub mod outbound;
 pub mod processes;
 pub mod selfupdate;
+pub mod serve;
 pub mod snapshots;
 pub mod socket;
 pub mod stats;
@@ -137,11 +139,26 @@ impl ProgressSink {
     /// percentage has lost nothing — the result is what says the pull
     /// finished.
     fn send(&self, pull: PullProgress) {
+        self.deliver(Progress {
+            command_id: self.command_id.clone(),
+            pull: Some(pull),
+            snapshot: None,
+        });
+    }
+
+    /// A snapshot download's progress, on the same stream and under the same
+    /// rule: dropped rather than waited for.
+    fn send_snapshot(&self, snapshot: crate::proto::SnapshotProgress) {
+        self.deliver(Progress {
+            command_id: self.command_id.clone(),
+            pull: None,
+            snapshot: Some(snapshot),
+        });
+    }
+
+    fn deliver(&self, progress: Progress) {
         let message = AgentMessage {
-            body: Some(agent_message::Body::Progress(Progress {
-                command_id: self.command_id.clone(),
-                pull: Some(pull),
-            })),
+            body: Some(agent_message::Body::Progress(progress)),
         };
         if self.outbox.try_send(message).is_err() {
             tracing::trace!(command = %self.command_id, "dropped a progress event");
@@ -197,6 +214,11 @@ pub struct Executor {
     helper: helper::Cache,
     /// The ring of host events the control plane polls (#254).
     host_events: Arc<host_events::Hub>,
+    /// The snapshot serves open for peers (#294); empty is the normal state.
+    serves: serve::Serves,
+    /// Where a serve takes this node's certificate from, when not the
+    /// identity directory (tests).
+    serve_identity: Option<serve::Identity>,
 }
 
 impl Executor {
@@ -224,7 +246,60 @@ impl Executor {
             period: outbound::PERIOD,
             helper: helper::Cache::new(helper::Paths::default()),
             host_events: Arc::new(host_events::Hub::new(helper::Paths::default())),
+            serves: serve::Serves::default(),
+            serve_identity: None,
         }
+    }
+
+    /// Serve snapshots as this identity rather than the one in the identity
+    /// directory, for tests.
+    pub fn with_serve_identity(mut self, identity: serve::Identity) -> Self {
+        self.serve_identity = Some(identity);
+        self
+    }
+
+    /// How many snapshot serves are open.
+    pub fn serve_count(&self) -> usize {
+        self.serves.count()
+    }
+
+    /// The identity a serve presents: its certificate, key, trust bundle and id.
+    fn serving_identity(&self) -> DockerResult<serve::Identity> {
+        if let Some(identity) = &self.serve_identity {
+            return Ok(identity.clone());
+        }
+        let directory = self.epoch_dir.as_deref().ok_or_else(|| {
+            OpError::new(
+                "RuntimeError",
+                "this agent has no identity directory to serve with",
+            )
+        })?;
+        let identity = crate::identity::AgentIdentity::load(directory)
+            .map_err(|e| OpError::new("RuntimeError", format!("reading the identity: {e:#}")))?
+            .ok_or_else(|| OpError::new("RuntimeError", "this node has no identity yet"))?;
+        Ok(serve::Identity {
+            node_id: identity.meta.node_id.clone(),
+            certificate_pem: identity.certificate_pem.clone(),
+            key_pem: identity.key_pem.clone(),
+            trust_bundle_pem: identity.trust_bundle_pem.clone(),
+        })
+    }
+
+    /// Download a snapshot from the Hub (#287).
+    async fn download_snapshot(
+        &self,
+        req: crate::proto::DownloadSnapshot,
+        context: CommandContext,
+    ) -> DockerResult<crate::proto::SnapshotTransfer> {
+        let progress: Option<download::ProgressFn> = req
+            .want_progress
+            .then_some(context.progress)
+            .flatten()
+            .map(|sink| {
+                let sink = Arc::new(sink);
+                Arc::new(move |p| sink.send_snapshot(p)) as download::ProgressFn
+            });
+        download::run(req, context.cancel, progress).await
     }
 
     /// Look for the helper's sockets somewhere else, for tests.
@@ -735,6 +810,19 @@ impl Executor {
                         let stats = blocking!(stats::collect_with_stalls(&req, &paths));
                         return ok!(Outcome::Stats(stats));
                     }
+                    Op::DownloadSnapshot(req) => {
+                        let done = attempt!(self.download_snapshot(req, context).await);
+                        return ok!(Outcome::SnapshotTransfer(done));
+                    }
+                    Op::ServeSnapshot(req) => {
+                        let identity = attempt!(self.serving_identity());
+                        let served = attempt!(self.serves.start(&req, identity).await);
+                        return ok!(Outcome::SnapshotServed(served));
+                    }
+                    Op::StopServe(req) => {
+                        let stopped = self.serves.stop(&req.serve_id).await;
+                        return ok!(Outcome::Boolean(crate::proto::BoolValue { value: stopped }));
+                    }
                     Op::ListSnapshot(req) => {
                         let listing = attempt!(blocking!(snapshots::list(&req)));
                         return ok!(Outcome::Snapshot(listing));
@@ -829,6 +917,19 @@ impl Executor {
                 let paths = self.helper.paths().clone();
                 let stats = blocking!(stats::collect_with_stalls(&req, &paths));
                 ok!(Outcome::Stats(stats))
+            }
+            Op::DownloadSnapshot(req) => {
+                let done = attempt!(self.download_snapshot(req, context).await);
+                ok!(Outcome::SnapshotTransfer(done))
+            }
+            Op::ServeSnapshot(req) => {
+                let identity = attempt!(self.serving_identity());
+                let served = attempt!(self.serves.start(&req, identity).await);
+                ok!(Outcome::SnapshotServed(served))
+            }
+            Op::StopServe(req) => {
+                let stopped = self.serves.stop(&req.serve_id).await;
+                ok!(Outcome::Boolean(crate::proto::BoolValue { value: stopped }))
             }
             Op::ListSnapshot(req) => {
                 let listing = attempt!(blocking!(snapshots::list(&req)));

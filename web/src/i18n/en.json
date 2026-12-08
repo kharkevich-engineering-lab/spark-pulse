@@ -944,7 +944,12 @@
     "replicateSkipped": "already verified — skipped",
     "replicateNodeFailed": "failed",
     "heading": "Models",
-    "downloadModel": "Download model"
+    "downloadModel": "Download model",
+    "downloadOn": "Download on",
+    "downloadOnHint": "Where a model download runs. Automatic uses the control plane when it has room; a multi-node run it cannot serve downloads on each node that lacks the model.",
+    "downloadOnAuto": "Automatic",
+    "downloadOnControl": "Control plane",
+    "downloadOnUnknown": "{id} (unknown node)"
   },
   "mcp": {
     "status": "Server status",

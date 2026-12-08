@@ -181,7 +181,10 @@ class AgentConnection:
         from spark_pulse.agent import codec
 
         try:
-            callback(codec.decode_pull_progress(message.pull))
+            if message.HasField("snapshot"):
+                callback(codec.decode_snapshot_progress(message.snapshot))
+            else:
+                callback(codec.decode_pull_progress(message.pull))
         except Exception as exc:  # pragma: no cover — a caller's callback
             logger.warning("progress callback for %s raised: %s", self.node_id, exc)
 

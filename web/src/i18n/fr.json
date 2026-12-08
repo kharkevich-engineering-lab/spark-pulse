@@ -944,7 +944,12 @@
     "replicateSkipped": "déjà vérifié — ignoré",
     "replicateNodeFailed": "échec",
     "heading": "Modèles",
-    "downloadModel": "Télécharger un modèle"
+    "downloadModel": "Télécharger un modèle",
+    "downloadOn": "Télécharger sur",
+    "downloadOnHint": "Où s'exécute un téléchargement de modèle. Automatique utilise le plan de contrôle s'il a la place ; une exécution multi-nœuds qu'il ne peut pas servir télécharge sur chaque nœud qui n'a pas le modèle.",
+    "downloadOnAuto": "Automatique",
+    "downloadOnControl": "Plan de contrôle",
+    "downloadOnUnknown": "{id} (nœud inconnu)"
   },
   "mcp": {
     "status": "État du serveur",

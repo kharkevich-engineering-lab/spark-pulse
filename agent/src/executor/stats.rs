@@ -20,6 +20,7 @@
 //! same defect the pre-flight had to grow a special case for.
 
 use std::fs;
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
@@ -27,8 +28,8 @@ use super::bounded;
 use std::collections::HashMap;
 
 use crate::proto::{
-    BuddyInfo, DiskStat, GetNodeStats, GpuProcess, GpuStat, MemoryStat, NodeStats, PressureStat,
-    PsiLine, StallSummary,
+    BuddyInfo, DiskStat, GetNodeStats, GpuProcess, GpuStat, HubSpace, MemoryStat, NodeStats,
+    PressureStat, PsiLine, StallSummary,
 };
 use spark_pulse_helper::proto::StallSummaries;
 
@@ -241,6 +242,11 @@ pub fn collect(include: &[String]) -> NodeStats {
         unavailable,
         stalls: Vec::new(),
         stalls_window_seconds: 0,
+        hub: if wants(include, "hub") {
+            hub_space()
+        } else {
+            None
+        },
     }
 }
 
@@ -477,6 +483,47 @@ fn disk(mount: &str) -> Option<DiskStat> {
         total_bytes: fields[0],
         used_bytes: fields[1],
         free_bytes: fields[2],
+    })
+}
+
+/// Where the Hugging Face hub cache is: `HF_HUB_CACHE`, else `$HF_HOME/hub`,
+/// else `~/.cache/huggingface/hub` (what the engine containers bind).
+fn hub_dir() -> Option<PathBuf> {
+    let from_env = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    if let Some(dir) = from_env("HF_HUB_CACHE") {
+        return Some(PathBuf::from(dir));
+    }
+    if let Some(home) = from_env("HF_HOME") {
+        return Some(PathBuf::from(home).join("hub"));
+    }
+    super::cache::home_dir().map(|h| h.join(".cache/huggingface/hub"))
+}
+
+/// The room on the filesystem the hub cache sits on, read with `statvfs` of the
+/// directory or its nearest existing parent (it may not have been made yet).
+fn hub_space() -> Option<HubSpace> {
+    let dir = hub_dir()?;
+    let mut probe = dir.as_path();
+    while !probe.exists() {
+        probe = probe.parent()?;
+    }
+    let path = std::ffi::CString::new(probe.as_os_str().as_encoded_bytes()).ok()?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `path` is a valid NUL-terminated string and `stat` a zeroed
+    // `statvfs` the call fills in.
+    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
+        return None;
+    }
+    let block = stat.f_frsize as u64;
+    Some(HubSpace {
+        path: dir.to_string_lossy().to_string(),
+        total_bytes: stat.f_blocks as u64 * block,
+        free_bytes: stat.f_bavail as u64 * block,
     })
 }
 

@@ -287,6 +287,25 @@ fn client(proxies: &ProxyEnv, via: &Arc<AtomicBool>) -> Option<reqwest::Client> 
         .ok()
 }
 
+/// A client for the Hub downloads (#287): the same TLS roots and the same
+/// proxy decision the reachability check made, so a node that reported the Hub
+/// reachable reaches it the same way here. Redirects are followed (the Hub
+/// answers `resolve/` with a redirect to its storage hosts) and reqwest drops
+/// the `Authorization` header when one leaves the host.
+pub fn download_client(connect_timeout: std::time::Duration) -> Option<reqwest::Client> {
+    let proxies = ProxyEnv::from_env();
+    let proxy = reqwest::Proxy::custom(move |url| proxies.for_target(url));
+    reqwest::Client::builder()
+        .use_preconfigured_tls(tls_config())
+        .no_proxy()
+        .proxy(proxy)
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .connect_timeout(connect_timeout)
+        .user_agent("spark-pulse-agent")
+        .build()
+        .ok()
+}
+
 /// Whether a failure is a certificate that did not verify: the host answered.
 ///
 /// By type, never by message: the chain is walked and each link is tried as a

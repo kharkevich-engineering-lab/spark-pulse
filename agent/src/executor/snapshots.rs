@@ -28,7 +28,7 @@ use super::OpError;
 /// repository with no ref is not an error: it is a repository with nothing
 /// checked out, which the listing reports as absent.
 fn snapshot_dir(repo_path: &str, revision: &str) -> Option<(PathBuf, String)> {
-    let repo = Path::new(repo_path);
+    let repo = &repo_dir(repo_path);
     let revision = if revision.is_empty() {
         fs::read_to_string(repo.join("refs").join("main"))
             .ok()?
@@ -41,6 +41,47 @@ fn snapshot_dir(repo_path: &str, revision: &str) -> Option<(PathBuf, String)> {
         return None;
     }
     Some((repo.join("snapshots").join(&revision), revision))
+}
+
+/// The repository directory a request names. `~/...` is this node's own home:
+/// the control plane cannot know a peer's, and a model download is told where
+/// to put the bytes in that form, so the same form must find them again.
+fn repo_dir(raw: &str) -> PathBuf {
+    super::cache::expand(raw, super::cache::home_dir().as_deref())
+        .unwrap_or_else(|_| PathBuf::from(raw))
+}
+
+/// The repository directory a destructive request may name: absolute once
+/// expanded, no `..`, a final component `models--*` whose parent is `hub`, and
+/// not a link that leads somewhere else.
+fn confined_repo(raw: &str) -> Result<PathBuf, OpError> {
+    let refuse = |why: &str| OpError::new("ValueError", format!("repo_path {raw:?}: {why}"));
+    let repo = super::cache::expand(raw, super::cache::home_dir().as_deref())
+        .map_err(|message| OpError::new("ValueError", message))?;
+    if !repo.is_absolute()
+        || repo
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(refuse("must be an absolute path with no .."));
+    }
+    let name = repo
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| n.starts_with("models--") && n.len() > "models--".len())
+        .ok_or_else(|| refuse("must name a models--* directory"))?
+        .to_string();
+    let parent = repo
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == "hub"))
+        .ok_or_else(|| refuse("must sit directly inside a hub directory"))?;
+    if let Ok(real) = fs::canonicalize(&repo) {
+        let hub = fs::canonicalize(parent).map_err(|_| refuse("its hub cannot be read"))?;
+        if real != hub.join(&name) {
+            return Err(refuse("resolves outside its hub"));
+        }
+    }
+    Ok(repo)
 }
 
 pub fn list(request: &ListSnapshot) -> Result<SnapshotListing, OpError> {
@@ -143,18 +184,25 @@ fn sha256(path: &Path) -> String {
 /// other snapshot in the same repository. Reclaiming everything is what
 /// naming no revision does.
 pub fn remove(request: &RemoveSnapshot) -> Result<SnapshotRemoval, OpError> {
-    let repo = PathBuf::from(&request.repo_path);
     if request.repo_path.trim().is_empty() {
         return Err(OpError::new("ValueError", "repo_path is required"));
+    }
+    // What this deletes is a whole directory tree, so the path is held to what
+    // the serve listener holds its own to: a real `models--*` directory of a
+    // `hub`, and a revision that is one plain name. `~`, `~/` and `~/../x`
+    // expand to places that are not one, and are refused.
+    let repo = confined_repo(&request.repo_path)?;
+    if !request.revision.is_empty() && !super::serve::revision_ok(&request.revision) {
+        return Err(OpError::new(
+            "ValueError",
+            "revision must be one plain name, not a path",
+        ));
     }
 
     let target = if request.revision.is_empty() {
         repo.clone()
     } else {
-        match snapshot_dir(&request.repo_path, &request.revision) {
-            Some((dir, _)) => dir,
-            None => repo.join("snapshots").join(&request.revision),
-        }
+        repo.join("snapshots").join(&request.revision)
     };
 
     if !target.exists() {
@@ -335,14 +383,16 @@ mod tests {
     #[test]
     fn removing_a_revision_leaves_the_other_one_alone() {
         let tmp = tempfile::tempdir().unwrap();
-        let keep = repo(tmp.path(), "keep");
-        let drop = tmp.path().join("snapshots").join("drop");
+        let root = tmp.path().join("hub/models--o--n");
+        fs::create_dir_all(&root).unwrap();
+        let keep = repo(&root, "keep");
+        let drop = root.join("snapshots").join("drop");
         fs::create_dir_all(&drop).unwrap();
         fs::write(keep.join("a"), "a").unwrap();
         fs::write(drop.join("b"), vec![0u8; 64]).unwrap();
 
         let removal = remove(&RemoveSnapshot {
-            repo_path: tmp.path().to_string_lossy().to_string(),
+            repo_path: root.to_string_lossy().to_string(),
             revision: "drop".into(),
         })
         .unwrap();
@@ -355,30 +405,78 @@ mod tests {
     #[test]
     fn removing_without_a_revision_takes_the_whole_repository() {
         let tmp = tempfile::tempdir().unwrap();
-        let snapshot = repo(tmp.path(), "abc");
+        let root = tmp.path().join("hub/models--o--n");
+        fs::create_dir_all(&root).unwrap();
+        let snapshot = repo(&root, "abc");
         fs::write(snapshot.join("a"), vec![0u8; 32]).unwrap();
 
         let removal = remove(&RemoveSnapshot {
-            repo_path: tmp.path().to_string_lossy().to_string(),
+            repo_path: root.to_string_lossy().to_string(),
             revision: String::new(),
         })
         .unwrap();
 
         assert!(removal.removed);
-        assert!(!tmp.path().exists());
+        assert!(!root.exists());
     }
 
     #[test]
     fn removing_what_is_not_there_is_not_an_error() {
         let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("hub/models--o--n");
+        fs::create_dir_all(&root).unwrap();
 
         let removal = remove(&RemoveSnapshot {
-            repo_path: tmp.path().join("gone").to_string_lossy().to_string(),
+            repo_path: tmp
+                .path()
+                .join("hub/models--o--gone")
+                .to_string_lossy()
+                .to_string(),
             revision: String::new(),
         })
         .unwrap();
 
         assert!(!removal.removed);
         assert_eq!(removal.freed_bytes, 0);
+    }
+
+    #[test]
+    fn a_removal_is_confined_to_a_models_directory_of_a_hub() {
+        let tmp = tempfile::tempdir().unwrap();
+        let victim = tmp.path().join("hub/models--o--n");
+        fs::create_dir_all(victim.join("snapshots/rev")).unwrap();
+        let outside = tmp.path().join("precious");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("x"), "x").unwrap();
+        let ask = |path: &str, revision: &str| {
+            remove(&RemoveSnapshot {
+                repo_path: path.into(),
+                revision: revision.into(),
+            })
+        };
+        // The home directory and what leaves it are not a model.
+        for path in ["~", "~/", "~/../x", "/", "/tmp", "relative/models--o--n"] {
+            assert!(ask(path, "").is_err(), "{path:?} must be refused");
+        }
+        // Wrong name, wrong parent, a way out through `..`.
+        let named = |p: PathBuf| p.to_string_lossy().to_string();
+        assert!(ask(&named(tmp.path().join("hub/other")), "").is_err());
+        assert!(ask(&named(tmp.path().join("models--o--n")), "").is_err());
+        assert!(ask(
+            &named(tmp.path().join("hub/models--o--n/../../precious")),
+            ""
+        )
+        .is_err());
+        // A link out of the hub, named like a model.
+        std::os::unix::fs::symlink(&outside, tmp.path().join("hub/models--o--link")).unwrap();
+        assert!(ask(&named(tmp.path().join("hub/models--o--link")), "").is_err());
+        assert!(outside.join("x").exists());
+        // A revision is one plain name.
+        let repo_path = named(victim.clone());
+        for revision in ["..", "../x", "a/b", "."] {
+            assert!(ask(&repo_path, revision).is_err(), "{revision:?}");
+        }
+        assert!(victim.exists());
+        assert!(ask(&repo_path, "rev").unwrap().removed);
     }
 }

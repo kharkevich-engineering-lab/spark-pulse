@@ -50,6 +50,7 @@ from spark_pulse.tools import custom_files as custom_files
 from spark_pulse.tools import custom_recipes as custom_recipes
 from spark_pulse.tools import deployment_records as deployment_records
 from spark_pulse.tools import event_log as event_log
+from spark_pulse.tools import download_target as download_target
 from spark_pulse.tools import footprints as footprints
 from spark_pulse.tools import helper as helper
 from spark_pulse.tools import host_signals as host_signals
@@ -69,6 +70,7 @@ from spark_pulse.tools import redaction as redaction
 from spark_pulse.tools import run_state as run_state
 from spark_pulse.tools import runtime_errors as runtime_errors
 from spark_pulse.tools import scheduled_deploys as scheduled_deploys
+from spark_pulse.tools import snapshot_ticket as snapshot_ticket
 
 _sim_mode = os.environ.get("SIMULATION_MODE", "0") == "1"
 
