@@ -275,6 +275,7 @@ _MODEL_MODULES = (
     "spark_pulse.agent.ca_store",
     "spark_pulse.config_store",
     "spark_pulse.agent.ssh_store",
+    "spark_pulse.library_store",
     "spark_pulse.mcp_confirm",
 )
 
