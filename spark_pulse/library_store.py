@@ -433,9 +433,9 @@ def sync_to_files() -> None:
 
 # -- mutations ---------------------------------------------------------------------
 
-#: Per kind, so a long OCI install blocks other OCI writes and nothing else.
-#: The content is fetched over the network inside the kind's lock (moving every
-#: fetch out of the install/apply/update paths is a larger change than this).
+#: Per kind, so an OCI write blocks other OCI writes and nothing else. Nothing
+#: is fetched over the network while one is held: the OCI paths fetch first and
+#: take :func:`syncing` around their writes only.
 _locks: dict[str, threading.RLock] = {}
 _locks_guard = threading.Lock()
 _frame = threading.local()
@@ -477,8 +477,10 @@ def _advisory(kind: str):
 def syncing(*kinds: str):
     """In HA mode, on the leader: take each kind's lock (in name order), import
     what the cluster lacks, pull ``kinds``, run the body, push every kind it
-    touched. Elsewhere the body runs on the local files alone. Nested use locks
-    and pulls the kinds it adds and the outermost pushes the union."""
+    touched, and only when the body returned (an exception pushes nothing and
+    propagates as it was). Elsewhere the body runs on the local files alone.
+    Nested use locks and pulls the kinds it adds and the outermost pushes the
+    union."""
     if not cluster.ha_mode() or not _leader():
         yield
         return
@@ -502,12 +504,23 @@ def syncing(*kinds: str):
         if mine:
             pull(*mine)
         _frame.kinds = mine
+        done = False
         try:
             yield
+            done = True
         finally:
             _frame.kinds = None
-            if mine:
-                push(*mine)
+            # Only a mutation that succeeded is pushed: a failed one propagates
+            # unchanged and the rows stay as they were. A push that then fails
+            # is logged and raised, so the caller never believes it was shared.
+            if mine and done:
+                try:
+                    push(*mine)
+                except Exception:
+                    logger.exception(
+                        "could not push %s to the cluster store", sorted(mine)
+                    )
+                    raise
 
 
 def synced(*kinds: str):

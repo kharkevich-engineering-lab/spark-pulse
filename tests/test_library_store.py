@@ -295,3 +295,117 @@ def test_a_skipped_file_keeps_its_row_and_its_bytes(ha, two, monkeypatch):
     library_store.pull(library_store.CUSTOM_RECIPES)
     assert (custom_files.custom_recipes_dir() / "big.yaml").read_text() == "name: Big\n"
     assert not library_store.pruned_dir().exists()
+
+
+# -- #404: renames are pushed, failures push nothing, fetches hold no lock -----------
+
+
+def _spy_push(monkeypatch):
+    calls = []
+    real = library_store.push
+
+    def spy(*kinds):
+        calls.append(kinds)
+        return real(*kinds)
+
+    monkeypatch.setattr(library_store, "push", spy)
+    return calls
+
+
+def test_a_listing_that_renames_pushes_once_and_one_that_changes_nothing_pushes_nothing(
+    ha, two, monkeypatch
+):
+    a, _ = two
+    a.use()
+    oci.RECIPES_DIR.mkdir(parents=True)
+    (oci.RECIPES_DIR / "seed.yaml").write_text("name: seed\n")
+    library_store.import_files()
+    (oci.RECIPES_DIR / "Bonsai 2 (x).yaml").write_text("name: Bonsai 2 (x)\n")
+    (oci.RECIPES_DIR / "Bonsai 2 (x).yaml.meta").write_text("digest: abc\n")
+    # Rows written before the slug rule held the old stem.
+    library_store.push(library_store.OCI_RECIPES)
+    calls = _spy_push(monkeypatch)
+    oci.list_oci_recipes()
+    assert calls == [(library_store.OCI_RECIPES,)]
+    paths = rows(library_store.OCI_RECIPES)
+    assert "bonsai-2-x.yaml" in paths and "bonsai-2-x.yaml.meta" in paths
+    assert not any("(" in p for p in paths)
+    assert "previous_names" in (oci.RECIPES_DIR / "bonsai-2-x.yaml.meta").read_text()
+    oci.list_oci_recipes()
+    assert len(calls) == 1
+
+
+def test_a_failing_mutation_pushes_nothing_and_keeps_its_exception(
+    ha, two, monkeypatch
+):
+    a, _ = two
+    a.use()
+    calls = _spy_push(monkeypatch)
+
+    class Boom(Exception):
+        pass
+
+    with pytest.raises(Boom):
+        with library_store.syncing(library_store.CUSTOM_RECIPES):
+            raise Boom("nope")
+    assert calls == []
+    assert library_store._frame.kinds is None
+
+
+def test_a_failing_push_after_a_good_mutation_is_logged_and_raised(
+    ha, two, monkeypatch, caplog
+):
+    a, _ = two
+    a.use()
+
+    def broken(*kinds):
+        raise RuntimeError("db gone")
+
+    monkeypatch.setattr(library_store, "push", broken)
+    with pytest.raises(RuntimeError, match="db gone"):
+        with library_store.syncing(library_store.CUSTOM_RECIPES):
+            pass
+    assert "could not push" in caplog.text
+
+
+def test_a_slow_fetch_does_not_block_another_oci_write(ha, two, monkeypatch):
+    import threading
+
+    a, _ = two
+    a.use()
+    started, release = threading.Event(), threading.Event()
+
+    def slow(*args, **kwargs):
+        started.set()
+        assert release.wait(10)
+        raise RuntimeError("registry gave up")
+
+    monkeypatch.setattr(oci, "_pull_oci_to_layout", slow)
+    monkeypatch.setattr(oci, "get_default_registry", lambda: {"name": "r", "url": "u"})
+    errors = []
+
+    def install():
+        try:
+            oci.install_oci_recipe("c", "r", "1")
+        except RuntimeError as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=install)
+    worker.start()
+    assert started.wait(10)
+    done = threading.Event()
+
+    def other_write():
+        with library_store.syncing(library_store.OCI_RECIPES):
+            pass
+        done.set()
+
+    other = threading.Thread(target=other_write)
+    other.start()
+    try:
+        assert done.wait(5), "the fetch is holding the kind's lock"
+    finally:
+        release.set()
+        worker.join(10)
+        other.join(10)
+    assert len(errors) == 1

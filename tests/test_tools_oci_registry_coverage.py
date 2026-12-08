@@ -1033,32 +1033,27 @@ class TestUpdateOciRecipe:
         (env.recipes_dir / "alpha.yaml").write_text("name: alpha")
         oci._write_recipe_meta("alpha.yaml", "reg", "pack", "1.0.0", "sha256:x")
 
-        with patch.object(
-            oci, "install_oci_recipe", return_value={"action": "updated"}
-        ) as install:
+        with (
+            patch.object(oci, "_fetch_recipe", return_value=({}, {})) as fetch,
+            patch.object(oci, "_write_recipe", return_value={"action": "updated"}),
+        ):
             oci.update_oci_recipe("alpha.yaml", "pack")
 
-        assert install.call_args.kwargs == {
-            "collection_name": "pack",
-            "recipe_name": "alpha.yaml",
-            "version": "1.0.0",
-            "registry_name": "reg",
-            "overwrite": True,
-        }
+        assert fetch.call_args.args == ("pack", "alpha.yaml", "1.0.0", "reg")
 
     def test_explicit_version_and_registry_win(self, env):
         (env.recipes_dir / "alpha.yaml").write_text("name: alpha")
         oci._write_recipe_meta("alpha.yaml", "reg", "pack", "1.0.0", "sha256:x")
 
-        with patch.object(
-            oci, "install_oci_recipe", return_value={"action": "updated"}
-        ) as install:
+        with (
+            patch.object(oci, "_fetch_recipe", return_value=({}, {})) as fetch,
+            patch.object(oci, "_write_recipe", return_value={"action": "updated"}),
+        ):
             oci.update_oci_recipe(
                 "alpha.yaml", "pack", version="2.0.0", registry_name="other"
             )
 
-        assert install.call_args.kwargs["version"] == "2.0.0"
-        assert install.call_args.kwargs["registry_name"] == "other"
+        assert fetch.call_args.args == ("pack", "alpha.yaml", "2.0.0", "other")
 
 
 class TestUninstallOciRecipe:
