@@ -889,7 +889,18 @@
     "heading": "Paramètres",
     "envBadge": "env",
     "discard": "Annuler les modifications",
-    "more": "En savoir plus"
+    "more": "En savoir plus",
+    "registrySection": "Registre d'images",
+    "registrySectionHelp": "L'endroit où sont gardées les images de moteur, pour que chaque nœud ne les tire pas depuis Internet.",
+    "registryHost": "Hôte du registre",
+    "registryHostHelp": "Cette machine, un nœud de votre choix, ou aucun. Sans hôte, chaque nœud tire depuis la source.",
+    "registryHostDefault": "Par défaut ({host})",
+    "registryHostControl": "Ce plan de contrôle",
+    "registryHostOff": "Désactivé, tirer depuis la source",
+    "registryHostUnknown": "{id} (nœud non enregistré)",
+    "registryOff": "Désactivé : aucun registre d'images n'est tenu. Les nœuds tirent les images depuis la source.",
+    "registryHostUnavailable": "L'hôte du registre est indisponible : {reason}",
+    "registryHaWarning": "Avec des réplicas, cette machine est celle qui dirige. Le registre suit un basculement et y est réalimenté. Désactivé, ou un nœud nommé, reste en place."
   },
   "models": {
     "sources": "Sources de modèles",

@@ -889,7 +889,18 @@
     "heading": "Settings",
     "envBadge": "env",
     "discard": "Discard",
-    "more": "More about this"
+    "more": "More about this",
+    "registrySection": "Image registry",
+    "registrySectionHelp": "Where engine images are kept so nodes do not each pull from the internet.",
+    "registryHost": "Registry host",
+    "registryHostHelp": "This machine, a node of your choice, or none. With none, every node pulls from upstream.",
+    "registryHostDefault": "Default ({host})",
+    "registryHostControl": "This control plane",
+    "registryHostOff": "Off, pull from upstream",
+    "registryHostUnknown": "{id} (not a registered node)",
+    "registryOff": "Off: no image registry is kept. Nodes pull images from upstream.",
+    "registryHostUnavailable": "The registry host is unavailable: {reason}",
+    "registryHaWarning": "With replicas, this machine is whichever one leads. The registry moves with a failover and is re-seeded there. Off, or a named node, stays put."
   },
   "models": {
     "sources": "Model sources",

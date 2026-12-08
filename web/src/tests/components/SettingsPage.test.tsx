@@ -24,6 +24,7 @@ import type { ModelSource, Settings } from "@/lib/types";
 
 vi.mock("@/lib/api", () => ({
   fetchSettings: vi.fn(),
+  fetchNodes: vi.fn(),
   updateSettings: vi.fn(),
   fetchSecrets: vi.fn(),
   saveSecrets: vi.fn(),
@@ -49,6 +50,7 @@ import {
   deleteSecret,
   fetchMcpTools,
   fetchModelSources,
+  fetchNodes,
   fetchOciAutoUpdateSettings,
   fetchOciRegistries,
   fetchSecrets,
@@ -130,6 +132,7 @@ function seedApi() {
   vi.clearAllMocks();
   localStorage.clear();
   vi.mocked(fetchSettings).mockResolvedValue(SETTINGS);
+  vi.mocked(fetchNodes).mockResolvedValue([]);
   vi.mocked(fetchSecrets).mockResolvedValue({ hf_token: "" });
   vi.mocked(updateSettings).mockResolvedValue(SETTINGS);
   vi.mocked(fetchModelSources).mockResolvedValue(SOURCES);
@@ -514,6 +517,35 @@ describe("SettingsPage memory tab", () => {
 
 describe("SettingsPage containers tab", () => {
   beforeEach(seedApi);
+
+  it("offers the registry host: default, this machine, off and each peer, and saves the choice", async () => {
+    vi.mocked(fetchNodes).mockResolvedValue([
+      { id: "ctl", name: "spark-01", address: "10.0.0.1", is_control_plane: true },
+      { id: "n2", name: "spark-02", address: "10.0.0.2", is_control_plane: false },
+    ] as Awaited<ReturnType<typeof fetchNodes>>);
+    renderPage();
+    await openTab(/containers/i);
+
+    const select = await screen.findByRole("combobox", { name: "Registry host" });
+    const labels = Array.from(select.querySelectorAll("option")).map((o) => o.textContent);
+    expect(labels).toEqual(["Default (control)", "This control plane", "Off, pull from upstream", "spark-02"]);
+
+    fireEvent.change(select, { target: { value: "n2" } });
+    fireEvent.click(saveButton());
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({ image_registry: { host: "n2" } })),
+    );
+  });
+
+  it("keeps a saved node that is no longer registered selectable, as what it is", async () => {
+    vi.mocked(fetchSettings).mockResolvedValue({ ...SETTINGS, image_registry: { host: "gone" } });
+    renderPage();
+    await openTab(/containers/i);
+
+    const select = await screen.findByRole("combobox", { name: "Registry host" });
+    expect(select).toHaveValue("gone");
+    expect(screen.getByRole("option", { name: "gone (not a registered node)" })).toBeInTheDocument();
+  });
 
   /** The card used to render its defaults from literals in the JSX, so it
    *  showed 110 GB and 64 GB whatever the machine was actually configured

@@ -528,6 +528,8 @@ export interface Settings {
   memory?: MemorySettings;
   /** The `models:` block: where a model download runs. */
   models?: { download_on?: string; replicate_via?: string };
+  /** The `image_registry:` block: where the registry runs (`control`, `off`, a node id; empty is the default). */
+  image_registry?: { host?: string };
   /** The `mod:` block. */
   mod?: { network_policy?: "allow" | "warn" | "deny" };
   /** Fields the environment owns; the form shows them but cannot write them. */
@@ -623,7 +625,7 @@ export interface EnvironmentReport {
   /** The control node's own image registry: how a worker node gets an engine
    *  image without every node pulling from the internet. Empty when it could
    *  not be resolved. */
-  image_registry?: { available?: boolean; reason?: string; mode?: string; address?: string; port?: number; upstream?: string };
+  image_registry?: { available?: boolean; reason?: string; host?: string; host_default?: string; host_warning?: string; mode?: string; address?: string; port?: number; upstream?: string };
 }
 
 export interface BenchmarkResult {

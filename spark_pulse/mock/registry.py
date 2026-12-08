@@ -61,6 +61,17 @@ from spark_pulse.tools.registry import (  # noqa: F401 — shared machinery
     start as _real_start,
     status as _real_status,
     unavailable_reason as unavailable_reason,
+    AgentRunner as AgentRunner,
+    HOST_CONTROL as HOST_CONTROL,
+    HOST_OFF as HOST_OFF,
+    NODE_DATA_VOLUME as NODE_DATA_VOLUME,
+    OFF_REASON as OFF_REASON,
+    CONTROL_ONLY_REASON as CONTROL_ONLY_REASON,
+    default_host as default_host,
+    host_problem as host_problem,
+    host_warning as host_warning,
+    reason_code as reason_code,
+    resolve_host as resolve_host,
     stop as _real_stop,
     upstream_credentials as upstream_credentials,
 )
@@ -276,6 +287,10 @@ def _settings(settings: RegistrySettings | None) -> RegistrySettings:
     """Simulation pins the address so the composed reference is predictable."""
     if settings is not None:
         return settings
+    base = load_settings()
+    if base.on_node:
+        # A node-hosted registry answers on that node's own address.
+        return base
     return load_settings({"address": cluster_address()})
 
 
@@ -410,6 +425,17 @@ __all__ = [
     "start",
     "status",
     "unavailable_reason",
+    "AgentRunner",
+    "HOST_CONTROL",
+    "HOST_OFF",
+    "NODE_DATA_VOLUME",
+    "OFF_REASON",
+    "CONTROL_ONLY_REASON",
+    "default_host",
+    "host_problem",
+    "host_warning",
+    "reason_code",
+    "resolve_host",
     "stop",
     "upstream_credentials",
 ]

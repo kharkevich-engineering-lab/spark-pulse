@@ -802,6 +802,23 @@ def _check_image(target: NodeTarget, ctx: _Context) -> Check:
             pull_required=True,
             digest=row.get("digest", ""),
         )
+    unreachable = _upstream_unreachable(target)
+    if unreachable:
+        # No registry keeps a copy and the node cannot reach the one upstream
+        # is on: the pull is not slow, it cannot happen (#288).
+        return _check(
+            CHECK_IMAGE,
+            title,
+            target,
+            STATUS_FAIL,
+            f"{ref} is not on {target.label}, no image registry is kept, and "
+            f"{target.label} cannot reach {unreachable}",
+            "Give the node outbound access to that registry, or host an image "
+            "registry (Settings, Containers) and seed it from a machine that "
+            "can reach upstream.",
+            ref=ref,
+            pull_required=True,
+        )
     return _check(
         CHECK_IMAGE,
         title,
@@ -1533,6 +1550,32 @@ def _transfer(target: NodeTarget, ctx: _Context) -> str:
     if size:
         return f"about {_bytes(size)} will transfer"
     return "a pull of unknown size is needed"
+
+
+def _upstream_unreachable(target: NodeTarget) -> str:
+    """The registry host this node reports it cannot reach, when none is kept.
+
+    Only with no registry (``image_registry.host: off``, or a control-only
+    plane): then every pull is the node's own, from upstream. "" when a
+    registry exists, the node reports the registry reachable, or it has not
+    said, because unknown is not a block.
+    """
+    if not _no_registry():
+        return ""
+    try:
+        payload = tools.outbound.reach_payload(
+            tools.node_facts.facts_for(target.id),
+            received_age=tools.node_facts.facts_age(target.id),
+        )
+    except Exception as exc:  # noqa: BLE001 - a node's facts are best effort
+        logger.debug("no outbound facts for %s: %s", target.id, exc)
+        return ""
+    hosts = [
+        str(r.get("host") or "")
+        for r in payload.get("registries") or []
+        if r.get("state") == "unreachable"
+    ]
+    return ", ".join(h for h in hosts if h)
 
 
 def _no_registry() -> bool:

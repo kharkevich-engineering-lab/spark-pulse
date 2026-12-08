@@ -65,6 +65,7 @@ _ALLOWED_SETTING_KEYS = frozenset(
         "mod",
         "models",
         "memory",
+        "image_registry",
     }
 )
 
@@ -103,6 +104,44 @@ _MOD_NETWORK_POLICIES = ("allow", "warn", "deny")
 _ALLOWED_MODELS_KEYS = frozenset({"download_on", "replicate_via"})
 
 _REPLICATE_VIA = ("auto", "rsync", "pull")
+
+#: The keys the `image_registry:` block may carry (#288): where the registry
+#: runs. Its port, address, mode and upstream stay reported, not editable, since
+#: a change to any of them rebuilds the container.
+_ALLOWED_IMAGE_REGISTRY_KEYS = frozenset({"host"})
+
+
+def _checked_registry_host(value: Any) -> str:
+    """``image_registry.host``: ``control``, ``off`` or a registered node's id."""
+    from spark_pulse.tools import registry
+
+    host = "" if value is None else str(value).strip()
+    if not host:
+        # null or empty clears the field back to its default.
+        return ""
+    if host in (registry.HOST_CONTROL, registry.HOST_OFF):
+        return host
+    known = {
+        n.id: n
+        for n in tools.node_registry.admitted_of(tools.node_registry.list_nodes())
+    }
+    node = known.get(host)
+    if node is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"image_registry.host names {host!r}, which is not a registered "
+            "node; use control, off or the id of a node on the Nodes page",
+        )
+    if node.is_control_plane:
+        return registry.HOST_CONTROL
+    if not node.address:
+        raise HTTPException(
+            status_code=400,
+            detail=f"image_registry.host names node {host!r}, which has no agent "
+            "to run a registry yet",
+        )
+    return host
+
 
 #: The keys the `memory:` block may carry: three booleans, a wait in seconds,
 #: and `node_tuning`, a list of ids from the doctor's catalogue.
@@ -229,13 +268,24 @@ def _image_registry() -> dict:
     try:
         from spark_pulse.tools import registry
 
+        host = registry.resolve_host()
         reason = registry.unavailable_reason()
+        base = {
+            "host": host,
+            "host_default": registry.default_host(),
+            "host_warning": registry.host_warning(host),
+        }
         if reason:
-            return {"available": False, "reason": "control_only"}
+            return {
+                **base,
+                "available": False,
+                "reason": registry.reason_code(reason),
+            }
         resolved = registry.load_settings()
     except Exception:  # pragma: no cover - the report must not fail the page
         return {}
     return {
+        **base,
         "mode": resolved.mode,
         "address": resolved.address,
         "port": resolved.port,
@@ -341,6 +391,9 @@ def _settings_response() -> dict:
             "node_tuning": config.memory_node_tuning,
             "stall_event_ms": config.memory_stall_event_ms,
         },
+        # What is stored, not what resolves: an empty host is "the default for
+        # this install", and saving another setting must not pin it.
+        "image_registry": {"host": str(config.image_registry.get("host") or "")},
         "env_managed": config.env_managed,
         "environment": _environment_block(),
         "cluster": _cluster_block(),
@@ -477,6 +530,21 @@ def update_settings(req: dict):
                 detail=f"memory setting(s) must be true or false: {', '.join(wrong)}",
             )
         incoming["memory"] = block
+
+    if "image_registry" in incoming:
+        block = _checked_block(
+            "image_registry", incoming["image_registry"], _ALLOWED_IMAGE_REGISTRY_KEYS
+        )
+        # The block is replaced whole by `config.update`, so what is not
+        # editable here is carried over from what is stored.
+        merged = dict(config.image_registry)
+        if "host" in block:
+            host = _checked_registry_host(block["host"])
+            if host:
+                merged["host"] = host
+            else:
+                merged.pop("host", None)
+        incoming["image_registry"] = merged
 
     before = tools.outbound.current_probe()
     config.update(**incoming)
