@@ -2191,6 +2191,7 @@ _INSTALL_SWITCHES = {
     "--sudo-password-stdin": "sudo_password_stdin",
     "--dry-run": "dry_run",
     "--remove-identity": "remove_identity",
+    "--privileged-only": "privileged_only",
 }
 
 
@@ -2228,13 +2229,21 @@ class _SimulatedInstaller:
         self.identity_dir = f"{home}/.local/share/spark-pulse/agent-identity"
         self.unit_path = f"{home}/.config/systemd/user/spark-pulse-agent.service"
         self.steps: list[dict[str, str]] = []
-        self.warnings: list[str] = []
+        self.warnings: list[dict[str, str]] = []
         self.password = (
             (stdin or "").split("\n")[0] if self.flags["sudo_password_stdin"] else None
         )
 
+    def _warn(self, capability: str, message: str) -> None:
+        self.warnings.append({"capability": capability, "message": message})
+
     def _result(
-        self, ok: bool, error: str | None = None, node_id: str | None = None, **extra
+        self,
+        ok: bool,
+        error: str | None = None,
+        node_id: str | None = None,
+        code: int | None = None,
+        **extra,
     ) -> RunResult:
         report: dict[str, Any] = {
             "ok": ok,
@@ -2247,7 +2256,9 @@ class _SimulatedInstaller:
             report["node_id"] = node_id
         if error:
             report["error"] = error
-        return RunResult(0 if ok else 1, json.dumps(report), "")
+        return RunResult(
+            code if code is not None else (0 if ok else 1), json.dumps(report), ""
+        )
 
     def _logged(self, command: str) -> None:
         """What the node's own shell would have seen: the installer's children
@@ -2259,19 +2270,23 @@ class _SimulatedInstaller:
     async def _sudo(self, *command: str) -> RunResult:
         prefix = ["-S", "-p", ""] if self.password is not None else ["-n"]
         text = shlex.join(["sudo", *prefix, *command])
-        self.steps.append(
-            {"action": "run", "target": " ".join(["sudo", *prefix, *command])}
-        )
+        step = {"action": "run", "target": " ".join(["sudo", *prefix, *command])}
+        self.steps.append(step)
         self._logged(text)
-        return await self.session._sudo(
+        done = await self.session._sudo(
             [*prefix, *command],
             f"{self.password}\n" if self.password is not None else None,
         )
+        step["status"] = done.returncode
+        return done
 
     async def _shell(self, command: str) -> RunResult:
-        self.steps.append({"action": "run", "target": command})
+        step = {"action": "run", "target": command}
+        self.steps.append(step)
         self._logged(command)
-        return await self.session._sequence(command, None, as_root=False)
+        done = await self.session._sequence(command, None, as_root=False)
+        step["status"] = done.returncode
+        return done
 
     def _dropin_text(self, kind: str) -> str:
         from spark_pulse.agent import agent_render
@@ -2327,10 +2342,11 @@ class _SimulatedInstaller:
                         False,
                         "the sudoers drop-ins were not written: sudo cannot be used here",
                     )
-                self.warnings.append(
+                self._warn(
+                    "sudoers",
                     "sudo needs a password and there is no terminal to ask on; "
                     "skipping the sudoers drop-ins (the doctor's repairs will not "
-                    "work until they are installed)"
+                    "work until they are installed)",
                 )
                 kinds = []
         if flags["sudoers_only"]:
@@ -2406,8 +2422,9 @@ class _SimulatedInstaller:
         self.steps.append({"action": "write", "target": self.unit_path})
 
         if not (await self._shell(f"loginctl enable-linger {user.name}")).ok:
-            self.warnings.append(
-                "could not enable lingering; the agent will stop when you log out"
+            self._warn(
+                "linger",
+                "could not enable lingering; the agent will stop when you log out",
             )
         for verb in ("daemon-reload", "enable spark-pulse-agent.service"):
             done = await self._shell(f"systemctl --user {verb}")
@@ -2430,36 +2447,83 @@ class _SimulatedInstaller:
         from spark_pulse.agent.store import AgentIdentity
 
         node, user, flags = self.node, self.user, self.flags
-        found = (
+        system_unit = "/etc/systemd/system/spark-pulse-agent.service"
+        system_root = "/opt/spark-pulse/agent"
+        system = (
+            node.path(system_unit, "root").exists()
+            or node.path(system_root, "root").exists()
+        )
+        user_install = (
             node.path(self.unit_path, user.name).exists()
             or node.path(self.root, user.name).exists()
         )
+        found = user_install or system
+        identity_held = node.path(self.identity_dir, user.name).exists()
         try:
             held = AgentIdentity.load(node.path(self.identity_dir, user.name))
         except RuntimeError:
             held = None
         node_id = held.node_id if held is not None else None
-        if not found:
-            return self._result(True, node_id=node_id, found=False)
-        await self._shell("systemctl --user disable --now spark-pulse-agent.service")
-        for target in (self.unit_path, self.root) + (
-            (self.identity_dir,) if flags["remove_identity"] else ()
-        ):
-            self.steps.append({"action": "remove", "target": target})
-            await self.session._sequence(f"rm -rf {target}", None, as_root=False)
-        await self._shell("systemctl --user daemon-reload")
+        removed_identity = False
+
+        def done(ok: bool = True, error: str | None = None, **extra) -> RunResult:
+            return self._result(
+                ok,
+                error,
+                node_id=node_id,
+                found=found,
+                removed_identity=removed_identity,
+                **extra,
+            )
+
+        if not flags["privileged_only"]:
+            if not found and not (flags["remove_identity"] and identity_held):
+                return done()
+            if user_install:
+                await self._shell(
+                    "systemctl --user disable --now spark-pulse-agent.service"
+                )
+                for target in (self.unit_path, self.root):
+                    self.steps.append({"action": "remove", "target": target})
+                    await self.session._sequence(
+                        f"rm -rf {target}", None, as_root=False
+                    )
+                await self._shell("systemctl --user daemon-reload")
+            if flags["remove_identity"] and identity_held:
+                self.steps.append({"action": "remove", "target": self.identity_dir})
+                await self.session._sequence(
+                    f"rm -rf {self.identity_dir}", None, as_root=False
+                )
+                removed_identity = True
+        if not (found or flags["privileged_only"]):
+            return done()
+
         files = [
             f"/etc/sudoers.d/spark-pulse-agent-{kind}"
             for kind in ("nmcli", "memory", "tuning")
         ]
-        if (await self._sudo("true")).ok:
-            await self._sudo("rm", "-f", *files)
-        else:
-            self.warnings.append(
+        # /etc/sudoers.d is root's: this account cannot say which are there.
+        if not (await self._sudo("true")).ok:
+            self._warn(
+                "sudoers",
                 "sudo needs a password and there is no terminal to ask on; the "
-                "sudoers drop-ins under /etc/sudoers.d were left in place"
+                "sudoers drop-ins under /etc/sudoers.d were left in place",
             )
-        return self._result(True, node_id=node_id, found=True)
+            return done(dropins="unknown", sudo_pending=True)
+        await self._sudo("rm", "-f", *files)
+        if system:
+            await self._sudo(
+                "systemctl", "disable", "--now", "spark-pulse-agent.service"
+            )
+            await self._sudo("rm", "-rf", system_unit)
+            await self._sudo("rm", "-rf", system_root)
+            if (
+                flags["remove_identity"]
+                and node.path("/var/lib/spark-pulse/agent", "root").exists()
+            ):
+                await self._sudo("rm", "-rf", "/var/lib/spark-pulse/agent")
+                removed_identity = True
+        return done(dropins="unknown", sudo_pending=False)
 
 
 def _parse_agent_argv(argv: list[str]) -> dict | None:

@@ -58,6 +58,7 @@ import re
 import shlex
 import subprocess
 import time
+import uuid
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -1447,54 +1448,58 @@ async def _place_agent(
         report.note(f"the bundle ships without the helper: {bundle.helper_error}")
 
     installer = await _stage_installer(session, paths, bundle_binary(bundle), report)
-    sudo_stdin = await _sudo_for_agent(runner, report) if offer_sudoers else None
-    argv = [
-        installer,
-        "install",
-        "--json",
-        "--scope",
-        "user",
-        "--control",
-        f"{control_host}:{server.session_port}",
-        "--name",
-        name,
-    ]
-    if offer_sudoers:
-        argv += ["--sudoers", ",".join(d.name for d in SUDOERS_DROPINS)]
-    if sudo_stdin is not None:
-        argv.append("--sudo-password-stdin")
+    try:
+        sudo_stdin = await _sudo_for_agent(runner, report) if offer_sudoers else None
+        argv = [
+            installer,
+            "install",
+            "--json",
+            "--scope",
+            "user",
+            "--control",
+            f"{control_host}:{server.session_port}",
+            "--name",
+            name,
+        ]
+        if offer_sudoers:
+            argv += ["--sudoers", ",".join(d.name for d in SUDOERS_DROPINS)]
+        if sudo_stdin is not None:
+            argv.append("--sudo-password-stdin")
 
-    if converge_on:
-        result = await session.run(
-            shlex.join(argv), stdin=sudo_stdin, timeout=INSTALL_TIMEOUT
+        if converge_on:
+            result = await session.run(
+                shlex.join(argv), stdin=sudo_stdin, timeout=INSTALL_TIMEOUT
+            )
+        else:
+            result = await _run_enrolling_install(
+                server,
+                session,
+                paths=paths,
+                argv=argv,
+                sudo_stdin=sudo_stdin,
+                control_host=control_host,
+                name=name,
+                node_id=node_id,
+            )
+        outcome = _agent_report(
+            result, report, "the agent's installer", identity_dir=paths.identity_dir
         )
-    else:
-        result = await _run_enrolling_install(
-            server,
-            session,
-            paths=paths,
-            argv=argv,
-            sudo_stdin=sudo_stdin,
-            control_host=control_host,
-            name=name,
-            node_id=node_id,
-        )
-    outcome = _agent_report(result, report, "the agent's installer")
-    report.note(f"the agent's installer ran on {report.host}")
-    _record_agent_steps(report, outcome)
+        report.note(f"the agent's installer ran on {report.host}")
+        _record_agent_steps(report, outcome)
 
-    node_id = converge_on or str(outcome.get("node_id") or "")
-    if not node_id:
-        identity = await _read_identity(session, paths.identity_dir)
-        node_id = str((identity or {}).get("node_id") or "")
-    if not node_id:
-        raise BootstrapError(
-            "the agent's installer reported success but left no identity in "
-            f"{paths.identity_dir}"
-        )
-    if not converge_on:
-        report.note(f"enrolled as {node_id}")
-    await session.run(f"rm -f {shlex.quote(installer)}", timeout=30)
+        node_id = converge_on or str(outcome.get("node_id") or "")
+        if not node_id:
+            identity = await _read_identity(session, paths.identity_dir)
+            node_id = str((identity or {}).get("node_id") or "")
+        if not node_id:
+            raise BootstrapError(
+                "the agent's installer reported success but left no identity in "
+                f"{paths.identity_dir}"
+            )
+        if not converge_on:
+            report.note(f"enrolled as {node_id}")
+    finally:
+        await _remove_staged(session, installer)
     return AgentInstallation(paths=paths, node_id=node_id, bundle_name=bundle.name)
 
 
@@ -1557,31 +1562,58 @@ async def _stage_installer(
         raise BootstrapError(
             f"could not create {paths.staging}: {made.stderr.strip()[:200]}"
         )
-    staged = f"{paths.staging}/spark-pulse-agent"
-    # The previous run's copy may still be executing; a new name is replaced in
-    # one step by writing beside it and moving over, never by writing into it.
-    await session.upload(binary, staged, mode=0o700)
-    expected = hashlib.sha256(binary).hexdigest()
-    digest = await session.run(f"sha256sum {shlex.quote(staged)}", timeout=60)
-    fields = digest.stdout.split()
-    if not digest.ok or not fields or fields[0] != expected:
-        raise BootstrapError(
-            "the agent binary on the node does not match the one that was sent "
-            f"(expected {expected[:12]}, the node says "
-            f"{fields[0][:12] if fields else 'nothing'}); nothing was run"
+    # A name of its own per run, written under a temporary name and moved in:
+    # an earlier run's copy may still be executing, and nothing here ever
+    # writes into a file somebody is running.
+    unique = uuid.uuid4().hex[:12]
+    staged = f"{paths.staging}/spark-pulse-agent-{unique}"
+    part = f"{staged}.part"
+    try:
+        await session.upload(binary, part, mode=0o700)
+        expected = hashlib.sha256(binary).hexdigest()
+        digest = await session.run(f"sha256sum {shlex.quote(part)}", timeout=60)
+        fields = digest.stdout.split()
+        if not digest.ok or not fields or fields[0] != expected:
+            raise BootstrapError(
+                "the agent binary on the node does not match the one that was "
+                f"sent (expected {expected[:12]}, the node says "
+                f"{fields[0][:12] if fields else 'nothing'}); nothing was run"
+            )
+        moved = await session.run(
+            f"mv -f {shlex.quote(part)} {shlex.quote(staged)}", timeout=30
         )
-    verify = await session.run(f"{shlex.quote(staged)} {VERIFY_COMMAND}", timeout=120)
-    if not verify.ok:
-        raise BootstrapError(
-            "the agent binary does not run on this node — most often one built "
-            "for a different architecture. Nothing has been installed. The node "
-            f"said: {(verify.stderr or verify.stdout).strip()[:400]}"
+        if not moved.ok:
+            raise BootstrapError(
+                f"could not put the agent binary in place: {moved.stderr.strip()[:200]}"
+            )
+        verify = await session.run(
+            f"{shlex.quote(staged)} {VERIFY_COMMAND}", timeout=120
         )
+        if not verify.ok:
+            raise BootstrapError(
+                "the agent binary does not run on this node — most often one "
+                "built for a different architecture. Nothing has been installed. "
+                f"The node said: {(verify.stderr or verify.stdout).strip()[:400]}"
+            )
+    except BaseException:
+        await _remove_staged(session, staged, part)
+        raise
     report.note(
         f"uploaded the agent ({len(binary)} bytes, sha256 {expected[:12]}) "
         "and it runs on the node"
     )
     return staged
+
+
+async def _remove_staged(session: NodeSession, *files: str) -> None:
+    """Take the uploaded installer off the node. Never raises: it runs on the
+    way out of a failure."""
+    try:
+        await session.run(
+            "rm -f " + " ".join(shlex.quote(f) for f in files), timeout=30
+        )
+    except Exception:  # noqa: BLE001 - cleanup must not hide the real error
+        logger.warning("could not remove the staged installer", exc_info=True)
 
 
 async def _sudo_for_agent(
@@ -1652,7 +1684,7 @@ async def install_sudoers_dropins(
         outcome = _agent_report(result, report, "the agent's installer")
         _record_agent_steps(report, outcome)
     finally:
-        await session.run(f"rm -f {shlex.quote(installer)}", timeout=30)
+        await _remove_staged(session, installer)
 
 
 async def _run_enrolling_install(
@@ -1705,9 +1737,18 @@ async def _run_enrolling_install(
 
 
 def _agent_report(
-    result: RunResult, report: InstallReport, what: str
+    result: RunResult,
+    report: InstallReport,
+    what: str,
+    *,
+    identity_dir: str = "",
 ) -> dict[str, Any]:
-    """The JSON the agent printed, or the reason there is none."""
+    """The JSON the agent printed, or the reason there is none.
+
+    Exit status 2 is the installer's own refusal to replace an identity it
+    holds (another control plane's, or one it could not ask about): it raises
+    :class:`ExistingIdentity`, with the directory, so the router's specific
+    answer still applies."""
     try:
         outcome = json.loads(result.stdout)
         if not isinstance(outcome, dict):
@@ -1718,24 +1759,37 @@ def _agent_report(
             f"{(result.stderr or result.stdout).strip()[:400] or 'no output'}"
         ) from None
     if not outcome.get("ok"):
-        raise BootstrapError(
-            f"{what} failed on {report.host}: "
-            f"{str(outcome.get('error') or result.stderr).strip()[:400]}"
-        )
+        reason = str(outcome.get("error") or result.stderr).strip()[:400]
+        if result.returncode == 2:
+            raise ExistingIdentity(
+                f"the agent on {report.host} refused to enrol: {reason}",
+                directory=identity_dir,
+            )
+        raise BootstrapError(f"{what} failed on {report.host}: {reason}")
     return outcome
 
 
-def _record_agent_steps(report: InstallReport, outcome: dict[str, Any]) -> None:
+def _record_agent_steps(
+    report: InstallReport, outcome: dict[str, Any], *, warnings: bool = True
+) -> None:
     """The agent's own account of what it did, in the report's shape.
 
     Each step it took that left something behind becomes a note; each ``sudo``
-    it ran is in the privileged calls beside the ones this side made; each
-    warning is a concession, because it is something the operator gave up."""
+    it ran is in the privileged calls beside the ones this side made, with the
+    exit status it had; each warning is a concession, filed under the
+    capability the agent named, because it is something the operator gave up."""
     for step in outcome.get("steps") or []:
         action, target = str(step.get("action", "")), str(step.get("target", ""))
+        status = step.get("status")
+        failed = isinstance(status, int) and status != 0
         if action in ("write", "symlink", "extract", "enrol"):
             report.note(f"{action} {target}")
-        if action == "run" and " mv -T " in target and "/etc/sudoers.d/" in target:
+        if (
+            action == "run"
+            and not failed
+            and " mv -T " in target
+            and "/etc/sudoers.d/" in target
+        ):
             report.note(f"installed {target.rsplit(' ', 1)[-1]}")
         if action == "run" and target.startswith("sudo "):
             report.privileged_calls.append(
@@ -1743,15 +1797,16 @@ def _record_agent_steps(report: InstallReport, outcome: dict[str, Any]) -> None:
                     "why": "run by the agent's installer",
                     "command": target,
                     "via": "agent sudo",
-                    "returncode": 0,
+                    "returncode": status if isinstance(status, int) else 0,
                 }
             )
+    if not warnings:
+        return
     for warning in outcome.get("warnings") or []:
-        text = str(warning)
-        capability = "sudoers" if "sudo" in text else "install"
+        capability = str(warning.get("capability") or "install")
         report.concede(
             capability,
-            text,
+            str(warning.get("message") or ""),
             "the agent's installer carried on without it: see the concession",
         )
 
@@ -1823,23 +1878,34 @@ async def _tear_down(
 ) -> InstallReport:
     session = await open_node_session(server, access, connector=connector)
     report = InstallReport(host=access.host, username=access.username)
+    installer = ""
     try:
         caps = await probe_node(session, username=access.username)
         report.capabilities = caps.to_dict()
-        paths = await detect_installation(session, caps)
-        if paths is None:
-            report.note("no spark-pulse agent unit found on this node")
-            return report
+        if caps.uid == 0:
+            raise BootstrapError(
+                f"the login user on {access.host} is root; the agent is installed "
+                "and removed as the user it runs as, never as root — log in as "
+                "that user"
+            )
+        user_paths = paths_for("user", caps)
+        detected = await detect_installation(session, caps)
+        paths = detected or user_paths
+        if detected is None:
+            # Nothing to stop. A wipe is still owed when an identity is left.
+            held = await session.run(
+                f"test -e {shlex.quote(user_paths.identity_dir)}", timeout=20
+            )
+            if not (destroy_identity and held.ok):
+                report.note("no spark-pulse agent unit found on this node")
+                return report
         report.scope = paths.scope
         report.identity_dir = paths.identity_dir
         report.unit_path = paths.unit_path
         if paths.scope != "user":
-            raise BootstrapError(
-                f"{paths.unit_path} is a system unit, which an older control "
-                "plane installed and the agent's uninstaller does not remove: "
-                f"stop and remove it on the node (`sudo systemctl disable --now "
-                f"{paths.unit_name}`, delete the unit and {paths.install_root}), "
-                "then install again as the login user"
+            report.note(
+                f"{paths.unit_path} is a system unit an older control plane "
+                "installed; the agent's uninstaller removes it through sudo"
             )
 
         if bundle is None:
@@ -1853,47 +1919,81 @@ async def _tear_down(
             binary = agent_binary(target).read_bytes()
         else:
             binary = bundle_binary(bundle)
-        installer = await _stage_installer(session, paths, binary, report)
+        installer = await _stage_installer(session, user_paths, binary, report)
 
-        # The agent removes its own sudoers drop-ins through sudo: a node whose
-        # sudo asks for a password is asked once, and one that declines keeps
-        # them, which the agent says.
-        runner = PrivilegedRunner(session, caps)
-        sudo_command = "rm -f /etc/sudoers.d/spark-pulse-agent-nmcli"
-        if not runner.can(sudo_command) and sudo_password_prompt is not None:
-            runner.offer_password(
-                await sudo_password_prompt(
-                    f"sudo password for {access.username} "
-                    "(to remove the agent's sudoers drop-ins)"
-                )
-            )
-        sudo_stdin = runner.stdin_for_agent()
         argv = [installer, "uninstall", "--json"]
         if destroy_identity:
             argv.append("--remove-identity")
-        if sudo_stdin is not None:
-            argv.append("--sudo-password-stdin")
-        try:
-            result = await session.run(
-                shlex.join(argv), stdin=sudo_stdin, timeout=UNINSTALL_TIMEOUT
-            )
-        finally:
-            runner.drop()
-        outcome = _agent_report(result, report, "the agent's uninstaller")
+        first = await session.run(shlex.join(argv), timeout=UNINSTALL_TIMEOUT)
+        outcome = _agent_report(first, report, "the agent's uninstaller")
+
+        # Whatever needs root is the agent's to remove, through sudo. It says
+        # when sudo wanted a password and what it could not look at; a password
+        # is asked for only then, and never failing the rest: an empty one or a
+        # refused one leaves the drop-ins and says so.
+        final = outcome
+        if (
+            outcome.get("sudo_pending")
+            and outcome.get("dropins") != "absent"
+            and sudo_password_prompt is not None
+        ):
+            runner = PrivilegedRunner(session, caps)
+            try:
+                typed = await sudo_password_prompt(
+                    f"sudo password for {access.username} "
+                    "(to remove the agent's root-owned files)"
+                )
+                runner.offer_password(typed or None)
+                sudo_stdin = await _sudo_for_agent(runner, report)
+                if sudo_stdin is not None:
+                    second = await session.run(
+                        shlex.join(
+                            [*argv, "--privileged-only", "--sudo-password-stdin"]
+                        ),
+                        stdin=sudo_stdin,
+                        timeout=UNINSTALL_TIMEOUT,
+                    )
+                    final = {
+                        **_agent_report(second, report, "the agent's uninstaller"),
+                        "removed_identity": bool(
+                            outcome.get("removed_identity")
+                            or _safe_flag(second, "removed_identity")
+                        ),
+                    }
+            except BootstrapError as exc:
+                report.concede(
+                    "sudoers",
+                    f"the root-owned part of the removal did not finish: {exc}",
+                    "the sudoers drop-ins stay until they are removed by hand",
+                )
+            finally:
+                runner.drop()
+        _record_agent_steps(report, outcome, warnings=final is outcome)
+        if final is not outcome:
+            _record_agent_steps(report, final)
         node_id = str(outcome.get("node_id") or "")
         report.node_id = node_id
-        _record_agent_steps(report, outcome)
-        report.note(f"removed {paths.install_root} and {paths.unit_path}")
-        await session.run(f"rm -rf {shlex.quote(paths.staging)}", timeout=30)
+        if outcome.get("found"):
+            report.note(f"removed {paths.install_root} and {paths.unit_path}")
+        await session.run(f"rm -rf {shlex.quote(user_paths.staging)}", timeout=30)
+        installer = ""
 
+        # The ledger is touched, and the identity called gone, only when the
+        # agent says it removed one.
         if destroy_identity:
-            if node_id:
-                server.ledger.remove(node_id)
-            report.note(
-                f"wiped {paths.identity_dir}"
-                + (f" and forgot {node_id}" if node_id else "")
-                + "; this node must be enrolled again to rejoin"
-            )
+            if final.get("removed_identity"):
+                if node_id:
+                    server.ledger.remove(node_id)
+                report.note(
+                    f"wiped {paths.identity_dir}"
+                    + (f" and forgot {node_id}" if node_id else "")
+                    + "; this node must be enrolled again to rejoin"
+                )
+            else:
+                report.note(
+                    "no identity was removed: the agent found none to wipe"
+                    + (f" at {paths.identity_dir}" if paths.identity_dir else "")
+                )
         else:
             report.note(
                 f"kept {paths.identity_dir}; installing again rejoins as "
@@ -1901,7 +2001,17 @@ async def _tear_down(
             )
         return report
     finally:
+        if installer:
+            await _remove_staged(session, installer)
         await session.close()
+
+
+def _safe_flag(result: RunResult, key: str) -> bool:
+    """``key`` from the JSON the agent printed; false when there is none."""
+    try:
+        return bool(json.loads(result.stdout).get(key))
+    except (ValueError, AttributeError):
+        return False
 
 
 async def reenroll_node(

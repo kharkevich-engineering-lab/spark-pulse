@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 
 import pytest
@@ -984,8 +985,15 @@ async def test_the_probe_records_the_nodes_architecture(agent_fleet, tmp_path):
 
 def _installer_commands(node: SimulatedNode, verb: str) -> list[dict]:
     return [
-        c for c in node.commands if f"/spark-pulse-agent {verb} --json" in c["command"]
+        c
+        for c in node.commands
+        if re.search(rf"/spark-pulse-agent-[0-9a-f]+ {verb} --json", c["command"])
     ]
+
+
+def _staged_files(node: SimulatedNode) -> list[str]:
+    directory = node.path(f"/home/{USER}/.cache/spark-pulse/bootstrap", USER)
+    return sorted(p.name for p in directory.glob("*")) if directory.exists() else []
 
 
 class _Scripted(InProcessAgentRunner):
@@ -1020,12 +1028,7 @@ async def test_the_installer_is_started_with_no_secret_in_its_argv(
     assert "--token " not in argv
     assert SUDO_PASSWORD not in argv and PASSWORD not in argv
     assert started["stdin"] == f"{SUDO_PASSWORD}\n"
-    assert not node.exists(
-        f"/home/{USER}/.cache/spark-pulse/bootstrap/token", USER
-    ), "the token file is shredded"
-    assert not node.exists(
-        f"/home/{USER}/.cache/spark-pulse/bootstrap/spark-pulse-agent", USER
-    ), "and the uploaded installer is removed"
+    assert _staged_files(node) == [], "the token is shredded, the installer removed"
     assert SUDO_PASSWORD not in json.dumps(report.to_dict())
 
 
@@ -1071,6 +1074,33 @@ async def test_an_installer_that_prints_no_report_is_a_named_failure_and_the_tok
     assert not node.exists(f"/home/{USER}/.cache/spark-pulse/bootstrap/token", USER)
 
 
+async def test_a_failed_install_still_removes_the_uploaded_installer(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path, runner=_Scripted(RunResult(1, "", "boom")))
+    with pytest.raises(BootstrapError):
+        await do_install(agent_server, agent_fleet, node, agent_bundle)
+    assert _staged_files(node) == []
+
+
+async def test_an_identity_the_agent_refuses_to_replace_is_the_existing_identity_error(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    refused = RunResult(
+        2,
+        json.dumps({"ok": False, "error": "enrolled to another control plane"}),
+        "",
+    )
+    node = make_node(tmp_path, runner=_Scripted(refused))
+    with pytest.raises(ExistingIdentity, match="another control plane") as raised:
+        await do_install(agent_server, agent_fleet, node, agent_bundle)
+    assert (
+        raised.value.directory
+        == f"/home/{USER}/.local/share/spark-pulse/agent-identity"
+    )
+    assert _staged_files(node) == []
+
+
 async def test_a_report_that_says_not_ok_carries_the_agents_reason(
     agent_server, agent_fleet, agent_bundle, tmp_path
 ):
@@ -1112,13 +1142,58 @@ async def test_uninstall_has_the_agent_remove_the_drop_ins_and_the_staging(
     assert any("removed" in step for step in report.steps)
     for kind in ("nmcli", "memory", "tuning"):
         assert not node.exists(f"/etc/sudoers.d/spark-pulse-agent-{kind}")
-    assert not node.exists(f"/home/{USER}/.cache/spark-pulse/bootstrap", USER)
-    (started,) = _installer_commands(node, "uninstall")
-    assert "--remove-identity" not in started["command"]
-    assert PASSWORD not in started["command"]
+    assert _staged_files(node) == []
+    first, second = _installer_commands(node, "uninstall")
+    assert "--remove-identity" not in first["command"]
+    assert "--privileged-only" not in first["command"]
+    assert "--privileged-only" in second["command"]
+    assert "--sudo-password-stdin" in second["command"]
+    assert PASSWORD not in second["command"]
+    assert second["stdin"] == f"{PASSWORD}\n"
+    assert not any(c.capability == "sudoers" for c in report.concessions)
 
 
-async def test_uninstall_without_a_password_leaves_the_drop_ins_and_the_agent_says_so(
+async def test_a_node_that_needs_no_password_is_never_asked_for_one(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path, sudo=SudoPolicy(mode="nopasswd"))
+    await do_install(agent_server, agent_fleet, node, agent_bundle, offer_sudoers=True)
+
+    async def forbidden(_text: str) -> str:
+        raise AssertionError("asked for a password nothing needed")
+
+    await uninstall_agent_keep_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        sudo_password_prompt=forbidden,
+        bundle=agent_bundle,
+    )
+    assert not node.exists("/etc/sudoers.d/spark-pulse-agent-nmcli")
+    assert len(_installer_commands(node, "uninstall")) == 1
+
+
+@pytest.mark.parametrize("typed", ["", "not-the-password"])
+async def test_an_empty_or_wrong_password_leaves_the_drop_ins_and_never_aborts(
+    agent_server, agent_fleet, agent_bundle, tmp_path, typed
+):
+    node = make_node(tmp_path)
+    await do_install(agent_server, agent_fleet, node, agent_bundle, offer_sudoers=True)
+    report = await uninstall_agent_keep_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        sudo_password_prompt=password_prompt(typed),
+        bundle=agent_bundle,
+    )
+    assert node.exists("/etc/sudoers.d/spark-pulse-agent-nmcli")
+    assert any(c.capability == "sudoers" for c in report.concessions)
+    assert not node.exists(
+        f"/home/{USER}/.local/share/spark-pulse/agent", USER
+    ), "the unprivileged part still happened"
+
+
+async def test_uninstall_without_a_prompt_leaves_the_drop_ins_and_the_agent_says_so(
     agent_server, agent_fleet, agent_bundle, tmp_path
 ):
     node = make_node(tmp_path)
@@ -1136,7 +1211,7 @@ async def test_uninstall_without_a_password_leaves_the_drop_ins_and_the_agent_sa
     )
 
 
-async def test_a_system_unit_from_an_older_control_plane_is_named_not_half_removed(
+async def test_a_system_unit_from_an_older_control_plane_is_stopped_and_removed(
     agent_server, agent_fleet, agent_bundle, tmp_path
 ):
     node = make_node(tmp_path, sudo=SudoPolicy(mode="nopasswd"))
@@ -1149,10 +1224,89 @@ async def test_a_system_unit_from_an_older_control_plane_is_named_not_half_remov
     unit = node.path("/etc/systemd/system/spark-pulse-agent.service", "root")
     unit.parent.mkdir(parents=True, exist_ok=True)
     unit.write_text("[Unit]\n")
-    with pytest.raises(BootstrapError, match="system unit"):
+    root = node.path("/opt/spark-pulse/agent", "root")
+    root.mkdir(parents=True, exist_ok=True)
+
+    report = await remove_node_and_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        bundle=agent_bundle,
+    )
+    assert not unit.exists() and not root.exists()
+    assert report.scope == "system"
+    assert any(
+        "systemctl disable --now spark-pulse-agent.service" in c["command"]
+        for c in node.commands
+    )
+
+
+async def test_a_root_login_is_refused_with_the_reason_when_removing(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path, sudo=SudoPolicy(mode="nopasswd"))
+    await do_install(agent_server, agent_fleet, node, agent_bundle)
+    node.users[USER].uid = 0
+    with pytest.raises(BootstrapError, match="login user on .* is root"):
         await remove_node_and_identity(
             agent_server,
             NodeAccess(host=node.host, username=USER),
             connector=agent_fleet,
             bundle=agent_bundle,
         )
+
+
+async def test_a_half_removed_node_has_its_identity_wiped_and_the_ledger_told(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path)
+    report = await do_install(agent_server, agent_fleet, node, agent_bundle)
+    paths = bootstrap.paths_for(
+        "user", NodeCapabilities(user=USER, uid=1000, home=f"/home/{USER}")
+    )
+    # The unit and the release are gone; the identity is what is left.
+    node.path(paths.unit_path, USER).unlink()
+    shutil.rmtree(node.path(paths.install_root, USER))
+    assert node.exists(paths.identity_dir, USER)
+    assert agent_server.ledger.get(report.node_id) is not None
+
+    wiped = await remove_node_and_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        bundle=agent_bundle,
+    )
+    assert not node.exists(paths.identity_dir, USER)
+    assert agent_server.ledger.get(report.node_id) is None
+    assert any("wiped" in step for step in wiped.steps)
+
+
+async def test_nothing_left_means_nothing_wiped_and_the_ledger_is_not_touched(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    node = make_node(tmp_path)
+    report = await do_install(agent_server, agent_fleet, node, agent_bundle)
+    paths = bootstrap.paths_for(
+        "user", NodeCapabilities(user=USER, uid=1000, home=f"/home/{USER}")
+    )
+    node.path(paths.unit_path, USER).unlink()
+    shutil.rmtree(node.path(paths.install_root, USER))
+
+    # The agent finds the identity gone by the time it looks: it says it
+    # removed none, so nobody is forgotten and nothing is reported wiped.
+    real = bootstrap._agent_report
+
+    def nothing_removed(*args, **kwargs):
+        outcome = real(*args, **kwargs)
+        return {**outcome, "removed_identity": False}
+
+    monkeypatch.setattr(bootstrap, "_agent_report", nothing_removed)
+    wiped = await remove_node_and_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        bundle=agent_bundle,
+    )
+    assert agent_server.ledger.get(report.node_id) is not None
+    assert not any(step.startswith("wiped") for step in wiped.steps)
+    assert any("no identity was removed" in step for step in wiped.steps)

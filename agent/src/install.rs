@@ -282,6 +282,19 @@ pub trait Runner {
     fn run_with_input(&self, argv: &[String], _input: &str) -> Result<Outcome> {
         self.run(argv)
     }
+    /// Whether `path` exists, as far as this account can tell: a directory it
+    /// may not search (`/etc/sudoers.d` is root's) answers `Unknown`.
+    fn presence(&self, _path: &Path) -> Presence {
+        Presence::Unknown
+    }
+}
+
+/// What looking for one file could say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presence {
+    Present,
+    Absent,
+    Unknown,
 }
 
 pub struct SystemRunner;
@@ -304,6 +317,14 @@ impl Runner for SystemRunner {
     fn interactive(&self, argv: &[String]) -> Result<bool> {
         let (program, rest) = argv.split_first().context("an empty command")?;
         Ok(Command::new(program).args(rest).status()?.success())
+    }
+
+    fn presence(&self, path: &Path) -> Presence {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => Presence::Present,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Presence::Absent,
+            Err(_) => Presence::Unknown,
+        }
     }
 
     fn run_with_input(&self, argv: &[String], input: &str) -> Result<Outcome> {
@@ -357,9 +378,21 @@ pub struct Step {
     /// For a `write`: the SHA-256 of what is written.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// For a `run`: the command's exit status, once it has run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<i32>,
 }
 
-#[derive(Debug, Serialize)]
+/// Something that did not stop the run but cost something. `capability` names
+/// what was given up (`sudoers`, `linger`) so the control plane never has to
+/// read the sentence.
+#[derive(Debug, Clone, Serialize)]
+pub struct Warning {
+    pub capability: String,
+    pub message: String,
+}
+
+#[derive(Debug, Default, Serialize)]
 pub struct Report {
     pub ok: bool,
     pub dry_run: bool,
@@ -370,11 +403,38 @@ pub struct Report {
     pub steps: Vec<Step>,
     /// Things that did not stop the run but cost something: sudo not usable
     /// (the drop-ins skipped), lingering not enabled.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
     /// For `uninstall`: whether an installation was found at all.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub found: Option<bool>,
+    /// For `uninstall`: whether the identity directory was actually removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed_identity: Option<bool>,
+    /// For `uninstall`: `present`, `absent` or `unknown` (not readable by this
+    /// account) for the sudoers drop-ins.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dropins: Option<String>,
+    /// For `uninstall`: something needing root was left because sudo could not
+    /// be used; `--privileged-only` with the password finishes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sudo_pending: Option<bool>,
+    /// An existing identity this installer will not replace (exit status 2).
+    #[serde(skip)]
+    pub identity_refused: bool,
 }
+
+/// A held identity the installer refuses to replace: another control plane's,
+/// or one it could not ask about. Its own type so the exit status can say so.
+#[derive(Debug)]
+struct IdentityRefused(String);
+
+impl std::fmt::Display for IdentityRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for IdentityRefused {}
 
 /// Records every step and, unless this is a dry run, performs it.
 struct Doer<'a> {
@@ -382,15 +442,18 @@ struct Doer<'a> {
     json: bool,
     runner: &'a dyn Runner,
     steps: Vec<Step>,
-    warnings: Vec<String>,
+    warnings: Vec<Warning>,
     /// The sudo password read from stdin, when the node's sudo asks for one.
     sudo_password: Option<String>,
 }
 
 impl Doer<'_> {
-    fn warn(&mut self, message: &str) {
+    fn warn(&mut self, capability: &str, message: &str) {
         self.say(&format!("warning: {message}"));
-        self.warnings.push(message.to_string());
+        self.warnings.push(Warning {
+            capability: capability.into(),
+            message: message.to_string(),
+        });
     }
 
     fn say(&self, message: &str) {
@@ -408,6 +471,7 @@ impl Doer<'_> {
             mode: None,
             owner: None,
             sha256: None,
+            status: None,
         });
         self.steps.last_mut().expect("just pushed")
     }
@@ -483,12 +547,16 @@ impl Doer<'_> {
         if self.dry_run {
             return Ok(Outcome::default());
         }
-        match (&self.sudo_password, command.first().map(String::as_str)) {
+        let outcome = match (&self.sudo_password, command.first().map(String::as_str)) {
             (Some(password), Some("sudo")) => self
                 .runner
                 .run_with_input(&command, &format!("{password}\n")),
             _ => self.runner.run(&command),
+        };
+        if let (Ok(done), Some(step)) = (&outcome, self.steps.last_mut()) {
+            step.status = Some(done.code);
         }
+        outcome
     }
 
     fn run_ok(&mut self, command: Vec<String>, what: &str) -> Result<Outcome> {
@@ -1036,6 +1104,8 @@ pub async fn install(request: Install<'_>) -> Report {
     };
     let mut node_id = None;
     let outcome = install_steps(&request, &mut doer, &mut node_id).await;
+    let identity_refused =
+        matches!(&outcome, Err(error) if error.downcast_ref::<IdentityRefused>().is_some());
     Report {
         ok: outcome.is_ok(),
         dry_run: args.dry_run,
@@ -1043,7 +1113,8 @@ pub async fn install(request: Install<'_>) -> Report {
         error: outcome.err().map(|error| format!("{error:#}")),
         steps: doer.steps,
         warnings: doer.warnings,
-        found: None,
+        identity_refused,
+        ..Default::default()
     }
 }
 
@@ -1085,9 +1156,12 @@ async fn install_steps(
                     "--helper needs sudo ({why}); drop the flag or fix sudo (nothing was enrolled)"
                 );
             }
-            doer.warn(&format!(
-                "{why}; skipping the sudoers drop-ins (the doctor's repairs will not work until they are installed)"
-            ));
+            doer.warn(
+                "sudoers",
+                &format!(
+                    "{why}; skipping the sudoers drop-ins (the doctor's repairs will not work until they are installed)"
+                ),
+            );
             sudoers.clear();
         }
     }
@@ -1474,10 +1548,11 @@ async fn settle_identity(
         if let Some(existing) = identity::AgentIdentity::load(directory)? {
             let held_pin = &existing.meta.trust_bundle_pin;
             if !held_pin.is_empty() && held_pin != &args.pin {
-                bail!(
+                return Err(IdentityRefused(format!(
                     "this node is enrolled to another control plane; remove {} to join this one",
                     directory.display()
-                );
+                ))
+                .into());
             }
             let (standing, reason) = ctl.standing(control, directory).await?;
             match standing.as_str() {
@@ -1501,10 +1576,13 @@ async fn settle_identity(
                     ));
                     backup = Some(moved);
                 }
-                other => bail!(
-                    "could not ask the control plane whether this node's identity is still good ({other} {}); run the same command again once it is reachable",
-                    reason.replace('\n', " ")
-                ),
+                other => {
+                    return Err(IdentityRefused(format!(
+                        "could not ask the control plane whether this node's identity is still good ({other} {}); run the same command again once it is reachable",
+                        reason.replace('\n', " ")
+                    ))
+                    .into())
+                }
             }
         }
     }
@@ -1564,7 +1642,10 @@ fn start_unit(doer: &mut Doer<'_>, account: &Account) -> Result<()> {
     }
     let linger = doer.run(argv(&["loginctl", "enable-linger", &account.user]));
     if !doer.dry_run && !matches!(&linger, Ok(outcome) if outcome.ok()) {
-        doer.warn("could not enable lingering; the agent will stop when you log out");
+        doer.warn(
+            "linger",
+            "could not enable lingering; the agent will stop when you log out",
+        );
     }
     if !doer.dry_run {
         // Lingering starts the user's systemd instance; give its bus a moment.
@@ -1934,9 +2015,7 @@ pub async fn run_install(args: InstallArgs) -> i32 {
                 dry_run: args.dry_run,
                 node_id: None,
                 error: Some(format!("{error:#}")),
-                steps: Vec::new(),
-                warnings: Vec::new(),
-                found: None,
+                ..Default::default()
             };
             println!(
                 "{}",
@@ -1991,6 +2070,8 @@ pub async fn run_install(args: InstallArgs) -> i32 {
     }
     if report.ok {
         0
+    } else if report.identity_refused {
+        2
     } else {
         1
     }
@@ -2010,6 +2091,12 @@ pub struct UninstallArgs {
     #[arg(long)]
     pub sudo_password_stdin: bool,
 
+    /// Only what needs root: the sudoers drop-ins and a system unit an older
+    /// control plane installed. The second pass after a first one found sudo
+    /// wanted a password.
+    #[arg(long)]
+    pub privileged_only: bool,
+
     /// Report what would be removed and remove none of it.
     #[arg(long)]
     pub dry_run: bool,
@@ -2018,6 +2105,21 @@ pub struct UninstallArgs {
     #[arg(long)]
     pub json: bool,
 }
+
+/// What an uninstall found and did, beside the steps.
+#[derive(Default)]
+struct Findings {
+    node_id: Option<String>,
+    found: bool,
+    removed_identity: bool,
+    dropins: String,
+    sudo_pending: bool,
+}
+
+/// The system-scope layout an older control plane wrote (a root unit).
+const SYSTEM_UNIT: &str = "/etc/systemd/system/spark-pulse-agent.service";
+const SYSTEM_ROOT: &str = "/opt/spark-pulse/agent";
+const SYSTEM_IDENTITY: &str = "/var/lib/spark-pulse/agent";
 
 impl Doer<'_> {
     /// Remove a file or a directory tree. Absent is not an error.
@@ -2055,17 +2157,20 @@ pub fn uninstall(
         warnings: Vec::new(),
         sudo_password,
     };
-    let mut node_id = None;
-    let mut found = false;
-    let outcome = uninstall_steps(args, account, &mut doer, &mut node_id, &mut found);
+    let mut findings = Findings::default();
+    let outcome = uninstall_steps(args, account, &mut doer, &mut findings);
     Report {
         ok: outcome.is_ok(),
         dry_run: args.dry_run,
-        node_id,
+        node_id: findings.node_id,
         error: outcome.err().map(|error| format!("{error:#}")),
         steps: doer.steps,
         warnings: doer.warnings,
-        found: Some(found),
+        found: Some(findings.found),
+        removed_identity: Some(findings.removed_identity),
+        dropins: (!findings.dropins.is_empty()).then_some(findings.dropins),
+        sudo_pending: Some(findings.sudo_pending),
+        ..Default::default()
     }
 }
 
@@ -2073,8 +2178,7 @@ fn uninstall_steps(
     args: &UninstallArgs,
     account: &Account,
     doer: &mut Doer<'_>,
-    node_id: &mut Option<String>,
-    found: &mut bool,
+    findings: &mut Findings,
 ) -> Result<()> {
     if account.uid == 0 {
         bail!("run this as the user the agent runs as, not as root (sudo -u <user> ...)");
@@ -2084,81 +2188,138 @@ fn uninstall_steps(
     let unit_path = PathBuf::from(layout.unit_path());
     let root = PathBuf::from(layout.install_root());
     let identity_dir = PathBuf::from(layout.identity_dir());
-    *found = unit_path.exists() || root.exists();
+    let system = doer.runner.presence(Path::new(SYSTEM_UNIT)) == Presence::Present
+        || doer.runner.presence(Path::new(SYSTEM_ROOT)) == Presence::Present;
+    let user_install = unit_path.exists() || root.exists();
+    findings.found = user_install || system;
     if let Ok(Some(held)) = identity::AgentIdentity::load(&identity_dir) {
-        *node_id = Some(held.meta.node_id.clone());
+        findings.node_id = Some(held.meta.node_id.clone());
     }
-    if !*found {
-        doer.say("no spark-pulse agent unit found on this node");
+    let identity_held = identity_dir.exists();
+
+    if !args.privileged_only {
+        if !findings.found && !(args.remove_identity && identity_held) {
+            doer.say("no spark-pulse agent unit found on this node");
+            return Ok(());
+        }
+        if user_install {
+            let runtime = std::env::var("XDG_RUNTIME_DIR")
+                .ok()
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| format!("/run/user/{}", account.uid));
+            if !doer.dry_run {
+                std::env::set_var("XDG_RUNTIME_DIR", &runtime);
+            }
+            // A unit that is not loaded fails `disable`: that is the state wanted.
+            let _ = doer.run(argv(&[
+                "systemctl",
+                "--user",
+                "disable",
+                "--now",
+                render::UNIT_NAME,
+            ]));
+            doer.remove(&unit_path)?;
+            let _ = doer.run(argv(&["systemctl", "--user", "daemon-reload"]));
+            doer.remove(&root)?;
+            doer.say(&format!(
+                "removed {} and {}",
+                root.display(),
+                unit_path.display()
+            ));
+        }
+        if args.remove_identity && identity_held {
+            doer.remove(&identity_dir)?;
+            findings.removed_identity = !doer.dry_run;
+            doer.say(&format!(
+                "wiped {}; this node must be enrolled again to rejoin",
+                identity_dir.display()
+            ));
+        } else if identity_held {
+            doer.say(&format!(
+                "kept {}; installing again rejoins as the same node",
+                identity_dir.display()
+            ));
+        }
+    }
+    if !(findings.found || args.privileged_only) {
         return Ok(());
     }
 
-    let runtime = std::env::var("XDG_RUNTIME_DIR")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| format!("/run/user/{}", account.uid));
-    if !doer.dry_run {
-        std::env::set_var("XDG_RUNTIME_DIR", &runtime);
-    }
-    // A unit that is not loaded fails `disable`: that is the state wanted.
-    let _ = doer.run(argv(&[
-        "systemctl",
-        "--user",
-        "disable",
-        "--now",
-        render::UNIT_NAME,
-    ]));
-    doer.remove(&unit_path)?;
-    let _ = doer.run(argv(&["systemctl", "--user", "daemon-reload"]));
-    doer.remove(&root)?;
-    doer.say(&format!(
-        "removed {} and {}",
-        root.display(),
-        unit_path.display()
-    ));
-
-    if args.remove_identity {
-        doer.remove(&identity_dir)?;
-        doer.say(&format!(
-            "wiped {}; this node must be enrolled again to rejoin",
-            identity_dir.display()
-        ));
-    } else {
-        doer.say(&format!(
-            "kept {}; installing again rejoins as the same node",
-            identity_dir.display()
-        ));
-    }
-
-    // The drop-ins live where only root can look, so they are removed through
-    // sudo, and left (said so) when sudo cannot be used.
+    // What needs root lives where only root can look: the sudoers drop-ins and,
+    // from an older control plane, a system unit. Only asked about when there is
+    // something to remove (or no way to tell), through sudo, and left (said so,
+    // `sudo_pending`) when sudo cannot be used.
     let files: Vec<String> = render::DROPINS
         .iter()
         .map(|(_, file)| format!("{SUDOERS_DIR}/{file}"))
         .collect();
-    if doer.dry_run {
+    let states: Vec<Presence> = files
+        .iter()
+        .map(|file| doer.runner.presence(Path::new(file)))
+        .collect();
+    findings.dropins = if states.contains(&Presence::Present) {
+        "present"
+    } else if states.contains(&Presence::Unknown) {
+        "unknown"
+    } else {
+        "absent"
+    }
+    .to_string();
+    if findings.dropins == "absent" && !system {
+        return Ok(());
+    }
+
+    if !doer.dry_run {
+        if let Err(why) = check_sudo(doer.runner, doer.sudo_password.as_deref()) {
+            findings.sudo_pending = true;
+            doer.warn(
+                "sudoers",
+                &format!(
+                    "{why}; the sudoers drop-ins under {SUDOERS_DIR}{} were left in place",
+                    if system { " and the system unit" } else { "" }
+                ),
+            );
+            return Ok(());
+        }
+    }
+    if findings.dropins != "absent" {
         let mut command = doer.privileged(&["rm", "-f"]);
         command.extend(files);
-        doer.run(command)?;
-    } else {
-        match check_sudo(doer.runner, doer.sudo_password.as_deref()) {
-            Ok(()) => {
-                let mut command = doer.privileged(&["rm", "-f"]);
-                command.extend(files);
-                match doer.run(command) {
-                    Ok(done) if done.ok() => doer.say("removed the sudoers drop-ins"),
-                    Ok(done) => doer.warn(&format!(
-                        "could not remove the sudoers drop-ins: {}",
-                        done.stderr.trim()
-                    )),
-                    Err(error) => {
-                        doer.warn(&format!("could not remove the sudoers drop-ins: {error:#}"))
-                    }
-                }
-            }
-            Err(why) => doer.warn(&format!(
-                "{why}; the sudoers drop-ins under {SUDOERS_DIR} were left in place"
-            )),
+        match doer.run(command) {
+            Ok(done) if done.ok() || doer.dry_run => doer.say("removed the sudoers drop-ins"),
+            Ok(done) => doer.warn(
+                "sudoers",
+                &format!(
+                    "could not remove the sudoers drop-ins: {}",
+                    done.stderr.trim()
+                ),
+            ),
+            Err(error) => doer.warn(
+                "sudoers",
+                &format!("could not remove the sudoers drop-ins: {error:#}"),
+            ),
+        }
+    }
+    if system {
+        // One-time migration: the unit an older control plane installed as root.
+        let _ = doer.run(doer.privileged(&["systemctl", "disable", "--now", render::UNIT_NAME]));
+        for path in [SYSTEM_UNIT, SYSTEM_ROOT] {
+            doer.run_ok(
+                doer.privileged(&["rm", "-rf", path]),
+                &format!("could not remove {path}"),
+            )?;
+        }
+        let _ = doer.run(doer.privileged(&["systemctl", "daemon-reload"]));
+        doer.say(&format!("removed the system unit {SYSTEM_UNIT}"));
+        if args.remove_identity
+            && doer.runner.presence(Path::new(SYSTEM_IDENTITY)) != Presence::Absent
+        {
+            doer.run_ok(
+                doer.privileged(&["rm", "-rf", SYSTEM_IDENTITY]),
+                &format!("could not remove {SYSTEM_IDENTITY}"),
+            )?;
+            findings.removed_identity = !doer.dry_run;
+            doer.say(&format!("wiped {SYSTEM_IDENTITY}"));
         }
     }
     Ok(())
@@ -2870,12 +3031,13 @@ mod tests {
         let identity_dir = dir.path().join("id");
         held_identity(&identity_dir, "old-node", "OTHER");
         let (result, _) = settle(&Says::new("accepted", true), &identity_dir, "PIN").await;
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("another control plane"));
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("another control plane"));
+        assert!(error.downcast_ref::<IdentityRefused>().is_some());
         let (result, _) = settle(&Says::new("unreachable", true), &identity_dir, "OTHER").await;
-        assert!(result.unwrap_err().to_string().contains("could not ask"));
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("could not ask"));
+        assert!(error.downcast_ref::<IdentityRefused>().is_some());
         assert!(
             identity_dir.join("identity.json").is_file(),
             "left as it was"
@@ -3305,7 +3467,7 @@ mod tests {
         assert!(report
             .warnings
             .iter()
-            .any(|w| w.contains("skipping the sudoers drop-ins")));
+            .any(|w| w.message.contains("skipping the sudoers drop-ins")));
         assert!(!fake.calls().iter().any(|c| c.contains("sudoers.d")));
     }
 
@@ -3321,6 +3483,7 @@ mod tests {
         let u = UninstallArgs {
             remove_identity: false,
             sudo_password_stdin: false,
+            privileged_only: false,
             dry_run: false,
             json: true,
         };
@@ -3358,6 +3521,7 @@ mod tests {
         let u = UninstallArgs {
             remove_identity: true,
             sudo_password_stdin: false,
+            privileged_only: false,
             dry_run: false,
             json: true,
         };
@@ -3376,13 +3540,165 @@ mod tests {
         let u = UninstallArgs {
             remove_identity: false,
             sudo_password_stdin: false,
+            privileged_only: false,
             dry_run: false,
             json: true,
         };
         let fake = Fake::new(&["sudo -n true"]);
         let report = uninstall(&u, &account(home.path()), &fake, None);
         assert!(report.ok, "{:?}", report.error);
-        assert!(report.warnings.iter().any(|w| w.contains("left in place")));
+        assert!(report
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("left in place")));
         assert!(!fake.calls().iter().any(|c| c.contains("rm -f")));
+    }
+
+    fn quiet_uninstall(remove_identity: bool, privileged_only: bool) -> UninstallArgs {
+        UninstallArgs {
+            remove_identity,
+            sudo_password_stdin: false,
+            privileged_only,
+            dry_run: false,
+            json: true,
+        }
+    }
+
+    #[test]
+    fn a_half_removed_node_still_has_its_identity_wiped_and_says_it_did() {
+        let home = tempfile::tempdir().unwrap();
+        let layout = UserLayout::new(&home.path().display().to_string());
+        held_identity(Path::new(&layout.identity_dir()), "node-9", "cGlu");
+        let fake = Fake::new(&[]);
+        let report = uninstall(
+            &quiet_uninstall(true, false),
+            &account(home.path()),
+            &fake,
+            None,
+        );
+        assert!(report.ok, "{:?}", report.error);
+        assert_eq!(report.found, Some(false));
+        assert_eq!(report.removed_identity, Some(true));
+        assert!(!Path::new(&layout.identity_dir()).exists());
+        assert!(
+            fake.calls().is_empty(),
+            "no unit, no drop-ins: nothing to ask sudo"
+        );
+    }
+
+    #[test]
+    fn nothing_found_and_nothing_wiped_reports_no_identity_removed() {
+        let home = tempfile::tempdir().unwrap();
+        let report = uninstall(
+            &quiet_uninstall(true, false),
+            &account(home.path()),
+            &Fake::new(&[]),
+            None,
+        );
+        assert_eq!(report.removed_identity, Some(false));
+    }
+
+    #[test]
+    fn a_kept_identity_is_reported_as_not_removed() {
+        let home = tempfile::tempdir().unwrap();
+        let layout = UserLayout::new(&home.path().display().to_string());
+        std::fs::create_dir_all(layout.install_root()).unwrap();
+        held_identity(Path::new(&layout.identity_dir()), "node-9", "cGlu");
+        let report = uninstall(
+            &quiet_uninstall(false, false),
+            &account(home.path()),
+            &Fake::new(&[]),
+            None,
+        );
+        assert_eq!(report.removed_identity, Some(false));
+        assert!(Path::new(&layout.identity_dir()).exists());
+    }
+
+    #[test]
+    fn a_sudo_that_wants_a_password_is_pending_and_a_second_pass_finishes_it() {
+        let home = tempfile::tempdir().unwrap();
+        let layout = UserLayout::new(&home.path().display().to_string());
+        std::fs::create_dir_all(layout.install_root()).unwrap();
+        let first = Fake::new(&["sudo -n true"]);
+        let report = uninstall(
+            &quiet_uninstall(false, false),
+            &account(home.path()),
+            &first,
+            None,
+        );
+        assert!(report.ok);
+        assert_eq!(report.sudo_pending, Some(true));
+        assert_eq!(report.dropins.as_deref(), Some("unknown"));
+        assert!(report.warnings.iter().any(|w| w.capability == "sudoers"));
+        // The tree is gone; the second pass is the privileged part alone.
+        let second = Fake::new(&[]);
+        let report = uninstall(
+            &quiet_uninstall(false, true),
+            &account(home.path()),
+            &second,
+            Some("pw".into()),
+        );
+        assert!(report.ok, "{:?}", report.error);
+        assert_eq!(report.sudo_pending, Some(false));
+        let calls = second.calls();
+        assert!(!calls.iter().any(|c| c.contains("systemctl --user")));
+        assert!(calls.iter().any(|c| c.contains("sudo -S -p  rm -f")));
+    }
+
+    #[test]
+    fn a_system_unit_from_an_older_control_plane_is_removed_through_sudo() {
+        struct System(Fake);
+        impl Runner for System {
+            fn run(&self, argv: &[String]) -> Result<Outcome> {
+                self.0.run(argv)
+            }
+            fn interactive(&self, argv: &[String]) -> Result<bool> {
+                self.0.interactive(argv)
+            }
+            fn presence(&self, path: &Path) -> Presence {
+                if path == Path::new(SYSTEM_UNIT) || path == Path::new(SYSTEM_ROOT) {
+                    Presence::Present
+                } else {
+                    Presence::Absent
+                }
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let runner = System(Fake::new(&[]));
+        let report = uninstall(
+            &quiet_uninstall(false, false),
+            &account(home.path()),
+            &runner,
+            None,
+        );
+        assert!(report.ok, "{:?}", report.error);
+        assert_eq!(report.found, Some(true));
+        let calls = runner.0.calls();
+        for expected in [
+            "sudo -n systemctl disable --now spark-pulse-agent.service",
+            "sudo -n rm -rf /etc/systemd/system/spark-pulse-agent.service",
+            "sudo -n rm -rf /opt/spark-pulse/agent",
+        ] {
+            assert!(calls.iter().any(|c| c == expected), "{expected}: {calls:?}");
+        }
+        // Drop-ins are known absent, so nothing else is removed.
+        assert!(!calls.iter().any(|c| c.contains("rm -f")));
+    }
+
+    #[test]
+    fn a_run_step_carries_its_exit_status() {
+        let home = tempfile::tempdir().unwrap();
+        let layout = UserLayout::new(&home.path().display().to_string());
+        std::fs::create_dir_all(layout.install_root()).unwrap();
+        let report = uninstall(
+            &quiet_uninstall(false, false),
+            &account(home.path()),
+            &Fake::new(&[]),
+            None,
+        );
+        assert!(report
+            .steps
+            .iter()
+            .any(|s| s.action == "run" && s.status == Some(0)));
     }
 }
