@@ -1554,7 +1554,14 @@ def _transfer(target: NodeTarget, ctx: _Context) -> str:
 
 #: Hosts that are Docker Hub: an image with no host (`vllm/vllm-openai`) is
 #: pulled from there, and the daemon talks to `registry-1.docker.io`.
-_DOCKER_HUB_ALIASES = ("", "docker.io", "index.docker.io", "registry-1.docker.io")
+_DOCKER_HUB_ALIASES = (
+    "",
+    "docker.io",
+    "index.docker.io",
+    "registry-1.docker.io",
+    "registry.hub.docker.com",
+    "hub.docker.com",
+)
 
 
 def _canonical_registry(host: str) -> str:
@@ -1588,8 +1595,10 @@ def _upstream_unreachable(target: NodeTarget, ref: str) -> str:
     for entry in payload.get("registries") or []:
         host = str(entry.get("host") or "")
         bare = host.split("//", 1)[-1].rstrip("/").lower()
+        if not bare:
+            continue  # an entry with no host is not Docker Hub
         if entry.get("state") == "unreachable" and _canonical_registry(bare) == wanted:
-            return host
+            return _canonical_registry(bare)
     return ""
 
 

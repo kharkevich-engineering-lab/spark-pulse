@@ -772,6 +772,10 @@ def check_ready() -> None:
     except ConfigImportError:
         raise
     except Exception as exc:
+        from spark_pulse.config import HaConfigError
+
+        if isinstance(exc, HaConfigError):
+            raise
         raise ConfigImportError(
             f"cannot start in HA mode: the shared settings could not be read ({exc})"
         ) from exc

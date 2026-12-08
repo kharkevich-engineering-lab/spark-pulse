@@ -1557,18 +1557,21 @@ def _rows_rename_pending() -> bool:
     """Whether the shared rows hold a recipe stem that is not a slug (HA)."""
     try:
         paths = library_store.row_paths(library_store.OCI_RECIPES)
-    except Exception as exc:  # noqa: BLE001 - unknown means take the lock
-        logger.debug("could not read the shared recipe rows: %s", exc)
-        return True
+    except Exception as exc:  # noqa: BLE001 - a database that is down has no work
+        logger.warning("could not read the shared recipe rows: %s", exc)
+        return False
+    stems: set[str] = set()
     for name in paths:
         if "/" in name or name.startswith("."):
             continue
         stem, dot, suffix = name.rpartition(".")
         if dot and suffix.lower() in {"yaml", "yml"}:
-            slug = recipe_slug(stem)
-            if slug and slug != stem:
-                return True
-    return False
+            stems.add(stem)
+    # The sweep's own collision rule: a stem whose slug is taken is left alone.
+    return any(
+        (slug := recipe_slug(stem)) and slug != stem and slug not in stems
+        for stem in stems
+    )
 
 
 def normalize_installed_recipe_names(*, sync: bool = True) -> list[tuple[str, str]]:

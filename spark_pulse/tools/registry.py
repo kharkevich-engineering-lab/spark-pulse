@@ -1045,6 +1045,9 @@ def start(
             raise RegistryError(
                 f"could not start the registry container: {result.message}"
             )
+        # On a node the agent has no start verb, so the failure above is
+        # ignored: the status is read again and anything not serving is
+        # recreated below, never assumed started.
         record = _inspect_container(settings, runner)
         if _serving(record, settings):
             return status(settings, runner)

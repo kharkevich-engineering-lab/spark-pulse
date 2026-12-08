@@ -194,3 +194,108 @@ def test_a_node_record_is_read_once_in_a_burst(monkeypatch):
         assert registry._host_node("n") is record
     assert reads == ["n"]
     registry._forget_host_nodes()
+
+
+def test_start_on_a_node_with_a_stopped_container_recreates_and_serves(monkeypatch):
+    from tests.test_registry_placement import FakeService, _host
+
+    nodes = {
+        "node-b": SimpleNamespace(
+            id="node-b", address="10.0.0.2", is_control_plane=False
+        )
+    }
+    monkeypatch.setattr(registry, "_host_node", lambda host: nodes.get(host))
+    _host("node-b")
+    settings = registry.load_settings()
+    service = FakeService()
+    service.containers[settings.container_name] = "exited"
+    runner = registry.AgentRunner(settings, service)
+
+    state = registry.start(settings, runner)
+
+    assert settings.container_name in service.removed
+    assert len(service.runs) == 1 and state["running"] is True
+
+
+def test_a_denied_node_stops_being_the_registry_host_at_once(monkeypatch):
+    registry._forget_host_nodes()
+    record = SimpleNamespace(id="n", address="10.0.0.2", state="admitted")
+    admitted = {"yes": True}
+    monkeypatch.setattr(tools.node_registry, "get_node", lambda host: record)
+    monkeypatch.setattr(
+        tools.node_registry, "admitted_of", lambda rows: rows if admitted["yes"] else []
+    )
+    assert registry._host_node("n") is record
+    admitted["yes"] = False
+    registry._forget_host_nodes()  # what leaving a registry write does
+    assert registry._host_node("n") is None
+
+
+def test_leaving_a_node_registry_write_forgets_the_host_node():
+    node_registry = importlib.import_module("spark_pulse.tools.node_registry")
+
+    registry._host_nodes["n"] = (10**9, object())
+    with node_registry._transaction():
+        pass
+    assert registry._host_nodes == {}
+
+
+def test_a_hub_alias_entry_with_no_host_is_skipped_and_the_canonical_name_returned(
+    monkeypatch,
+):
+    monkeypatch.setattr(preflight, "_no_registry", lambda: True)
+    reach = {
+        "registries": [
+            {"host": "", "state": "unreachable"},
+            {"host": "https://registry.hub.docker.com/", "state": "unreachable"},
+        ]
+    }
+    monkeypatch.setattr(tools.outbound, "reach_payload", lambda *a, **k: reach)
+    monkeypatch.setattr(tools.node_facts, "facts_for", lambda node_id: None)
+    monkeypatch.setattr(tools.node_facts, "facts_age", lambda node_id: 0.0)
+    target = SimpleNamespace(id="node-b")
+    assert preflight._upstream_unreachable(target, "vllm/vllm-openai") == "docker.io"
+    # an entry with no host alone never matches a bare (Docker Hub) image
+    reach["registries"] = [{"host": "", "state": "unreachable"}]
+    assert preflight._upstream_unreachable(target, "vllm/vllm-openai") == ""
+
+
+def test_a_key_loosened_after_being_safe_warns_again(cluster_key, caplog):
+    cluster_key.chmod(0o644)
+    with caplog.at_level(logging.WARNING):
+        cluster.cluster_key()
+        cluster_key.chmod(0o600)
+        cluster.cluster_key()
+        cluster_key.chmod(0o644)
+        cluster.cluster_key()
+    assert sum("readable by" in r.message for r in caplog.records) == 2
+
+
+def test_check_ready_lets_an_ha_config_error_through(monkeypatch):
+    from spark_pulse.config import HaConfigError
+
+    def refuse():
+        raise HaConfigError("no")
+
+    monkeypatch.setattr(cluster, "ha_mode", lambda: True)
+    monkeypatch.setattr(config_store, "warm", refuse)
+    with pytest.raises(HaConfigError):
+        config_store.check_ready()
+
+
+def test_the_rows_sweep_follows_the_collision_rule_and_a_db_error_is_no_work(
+    monkeypatch,
+):
+    from spark_pulse import library_store
+    from spark_pulse.tools import oci_registry as oci
+
+    monkeypatch.setattr(
+        library_store, "row_paths", lambda kind: {"Old Stem.yaml", "old-stem.yaml"}
+    )
+    assert oci._rows_rename_pending() is False
+
+    def down(kind):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(library_store, "row_paths", down)
+    assert oci._rows_rename_pending() is False

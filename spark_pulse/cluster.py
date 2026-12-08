@@ -198,11 +198,14 @@ def _read_key(path: Path) -> bytes:
     cached = _cache.get(name)
     if cached is not None and cached[0] == raw and cached[1] == mode:
         return cached[2]
-    if mode & 0o077 and _warned.get(name) != (raw, mode):
-        _warned[name] = (raw, mode)
-        warning = key_permission_warning(path)
-        if warning:
-            logger.warning(warning)
+    if mode & 0o077:
+        if _warned.get(name) != (raw, mode):
+            _warned[name] = (raw, mode)
+            warning = key_permission_warning(path)
+            if warning:
+                logger.warning(warning)
+    else:
+        _warned.pop(name, None)  # a later loosening warns again
     try:
         key = base64.b64decode(raw.decode().strip(), validate=True)
     except (binascii.Error, ValueError) as exc:

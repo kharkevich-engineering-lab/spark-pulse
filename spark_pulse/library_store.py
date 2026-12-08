@@ -590,19 +590,32 @@ def syncing(*kinds: str):
             # A kind whose files the body left as it found them (the pull made
             # them equal the rows) has nothing to push.
             if done:
+                changed: list[str] = []
+                pushed: list[str] = []
                 try:
                     changed = [k for k, was in before.items() if _scan(k) != was]
-                    if changed:
-                        push(*changed)
-                except Exception:
+                    for kind in changed:
+                        push(kind)
+                        pushed.append(kind)
+                except Exception as exc:
                     logger.exception(
                         "could not push %s to the cluster store", sorted(mine)
                     )
                     # The caller is told the change was not shared, so this
-                    # replica's files must not stay ahead of the rows: put them
-                    # back as they were (the next pull heals a kind that did
-                    # push before the failure).
-                    _restore(before)
+                    # replica's files must not stay ahead of the rows: put the
+                    # kinds that did not push back as they were. A kind that
+                    # already pushed stays (its rows have the change), and the
+                    # error says the change is partial.
+                    try:
+                        _restore({k: before[k] for k in changed if k not in pushed})
+                    except Exception:
+                        logger.exception("could not restore after a failed push")
+                    if pushed:
+                        raise RuntimeError(
+                            f"the change is partial: {sorted(pushed)} reached the "
+                            f"cluster store, {sorted(set(changed) - set(pushed))} "
+                            f"did not ({exc})"
+                        ) from exc
                     raise
 
 
