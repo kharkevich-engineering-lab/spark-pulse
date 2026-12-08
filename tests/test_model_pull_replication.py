@@ -15,6 +15,7 @@ import hashlib
 import importlib
 import json
 import shutil
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -405,3 +406,117 @@ def test_parallel_nodes_share_one_ssh_client(world):
     )
     models_tool.replicate_to_nodes(SAMPLE_MODEL, ["n1", "n2"], services=world.resolve)
     assert len(built) == 1
+
+
+def _flaky_download(world, node, error_type, failures=1):
+    """Make a node's pull fail ``failures`` times with ``error_type``, then work."""
+    real = world.agents[node].download_snapshot
+    calls = []
+
+    def download(*args, **kwargs):
+        calls.append(1)
+        if len(calls) <= failures:
+            raise NodeOperationError(node, error_type, "refused")
+        return real(*args, **kwargs)
+
+    world.agents[node].download_snapshot = download
+    return calls
+
+
+def test_a_listener_ttl_refusal_is_carried_on_by_a_second_serve(world):
+    calls = _flaky_download(world, "n1", "TicketExpired")
+    entry = _replicate(world, ["n1"], via="pull")["results"][0]
+    assert entry["ok"] is True
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("kind", ["RuntimeError", "TransferInterrupted"])
+def test_any_other_failure_is_not_retried_before_a_serve_ran_out(world, kind):
+    calls = _flaky_download(world, "n1", kind, failures=5)
+    entry = _replicate(world, ["n1"], via="pull")["results"][0]
+    assert entry["ok"] is False
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "kind", ["DiskFull", "PermissionError", "ReadOnlyFilesystem", "StagedCheckFailed"]
+)
+def test_a_disk_failure_is_final(world, kind):
+    calls = _flaky_download(world, "n1", kind, failures=5)
+    entry = _replicate(world, ["n1"], via="pull")["results"][0]
+    assert entry["ok"] is False
+    assert len(calls) == 1
+
+
+def test_a_fallback_announces_the_replication_once(world):
+    shutil.which("rsync") or pytest.skip("rsync is not installed")
+    started = []
+    world.monkeypatch.setattr(
+        models_tool,
+        "publish_event",
+        lambda kind, *a, **k: (
+            started.append(kind)
+            if kind == models_tool.EVENT_REPLICATION_STARTED
+            else None
+        ),
+    )
+
+    def broken(*args, **kwargs):
+        raise NodeOperationError("n1", "RuntimeError", "no address accepted")
+
+    world.agents["n1"].download_snapshot = broken
+    ssh = LoopbackSSHClient({"n1": world.roots["n1"]}, world.hub)
+    _replicate(world, ["n1"], client=ssh)
+    assert len(started) == 1
+
+
+@pytest.mark.parametrize("kind", ["OSError", "SwapFailed"])
+def test_a_transient_failure_is_not_final_and_is_not_re_served(world, kind):
+    assert kind not in models_tool._FINAL_PULL_ERRORS
+    calls = _flaky_download(world, "n1", kind, failures=5)
+    entry = _replicate(world, ["n1"], via="pull")["results"][0]
+    assert entry["ok"] is False
+    assert len(calls) == 1
+
+
+def test_a_cut_after_a_whole_serve_is_resumed(world):
+    class Clock:
+        """Each reading of the clock is a whole serve lifetime later."""
+
+        def __init__(self):
+            self.now = 0.0
+
+        def monotonic(self):
+            self.now += models_tool.PULL_TTL_SECONDS
+            return self.now
+
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+    world.monkeypatch.setattr(models_tool, "time", Clock())
+    calls = _flaky_download(world, "n1", "TransferInterrupted")
+    entry = _replicate(world, ["n1"], via="pull")["results"][0]
+    assert entry["ok"] is True
+    assert len(calls) == 2
+
+
+def test_a_fallback_says_which_wire_the_copy_is_on(world):
+    shutil.which("rsync") or pytest.skip("rsync is not installed")
+    updates = []
+    world.monkeypatch.setattr(
+        models_tool,
+        "publish_event",
+        lambda kind, model, payload=None, **k: (
+            updates.append(payload)
+            if kind == models_tool.EVENT_REPLICATION_PROGRESS
+            else None
+        ),
+    )
+
+    def broken(*args, **kwargs):
+        raise NodeOperationError("n1", "RuntimeError", "no address accepted")
+
+    world.agents["n1"].download_snapshot = broken
+    ssh = LoopbackSSHClient({"n1": world.roots["n1"]}, world.hub)
+    _replicate(world, ["n1"], client=ssh)
+    assert any("transfer_address" in (u or {}) for u in updates)
