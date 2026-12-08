@@ -595,6 +595,17 @@ fn confined_repo(repo: &std::path::Path) -> Result<(PathBuf, PathBuf), OpError> 
     };
     // The one resolution `confine_resolved` checked, not a second one.
     let real = resolved.ok_or_else(not_here)?;
+    // What is served is read as a hub entry, so it must be shaped like one; a
+    // link to a home directory or a half-downloaded target is not.
+    if !real.join("snapshots").is_dir() {
+        return Err(OpError::new(
+            "ValueError",
+            format!(
+                "{} is not a hub entry: it holds no snapshots/",
+                repo.display()
+            ),
+        ));
+    }
     let hub = repo
         .parent()
         .and_then(|p| std::fs::canonicalize(p).ok())
@@ -1400,9 +1411,11 @@ mod tests {
         assert_eq!(named_hub, std::fs::canonicalize(&hub).unwrap());
         symlink(hub.join("models--o--n"), hub.join("models--o--hop")).unwrap();
         assert!(confined_repo(&hub.join("models--o--hop")).is_err());
-        // A link to something that is not shaped like a hub entry is refused.
+        // Serving a link to something that is not shaped like a hub entry
+        // (here a half-downloaded target) is refused.
         let elsewhere = tmp.path().join("home");
-        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::create_dir_all(elsewhere.join("blobs")).unwrap();
+        std::fs::write(elsewhere.join("blobs/x.incomplete"), "x").unwrap();
         symlink(&elsewhere, hub.join("models--o--home")).unwrap();
         let error = confined_repo(&hub.join("models--o--home")).unwrap_err();
         assert!(

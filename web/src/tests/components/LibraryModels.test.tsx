@@ -631,6 +631,7 @@ describe("Library — deleting a model across nodes", () => {
         { node: "10.0.0.11", removed: true, freed_bytes: 0, left_behind: "/mnt/disk2/m", error: null },
         { node: "10.0.0.12", removed: true, freed_bytes: 1_000_000_000, left_behind: "", error: null },
         { node: "10.0.0.13", removed: true, freed_bytes: 1_000_000_000, left_behind: "", error: null },
+        { node: "10.0.0.14", removed: false, freed_bytes: 0, left_behind: "", error: "disk is read-only" },
       ],
     });
     const user = userEvent.setup();
@@ -642,7 +643,9 @@ describe("Library — deleting a model across nodes", () => {
     await user.click(dialog.getByRole("button", { name: /Delete everywhere selected/ }));
 
     expect(
-      await screen.findByText(/only the link was removed.*\/mnt\/disk2\/m.*Removed from 2 node\(s\), freeing/),
+      await screen.findByText(
+        /only the link was removed.*\/mnt\/disk2\/m.*Removed from 2 node\(s\), freeing 1\.9 GB.*10\.0\.0\.14: disk is read-only/,
+      ),
     ).toBeInTheDocument();
   });
 

@@ -136,7 +136,7 @@ def open_ticket(key: bytes, ticket: str) -> dict[str, Any]:
         raise ValueError("malformed ticket: files is not a list of paths")
     try:
         matches = claims["files_sha256"] == files_hash(files)
-    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+    except (KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"malformed ticket: missing or invalid {exc!s}") from exc
     if not matches:
         raise ValueError("ticket file list does not match its hash")

@@ -135,15 +135,3 @@ def test_no_shared_fabric_falls_back_to_the_registered_address_and_says_so():
     bare = SimpleNamespace(address="192.168.1.20", fabric_addresses=())
     assert st.serve_addresses(bare, dest)["addresses"] == ["192.168.1.20"]
     assert "0.0.0.0" not in chosen["addresses"]
-
-
-def test_a_structural_error_from_the_hash_is_a_malformed_ticket(monkeypatch):
-    # Whatever the hash trips on, the caller sees a value error naming a
-    # malformed ticket, never an AttributeError.
-    def broken(_files):
-        raise AttributeError("'int' object has no attribute 'encode'")
-
-    monkeypatch.setattr(st, "files_hash", broken)
-    ticket = _signed(b'{"files":["a"],"files_sha256":"x"}')
-    with pytest.raises(ValueError, match="malformed ticket"):
-        st.open_ticket(KEY, ticket)

@@ -364,8 +364,15 @@ mod tests {
     }
 
     fn leaf(issuer: &(CertificateParams, KeyPair, String)) -> Vec<u8> {
+        leaf_with(issuer, false)
+    }
+
+    /// A leaf, optionally carrying an authority key identifier taken from the
+    /// signer's `key_identifier_method`.
+    fn leaf_with(issuer: &(CertificateParams, KeyPair, String), aki: bool) -> Vec<u8> {
         let key = KeyPair::generate().unwrap();
         let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.use_authority_key_identifier_extension = aki;
         params.distinguished_name.push(DnType::CommonName, "src");
         params.subject_alt_names = vec![SanType::URI(
             "spiffe://spark-pulse/node/src".try_into().unwrap(),
@@ -490,31 +497,85 @@ mod tests {
         verifier(&trusted.2).check(&leaf(&spelled)).unwrap();
     }
 
+    /// A DER `Name` built by hand: each RDN is a list of `(oid, value)` pairs,
+    /// so a multi-valued RDN (which rcgen cannot make) is one inner list.
+    fn name_der(rdns: &[&[(&[u8], &str)]]) -> Vec<u8> {
+        fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+            assert!(body.len() < 128);
+            let mut out = vec![tag, body.len() as u8];
+            out.extend_from_slice(body);
+            out
+        }
+        let mut name = Vec::new();
+        for rdn in rdns {
+            let mut set = Vec::new();
+            for (oid, value) in rdn.iter() {
+                let mut atv = tlv(0x06, oid);
+                atv.extend(tlv(0x0c, value.as_bytes()));
+                set.extend(tlv(0x30, &atv));
+            }
+            name.extend(tlv(0x31, &set));
+        }
+        tlv(0x30, &name)
+    }
+
     #[test]
     fn an_issuer_name_keeps_its_rdn_grouping() {
-        // O=a then CN=b is not CN=b then O=a: RDNs compare in order, though
-        // flattened they hold the same attributes.
-        let one_each = ca("x", false);
-        let mut separate = one_each.0.clone();
-        separate.distinguished_name = rcgen::DistinguishedName::new();
-        separate
-            .distinguished_name
-            .push(DnType::OrganizationName, "a");
-        separate.distinguished_name.push(DnType::CommonName, "b");
-        let key = KeyPair::generate().unwrap();
-        let cert = separate.self_signed(&key).unwrap();
-        let (_, parsed) = x509_parser::parse_x509_certificate(cert.der()).unwrap();
-        assert!(same_name(parsed.subject(), parsed.subject()));
-        let swapped = {
-            let mut p = separate.clone();
-            p.distinguished_name = rcgen::DistinguishedName::new();
-            p.distinguished_name.push(DnType::CommonName, "b");
-            p.distinguished_name.push(DnType::OrganizationName, "a");
-            p
+        const O: &[u8] = &[0x55, 0x04, 0x0a];
+        const CN: &[u8] = &[0x55, 0x04, 0x03];
+        let same = |a: &[u8], b: &[u8]| {
+            let (_, a) = <x509_parser::x509::X509Name as x509_parser::prelude::FromDer<
+                x509_parser::error::X509Error,
+            >>::from_der(a)
+            .unwrap();
+            let (_, b) = <x509_parser::x509::X509Name as x509_parser::prelude::FromDer<
+                x509_parser::error::X509Error,
+            >>::from_der(b)
+            .unwrap();
+            same_name(&a, &b)
         };
-        let other = swapped.self_signed(&key).unwrap();
-        let (_, other) = x509_parser::parse_x509_certificate(other.der()).unwrap();
-        assert!(!same_name(parsed.subject(), other.subject()));
+        let one_rdn = name_der(&[&[(O, "a"), (CN, "b")]]);
+        let one_rdn_swapped = name_der(&[&[(CN, "b"), (O, "a")]]);
+        let two_rdns = name_der(&[&[(O, "a")], &[(CN, "b")]]);
+        // Within one RDN the attributes are a set: their order is not a name.
+        assert!(same(&one_rdn, &one_rdn_swapped));
+        // {O=a},{CN=b} is two RDNs; {O=a+CN=b} is one: not the same name.
+        assert!(!same(&two_rdns, &one_rdn));
+        // RDNs themselves are ordered.
+        assert!(!same(&two_rdns, &name_der(&[&[(CN, "b")], &[(O, "a")]])));
+    }
+
+    #[test]
+    fn a_leaf_with_a_stale_key_identifier_is_accepted_only_when_the_root_signed_it() {
+        use rcgen::KeyIdMethod;
+        let trusted = ca("cluster", false);
+        // The same CA, signing with an AKI that names some other key.
+        let mut stale = trusted.0.clone();
+        stale.key_identifier_method = KeyIdMethod::PreSpecified(vec![0xde, 0xad, 0xbe, 0xef]);
+        let signer = (
+            stale,
+            KeyPair::from_pem(&trusted.1.serialize_pem()).unwrap(),
+            String::new(),
+        );
+        let der = leaf_with(&signer, true);
+        let (_, parsed) = x509_parser::parse_x509_certificate(&der).unwrap();
+        let root_der = trusted_der(&trusted);
+        let (_, root) = x509_parser::parse_x509_certificate(&root_der).unwrap();
+        assert!(
+            !key_identifiers_agree(&parsed, &root),
+            "the AKI must be stale"
+        );
+        verifier(&trusted.2).check(&der).unwrap();
+        // The same name and the same stale AKI, signed by a key nobody
+        // trusts: the signature, not the label, refuses it.
+        let untrusted = ca("cluster", false);
+        let mut forged = untrusted.0.clone();
+        forged.key_identifier_method = KeyIdMethod::PreSpecified(vec![0xde, 0xad, 0xbe, 0xef]);
+        let forger = (forged, untrusted.1, String::new());
+        let error = verifier(&trusted.2)
+            .check(&leaf_with(&forger, true))
+            .unwrap_err();
+        assert!(error.contains("not issued by the cluster CA"), "{error}");
     }
 
     #[test]

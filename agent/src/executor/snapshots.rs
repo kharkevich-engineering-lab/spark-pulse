@@ -76,9 +76,10 @@ pub(super) fn confine(repo: &Path, raw: &str) -> Result<PathBuf, OpError> {
 /// `confine`, and beside the named path the directory it was resolved to
 /// (`None` when nothing exists there yet). A caller that goes on to read the
 /// repository uses that one answer rather than resolving the link a second
-/// time, when the link may already point somewhere else. A link must lead to
-/// something shaped like a hub entry, one holding `snapshots/`: a link to
-/// `/etc` or to a home directory is not a model moved to another disk.
+/// time, when the link may already point somewhere else. The target is not
+/// asked to look like a hub entry here: an empty or half-downloaded one
+/// (only `blobs/*.incomplete`) must still be removable and resumable. What is
+/// *read* is held to that shape by the caller (serve).
 pub(super) fn confine_resolved(
     repo: &Path,
     raw: &str,
@@ -132,11 +133,7 @@ pub(super) fn confine_resolved(
         .and_then(|(dir, leaf)| fs::canonicalize(dir).ok().map(|dir| dir.join(leaf)));
     match (fs::canonicalize(&target), direct) {
         (Ok(real), Some(direct)) if real == direct && real.is_dir() => {
-            if real.join("snapshots").is_dir() {
-                Ok((repo.to_path_buf(), Some(real)))
-            } else {
-                Err(refuse("is a link to a directory that is not a hub entry"))
-            }
+            Ok((repo.to_path_buf(), Some(real)))
         }
         // A dangling link names nothing to remove or serve; the rest is a
         // chain of links, which is what could lead out.
@@ -629,12 +626,7 @@ mod tests {
         std::os::unix::fs::symlink("../precious", hub.join("models--o--climb")).unwrap();
         std::os::unix::fs::symlink(tmp.path().join("gone"), hub.join("models--o--dangling"))
             .unwrap();
-        // A link to a directory that is no hub entry (nothing in it named
-        // `snapshots`) is not a model moved to another disk: a home, `/etc`.
-        let plain = tmp.path().join("plain");
-        fs::create_dir_all(&plain).unwrap();
-        std::os::unix::fs::symlink(&plain, hub.join("models--o--plain")).unwrap();
-        for bad in ["chain", "climb", "dangling", "plain"] {
+        for bad in ["chain", "climb", "dangling"] {
             let path = named(hub.join(format!("models--o--{bad}")));
             assert!(ask(&path, "").is_err(), "{bad} must be refused");
         }
@@ -652,5 +644,29 @@ mod tests {
         }
         assert!(victim.exists());
         assert!(ask(&repo_path, "rev").unwrap().removed);
+    }
+
+    #[test]
+    fn a_link_to_a_half_downloaded_target_can_be_confined_and_removed() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let hub = tmp.path().join("hub");
+        fs::create_dir_all(&hub).unwrap();
+        let moved = tmp.path().join("disk2/models--o--half");
+        fs::create_dir_all(moved.join("blobs")).unwrap();
+        fs::write(moved.join("blobs/x.incomplete"), "x").unwrap();
+        symlink(&moved, hub.join("models--o--half")).unwrap();
+        let named = hub.join("models--o--half");
+        // What a download starts from: the same confinement, which accepts it
+        // (the download then refuses any link on its own, separately).
+        assert!(confine(&named, &named.to_string_lossy()).is_ok());
+        let removal = remove(&RemoveSnapshot {
+            repo_path: named.to_string_lossy().to_string(),
+            revision: String::new(),
+        })
+        .unwrap();
+        assert!(removal.removed);
+        assert!(!named.exists());
+        assert!(moved.join("blobs/x.incomplete").exists());
     }
 }

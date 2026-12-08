@@ -173,7 +173,12 @@ class NodeProfile:
 
         extra = dict(self.extra_facts)
         extra.setdefault("home", self.home)
-        extra.setdefault("capabilities", ["tilde_paths"])
+        # Merged, not defaulted: a profile that names capabilities of its own
+        # still reports the one every current agent does.
+        capabilities = list(extra.get("capabilities") or [])
+        if "tilde_paths" not in capabilities:
+            capabilities.append("tilde_paths")
+        extra["capabilities"] = capabilities
         if self.helper_units:
             from spark_pulse.mock import helper_sim
 
