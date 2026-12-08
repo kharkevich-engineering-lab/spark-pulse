@@ -419,6 +419,46 @@ def _publish_for_runs(node_id: str, attributed: list[NodeEventRow]) -> None:
             logger.debug("could not publish host event %s: %s", row.kind, exc)
 
 
+#: How far back a failing run's host events are looked for (#258). An OOM kill
+#: or a failed registration that long before the failure is its cause as far as
+#: an operator reading the error is concerned.
+FAILURE_WINDOW_SECONDS = 300.0
+#: The kinds that explain a failure, as opposed to a stall that merely slowed it.
+CAUSE_KINDS = ("mem.oom_kill", "net.rdma_reg_mr_failed")
+
+
+def failure_cause(run_id: str, now: float | None = None) -> str:
+    """One line naming the host event that killed ``run_id``, or ``""``.
+
+    Read from the node events already stored and attributed to the run within
+    :data:`FAILURE_WINDOW_SECONDS`: the newest OOM kill or RDMA registration
+    failure. Never raises, and says nothing when there is nothing to say.
+    """
+    if not run_id:
+        return ""
+    since = (now if now is not None else time.time()) - FAILURE_WINDOW_SECONDS
+    try:
+        with session_scope() as db:
+            row = db.execute(
+                select(NodeEventRow)
+                .where(
+                    NodeEventRow.run_id == run_id,
+                    NodeEventRow.kind.in_(CAUSE_KINDS),
+                    NodeEventRow.recorded_at >= since,
+                )
+                .order_by(NodeEventRow.id.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+            if row is None:
+                return ""
+            detail = json.loads(row.detail or "{}")
+            message = run_event_message(row.kind, row.comm, int(row.pid), detail)
+            return f"{message} on {row.node_id}"
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("could not read the host cause for %s: %s", run_id, exc)
+        return ""
+
+
 def _store(node_id: str, answer: Any, owners: dict[str, str], now: float) -> int:
     written, attributed = _store_rows(node_id, answer, owners, now)
     if attributed:

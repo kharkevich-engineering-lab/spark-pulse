@@ -424,6 +424,9 @@
     "noneYet": "No pressure samples yet.",
     "unavailable": "Memory pressure unavailable",
     "unreadable": "The node's agent did not answer.",
+    "reclaimStallMs": "Direct reclaim time (ms per minute)",
+    "compactionStallMs": "Compaction time (ms per minute)",
+    "stallsUnavailable": "Stall times unavailable: {reason}",
     "volatileCaption": "Read from the node's /proc and held in the control plane's memory only. Restarting Spark Pulse loses this window."
   },
   "nodeEvents": {
@@ -434,6 +437,11 @@
     "storedBefore": "These were stored before the node stopped answering.",
     "time": "Time",
     "kind": "Kind",
+    "kindLabel": {
+      "oomKill": "OOM kill",
+      "reclaimStall": "Reclaim stall",
+      "rdmaRegistration": "RDMA registration failed"
+    },
     "where": "Container",
     "detail": "Detail",
     "gap": "Events were missed here.",

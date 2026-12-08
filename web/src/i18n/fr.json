@@ -424,6 +424,9 @@
     "noneYet": "Aucun échantillon de pression pour l'instant.",
     "unavailable": "Pression mémoire indisponible",
     "unreadable": "L'agent du nœud n'a pas répondu.",
+    "reclaimStallMs": "Temps de récupération directe (ms par minute)",
+    "compactionStallMs": "Temps de compaction (ms par minute)",
+    "stallsUnavailable": "Durées de blocage indisponibles : {reason}",
     "volatileCaption": "Lu dans le /proc du nœud et gardé uniquement en mémoire du plan de contrôle. Redémarrer Spark Pulse perd cette fenêtre."
   },
   "nodeEvents": {
@@ -434,6 +437,11 @@
     "storedBefore": "Ceux-ci ont été enregistrés avant que le nœud cesse de répondre.",
     "time": "Heure",
     "kind": "Type",
+    "kindLabel": {
+      "oomKill": "Arrêt par manque de mémoire",
+      "reclaimStall": "Blocage de récupération",
+      "rdmaRegistration": "Échec d'enregistrement RDMA"
+    },
     "where": "Conteneur",
     "detail": "Détail",
     "gap": "Des événements ont été manqués ici.",

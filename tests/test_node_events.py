@@ -1215,3 +1215,34 @@ def test_the_run_event_messages_read_as_sentences():
     )
     assert "ENOMEM" in msg("net.rdma_reg_mr_failed", "x", 3, {"errno_name": "ENOMEM"})
     assert msg("other", "x", 0, {}) == "other: x"
+
+
+def test_a_failed_run_names_the_host_event_that_killed_it(monkeypatch):
+    _published(monkeypatch)
+    node_events.record("n1", _attributed(["mem.oom_kill"]), {"abcdef123456": "run-9"})
+    cause = node_events.failure_cause("run-9")
+    assert "OOM killer" in cause and cause.endswith("on n1")
+    # A stall does not explain a failure, another run's event is not this one's,
+    # and an event outside the window is old news.
+    assert node_events.failure_cause("run-other") == ""
+    assert node_events.failure_cause("") == ""
+    assert node_events.failure_cause("run-9", now=time.time() + 3600) == ""
+    node_events.record(
+        "n2", _attributed(["mem.reclaim_stall"]), {"abcdef123456": "run-8"}
+    )
+    assert node_events.failure_cause("run-8") == ""
+
+
+def test_record_error_puts_the_root_cause_above_the_log_excerpt(monkeypatch):
+    from spark_pulse.tools.backends.docker import state
+
+    _published(monkeypatch)
+    node_events.record(
+        "n1", _attributed(["net.rdma_reg_mr_failed"]), {"abcdef123456": "run-9"}
+    )
+    text = state._with_host_cause("run-9", "engine exited\nTraceback")
+    assert text.startswith("Root cause: RDMA memory registration failed")
+    assert text.endswith("engine exited\nTraceback")
+    # Nothing attributed: the text is untouched, and said once only.
+    assert state._with_host_cause("run-none", "plain") == "plain"
+    assert state._with_host_cause("run-9", text) == text

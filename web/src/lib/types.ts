@@ -247,6 +247,9 @@ export interface NodeSignalSample {
   swap_in_per_second: number | null;
   swap_out_per_second: number | null;
   oom_kills_total: number | null;
+  /** Milliseconds in direct reclaim / compaction over the last minute, from the helper's probe; null when it is not attached. */
+  reclaim_stall_ms_per_min?: number | null;
+  compaction_stall_ms_per_min?: number | null;
   /** A counter went backwards (a reboot): the rates across it are null. */
   counter_reset: boolean;
   /** More than three intervals since the previous reading: no rates across it. */
@@ -265,6 +268,8 @@ export interface NodeSignalsWindow {
   volatile: boolean;
   /** Epoch seconds when this window began; it moves when the control plane restarts. */
   started_at: number;
+  /** The helper's stall probe, which has its own availability. */
+  stalls?: { available: boolean; reason: string | null };
   series: NodeSignalSample[];
 }
 
