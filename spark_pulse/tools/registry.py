@@ -57,11 +57,13 @@ compare by the digest substring after ``@``, never by the registry host.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import re
 import shutil
 import subprocess
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
@@ -70,6 +72,24 @@ from spark_pulse.config import config
 from spark_pulse.tools.docker import split_ref
 
 logger = logging.getLogger(__name__)
+
+#: One lock for everything that starts, stops or moves the registry container:
+#: a host change, the keep-alive and a seed must not race on
+#: ``docker run --name spark-pulse-registry``. Reentrant, since ``converge``
+#: and ``ensure_running`` call ``stop`` and ``start`` themselves.
+_LIFECYCLE = threading.RLock()
+
+
+def _serialised(fn: Any) -> Any:
+    """Run ``fn`` holding :data:`_LIFECYCLE`."""
+
+    @functools.wraps(fn)
+    def locked(*args: Any, **kwargs: Any) -> Any:
+        with _LIFECYCLE:
+            return fn(*args, **kwargs)
+
+    return locked
+
 
 # ── Modes ────────────────────────────────────────────────────────────────────
 
@@ -560,8 +580,9 @@ class AgentRunner:
     deliberately small:
 
     * ``docker ps`` is the container's status, with the ``Ports`` column
-      stood in for by a TCP connect to the registry's own address, since a
-      container on host networking publishes nothing for Docker to list.
+      stood in for by the expected binds while the agent says it is running,
+      since a container on host networking publishes nothing for Docker to
+      list.
     * ``docker start`` removes a stopped container, so the caller's next step
       recreates it; the blobs are in a volume and survive. The agent has no
       "start a stopped container" operation, and recreating is what ``start``
@@ -578,15 +599,9 @@ class AgentRunner:
     machine that is not this one.
     """
 
-    def __init__(
-        self,
-        settings: RegistrySettings,
-        service: Any | None = None,
-        reachable: Any | None = None,
-    ):
+    def __init__(self, settings: RegistrySettings, service: Any | None = None):
         self.settings = settings
         self._service = service
-        self._reachable = reachable
 
     @property
     def service(self) -> Any:
@@ -596,19 +611,6 @@ class AgentRunner:
             node = node_service.node_for(self.settings.host_address)
             self._service = node_service.service_for(node)
         return self._service
-
-    def _answers(self) -> bool:
-        if self._reachable is not None:
-            return bool(self._reachable(self.settings.address, self.settings.port))
-        import socket
-
-        try:
-            with socket.create_connection(
-                (self.settings.address, self.settings.port), timeout=3
-            ):
-                return True
-        except OSError:
-            return False
 
     def __call__(self, argv: list[str], timeout: int = 120) -> CommandResult:
         try:
@@ -647,9 +649,15 @@ class AgentRunner:
             return CommandResult(
                 1, "", str(status.get("error") or "the node's daemon did not answer")
             )
+        # What the node's own agent says is the truth: running is serving.
+        # With host networking there are no published ports to read, and a
+        # failed connect from here (a blip, a firewall on the control plane's
+        # side) is no reason to recreate a container the node reports up. The
+        # keep-alive probes the address separately and acts only on repeated
+        # failures (:func:`keep_running`).
         running = state == "running"
         ports = ""
-        if running and self._answers():
+        if running:
             ports = ", ".join(
                 f"{bind.rsplit(':', 1)[0]}->{INTERNAL_PORT}/tcp"
                 for bind in self.settings.publish_binds
@@ -988,6 +996,7 @@ def status(
     return out
 
 
+@_serialised
 def start(
     settings: RegistrySettings | None = None,
     runner: CommandRunner | None = None,
@@ -1061,6 +1070,7 @@ def start(
     return status(settings, runner)
 
 
+@_serialised
 def stop(
     settings: RegistrySettings | None = None,
     runner: CommandRunner | None = None,
@@ -1086,6 +1096,7 @@ def stop(
     return status(settings, runner, inspect=True)
 
 
+@_serialised
 def ensure_running(
     settings: RegistrySettings | None = None,
     runner: CommandRunner | None = None,
@@ -1423,14 +1434,14 @@ def describe(
     }
 
 
+@_serialised
 def converge(previous: str) -> None:
     """Move the registry after ``image_registry.host`` changed from ``previous``.
 
     Stops the old host's registry (the control node's frees ``127.0.0.1:<port>``
     that its relay needs; ``off`` stops whatever was there) and starts the new
     one, if there is one. Goes through the package so simulation's twin is the
-    one used. Never raises: a failure is logged and the next
-    :func:`keep_running` pass tries again.
+    one used. Never raises: a failure is logged and the keeper tries again.
     """
     from spark_pulse import tools
 
@@ -1440,25 +1451,115 @@ def converge(previous: str) -> None:
             tools.registry.stop(load_settings({"host": previous}))
         except Exception as exc:  # noqa: BLE001 - the old host may be gone
             logger.warning("could not stop the registry on %s: %s", previous, exc)
-    keep_running()
+    keep_running(force=True)
 
 
-def keep_running() -> None:
-    """Start the registry if it is the configured host's and is not serving.
+#: Consecutive keeper passes on which the node says the registry is up and the
+#: control plane cannot connect to it, before the container is recreated.
+PROBE_FAILURES_BEFORE_RECREATE = 3
+
+_probe_failures = 0
+
+
+def _answers(settings: RegistrySettings) -> bool:
+    """Whether the registry accepts a TCP connection at its address."""
+    import socket
+
+    try:
+        with socket.create_connection((settings.address, settings.port), timeout=3):
+            return True
+    except OSError:
+        return False
+
+
+@_serialised
+def keep_running(force: bool = False) -> None:
+    """Bring the configured registry back if it is down (#288).
 
     A registry on a node has no restart policy (the agent's ``RunContainer``
-    sets none), so after a reboot nothing would bring it back; the reconciler
-    calls this on a slow beat. Nothing happens for ``off`` or an unavailable
-    host, and a registry that is serving costs one status read.
+    sets none), so after a reboot nothing would bring it back. Never starts a
+    registry nobody asked for: only one that already exists, or one the
+    operator named with ``image_registry.host`` (``force`` is a host change
+    just made, which is the same thing). A default install with no registry
+    stays free of containers and pulls.
+
+    The node's own agent decides whether it is up. A failed connect from here
+    on a registry the agent reports running is counted, and the container is
+    recreated only after :data:`PROBE_FAILURES_BEFORE_RECREATE` passes in a row.
     """
+    global _probe_failures
     from spark_pulse import tools
 
     if tools.registry.unavailable_reason():
+        _probe_failures = 0
         return
+    explicit = force or bool(str(config.image_registry.get("host") or "").strip())
     try:
-        tools.registry.ensure_running()
-    except Exception as exc:  # noqa: BLE001 - reported on the next pass
+        settings = tools.registry.load_settings()
+        state = tools.registry.status(settings)
+        if not explicit and not state.get("exists"):
+            return
+        if not state.get("running"):
+            _probe_failures = 0
+            tools.registry.ensure_running(settings)
+            return
+        if not settings.on_node or _answers(settings):
+            _probe_failures = 0
+            return
+        _probe_failures += 1
+        if _probe_failures < PROBE_FAILURES_BEFORE_RECREATE:
+            logger.info(
+                "the registry on %s is up but %s did not answer (%d of %d)",
+                settings.host,
+                settings.base,
+                _probe_failures,
+                PROBE_FAILURES_BEFORE_RECREATE,
+            )
+            return
+        logger.warning(
+            "the registry on %s is up but %s has not answered %d times in a row; "
+            "recreating it",
+            settings.host,
+            settings.base,
+            _probe_failures,
+        )
+        _probe_failures = 0
+        tools.registry.stop(settings)
+        tools.registry.ensure_running(settings)
+    except Exception as exc:  # noqa: BLE001 - reported again on the next pass
         logger.warning("could not keep the image registry running: %s", exc)
+
+
+#: Seconds between keeper passes.
+KEEPER_INTERVAL_SECONDS = 60.0
+
+_keeper: tuple[threading.Thread, threading.Event] | None = None
+
+
+def start_keeper() -> None:
+    """Start the keep-alive on a thread of its own, never inside a sweep."""
+    global _keeper
+    if _keeper is not None and _keeper[0].is_alive():
+        return
+    stop_event = threading.Event()
+
+    def loop() -> None:
+        # Wait first: a control plane that has only just started is still
+        # settling, and a registry that is up should not be disturbed by it.
+        while not stop_event.wait(KEEPER_INTERVAL_SECONDS):
+            keep_running()
+
+    thread = threading.Thread(target=loop, name="registry-keeper", daemon=True)
+    _keeper = (thread, stop_event)
+    thread.start()
+
+
+def stop_keeper() -> None:
+    """Stop the keep-alive thread."""
+    global _keeper
+    if _keeper is not None:
+        _keeper[1].set()
+        _keeper = None
 
 
 __all__ = [
@@ -1497,6 +1598,9 @@ __all__ = [
     "cluster_address",
     "converge",
     "keep_running",
+    "start_keeper",
+    "stop_keeper",
+    "PROBE_FAILURES_BEFORE_RECREATE",
     "describe",
     "ensure_running",
     "httpx_head",

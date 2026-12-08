@@ -247,22 +247,7 @@ class Reconciler:
             if result is not None:
                 touched.append(result)
         self.sweeps += 1
-        self._keep_registry()
         return touched
-
-    #: Seconds between looks at whether the configured registry is serving.
-    REGISTRY_BEAT_SECONDS = 60.0
-
-    def _keep_registry(self) -> None:
-        """Bring a node-hosted registry back after a reboot (#288), slowly."""
-        now = time.monotonic()
-        if now - getattr(self, "_registry_beat", -1e9) < self.REGISTRY_BEAT_SECONDS:
-            return
-        self._registry_beat = now
-        try:
-            tools.registry.keep_running()
-        except Exception as exc:  # noqa: BLE001 - never stops the sweep
-            logger.debug("registry keep-alive: %s", exc)
 
     def _liveness_loop(self, stop: threading.Event) -> None:
         # Wait first: a control plane that has only just started has not yet

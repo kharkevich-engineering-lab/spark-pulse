@@ -170,7 +170,7 @@ class TestOnANode:
         self, settings
     ):
         service = FakeService()
-        runner = registry.AgentRunner(settings, service, lambda a, p: True)
+        runner = registry.AgentRunner(settings, service)
 
         state = registry.start(settings, runner)
 
@@ -181,23 +181,25 @@ class TestOnANode:
         assert run["mounts"] == {registry.NODE_DATA_VOLUME: "/var/lib/registry"}
         assert state["running"] is True and state["host"] == "node-b"
 
-    def test_a_registry_that_does_not_answer_is_not_serving(self, settings):
+    def test_a_running_container_is_serving_whatever_a_connect_from_here_says(
+        self, settings, monkeypatch
+    ):
+        """The node's agent decides: a failed probe from the control plane is
+        no reason to recreate a container the node reports up."""
         service = FakeService()
-        runner = registry.AgentRunner(settings, service, lambda a, p: False)
         service.containers[settings.container_name] = "running"
+        runner = registry.AgentRunner(settings, service)
+        monkeypatch.setattr(registry, "_answers", lambda s: False)
 
-        assert registry.status(settings, runner)["running"] is False
+        assert registry.status(settings, runner)["running"] is True
+        registry.start(settings, runner)
+        assert service.runs == [] and service.removed == []
 
     def test_a_stopped_one_is_replaced_not_started(self, settings):
         service = FakeService()
         service.containers[settings.container_name] = "exited"
-        up = {"v": False}
+        runner = registry.AgentRunner(settings, service)
 
-        def answers(address, port):
-            return up["v"]
-
-        runner = registry.AgentRunner(settings, service, answers)
-        up["v"] = True
         registry.start(settings, runner)
 
         assert settings.container_name in service.removed
@@ -206,7 +208,7 @@ class TestOnANode:
     def test_stopping_it_removes_the_container(self, settings):
         service = FakeService()
         service.containers[settings.container_name] = "running"
-        runner = registry.AgentRunner(settings, service, lambda a, p: True)
+        runner = registry.AgentRunner(settings, service)
 
         registry.stop(settings, runner)
 
@@ -215,7 +217,7 @@ class TestOnANode:
     def test_seeding_runs_skopeo_as_a_container_on_the_node(self, settings):
         sim = SimulatedRegistry()
         service = FakeService(sim)
-        runner = registry.AgentRunner(settings, service, lambda a, p: True)
+        runner = registry.AgentRunner(settings, service)
 
         seeded = registry.seed(
             REF, DIGEST, settings=settings, runner=runner, http=sim.head
@@ -239,7 +241,7 @@ class TestOnANode:
         monkeypatch.setattr(registry, "upstream_credentials", lambda: ("u", "p"))
         sim = SimulatedRegistry()
         service = FakeService(sim)
-        runner = registry.AgentRunner(settings, service, lambda a, p: True)
+        runner = registry.AgentRunner(settings, service)
 
         seeded = registry.seed(
             REF, DIGEST, settings=settings, runner=runner, http=sim.head
@@ -255,7 +257,7 @@ class TestOnANode:
         monkeypatch.setattr(registry, "upstream_credentials", lambda: ("u", "p"))
         service = FakeService()
         service.exit_code = 1
-        runner = registry.AgentRunner(settings, service, lambda a, p: True)
+        runner = registry.AgentRunner(settings, service)
 
         with pytest.raises(registry.SeedError) as raised:
             registry.seed(REF, DIGEST, settings=settings, runner=runner)
@@ -280,7 +282,7 @@ class TestOnANode:
     def test_a_skopeo_container_with_no_exit_code_is_an_error(self, settings):
         service = FakeService()
         service.exit_code = None
-        runner = registry.AgentRunner(settings, service, lambda a, p: True)
+        runner = registry.AgentRunner(settings, service)
 
         result = runner(["docker", "run", registry.SKOPEO_IMAGE, "copy"], 5)
 
@@ -289,7 +291,7 @@ class TestOnANode:
     def test_a_skopeo_container_that_vanished_is_an_error(self, settings):
         service = FakeService()
         service.force_status = "missing"
-        runner = registry.AgentRunner(settings, service, lambda a, p: True)
+        runner = registry.AgentRunner(settings, service)
 
         result = runner(["docker", "run", registry.SKOPEO_IMAGE, "copy"], 5)
 
@@ -300,7 +302,7 @@ class TestOnANode:
 
         service = FakeService()
         service.force_status = "running"
-        runner = registry.AgentRunner(settings, service, lambda a, p: True)
+        runner = registry.AgentRunner(settings, service)
         monkeypatch.setattr(time_module, "sleep", lambda s: None)
         ticks = iter([0, 0, 100, 100, 100])
         monkeypatch.setattr(time_module, "monotonic", lambda: next(ticks, 1000))
@@ -522,15 +524,170 @@ class TestMovingTheHost:
         registry.keep_running()
         assert calls == []
 
-    def test_the_reconciler_asks_on_a_slow_beat(self, monkeypatch):
+    def test_a_default_install_with_no_registry_starts_nothing(self, calls):
+        _host("")
+        registry.keep_running()
+        assert calls == []
+
+    def test_a_default_registry_that_exists_and_is_down_is_started(
+        self, calls, monkeypatch
+    ):
+        _host("")
+        real = tools.registry.status
+        monkeypatch.setattr(
+            tools.registry,
+            "status",
+            lambda settings=None, **k: {**real(settings), "exists": True},
+        )
+        registry.keep_running()
+        assert calls == [("start", "now")]
+
+    def test_the_reconciler_sweep_never_starts_a_registry(self, nodes, monkeypatch):
         from spark_pulse.tools.reconciler import Reconciler
 
-        asked = []
-        monkeypatch.setattr(tools.registry, "keep_running", lambda: asked.append(1))
-        reconciler = Reconciler()
-        reconciler._keep_registry()
-        reconciler._keep_registry()
-        assert asked == [1]
+        _host("node-b")
+        monkeypatch.setattr(
+            tools.registry,
+            "ensure_running",
+            lambda *a, **k: pytest.fail("a sweep must not start the registry"),
+        )
+        monkeypatch.setattr(
+            tools.registry,
+            "keep_running",
+            lambda *a, **k: pytest.fail("a sweep must not run the keep-alive"),
+        )
+        Reconciler().sweep()
+
+    def test_the_keeper_runs_on_a_thread_of_its_own(self, monkeypatch):
+        import threading
+
+        asked = threading.Event()
+        monkeypatch.setattr(registry, "KEEPER_INTERVAL_SECONDS", 0.01)
+        monkeypatch.setattr(registry, "keep_running", lambda force=False: asked.set())
+        registry.start_keeper()
+        try:
+            assert asked.wait(5)
+        finally:
+            registry.stop_keeper()
+
+
+class TestARegistryTheNodeSaysIsUp:
+    @pytest.fixture
+    def node_up(self, nodes, monkeypatch):
+        _host("node-b")
+        calls: list[str] = []
+        monkeypatch.setattr(registry, "_probe_failures", 0)
+        monkeypatch.setattr(
+            tools.registry,
+            "status",
+            lambda settings=None, **k: {"running": True, "exists": True},
+        )
+        monkeypatch.setattr(
+            tools.registry, "stop", lambda *a, **k: calls.append("stop")
+        )
+        monkeypatch.setattr(
+            tools.registry, "ensure_running", lambda *a, **k: calls.append("start")
+        )
+        return calls
+
+    def test_a_blip_does_not_recreate_it(self, node_up, monkeypatch):
+        monkeypatch.setattr(registry, "_answers", lambda s: False)
+        registry.keep_running()
+        registry.keep_running()
+        assert node_up == []
+
+    def test_an_answer_resets_the_count(self, node_up, monkeypatch):
+        answers = iter([False, False, True, False, False])
+        monkeypatch.setattr(registry, "_answers", lambda s: next(answers))
+        for _ in range(5):
+            registry.keep_running()
+        assert node_up == []
+
+    def test_three_failures_in_a_row_recreate_it_once(
+        self, node_up, monkeypatch, caplog
+    ):
+        monkeypatch.setattr(registry, "_answers", lambda s: False)
+        with caplog.at_level("WARNING"):
+            for _ in range(registry.PROBE_FAILURES_BEFORE_RECREATE):
+                registry.keep_running()
+        assert node_up == ["stop", "start"]
+        assert "recreating it" in caplog.text
+
+
+class TestOneLock:
+    def test_a_host_change_and_the_keep_alive_cannot_overlap(self, nodes, monkeypatch):
+        import threading
+
+        _host("node-b")
+        entered = threading.Event()
+        monkeypatch.setattr(
+            tools.registry, "status", lambda *a, **k: entered.set() or {"running": True}
+        )
+        monkeypatch.setattr(registry, "_answers", lambda s: True)
+        with registry._LIFECYCLE:
+            worker = threading.Thread(target=registry.keep_running)
+            worker.start()
+            assert not entered.wait(0.3)  # held out while the lock is taken
+        worker.join(5)
+        assert entered.is_set()
+
+    @pytest.mark.parametrize(
+        "name", ["start", "stop", "ensure_running", "converge", "keep_running"]
+    )
+    def test_every_way_of_moving_the_container_takes_it(self, name):
+        assert hasattr(getattr(registry, name), "__wrapped__"), name
+
+
+class TestTheAgentsRealStatus:
+    """What `get_container_status` puts in `state_json` on the wire.
+
+    The Rust agent serialises bollard's `ContainerState`, whose fields are
+    Docker's own inspect names (`ExitCode`, `Status`, ...) and which leaves a
+    field out when it is unset.
+    """
+
+    @staticmethod
+    def _over_the_wire(state: dict, status: str = "exited") -> dict:
+        import json
+
+        from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.agent import codec
+
+        message = pb.ContainerStatus(
+            status=status, running=status == "running", state_json=json.dumps(state)
+        )
+        return codec.decode_container_status(message)
+
+    def _copy(self, settings, decoded):
+        service = FakeService()
+        service.get_container_status = lambda name: decoded
+        service.get_logs = lambda name, tail=40: "log tail"
+        return registry.AgentRunner(settings, service)(
+            ["docker", "run", "--rm", registry.SKOPEO_IMAGE, "copy"], 5
+        )
+
+    @pytest.fixture
+    def settings(self, nodes):
+        _host("node-b")
+        return registry.load_settings()
+
+    def test_a_clean_exit(self, settings):
+        decoded = self._over_the_wire(
+            {"Status": "exited", "Running": False, "ExitCode": 0, "Pid": 0}
+        )
+        assert self._copy(settings, decoded).ok
+
+    def test_a_failed_exit_carries_its_code_and_log(self, settings):
+        decoded = self._over_the_wire(
+            {"Status": "exited", "Running": False, "ExitCode": 1, "Error": ""}
+        )
+        result = self._copy(settings, decoded)
+        assert result.returncode == 1 and "log tail" in result.message
+
+    def test_an_exit_code_the_agent_left_out_is_not_success(self, settings):
+        decoded = self._over_the_wire({"Status": "exited", "Running": False})
+        result = self._copy(settings, decoded)
+        assert result.returncode == 1 and "without an exit code" in result.message
 
     def test_saving_a_new_host_converges_in_the_background(
         self, client, nodes, monkeypatch
