@@ -2,6 +2,8 @@
 
 One static Rust binary per node. It dials the control plane, holds a mutually-authenticated gRPC stream open, and executes what arrives on it.
 
+For the ports, the stream and how HA changes it, see [How nodes and the control plane talk](communication.md).
+
 ## Why the agent dials out
 
 ```mermaid
