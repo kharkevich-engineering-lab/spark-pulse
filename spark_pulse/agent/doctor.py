@@ -378,8 +378,9 @@ async def _diagnose_core(
     if connected:
         report.channels.append("agent")
         _check_agent_facts(server, node_id, report)
-        probe = _agent_probe(server, node_id)
-        await _check_runtime(server, node_id, entry, report, probe)
+        lost: list[str] = []
+        probe = _agent_probe(server, node_id, lost)
+        await _check_runtime(server, node_id, entry, report, lost)
         connection = server.hub.get(node_id)
         fabric, fabric_error = await _fabric_record(node_id, entry)
         facts = connection.facts if connection is not None else None
@@ -510,7 +511,9 @@ def _ssh_checks(report: DoctorReport) -> tuple[str, ...]:
     return checks
 
 
-def _agent_probe(server: ControlPlaneServer, node_id: str) -> Any:
+def _agent_probe(
+    server: ControlPlaneServer, node_id: str, lost: list[str] | None = None
+) -> Any:
     """``RunHostProbe`` as an :class:`Outcome`-returning callable.
 
     The hub waits five seconds longer than the agent is told to (as
@@ -522,7 +525,7 @@ def _agent_probe(server: ControlPlaneServer, node_id: str) -> Any:
     from spark_pulse.agent.operations import NodeOperations
 
     ops = NodeOperations(server.hub, node_id, timeout=RUNTIME_PROBE_TIMEOUT + 5)
-    lost: list[str] = []
+    lost = lost if lost is not None else []
 
     async def run(command: str) -> Outcome:
         if lost:
@@ -899,40 +902,66 @@ def _check_agent_facts(
 RUNTIME_PROBE_TIMEOUT = 15
 
 
-#: A command's result in the shape the runtime checks read.
-_ProbeOutcome = Outcome
-
-
 async def _check_runtime(
     server: ControlPlaneServer,
     node_id: str,
     entry: Any,
     report: DoctorReport,
-    probe: Any,
+    lost: list[str] | None = None,
 ) -> None:
-    """The node's container runtime, as the run backend checks it (#168).
+    """The node's container runtime, as the run backend checks it (#168, #365).
 
     Which checks apply — Docker's daemon and toolkit, Podman's CDI GPU,
     socket and subordinate ids, or "no daemon answered" with the socket that
-    does exist — is the backend's decision, from the runtime the agent
-    reports. The commands run through the agent, unprivileged, over the same
-    ``probe`` the catalogue uses, so the control node is covered with no SSH
-    at all and an agent that stops answering costs one timeout for both.
+    does exist — is the agent's decision, from the runtime it reached: it reads
+    the daemon, the CDI directories and the subuid files itself and answers
+    ``CheckNode`` with typed findings, which the backend words. Nothing is sent
+    as shell. The control node is covered over its own agent, so there is no
+    SSH at all. ``lost`` is the guard :func:`_agent_probe` keeps: the first
+    time the hub gets no answer from the agent it is written to, and nothing
+    else is asked of that node, so a silent agent costs one timeout.
     """
+    from spark_pulse.agent import checks as node_checks
     from spark_pulse.tools import backends
 
     loop = asyncio.get_running_loop()
+    ops = NodeOperations(
+        server.hub, node_id, timeout=node_checks.RUNTIME_CHECK_HUB_TIMEOUT
+    )
 
-    def run(command: str) -> _ProbeOutcome:
+    lost = lost if lost is not None else []
+
+    def check(request: node_checks.CheckRequest) -> node_checks.NodeChecks:
         # The backend's check is synchronous and runs on a worker thread.
-        future = asyncio.run_coroutine_threadsafe(probe(command), loop)
-        return future.result(timeout=2 * RUNTIME_PROBE_TIMEOUT)
+        async def ask() -> node_checks.NodeChecks:
+            if lost:
+                raise node_checks.NodeChecksUnavailable(lost[0])
+            try:
+                return node_checks.NodeChecks.from_pb(
+                    await ops.check_node(request.to_pb())
+                )
+            except Exception as exc:  # noqa: BLE001 — every transport failure alike
+                reason = (
+                    getattr(exc, "error_message", "")
+                    or str(exc)[:160]
+                    or type(exc).__name__
+                )
+                outdated = "carries no op" in reason
+                if not outdated:
+                    # No answer from the hub: the rest of the node's checks
+                    # are unknown at once rather than one timeout each.
+                    lost.append(f"the node's agent could not run the check: {reason}")
+                raise node_checks.NodeChecksUnavailable(
+                    reason, outdated=outdated
+                ) from exc
+
+        future = asyncio.run_coroutine_threadsafe(ask(), loop)
+        # Above the hub's own wait, so the hub answers before this gives up.
+        return future.result(timeout=node_checks.RUNTIME_CHECK_HUB_TIMEOUT + 5)
 
     label = (getattr(entry, "name", "") or node_id) if entry is not None else node_id
-    connection = server.hub.get(node_id)
-    facts = connection.facts if connection is not None else None
     found = await asyncio.to_thread(
-        backends.backend_for().diagnose, node_id, label, run, facts
+        backends.backend_for().diagnose, node_id, label, check
     )
     report.runtime = found.runtime
     for finding in found.findings:

@@ -497,7 +497,11 @@ class NodeService(Protocol):
         ...
 
     def run_host_probe(self, command_line: str, timeout_seconds: int = 0) -> Any:
-        """Run one read-only host diagnostic on the node (for the pre-flight)."""
+        """Run one read-only host diagnostic on the node (for the doctor)."""
+        ...
+
+    def check_node(self, request: Any) -> Any:
+        """The node-local checks, read and judged by the node's agent."""
         ...
 
     def scan_cache(self, paths: list[str]) -> Any:
@@ -585,6 +589,7 @@ NODE_MACHINE_METHODS: tuple[str, ...] = (
     "configure_fabric",
     "install_bundle",
     "run_host_probe",
+    "check_node",
     "probe_outbound",
     "invoke_helper",
     "get_helper_status",

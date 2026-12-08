@@ -60,15 +60,15 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 #: were closed by teaching the mock to answer them, because a caller *could*
 #: reach them. What remains is a design boundary, called out below.
 KNOWN_GAPS: dict[str, set[str]] = {
-    # ``AgentHostProbe`` is the *transport* the pre-flight uses in production —
-    # a ``RunHostProbe`` op to a node's own agent. Simulation deliberately does
+    # ``AgentNodeChecker`` is the *transport* the pre-flight uses in production —
+    # a ``CheckNode`` op to a node's own agent. Simulation deliberately does
     # not re-export it: ``mock.preflight`` swaps the transport at one seam
-    # (``probe_for`` returns ``SimulatedHostProbe``) so every check runs the
-    # real code over invented bytes, and nothing in simulation ever resolves
-    # ``AgentHostProbe``. A stand-in here would be a second transport that the
+    # (``checker_for`` returns ``SimulatedNodeChecker``) so every check runs the
+    # real code over a simulated host, and nothing in simulation ever resolves
+    # ``AgentNodeChecker``. A stand-in here would be a second transport that the
     # simulated path never takes — worse than the honest absence. This is the
     # one entry that is a design boundary, not an unfinished twin, so it stays.
-    "preflight": {"AgentHostProbe"},
+    "preflight": {"AgentNodeChecker"},
 }
 
 #: Public callables whose simulated signature is allowed to differ from the

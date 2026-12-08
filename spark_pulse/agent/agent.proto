@@ -239,6 +239,7 @@ message Command {
     GetHelperStatus get_helper_status = 39;
     GetHostEvents get_host_events = 40;
     ProbeServeProcess probe_serve_process = 41;
+    CheckNode check_node = 42;
   }
 }
 
@@ -275,6 +276,7 @@ message CommandResult {
     HelperStatus helper_status = 26;
     HostEvents host_events = 27;
     ServeProcessProbe serve_probe = 28;
+    NodeChecks node_checks = 29;
   }
 }
 
@@ -707,6 +709,106 @@ message BundleInstalled {
   // The agent has staged the new binary and is about to restart onto it, so
   // the control plane should expect a brief disconnect and reconnect.
   bool restarting = 3;
+}
+
+// The node-local checks the pre-flight and the runtime checks need, read and
+// judged by the agent itself (#364, #365): no shell, no text to parse on the
+// control plane. The request carries what the deploy needs on this node and the
+// policy the verdicts depend on; the reply is one typed finding per check with a
+// `reason_code` the control plane puts into the operator's language, plus the
+// readings the control plane's own checks (the memory budget, the estimate)
+// still use. A check that is not named in `checks` is not run.
+message CheckNode {
+  // runtime | gpu | memory | memory_shape | ports | interfaces | disk
+  repeated string checks = 1;
+  // Ports this run binds on this node (judged when `ports` is named).
+  repeated WantedPort ports = 2;
+  // Interface names the plan pins, whole names (judged against
+  // /sys/class/net and /sys/class/infiniband, by prefix like NCCL does).
+  repeated string netdevs = 3;
+  repeated string ibdevs = 4;
+  // Where bytes have to land, and how many (judged when `disk` is named).
+  repeated WantedPath paths = 5;
+  // Policy: bytes demanded beyond the payload, as a multiplier (1.25).
+  double disk_headroom = 6;
+  // Policy for the memory-shape verdict. 0 keeps the agent's default.
+  double shape_fragmented_below_percent = 7;
+  uint64 shape_min_free_bytes = 8;
+  uint64 shape_huge_block_bytes = 9;
+}
+
+message WantedPort {
+  uint32 port = 1;
+  // api | rendezvous | rpc
+  string role = 2;
+  // Whether a bound port blocks (true) or is only worth saying (false).
+  bool fatal = 3;
+}
+
+message WantedPath {
+  string path = 1;
+  // The caller sends the path to measure. For `image_store` that is the root
+  // the runtime check reported (`NodeChecks.storage_root`), which may be empty:
+  // the agent then answers `disk.unmeasured` rather than guessing one. Any
+  // other role (`weights`) is carried back as a label; a path may start with
+  // `~/`, which the agent expands against its own home.
+  string role = 2;
+  uint64 need_bytes = 3;
+}
+
+message Reading {
+  string name = 1;
+  oneof value {
+    sint64 integer = 2;
+    double number = 3;
+    string text = 4;
+    bool flag = 5;
+    StringList list = 6;
+  }
+}
+
+message CheckFinding {
+  // The check this answers: docker-daemon, podman-daemon, container-runtime,
+  // gpu-access, podman-socket, subuid, gpu, ports, interfaces, disk,
+  // memory_shape.
+  string check = 1;
+  // daemon | gpu | host for the runtime's; the check's own name otherwise.
+  string kind = 2;
+  // ok | warn | broken | unknown
+  string status = 3;
+  // What happened, in a word the control plane has text for. No English is
+  // produced on the node.
+  string reason_code = 4;
+  // What it is about: a port, an interface, a mount.
+  string subject = 5;
+  repeated Reading readings = 6;
+}
+
+message GpuReading {
+  uint32 index = 1;
+  string name = 2;
+  // Absent is `[N/A]`: never zero.
+  optional uint64 memory_total_mib = 3;
+  optional uint64 memory_free_mib = 4;
+}
+
+message NodeChecks {
+  repeated CheckFinding findings = 1;
+  // docker | podman | unknown
+  string runtime = 2;
+  // Where the runtime keeps images ("" when unknown).
+  string storage_root = 3;
+  repeated GpuReading gpus = 4;
+  // Absent when /proc/meminfo could not be read.
+  optional uint64 mem_total_bytes = 5;
+  optional uint64 mem_available_bytes = 6;
+  // Whether the listening sockets could be read, and which ports they hold.
+  bool listening_read = 7;
+  repeated uint32 listening = 8;
+  // The `fabric` check: the RoCE devices, their netdev and port state, and
+  // the addresses, as the heartbeat carries them.
+  repeated RoceLink roce_links = 9;
+  repeated NetworkInterface interfaces = 10;
 }
 
 message RunHostProbe {

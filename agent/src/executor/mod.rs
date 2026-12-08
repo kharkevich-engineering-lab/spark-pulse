@@ -20,6 +20,7 @@
 
 pub mod bounded;
 pub mod cache;
+pub mod checks;
 pub mod containers;
 pub mod copy;
 pub mod fabric;
@@ -559,6 +560,44 @@ impl Executor {
         }
     }
 
+    /// What the node-local runtime checks need from the daemon client: which
+    /// runtime answered, and for Docker what `info` says (the data root and
+    /// the registered runtimes). Podman is never asked `/info` (#211).
+    async fn observe_runtime(&self, wanted: bool) -> checks::runtime::Observed {
+        let cdi_devices = facts::cdi_devices();
+        let daemon = async {
+            let runtime = self.container_runtime().await;
+            let docker = match (&self.docker, runtime.name.as_str()) {
+                (Some(docker), "docker") => docker.info().await.ok().map(|info| {
+                    let mut runtimes: Vec<String> =
+                        info.runtimes.unwrap_or_default().into_keys().collect();
+                    runtimes.sort();
+                    checks::runtime::DockerInfo {
+                        server_version: info.server_version.unwrap_or_default(),
+                        root_dir: info.docker_root_dir.unwrap_or_default(),
+                        runtimes,
+                    }
+                }),
+                _ => None,
+            };
+            checks::runtime::Observed {
+                name: runtime.name,
+                version: runtime.version,
+                rootless: runtime.rootless,
+                cdi_devices: cdi_devices.clone(),
+                docker,
+                timed_out: false,
+            }
+        };
+        checks::runtime::observe(
+            wanted,
+            daemon,
+            cdi_devices.clone(),
+            checks::runtime::DAEMON_TIMEOUT,
+        )
+        .await
+    }
+
     /// Describe this machine, including whatever its daemon says about itself.
     pub async fn collect_facts(&self) -> NodeFacts {
         // Read before awaiting runtime detection, which can take seconds: the
@@ -721,6 +760,17 @@ impl Executor {
                         let probe = blocking!(probe::run(&req));
                         return ok!(Outcome::HostProbe(probe));
                     }
+                    // The node-local checks read files and exec by argv; none of
+                    // them needs the daemon, and a node whose daemon is down is
+                    // exactly when an operator asks what is wrong with it.
+                    Op::CheckNode(req) => {
+                        let observed = self
+                            .observe_runtime(req.checks.iter().any(|c| c == "runtime"))
+                            .await;
+                        let checked =
+                            blocking!(checks::run(&req, &observed, &checks::host::Host::real()));
+                        return ok!(Outcome::NodeChecks(checked));
+                    }
                     Op::ScanCache(req) => {
                         let scan = blocking!(cache::scan(&req));
                         return ok!(Outcome::CacheScan(scan));
@@ -803,6 +853,13 @@ impl Executor {
             Op::RunHostProbe(req) => {
                 let probe = blocking!(probe::run(&req));
                 ok!(Outcome::HostProbe(probe))
+            }
+            Op::CheckNode(req) => {
+                let observed = self
+                    .observe_runtime(req.checks.iter().any(|c| c == "runtime"))
+                    .await;
+                let checked = blocking!(checks::run(&req, &observed, &checks::host::Host::real()));
+                ok!(Outcome::NodeChecks(checked))
             }
             Op::ScanCache(req) => {
                 let scan = blocking!(cache::scan(&req));

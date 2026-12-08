@@ -1,0 +1,2342 @@
+{
+ "spark/pair": {
+  "advisories": [
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "interface": "rocep1s0f1"
+    },
+    "id": "fabric",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "the plan pins rocep1s0f1 on spark-01 but not its twin roceP2p1s0f1, which shares the same QSFP port",
+    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Record them together on the node's registry entry (PATCH /api/nodes/{id}).",
+    "status": "warn",
+    "title": "RoCE twins"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "interface": "rocep1s0f1"
+    },
+    "id": "fabric",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "the plan pins rocep1s0f1 on spark-02 but not its twin roceP2p1s0f1, which shares the same QSFP port",
+    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Record them together on the node's registry entry (PATCH /api/nodes/{id}).",
+    "status": "warn",
+    "title": "RoCE twins"
+   }
+  ],
+  "blocking": [
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "interface": "ib9"
+    },
+    "id": "interfaces",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "the plan pins ib9 but spark-02 has no such device in /sys/class/infiniband (it has docker0, enp1s0f0np0, enp1s0f1np1, eth0, ib0, ib1, lo, roceP2p1s0f0, roceP2p1s0f1, rocep1s0f0, rocep1s0f1)",
+    "remedy": "A socket interface NCCL cannot find aborts the collective on spark-02 rather than picking another link, and a RoCE device it cannot find is worse: NCCL disables its IB plugin and drops to TCP sockets without an error, so the deployment serves at a fraction of the bandwidth and nothing says why. Correct the name on the node's registry record (PATCH /api/nodes/{id}) \u2014 ip -brief link and ls /sys/class/infiniband on the node list the real ones, and the two RoCE devices of one QSFP port sit on different subnets.",
+    "status": "fail",
+    "title": "Interface ib9"
+   }
+  ],
+  "can_proceed": false,
+  "checks": [
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "reachable": true
+    },
+    "id": "reachability",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "this machine",
+    "remedy": "",
+    "status": "pass",
+    "title": "Reachable"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "root": "/var/lib/docker",
+     "runtime": "docker",
+     "version": "27.5.1"
+    },
+    "id": "docker",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "Docker 27.5.1 responding",
+    "remedy": "",
+    "status": "pass",
+    "title": "Docker"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "cdi_specs": [],
+     "hook": true,
+     "runtime": "docker",
+     "runtimes": [
+      "io.containerd.runc.v2",
+      "runc"
+     ]
+    },
+    "id": "nvidia_toolkit",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "nvidia-container-runtime-hook is installed, which is what --gpus all uses",
+    "remedy": "",
+    "status": "pass",
+    "title": "NVIDIA container toolkit"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "free_bytes": 103833600000,
+     "gpus": [
+      {
+       "index": 0,
+       "memory_free_mib": null,
+       "memory_total_mib": null,
+       "name": "NVIDIA GB10"
+      }
+     ],
+     "memory_source": "meminfo"
+    },
+    "id": "gpu",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "1 GPU (0: NVIDIA GB10); nvidia-smi reports no GPU memory on this hardware because the pool is unified, so 96.7 GB is the free figure from /proc/meminfo",
+    "remedy": "",
+    "status": "pass",
+    "title": "GPU"
+   },
+   {
+    "costs_time": true,
+    "delay_bytes": 26843545600,
+    "detail": {
+     "pull_required": true,
+     "ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "id": "image",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
+    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "status": "warn",
+    "title": "Engine image"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "model": "org/model-8b",
+     "state": "verified"
+    },
+    "id": "model",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "org/model-8b verified against the manifest (42 files, 14.9 GB)",
+    "remedy": "",
+    "status": "pass",
+    "title": "Model"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "port": 9000,
+     "role": "API port"
+    },
+    "id": "ports",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "9000 is free on spark-01",
+    "remedy": "",
+    "status": "pass",
+    "title": "API port 9000"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "port": 29501,
+     "role": "rendezvous port"
+    },
+    "id": "ports",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "29501 is free on spark-01",
+    "remedy": "",
+    "status": "pass",
+    "title": "rendezvous port 29501"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "interface": "enp1s0f1np1"
+    },
+    "id": "interfaces",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "enp1s0f1np1 exists on spark-01",
+    "remedy": "",
+    "status": "pass",
+    "title": "Interface enp1s0f1np1"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "interface": "rocep1s0f1"
+    },
+    "id": "interfaces",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "rocep1s0f1 exists on spark-01",
+    "remedy": "",
+    "status": "pass",
+    "title": "Interface rocep1s0f1"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "interface": "rocep1s0f1"
+    },
+    "id": "fabric",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "the plan pins rocep1s0f1 on spark-01 but not its twin roceP2p1s0f1, which shares the same QSFP port",
+    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Record them together on the node's registry entry (PATCH /api/nodes/{id}).",
+    "status": "warn",
+    "title": "RoCE twins"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "available_bytes": 1945600000000,
+     "mount": "/",
+     "needed_bytes": 33554432000
+    },
+    "id": "disk",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "1812.0 GB free on /, 31.2 GB needed for the engine image",
+    "remedy": "",
+    "status": "pass",
+    "title": "Disk on /"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "available_bytes": 103833600000,
+     "fits": null,
+     "headroom_bytes": null,
+     "kv_bytes": null,
+     "layout": "unknown",
+     "max_model_len": null,
+     "overhead_bytes": 2147483648,
+     "total_bytes": null,
+     "unknowns": [
+      "no context length was resolved, so the KV cache cannot be sized"
+     ],
+     "weight_bytes": 16000000000
+    },
+    "id": "vram",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "could not work out whether org/model-8b fits on spark-01: no context length was resolved, so the KV cache cannot be sized",
+    "remedy": "",
+    "status": "pass",
+    "title": "GPU memory"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "contiguous_bytes": 836763648,
+     "contiguous_percent": 52.0,
+     "free_bytes": 1609568256,
+     "largest_block_bytes": 33554432,
+     "page_size_bytes": 4096,
+     "reclaimable_bytes": 102224031744
+    },
+    "id": "memory_shape",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "0.8 GiB of 1.5 GiB free on spark-01 is in blocks of 2 MiB or more (52%), largest 32 MiB; 95.2 GiB more is cache the kernel can drop",
+    "remedy": "",
+    "status": "pass",
+    "title": "Memory shape"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "reachable": true
+    },
+    "id": "reachability",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "reached 10.0.0.11 over SSH",
+    "remedy": "",
+    "status": "pass",
+    "title": "Reachable"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "root": "/var/lib/docker",
+     "runtime": "docker",
+     "version": "27.5.1"
+    },
+    "id": "docker",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "Docker 27.5.1 responding",
+    "remedy": "",
+    "status": "pass",
+    "title": "Docker"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "cdi_specs": [],
+     "hook": true,
+     "runtime": "docker",
+     "runtimes": [
+      "io.containerd.runc.v2",
+      "runc"
+     ]
+    },
+    "id": "nvidia_toolkit",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "nvidia-container-runtime-hook is installed, which is what --gpus all uses",
+    "remedy": "",
+    "status": "pass",
+    "title": "NVIDIA container toolkit"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "free_bytes": 103833600000,
+     "gpus": [
+      {
+       "index": 0,
+       "memory_free_mib": null,
+       "memory_total_mib": null,
+       "name": "NVIDIA GB10"
+      }
+     ],
+     "memory_source": "meminfo"
+    },
+    "id": "gpu",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "1 GPU (0: NVIDIA GB10); nvidia-smi reports no GPU memory on this hardware because the pool is unified, so 96.7 GB is the free figure from /proc/meminfo",
+    "remedy": "",
+    "status": "pass",
+    "title": "GPU"
+   },
+   {
+    "costs_time": true,
+    "delay_bytes": 26843545600,
+    "detail": {
+     "pull_required": true,
+     "ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "id": "image",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-02; about 25.0 GB will transfer before the container starts",
+    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-02 pull from there over the fast link, with no registry credential leaving the control node.",
+    "status": "warn",
+    "title": "Engine image"
+   },
+   {
+    "costs_time": true,
+    "delay_bytes": 16000000000,
+    "detail": {
+     "model": "org/model-8b",
+     "state": "absent"
+    },
+    "id": "model",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "org/model-8b is not on spark-02; 14.9 GB must be copied first",
+    "remedy": "Not a failure \u2014 a wait, and an hour-scale one. Replicate before deploying: POST /api/models/org/model-8b/replicate copies from this node over the fast link and verifies on arrival, so the hub token never leaves the control plane. When the control node has no copy either, download it here first with POST /api/models/download.",
+    "status": "warn",
+    "title": "Model"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "port": 9000,
+     "role": "API port"
+    },
+    "id": "ports",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "9000 is free on spark-02",
+    "remedy": "",
+    "status": "pass",
+    "title": "API port 9000"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "port": 29501,
+     "role": "rendezvous port"
+    },
+    "id": "ports",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "29501 is free on spark-02",
+    "remedy": "",
+    "status": "pass",
+    "title": "rendezvous port 29501"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "interface": "enp1s0f1np1"
+    },
+    "id": "interfaces",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "enp1s0f1np1 exists on spark-02",
+    "remedy": "",
+    "status": "pass",
+    "title": "Interface enp1s0f1np1"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "interface": "ib9"
+    },
+    "id": "interfaces",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "the plan pins ib9 but spark-02 has no such device in /sys/class/infiniband (it has docker0, enp1s0f0np0, enp1s0f1np1, eth0, ib0, ib1, lo, roceP2p1s0f0, roceP2p1s0f1, rocep1s0f0, rocep1s0f1)",
+    "remedy": "A socket interface NCCL cannot find aborts the collective on spark-02 rather than picking another link, and a RoCE device it cannot find is worse: NCCL disables its IB plugin and drops to TCP sockets without an error, so the deployment serves at a fraction of the bandwidth and nothing says why. Correct the name on the node's registry record (PATCH /api/nodes/{id}) \u2014 ip -brief link and ls /sys/class/infiniband on the node list the real ones, and the two RoCE devices of one QSFP port sit on different subnets.",
+    "status": "fail",
+    "title": "Interface ib9"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "interface": "rocep1s0f1"
+    },
+    "id": "interfaces",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "rocep1s0f1 exists on spark-02",
+    "remedy": "",
+    "status": "pass",
+    "title": "Interface rocep1s0f1"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "interface": "rocep1s0f1"
+    },
+    "id": "fabric",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "the plan pins rocep1s0f1 on spark-02 but not its twin roceP2p1s0f1, which shares the same QSFP port",
+    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Record them together on the node's registry entry (PATCH /api/nodes/{id}).",
+    "status": "warn",
+    "title": "RoCE twins"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "available_bytes": 1945600000000,
+     "mount": "/",
+     "needed_bytes": 53554432000
+    },
+    "id": "disk",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "1812.0 GB free on /, 49.9 GB needed for the engine image and the weights",
+    "remedy": "",
+    "status": "pass",
+    "title": "Disk on /"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "available_bytes": 103833600000,
+     "fits": null,
+     "headroom_bytes": null,
+     "kv_bytes": null,
+     "layout": "unknown",
+     "max_model_len": null,
+     "overhead_bytes": 2147483648,
+     "total_bytes": null,
+     "unknowns": [
+      "no context length was resolved, so the KV cache cannot be sized"
+     ],
+     "weight_bytes": 16000000000
+    },
+    "id": "vram",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "could not work out whether org/model-8b fits on spark-02: no context length was resolved, so the KV cache cannot be sized",
+    "remedy": "",
+    "status": "pass",
+    "title": "GPU memory"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "contiguous_bytes": 836763648,
+     "contiguous_percent": 52.0,
+     "free_bytes": 1609568256,
+     "largest_block_bytes": 33554432,
+     "page_size_bytes": 4096,
+     "reclaimable_bytes": 102224031744
+    },
+    "id": "memory_shape",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "0.8 GiB of 1.5 GiB free on spark-02 is in blocks of 2 MiB or more (52%), largest 32 MiB; 95.2 GiB more is cache the kernel can drop",
+    "remedy": "",
+    "status": "pass",
+    "title": "Memory shape"
+   }
+  ],
+  "counts": {
+   "fail": 1,
+   "pass": 23,
+   "warn": 5
+  },
+  "delaying": [
+   {
+    "costs_time": true,
+    "delay_bytes": 26843545600,
+    "detail": {
+     "pull_required": true,
+     "ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "id": "image",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
+    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "status": "warn",
+    "title": "Engine image"
+   },
+   {
+    "costs_time": true,
+    "delay_bytes": 26843545600,
+    "detail": {
+     "pull_required": true,
+     "ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "id": "image",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-02; about 25.0 GB will transfer before the container starts",
+    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-02 pull from there over the fast link, with no registry credential leaving the control node.",
+    "status": "warn",
+    "title": "Engine image"
+   },
+   {
+    "costs_time": true,
+    "delay_bytes": 16000000000,
+    "detail": {
+     "model": "org/model-8b",
+     "state": "absent"
+    },
+    "id": "model",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "org/model-8b is not on spark-02; 14.9 GB must be copied first",
+    "remedy": "Not a failure \u2014 a wait, and an hour-scale one. Replicate before deploying: POST /api/models/org/model-8b/replicate copies from this node over the fast link and verifies on arrival, so the hub token never leaves the control plane. When the control node has no copy either, download it here first with POST /api/models/download.",
+    "status": "warn",
+    "title": "Model"
+   }
+  ],
+  "delays": true,
+  "estimated_transfer_bytes": 69687091200,
+  "nodes": [
+   {
+    "address": "192.168.1.100",
+    "ethernet_interface": "enp1s0f1np1",
+    "id": "c0ntr01plane00000000000000000001",
+    "infiniband_interfaces": [
+     "rocep1s0f1"
+    ],
+    "is_control_plane": true,
+    "label": "spark-01",
+    "ranks": [
+     0
+    ],
+    "ssh_user": ""
+   },
+   {
+    "address": "10.0.0.11",
+    "ethernet_interface": "enp1s0f1np1",
+    "id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "infiniband_interfaces": [
+     "rocep1s0f1",
+     "ib9"
+    ],
+    "is_control_plane": false,
+    "label": "spark-02",
+    "ranks": [
+     1
+    ],
+    "ssh_user": "spark"
+   }
+  ],
+  "plan": {
+   "engine": "vllm",
+   "image_ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "model": "org/model-8b",
+   "node_count": 2,
+   "port": 9000,
+   "recipe_id": "bundled/demo",
+   "rendezvous_port": 29501,
+   "variant": "default"
+  },
+  "summary": "cannot proceed: 1 check failed on spark-02",
+  "verdict": "blocked"
+ },
+ "spark/solo": {
+  "advisories": [],
+  "blocking": [],
+  "can_proceed": true,
+  "checks": [
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "reachable": true
+    },
+    "id": "reachability",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "this machine",
+    "remedy": "",
+    "status": "pass",
+    "title": "Reachable"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "root": "/var/lib/docker",
+     "runtime": "docker",
+     "version": "27.5.1"
+    },
+    "id": "docker",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "Docker 27.5.1 responding",
+    "remedy": "",
+    "status": "pass",
+    "title": "Docker"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "cdi_specs": [],
+     "hook": true,
+     "runtime": "docker",
+     "runtimes": [
+      "io.containerd.runc.v2",
+      "runc"
+     ]
+    },
+    "id": "nvidia_toolkit",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "nvidia-container-runtime-hook is installed, which is what --gpus all uses",
+    "remedy": "",
+    "status": "pass",
+    "title": "NVIDIA container toolkit"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "free_bytes": 103833600000,
+     "gpus": [
+      {
+       "index": 0,
+       "memory_free_mib": null,
+       "memory_total_mib": null,
+       "name": "NVIDIA GB10"
+      }
+     ],
+     "memory_source": "meminfo"
+    },
+    "id": "gpu",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "1 GPU (0: NVIDIA GB10); nvidia-smi reports no GPU memory on this hardware because the pool is unified, so 96.7 GB is the free figure from /proc/meminfo",
+    "remedy": "",
+    "status": "pass",
+    "title": "GPU"
+   },
+   {
+    "costs_time": true,
+    "delay_bytes": 26843545600,
+    "detail": {
+     "pull_required": true,
+     "ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "id": "image",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
+    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "status": "warn",
+    "title": "Engine image"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "model": "org/model-8b",
+     "state": "verified"
+    },
+    "id": "model",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "org/model-8b verified against the manifest (42 files, 14.9 GB)",
+    "remedy": "",
+    "status": "pass",
+    "title": "Model"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "port": 9000,
+     "role": "API port"
+    },
+    "id": "ports",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "9000 is free on spark-01",
+    "remedy": "",
+    "status": "pass",
+    "title": "API port 9000"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "port": 29501,
+     "role": "rendezvous port"
+    },
+    "id": "ports",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "29501 is free on spark-01",
+    "remedy": "",
+    "status": "pass",
+    "title": "rendezvous port 29501"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "available_bytes": 1945600000000,
+     "mount": "/",
+     "needed_bytes": 33554432000
+    },
+    "id": "disk",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "1812.0 GB free on /, 31.2 GB needed for the engine image",
+    "remedy": "",
+    "status": "pass",
+    "title": "Disk on /"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "available_bytes": 103833600000,
+     "fits": null,
+     "headroom_bytes": null,
+     "kv_bytes": null,
+     "layout": "unknown",
+     "max_model_len": null,
+     "overhead_bytes": 2147483648,
+     "total_bytes": null,
+     "unknowns": [
+      "no context length was resolved, so the KV cache cannot be sized"
+     ],
+     "weight_bytes": 16000000000
+    },
+    "id": "vram",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "could not work out whether org/model-8b fits on spark-01: no context length was resolved, so the KV cache cannot be sized",
+    "remedy": "",
+    "status": "pass",
+    "title": "GPU memory"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "contiguous_bytes": 836763648,
+     "contiguous_percent": 52.0,
+     "free_bytes": 1609568256,
+     "largest_block_bytes": 33554432,
+     "page_size_bytes": 4096,
+     "reclaimable_bytes": 102224031744
+    },
+    "id": "memory_shape",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "0.8 GiB of 1.5 GiB free on spark-01 is in blocks of 2 MiB or more (52%), largest 32 MiB; 95.2 GiB more is cache the kernel can drop",
+    "remedy": "",
+    "status": "pass",
+    "title": "Memory shape"
+   }
+  ],
+  "counts": {
+   "fail": 0,
+   "pass": 10,
+   "warn": 1
+  },
+  "delaying": [
+   {
+    "costs_time": true,
+    "delay_bytes": 26843545600,
+    "detail": {
+     "pull_required": true,
+     "ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "id": "image",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
+    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "status": "warn",
+    "title": "Engine image"
+   }
+  ],
+  "delays": true,
+  "estimated_transfer_bytes": 26843545600,
+  "nodes": [
+   {
+    "address": "192.168.1.100",
+    "ethernet_interface": "enp1s0f1np1",
+    "id": "c0ntr01plane00000000000000000001",
+    "infiniband_interfaces": [
+     "rocep1s0f1"
+    ],
+    "is_control_plane": true,
+    "label": "spark-01",
+    "ranks": [
+     0
+    ],
+    "ssh_user": ""
+   }
+  ],
+  "plan": {
+   "engine": "vllm",
+   "image_ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "model": "org/model-8b",
+   "node_count": 1,
+   "port": 9000,
+   "recipe_id": "bundled/demo",
+   "rendezvous_port": 29501,
+   "variant": "default"
+  },
+  "summary": "will run, but about 25.0 GB has to transfer first across spark-01",
+  "verdict": "slow"
+ },
+ "spark/solo_busy_port": {
+  "advisories": [],
+  "blocking": [
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "port": 8100,
+     "role": "API port"
+    },
+    "id": "ports",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "8100 is already bound on spark-01",
+    "remedy": "The launch binds this port on spark-01 and will fail. Find the holder there with sudo ss -ltnp 'sport = :8100' and stop it or pick another API port with the port parameter.",
+    "status": "fail",
+    "title": "API port 8100"
+   }
+  ],
+  "can_proceed": false,
+  "checks": [
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "reachable": true
+    },
+    "id": "reachability",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "this machine",
+    "remedy": "",
+    "status": "pass",
+    "title": "Reachable"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "root": "/var/lib/docker",
+     "runtime": "docker",
+     "version": "27.5.1"
+    },
+    "id": "docker",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "Docker 27.5.1 responding",
+    "remedy": "",
+    "status": "pass",
+    "title": "Docker"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "cdi_specs": [],
+     "hook": true,
+     "runtime": "docker",
+     "runtimes": [
+      "io.containerd.runc.v2",
+      "runc"
+     ]
+    },
+    "id": "nvidia_toolkit",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "nvidia-container-runtime-hook is installed, which is what --gpus all uses",
+    "remedy": "",
+    "status": "pass",
+    "title": "NVIDIA container toolkit"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "free_bytes": 103833600000,
+     "gpus": [
+      {
+       "index": 0,
+       "memory_free_mib": null,
+       "memory_total_mib": null,
+       "name": "NVIDIA GB10"
+      }
+     ],
+     "memory_source": "meminfo"
+    },
+    "id": "gpu",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "1 GPU (0: NVIDIA GB10); nvidia-smi reports no GPU memory on this hardware because the pool is unified, so 96.7 GB is the free figure from /proc/meminfo",
+    "remedy": "",
+    "status": "pass",
+    "title": "GPU"
+   },
+   {
+    "costs_time": true,
+    "delay_bytes": 26843545600,
+    "detail": {
+     "pull_required": true,
+     "ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "id": "image",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
+    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "status": "warn",
+    "title": "Engine image"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "model": "org/model-8b",
+     "state": "verified"
+    },
+    "id": "model",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "org/model-8b verified against the manifest (42 files, 14.9 GB)",
+    "remedy": "",
+    "status": "pass",
+    "title": "Model"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "port": 8100,
+     "role": "API port"
+    },
+    "id": "ports",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "8100 is already bound on spark-01",
+    "remedy": "The launch binds this port on spark-01 and will fail. Find the holder there with sudo ss -ltnp 'sport = :8100' and stop it or pick another API port with the port parameter.",
+    "status": "fail",
+    "title": "API port 8100"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "port": 29501,
+     "role": "rendezvous port"
+    },
+    "id": "ports",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "29501 is free on spark-01",
+    "remedy": "",
+    "status": "pass",
+    "title": "rendezvous port 29501"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "available_bytes": 1945600000000,
+     "mount": "/",
+     "needed_bytes": 33554432000
+    },
+    "id": "disk",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "1812.0 GB free on /, 31.2 GB needed for the engine image",
+    "remedy": "",
+    "status": "pass",
+    "title": "Disk on /"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "available_bytes": 103833600000,
+     "fits": null,
+     "headroom_bytes": null,
+     "kv_bytes": null,
+     "layout": "unknown",
+     "max_model_len": null,
+     "overhead_bytes": 2147483648,
+     "total_bytes": null,
+     "unknowns": [
+      "no context length was resolved, so the KV cache cannot be sized"
+     ],
+     "weight_bytes": 16000000000
+    },
+    "id": "vram",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "could not work out whether org/model-8b fits on spark-01: no context length was resolved, so the KV cache cannot be sized",
+    "remedy": "",
+    "status": "pass",
+    "title": "GPU memory"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "contiguous_bytes": 836763648,
+     "contiguous_percent": 52.0,
+     "free_bytes": 1609568256,
+     "largest_block_bytes": 33554432,
+     "page_size_bytes": 4096,
+     "reclaimable_bytes": 102224031744
+    },
+    "id": "memory_shape",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "0.8 GiB of 1.5 GiB free on spark-01 is in blocks of 2 MiB or more (52%), largest 32 MiB; 95.2 GiB more is cache the kernel can drop",
+    "remedy": "",
+    "status": "pass",
+    "title": "Memory shape"
+   }
+  ],
+  "counts": {
+   "fail": 1,
+   "pass": 9,
+   "warn": 1
+  },
+  "delaying": [
+   {
+    "costs_time": true,
+    "delay_bytes": 26843545600,
+    "detail": {
+     "pull_required": true,
+     "ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "id": "image",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
+    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "status": "warn",
+    "title": "Engine image"
+   }
+  ],
+  "delays": true,
+  "estimated_transfer_bytes": 26843545600,
+  "nodes": [
+   {
+    "address": "192.168.1.100",
+    "ethernet_interface": "enp1s0f1np1",
+    "id": "c0ntr01plane00000000000000000001",
+    "infiniband_interfaces": [
+     "rocep1s0f1"
+    ],
+    "is_control_plane": true,
+    "label": "spark-01",
+    "ranks": [
+     0
+    ],
+    "ssh_user": ""
+   }
+  ],
+  "plan": {
+   "engine": "vllm",
+   "image_ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "model": "org/model-8b",
+   "node_count": 1,
+   "port": 8100,
+   "recipe_id": "bundled/demo",
+   "rendezvous_port": 29501,
+   "variant": "default"
+  },
+  "summary": "cannot proceed: 1 check failed on spark-01",
+  "verdict": "blocked"
+ },
+ "workstation/pair": {
+  "advisories": [
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "interface": "rocep1s0f1"
+    },
+    "id": "fabric",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "the plan pins rocep1s0f1 on spark-01 but not its twin roceP2p1s0f1, which shares the same QSFP port",
+    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Record them together on the node's registry entry (PATCH /api/nodes/{id}).",
+    "status": "warn",
+    "title": "RoCE twins"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "interface": "rocep1s0f1"
+    },
+    "id": "fabric",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "the plan pins rocep1s0f1 on spark-02 but not its twin roceP2p1s0f1, which shares the same QSFP port",
+    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Record them together on the node's registry entry (PATCH /api/nodes/{id}).",
+    "status": "warn",
+    "title": "RoCE twins"
+   }
+  ],
+  "blocking": [
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "interface": "ib9"
+    },
+    "id": "interfaces",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "the plan pins ib9 but spark-02 has no such device in /sys/class/infiniband (it has docker0, enp1s0f0np0, enp1s0f1np1, eth0, ib0, ib1, lo, roceP2p1s0f0, roceP2p1s0f1, rocep1s0f0, rocep1s0f1)",
+    "remedy": "A socket interface NCCL cannot find aborts the collective on spark-02 rather than picking another link, and a RoCE device it cannot find is worse: NCCL disables its IB plugin and drops to TCP sockets without an error, so the deployment serves at a fraction of the bandwidth and nothing says why. Correct the name on the node's registry record (PATCH /api/nodes/{id}) \u2014 ip -brief link and ls /sys/class/infiniband on the node list the real ones, and the two RoCE devices of one QSFP port sit on different subnets.",
+    "status": "fail",
+    "title": "Interface ib9"
+   }
+  ],
+  "can_proceed": false,
+  "checks": [
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "reachable": true
+    },
+    "id": "reachability",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "this machine",
+    "remedy": "",
+    "status": "pass",
+    "title": "Reachable"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "root": "/home/ark/.local/share/containers/storage",
+     "rootless": true,
+     "runtime": "podman",
+     "version": "4.9.3"
+    },
+    "id": "docker",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "Podman 4.9.3 responding (rootless)",
+    "remedy": "",
+    "status": "pass",
+    "title": "Podman"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "cdi_devices": [
+      "nvidia.com/gpu=0",
+      "nvidia.com/gpu=GPU-c52a39b9-8357-e610-9835-2c7621ffb255",
+      "nvidia.com/gpu=all"
+     ],
+     "runtime": "podman"
+    },
+    "id": "nvidia_toolkit",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "CDI names the GPU; engines get nvidia.com/gpu=all",
+    "remedy": "",
+    "status": "pass",
+    "title": "GPU access"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "runtime": "podman"
+    },
+    "id": "podman_socket",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "podman.socket is enabled for the agent's user",
+    "remedy": "",
+    "status": "pass",
+    "title": "Podman socket"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "runtime": "podman"
+    },
+    "id": "subuid",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "the agent's user has subuid and subgid ranges",
+    "remedy": "",
+    "status": "pass",
+    "title": "Subordinate ids"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "free_bytes": 1006632960,
+     "gpus": [
+      {
+       "index": 0,
+       "memory_free_mib": 960,
+       "memory_total_mib": 12288,
+       "name": "NVIDIA GeForce RTX 3060"
+      }
+     ],
+     "memory_source": "nvidia-smi"
+    },
+    "id": "gpu",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "1 GPU (0: NVIDIA GeForce RTX 3060); 0.9 GB free as reported by nvidia-smi",
+    "remedy": "",
+    "status": "pass",
+    "title": "GPU"
+   },
+   {
+    "costs_time": true,
+    "delay_bytes": 26843545600,
+    "detail": {
+     "pull_required": true,
+     "ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "id": "image",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
+    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "status": "warn",
+    "title": "Engine image"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "model": "org/model-8b",
+     "state": "verified"
+    },
+    "id": "model",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "org/model-8b verified against the manifest (42 files, 14.9 GB)",
+    "remedy": "",
+    "status": "pass",
+    "title": "Model"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "port": 9000,
+     "role": "API port"
+    },
+    "id": "ports",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "9000 is free on spark-01",
+    "remedy": "",
+    "status": "pass",
+    "title": "API port 9000"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "port": 29501,
+     "role": "rendezvous port"
+    },
+    "id": "ports",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "29501 is free on spark-01",
+    "remedy": "",
+    "status": "pass",
+    "title": "rendezvous port 29501"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "interface": "enp1s0f1np1"
+    },
+    "id": "interfaces",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "enp1s0f1np1 exists on spark-01",
+    "remedy": "",
+    "status": "pass",
+    "title": "Interface enp1s0f1np1"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "interface": "rocep1s0f1"
+    },
+    "id": "interfaces",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "rocep1s0f1 exists on spark-01",
+    "remedy": "",
+    "status": "pass",
+    "title": "Interface rocep1s0f1"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "interface": "rocep1s0f1"
+    },
+    "id": "fabric",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "the plan pins rocep1s0f1 on spark-01 but not its twin roceP2p1s0f1, which shares the same QSFP port",
+    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Record them together on the node's registry entry (PATCH /api/nodes/{id}).",
+    "status": "warn",
+    "title": "RoCE twins"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "available_bytes": 1945600000000,
+     "mount": "/",
+     "needed_bytes": 33554432000
+    },
+    "id": "disk",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "1812.0 GB free on /, 31.2 GB needed for the engine image",
+    "remedy": "",
+    "status": "pass",
+    "title": "Disk on /"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "available_bytes": 1006632960,
+     "fits": null,
+     "headroom_bytes": null,
+     "kv_bytes": null,
+     "layout": "unknown",
+     "max_model_len": null,
+     "overhead_bytes": 2147483648,
+     "total_bytes": null,
+     "unknowns": [
+      "no context length was resolved, so the KV cache cannot be sized"
+     ],
+     "weight_bytes": 16000000000
+    },
+    "id": "vram",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "could not work out whether org/model-8b fits on spark-01: no context length was resolved, so the KV cache cannot be sized",
+    "remedy": "",
+    "status": "pass",
+    "title": "GPU memory"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "reachable": true
+    },
+    "id": "reachability",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "reached 10.0.0.11 over SSH",
+    "remedy": "",
+    "status": "pass",
+    "title": "Reachable"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "root": "/home/ark/.local/share/containers/storage",
+     "rootless": true,
+     "runtime": "podman",
+     "version": "4.9.3"
+    },
+    "id": "docker",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "Podman 4.9.3 responding (rootless)",
+    "remedy": "",
+    "status": "pass",
+    "title": "Podman"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "cdi_devices": [
+      "nvidia.com/gpu=0",
+      "nvidia.com/gpu=GPU-c52a39b9-8357-e610-9835-2c7621ffb255",
+      "nvidia.com/gpu=all"
+     ],
+     "runtime": "podman"
+    },
+    "id": "nvidia_toolkit",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "CDI names the GPU; engines get nvidia.com/gpu=all",
+    "remedy": "",
+    "status": "pass",
+    "title": "GPU access"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "runtime": "podman"
+    },
+    "id": "podman_socket",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "podman.socket is enabled for the agent's user",
+    "remedy": "",
+    "status": "pass",
+    "title": "Podman socket"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "runtime": "podman"
+    },
+    "id": "subuid",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "the agent's user has subuid and subgid ranges",
+    "remedy": "",
+    "status": "pass",
+    "title": "Subordinate ids"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "free_bytes": 1006632960,
+     "gpus": [
+      {
+       "index": 0,
+       "memory_free_mib": 960,
+       "memory_total_mib": 12288,
+       "name": "NVIDIA GeForce RTX 3060"
+      }
+     ],
+     "memory_source": "nvidia-smi"
+    },
+    "id": "gpu",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "1 GPU (0: NVIDIA GeForce RTX 3060); 0.9 GB free as reported by nvidia-smi",
+    "remedy": "",
+    "status": "pass",
+    "title": "GPU"
+   },
+   {
+    "costs_time": true,
+    "delay_bytes": 26843545600,
+    "detail": {
+     "pull_required": true,
+     "ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "id": "image",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-02; about 25.0 GB will transfer before the container starts",
+    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-02 pull from there over the fast link, with no registry credential leaving the control node.",
+    "status": "warn",
+    "title": "Engine image"
+   },
+   {
+    "costs_time": true,
+    "delay_bytes": 16000000000,
+    "detail": {
+     "model": "org/model-8b",
+     "state": "absent"
+    },
+    "id": "model",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "org/model-8b is not on spark-02; 14.9 GB must be copied first",
+    "remedy": "Not a failure \u2014 a wait, and an hour-scale one. Replicate before deploying: POST /api/models/org/model-8b/replicate copies from this node over the fast link and verifies on arrival, so the hub token never leaves the control plane. When the control node has no copy either, download it here first with POST /api/models/download.",
+    "status": "warn",
+    "title": "Model"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "port": 9000,
+     "role": "API port"
+    },
+    "id": "ports",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "9000 is free on spark-02",
+    "remedy": "",
+    "status": "pass",
+    "title": "API port 9000"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "port": 29501,
+     "role": "rendezvous port"
+    },
+    "id": "ports",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "29501 is free on spark-02",
+    "remedy": "",
+    "status": "pass",
+    "title": "rendezvous port 29501"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "interface": "enp1s0f1np1"
+    },
+    "id": "interfaces",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "enp1s0f1np1 exists on spark-02",
+    "remedy": "",
+    "status": "pass",
+    "title": "Interface enp1s0f1np1"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "interface": "ib9"
+    },
+    "id": "interfaces",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "the plan pins ib9 but spark-02 has no such device in /sys/class/infiniband (it has docker0, enp1s0f0np0, enp1s0f1np1, eth0, ib0, ib1, lo, roceP2p1s0f0, roceP2p1s0f1, rocep1s0f0, rocep1s0f1)",
+    "remedy": "A socket interface NCCL cannot find aborts the collective on spark-02 rather than picking another link, and a RoCE device it cannot find is worse: NCCL disables its IB plugin and drops to TCP sockets without an error, so the deployment serves at a fraction of the bandwidth and nothing says why. Correct the name on the node's registry record (PATCH /api/nodes/{id}) \u2014 ip -brief link and ls /sys/class/infiniband on the node list the real ones, and the two RoCE devices of one QSFP port sit on different subnets.",
+    "status": "fail",
+    "title": "Interface ib9"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "interface": "rocep1s0f1"
+    },
+    "id": "interfaces",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "rocep1s0f1 exists on spark-02",
+    "remedy": "",
+    "status": "pass",
+    "title": "Interface rocep1s0f1"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "interface": "rocep1s0f1"
+    },
+    "id": "fabric",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "the plan pins rocep1s0f1 on spark-02 but not its twin roceP2p1s0f1, which shares the same QSFP port",
+    "remedy": "Each port is limited to a PCIe 5.0 x4 link, so one device carries about half the port's bandwidth. Name both: NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1. Record them together on the node's registry entry (PATCH /api/nodes/{id}).",
+    "status": "warn",
+    "title": "RoCE twins"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "available_bytes": 1945600000000,
+     "mount": "/",
+     "needed_bytes": 53554432000
+    },
+    "id": "disk",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "1812.0 GB free on /, 49.9 GB needed for the engine image and the weights",
+    "remedy": "",
+    "status": "pass",
+    "title": "Disk on /"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "available_bytes": 1006632960,
+     "fits": null,
+     "headroom_bytes": null,
+     "kv_bytes": null,
+     "layout": "unknown",
+     "max_model_len": null,
+     "overhead_bytes": 2147483648,
+     "total_bytes": null,
+     "unknowns": [
+      "no context length was resolved, so the KV cache cannot be sized"
+     ],
+     "weight_bytes": 16000000000
+    },
+    "id": "vram",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "could not work out whether org/model-8b fits on spark-02: no context length was resolved, so the KV cache cannot be sized",
+    "remedy": "",
+    "status": "pass",
+    "title": "GPU memory"
+   }
+  ],
+  "counts": {
+   "fail": 1,
+   "pass": 25,
+   "warn": 5
+  },
+  "delaying": [
+   {
+    "costs_time": true,
+    "delay_bytes": 26843545600,
+    "detail": {
+     "pull_required": true,
+     "ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "id": "image",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
+    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "status": "warn",
+    "title": "Engine image"
+   },
+   {
+    "costs_time": true,
+    "delay_bytes": 26843545600,
+    "detail": {
+     "pull_required": true,
+     "ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "id": "image",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-02; about 25.0 GB will transfer before the container starts",
+    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-02 pull from there over the fast link, with no registry credential leaving the control node.",
+    "status": "warn",
+    "title": "Engine image"
+   },
+   {
+    "costs_time": true,
+    "delay_bytes": 16000000000,
+    "detail": {
+     "model": "org/model-8b",
+     "state": "absent"
+    },
+    "id": "model",
+    "node": "spark-02",
+    "node_id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "observed": "org/model-8b is not on spark-02; 14.9 GB must be copied first",
+    "remedy": "Not a failure \u2014 a wait, and an hour-scale one. Replicate before deploying: POST /api/models/org/model-8b/replicate copies from this node over the fast link and verifies on arrival, so the hub token never leaves the control plane. When the control node has no copy either, download it here first with POST /api/models/download.",
+    "status": "warn",
+    "title": "Model"
+   }
+  ],
+  "delays": true,
+  "estimated_transfer_bytes": 69687091200,
+  "nodes": [
+   {
+    "address": "192.168.1.100",
+    "ethernet_interface": "enp1s0f1np1",
+    "id": "c0ntr01plane00000000000000000001",
+    "infiniband_interfaces": [
+     "rocep1s0f1"
+    ],
+    "is_control_plane": true,
+    "label": "spark-01",
+    "ranks": [
+     0
+    ],
+    "ssh_user": ""
+   },
+   {
+    "address": "10.0.0.11",
+    "ethernet_interface": "enp1s0f1np1",
+    "id": "9f3c1a2b4d5e6f708192a3b4c5d6e7f8",
+    "infiniband_interfaces": [
+     "rocep1s0f1",
+     "ib9"
+    ],
+    "is_control_plane": false,
+    "label": "spark-02",
+    "ranks": [
+     1
+    ],
+    "ssh_user": "spark"
+   }
+  ],
+  "plan": {
+   "engine": "vllm",
+   "image_ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "model": "org/model-8b",
+   "node_count": 2,
+   "port": 9000,
+   "recipe_id": "bundled/demo",
+   "rendezvous_port": 29501,
+   "variant": "default"
+  },
+  "summary": "cannot proceed: 1 check failed on spark-02",
+  "verdict": "blocked"
+ },
+ "workstation/solo": {
+  "advisories": [],
+  "blocking": [],
+  "can_proceed": true,
+  "checks": [
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "reachable": true
+    },
+    "id": "reachability",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "this machine",
+    "remedy": "",
+    "status": "pass",
+    "title": "Reachable"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "root": "/home/ark/.local/share/containers/storage",
+     "rootless": true,
+     "runtime": "podman",
+     "version": "4.9.3"
+    },
+    "id": "docker",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "Podman 4.9.3 responding (rootless)",
+    "remedy": "",
+    "status": "pass",
+    "title": "Podman"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "cdi_devices": [
+      "nvidia.com/gpu=0",
+      "nvidia.com/gpu=GPU-c52a39b9-8357-e610-9835-2c7621ffb255",
+      "nvidia.com/gpu=all"
+     ],
+     "runtime": "podman"
+    },
+    "id": "nvidia_toolkit",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "CDI names the GPU; engines get nvidia.com/gpu=all",
+    "remedy": "",
+    "status": "pass",
+    "title": "GPU access"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "runtime": "podman"
+    },
+    "id": "podman_socket",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "podman.socket is enabled for the agent's user",
+    "remedy": "",
+    "status": "pass",
+    "title": "Podman socket"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "runtime": "podman"
+    },
+    "id": "subuid",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "the agent's user has subuid and subgid ranges",
+    "remedy": "",
+    "status": "pass",
+    "title": "Subordinate ids"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "free_bytes": 1006632960,
+     "gpus": [
+      {
+       "index": 0,
+       "memory_free_mib": 960,
+       "memory_total_mib": 12288,
+       "name": "NVIDIA GeForce RTX 3060"
+      }
+     ],
+     "memory_source": "nvidia-smi"
+    },
+    "id": "gpu",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "1 GPU (0: NVIDIA GeForce RTX 3060); 0.9 GB free as reported by nvidia-smi",
+    "remedy": "",
+    "status": "pass",
+    "title": "GPU"
+   },
+   {
+    "costs_time": true,
+    "delay_bytes": 26843545600,
+    "detail": {
+     "pull_required": true,
+     "ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "id": "image",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
+    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "status": "warn",
+    "title": "Engine image"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "model": "org/model-8b",
+     "state": "verified"
+    },
+    "id": "model",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "org/model-8b verified against the manifest (42 files, 14.9 GB)",
+    "remedy": "",
+    "status": "pass",
+    "title": "Model"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "port": 9000,
+     "role": "API port"
+    },
+    "id": "ports",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "9000 is free on spark-01",
+    "remedy": "",
+    "status": "pass",
+    "title": "API port 9000"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "port": 29501,
+     "role": "rendezvous port"
+    },
+    "id": "ports",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "29501 is free on spark-01",
+    "remedy": "",
+    "status": "pass",
+    "title": "rendezvous port 29501"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "available_bytes": 1945600000000,
+     "mount": "/",
+     "needed_bytes": 33554432000
+    },
+    "id": "disk",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "1812.0 GB free on /, 31.2 GB needed for the engine image",
+    "remedy": "",
+    "status": "pass",
+    "title": "Disk on /"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "available_bytes": 1006632960,
+     "fits": null,
+     "headroom_bytes": null,
+     "kv_bytes": null,
+     "layout": "unknown",
+     "max_model_len": null,
+     "overhead_bytes": 2147483648,
+     "total_bytes": null,
+     "unknowns": [
+      "no context length was resolved, so the KV cache cannot be sized"
+     ],
+     "weight_bytes": 16000000000
+    },
+    "id": "vram",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "could not work out whether org/model-8b fits on spark-01: no context length was resolved, so the KV cache cannot be sized",
+    "remedy": "",
+    "status": "pass",
+    "title": "GPU memory"
+   }
+  ],
+  "counts": {
+   "fail": 0,
+   "pass": 11,
+   "warn": 1
+  },
+  "delaying": [
+   {
+    "costs_time": true,
+    "delay_bytes": 26843545600,
+    "detail": {
+     "pull_required": true,
+     "ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "id": "image",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
+    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "status": "warn",
+    "title": "Engine image"
+   }
+  ],
+  "delays": true,
+  "estimated_transfer_bytes": 26843545600,
+  "nodes": [
+   {
+    "address": "192.168.1.100",
+    "ethernet_interface": "enp1s0f1np1",
+    "id": "c0ntr01plane00000000000000000001",
+    "infiniband_interfaces": [
+     "rocep1s0f1"
+    ],
+    "is_control_plane": true,
+    "label": "spark-01",
+    "ranks": [
+     0
+    ],
+    "ssh_user": ""
+   }
+  ],
+  "plan": {
+   "engine": "vllm",
+   "image_ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "model": "org/model-8b",
+   "node_count": 1,
+   "port": 9000,
+   "recipe_id": "bundled/demo",
+   "rendezvous_port": 29501,
+   "variant": "default"
+  },
+  "summary": "will run, but about 25.0 GB has to transfer first across spark-01",
+  "verdict": "slow"
+ },
+ "workstation/solo_busy_port": {
+  "advisories": [],
+  "blocking": [
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "port": 8100,
+     "role": "API port"
+    },
+    "id": "ports",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "8100 is already bound on spark-01",
+    "remedy": "The launch binds this port on spark-01 and will fail. Find the holder there with sudo ss -ltnp 'sport = :8100' and stop it or pick another API port with the port parameter.",
+    "status": "fail",
+    "title": "API port 8100"
+   }
+  ],
+  "can_proceed": false,
+  "checks": [
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "reachable": true
+    },
+    "id": "reachability",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "this machine",
+    "remedy": "",
+    "status": "pass",
+    "title": "Reachable"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "root": "/home/ark/.local/share/containers/storage",
+     "rootless": true,
+     "runtime": "podman",
+     "version": "4.9.3"
+    },
+    "id": "docker",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "Podman 4.9.3 responding (rootless)",
+    "remedy": "",
+    "status": "pass",
+    "title": "Podman"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "cdi_devices": [
+      "nvidia.com/gpu=0",
+      "nvidia.com/gpu=GPU-c52a39b9-8357-e610-9835-2c7621ffb255",
+      "nvidia.com/gpu=all"
+     ],
+     "runtime": "podman"
+    },
+    "id": "nvidia_toolkit",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "CDI names the GPU; engines get nvidia.com/gpu=all",
+    "remedy": "",
+    "status": "pass",
+    "title": "GPU access"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "runtime": "podman"
+    },
+    "id": "podman_socket",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "podman.socket is enabled for the agent's user",
+    "remedy": "",
+    "status": "pass",
+    "title": "Podman socket"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "runtime": "podman"
+    },
+    "id": "subuid",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "the agent's user has subuid and subgid ranges",
+    "remedy": "",
+    "status": "pass",
+    "title": "Subordinate ids"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "free_bytes": 1006632960,
+     "gpus": [
+      {
+       "index": 0,
+       "memory_free_mib": 960,
+       "memory_total_mib": 12288,
+       "name": "NVIDIA GeForce RTX 3060"
+      }
+     ],
+     "memory_source": "nvidia-smi"
+    },
+    "id": "gpu",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "1 GPU (0: NVIDIA GeForce RTX 3060); 0.9 GB free as reported by nvidia-smi",
+    "remedy": "",
+    "status": "pass",
+    "title": "GPU"
+   },
+   {
+    "costs_time": true,
+    "delay_bytes": 26843545600,
+    "detail": {
+     "pull_required": true,
+     "ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "id": "image",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
+    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "status": "warn",
+    "title": "Engine image"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "model": "org/model-8b",
+     "state": "verified"
+    },
+    "id": "model",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "org/model-8b verified against the manifest (42 files, 14.9 GB)",
+    "remedy": "",
+    "status": "pass",
+    "title": "Model"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "port": 8100,
+     "role": "API port"
+    },
+    "id": "ports",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "8100 is already bound on spark-01",
+    "remedy": "The launch binds this port on spark-01 and will fail. Find the holder there with sudo ss -ltnp 'sport = :8100' and stop it or pick another API port with the port parameter.",
+    "status": "fail",
+    "title": "API port 8100"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "port": 29501,
+     "role": "rendezvous port"
+    },
+    "id": "ports",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "29501 is free on spark-01",
+    "remedy": "",
+    "status": "pass",
+    "title": "rendezvous port 29501"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "available_bytes": 1945600000000,
+     "mount": "/",
+     "needed_bytes": 33554432000
+    },
+    "id": "disk",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "1812.0 GB free on /, 31.2 GB needed for the engine image",
+    "remedy": "",
+    "status": "pass",
+    "title": "Disk on /"
+   },
+   {
+    "costs_time": false,
+    "delay_bytes": 0,
+    "detail": {
+     "available_bytes": 1006632960,
+     "fits": null,
+     "headroom_bytes": null,
+     "kv_bytes": null,
+     "layout": "unknown",
+     "max_model_len": null,
+     "overhead_bytes": 2147483648,
+     "total_bytes": null,
+     "unknowns": [
+      "no context length was resolved, so the KV cache cannot be sized"
+     ],
+     "weight_bytes": 16000000000
+    },
+    "id": "vram",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "could not work out whether org/model-8b fits on spark-01: no context length was resolved, so the KV cache cannot be sized",
+    "remedy": "",
+    "status": "pass",
+    "title": "GPU memory"
+   }
+  ],
+  "counts": {
+   "fail": 1,
+   "pass": 10,
+   "warn": 1
+  },
+  "delaying": [
+   {
+    "costs_time": true,
+    "delay_bytes": 26843545600,
+    "detail": {
+     "pull_required": true,
+     "ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "id": "image",
+    "node": "spark-01",
+    "node_id": "c0ntr01plane00000000000000000001",
+    "observed": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 is not on spark-01; about 25.0 GB will transfer before the container starts",
+    "remedy": "Not a failure \u2014 a wait. Pre-seed it so the deploy does not pay for it: POST /api/images/sync copies the image into this machine's registry once and has spark-01 pull from there over the fast link, with no registry credential leaving the control node.",
+    "status": "warn",
+    "title": "Engine image"
+   }
+  ],
+  "delays": true,
+  "estimated_transfer_bytes": 26843545600,
+  "nodes": [
+   {
+    "address": "192.168.1.100",
+    "ethernet_interface": "enp1s0f1np1",
+    "id": "c0ntr01plane00000000000000000001",
+    "infiniband_interfaces": [
+     "rocep1s0f1"
+    ],
+    "is_control_plane": true,
+    "label": "spark-01",
+    "ranks": [
+     0
+    ],
+    "ssh_user": ""
+   }
+  ],
+  "plan": {
+   "engine": "vllm",
+   "image_ref": "ghcr.io/lab/spark-pulse-engine/vllm@sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "model": "org/model-8b",
+   "node_count": 1,
+   "port": 8100,
+   "recipe_id": "bundled/demo",
+   "rendezvous_port": 29501,
+   "variant": "default"
+  },
+  "summary": "cannot proceed: 1 check failed on spark-01",
+  "verdict": "blocked"
+ }
+}

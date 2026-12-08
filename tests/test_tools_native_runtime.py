@@ -3899,7 +3899,7 @@ class TestPortPreference:
         assert any("held by run near" in w for w in plan.warnings)
 
     def test_a_probe_that_raises_is_not_an_answer(self, native):
-        with patch.object(tools.preflight, "probe_for", side_effect=OSError("boom")):
+        with patch.object(tools.preflight, "checker_for", side_effect=OSError("boom")):
             plan = native.plan("qwen3-8b")
 
         assert plan.port == 8000
@@ -3907,17 +3907,46 @@ class TestPortPreference:
             "could not list the ports" in w and "boom" in w for w in plan.warnings
         )
 
-    def test_a_failed_command_is_not_an_answer(self, native):
-        class Failing:
-            def run(self, command, timeout=0):
-                return tools.preflight.ProbeResult(
-                    reachable=True, returncode=127, stderr="ss: not found"
-                )
+    def test_a_node_that_cannot_be_asked_is_not_an_answer(self, native):
+        from spark_pulse.agent import checks as node_checks
 
-        with patch.object(tools.preflight, "probe_for", return_value=Failing()):
+        class Silent:
+            def check(self, request):
+                raise node_checks.NodeChecksUnavailable("its agent is not connected")
+
+        with patch.object(tools.preflight, "checker_for", return_value=Silent()):
             plan = native.plan("qwen3-8b")
 
-        assert any("ss: not found" in w for w in plan.warnings)
+        assert any("its agent is not connected" in w for w in plan.warnings)
+
+    def test_an_agent_too_old_to_know_the_op_says_to_update_it(self, native):
+        from spark_pulse.agent import checks as node_checks
+
+        class Old:
+            def check(self, request):
+                raise node_checks.NodeChecksUnavailable(
+                    "command carries no op", outdated=True
+                )
+
+        with patch.object(tools.preflight, "checker_for", return_value=Old()):
+            plan = native.plan("qwen3-8b")
+
+        assert any(
+            "command carries no op" in w and "update the agent" in w
+            for w in plan.warnings
+        )
+
+    def test_sockets_the_agent_could_not_read_are_not_an_answer(self, native):
+        from spark_pulse.agent import checks as node_checks
+
+        class Blind:
+            def check(self, request):
+                return node_checks.NodeChecks(listening_read=False)
+
+        with patch.object(tools.preflight, "checker_for", return_value=Blind()):
+            plan = native.plan("qwen3-8b")
+
+        assert any("could not read the listening sockets" in w for w in plan.warnings)
 
     def test_an_unreadable_registry_is_not_an_answer(self, native):
         with patch.object(tools.preflight, "targets_for", side_effect=OSError("db")):

@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Callable
 
 from spark_pulse import tools
+from spark_pulse.agent import checks as node_checks
 from spark_pulse.config import config
 from spark_pulse.tools import memory_budget
 from spark_pulse.tools.runtime_errors import NativeRuntimeError
@@ -225,7 +226,10 @@ def _memory_budget(
         try:
             memory = tools.node_stats.node_memory(services(address))
         except Exception as exc:  # noqa: BLE001 — an unanswered node is unknown
-            reason = f"could not ask {label} for its memory: {str(exc)[:200]}"
+            reason = (
+                f"could not ask {label} for its memory: "
+                f"{str(exc)[:200] or type(exc).__name__}"
+            )
         total = memory.total_bytes if memory is not None else None
         holders = [
             (run_id, name, run_fraction, tools.footprints.lookup(run_hash, total))
@@ -270,34 +274,52 @@ def _node_listeners(
 
     ``(node key, label, ports, why not)`` per node; ``ports`` is ``None`` when
     the node could not be asked. The question is the pre-flight's own — the
-    same ``ss`` command through the same host probe (``RunHostProbe`` on the
-    node's agent, the control node over loopback; the simulated host under
-    ``SIMULATION_MODE``), parsed by the same function — so the planner and the
-    check that follows it cannot disagree about what is free.
+    same ``CheckNode`` ports read through the same node checker (the node's
+    own agent, the control node over loopback; the simulated host under
+    ``SIMULATION_MODE``) — so the planner and the check that follows it cannot
+    disagree about what is free.
     """
     try:
         targets = tools.preflight.targets_for({"nodes": node_list})
     except Exception as exc:  # noqa: BLE001 — an unreadable registry cannot be asked
         return [
-            (_node_key(a), str(a or "this machine"), None, str(exc))
+            (
+                _node_key(a),
+                str(a or "this machine"),
+                None,
+                str(exc) or type(exc).__name__,
+            )
             for a in (node_list or [""])
         ]
     answers: list[tuple[str, str, set[int] | None, str]] = []
     for target in targets:
         key = "" if target.is_control_plane else _node_key(target.address)
         try:
-            result = tools.preflight.probe_for(target).run(
-                tools.preflight.PORTS_COMMAND
+            reply = tools.preflight.checker_for(target).check(
+                node_checks.CheckRequest(checks=[node_checks.PORTS])
             )
-        except Exception as exc:  # noqa: BLE001 — a probe that raised went unanswered
-            answers.append((key, target.label, None, str(exc)))
-            continue
-        if result.ok:
-            ports = tools.preflight.parse_listening_ports(result.stdout)
-            answers.append((key, target.label, ports, ""))
-        else:
-            why = result.error or result.message or f"exit {result.returncode}"
+        except node_checks.NodeChecksUnavailable as exc:
+            why = (
+                f"{exc.reason}; update the agent on {target.label}"
+                if exc.outdated
+                else exc.reason
+            )
             answers.append((key, target.label, None, why))
+            continue
+        except Exception as exc:  # noqa: BLE001 — a check that raised went unanswered
+            answers.append((key, target.label, None, str(exc) or type(exc).__name__))
+            continue
+        if reply.listening_read:
+            answers.append((key, target.label, set(reply.listening), ""))
+        else:
+            answers.append(
+                (
+                    key,
+                    target.label,
+                    None,
+                    "the agent could not read the listening sockets",
+                )
+            )
     return answers
 
 
