@@ -129,7 +129,13 @@ def sign_state(payload: dict[str, Any]) -> str:
 def read_state(
     state: Any, *, tool: Tool, args: dict[str, Any], subject: str
 ) -> dict[str, Any]:
-    """The verified payload of ``state`` for this call. Raises StateError."""
+    """The verified payload of ``state`` for this call. Raises StateError.
+
+    The payload carries ``ha``: whether the nonce was checked against the
+    database. HA is decided here, once, and :func:`consume` spends the nonce
+    in the same store (#416); the key file changing between the two cannot
+    check it in one place and spend it in the other.
+    """
     if not isinstance(state, str) or state.count(".") != 1:
         raise StateError("requestState is not one this server issued")
     body, mac = state.split(".")
@@ -149,9 +155,10 @@ def read_state(
         raise StateError("requestState was issued for a different call")
     if float(payload.get("exp", 0)) < time.time():
         raise StateError("requestState expired; call the tool again")
-    if _is_spent(_nonce_digest(payload.get("nonce")), ha=ha_key is not None):
+    ha = ha_key is not None
+    if _is_spent(_nonce_digest(payload.get("nonce")), ha=ha):
         raise StateError("requestState was already used; call the tool again")
-    return payload
+    return {**payload, "ha": ha}
 
 
 #: Expired rows are swept at most this often (a write path, so cheap enough).
@@ -194,8 +201,11 @@ def _sweep(
 
 def consume(payload: dict[str, Any]) -> None:
     """Spend the confirmation. The primary key makes it once across replicas:
-    the insert that loses the race raises, and nothing runs."""
-    ha = _is_ha()  # decided once: the sweep and the spend must agree
+    the insert that loses the race raises, and nothing runs.
+
+    ``payload["ha"]`` is the decision :func:`read_state` made; a payload that
+    did not come from it (a direct call) is decided here, once."""
+    ha = payload["ha"] if "ha" in payload else _is_ha()
     _sweep(ha=ha)
     digest = _nonce_digest(payload["nonce"])
     # Kept past the state's own expiry by one more window, so clock skew

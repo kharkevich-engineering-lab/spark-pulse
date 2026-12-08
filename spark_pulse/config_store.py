@@ -762,8 +762,6 @@ def check_ready() -> None:
     if not cluster.ha_mode():
         check_not_orphaned()
         return
-    if not cluster.key_configured():
-        return
     warm()
 
 

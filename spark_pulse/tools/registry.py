@@ -339,7 +339,7 @@ def default_host() -> str:
     """
     from spark_pulse import cluster
 
-    if not config.control_agent_enabled or cluster.ha_mode():
+    if not config.control_agent_enabled or cluster.ha_configured():
         return HOST_OFF
     return HOST_CONTROL
 
@@ -394,7 +394,7 @@ def host_warning(host: str | None = None) -> str:
     from spark_pulse import cluster
 
     host = host or resolve_host()
-    if host == HOST_CONTROL and cluster.ha_mode():
+    if host == HOST_CONTROL and cluster.ha_configured():
         return (
             "the registry runs on whichever replica leads, so it moves with a "
             "failover and is re-seeded there; off or a named node stays put"

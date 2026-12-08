@@ -846,6 +846,71 @@ def test_ha_mode_needs_postgres_and_a_key(cluster_key, monkeypatch):
     assert not cluster.ha_mode()
 
 
+def test_the_key_is_cached_by_file_version(cluster_key, monkeypatch):
+    from spark_pulse import cluster
+
+    reads = []
+    real = type(cluster_key).read_text
+    monkeypatch.setattr(
+        type(cluster_key),
+        "read_text",
+        lambda self, *a, **k: reads.append(self) or real(self, *a, **k),
+    )
+    first = cluster.cluster_key()
+    assert cluster.cluster_key() == first
+    assert len(reads) == 1
+
+
+def test_a_replaced_key_file_is_picked_up(cluster_key):
+    from spark_pulse import cluster
+
+    first = cluster.cluster_key()
+    cluster.generate_key_file(cluster_key, force=True)
+    second = cluster.cluster_key()
+    assert second != first and len(second) == cluster.KEY_BYTES
+
+
+def test_a_key_file_that_vanishes_after_being_cached_still_raises(
+    cluster_key, monkeypatch
+):
+    from spark_pulse import cluster
+
+    monkeypatch.setattr(cluster, "postgres_configured", lambda: True)
+    cluster.ha_key()
+    cluster_key.unlink()
+    with pytest.raises(cluster.ClusterKeyError, match="cannot read"):
+        cluster.ha_key()
+    with pytest.raises(cluster.ClusterKeyError, match="cannot read"):
+        cluster.ha_mode()
+    # Reporting sites ask for the path only and never raise.
+    assert cluster.ha_configured()
+
+
+def test_a_key_made_malformed_after_being_cached_raises(cluster_key):
+    from spark_pulse import cluster
+
+    cluster.cluster_key()
+    cluster_key.write_text("not a key at all, and longer than before\n")
+    with pytest.raises(cluster.ClusterKeyError, match="not base64|decodes to"):
+        cluster.cluster_key()
+
+
+def test_the_permission_warning_is_once_per_file_version(cluster_key, caplog):
+    import logging
+
+    from spark_pulse import cluster
+
+    cluster._cache.clear()
+    cluster_key.chmod(0o644)
+    with caplog.at_level(logging.WARNING):
+        cluster.cluster_key()
+        cluster.cluster_key()
+        cluster.generate_key_file(cluster_key, force=True)  # a new version
+        cluster_key.chmod(0o644)
+        cluster.cluster_key()
+    assert sum("readable by" in r.message for r in caplog.records) == 2
+
+
 def test_the_colocated_default_keeps_its_files_and_creates_no_rows(tmp_path):
     from spark_pulse.agent import ca_store
 
@@ -1074,7 +1139,7 @@ def test_a_key_others_can_read_is_warned_about(tmp_path, cluster_key, caplog):
 
     from spark_pulse import cluster
 
-    cluster._warned.clear()
+    cluster._cache.clear()
     cluster_key.chmod(0o644)
     assert "readable by its group or others" in cluster.key_permission_warning()
     with caplog.at_level(logging.WARNING):
