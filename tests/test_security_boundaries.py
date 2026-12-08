@@ -302,16 +302,17 @@ def test_mcp_requires_an_oauth_token_while_auth_is_on(monkeypatch):
 # ── Joining without SSH (#282) ───────────────────────────────────────────────
 
 
-def test_only_the_installer_and_the_bundle_are_public_under_agent(monkeypatch):
+def test_only_the_binary_and_the_bundle_are_public_under_agent(monkeypatch):
     """With auth on, two paths under ``/agent/`` answer without a session and
     nothing else does; the routes that mint, admit or deny need one."""
     app = create_app()
     monkeypatch.setenv("SPARK_PULSE_AUTH_ENABLED", "true")
     with TestClient(app) as guarded:
-        assert guarded.get("/agent/install.sh").status_code == 200
+        assert guarded.get("/agent/bin?platform=plan9").status_code == 400
+        assert guarded.get("/agent/install.sh").status_code == 401
         # Plain GET with no Accept header, as curl sends it.
         assert guarded.get("/agent/bundle?platform=plan9").status_code == 400
-        for path in ("/agent/", "/agent/token", "/agent/install.sh/x", "/agent/other"):
+        for path in ("/agent/", "/agent/token", "/agent/bin/x", "/agent/other"):
             assert guarded.get(path).status_code == 401, path
         for path in (
             "/api/nodes/join-tokens",
@@ -334,6 +335,9 @@ def test_a_minted_token_is_in_the_one_response_and_nowhere_else_on_the_web_port(
 
     monkeypatch.setattr(
         agent_join, "bundle_hashes", lambda: {"aarch64-unknown-linux-musl": "ab" * 32}
+    )
+    monkeypatch.setattr(
+        agent_join, "binary_hashes", lambda: {"aarch64-unknown-linux-musl": "cd" * 32}
     )
 
     import httpx
@@ -377,7 +381,7 @@ def test_a_minted_token_is_in_the_one_response_and_nowhere_else_on_the_web_port(
                     secret = token.rsplit(".", 1)[1]
                     seen = [
                         await web.get("/api/nodes"),
-                        await web.get("/agent/install.sh"),
+                        await web.get("/agent/bundle?platform=plan9"),
                         await web.get("/api/config"),
                     ]
                     for response in seen:
@@ -385,13 +389,108 @@ def test_a_minted_token_is_in_the_one_response_and_nowhere_else_on_the_web_port(
                         assert secret not in str(response.headers)
                         assert secret not in str(response.url)
                     command = minted.json()["command"]
-                    # In the command once, as the environment word; the URL the
-                    # script is fetched from carries no query at all.
-                    assert command.count(secret) == 1
-                    fetched = command.split("curl -fsS ")[1].split(" ")[0]
-                    assert "?" not in fetched and secret not in fetched
+                    # Not in the command at all (the agent asks for it); the URL the
+                    # binary is fetched from carries no token.
+                    assert secret not in command
+                    fetched = command.split("curl -fsSL ")[1].split(" ")[0]
+                    # The URL the binary is fetched from names the platform and
+                    # nothing else: no token in it.
+                    assert secret not in fetched and "token" not in fetched
         finally:
             await server.stop(grace=0)
             mock_registry.reset()
 
     asyncio.run(scenario())
+
+
+# ── Replicas (#285) ─────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def replicas(tmp_path, monkeypatch):
+    """A leader and a standby of the real app, joined in process."""
+    from standby_fixtures import standby_of
+
+    from spark_pulse import cluster
+
+    # Only the key, not HA mode: these apps are real but run without a lease.
+    monkeypatch.setattr(cluster, "cluster_key", lambda: b"k" * 32)
+    leader_app = create_app()
+    standby_app, http = standby_of(leader_app)
+    reached = []
+    inner = http._transport
+
+    original = inner.handle_async_request
+
+    async def counted(request):
+        reached.append(request)
+        return await original(request)
+
+    inner.handle_async_request = counted
+    with TestClient(leader_app) as leader, TestClient(standby_app) as standby:
+        yield leader, standby, reached
+
+
+def test_a_foreign_origin_is_refused_through_a_standby(replicas):
+    """The standby refuses it itself: the leader is never asked."""
+    _leader, standby, reached = replicas
+    response = standby.post(
+        "/api/settings", json={}, headers={"Origin": "https://evil.example"}
+    )
+    assert response.status_code == 403
+    assert reached == []
+
+
+def test_a_same_origin_write_is_proxied_and_the_leader_accepts_it(replicas):
+    """The client's own Host and Origin reach the leader, whose CSRF check
+    therefore sees what it would have seen had the request come to it."""
+    _leader, standby, reached = replicas
+    response = standby.post(
+        "/api/mcp/tools",
+        json={},
+        headers={"Origin": "http://testserver"},
+    )
+    assert len(reached) == 1
+    assert response.status_code != 403
+    assert reached[0].headers["origin"] == "http://testserver"
+    assert reached[0].headers["host"] == "testserver"
+
+
+def test_a_standby_answers_like_the_leader(replicas):
+    leader, standby, _reached = replicas
+    for path in ("/api/config", "/api/mcp/tools", "/api/nope"):
+        a, b = leader.get(path), standby.get(path)
+        assert (a.status_code, a.json()) == (b.status_code, b.json()), path
+
+
+def test_a_proxy_header_from_outside_is_refused(replicas):
+    """Nobody but a replica can claim to be one, on either kind of replica."""
+    leader, standby, _reached = replicas
+    for client in (leader, standby):
+        forged = client.get(
+            "/api/config", headers={"X-Spark-Pulse-Proxy": "v1.1.abc.deadbeef"}
+        )
+        assert forged.status_code == 403
+    from spark_pulse import leader_proxy
+
+    header = leader_proxy.sign(
+        "GET",
+        "/api/config",
+        b"",
+        audience=leader_proxy.audience_of("leader:2:bb", 3),
+    )
+    assert (
+        leader.get("/api/config", headers={"X-Spark-Pulse-Proxy": header}).status_code
+        == 200
+    )
+    # The same header again is a replay.
+    assert (
+        leader.get("/api/config", headers={"X-Spark-Pulse-Proxy": header}).status_code
+        == 403
+    )
+
+
+def test_a_standby_serves_health_itself(replicas):
+    _leader, standby, reached = replicas
+    assert standby.get("/health").status_code == 200
+    assert reached == []

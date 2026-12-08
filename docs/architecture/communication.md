@@ -24,7 +24,7 @@ A node that joined without SSH needs port 22 open only for replication and for S
 |---|---|---|---|
 | 8110 | `NodeSession.Session`, a bidirectional stream. `Enrollment.Renew` is served here too. | mTLS. The client certificate must be signed by the cluster CA (`require_client_auth=True`). | Always. |
 | 8111 | `Enrollment.Enroll` and `GetTrustBundle` | Server TLS only. A joining node has no certificate yet. | Only for an install window, or while a join token lives. |
-| web port | The UI and API, plus `/agent/install.sh` and `/agent/bundle` for joining | HTTP(S) | Always. |
+| web port | The UI and API, plus `/agent/bin` and `/agent/bundle` for joining | HTTP(S) | Always. |
 
 There are two gRPC ports because one Python listener cannot both require a client certificate and accept a node that has none. The definitions are in `spark_pulse/agent/agent.proto`, the servers in `spark_pulse/agent/server.py`.
 
@@ -136,13 +136,13 @@ On a single control plane the epoch is a persisted term. In HA it is the lease t
 | Model replication | `rsync` over SSH, with the control plane's key. `transfer_route` picks the address: a node's verified fabric address if it answers on port 22, else the registered address. |
 | Images | An HTTP pull from the control node's registry. The agent opens `127.0.0.1:5000` as a relay for the length of the pull, because Docker trusts plain HTTP on loopback only. |
 | Privileged actions | The agent talks to a root helper over a local Unix socket, one per unit. The control plane never reaches the helper; it asks the agent with `InvokeHelper`. |
-| Joining without SSH | A public `install.sh` and agent bundle from the web port, then `GetTrustBundle` and `Enroll` on 8111. |
+| Joining without SSH | A public agent binary and bundle from the web port, then `GetTrustBundle` and `Enroll` on 8111. |
 
 ### Joining without SSH
 
 `POST /api/nodes/join-tokens` mints a token of the form `sp-join-v1.<ca_pin>.<secret>`. It is single use, and the pin travels inside it. The operator runs the printed command on the node.
 
-1. `install.sh` fetches the bundle from `/agent/bundle` and checks its SHA-256 against the command.
+1. The command fetches the agent binary from `/agent/bin`, checks its SHA-256 and runs `spark-pulse-agent install --join`, which fetches the bundle from `/agent/bundle` and checks its SHA-256 against the command.
 2. The agent fetches the CA bundle over 8111 and checks it against the pin.
 3. Only then does it send the token with `Enroll`. The token never touches the web port.
 4. The node's certificate is issued, but its session and `Renew` are refused until an operator admits it, unless the token was preapproved.
@@ -175,6 +175,27 @@ flowchart TB
 - In HA the lease is taken before the node registry, the agent runtime or mDNS. Only the leader announces itself on mDNS; a standby never does.
 - A plain load balancer in front of 8110 is enough.
 - HA replicas run no local agent. A GPU machine on a replica's host runs a normal agent.
+
+### The web port on a standby
+
+The same load balancer may send a browser, an MCP client or `curl` to any replica. A standby serves what needs no hub (`/health`, `/version`, `/assets/*`, `/.well-known/*` and the single-page app) and reverse-proxies the rest to the leader's URL from the lease row: `/api/*`, `/sse/*`, `/mcp`, `/oauth/*`, `/auth/*` and the join script and bundle under `/agent/`. The agent session is gRPC and is never proxied: a standby answers `NotLeader`.
+
+```mermaid
+sequenceDiagram
+  participant B as Browser or MCP client
+  participant S as Standby
+  participant L as Leader
+  B->>S: GET /api/nodes (Host, Origin, Cookie)
+  S->>S: CSRF check, then sign
+  S->>L: same request + X-Spark-Pulse-Proxy
+  L->>L: verify, CSRF and auth again
+  L-->>S: response, streamed
+  S-->>B: same status, headers, body
+```
+
+The hop carries `X-Spark-Pulse-Proxy: v1.<timestamp>.<nonce>.<audience>.<mac>`. The MAC is HMAC-SHA256 under the cluster key's `proxy-mac` subkey over the method, the path and query exactly as sent to the leader (the standby builds the request first and signs what the client library will put on the wire), the forwarded scheme, host and client, the leader it is for (its holder id and term, so a header replayed to a later leader fails), the timestamp (whole seconds), the nonce and the SHA-256 of the body. A replica accepts it within 30 seconds of its clock, once per nonce (the nonce cache is per process and drops entries as they lapse), and recomputes the body digest from what it received. A request that carries the header without a valid proof is refused `403` on every replica, and a signed request is never proxied a second time. The client's `Host`, `Origin`, `Cookie` and `Authorization` pass through, so the leader's CSRF and sign-in checks decide as they would have had the request arrived there (and it takes the scheme, host and client from the signed forwarded values); the standby also refuses a foreign `Origin` itself. Streams (SSE, Streamable HTTP) are forwarded as they arrive and closed when the client leaves; when the leader goes, the stream ends and the client reconnects to whoever leads next.
+
+With no leader known, or when the only candidate is this process, the answer is `503` with `Retry-After`; a leader that does not answer is `502`. Standbys give availability, not read scale: every request lands on the leader.
 
 ### A standby names the leader
 
@@ -239,4 +260,4 @@ sequenceDiagram
 | Session and enrolment handlers | `spark_pulse/agent/servicer.py` |
 | The agent's dial loop and endpoint book | `agent/src/session.rs`, `agent/src/endpoints.rs` |
 | The lease and the write fence | `spark_pulse/tools/leadership.py` |
-| Joining without SSH | `spark_pulse/agent/join.py`, `spark_pulse/agent/install.sh`, `spark_pulse/routers/agent_public.py` |
+| Joining without SSH | `spark_pulse/agent/join.py`, `agent/src/install.rs`, `spark_pulse/routers/agent_public.py` |

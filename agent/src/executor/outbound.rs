@@ -241,7 +241,7 @@ fn normalize_proxy(raw: &str) -> Option<Url> {
 }
 
 /// The TLS config, built once: loading the native roots reads the disk.
-fn tls_config() -> rustls::ClientConfig {
+pub(crate) fn tls_config() -> rustls::ClientConfig {
     static CONFIG: std::sync::OnceLock<rustls::ClientConfig> = std::sync::OnceLock::new();
     CONFIG.get_or_init(build_tls_config).clone()
 }

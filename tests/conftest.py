@@ -142,6 +142,16 @@ def _empty_every_table(db) -> None:
 
 
 @pytest.fixture(autouse=True)
+def fresh_rate_limits():
+    """The per-address limiters of /auth/login and /oauth/authorize start empty."""
+    from spark_pulse import auth, oauth
+
+    auth.login_limiter.clear()
+    oauth.authorize_limiter.clear()
+    yield
+
+
+@pytest.fixture(autouse=True)
 def isolate_the_leader_lease():
     """No lease and no registered loop leaks from one test into the next.
 

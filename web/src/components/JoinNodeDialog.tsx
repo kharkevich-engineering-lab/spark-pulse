@@ -1,7 +1,7 @@
 /** Join a node without SSH: name it, pick a lifetime, copy one command.
  *
- * The command carries a single-use token, so it is shown here and nowhere
- * else: it is held in this dialog's state for as long as the dialog is open
+ * The token is single use. It is shown here, beside the command and never in
+ * it, and nowhere else: it is held in this dialog's state for as long as the dialog is open
  * and is never written to storage or logged. The node that runs it lands under
  * *Awaiting approval* unless the token was minted pre-approved.
  */
@@ -143,6 +143,22 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
           >
             {minted.command}
           </pre>
+          <div className="space-y-1">
+            <p className="text-[13px] text-muted">{t("nodes.join.tokenHint")}</p>
+            <div className="flex items-center gap-2">
+              <pre
+                aria-label={t("nodes.join.token")}
+                tabIndex={0}
+                data-testid="join-token"
+                className="min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-all rounded-md border border-line bg-bg p-3 font-mono text-[12.5px]"
+              >
+                {minted.token}
+              </pre>
+              <Button size="sm" icon={Copy} onClick={() => void navigator.clipboard?.writeText(minted.token).catch(() => undefined)}>
+                {t("nodes.join.copyToken")}
+              </Button>
+            </div>
+          </div>
           <p className="text-[13px] text-muted">
             {t("nodes.join.expires", { time: new Date(minted.expires_at).toLocaleString() })}
           </p>

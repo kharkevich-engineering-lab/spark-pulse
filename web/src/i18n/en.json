@@ -627,6 +627,9 @@
       "revoke": "Revoke the command",
       "expires": "Expires {time}",
       "once": "Single use. The token appears only here.",
+      "token": "Token",
+      "tokenHint": "Paste it when the command asks for the join token.",
+      "copyToken": "Copy token",
       "next": "The node then appears under Awaiting approval.",
       "failed": "Could not create the command.",
       "done": "Done"
