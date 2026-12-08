@@ -1,20 +1,18 @@
 """The checks every node answers through its own agent.
 
-Each is what ``doctor._check_host`` used to do over SSH — the same commands,
-the same verdicts, the same words — split into the question and the reading of
-the answer. Which scope the agent's unit lives in is not known without a login,
-so the unit and linger checks ask both and read the one that is active.
+Each is what ``doctor._check_host`` used to do over SSH — the same verdicts, the
+same words — split into the question (an agent read, :mod:`spark_pulse.agent.
+diagnosis`) and the wording of the typed answer. Which scope the agent's unit
+lives in is not known without a login, so the unit and linger reads take both
+and the finding reads the one that is active.
 """
 
 from __future__ import annotations
 
 import re
 from types import SimpleNamespace
-from typing import Sequence
 
-from spark_pulse.agent import agent_render
 from spark_pulse.agent.bootstrap import SUDOERS_DROPINS, UNIT_NAME, paths_for
-
 from spark_pulse.agent.doctor_checks.model import (
     CLOCK_SKEW_SECONDS,
     FIXABLE,
@@ -23,15 +21,15 @@ from spark_pulse.agent.doctor_checks.model import (
     Check,
     CheckContext,
     Finding,
-    Outcome,
+    Reads,
 )
 
 #: The agent's own unit, and where its identity lives in each scope: asked of
 #: ``bootstrap.paths_for`` rather than restated, so the disk check looks at the
-#: filesystem the installer actually used. ``$HOME`` is left for the node's
-#: shell to expand.
+#: filesystem the installer actually used. ``~`` is the agent's own home,
+#: expanded on the node.
 UNIT = UNIT_NAME
-_HOME = SimpleNamespace(home="$HOME", user="", uid=0)
+_HOME = SimpleNamespace(home="~", user="", uid=0)
 USER_IDENTITY_DIR = paths_for("user", _HOME).identity_dir
 SYSTEM_IDENTITY_DIR = paths_for("system", _HOME).identity_dir
 
@@ -48,54 +46,50 @@ BUILDKIT_INVALID_DATABASE_REMEDY = (
 )
 
 
-def _first(text: str) -> str:
-    lines = text.strip().splitlines()
-    return lines[0].strip() if lines else ""
-
-
-def _scope_of(outputs: Sequence[Outcome]) -> str:
+def _scope_of(reads: Reads) -> str:
     """``user`` or ``system`` by which manager says the unit is active, else
     the one that knows the unit at all, else ``user`` (the default install)."""
-    if _first(outputs[0].stdout) == "active":
+    if reads.text("user_active") == "active":
         return "user"
-    if _first(outputs[2].stdout) == "active":
+    if reads.text("system_active") == "active":
         return "system"
-    if outputs[3].ok and not outputs[1].ok:
+    if reads.flag("system_enabled_ok") and not reads.flag("user_enabled_ok"):
         return "system"
     return "user"
 
 
-def evaluate_unit(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
-    scope = _scope_of(outputs)
-    offset = 0 if scope == "user" else 2
-    active_out, enabled_out = outputs[offset], outputs[offset + 1]
-    if _first(active_out.stdout) == "active" and enabled_out.ok:
+def evaluate_unit(reads: Reads, ctx: CheckContext) -> Finding:
+    scope = _scope_of(reads)
+    active = reads.text(f"{scope}_active")
+    enabled = reads.text(f"{scope}_enabled")
+    if active == "active" and reads.flag(f"{scope}_enabled_ok"):
         return Finding("unit", "ok", f"{UNIT} is active and enabled")
     systemctl = "systemctl --user" if scope == "user" else "systemctl"
     return Finding(
         "unit",
         "broken",
-        f"{UNIT} is {_first(active_out.stdout) or 'not installed'} and "
-        f"{_first(enabled_out.stdout) or 'not enabled'}",
+        f"{UNIT} is {active or 'not installed'} and {enabled or 'not enabled'}",
         verdict=FIXABLE,
         remedy=f"{systemctl} enable --now {UNIT}",
     )
 
 
-def evaluate_linger(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
-    user_unit, system_unit, who, linger = outputs
-    if _first(system_unit.stdout) == "active" and _first(user_unit.stdout) != "active":
+def evaluate_linger(reads: Reads, ctx: CheckContext) -> Finding:
+    if (
+        reads.text("system_active") == "active"
+        and reads.text("user_active") != "active"
+    ):
         return Finding("linger", "ok", "a system unit does not depend on lingering")
-    user = _first(who.stdout) or "the agent's user"
-    state = linger.stdout.strip().partition("=")[2].strip()
-    if linger.ok and state == "yes":
+    user = reads.text("user") or "the agent's user"
+    state = reads.text("linger")
+    if reads.flag("linger_ok") and state == "yes":
         return Finding("linger", "ok", f"lingering is on for {user}")
-    if not (linger.ok and state in ("yes", "no")):
+    if not (reads.flag("linger_ok") and state in ("yes", "no")):
         return Finding(
             "linger",
             "unknown",
             f"could not read lingering for {user}: "
-            f"{linger.message or 'loginctl did not answer'}",
+            f"{reads.text('linger_message') or 'loginctl did not answer'}",
         )
     return Finding(
         "linger",
@@ -108,31 +102,30 @@ def evaluate_linger(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
     )
 
 
-def evaluate_docker_socket(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
-    version, state, journal, who, groups, account = outputs
-    user = _first(who.stdout) or "the agent's user"
-    if version.ok and version.stdout.strip():
+def evaluate_docker_socket(reads: Reads, ctx: CheckContext) -> Finding:
+    user = reads.text("user") or "the agent's user"
+    if reads.flag("version_ok"):
         return Finding(
             "docker-socket",
             "ok",
-            f"reachable as {user} (docker {_first(version.stdout)})",
+            f"reachable as {user} (docker {reads.text('version')})",
         )
-    problem = (version.stderr or version.stdout).strip()
+    problem = reads.text("problem")
     if "cannot connect to the docker daemon" in problem.lower():
-        unit_state = _first(state.stdout) or _first(state.stderr) or "unknown"
+        unit_state = reads.text("unit_state") or "unknown"
         detail = (
             "the Docker daemon is not answering on this node: "
             f"{problem[:160]}; systemctl reports docker.service is {unit_state}"
         )
-        tail = (journal.stdout or "").strip()
+        tail = reads.text("journal").strip()
         last_line = next(
             (line for line in reversed(tail.splitlines()) if line.strip()), ""
         )
-        if journal.ok and last_line:
+        if reads.flag("journal_ok") and last_line:
             detail += f"; journalctl's last line: {last_line.strip()[:200]}"
         else:
             tail = ""
-            note = (journal.stderr or journal.stdout or "").strip()
+            note = reads.text("journal_problem").strip()
             if "permission" in note.lower() or "denied" in note.lower():
                 detail += f"; could not read the docker journal: {note[:160]}"
             elif note:
@@ -155,8 +148,16 @@ def evaluate_docker_socket(outputs: Sequence[Outcome], ctx: CheckContext) -> Fin
             remedy="the daemon itself is down; restarting it from here would "
             "kill whatever it is still running",
         )
-    in_group = "docker" in groups.stdout.split()
-    if not in_group and "docker" in account.stdout.split():
+    in_group = "docker" in reads.listing("groups")
+    if not in_group and not reads.flag("account_groups_read"):
+        return Finding(
+            "docker-socket",
+            "unknown",
+            f"{user} cannot reach the Docker socket: {problem[:160]}; the "
+            "account's groups could not be read, so whether it is in the docker "
+            "group is unknown",
+        )
+    if not in_group and "docker" in reads.listing("account_groups"):
         # Added to the group since the agent started: the account has it, the
         # running manager (and so the agent) does not.
         return Finding(
@@ -181,22 +182,10 @@ def evaluate_docker_socket(outputs: Sequence[Outcome], ctx: CheckContext) -> Fin
     )
 
 
-def free_bytes(df_output: str) -> int | None:
-    """``df -Pk``'s available column, in bytes. POSIX output is one line."""
-    lines = [line for line in df_output.splitlines() if line.strip()]
-    if len(lines) < 2:
-        return None
-    fields = lines[-1].split()
-    try:
-        return int(fields[3]) * 1024
-    except (IndexError, ValueError):
-        return None
-
-
-def evaluate_disk(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
-    free = free_bytes(outputs[0].stdout)
-    if free is None:
-        return Finding("disk", "unknown", "df did not answer")
+def evaluate_disk(reads: Reads, ctx: CheckContext) -> Finding:
+    free = reads.get("free_bytes")
+    if not isinstance(free, int):
+        return Finding("disk", "unknown", "the agent could not measure free space")
     if free < LOW_DISK_BYTES:
         return Finding(
             "disk",
@@ -210,11 +199,16 @@ def evaluate_disk(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
     return Finding("disk", "ok", f"{free // (1024 ** 3)} GiB free")
 
 
-def evaluate_clock(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
-    out = outputs[0]
-    if not (out.ok and out.stdout.strip().isdigit()):
-        return Finding("clock", "unknown", "date did not answer")
-    skew = float(out.stdout.strip()) - ctx.now
+def evaluate_clock(reads: Reads, ctx: CheckContext) -> Finding:
+    millis = reads.get("epoch_ms")
+    seconds = reads.get("epoch_seconds")
+    if isinstance(millis, int):
+        reported = millis / 1000.0
+    elif isinstance(seconds, int):
+        reported = float(seconds)
+    else:
+        return Finding("clock", "unknown", "the node did not report its clock")
+    skew = reported - ctx.now
     if abs(skew) > CLOCK_SKEW_SECONDS:
         return Finding(
             "clock",
@@ -229,74 +223,6 @@ def evaluate_clock(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
     return Finding("clock", "ok", f"within {int(abs(skew))}s")
 
 
-#: What ``sudo -n -l`` reports when the agent cannot use sudo at all, however
-#: the policy reads: the unit's ``NoNewPrivileges`` flag, or a sandbox whose
-#: user namespace makes ``/etc/sudo.conf`` read as owned by nobody.
-_SUDO_BLOCKED = ("no new privileges", "must be owned by uid 0")
-
-#: The one command in the catalogue that names ``sudo``. ``-l`` only lists the
-#: policy, so it changes nothing, and it is asked from the agent's own context
-#: (``RunHostProbe`` runs as the agent's user inside its unit), which is the
-#: only place "can this agent use its drop-ins" can be answered.
-SUDO_LIST_COMMAND = "sudo -n -l"
-
-
-_AGENT_RENDERED: dict[str, tuple[str, ...]] | None = None
-_RENDER_ERROR = ""
-
-
-def expected_sudoers_commands() -> dict[str, tuple[str, ...]]:
-    """The literal commands each agent drop-in grants, by drop-in name, as the
-    shipped agent renders them (``spark-pulse-agent render sudoers``, #359). Read
-    off the rendered text rather than restated, so a command added to the
-    agent's renderer is checked. The agent is the only source: a machine with no
-    agent binary it can run answers ``{}`` (and is not cached, so a binary
-    installed later is picked up), and the check says it could not compare."""
-    global _AGENT_RENDERED, _RENDER_ERROR
-    if _AGENT_RENDERED is not None:
-        return _AGENT_RENDERED
-    _RENDER_ERROR = ""
-    expected: dict[str, tuple[str, ...]] = {}
-    for dropin in SUDOERS_DROPINS:
-        commands: list[str] = []
-        try:
-            text = agent_render.sudoers(dropin.name, "agent")
-        except agent_render.RenderFailed as exc:
-            _RENDER_ERROR = str(exc)
-            return {}
-        if text is None:
-            return {}
-        for line in text.splitlines():
-            if "NOPASSWD:" in line and not line.lstrip().startswith("#"):
-                spec = line.split("NOPASSWD:", 1)[1]
-                commands += [c.strip() for c in spec.split(", ") if c.strip()]
-        expected[dropin.name] = tuple(commands)
-    _AGENT_RENDERED = expected
-    return expected
-
-
-def _listed_commands(text: str) -> set[str]:
-    """Every command a ``sudo -l`` listing grants without a password."""
-    listed: set[str] = set()
-    # sudo wraps a long command list onto indented continuation lines, usually
-    # after a comma: an entry starts at a "(runas)" and runs until the next.
-    entries: list[str] = []
-    for line in text.splitlines():
-        if re.match(r"\s+\(.*\)\s", line) or not entries or not line.startswith(" "):
-            entries.append(line.strip())
-        else:
-            entries[-1] += " " + line.strip()
-    for entry in entries:
-        if "NOPASSWD:" in entry:
-            spec = entry.split("NOPASSWD:", 1)[1]
-            # Split on the comma between commands, so a trailing one (a wrap
-            # that ended a line on it) leaves no empty or comma-tailed entry.
-            listed |= {
-                " ".join(c.split()) for c in re.split(r",\s+|,$", spec) if c.strip()
-            }
-    return listed
-
-
 #: The helper capability that does a drop-in's job, by drop-in name. ``tuning``
 #: has none yet, so it stays a gap until the tuning actions move onto the helper.
 HELPER_SERVES = {
@@ -305,29 +231,26 @@ HELPER_SERVES = {
 }
 
 
-def evaluate_agent_privilege(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
+def evaluate_agent_privilege(reads: Reads, ctx: CheckContext) -> Finding:
     """Whether the agent can use the three sudoers drop-ins it was given.
 
-    Four states: ``ok``; ``partial`` (names the drop-ins that are missing);
-    ``sudo-blocked`` (sudo itself refuses in the agent's context, which no
-    drop-in can fix); ``absent`` (none of them). A drop-in that is on disk and
-    cannot be used reads as blocked, never as present: that is the failure this
-    exists to see.
+    The agent compares ``sudo -n -l`` with the drop-ins its own renderer writes
+    (``spark-pulse-agent render sudoers``, #359) and answers which are missing;
+    this words it. Four states: ``ok``; ``partial``
+    (names the drop-ins that are missing); ``sudo-blocked`` (sudo itself refuses
+    in the agent's context, which no drop-in can fix); ``absent`` (none of
+    them). A drop-in that is on disk and cannot be used reads as blocked, never
+    as present: that is the failure this exists to see.
     """
-    out = outputs[0]
-    text = f"{out.stdout}\n{out.stderr}"
     # An agent that runs as root needs no sudo for anything: it is the user the
-    # drop-ins exist to stand in for. ``sudo -l`` names the user it listed, and
-    # a plain ``(ALL...) ALL`` entry is how it grants root everything.
-    if re.search(r"^User root may run", text, re.M) and re.search(
-        r"\)\s+ALL\s*$", text, re.M
-    ):
+    # drop-ins exist to stand in for.
+    if reads.flag("is_root"):
         return Finding(
             "agent-privilege",
             "ok",
             "the agent runs as root: it needs no sudoers drop-ins",
         )
-    if any(marker in text.lower() for marker in _SUDO_BLOCKED):
+    if reads.flag("blocked"):
         return Finding(
             "agent-privilege",
             "broken",
@@ -342,35 +265,14 @@ def evaluate_agent_privilege(outputs: Sequence[Outcome], ctx: CheckContext) -> F
                 else "reinstall the agent so its unit runs without that sandbox"
             ),
         )
-    listed = _listed_commands(text)
-    expected = expected_sudoers_commands()
-    if not expected:
-        why = (
-            f"its agent binary failed to render them: {_RENDER_ERROR}"
-            if _RENDER_ERROR
-            else "this control plane has no agent binary it can run"
-        )
-        return Finding(
-            "agent-privilege",
-            "unknown",
-            f"{why}, so it cannot read what the sudoers drop-ins should grant "
-            "and compare them with what the node lists",
-        )
+    dropins = reads.listing("dropins") or tuple(d.name for d in SUDOERS_DROPINS)
     # ``NOPASSWD: ALL`` (a login with unrestricted sudo) grants every command.
-    missing = (
-        []
-        if "ALL" in listed
-        else [
-            name for name, commands in expected.items() if not set(commands) <= listed
-        ]
-    )
+    missing = [] if reads.flag("all") else list(reads.listing("missing"))
     if not missing:
         return Finding(
             "agent-privilege",
             "ok",
-            "the agent can use all three sudoers drop-ins ("
-            + ", ".join(expected)
-            + ")",
+            "the agent can use all three sudoers drop-ins (" + ", ".join(dropins) + ")",
         )
     # A job the running, current helper already serves is not a gap.
     served = [
@@ -388,7 +290,7 @@ def evaluate_agent_privilege(outputs: Sequence[Outcome], ctx: CheckContext) -> F
     features = {d.name: d.feature for d in SUDOERS_DROPINS}
     lost = ", ".join(features[name] for name in missing)
     # The state is the drop-ins' own; the helper only changes what is lost.
-    state = "partial" if len(originally_missing) < len(expected) else "absent"
+    state = "partial" if len(originally_missing) < len(dropins) else "absent"
     detail = (
         f"the agent's sudoers drop-ins are {state}: missing "
         f"{', '.join(missing)}; without them it cannot do without a password: {lost}"
@@ -422,12 +324,7 @@ NODE_CHECKS: tuple[Check, ...] = (
         "unit",
         "agent",
         "light",
-        (
-            f"systemctl --user is-active {UNIT}",
-            f"systemctl --user is-enabled {UNIT}",
-            f"systemctl is-active {UNIT}",
-            f"systemctl is-enabled {UNIT}",
-        ),
+        "unit",
         evaluate_unit,
         applies=lambda ctx: not ctx.control_node,
     ),
@@ -435,12 +332,7 @@ NODE_CHECKS: tuple[Check, ...] = (
         "linger",
         "agent",
         "light",
-        (
-            f"systemctl --user is-active {UNIT}",
-            f"systemctl is-active {UNIT}",
-            "id -un",
-            'loginctl show-user "$(id -un)" -p Linger',
-        ),
+        "linger",
         evaluate_linger,
         applies=lambda ctx: not ctx.control_node,
     ),
@@ -448,39 +340,19 @@ NODE_CHECKS: tuple[Check, ...] = (
         "docker-socket",
         "runtime",
         "light",
-        (
-            "docker version --format '{{.Server.Version}}'",
-            "systemctl is-active docker",
-            "journalctl -u docker --no-pager -n 20",
-            "id -un",
-            "id -nG",
-            'id -nG "$(id -un)"',
-        ),
+        "docker_socket",
         evaluate_docker_socket,
         # The runtime check covers the control node's daemon, and Podman has
         # no docker socket to look at.
         applies=lambda ctx: ctx.runtime != "podman" and not ctx.control_node,
     ),
-    Check(
-        "disk",
-        "host",
-        "light",
-        (
-            f'df -Pk "{USER_IDENTITY_DIR}" 2>/dev/null '
-            f'|| df -Pk "{SYSTEM_IDENTITY_DIR}" 2>/dev/null '
-            '|| df -Pk "$HOME"',
-        ),
-        evaluate_disk,
-    ),
-    Check("clock", "host", "light", ("date +%s",), evaluate_clock),
+    Check("disk", "host", "light", "agent_disk", evaluate_disk),
+    Check("clock", "host", "light", "clock", evaluate_clock),
     Check(
         "agent-privilege",
         "agent",
         "full",
-        (SUDO_LIST_COMMAND,),
+        "agent_privilege",
         evaluate_agent_privilege,
-        # Only the agent's own context can say whether it can use sudo; a login
-        # as the same user is another context.
-        agent_only=True,
     ),
 )

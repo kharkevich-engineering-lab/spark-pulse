@@ -1,6 +1,6 @@
 """The simulated node's fault matrix: each injector changes the answers it
 names, the default node is a healthy DGX Spark, and the two channels (SSH and
-``RunHostProbe``) agree."""
+``Diagnose``) agree."""
 
 from __future__ import annotations
 

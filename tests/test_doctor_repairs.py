@@ -1181,6 +1181,24 @@ async def test_a_directory_outside_the_rule_goes_to_ssh_beside_the_helpers_share
     assert node.foreign_owned == {}
 
 
+def _fail_diagnose_after_the_first(monkeypatch):
+    """The agent answers the diagnosis and then goes quiet: the read a repair
+    makes just before acting is the second ``Diagnose`` and times out."""
+    from spark_pulse.agent.operations import NodeOperations
+
+    real = NodeOperations.diagnose
+    calls = []
+
+    async def flaky(self, request, timeout=None):
+        calls.append(request)
+        if len(calls) == 2:
+            raise TimeoutError("the find timed out")
+        return await real(self, request, timeout=timeout)
+
+    monkeypatch.setattr(NodeOperations, "diagnose", flaky)
+    return calls
+
+
 @pytest.mark.asyncio
 async def test_a_failed_cache_scan_is_not_clean_and_the_next_transport_reads_it(
     agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
@@ -1190,16 +1208,7 @@ async def test_a_failed_cache_scan_is_not_clean_and_the_next_transport_reads_it(
     helper_fleet.node = node
     make_caches(node)
     node.foreign_owned["~/.cache/vllm"] = 3
-    real = doctor._foreign_owned
-    calls = []
-
-    async def timing_out(run, dirs, user):
-        calls.append(run)
-        if len(calls) == 2:  # the helper path's read (the diagnosis was first)
-            return [], "the find timed out"
-        return await real(run, dirs, user)
-
-    monkeypatch.setattr(doctor, "_foreign_owned", timing_out)
+    _fail_diagnose_after_the_first(monkeypatch)
     treated = await treat(
         agent_server,
         report.node_id,
@@ -1223,19 +1232,7 @@ async def test_with_no_other_transport_an_unreadable_cache_is_a_line_not_clean(
     helper_fleet.node = node
     make_caches(node)
     node.foreign_owned["~/.cache/vllm"] = 3
-    real = doctor._foreign_owned
-
-    calls = []
-
-    async def timing_out(run, dirs, user):
-        calls.append(1)
-        return (
-            ([], "the find timed out")
-            if len(calls) > 1
-            else await real(run, dirs, user)
-        )
-
-    monkeypatch.setattr(doctor, "_foreign_owned", timing_out)
+    _fail_diagnose_after_the_first(monkeypatch)
     treated = await treat(agent_server, report.node_id, access=None)
     repair = next((r for r in treated.repairs if r.check == ENGINE_CACHE_CHECK), None)
     assert repair is None or not repair.applied
@@ -1302,25 +1299,6 @@ async def test_refused_and_invalid_are_the_only_final_answers(
     repair = next(r for r in treated.repairs if r.check == "linger")
     assert repair.via == "helper" and not repair.applied
     assert node.linger[USER] is False
-
-
-def test_a_wrapped_sudo_listing_is_joined_before_it_is_read():
-    from spark_pulse.agent.doctor_checks.node import _listed_commands
-
-    text = (
-        "User alex may run the following commands on spark:\n"
-        "    (root) NOPASSWD: /usr/bin/nmcli connection add *,\n"
-        "        /usr/bin/nmcli connection modify *,\n"
-        "        /usr/bin/nmcli connection up *\n"
-        "    (root) NOPASSWD: /usr/bin/tee /proc/sys/vm/drop_caches\n"
-    )
-    assert _listed_commands(text) == {
-        "/usr/bin/nmcli connection add *",
-        "/usr/bin/nmcli connection modify *",
-        "/usr/bin/nmcli connection up *",
-        "/usr/bin/tee /proc/sys/vm/drop_caches",
-    }
-    assert _listed_commands("    (root) NOPASSWD: /bin/a,") == {"/bin/a"}
 
 
 @pytest.mark.asyncio
@@ -1510,15 +1488,14 @@ async def test_installing_the_helper_with_no_login_says_why(
 
 
 def test_unrestricted_sudo_satisfies_every_expected_command():
-    from spark_pulse.agent.doctor_checks import CheckContext, Outcome
+    from spark_pulse.agent.doctor_checks import CheckContext, Reads
     from spark_pulse.agent.doctor_checks.node import evaluate_agent_privilege
 
-    listing = (
-        "User alex may run the following commands on spark:\n"
-        "    (ALL : ALL) NOPASSWD: ALL\n"
-    )
+    # The agent reads the listing and says it grants everything; the parse is
+    # the agent's own and is tested there.
     finding = evaluate_agent_privilege(
-        [Outcome(True, 0, listing)], CheckContext(now=0.0)
+        Reads(values={"all": True, "missing": ["nmcli", "memory", "tuning"]}),
+        CheckContext(now=0.0),
     )
     assert finding.status == "ok"
 
@@ -1665,17 +1642,17 @@ async def test_the_cache_detail_is_built_from_what_happened():
 
 
 def test_an_agent_running_as_root_needs_no_drop_ins():
-    from spark_pulse.agent.doctor_checks import CheckContext, Outcome
+    from spark_pulse.agent.doctor_checks import CheckContext, Reads
     from spark_pulse.agent.doctor_checks.node import evaluate_agent_privilege
 
-    listing = (
-        "User root may run the following commands on spark:\n    (ALL : ALL) ALL\n"
+    found = evaluate_agent_privilege(
+        Reads(values={"is_root": True}), CheckContext(now=0.0)
     )
-    found = evaluate_agent_privilege([Outcome(True, 0, listing)], CheckContext(now=0.0))
     assert found.status == "ok" and "root" in found.detail
-    # A login whose ALL needs a password is not root.
+    # Not root, and nothing granted: the drop-ins are missing, not fine.
     other = evaluate_agent_privilege(
-        [Outcome(True, 0, listing.replace("root", "alex"))], CheckContext(now=0.0)
+        Reads(values={"missing": ["nmcli", "memory", "tuning"]}),
+        CheckContext(now=0.0),
     )
     assert other.status != "ok"
 
@@ -1730,15 +1707,15 @@ def test_a_row_is_offered_only_by_the_unit_that_hosts_its_action():
     assert not actions_down.offers(by_id["enable-linger"])
 
 
-def _privilege(listing, capabilities=()):
-    from spark_pulse.agent.doctor_checks import CheckContext, Outcome
+def _privilege(missing, capabilities=()):
+    from spark_pulse.agent.doctor_checks import CheckContext, Reads
     from spark_pulse.agent.doctor_checks.node import evaluate_agent_privilege
 
     ctx = CheckContext(now=0.0, helper_capabilities=frozenset(capabilities))
-    return evaluate_agent_privilege([Outcome(True, 0, listing)], ctx)
+    return evaluate_agent_privilege(Reads(values={"missing": list(missing)}), ctx)
 
 
-_NO_DROPINS = "User alex may run the following commands on spark:\n    (ALL) NOPASSWD: /bin/true\n"
+_NO_DROPINS = ("nmcli", "memory", "tuning")
 _SERVED = ("action.configure_fabric_port", "action.write_kernel_knobs")
 
 
@@ -1762,13 +1739,7 @@ def test_with_no_helper_the_privilege_finding_is_unchanged():
 
 
 def test_a_helper_covering_every_missing_drop_in_is_ok():
-    from spark_pulse.agent.doctor_checks.node import expected_sudoers_commands
-
-    commands = expected_sudoers_commands()
-    listing = "User alex may run the following commands on spark:\n" + "".join(
-        f"    (ALL) NOPASSWD: {c}\n" for c in commands["tuning"]
-    )
-    found = _privilege(listing, _SERVED)
+    found = _privilege(("nmcli", "memory"), _SERVED)
     assert found.status == "ok"
     assert "nmcli, memory" in found.detail and "helper serves" in found.detail
 

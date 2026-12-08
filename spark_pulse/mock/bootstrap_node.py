@@ -58,7 +58,7 @@ from spark_pulse.agent.bootstrap_transport import (
 
 __all__ = [
     "InProcessAgentRunner",
-    "host_probe_handler",
+    "agent_stub_handler",
     "SimulatedFleet",
     "SimulatedNode",
     "SimulatedSession",
@@ -242,10 +242,10 @@ class SimulatedNode(FaultInjectors):
         #: verifiable rather than asserted.
         self.foreign_owned: dict[str, int] = dict(foreign_owned or {})
         self.agent_runner = agent_runner or InProcessAgentRunner()
-        #: Whether this node's agent answers ``RunHostProbe`` (through
-        #: :func:`host_probe_handler`). Off by default: a stub that refuses is
+        #: Whether this node's agent answers ``Diagnose`` (through
+        #: :func:`agent_stub_handler`). Off by default: a stub that refuses is
         #: how a test makes an agent that cannot run a check.
-        self.answers_probes = False
+        self.answers_diagnose = False
         #: The groups the *running* agent holds, when they differ from the
         #: account's (a group added after it started). ``None``: the same.
         self.agent_groups: tuple[str, ...] | None = None
@@ -540,9 +540,6 @@ class SimulatedSession:
         node.commands.append(
             {"user": self.user.name, "command": command, "stdin": stdin}
         )
-        scripted = node_signals.scripted(node, command)
-        if scripted is not None:
-            return RunResult(*scripted)
         return await self._sequence(command, stdin, as_root=self.user.uid == 0)
 
     # ── The shell ────────────────────────────────────────────────────────
@@ -1679,18 +1676,19 @@ def sudo_listing(node: "SimulatedNode", user: SimulatedUser) -> RunResult:
     return RunResult(1, "", "sudo: a password is required")
 
 
-def host_probe_handler(node: "SimulatedNode", user: str) -> Any:
-    """Answer ``RunHostProbe`` the way this node's own agent would.
+def agent_stub_handler(node: "SimulatedNode", user: str) -> Any:
+    """Answer what this node's own agent would, to the operations the doctor asks.
 
-    The stub a simulated unit starts answers ``get_facts`` and ``check_node``
-    (the runtime checks, judged over :func:`_check_host`) and refuses
+    The stub a simulated unit starts answers ``get_facts``, ``check_node`` (the
+    runtime checks, judged over :func:`_check_host`) and ``diagnose`` (the
+    doctor's typed reads, :mod:`spark_pulse.mock.node_diagnosis`), and refuses
     everything else, which is the right default — silence and refusal are
-    different things and a stub should never be silent by accident. This is
-    the one operation the doctor asks over the agent channel rather than over
-    SSH: the control node has no SSH user, so its engine caches are looked at
-    by ``id -un`` and a bounded ``find``, and both are answered here out of
-    the same :attr:`SimulatedNode.foreign_owned` model ``_cmd_find`` reads —
-    so the two channels cannot disagree about what is on the node.
+    different things and a stub should never be silent by accident. ``diagnose``
+    is the one operation the doctor asks over the agent channel rather than over
+    SSH: the control node has no SSH user, so its engine caches are counted by
+    the agent itself, answered here out of the same
+    :attr:`SimulatedNode.foreign_owned` model ``_cmd_find`` reads — so the two
+    channels cannot disagree about what is on the node.
     """
     from spark_pulse.agent import agent_pb2 as pb
 
@@ -1710,18 +1708,18 @@ def host_probe_handler(node: "SimulatedNode", user: str) -> Any:
                 simulated.answer(request, _check_host(node)).to_pb()
             )
             return result
-        if command.WhichOneof("op") != "run_host_probe":
-            result.failure.CopyFrom(
-                pb.CommandFailure(
-                    type="NotImplementedError",
-                    message=f"the stub was not scripted for "
-                    f"{command.WhichOneof('op')}",
-                )
+        if command.WhichOneof("op") == "diagnose":
+            from spark_pulse.mock import node_diagnosis
+
+            result.diagnosis.CopyFrom(
+                node_diagnosis.answer(command.diagnose, node, user)
             )
             return result
-        code, stdout = _probe_answer(node, user, command.run_host_probe.command)
-        result.host_probe.CopyFrom(
-            pb.HostProbeResult(exit_code=code, stdout=stdout, stderr="")
+        result.failure.CopyFrom(
+            pb.CommandFailure(
+                type="NotImplementedError",
+                message=f"the stub was not scripted for {command.WhichOneof('op')}",
+            )
         )
         return result
 
@@ -1745,9 +1743,6 @@ def _probe_answer(node: "SimulatedNode", user: str, command: str) -> tuple[int, 
         group = command.split()[-1]
         members = ",".join(n for n, u in node.users.items() if group in u.groups)
         return 0, f"{group}:x:998:{members}\n"
-    scripted = node_signals.scripted(node, command)
-    if scripted is not None:
-        return scripted[0], scripted[1] or scripted[2]
     catalogued = _catalogue_probe_answer(node, user, command)
     if catalogued is not None:
         return catalogued
@@ -1836,58 +1831,7 @@ def _catalogue_probe_answer(
         )
     if command == "date +%s":
         return 0, f"{int(_time.time() + node.clock_skew)}\n"
-    if command == "sudo -n -l":
-        return _agent_sudo_listing(node, user)
     return None
-
-
-def _agent_sudo_listing(node: "SimulatedNode", user: str) -> tuple[int, str]:
-    """``sudo -n -l`` as the node's *agent* runs it (the doctor's
-    ``agent-privilege`` check), which is not the login's: a unit under
-    ``NoNewPrivileges`` is refused outright, and otherwise what is listed is
-    the drop-ins the node holds. By default a node holds all three, as a browser
-    onboarding leaves it; ``agent_dropins`` names the ones it holds (a set, so
-    empty is none), and a node with no sudo policy for its user holds none."""
-    from spark_pulse.agent.doctor_checks.node import expected_sudoers_commands
-
-    account = node.users.get(user)
-    if node.no_new_privileges or account is None:
-        listed = sudo_listing(node, account) if account is not None else None
-        if listed is not None:
-            return listed.returncode, listed.stdout or listed.stderr
-        return 1, "sudo: a password is required\n"
-    expected = expected_sudoers_commands()
-    written = {
-        name
-        for name in expected
-        if node.path(f"/etc/sudoers.d/spark-pulse-agent-{name}", "root").exists()
-    }
-    held = (
-        set(expected)
-        if node.agent_dropins is None
-        else set(node.agent_dropins) | written
-    ) & set(expected)
-    if not held:
-        return 1, "sudo: a password is required\n"
-    commands = [c for name in expected if name in held for c in expected[name]]
-    head = "    (root) NOPASSWD: "
-    if node.sudo_list_width:
-        # sudo breaks after a comma and indents the rest.
-        lines, current = [], head
-        for index, command in enumerate(commands):
-            piece = command + ("," if index < len(commands) - 1 else "")
-            if len(current) + len(piece) > node.sudo_list_width and current.strip():
-                lines.append(current.rstrip())
-                current = "        "
-            current += piece + " "
-        lines.append(current.rstrip())
-        body = "\n".join(lines) + "\n"
-    else:
-        body = head + ", ".join(commands) + "\n"
-    return (
-        0,
-        f"User {user} may run the following commands on {node.hostname}:\n" + body,
-    )
 
 
 def _check_host(node: "SimulatedNode") -> Any:
@@ -2157,8 +2101,8 @@ class SimulatedAgentRunner:
                 identity,
                 args["control"],
                 **(
-                    {"handler": host_probe_handler(node, user.name)}
-                    if node.answers_probes
+                    {"handler": agent_stub_handler(node, user.name)}
+                    if node.answers_diagnose
                     else {}
                 ),
             )

@@ -152,6 +152,32 @@ class TestPayload:
             "recipe serves image, and vllm here serves only chat, embedding"
         )
 
+    def test_the_engine_table_offers_a_video_recipe_where_a_spec_claims_it(self):
+        payload = recipe_sources.to_payload(
+            parse_recipe(
+                {
+                    **V2_DOC,
+                    "serves": "video",
+                    "engines": {"vllm-omni": {}, "sglang": {}},
+                }
+            ),
+            "custom-clip",
+            "clip",
+        )
+        support = {e["engine"]: e for e in payload["engine_support"]}
+        assert support["vllm-omni"]["supported"] is True
+        assert support["sglang"]["reason"] == (
+            "recipe serves video, and sglang here serves only chat"
+        )
+
+    def test_speech_is_still_claimed_by_no_engine(self):
+        payload = recipe_sources.to_payload(
+            parse_recipe({**V2_DOC, "serves": "speech", "engines": {"vllm-omni": {}}}),
+            "custom-voice",
+            "voice",
+        )
+        assert not any(e["supported"] for e in payload["engine_support"])
+
     def test_an_engine_whose_spec_claims_image_refuses_a_chat_recipe(self):
         payload = recipe_sources.to_payload(
             parse_recipe({**V2_DOC, "engines": {"vllm-omni": {}}}), "custom-c", "c"
@@ -159,7 +185,7 @@ class TestPayload:
         support = {e["engine"]: e for e in payload["engine_support"]}
         assert support["vllm-omni"]["supported"] is False
         assert support["vllm-omni"]["reason"] == (
-            "recipe serves chat, and vllm-omni here serves only image"
+            "recipe serves chat, and vllm-omni here serves only image, video"
         )
 
 
@@ -291,6 +317,15 @@ class TestBenchmarkRefusal:
         resp, create = self._post(client, {"id": "dep-1", "serves": "embedding"})
         assert resp.status_code == 409
         assert "serves embedding" in resp.json()["detail"]
+        create.assert_not_called()
+
+    @pytest.mark.parametrize("kind", ["image", "video", "speech"])
+    def test_every_run_that_does_not_serve_chat_is_refused(self, client, kind):
+        """The rule is "not chat", not a list of kinds: a clip is no more a
+        chat completion than an embedding is."""
+        resp, create = self._post(client, {"id": "dep-1", "serves": kind})
+        assert resp.status_code == 409
+        assert f"serves {kind}" in resp.json()["detail"]
         create.assert_not_called()
 
     def test_a_chat_run_is_benchmarked(self, client):

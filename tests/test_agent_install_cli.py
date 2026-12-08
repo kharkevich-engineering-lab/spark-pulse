@@ -155,16 +155,6 @@ def test_a_join_without_a_hash_for_this_platform_is_refused(agent):
     assert "refusing to install an unpinned bundle" in report["error"]
 
 
-def test_the_shipped_binary_is_what_the_doctor_compares_against(agent):
-    """The doctor reads the drop-ins' commands off the agent's own rendering."""
-    from spark_pulse.agent.doctor_checks import node
-
-    node._AGENT_RENDERED = None
-    expected = node.expected_sudoers_commands()
-    assert set(expected) == {"nmcli", "memory", "tuning"}
-    assert "/usr/bin/tee /proc/sys/vm/drop_caches" in expected["memory"]
-
-
 @pytest.mark.skipif(os.geteuid() == 0, reason="the installer refuses to run as root")
 def test_token_stdin_with_nothing_piped_is_refused_before_anything_is_fetched(agent):
     ran = subprocess.run(
@@ -195,21 +185,6 @@ def test_token_stdin_with_nothing_piped_is_refused_before_anything_is_fetched(ag
     )
     assert ran.returncode != 0
     assert "token" in ran.stderr
-
-
-def test_with_no_agent_to_ask_the_doctor_has_nothing_to_compare_with(monkeypatch):
-    """No second copy of the rules: a machine with no agent binary answers
-    nothing (and asks again next time), rather than a stale Python copy."""
-    from spark_pulse.agent.doctor_checks import node
-
-    calls = []
-    monkeypatch.setattr(
-        node.agent_render, "sudoers", lambda kind, user: calls.append(kind) or None
-    )
-    monkeypatch.setattr(node, "_AGENT_RENDERED", None)
-    assert node.expected_sudoers_commands() == {}
-    assert node.expected_sudoers_commands() == {}
-    assert len(calls) == 2, "an absent agent is not cached"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="the installer refuses to run as root")
@@ -272,19 +247,6 @@ def test_a_failed_render_is_an_error_with_its_reason_not_no_binary(
     monkeypatch.setattr(agent_render.agent_bundle, "host_binary", lambda: broken)
     with pytest.raises(agent_render.RenderFailed, match="no such kind"):
         agent_render._render(["sudoers", "nmcli", "--user", "spark"], "the drop-in")
-
-
-def test_the_doctor_says_why_it_cannot_compare_when_the_render_failed(monkeypatch):
-    from spark_pulse.agent import agent_render
-    from spark_pulse.agent.doctor_checks import node
-
-    def failing(kind, user):
-        raise agent_render.RenderFailed("the binary is for another architecture")
-
-    monkeypatch.setattr(node.agent_render, "sudoers", failing)
-    monkeypatch.setattr(node, "_AGENT_RENDERED", None)
-    assert node.expected_sudoers_commands() == {}
-    assert "another architecture" in node._RENDER_ERROR
 
 
 def test_a_home_with_an_at_sign_renders_into_the_unit(agent):

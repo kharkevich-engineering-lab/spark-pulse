@@ -167,26 +167,32 @@ async def test_install_bundle_round_trips_through_the_agent(agent_server, join_a
     assert result.path.endswith("1.26.0-abc")
 
 
-async def test_run_host_probe_round_trips_through_the_agent(agent_server, join_agent):
-    """The op carries the command and timeout; the agent answers with the exit
-    code, stdout and stderr — the transport the pre-flight now uses."""
+async def test_diagnose_round_trips_typed_reads_through_the_agent(
+    agent_server, join_agent
+):
+    """The op names the reads and what they need; the agent answers with typed
+    findings and reason codes, never a command line or its output."""
 
-    def answers_probe(command: pb.Command) -> pb.CommandResult:
-        assert command.WhichOneof("op") == "run_host_probe"
-        req = command.run_host_probe
-        assert req.command == "nvidia-smi --query-gpu=index --format=csv"
-        assert req.timeout_seconds == 20
+    def answers(command: pb.Command) -> pb.CommandResult:
+        assert command.WhichOneof("op") == "diagnose"
+        req = command.diagnose
+        assert list(req.checks) == ["agent_disk", "clock"]
+        assert req.tier == "full"
+        finding = pb.CheckFinding(
+            check="clock", kind="clock", status="ok", reason_code="read"
+        )
+        finding.readings.add(name="epoch_seconds", integer=1_700_000_000)
         return pb.CommandResult(
             command_id=command.command_id,
-            host_probe=pb.HostProbeResult(exit_code=0, stdout="0\n", stderr=""),
+            diagnosis=pb.Diagnosis(findings=[finding]),
         )
 
-    node = await join_agent("spark-probe", handler=answers_probe)
-    result = await ops(agent_server, node).run_host_probe(
-        "nvidia-smi --query-gpu=index --format=csv", timeout_seconds=20
+    node = await join_agent("spark-diagnose", handler=answers)
+    result = await ops(agent_server, node).diagnose(
+        pb.Diagnose(tier="full", checks=["agent_disk", "clock"])
     )
-    assert result.exit_code == 0
-    assert result.stdout == "0\n"
+    assert [f.check for f in result.findings] == ["clock"]
+    assert result.findings[0].readings[0].integer == 1_700_000_000
 
 
 # ── The three outcomes ──────────────────────────────────────────────────────

@@ -92,7 +92,7 @@ class TestListEngines:
         assert serves["vllm/default"] == ["chat", "embedding"]
         assert serves["sglang/default"] == ["chat"]
         assert serves["atlas/default"] == ["chat"]
-        assert serves["vllm-omni/default"] == ["image"]
+        assert serves["vllm-omni/default"] == ["image", "video"]
         assert all(serves.values())
 
 
@@ -101,7 +101,7 @@ class TestGetEngine:
         vllm = client.get("/api/engines/vllm/default").json()
         assert vllm["capabilities"]["serves"] == ["chat", "embedding"]
         omni = client.get("/api/engines/vllm-omni/default").json()
-        assert omni["capabilities"]["serves"] == ["image"]
+        assert omni["capabilities"]["serves"] == ["image", "video"]
 
     def test_get_by_engine_and_variant(self, client):
         response = client.get("/api/engines/sglang/default")
