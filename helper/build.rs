@@ -192,28 +192,30 @@ fn spark_pulse_version() -> Result<String, Box<dyn std::error::Error>> {
     Err("no version under [project] in ../pyproject.toml".into())
 }
 
-/// Hand the prebuilt BPF object (`ebpf/prebuilt/oom.bpf.o`, built by
-/// `scripts/build-helper-ebpf.sh` in CI) to the crate, or an empty file while
-/// it is absent: a build with no object still builds, and every probe then
+/// Hand the prebuilt BPF objects (`ebpf/prebuilt/<name>.bpf.o`, built by
+/// `scripts/build-helper-ebpf.sh` in CI) to the crate, or an empty file for each
+/// one that is absent: a build with no object still builds, and every probe then
 /// reports "built without its BPF object" instead of attaching.
 fn bpf_objects() -> Result<(), Box<dyn std::error::Error>> {
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR")?);
-    let source = std::path::Path::new("ebpf/prebuilt/oom.bpf.o");
     // The directory only when it is there (cargo treats a missing path as
-    // always changed), and the object itself when it is.
+    // always changed), and each object itself when it is.
     if std::path::Path::new("ebpf/prebuilt").exists() {
         println!("cargo:rerun-if-changed=ebpf/prebuilt");
     }
-    let target = out.join("oom.bpf.o");
-    if source.exists() {
-        println!("cargo:rerun-if-changed=ebpf/prebuilt/oom.bpf.o");
-        std::fs::copy(source, &target)?;
-    } else if std::fs::metadata(&target)
-        .map(|m| m.len() != 0)
-        .unwrap_or(true)
-    {
-        // Absent: an empty object, written only if it is not already one.
-        std::fs::write(&target, [])?;
+    for name in ["oom", "reclaim", "rdma"] {
+        let source = std::path::PathBuf::from(format!("ebpf/prebuilt/{name}.bpf.o"));
+        let target = out.join(format!("{name}.bpf.o"));
+        if source.exists() {
+            println!("cargo:rerun-if-changed=ebpf/prebuilt/{name}.bpf.o");
+            std::fs::copy(&source, &target)?;
+        } else if std::fs::metadata(&target)
+            .map(|m| m.len() != 0)
+            .unwrap_or(true)
+        {
+            // Absent: an empty object, written only if it is not already one.
+            std::fs::write(&target, [])?;
+        }
     }
     Ok(())
 }

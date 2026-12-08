@@ -20,6 +20,16 @@ spark-pulse-ebpf-common = { path = "../ebpf-common" }
 name = "oom"
 path = "src/oom.rs"
 
+# Reclaim and compaction stalls (#256).
+[[bin]]
+name = "reclaim"
+path = "src/reclaim.rs"
+
+# RDMA registration failures (#257).
+[[bin]]
+name = "rdma"
+path = "src/rdma.rs"
+
 [profile.dev]
 opt-level = 3
 debug = 2

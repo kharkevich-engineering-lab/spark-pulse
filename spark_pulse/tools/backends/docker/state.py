@@ -625,6 +625,26 @@ def _error_text(message: Any) -> str:
     return str(message or "").strip() or UNEXPLAINED_ERROR
 
 
+def _with_host_cause(deployment_id: str, text: str) -> str:
+    """Put the host event that killed the run above an engine-exit or readiness
+    error (#258).
+
+    The container's own log says what the engine saw; when the kernel's OOM
+    killer or a failed RDMA registration on the node came first, that is on the
+    node's timeline and nowhere in the log. It is labelled ``Host event:``, never
+    a second ``Root cause:``: that heading belongs to the engine's own
+    exception, which :func:`error_excerpt` finds in its log. Only the messages
+    that say the engine went away or never came up call this; a plan or pull
+    failure has no business naming a kill.
+    """
+    from spark_pulse.tools import node_events
+
+    cause = node_events.failure_cause(deployment_id)
+    if not cause or cause in text:
+        return text
+    return f"Host event: {cause}\n{text}"
+
+
 def _record_error(
     deployment_id: str,
     message: Any,

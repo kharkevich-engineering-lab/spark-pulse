@@ -395,13 +395,15 @@ class AgentNodeService:
         """
         return self._run(self.ops.get_facts())
 
-    def get_node_stats(self, include: Sequence[str] = ()) -> Any:
+    def get_node_stats(
+        self, include: Sequence[str] = (), stall_event_ms: int = 0
+    ) -> Any:
         """What the node is doing right now.
 
         Same reasoning as :meth:`get_facts`: a caller holding a service for a
         node asks that node its own questions through it.
         """
-        return self._run(self.ops.get_node_stats(include))
+        return self._run(self.ops.get_node_stats(include, stall_event_ms))
 
     def list_snapshot(
         self, repo_path: str, revision: str = "", deep: bool = False

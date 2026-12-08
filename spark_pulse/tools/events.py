@@ -56,6 +56,15 @@ class EventType(str, Enum):
     # reconciler is working on it.
     DEPLOYMENT_SYNC = "deployment_sync"
     DEPLOYMENT_DELETED = "deployment_deleted"
+    #: Something the host's kernel did to this run's container (#258). One type
+    #: per kind, so the event log stores which it was and a reload still says so:
+    #: ``host_event`` is the catch-all for a kind this build has no type for.
+    HOST_EVENT = "host_event"
+    HOST_OOM_KILL = "host_oom_kill"
+    HOST_RDMA_FAILURE = "host_rdma_failure"
+    #: Reclaim and compaction stalls, one entry per container per minute (count,
+    #: longest). The event log evicts these first.
+    HOST_STALL = "host_stall"
 
     # Health
     HEALTH_CHECK_FAILED = "health_check_failed"
@@ -108,8 +117,22 @@ WARNING_EVENTS = frozenset(
         EventType.MODEL_DOWNLOAD_CANCELLED,
         EventType.IMAGE_PULL_CANCELLED,
         EventType.DEPLOYMENT_MEMORY_WAIT,
+        EventType.HOST_EVENT,
+        EventType.HOST_OOM_KILL,
+        EventType.HOST_RDMA_FAILURE,
+        EventType.HOST_STALL,
     }
 )
+
+#: The node event kind each host event type stands for (and back).
+HOST_KIND_OF_TYPE: dict[str, str] = {
+    EventType.HOST_OOM_KILL.value: "mem.oom_kill",
+    EventType.HOST_RDMA_FAILURE.value: "net.rdma_reg_mr_failed",
+    EventType.HOST_STALL.value: "mem.reclaim_stall",
+}
+HOST_TYPE_OF_KIND: dict[str, EventType] = {
+    kind: EventType(value) for value, kind in HOST_KIND_OF_TYPE.items()
+}
 
 
 def severity_of(event_type: EventType) -> str:
@@ -152,6 +175,15 @@ class DeploymentEvent:
 
     @property
     def severity(self) -> str:
+        if (
+            self.event_type.value in HOST_KIND_OF_TYPE
+            or self.event_type is EventType.HOST_EVENT
+        ):
+            # The node's own reading of the event (#258): 3 and up is an error
+            # (an OOM kill, a failed registration), 2 a warning (a stall).
+            level = self.metadata.get("severity")
+            if isinstance(level, int):
+                return "error" if level >= 3 else "warning" if level == 2 else "info"
         return severity_of(self.event_type)
 
     def to_dict(self) -> dict[str, Any]:

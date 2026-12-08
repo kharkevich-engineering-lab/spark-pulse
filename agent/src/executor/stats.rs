@@ -28,9 +28,10 @@ use super::bounded;
 use std::collections::HashMap;
 
 use crate::proto::{
-    BuddyInfo, DiskStat, GpuProcess, GpuStat, HubSpace, MemoryStat, NodeStats, PressureStat,
-    PsiLine,
+    BuddyInfo, DiskStat, GetNodeStats, GpuProcess, GpuStat, HubSpace, MemoryStat, NodeStats,
+    PressureStat, PsiLine, StallSummary,
 };
+use spark_pulse_helper::proto::StallSummaries;
 
 /// How long `nvidia-smi` may run before it is killed and reported unavailable.
 ///
@@ -74,6 +75,57 @@ const VMSTAT_PREFIX: &str = "allocstall_";
 /// Whether `section` was asked for. An empty mask means everything.
 fn wants(include: &[String], section: &str) -> bool {
     include.is_empty() || include.iter().any(|s| s == section)
+}
+
+/// [`collect`], and the helper's stall summaries when `stalls` is named (#256).
+///
+/// `stalls` is opt-in like `proc_pressure`: an empty mask is the call as it was.
+/// The summaries come from the helper's eBPF probe through its socket; a helper
+/// that is absent, or whose probe is not attached, is reported in
+/// `unavailable` as `stalls: <reason>` and leaves the list empty, which the
+/// control plane reads as unknown and never as a quiet node.
+pub fn collect_with_stalls(request: &GetNodeStats, paths: &super::helper::Paths) -> NodeStats {
+    let mut stats = collect(&request.include);
+    if request.include.iter().any(|s| s == "stalls") {
+        apply_stalls(
+            &mut stats,
+            super::helper::read_stalls(paths, request.stall_event_ms),
+        );
+    }
+    stats
+}
+
+/// Put a helper answer (or its absence) on the stats.
+pub fn apply_stalls(stats: &mut NodeStats, answer: Result<StallSummaries, String>) {
+    match answer {
+        Ok(read) => {
+            stats.stalls = read
+                .summaries
+                .into_iter()
+                .map(|s| StallSummary {
+                    container_id: s.container_id,
+                    kind: s.kind,
+                    count: s.count,
+                    total_ns: s.total_ns,
+                    buckets: s.buckets,
+                })
+                .collect();
+            stats.stalls_window_seconds = read.window_seconds;
+            // Reclaim answered; say what did not, so it never reads as a zero.
+            if !read.compaction_unavailable.is_empty() {
+                stats.unavailable.push(format!(
+                    "stalls: compaction: {}",
+                    read.compaction_unavailable
+                ));
+            }
+            if !read.degraded.is_empty() {
+                stats
+                    .unavailable
+                    .push(format!("stalls: degraded: {}", read.degraded));
+            }
+        }
+        Err(reason) => stats.unavailable.push(format!("stalls: {reason}")),
+    }
 }
 
 /// Read the sections named in `include` (empty reads everything).
@@ -188,6 +240,8 @@ pub fn collect(include: &[String]) -> NodeStats {
         pressure,
         vm_counters,
         unavailable,
+        stalls: Vec::new(),
+        stalls_window_seconds: 0,
         hub: if wants(include, "hub") {
             hub_space()
         } else {
@@ -634,5 +688,79 @@ mod tests {
         assert!(stats.disks.is_empty());
         assert_eq!(stats.cpu_count, 0);
         assert!(!stats.unavailable.iter().any(|u| u.starts_with("GPUs")));
+    }
+
+    #[test]
+    fn helper_stalls_become_stats_and_a_missing_probe_is_a_reason_not_a_zero() {
+        let mut stats = NodeStats::default();
+        apply_stalls(
+            &mut stats,
+            Ok(StallSummaries {
+                summaries: vec![spark_pulse_helper::proto::StallSummary {
+                    container_id: "abc123abc123".into(),
+                    kind: "compaction".into(),
+                    count: 4,
+                    total_ns: 9_000_000,
+                    buckets: vec![0, 0, 4],
+                }],
+                window_seconds: 60,
+                unavailable: String::new(),
+                compaction_unavailable: "compaction stalls are not measured: x".into(),
+                degraded: "threshold".into(),
+            }),
+        );
+        assert_eq!(
+            stats.unavailable,
+            vec![
+                "stalls: compaction: compaction stalls are not measured: x",
+                "stalls: degraded: threshold"
+            ]
+        );
+        stats.unavailable.clear();
+        assert_eq!(stats.stalls.len(), 1);
+        assert_eq!(stats.stalls[0].kind, "compaction");
+        assert_eq!(stats.stalls[0].buckets, vec![0, 0, 4]);
+        assert_eq!(stats.stalls_window_seconds, 60);
+        assert!(stats.unavailable.is_empty());
+
+        let mut none = NodeStats::default();
+        apply_stalls(&mut none, Err("this kernel has no BTF".to_string()));
+        assert!(none.stalls.is_empty());
+        assert_eq!(none.unavailable, vec!["stalls: this kernel has no BTF"]);
+    }
+
+    #[test]
+    fn stalls_are_read_only_when_named_and_a_node_with_no_helper_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = super::super::helper::Paths {
+            serve: dir.path().join("helper.sock"),
+            actions: dir.path().join("actions.sock"),
+            caches: dir.path().join("caches.sock"),
+            binary: dir.path().join("spark-pulse-helper"),
+        };
+        // Not named: no helper is asked, nothing is said about stalls.
+        let quiet = collect_with_stalls(
+            &GetNodeStats {
+                include: vec!["proc_pressure".to_string()],
+                stall_event_ms: 0,
+            },
+            &paths,
+        );
+        assert!(!quiet.unavailable.iter().any(|u| u.starts_with("stalls")));
+        // Named, and nothing is listening: the reason, and no summaries.
+        let asked = collect_with_stalls(
+            &GetNodeStats {
+                include: vec!["stalls".to_string()],
+                stall_event_ms: 500,
+            },
+            &paths,
+        );
+        assert!(asked.stalls.is_empty());
+        assert!(
+            asked.unavailable.iter().any(|u| u.starts_with("stalls: ")),
+            "{:?}",
+            asked.unavailable
+        );
+        assert!(asked.gpus.is_empty() && asked.memory.is_none());
     }
 }

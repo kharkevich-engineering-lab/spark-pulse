@@ -75,6 +75,13 @@ export function dropRetired(
  *  two polls leaves no hole between the newest page and the older ones. */
 const CATCH_UP_PAGES = 5;
 
+/** The kinds that have a name an operator reads; any other shows its own id. */
+const KIND_LABELS: Record<string, string> = {
+  "mem.oom_kill": "nodeEvents.kindLabel.oomKill",
+  "mem.reclaim_stall": "nodeEvents.kindLabel.reclaimStall",
+  "net.rdma_reg_mr_failed": "nodeEvents.kindLabel.rdmaRegistration",
+};
+
 export default function NodeEvents({ nodeId }: { nodeId: string }) {
   const { t } = useI18n();
   // One accumulated list, keyed by id. A poll merges new rows in; it never
@@ -286,8 +293,11 @@ export default function NodeEvents({ nodeId }: { nodeId: string }) {
                       {whenOf(e)}
                     </Td>
                     <Td>
-                      <span className="inline-flex rounded-full border border-border px-2 py-0.5 font-mono text-xs">
-                        {e.kind}
+                      <span
+                        title={e.kind}
+                        className="inline-flex rounded-full border border-border px-2 py-0.5 font-mono text-xs"
+                      >
+                        {KIND_LABELS[e.kind] ? t(KIND_LABELS[e.kind]) : e.kind}
                       </span>
                     </Td>
                     <Td mono>
