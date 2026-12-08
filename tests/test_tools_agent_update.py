@@ -643,6 +643,182 @@ class TestHelperUpdate:
         self.attach(running, state)
         assert au.helper_state_now(self.node()) == "unavailable: unsigned release"
 
+    async def test_an_unsigned_release_is_pushed_only_to_a_node_that_allows_it(
+        self, running, helper, monkeypatch
+    ):
+        """#356: no signature for this release. A node whose helper reports
+        `update_mode: unsigned` is pushed to; `unavailable` and `signed` are not."""
+        from spark_pulse import tools
+
+        au, calls, state = helper
+        state["signed"] = False
+        modes = {"mode": "unavailable"}
+
+        class Report:
+            def unit(self, name):
+                return type(
+                    "U",
+                    (),
+                    {
+                        "state": "RUNNING",
+                        "binary_sha256": "old",
+                        "detail": "",
+                        "update_mode": modes["mode"],
+                    },
+                )()
+
+        monkeypatch.setattr(
+            tools.helper, "status", lambda node, services=None: Report()
+        )
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        for mode in ("unavailable", "signed"):
+            modes["mode"] = mode
+            report = au.update_helper(self.node())
+            assert report["state"].startswith("unavailable: unsigned release")
+            assert calls["invoked"] == [] and calls["pushed"] == []
+        modes["mode"] = "unavailable"
+        assert "allow_unsigned_updates is off" in au.update_helper(self.node())["state"]
+        modes["mode"] = "unsigned"
+        au.update_helper(self.node())
+        assert calls["invoked"] == [PEER_ID]
+
+    async def test_the_listing_reads_unsigned_from_the_heartbeat_not_as_unavailable(
+        self, running, helper
+    ):
+        from spark_pulse.agent import helper_pb2
+
+        au, calls, state = helper
+        state["signed"] = False
+
+        def units(mode):
+            return [
+                pb.UnitStatus(
+                    unit=helper_pb2.Unit.Value(name),
+                    state=pb.UnitStatus.State.RUNNING,
+                    binary_sha256="old",
+                    update_mode=mode,
+                )
+                for name in ("SERVE", "ACTIONS")
+            ]
+
+        connection = self.attach(running, state, helper_units=units("unsigned"))
+        assert au.helper_state_now(self.node()) == "pending"
+        connection.facts.ClearField("helper_units")
+        connection.facts.helper_units.extend(units("unavailable"))
+        assert "allow_unsigned_updates is off" in au.helper_state_now(self.node())
+        connection.facts.ClearField("helper_units")
+        connection.facts.helper_units.extend(units(""))
+        assert au.helper_state_now(self.node()) == "unavailable: unsigned release"
+
+    async def test_a_failure_reading_the_update_mode_is_named_not_called_unsigned(
+        self, running, helper, monkeypatch
+    ):
+        from spark_pulse import tools
+
+        au, calls, state = helper
+        state["signed"] = False
+
+        first = tools.helper.status  # the units read first answers (the fixture's)
+        asked = []
+
+        def boom(node, services=None):
+            asked.append(node)
+            if len(asked) == 1:
+                return first(node, services)
+            raise RuntimeError("socket gone")
+
+        monkeypatch.setattr(tools.helper, "status", boom)
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        reported = au.update_helper(self.node())["state"]
+        assert (
+            "could not read the helper's update mode: RuntimeError: socket gone"
+            in reported
+        )
+        assert "unsigned release" not in reported
+        assert calls["invoked"] == []
+
+    async def test_a_signed_helper_is_not_pushed_a_stage_with_no_signature(
+        self, running, helper, monkeypatch
+    ):
+        from spark_pulse import tools
+
+        au, calls, state = helper
+
+        class Report:
+            def unit(self, name):
+                return type(
+                    "U",
+                    (),
+                    {
+                        "state": "RUNNING",
+                        "binary_sha256": "old",
+                        "detail": "",
+                        "update_mode": "signed",
+                    },
+                )()
+
+        monkeypatch.setattr(
+            tools.helper, "status", lambda node, services=None: Report()
+        )
+        connection = self.attach(
+            running,
+            state,
+            helper_staged_sha256=self.PACKAGED,
+            helper_stage_signed=False,
+        )
+        assert "carries no signature" in au.update_helper(self.node())["state"]
+        assert calls["invoked"] == []
+        # An agent that does not say is unknown, not unsigned: not refused.
+        connection.facts.ClearField("helper_stage_signed")
+        assert au._stage_signed(self.node()) is None
+        au.update_helper(self.node())
+        assert calls["invoked"] == [PEER_ID]
+        calls["invoked"].clear()
+        connection.facts.helper_stage_signed = True
+        au.update_helper(self.node())
+        assert calls["invoked"] == [PEER_ID]
+
+    async def test_a_signed_node_with_an_unsigned_stage_reads_unavailable_not_pending(
+        self, running, helper
+    ):
+        from spark_pulse.agent import helper_pb2
+
+        au, calls, state = helper
+        units = [
+            pb.UnitStatus(
+                unit=helper_pb2.Unit.Value(name),
+                state=pb.UnitStatus.State.RUNNING,
+                binary_sha256="old",
+                update_mode="signed",
+            )
+            for name in ("SERVE", "ACTIONS")
+        ]
+        self.attach(
+            running,
+            state,
+            helper_units=units,
+            helper_staged_sha256=self.PACKAGED,
+            helper_stage_signed=False,
+        )
+        listed = au.helper_state_now(self.node())
+        assert listed.startswith("unavailable") and "no signature" in listed
+        # And the update path reads the heartbeat's mode: no live status call.
+        from spark_pulse import tools
+
+        calls_made = []
+        original = tools.helper.status
+
+        def watched(node, services=None):
+            calls_made.append(node)
+            return original(node, services)
+
+        tools.helper.status = watched
+        try:
+            assert au._update_mode(self.node()) == ("signed", "")
+        finally:
+            tools.helper.status = original
+        assert calls_made == []
+
     async def test_a_version_the_bytes_do_not_print_is_final(self, running, helper):
         au, calls, state = helper
         self.attach(running, state, helper_staged_sha256=self.PACKAGED)

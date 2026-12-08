@@ -101,7 +101,7 @@ fn serve(unit: Unit) -> i32 {
         return match server::Server::from_activation(
             unit,
             config.agent_uid,
-            catalogue::Env::for_agent(config.agent_uid),
+            catalogue::Env::for_config(&config),
         ) {
             Ok(s) => {
                 eprintln!(
@@ -128,7 +128,7 @@ fn serve(unit: Unit) -> i32 {
         unit,
         &dir,
         config.agent_uid,
-        catalogue::Env::for_agent(config.agent_uid),
+        catalogue::Env::for_config(&config),
     ) {
         Ok(s) => {
             if unit == Unit::Serve {
@@ -231,7 +231,7 @@ pub fn dry_run_env(flags: &[String]) -> Result<catalogue::Env, String> {
     // The agent's user comes from the config, as `serve` reads it, so a repair
     // action that acts on that user can be dry-run.
     let mut env = match config::load(&config::config_path()) {
-        Ok(c) => catalogue::Env::for_agent(c.agent_uid),
+        Ok(c) => catalogue::Env::for_config(&c),
         Err(_) => catalogue::Env::default(),
     };
     let mut flags = flags.iter();

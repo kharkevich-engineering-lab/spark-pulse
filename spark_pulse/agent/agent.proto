@@ -1023,9 +1023,14 @@ message NodeFacts {
   // the field, which is unknown, never absent.
   repeated UnitStatus helper_units = 27;
   // Why `helper_staged_sha256` is empty: the stage directory is missing, the
-  // bundle carries no signed helper, or the stage is incomplete. Empty when
+  // bundle carries no helper, or the stage is incomplete (a set is the binary
+  // and its `.meta`; `.sig` and `.cert` ride along when the bundle has them). Empty when
   // the stage is complete.
   string helper_stage_reason = 28;
+  // Whether the stage holds a `.sig` and `.cert` beside the helper (#356): a
+  // helper that verifies signatures cannot install a stage that does not.
+  // `optional`: an agent that does not send it is unknown, not "unsigned".
+  optional bool helper_stage_signed = 29;
 }
 
 // ── The privileged helper (#249) ────────────────────────────────────────────
@@ -1076,6 +1081,9 @@ message UnitStatus {
   repeated string capabilities = 6;
   repeated sparkpulse.helper.v1.Unavailable unavailable = 7;
   string detail = 8;
+  // The helper's own `HelloReply.update_mode` (#356): `signed`, `unsigned` or
+  // `unavailable`; empty from a helper that predates it or a unit not running.
+  string update_mode = 9;
 }
 
 message HelperStatus {

@@ -535,7 +535,7 @@ pub fn composite_fingerprint_v2(macs: &[String], serial: &str) -> String {
     hex(Sha256::digest(text.as_bytes()))
 }
 
-fn hex(bytes: impl AsRef<[u8]>) -> String {
+pub(crate) fn hex(bytes: impl AsRef<[u8]>) -> String {
     bytes.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -673,10 +673,12 @@ pub const HELPER_STAGE_DIR: &str = "/var/lib/spark-pulse/helper-stage";
 /// Why the stage cannot hold a usable set right now, or `Ok`: the directory is
 /// missing or not writable by the agent, or the set is incomplete. `exe` is the
 /// agent's own executable, whose bundle sibling tells "the bundle carries no
-/// signed helper" from "the stage is broken".
+/// helper" from "the stage is broken". A set is the binary and its `.meta`: the
+/// signature files beside them are the helper's business (an unsigned release
+/// has none, #356).
 pub fn stage_problem(stage: &Path, exe: &Path) -> Result<(), String> {
-    let signed = bundle_has_signed_helper(exe);
-    let unsigned = || "the bundle carries no signed helper".to_string();
+    let signed = bundle_has_helper(exe);
+    let unsigned = || "the bundle carries no helper".to_string();
     if !stage.is_dir() {
         return Err(if signed {
             format!("the stage directory {} does not exist", stage.display())
@@ -694,7 +696,7 @@ pub fn stage_problem(stage: &Path, exe: &Path) -> Result<(), String> {
             stage.display()
         ));
     }
-    let missing: Vec<String> = ["", ".sig", ".cert", ".meta"]
+    let missing: Vec<String> = ["", ".meta"]
         .iter()
         .map(|ext| format!("{HELPER_NAME}{ext}"))
         .filter(|n| !stage.join(n).is_file())
@@ -711,6 +713,13 @@ pub fn stage_problem(stage: &Path, exe: &Path) -> Result<(), String> {
     }
 }
 
+/// Whether the stage holds a signature pair beside the helper (#356).
+pub fn stage_signed(stage: &Path) -> bool {
+    [".sig", ".cert"]
+        .iter()
+        .all(|ext| stage.join(format!("{HELPER_NAME}{ext}")).is_file())
+}
+
 /// What the stage directory holds: `(sha256, runs, reason)`, computed inline
 /// (the heartbeat path uses [`helper_staged`], which caches the expensive
 /// part). The digest is of the staged binary, reported only for a complete set.
@@ -724,7 +733,7 @@ pub fn stage_state(stage: &Path, exe: &Path) -> (String, bool, String) {
     }
 }
 
-fn bundle_has_signed_helper(exe: &Path) -> bool {
+fn bundle_has_helper(exe: &Path) -> bool {
     let Some(dir) = exe.parent() else {
         return false;
     };
@@ -741,9 +750,7 @@ fn bundle_has_signed_helper(exe: &Path) -> bool {
     {
         bases.push(format!("{HELPER_NAME}-{arch}-unknown-linux-gnu"));
     }
-    bases
-        .iter()
-        .any(|b| dir.join(format!("{b}.sig")).is_file() && dir.join(format!("{b}.cert")).is_file())
+    bases.iter().any(|b| dir.join(b).is_file())
 }
 
 /// The file name the helper has in a bundle's `bin/`.
@@ -997,6 +1004,7 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
         helper_staged_sha256,
         helper_staged_runs,
         helper_stage_reason,
+        helper_stage_signed: Some(stage_signed(Path::new(HELPER_STAGE_DIR))),
         // Set by the executor, which owns the cached helper status (#249).
         helper_units: Vec::new(),
     }

@@ -129,6 +129,10 @@ class UnitReading:
     capabilities: tuple[str, ...] = ()
     unavailable: tuple[tuple[str, str], ...] = ()
     detail: str = ""
+    #: How the helper would accept an update (#356): ``signed``, ``unsigned``,
+    #: ``unavailable``; empty from a helper that predates the field or a unit
+    #: that is not running.
+    update_mode: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -142,6 +146,7 @@ class UnitReading:
                 {"capability": c, "reason": r} for c, r in self.unavailable
             ],
             "detail": self.detail,
+            "update_mode": self.update_mode,
         }
 
 
@@ -208,6 +213,7 @@ def _reading(unit: Any) -> UnitReading:
         capabilities=tuple(unit.capabilities),
         unavailable=tuple((u.capability, u.reason) for u in unit.unavailable),
         detail=unit.detail,
+        update_mode=unit.update_mode,
     )
 
 

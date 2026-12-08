@@ -304,6 +304,53 @@ def _packaged_helper(node: Any) -> tuple[str, str, Key] | str:
     return agent_target, packaged, (node.id, packaged, agent_digest, sigs)
 
 
+#: What a node's helper reports as ``update_mode`` when it accepts an update
+#: with no signature (#356: root's ``allow_unsigned_updates`` is on and no
+#: trust root is compiled in).
+UNSIGNED = "unsigned"
+
+
+def _unsigned_reason(mode: str) -> str:
+    """Why an unsigned release is not pushed to a node reporting ``mode``."""
+    if mode == "unavailable":
+        return "unsigned release; allow_unsigned_updates is off on the node"
+    return "unsigned release"
+
+
+def _heartbeat_mode(node: Any) -> str:
+    """The ``update_mode`` the node's last heartbeat carried for its actions
+    unit, or ``""`` (no heartbeat, a helper that predates the field)."""
+    facts = _facts(node)
+    for unit in list(getattr(facts, "helper_units", []) or []) if facts else []:
+        if _unit_name(unit) == "ACTIONS":
+            return str(getattr(unit, "update_mode", "") or "")
+    return ""
+
+
+def _update_mode(node: Any) -> tuple[str, str]:
+    """``(mode, error)``: the ``update_mode`` ``node``'s actions unit reports
+    (``signed``, ``unsigned``, ``unavailable``), from its last heartbeat and,
+    only when that lacks the field, from a live read; ``""`` when neither says
+    (a helper that predates the field, a unit that is not running). ``error``
+    is set when the live read failed, which is not the same as the helper
+    saying nothing."""
+    from spark_pulse import tools
+
+    mode = _heartbeat_mode(node)
+    if mode:
+        return mode, ""
+    try:
+        return (
+            str(
+                getattr(tools.helper.status(node).unit("ACTIONS"), "update_mode", "")
+                or ""
+            ),
+            "",
+        )
+    except Exception as exc:
+        return "", f"{type(exc).__name__}: {exc}"
+
+
 def _forget(key: Key) -> None:
     with _lock:
         _backoff.pop(key, None)
@@ -359,6 +406,12 @@ def _verdict_of(
     return "current"
 
 
+def _unit_name(unit: Any) -> str:
+    from spark_pulse.agent import helper_pb2
+
+    return str(helper_pb2.Unit.Name(unit.unit))
+
+
 class _HeartbeatUnits:
     """The two units as the node's last heartbeat carried them (`helper_units`),
     shaped like a ``tools.helper.status`` report for :func:`_verdict_of`."""
@@ -375,6 +428,7 @@ class _HeartbeatUnits:
                     "state": pb.UnitStatus.State.Name(u.state),
                     "binary_sha256": u.binary_sha256,
                     "detail": u.detail,
+                    "update_mode": u.update_mode,
                 },
             )()
             for u in units
@@ -411,7 +465,22 @@ def _helper_state_now(node: Any) -> str | None:
     from spark_pulse.agent import bundle as agent_bundle
 
     if agent_bundle.helper_signatures(plan[0]) is None:
-        return "unavailable: unsigned release"
+        # An unsigned release goes only to a helper that says it accepts one.
+        mode = next(
+            (u.update_mode for u in units if _unit_name(u) == "ACTIONS"),
+            "",
+        )
+        if mode != UNSIGNED:
+            return f"unavailable: {_unsigned_reason(mode)}"
+    elif (
+        facts is not None
+        and getattr(facts, "helper_staged_sha256", "") == plan[1]
+        and _stage_signed(node) is False
+        and next((u.update_mode for u in units if _unit_name(u) == "ACTIONS"), "")
+        == "signed"
+    ):
+        # A signed helper cannot install the stage it was left (#356).
+        return "unavailable: could not stage: the staged helper carries no signature"
     if not units:
         return recorded
     try:
@@ -559,9 +628,20 @@ def _update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
             _helper_state[node.id] = verdict
         return {"node_id": node.id, "state": verdict, "pushed": False}
     if agent_bundle.helper_signatures(agent_target) is None:
-        return _helper_unavailable(
-            node, "unsigned release", log_once=f"unsigned:{packaged}"
-        )
+        # No signature for this release (#356): pushed only to a node whose
+        # helper says it installs without one, never to one that verifies.
+        mode, error = _update_mode(node)
+        if error:
+            return _helper_unavailable(
+                node,
+                f"could not read the helper's update mode: {error}",
+                log_once=f"mode:{node.id}:{error}",
+            )
+        if mode != UNSIGNED:
+            reason = _unsigned_reason(mode)
+            return _helper_unavailable(
+                node, reason, log_once=f"unsigned:{node.id}:{reason}:{packaged}"
+            )
     if key in _helper_final:
         return _helper_unavailable(node, _helper_final[key])
     if _backoff.get(key, 0.0) > _now():
@@ -571,6 +651,14 @@ def _update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
             or "refused: untrusted state directory (retrying later)",
         )
 
+    if _staged_digest(node) == packaged and _stage_signed(node) is False:
+        # A stage with no signature is installable only by a helper that
+        # accepts one: not by one that verifies (#356).
+        mode, _ = _update_mode(node)
+        if mode == "signed":
+            return _helper_unavailable(
+                node, "could not stage: the staged helper carries no signature"
+            )
     if _staged_digest(node) != packaged:
         reason = _stage_reason(node)
         if "being checked" in reason:
@@ -772,6 +860,15 @@ def _agent_digest(node: Any) -> str:
 def _staged_digest(node: Any) -> str:
     facts = _facts(node)
     return str(getattr(facts, "helper_staged_sha256", "") or "") if facts else ""
+
+
+def _stage_signed(node: Any) -> bool | None:
+    """Whether the node's stage holds a signature pair: ``None`` when its agent
+    does not say (an older agent), which is unknown, never ``False``."""
+    facts = _facts(node)
+    if facts is None or not facts.HasField("helper_stage_signed"):
+        return None
+    return bool(facts.helper_stage_signed)
 
 
 def _stage_reason(node: Any) -> str:

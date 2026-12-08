@@ -109,6 +109,10 @@ message HelloReply {
   Unit unit = 4;
   repeated string capabilities = 5;
   repeated Unavailable unavailable = 6;
+  // How `UpdateHelper` would accept a bundle (#356): `signed` (trust roots are
+  // compiled in), `unsigned` (none are, and root's `allow_unsigned_updates` in
+  // `helper.toml` is on) or `unavailable`. Empty from a helper built before it.
+  string update_mode = 7;
 }
 
 // A capability the helper knows and cannot offer here, and why.

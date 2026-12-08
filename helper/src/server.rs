@@ -580,6 +580,7 @@ impl Server {
             unit: self.unit as i32,
             capabilities,
             unavailable,
+            update_mode: self.env.update.mode().name().to_string(),
         }
     }
 }

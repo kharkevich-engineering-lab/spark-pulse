@@ -105,20 +105,22 @@ class Hello(_message.Message):
     def __init__(self) -> None: ...
 
 class HelloReply(_message.Message):
-    __slots__ = ("protocol_version", "helper_version", "binary_sha256", "unit", "capabilities", "unavailable")
+    __slots__ = ("protocol_version", "helper_version", "binary_sha256", "unit", "capabilities", "unavailable", "update_mode")
     PROTOCOL_VERSION_FIELD_NUMBER: _ClassVar[int]
     HELPER_VERSION_FIELD_NUMBER: _ClassVar[int]
     BINARY_SHA256_FIELD_NUMBER: _ClassVar[int]
     UNIT_FIELD_NUMBER: _ClassVar[int]
     CAPABILITIES_FIELD_NUMBER: _ClassVar[int]
     UNAVAILABLE_FIELD_NUMBER: _ClassVar[int]
+    UPDATE_MODE_FIELD_NUMBER: _ClassVar[int]
     protocol_version: int
     helper_version: str
     binary_sha256: str
     unit: Unit
     capabilities: _containers.RepeatedScalarFieldContainer[str]
     unavailable: _containers.RepeatedCompositeFieldContainer[Unavailable]
-    def __init__(self, protocol_version: _Optional[int] = ..., helper_version: _Optional[str] = ..., binary_sha256: _Optional[str] = ..., unit: _Optional[_Union[Unit, str]] = ..., capabilities: _Optional[_Iterable[str]] = ..., unavailable: _Optional[_Iterable[_Union[Unavailable, _Mapping]]] = ...) -> None: ...
+    update_mode: str
+    def __init__(self, protocol_version: _Optional[int] = ..., helper_version: _Optional[str] = ..., binary_sha256: _Optional[str] = ..., unit: _Optional[_Union[Unit, str]] = ..., capabilities: _Optional[_Iterable[str]] = ..., unavailable: _Optional[_Iterable[_Union[Unavailable, _Mapping]]] = ..., update_mode: _Optional[str] = ...) -> None: ...
 
 class Unavailable(_message.Message):
     __slots__ = ("capability", "reason")

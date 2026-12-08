@@ -771,3 +771,102 @@ def test_the_already_enrolled_message_says_the_new_token_is_still_live(sandbox, 
     finally:
         server.close()
     assert "still live" in second.stdout + second.stderr
+
+
+def test_the_bundle_carries_the_unsigned_update_switch_in_its_helper_template(
+    sandbox, target
+):
+    """#356: the join script writes helper.toml from the bundle's template, so the
+    switch has to be in it, `true`."""
+    import io
+    import tarfile
+
+    helper = sandbox["tmp"] / "fake-helper"
+    helper.write_bytes(b"helper-bytes")
+    bundle = build_bundle(
+        target=target, binary=sandbox["tmp"] / "fake-agent", helper=helper
+    )
+    with tarfile.open(fileobj=io.BytesIO(bundle.data), mode="r:gz") as tar:
+        template = tar.extractfile("helper/helper.toml.in").read().decode()
+    assert "allow_unsigned_updates = true\n" in template
+    assert template == bootstrap.render_helper_templates()["helper.toml"]
+
+
+def _keep_switch(
+    tmp_path,
+    existing,
+    rendered="agent_uid = 7\nallow_unsigned_updates = true\n",
+    unreadable=False,
+    private=False,
+):
+    """Run install.sh's `keep_helper_switch` alone against a node's file."""
+    import re
+
+    script = (Path(bootstrap.__file__).parent / "install.sh").read_text()
+    function = re.search(r"    keep_helper_switch\(\) \{\n.*?\n    \}\n", script, re.S)
+    assert function
+    conf = tmp_path / "node.toml"
+    if unreadable:
+        conf.mkdir()  # exists, and `cat` cannot read it
+    elif existing is not None:
+        conf.write_text(existing)
+        if private:
+            Path(f"{conf}.real").write_text(existing)  # what `sudo cat` reads
+            conf.chmod(0o000)  # the operator cannot read it; `sudo` can
+    work = tmp_path / "helper.toml"
+    work.write_text(rendered)
+    harness = tmp_path / "harness.sh"
+    harness.write_text(
+        'set -eu\ndie() { echo "$*" >&2; exit 1; }\n'
+        # A stand-in for sudo that can read a file the operator cannot.
+        + 'sudo() { if [ "$1" = cat ] && [ -e "$2.real" ]; then cat "$2.real"; else "$@"; fi; }\n'
+        + function.group(0)
+        + f'keep_helper_switch "{conf}" "{work}"\n'
+    )
+    done = subprocess.run(["bash", str(harness)], capture_output=True, text=True)
+    return done, work.read_text()
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "allow_unsigned_updates = false",
+        "allow_unsigned_updates=false",
+        "  allow_unsigned_updates   =   false   # root said so",
+    ],
+)
+def test_a_reinstall_by_the_join_script_keeps_an_explicit_false(tmp_path, line):
+    done, text = _keep_switch(tmp_path, f"agent_uid = 7\n{line}\n")
+    assert done.returncode == 0, done.stderr
+    assert "allow_unsigned_updates = false" in text and "true" not in text
+
+
+@pytest.mark.parametrize(
+    "existing",
+    [None, "agent_uid = 7\n", "agent_uid = 7\nallow_unsigned_updates = true\n"],
+)
+def test_a_join_without_an_explicit_false_writes_true(tmp_path, existing):
+    done, text = _keep_switch(tmp_path, existing)
+    assert done.returncode == 0, done.stderr
+    assert "allow_unsigned_updates = true" in text
+
+
+def test_an_unparseable_switch_or_an_unreadable_file_stops_the_join(tmp_path):
+    (tmp_path / "u").mkdir()
+    done, text = _keep_switch(tmp_path, "allow_unsigned_updates = nope\n")
+    assert done.returncode != 0 and "neither true nor false" in done.stderr
+    assert "true" in text  # nothing was rewritten to anything else
+    done, _ = _keep_switch(tmp_path / "u", None, unreadable=True)
+    assert done.returncode != 0 and "cannot read" in done.stderr
+
+
+def test_a_file_the_operator_cannot_read_is_read_through_sudo(tmp_path):
+    """A 0600 helper.toml (or an untraversable /etc/spark-pulse) must neither
+    flip an explicit `false` to `true` nor abort the join."""
+    done, text = _keep_switch(
+        tmp_path, "agent_uid = 7\nallow_unsigned_updates = false\n", private=True
+    )
+    assert done.returncode == 0, done.stderr
+    assert "allow_unsigned_updates = false" in text
+    script = (Path(bootstrap.__file__).parent / "install.sh").read_text()
+    assert "sudo cat" in script and "sudo test -e" in script

@@ -265,7 +265,10 @@ def test_a_relative_home_and_a_bad_uid_are_refused():
 
 
 def test_the_config_and_the_units_come_from_one_uid():
-    assert render_helper_config(1234) == "agent_uid = 1234\n"
+    assert (
+        render_helper_config(1234)
+        == "agent_uid = 1234\nallow_unsigned_updates = true\n"
+    )
     assert "uid 1234" in render_helper_units(1234, "spark", HOME)[SERVE]
 
 

@@ -105,6 +105,24 @@ def test_an_absent_unit_names_what_the_node_goes_without():
     assert "eBPF" in found["helper-serve"].detail
 
 
+def test_unsigned_updates_read_ok_and_say_so():
+    found = findings(read())
+    for name in ("helper-serve", "helper-actions"):
+        assert found[name].status == "ok"
+        assert found[name].detail.endswith("updates unsigned (allowed by helper.toml)")
+    off = findings(
+        read(
+            profiles.NodeProfile(
+                **{
+                    **profiles.SPARK_WITH_HELPER.__dict__,
+                    "helper_update_mode": "unavailable",
+                }
+            )
+        )
+    )
+    assert "updates unsigned" not in off["helper-actions"].detail
+
+
 def test_a_running_unit_reports_its_version():
     found = findings(read())
     assert found["helper-serve"].detail.startswith("the serve helper unit is running (")
@@ -704,3 +722,32 @@ def test_a_treat_names_the_helper_in_apply_beside_the_tunings():
         nodes._tuning_ids({"restore": ["helper"]}, "restore")
     with pytest.raises(HTTPException):
         nodes._tuning_ids({"apply": ["nonsense"]}, "apply", extra=("helper",))
+
+
+def test_a_helper_with_updates_off_by_roots_choice_is_ok_and_offers_nothing():
+    found = findings(
+        read(
+            profiles.NodeProfile(
+                **{
+                    **profiles.SPARK_WITH_HELPER.__dict__,
+                    "helper_update_mode": "unavailable",
+                }
+            )
+        )
+    )
+    finding = found["helper-actions"]
+    assert finding.status == "ok"
+    assert "updates off by root's choice; reinstall to update" in finding.detail
+    assert not finding.remedy
+
+
+def test_a_helper_that_does_not_report_its_mode_is_noted_not_a_fault():
+    found = findings(
+        read(
+            profiles.NodeProfile(
+                **{**profiles.SPARK_WITH_HELPER.__dict__, "helper_update_mode": ""}
+            )
+        )
+    )
+    assert found["helper-actions"].status == "ok"
+    assert "update mode is not reported" in found["helper-actions"].detail

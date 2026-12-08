@@ -126,6 +126,13 @@ impl Env {
             ..Env::default()
         }
     }
+
+    /// The real host as `helper.toml` describes it.
+    pub fn for_config(config: &crate::config::Config) -> Env {
+        let mut env = Env::for_agent(config.agent_uid);
+        env.update.allow_unsigned = config.allow_unsigned_updates;
+        env
+    }
 }
 
 /// The password entry for `uid`.
@@ -897,14 +904,16 @@ impl Action for UpdateHelper {
     type Rep = proto::HelperUpdated;
     const NAME: &'static str = "UpdateHelper";
     const TIMEOUT: Duration = Duration::from_secs(60);
-    // Unavailable until the key ceremony (#297) compiles a root in; the
-    // sandbox still has to prove its writes.
+    // Unavailable until a root is compiled in (#297) or root allows unsigned
+    // updates in `helper.toml` (#356); the sandbox still has to prove its
+    // writes.
     const DRY_RUN_IGNORES_AVAILABILITY: bool = true;
 
     fn available(env: &Env) -> Result<(), String> {
-        // A helper with no root compiled in can verify nothing.
-        if env.update.roots.is_empty() {
-            return Err("no trust roots compiled in".to_string());
+        // A helper with no root compiled in can verify nothing, unless root
+        // has said it may install without a signature.
+        if env.update.mode() == crate::update::UpdateMode::Unavailable {
+            return Err(crate::update::UNAVAILABLE_REASON.to_string());
         }
         Ok(())
     }

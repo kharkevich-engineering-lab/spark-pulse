@@ -876,15 +876,20 @@ def _helper_write_path(path: str, home: str) -> str:
     return path
 
 
-def render_helper_config(uid: int) -> str:
-    """``/etc/spark-pulse/helper.toml``: the one uid the helper answers.
+def render_helper_config(uid: int, *, allow_unsigned_updates: bool = True) -> str:
+    """``/etc/spark-pulse/helper.toml``: the one uid the helper answers, and
+    root's switch for updates without a signature.
 
     Rendered from the same ``uid`` :func:`render_helper_units` is given, so the
     units and the file the helper reads cannot name different agents.
+    ``allow_unsigned_updates`` is ``true`` in every install until release
+    signing lands (#356); a reinstall keeps an explicit ``false``
+    (:func:`spark_pulse.agent.helper_install.with_existing_switch`).
     """
     if not isinstance(uid, int) or isinstance(uid, bool) or uid < 0:
         raise HelperUnitError(f"{uid!r} is not a uid")
-    return f"agent_uid = {uid}\n"
+    switch = "true" if allow_unsigned_updates else "false"
+    return f"agent_uid = {uid}\nallow_unsigned_updates = {switch}\n"
 
 
 def render_helper_units(

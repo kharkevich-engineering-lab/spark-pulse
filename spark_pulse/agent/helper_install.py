@@ -44,7 +44,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
@@ -453,6 +453,62 @@ class HelperPlan:
         return list(found)
 
 
+class HelperSwitchInvalid(BootstrapError):
+    """``helper.toml`` has an ``allow_unsigned_updates`` line that is neither
+    ``true`` nor ``false``: refused, never rewritten to ``true`` (#356)."""
+
+
+def _switch_value(config: str | None) -> str | None:
+    """The text after ``allow_unsigned_updates =`` (the last such line, as the
+    helper reads it), or ``None`` when the key is absent."""
+    found = None
+    for raw in (config or "").splitlines():
+        key, sep, value = raw.split("#", 1)[0].partition("=")
+        if sep and key.strip() == "allow_unsigned_updates":
+            found = value.strip()
+    return found
+
+
+#: Said by every install that writes the switch ``true`` (#356).
+UNSIGNED_NOTICE = "helper updates are unsigned until release signing lands; set allow_unsigned_updates = false in /etc/spark-pulse/helper.toml to require a reinstall instead"
+
+
+def switch_of(config: str | None) -> bool | None:
+    """``allow_unsigned_updates`` as a ``helper.toml`` text sets it: ``True`` or
+    ``False`` when it says so, ``None`` when the key is absent or is neither
+    (:func:`with_existing_switch` refuses the latter)."""
+    return {"true": True, "false": False}.get(_switch_value(config) or "")
+
+
+def with_existing_switch(plan: HelperPlan, facts: "Facts") -> HelperPlan:
+    """``plan`` with root's switch kept as the node has it: a node whose
+    ``helper.toml`` says ``allow_unsigned_updates = false`` keeps it ``false``
+    through a reinstall, because only root turns it back on (#356). Any other
+    state (absent, ``true``, no file) installs the default. A line that is
+    neither ``true`` nor ``false`` is refused (:class:`HelperSwitchInvalid`),
+    never replaced."""
+    value = _switch_value(facts.config)
+    if value is not None and value not in ("true", "false"):
+        raise HelperSwitchInvalid(
+            f"{CONFIG_PATH} has allow_unsigned_updates = {value!r}, which is "
+            "neither true nor false: fix it on the node, then install again"
+        )
+    if switch_of(facts.config) is not False:
+        return plan
+    config = bootstrap.render_helper_config(plan.uid, allow_unsigned_updates=False)
+    if config == plan.config:
+        return plan
+    return replace(
+        plan,
+        config=config,
+        staged={**plan.staged, "helper.toml": config.encode()},
+        digests={
+            **plan.digests,
+            "helper.toml": hashlib.sha256(config.encode()).hexdigest(),
+        },
+    )
+
+
 def plan_install(
     binary: bytes, *, user: str, group: str, uid: int, home: str, version: str
 ) -> HelperPlan:
@@ -607,6 +663,9 @@ def unsafe_before_writing(
 
 def assess(plan: HelperPlan, facts: Facts, *, force: bool = False) -> Decision:
     """The one decision both executors make.
+
+    ``plan`` is the one :func:`with_existing_switch` resolved against ``facts``
+    (callers do that once, before this).
 
     Refuses a downgrade (:class:`HelperDowngrade`) unless ``force``. Otherwise
     ``unchanged`` only when the helper is installed, current *and* healthy:
@@ -767,6 +826,11 @@ async def install_over_session(
                 return result
 
         facts = await _gather(session, plan)
+        try:
+            plan = with_existing_switch(plan, facts)
+        except HelperSwitchInvalid as exc:
+            result.update(reason=str(exc), refused="invalid_switch")
+            return result
         try:
             decision = assess(plan, facts, force=force)
         except HelperDowngrade as exc:
@@ -1000,7 +1064,8 @@ def assess_locally(
     plan: HelperPlan, *, force: bool = False, run: Callable[..., Any] | None = None
 ) -> Decision:
     """What ``install-helper`` would do on this machine (the print mode)."""
-    return assess(plan, gather_locally(plan, run), force=force)
+    facts = gather_locally(plan, run)
+    return assess(with_existing_switch(plan, facts), facts, force=force)
 
 
 def control_agent_user(run: Callable[..., Any] | None = None) -> str:
@@ -1091,9 +1156,12 @@ def apply_locally(
     """
     run = run or subprocess.run
     facts = gather_locally(plan, run)
+    plan = with_existing_switch(plan, facts)
     decision = assess(plan, facts, force=force)
     if notes is not None:
         notes.extend(decision.notes)
+        if decision.action != "unchanged" and switch_of(plan.config) is True:
+            notes.append(UNSIGNED_NOTICE)
     if decision.action == "unchanged":
         return "unchanged"
 
