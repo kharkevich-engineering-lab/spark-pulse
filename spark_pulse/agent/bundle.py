@@ -455,9 +455,6 @@ def host_binary() -> Path:
     )
 
 
-#: Where a bundle carries the unit template the join script fills in (#311).
-UNIT_TEMPLATE = "units/spark-pulse-agent.service.in"
-
 #: Run on the node the moment the bundle is unpacked. ``--help`` loads the
 #: whole program and exits 0, so a binary for the wrong architecture fails
 #: here, named, with nothing installed and nothing started.
@@ -567,20 +564,15 @@ def build_bundle(
                 shipped = helper_version_of(helper_source)
                 if shipped:
                     recorded["helper_version"] = shipped
-            # The unit the join installer writes (#311), as a template.
+            # The helper's templates, which the agent's installer fills in
+            # until it renders them itself (#361). The unit and the sudoers
+            # drop-ins are rendered by the agent (#359), not shipped.
             # Imported here because bootstrap imports this module.
-            from spark_pulse.agent.bootstrap import (
-                render_helper_templates,
-                render_sudoers_templates,
-                render_unit_template,
-            )
+            from spark_pulse.agent.bootstrap import render_helper_templates
 
-            _add_bytes(tar, UNIT_TEMPLATE, render_unit_template().encode(), 0o644)
             if helper_payload is not None:
                 for fname, text in render_helper_templates().items():
                     _add_bytes(tar, f"helper/{fname}.in", text.encode(), 0o644)
-            for kind, text in render_sudoers_templates().items():
-                _add_bytes(tar, f"sudoers/{kind}.in", text.encode(), 0o644)
             _add_bytes(
                 tar,
                 "BUNDLE.json",

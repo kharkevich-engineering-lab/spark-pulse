@@ -1152,7 +1152,8 @@ class TestNodeJoinToken:
 
     def test_it_posts_the_request_and_prints_the_command(self, runner):
         payload = {
-            "command": "curl -fsS http://h/agent/install.sh -o f && sh f",
+            "command": "curl -fsSL http://h/agent/bin?platform=$T -o spark-pulse-agent && ./spark-pulse-agent install",
+            "token": "sp-join-v1.PIN.SECRET",
             "expires_at": "2026-12-07T10:00:00+00:00",
             "preapproved": False,
             "warning": None,
@@ -1173,6 +1174,9 @@ class TestNodeJoinToken:
             )
         assert result.exit_code == 0, result.output
         post.assert_called_once()
+        assert (
+            "sp-join-v1.PIN.SECRET" in result.output
+        )  # printed apart from the command
         assert post.call_args.args[0] == "http://cp:8100/api/nodes/join-tokens"
         assert post.call_args.kwargs["json"] == {
             "name": "lab-1",
@@ -1187,6 +1191,7 @@ class TestNodeJoinToken:
     def test_the_sudoers_and_helper_flags_are_sent(self, runner):
         payload = {
             "command": "x",
+            "token": "sp-join-v1.PIN.SECRET",
             "expires_at": "2026-12-07T10:00:00+00:00",
             "preapproved": False,
             "warning": None,
@@ -1203,6 +1208,7 @@ class TestNodeJoinToken:
     def test_preapproved_is_said(self, runner):
         payload = {
             "command": "sh f",
+            "token": "sp-join-v1.PIN.SECRET",
             "expires_at": "x",
             "preapproved": True,
             "warning": "the certificate does not cover it",

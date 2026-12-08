@@ -1,0 +1,4 @@
+# Installed by spark-pulse. Lets the agent compact memory before a run:
+# tee on exactly these two /proc/sys/vm files, with no wildcard, so no
+# other path, no shell and no other command.
+spark ALL=(root) NOPASSWD: /usr/bin/tee /proc/sys/vm/drop_caches, /usr/bin/tee /proc/sys/vm/compact_memory

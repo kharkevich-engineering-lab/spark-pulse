@@ -319,12 +319,17 @@ def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
     from spark_pulse.tools import is_simulation
 
     bundles = agent_join.bundle_hashes()
+    binaries = agent_join.binary_hashes()
     if not bundles and is_simulation():
         # Simulation packages no agent binary and runs no installer: the
         # command is shown, never run, so stub hashes keep Join usable.
         bundles = {
             "aarch64-unknown-linux-musl": "0" * 64,
             "x86_64-unknown-linux-musl": "1" * 64,
+        }
+        binaries = {
+            "aarch64-unknown-linux-musl": "2" * 64,
+            "x86_64-unknown-linux-musl": "3" * 64,
         }
     if not bundles:
         raise HTTPException(
@@ -353,11 +358,11 @@ def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
         ).result(timeout=15)
         command = agent_join.join_command(
             web_url=_web_url(request, host, list(server.names)),
-            token=token,
             control=agent_join.host_port(host, server.session_port),
             enroll_targets=agent_join.host_port(host, server.enrollment_port),
             ca_pin=server.trust_bundle_pin,
             bundles=bundles,
+            binaries=binaries,
             sudoers=flags["sudoers"],
             helper=flags["helper"],
         )
@@ -741,7 +746,7 @@ def _is_loopback(host: str) -> bool:
 
 
 def _web_url(request: Request, host: str, names: list[str]) -> str:
-    """Where a node fetches ``install.sh``.
+    """Where a node fetches the agent binary and bundle.
 
     When the name the operator reached this control plane by is one the
     listener certificate covers (so a node can dial it too), that name, scheme

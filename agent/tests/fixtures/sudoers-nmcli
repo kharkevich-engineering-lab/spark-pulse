@@ -1,0 +1,4 @@
+# Installed by spark-pulse. Covers connection add/modify/up/down —
+# what agent/src/executor/fabric.rs issues under sudo -n — and
+# nothing else: no other nmcli object, no shell, no arbitrary command.
+spark ALL=(root) NOPASSWD: /usr/bin/nmcli connection add *, /usr/bin/nmcli connection modify *, /usr/bin/nmcli connection up *, /usr/bin/nmcli connection down *

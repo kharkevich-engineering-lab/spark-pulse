@@ -39,7 +39,7 @@ use clap::Parser;
 
 use tokio::signal::unix::{signal, SignalKind};
 
-use spark_pulse_agent::{enroll, executor, identity, session};
+use spark_pulse_agent::{enroll, executor, identity, install, session};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -131,7 +131,58 @@ impl std::fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+/// `spark-pulse-agent install` and `render` are subcommands with flags of their
+/// own; every other invocation is the agent itself, whose flags a unit and an
+/// installer already depend on, so they are told apart by the first word.
+#[derive(Parser, Debug)]
+#[command(name = "spark-pulse-agent")]
+struct InstallCli {
+    #[command(subcommand)]
+    command: InstallCommand,
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum InstallCommand {
+    /// Install this agent for the current user: release, unit, sudoers
+    /// drop-ins, enrolment. `--dry-run --json` reports what it would do.
+    Install(Box<install::InstallArgs>),
+    /// Print the text the installer would write, for the doctor to compare.
+    Render {
+        #[command(subcommand)]
+        what: install::RenderWhat,
+    },
+}
+
+fn run_subcommand(cli: InstallCli) -> ExitCode {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("could not start the async runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = match cli.command {
+        InstallCommand::Install(args) => {
+            if rustls::crypto::ring::default_provider()
+                .install_default()
+                .is_err()
+            {
+                eprintln!("a rustls crypto provider was already installed");
+            }
+            runtime.block_on(install::run_install(*args))
+        }
+        InstallCommand::Render { what } => install::run_render(what),
+    };
+    ExitCode::from(code as u8)
+}
+
 fn main() -> ExitCode {
+    if matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("install") | Some("render")
+    ) {
+        return run_subcommand(InstallCli::parse());
+    }
     let args = Args::parse();
     let builder = tracing_subscriber::fmt()
         .with_env_filter(
@@ -207,30 +258,11 @@ async fn check_identity(args: &Args, directory: &std::path::Path) -> Result<()> 
     let Some(control) = args.control.clone() else {
         return Err(ConfigError("--control is required to check an identity".into()).into());
     };
-    let Some(identity) = identity::AgentIdentity::load(directory)? else {
-        println!("none");
-        return Ok(());
-    };
-    let mut targets = spark_pulse_agent::endpoints::parse_list(&control);
-    for held in &identity.meta.control_endpoints {
-        if !targets.contains(held) {
-            targets.push(held.clone());
-        }
-    }
-    let executor = Arc::new(
-        executor::Executor::connect()
-            .await
-            .with_epoch_dir(directory)?,
-    );
-    let agent = session::Agent::new(identity, control, executor);
-    let standing = agent.standing(&targets).await;
-    if let session::Standing::Denied(reason)
-    | session::Standing::Expired(reason)
-    | session::Standing::Unreachable(reason) = &standing
-    {
+    let (word, reason) = install::check_standing(&control, directory).await?;
+    if !reason.is_empty() {
         eprintln!("{reason}");
     }
-    println!("{}", standing.word());
+    println!("{word}");
     Ok(())
 }
 

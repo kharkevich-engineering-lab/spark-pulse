@@ -627,6 +627,9 @@
       "revoke": "Révoquer la commande",
       "expires": "Expire le {time}",
       "once": "Usage unique. Le jeton n'apparaît qu'ici.",
+      "token": "Jeton",
+      "tokenHint": "Collez-le quand la commande demande le jeton.",
+      "copyToken": "Copier le jeton",
       "next": "Le nœud apparaît ensuite sous En attente d'approbation.",
       "failed": "Impossible de créer la commande.",
       "done": "Terminé"

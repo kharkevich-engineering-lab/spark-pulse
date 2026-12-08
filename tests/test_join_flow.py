@@ -9,6 +9,9 @@ lived, shown once), and enrolling with one is not being admitted.
 from __future__ import annotations
 
 import asyncio
+import subprocess
+import os
+import shlex
 import time
 
 import grpc
@@ -45,6 +48,9 @@ async def running(agent_server, monkeypatch):
 
     monkeypatch.setattr(
         join, "bundle_hashes", lambda: {"aarch64-unknown-linux-musl": "ab" * 32}
+    )
+    monkeypatch.setattr(
+        join, "binary_hashes", lambda: {"aarch64-unknown-linux-musl": "cd" * 32}
     )
     real_names = ControlPlaneServer.names
     monkeypatch.setattr(
@@ -250,17 +256,24 @@ async def test_minting_returns_the_token_once_with_its_pin_and_command(client, r
     assert body["preapproved"] is False
     assert body["expires_at"]
     # The token is in the environment of the command, never in a URL or an
-    # argument; the script and its hash are in the command.
+    # argument; the binary and its hash are in the command, and there is no
+    # script: the binary installs itself.
     command = body["command"]
-    assert f"SPARK_PULSE_JOIN_TOKEN={body['token']}" in command or (
-        "SPARK_PULSE_JOIN_TOKEN='" in command
-    )
-    assert "--token" not in command
-    assert "/agent/install.sh" in command
-    assert join.script_sha256() in command
-    assert "sha256sum -c" in command
-    assert command.count(body["token"]) == 1
-    assert "?" not in command.split("install.sh")[1].split(" ")[0]
+    assert body["token"] not in command  # an argument is readable through ps
+    assert body["token"].rsplit(".", 1)[1] not in command
+    assert "SPARK_PULSE_JOIN_TOKEN" not in command
+    assert command.rstrip("'").endswith(" --token-stdin")
+    assert "--token " not in command
+    assert "install.sh" not in command and "sh spark-pulse-join" not in command
+    assert "/agent/bin?platform=$T" in command
+    assert "cd" * 32 in command  # the binary's hash, checked before it runs
+    assert "sha256sum -c -" in command
+    assert "aarch64-unknown-linux-musl=" + "ab" * 32 in command  # the bundle's
+    assert "./spark-pulse-agent install --join" in command
+    # The hash check comes before the binary runs.
+    assert command.index("sha256sum -c -") < command.index("./spark-pulse-agent")
+    # A machine the command carries no hash for is refused by the command.
+    assert "no agent is shipped for" in command
     # And the listener a join needs is open for it.
     assert running.server.enrollment_open
 
@@ -332,11 +345,27 @@ async def test_admit_and_deny_an_unknown_node_is_a_404(client, running):
     assert (await client.post("/api/nodes/nope/deny")).status_code == 404
 
 
-async def test_the_public_script_and_bundle_routes_need_no_token(client):
-    script = await client.get("/agent/install.sh")
-    assert script.status_code == 200
-    assert script.headers["x-script-sha256"] == join.script_sha256()
-    assert script.content.startswith(b"#!/bin/sh")
+async def test_the_public_binary_and_bundle_routes_need_no_token(
+    client, tmp_path, monkeypatch
+):
+    binary = tmp_path / "spark-pulse-agent-aarch64-unknown-linux-musl"
+    binary.write_bytes(b"\x7fELF-agent")
+    from spark_pulse.agent import bundle as agent_bundle
+
+    monkeypatch.setattr(agent_bundle, "agent_binary", lambda target="": binary)
+    served = await client.get(
+        "/agent/bin", params={"platform": "aarch64-unknown-linux-musl"}
+    )
+    assert served.status_code == 200
+    assert served.content == b"\x7fELF-agent"
+    import hashlib
+
+    assert (
+        served.headers["x-binary-sha256"] == hashlib.sha256(served.content).hexdigest()
+    )
+    assert (
+        await client.get("/agent/bin", params={"platform": "plan9"})
+    ).status_code == 400
     refused = await client.get("/agent/bundle", params={"platform": "plan9"})
     assert refused.status_code == 400
     assert (await client.get("/agent/bundle")).status_code == 422
@@ -776,7 +805,7 @@ async def test_the_command_carries_the_scheme_host_and_port_the_operator_used(
     ):
         async with httpx.AsyncClient(transport=transport, base_url=base) as probe:
             body = (await mint(probe)).json()
-        assert f"{expected}/agent/install.sh" in body["command"], base
+        assert f"{expected}/agent/bin" in body["command"], base
 
 
 async def test_another_name_in_the_browser_falls_back_to_the_configured_port(
@@ -785,7 +814,7 @@ async def test_another_name_in_the_browser_falls_back_to_the_configured_port(
     from spark_pulse.config import config
 
     body = (await mint(client)).json()  # reached as http://test
-    assert f"http://10.9.8.7:{config.webui_port}/agent/install.sh" in body["command"]
+    assert f"http://10.9.8.7:{config.webui_port}/agent/bin" in body["command"]
 
 
 async def test_a_refusal_carries_the_standing_only_where_the_ledger_decided(
@@ -1045,7 +1074,7 @@ async def test_the_bundle_is_rebuilt_when_a_template_changes(monkeypatch, tmp_pa
     monkeypatch.setattr(agent_bundle, "agent_binary", lambda target="": binary)
     first = join._bundle_stamp("t")
     assert join._bundle_stamp("t") == first
-    monkeypatch.setattr(bootstrap, "render_unit_template", lambda: "changed")
+    monkeypatch.setattr(bootstrap, "render_helper_templates", lambda: {"x": "changed"})
     assert join._bundle_stamp("t") != first
 
 
@@ -1079,7 +1108,7 @@ async def test_forwarding_headers_alone_do_not_choose_the_url(running):
         headers={"x-forwarded-proto": "https", "x-forwarded-port": "8443"},
     ) as client:
         body = (await mint(client)).json()
-    assert "http://10.9.8.7:9123/agent/install.sh" in body["command"]
+    assert "http://10.9.8.7:9123/agent/bin" in body["command"]
 
 
 async def test_only_served_bundles_count_against_the_rate_limit(client, monkeypatch):
@@ -1111,3 +1140,138 @@ async def test_a_failed_prepare_releases_the_listener(client, running, monkeypat
     assert response.status_code == 503
     assert running.server.ledger.live_tokens() == 0
     assert not running.server.enrollment_open
+
+
+def _command(web_url="http://10.0.0.1:8100"):
+    return join.join_command(
+        web_url=web_url,
+        control="10.0.0.1:8110",
+        enroll_targets="10.0.0.1:8111",
+        ca_pin="cGlu",
+        bundles={"aarch64-unknown-linux-musl": "ab" * 32},
+        binaries={"aarch64-unknown-linux-musl": "cd" * 32},
+    )
+
+
+def test_the_pasted_command_never_exits_the_operators_shell():
+    command = _command()
+    # The only ``exit`` is the signal trap inside the ``sh -c``; the pasted
+    # line itself never ends the operator's own shell.
+    assert command.startswith("sh -c ") and command.count("exit") == 1
+    assert "trap 'exit 1' INT TERM HUP" in shlex.split(command)[2]
+    assert "false;; esac" in command  # the chain stops, the shell stays
+    assert "--retry 5 --retry-delay 2" in command
+    assert "--retry-all-errors" not in command  # curl 7.68 lacks it
+
+
+def test_a_control_plane_url_with_shell_characters_is_refused():
+    for bad in ("http://h:1/$(x)", "http://h:1/;rm", "http://h:1/a b", "http://h`x`"):
+        with pytest.raises(ValueError):
+            _command(bad)
+
+
+async def test_the_binary_has_its_own_rate_budget(client, monkeypatch, tmp_path):
+    from spark_pulse.agent import bundle as agent_bundle
+    from spark_pulse.routers import agent_public
+
+    agent_public._recent.clear()
+    monkeypatch.setattr(agent_public, "BUNDLE_LIMIT", 1)
+    binary = tmp_path / "a"
+    binary.write_bytes(b"x")
+    monkeypatch.setattr(agent_bundle, "agent_binary", lambda target="": binary)
+    target = sorted(agent_bundle.TARGETS.values())[0]
+    for _ in range(3):
+        assert (await client.get(f"/agent/bin?platform={target}")).status_code == 200
+
+
+def test_the_pasted_command_is_one_sh_c_that_parses():
+    """Pasted into fish or csh it is one ``sh`` and one quoted word."""
+    import shlex
+    import subprocess
+
+    command = _command()
+    words = shlex.split(command)
+    assert words[:2] == ["sh", "-c"] and len(words) == 3
+    assert words[2].startswith("case ")
+    # The whole line is valid POSIX sh, and so is what is inside the quotes.
+    for source in (command, words[2]):
+        checked = subprocess.run(["sh", "-n", "-c", source], capture_output=True)
+        assert checked.returncode == 0, checked.stderr
+    # A value that needs quoting survives both layers.
+    odd = join.join_command(
+        web_url="http://10.0.0.1:8100",
+        control="10.0.0.1:8110",
+        enroll_targets="10.0.0.1:8111",
+        ca_pin="cGlu",
+        bundles={},
+        binaries={},
+    )
+    assert subprocess.run(["sh", "-n", "-c", odd], capture_output=True).returncode == 0
+
+
+def _run_command_with_fake_curl(root, env_extra):
+    """Run the printed command with a ``curl`` that records where it ran and
+    fails, so nothing is fetched."""
+    bin_dir = root / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    record = root / "where"
+    fake = bin_dir / "curl"
+    fake.write_text(f'#!/bin/sh\npwd > "{record}"\nexit 22\n')
+    fake.chmod(0o755)
+    command = join.join_command(
+        web_url="http://10.0.0.1:8100",
+        control="10.0.0.1:8110",
+        enroll_targets="10.0.0.1:8111",
+        ca_pin="cGlu",
+        bundles={t: "ab" * 32 for t in join._MACHINES_OF},
+        binaries={t: "cd" * 32 for t in join._MACHINES_OF},
+    )
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(root / "home"), **env_extra}
+    done = subprocess.run(
+        ["sh", "-c", command], env=env, capture_output=True, text=True, timeout=60
+    )
+    return done, record
+
+
+def test_the_command_works_in_a_temporary_directory_it_removes(tmp_path):
+    (tmp_path / "home").mkdir()
+    scratch = tmp_path / "tmp"
+    scratch.mkdir()
+    done, record = _run_command_with_fake_curl(tmp_path, {"TMPDIR": str(scratch)})
+    assert done.returncode != 0  # the fake curl failed
+    ran_in = record.read_text().strip()
+    assert os.path.realpath(ran_in).startswith(os.path.realpath(scratch))
+    assert "spark-pulse-join." in ran_in
+    assert list(scratch.iterdir()) == [], "removed on exit"
+
+
+def test_a_temporary_directory_that_will_not_run_a_file_is_passed_over(tmp_path):
+    (tmp_path / "home").mkdir()
+    runtime = tmp_path / "run"
+    runtime.mkdir()
+    # A missing temporary directory stands in for a noexec one: the command
+    # moves on to $XDG_RUNTIME_DIR, then ~/.cache.
+    gone = str(tmp_path / "gone")
+    done, record = _run_command_with_fake_curl(
+        tmp_path, {"TMPDIR": gone, "XDG_RUNTIME_DIR": str(runtime)}
+    )
+    assert os.path.realpath(record.read_text().strip()).startswith(
+        os.path.realpath(runtime)
+    )
+    assert list(runtime.iterdir()) == []
+    cache = tmp_path / "home" / ".cache"
+    cache.mkdir()
+    done, record = _run_command_with_fake_curl(
+        tmp_path, {"TMPDIR": gone, "XDG_RUNTIME_DIR": gone}
+    )
+    assert os.path.realpath(record.read_text().strip()).startswith(
+        os.path.realpath(cache)
+    )
+    assert list(cache.iterdir()) == []
+    # Nowhere to run from: the command says so and goes no further.
+    (tmp_path / "home" / ".cache").rmdir()
+    record.unlink()
+    done, record = _run_command_with_fake_curl(
+        tmp_path, {"TMPDIR": gone, "XDG_RUNTIME_DIR": gone}
+    )
+    assert done.returncode != 0 and not record.exists()

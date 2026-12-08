@@ -1,0 +1,286 @@
+//! The texts the installer writes, rendered in one place (#359).
+//!
+//! The user unit and the three sudoers drop-ins used to be rendered by
+//! `bootstrap.py` and again, as templates run through `sed`, by the join
+//! script. They are rendered here now, and `spark-pulse-agent render` prints
+//! them, so the doctor compares a node's drop-ins with what the shipped binary
+//! says they should be rather than with a second copy of the rules.
+//!
+//! Every function is pure. The fixtures under `tests/fixtures/` were generated
+//! from the Python renderers this replaces, and a test holds each text equal to
+//! its fixture byte for byte.
+
+use anyhow::{bail, Result};
+
+/// The unit's file name.
+pub const UNIT_NAME: &str = "spark-pulse-agent.service";
+
+/// The sudoers drop-ins: `(kind, file name under /etc/sudoers.d)`.
+pub const DROPINS: [(&str, &str); 3] = [
+    ("nmcli", "spark-pulse-agent-nmcli"),
+    ("memory", "spark-pulse-agent-memory"),
+    ("tuning", "spark-pulse-agent-tuning"),
+];
+
+/// The two kernel knobs `CompactMemory` writes. Exact paths, never a glob.
+const MEMORY_SYSCTL_PATHS: [&str; 2] = ["/proc/sys/vm/drop_caches", "/proc/sys/vm/compact_memory"];
+
+/// Every command the doctor's node clean-ups can run, exactly: the tuning rule
+/// pins one literal argv per line, so nothing here is a pattern. Kept in step
+/// with `spark_pulse/agent/node_tuning.py`'s catalogue by a Python test that
+/// holds that catalogue to `render sudoers tuning`.
+const TUNING_COMMANDS: [&str; 33] = [
+    "/usr/bin/systemctl set-default multi-user.target",
+    "/usr/bin/systemctl disable --now gdm3.service",
+    "/usr/bin/systemctl set-default graphical.target",
+    "/usr/bin/systemctl enable --now gdm3.service",
+    "/usr/bin/systemctl disable --now bluetooth.service",
+    "/usr/bin/systemctl enable --now bluetooth.service",
+    "/usr/bin/systemctl disable --now cups.socket",
+    "/usr/bin/systemctl disable --now cups.path",
+    "/usr/bin/systemctl disable --now cups-browsed.service",
+    "/usr/bin/systemctl disable --now cups.service",
+    "/usr/bin/systemctl enable --now cups.service",
+    "/usr/bin/systemctl enable --now cups-browsed.service",
+    "/usr/bin/systemctl enable --now cups.path",
+    "/usr/bin/systemctl enable --now cups.socket",
+    "/usr/bin/systemctl disable --now snapd.socket",
+    "/usr/bin/systemctl disable --now snapd.seeded.service",
+    "/usr/bin/systemctl disable --now snapd.snap-repair.timer",
+    "/usr/bin/systemctl disable --now snapd.service",
+    "/usr/bin/systemctl enable --now snapd.service",
+    "/usr/bin/systemctl enable --now snapd.snap-repair.timer",
+    "/usr/bin/systemctl enable --now snapd.seeded.service",
+    "/usr/bin/systemctl enable --now snapd.socket",
+    "/usr/bin/systemctl disable --now dgx-dashboard.service",
+    "/usr/bin/systemctl disable --now dgx-dashboard-admin.service",
+    "/usr/bin/systemctl enable --now dgx-dashboard-admin.service",
+    "/usr/bin/systemctl enable --now dgx-dashboard.service",
+    "/usr/bin/systemctl disable --now fwupd-refresh.timer",
+    "/usr/bin/systemctl stop fwupd.service",
+    "/usr/bin/systemctl enable --now fwupd-refresh.timer",
+    "/usr/bin/tee /etc/sysctl.d/90-watermark-boost.conf",
+    "/usr/sbin/sysctl -w vm.watermark_boost_factor=0",
+    "/usr/bin/rm -f /etc/sysctl.d/90-watermark-boost.conf",
+    "/usr/sbin/sysctl -w vm.watermark_boost_factor=15000",
+];
+
+/// A user name a sudoers rule may be written for: the POSIX portable set, with
+/// the optional trailing `$` of a machine account.
+pub fn valid_username(user: &str) -> bool {
+    let body = user.strip_suffix('$').unwrap_or(user);
+    let mut chars = body.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphanumeric() || first == '_')
+        && body.len() <= 32
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+fn checked_user(user: &str) -> Result<&str> {
+    if !valid_username(user) {
+        bail!(
+            "{user:?} is not a username this can write a sudoers rule for; \
+             expected letters, digits, and any of '_', '-', '.', '$'"
+        );
+    }
+    Ok(user)
+}
+
+/// A value that is about to become one line of a unit: a newline would be a
+/// second directive.
+fn single_line<'a>(value: &'a str, what: &str) -> Result<&'a str> {
+    if value.contains(['\r', '\n', '\0']) {
+        bail!("{what} may not contain a newline or a null byte: {value:?}");
+    }
+    Ok(value)
+}
+
+/// Where a user-scope install lives, from the account's home directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserLayout {
+    pub home: String,
+}
+
+impl UserLayout {
+    pub fn new(home: &str) -> Self {
+        Self {
+            home: home.to_string(),
+        }
+    }
+    pub fn install_root(&self) -> String {
+        format!("{}/.local/share/spark-pulse/agent", self.home)
+    }
+    pub fn identity_dir(&self) -> String {
+        format!("{}/.local/share/spark-pulse/agent-identity", self.home)
+    }
+    pub fn unit_dir(&self) -> String {
+        format!("{}/.config/systemd/user", self.home)
+    }
+    pub fn unit_path(&self) -> String {
+        format!("{}/{UNIT_NAME}", self.unit_dir())
+    }
+    pub fn launcher(&self) -> String {
+        format!("{}/current/bin/spark-pulse-agent", self.install_root())
+    }
+}
+
+/// The systemd user unit. `Restart=` is a backstop, not the mechanism: the
+/// agent redials on its own. `RestartPreventExitStatus=2` is the important
+/// line: exit 2 is a configuration error a restart cannot fix.
+pub fn unit(layout: &UserLayout, control: &str, node_name: &str) -> Result<String> {
+    let mut description = String::from("spark-pulse node agent");
+    if !node_name.is_empty() {
+        description.push_str(&format!(" ({})", single_line(node_name, "a node name")?));
+    }
+    single_line(control, "a control target")?;
+    let identity = layout.identity_dir();
+    single_line(&identity, "an identity directory")?;
+    let launcher = layout.launcher();
+    single_line(&launcher, "a launcher path")?;
+    Ok(format!(
+        "[Unit]
+Description={description}
+Documentation=https://github.com/kharkevich-engineering-lab/spark-pulse
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=SPARK_PULSE_AGENT_DIR={identity}
+ExecStart={launcher} --control {control}
+# A backstop, not the reconnection mechanism: the agent redials on its own.
+Restart=on-failure
+RestartSec=5
+# Exit 2 is a configuration error the agent has already explained. Looping on
+# it would replace that explanation with a unit stuck in 'activating'.
+RestartPreventExitStatus=2
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
+"
+    ))
+}
+
+/// A drop-in granting `nmcli connection add|modify|up|down` and nothing else.
+fn nmcli_sudoers(user: &str) -> String {
+    let verbs = ["add", "modify", "up", "down"]
+        .iter()
+        .map(|verb| format!("/usr/bin/nmcli connection {verb} *"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "# Installed by spark-pulse. Covers connection add/modify/up/down \u{2014}\n\
+         # what agent/src/executor/fabric.rs issues under sudo -n \u{2014} and\n\
+         # nothing else: no other nmcli object, no shell, no arbitrary command.\n\
+         {user} ALL=(root) NOPASSWD: {verbs}\n"
+    )
+}
+
+/// A drop-in letting the agent write the two kernel memory knobs through
+/// `tee`, on exactly those paths and with no wildcard.
+fn memory_sudoers(user: &str) -> String {
+    let commands = MEMORY_SYSCTL_PATHS
+        .iter()
+        .map(|path| format!("/usr/bin/tee {path}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "# Installed by spark-pulse. Lets the agent compact memory before a run:\n\
+         # tee on exactly these two /proc/sys/vm files, with no wildcard, so no\n\
+         # other path, no shell and no other command.\n\
+         {user} ALL=(root) NOPASSWD: {commands}\n"
+    )
+}
+
+/// A drop-in letting the doctor apply and undo the node clean-ups unprompted:
+/// one literal command per line, every argument pinned.
+fn tuning_sudoers(user: &str) -> String {
+    let lines: String = TUNING_COMMANDS
+        .iter()
+        .map(|command| format!("{user} ALL=(root) NOPASSWD: {command}\n"))
+        .collect();
+    format!(
+        "# Installed by spark-pulse. Lets the doctor apply and undo the node\n\
+         # clean-ups an operator asks for: one literal command per line, with no\n\
+         # wildcard, so no other unit, no other file and no other sysctl.\n\
+         {lines}"
+    )
+}
+
+/// The drop-in `kind` (`nmcli`, `memory` or `tuning`) for `user`.
+pub fn sudoers(kind: &str, user: &str) -> Result<String> {
+    let user = checked_user(user)?;
+    match kind {
+        "nmcli" => Ok(nmcli_sudoers(user)),
+        "memory" => Ok(memory_sudoers(user)),
+        "tuning" => Ok(tuning_sudoers(user)),
+        other => bail!("no sudoers drop-in named {other:?}; one of nmcli, memory, tuning"),
+    }
+}
+
+/// The file name of drop-in `kind` under `/etc/sudoers.d`.
+pub fn dropin_file(kind: &str) -> Option<&'static str> {
+    DROPINS
+        .iter()
+        .find(|(name, _)| *name == kind)
+        .map(|(_, file)| *file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("fixture")
+    }
+
+    #[test]
+    fn the_unit_equals_the_python_rendering() {
+        let layout = UserLayout::new("/home/spark");
+        assert_eq!(
+            unit(&layout, "10.0.0.1:8110", "").unwrap(),
+            fixture("unit-user.service")
+        );
+        assert_eq!(
+            unit(&layout, "10.0.0.1:8110", "spark-02").unwrap(),
+            fixture("unit-user-named.service")
+        );
+    }
+
+    #[test]
+    fn each_sudoers_drop_in_equals_the_python_rendering() {
+        for kind in ["nmcli", "memory", "tuning"] {
+            assert_eq!(
+                sudoers(kind, "spark").unwrap(),
+                fixture(&format!("sudoers-{kind}")),
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hostile_value_cannot_become_a_second_directive() {
+        for hostile in [
+            "spark\nroot ALL=(ALL) NOPASSWD: ALL",
+            "",
+            "a b",
+            "-x",
+            "a;b",
+        ] {
+            assert!(sudoers("nmcli", hostile).is_err(), "{hostile:?}");
+        }
+        let layout = UserLayout::new("/home/spark");
+        assert!(unit(&layout, "a:1\nExecStart=/bin/sh", "").is_err());
+        assert!(unit(&layout, "a:1", "x\n[Service]").is_err());
+        assert!(sudoers("shell", "spark").is_err());
+        assert!(valid_username("svc$") && valid_username("a.b-c_d"));
+    }
+}
