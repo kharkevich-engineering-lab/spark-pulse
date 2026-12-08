@@ -280,6 +280,21 @@ def _build_leadership(app: FastAPI) -> leadership.Leadership:
                 "could not sync the SSH identity", exc_info=True
             )
 
+    def sync_library() -> None:
+        # HA: recipes, mods, registries and installed OCI recipes are rows,
+        # rendered back to the directories every reader uses (#314). Never
+        # fatal: the files already there keep serving.
+        import logging
+
+        from spark_pulse import library_store
+
+        try:
+            library_store.sync_to_files()
+        except Exception:
+            logging.getLogger(__name__).error(
+                "could not sync the shared recipe library", exc_info=True
+            )
+
     def prepare(term: int) -> None:
         # In order, before an agent session is accepted: migrate (and refuse a
         # database newer than this binary), then reload the ledger's working
@@ -287,6 +302,7 @@ def _build_leadership(app: FastAPI) -> leadership.Leadership:
         if lease.ha:
             db.migrate()
             sync_ssh()
+            sync_library()
             current = runtime()
             if current is not None:
                 current.server.ledger.reload()

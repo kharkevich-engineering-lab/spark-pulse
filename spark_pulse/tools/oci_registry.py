@@ -18,6 +18,7 @@ from pathlib import Path
 
 import yaml
 
+from spark_pulse import library_store
 from spark_pulse.config import config
 from spark_pulse.tools.atomic_json import write_text_atomic
 
@@ -35,6 +36,20 @@ OCI_META_CACHE_DIR = OCI_CACHE_DIR / "meta_cache"
 #: directly, under ``oci-<stem>`` ids.
 RECIPES_DIR = Path.home() / ".config" / "spark-pulse" / "recipes"
 AUTO_UPDATE_LOG = Path.home() / ".local" / "share" / "spark-pulse" / "auto-update.log"
+
+# In HA mode these files are rows in the shared database (#314); the paths are
+# read per call so a moved directory is followed.
+library_store.register(
+    library_store.REGISTRIES,
+    lambda: REGISTRIES_CONFIG.parent,
+    only=lambda: {REGISTRIES_CONFIG.name},
+    sealed=True,
+)
+library_store.register(
+    library_store.OCI_RECIPES,
+    lambda: RECIPES_DIR,
+    prepare=lambda: normalize_installed_recipe_names(),
+)
 
 # OCI media types we recognise
 OCI_INDEX_MEDIA = "application/vnd.oci.image.index.v1+json"
@@ -295,6 +310,7 @@ def list_registries() -> list[dict]:
     return regs
 
 
+@library_store.synced(library_store.REGISTRIES)
 def add_registry(registry: dict) -> dict:
     """Add a new registry. Returns the full registry dict."""
     regs = _load_registries()
@@ -313,6 +329,7 @@ def add_registry(registry: dict) -> dict:
     return regs[-1]
 
 
+@library_store.synced(library_store.REGISTRIES)
 def remove_registry(name: str) -> bool:
     """Remove a registry by name. Returns True if found and removed."""
     regs = _load_registries()
@@ -324,6 +341,7 @@ def remove_registry(name: str) -> bool:
     return False
 
 
+@library_store.synced(library_store.REGISTRIES)
 def update_registry(name: str, updates: dict) -> dict | None:
     """Update fields of an existing registry. Returns updated dict or None.
 
@@ -925,6 +943,7 @@ def list_collection_recipes(
     return results
 
 
+@library_store.synced(library_store.OCI_RECIPES)
 def install_collection(
     name: str,
     version: str,
@@ -1036,6 +1055,7 @@ def _find_in_layout(recipes: list[dict], recipe_name: str) -> dict | None:
     return None
 
 
+@library_store.synced(library_store.OCI_RECIPES)
 def install_oci_recipe(
     collection_name: str,
     recipe_name: str,
@@ -1138,6 +1158,7 @@ def install_oci_recipe(
     }
 
 
+@library_store.synced(library_store.OCI_RECIPES)
 def update_oci_recipe(
     recipe_name: str,
     collection_name: str,
@@ -1168,6 +1189,7 @@ def update_oci_recipe(
     return result
 
 
+@library_store.synced(library_store.OCI_RECIPES)
 def uninstall_oci_recipe(recipe_name: str) -> dict:
     """Uninstall an OCI-installed recipe.
 
@@ -1705,6 +1727,7 @@ def get_oci_meta(recipe_name: str) -> RecipeMeta | None:
     return _read_recipe_meta(recipe_name)
 
 
+@library_store.synced(library_store.OCI_RECIPES)
 def apply_updates(
     updates: list[dict],
     overwrite_local: bool = False,
@@ -1975,6 +1998,7 @@ def collection_state(name: str, registry_name: str | None = None) -> dict:
     }
 
 
+@library_store.synced(library_store.OCI_RECIPES)
 def apply_collection_recipes(
     collection_name: str,
     recipe_names: list[str],

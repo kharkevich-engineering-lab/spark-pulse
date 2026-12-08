@@ -92,3 +92,32 @@ def test_a_confirmation_is_spent_once_across_two_replicas(ha_env, monkeypatch):
         mcp_confirm.consume(payload)
     with pytest.raises(mcp_confirm.StateError, match="already used"):
         mcp_confirm.read_state(state, tool=tool, args=args, subject="alice")
+
+
+def test_a_custom_recipe_and_a_multi_file_mod_follow_a_leader_change(
+    ha_env, tmp_path, monkeypatch
+):
+    from spark_pulse import library_store
+    from spark_pulse.tools import custom_files
+
+    def use(name: str):
+        root = tmp_path / name
+        monkeypatch.setattr(custom_files, "_CUSTOM_RECIPES_DIR", root / "recipes")
+        monkeypatch.setattr(custom_files, "_CUSTOM_MODS_DIR", root / "mods")
+
+    use("a")
+    custom_files.upload_custom_recipe(b"name: Up\n", "up.yaml")
+    custom_files.save_custom_mod("custom/m", {"run.sh": "echo", "sub/x.patch": "d"})
+    custom_files.save_custom_recipe("custom/gone", "name: G\n")
+    use("b")
+    library_store.sync_to_files()
+    assert custom_files.get_custom_mod_files("custom/m")["files"] == {
+        "run.sh": "echo",
+        "sub/x.patch": "d",
+    }
+    use("a")
+    custom_files.delete_custom_recipe("custom/gone")
+    use("b")
+    library_store.sync_to_files()
+    ids = {r["id"] for r in custom_files.discover_custom_recipes()}
+    assert ids == {"custom/up"}

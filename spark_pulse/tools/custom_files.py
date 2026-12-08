@@ -15,6 +15,8 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+from spark_pulse import library_store
+
 #: Id prefix under which a custom recipe or mod appears in the unified
 #: listings. It is the name the old symlinks used, kept so recipe ids,
 #: customizations and existing deployment records all keep resolving.
@@ -238,6 +240,7 @@ def get_custom_recipe_content(recipe_id: str) -> dict | None:
     return None
 
 
+@library_store.synced(library_store.CUSTOM_RECIPES)
 def save_custom_recipe(recipe_id: str, yaml_content: str) -> bool:
     """Save a custom recipe's YAML content.
 
@@ -272,6 +275,7 @@ def save_custom_recipe(recipe_id: str, yaml_content: str) -> bool:
     return True
 
 
+@library_store.synced(library_store.CUSTOM_RECIPES)
 def delete_custom_recipe(recipe_id: str) -> bool:
     """Delete a custom recipe.
 
@@ -302,6 +306,7 @@ def delete_custom_recipe(recipe_id: str) -> bool:
     return False
 
 
+@library_store.synced(library_store.CUSTOM_RECIPES)
 def upload_custom_recipe(file_content: bytes, filename: str) -> dict:
     """Upload a custom recipe file.
 
@@ -361,6 +366,7 @@ def get_custom_mod_files(mod_id: str) -> dict | None:
     return {"files": files, "id": mod_id}
 
 
+@library_store.synced(library_store.CUSTOM_MODS)
 def save_custom_mod(mod_id: str, files: dict[str, str]) -> bool:
     """Save files for a custom mod.
 
@@ -386,6 +392,7 @@ def save_custom_mod(mod_id: str, files: dict[str, str]) -> bool:
     return True
 
 
+@library_store.synced(library_store.CUSTOM_MODS)
 def delete_custom_mod(mod_id: str) -> bool:
     """Delete a custom mod directory.
 
