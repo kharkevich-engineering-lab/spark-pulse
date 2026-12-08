@@ -46,6 +46,7 @@ from spark_pulse.agent.doctor_checks.helper import (
     unknown_findings as unknown_helper_findings,
 )
 from spark_pulse.agent.doctor_checks.host import HOST_CHECKS, TIME_SYNC_REMEDY
+from spark_pulse.agent.doctor_checks.kernel import KERNEL_CHECKS
 from spark_pulse.agent.doctor_checks.node import (
     BUILDKIT_INVALID_DATABASE_REMEDY,
     DAEMON_DOWN_REMEDY,
@@ -64,6 +65,7 @@ __all__ = [
     "GPU_CHECKS",
     "HELPER_CHECK_IDS",
     "HOST_CHECKS",
+    "KERNEL_CHECKS",
     "CLOCK_SKEW_SECONDS",
     "FIXABLE",
     "LOW_DISK_BYTES",
@@ -97,7 +99,9 @@ __all__ = [
 ]
 
 #: Every catalogued check, in the order the doctor reports them.
-CHECKS: tuple[Check, ...] = NODE_CHECKS + FABRIC_CHECKS + GPU_CHECKS + HOST_CHECKS
+CHECKS: tuple[Check, ...] = (
+    NODE_CHECKS + FABRIC_CHECKS + GPU_CHECKS + HOST_CHECKS + KERNEL_CHECKS
+)
 
 #: The checks about the agent's own service: the unit and lingering. They are
 #: what the agent cannot say when it is down, so these two alone are read over

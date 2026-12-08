@@ -1492,6 +1492,11 @@ export interface DoctorFinding {
   tuning?: DoctorTuning | null;
   /** Set only on a helper finding: a treat that names `helper` can install it here. */
   install?: boolean;
+  /** A typed marker a check sets for a page to key on, never a sentence. For a
+   *  known kernel problem: `kernel_fix:kho-off` (a decision is offered),
+   *  `kernel_fix_pending:kho-off` (written, waiting for a reboot) or
+   *  `kernel_fix_applied:kho-off` (in effect). */
+  reading?: string;
 }
 
 /** What one node clean-up reads as on one node. */

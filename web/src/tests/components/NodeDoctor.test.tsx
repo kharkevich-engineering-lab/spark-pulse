@@ -416,4 +416,64 @@ describe("NodeDoctor", () => {
     finish(report());
     await waitFor(() => expect(screen.getByLabelText("sudo password")).not.toBeDisabled());
   });
+  describe("a known kernel problem", () => {
+    const kernel = (over: Partial<DoctorFinding> = {}): DoctorFinding => ({
+      check: "cma-signature",
+      status: "warn",
+      detail: "CmaTotal is 0 kB: a known regression (source: https://example.com/t)",
+      channel: "agent",
+      verdict: "needs-a-decision",
+      remedy: "boot an older kernel, or try kho=off",
+      reading: "kernel_fix:kho-off",
+      ...over,
+    });
+
+    it("offers the setting as a decision, asks first, and names it in apply", async () => {
+      const user = userEvent.setup();
+      vi.mocked(fetchNodeDoctor).mockResolvedValue(report({ findings: [kernel(), kernel({ check: "kernel-known-issues" })] }));
+      render(<NodeDoctor node={node()} onChanged={() => {}} />);
+      await screen.findByTestId("doctor-findings");
+      // One row for the fix, however many findings carry it.
+      expect(screen.getAllByTestId("doctor-kernel-fix-kho-off")).toHaveLength(1);
+      await user.click(screen.getByRole("button", { name: "Apply kho=off (needs a reboot)" }));
+      expect(treatNode).not.toHaveBeenCalled();
+      expect(screen.getByRole("dialog")).toHaveTextContent("does not reboot the node");
+      await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Apply kho=off (needs a reboot)" }));
+      await waitFor(() => expect(treatNode).toHaveBeenCalledWith("peer", undefined, { apply: ["kho-off"] }));
+    });
+
+    it("says the setting waits for a reboot and offers to take it away", async () => {
+      const user = userEvent.setup();
+      vi.mocked(fetchNodeDoctor).mockResolvedValue(
+        report({ findings: [kernel({ reading: "kernel_fix_pending:kho-off", verdict: "nothing-to-do" })] }),
+      );
+      render(<NodeDoctor node={node()} onChanged={() => {}} />);
+      await screen.findByTestId("doctor-findings");
+      expect(screen.getByTestId("doctor-kernel-fix")).toHaveTextContent("waits for a reboot");
+      expect(screen.queryByRole("button", { name: "Apply kho=off (needs a reboot)" })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Remove kho=off" }));
+      await waitFor(() => expect(treatNode).toHaveBeenCalledWith("peer", undefined, { restore: ["kho-off"] }));
+    });
+
+    it("shows a setting in effect, and offers no apply when only a person can do it", async () => {
+      vi.mocked(fetchNodeDoctor).mockResolvedValue(
+        report({ findings: [kernel({ reading: "kernel_fix_applied:kho-off", status: "ok", verdict: "nothing-to-do" })] }),
+      );
+      const { unmount } = render(<NodeDoctor node={node()} onChanged={() => {}} />);
+      await screen.findByTestId("doctor-findings");
+      expect(screen.getByTestId("doctor-kernel-fix")).toHaveTextContent("running kernel");
+      unmount();
+
+      vi.mocked(fetchNodeDoctor).mockResolvedValue(report({ findings: [kernel({ verdict: "needs-a-human-on-that-machine" })] }));
+      render(<NodeDoctor node={node()} onChanged={() => {}} />);
+      await screen.findByTestId("doctor-findings");
+      expect(screen.queryByRole("button", { name: "Apply kho=off (needs a reboot)" })).toBeNull();
+    });
+
+    it("draws nothing for a finding with no marker", async () => {
+      render(<NodeDoctor node={node()} onChanged={() => {}} />);
+      await screen.findByTestId("doctor-findings");
+      expect(screen.queryByTestId("doctor-kernel-fix")).toBeNull();
+    });
+  });
 });

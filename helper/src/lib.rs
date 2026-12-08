@@ -11,6 +11,7 @@ pub mod client;
 pub mod config;
 pub mod ebpf;
 pub mod gpu;
+pub mod kernel;
 pub mod proto;
 pub mod repairs;
 pub mod server;

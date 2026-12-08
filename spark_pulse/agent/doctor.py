@@ -63,6 +63,7 @@ from spark_pulse.agent import (
     diagnosis,
     doctor_repairs,
     helper_pb2,
+    known_issues,
     node_tuning,
 )
 from spark_pulse.agent.bootstrap import (
@@ -105,6 +106,7 @@ from spark_pulse.agent.doctor_checks import (
 )
 from spark_pulse.agent.doctor_checks import fabric as fabric_checks
 from spark_pulse.agent.doctor_checks import gpu as gpu_checks
+from spark_pulse.agent.doctor_checks import kernel as kernel_checks
 from spark_pulse.agent.doctor_checks import node as node_checks_module
 from spark_pulse.agent.hub import Liveness
 from spark_pulse.agent.local import CONTROL_NODE_NAME
@@ -2020,8 +2022,16 @@ async def treat(
     install_helper: bool = False,
     auth_enabled: bool = False,
     force: bool = False,
+    fixes: Sequence[str] = (),
+    unfixes: Sequence[str] = (),
 ) -> DoctorReport:
     """Diagnose, repair what is safely repairable, and check again.
+
+    ``fixes`` and ``unfixes`` name the fix of a ``needs-a-decision`` finding to
+    write or to take away (``kho-off``, :mod:`spark_pulse.agent.known_issues`):
+    a decision is carried out only when a person names it, the transport is the
+    row's (helper only with sign-in on, then SSH, then the lines), and nothing
+    here ever reboots the node.
 
     ``force`` is the operator's decision to restart Docker over whatever it is
     still running: a restart the helper refused (a managed container is running,
@@ -2071,6 +2081,7 @@ async def treat(
     changes += [
         (f, "restore") for i in restore if (f := report.get(node_tuning.check_name(i)))
     ]
+    kernel_jobs = _kernel_jobs(report, fixes, unfixes)
     offered = any(f.check in HELPER_IDS and f.install for f in report.findings)
     if install_helper and (not offered or access is None):
         # Decided before any session is opened: nothing to install, so no SSH
@@ -2088,9 +2099,12 @@ async def treat(
             )
         report.repairs.append(Repair("helper", "none", False, reason, via="human"))
         install_helper = False
+    chosen = {job[1] for job in kernel_jobs if job[0] is not None}
     for finding in report.problems:
         if finding.check in HELPER_IDS:
             continue  # the finding says it; the helper's own line says the rest
+        if kernel_checks.fix_of(finding)[1] in chosen:
+            continue  # named: it is carried out below, not "not attempted"
         if finding.verdict in (NEEDS_DECISION, NEEDS_HUMAN):
             report.repairs.append(
                 Repair(
@@ -2101,7 +2115,7 @@ async def treat(
                     via="human" if finding.verdict == NEEDS_HUMAN else "",
                 )
             )
-    if not actionable and not changes and not install_helper:
+    if not actionable and not changes and not install_helper and not kernel_jobs:
         return report
 
     # The SSH login is for the repairs that need it: not for a helper repair
@@ -2181,6 +2195,10 @@ async def treat(
                         f"the repair stopped on an error: {exc}",
                     )
                 )
+        for finding, fix, enabled in kernel_jobs:
+            await _carry_out_fix(
+                server, node_id, finding, fix, enabled, env, gate, report
+            )
         # A clean-up runs privileged commands: the gate is asked with the
         # password offered, never read for whatever step an earlier repair
         # left (which may have been opened without it).
@@ -2552,6 +2570,7 @@ async def _carry_out(
     report: DoctorReport,
     *,
     force: bool = False,
+    choice: tuple[str, bool] | None = None,
 ) -> None:
     """One named repair, by the transport chosen for it, falling to the next
     when the first turns out not to be usable (the helper says it is
@@ -2565,7 +2584,7 @@ async def _carry_out(
     while True:
         if transport == doctor_repairs.HELPER:
             repair = await _via_helper(
-                server, node_id, finding, row, gate, env, force=force
+                server, node_id, finding, row, gate, env, force=force, choice=choice
             )
             if repair is not None:
                 report.repairs.append(repair)
@@ -2579,7 +2598,7 @@ async def _carry_out(
                     step.agent_user = (
                         await _repair_facts(server, node_id, row, None, walk=False)
                     ).user
-                report.repairs.append(await _via_ssh(finding, row, step))
+                report.repairs.append(await _via_ssh(finding, row, step, choice))
                 return
         line = row.line(finding) or finding.remedy
         if row.id == "reinstall-agent":
@@ -2594,12 +2613,18 @@ async def _carry_out(
 
 
 async def _via_ssh(
-    finding: Finding, row: doctor_repairs.RepairAction, step: _SshStep
+    finding: Finding,
+    row: doctor_repairs.RepairAction,
+    step: _SshStep,
+    choice: tuple[str, bool] | None = None,
 ) -> Repair:
     """The row's SSH step: the command the doctor has always run."""
     check = finding.check
     try:
-        repair = await _SSH_STEPS[row.id](step, finding)
+        if choice is not None:
+            repair = await _ssh_set_kernel_snippet(step, finding, *choice)
+        else:
+            repair = await _SSH_STEPS[row.id](step, finding)
     except SudoDeclined as exc:
         return Repair(check, finding.remedy, False, exc.reason, via="ssh")
     except BootstrapError as exc:
@@ -2609,7 +2634,7 @@ async def _via_ssh(
 
 #: Row actions whose partial failure is reported here and never retried over
 #: SSH. A clean-up has its own handling (`_tuning_via_helper`).
-_REPORTS_PARTIAL = ("SetTimeSync",)
+_REPORTS_PARTIAL = ("SetTimeSync", "SetKernelCmdlineSnippet")
 
 #: The helper actions that restart Docker and so refuse, unforced, while they
 #: cannot tell nothing is running (#307).
@@ -2625,6 +2650,7 @@ async def _via_helper(
     env: doctor_repairs.RepairEnv,
     *,
     force: bool = False,
+    choice: tuple[str, bool] | None = None,
 ) -> Repair | None:
     """The row's request to the node's helper. ``None`` says nothing was done
     and the next transport may be tried; anything else is the answer, and a
@@ -2633,6 +2659,8 @@ async def _via_helper(
     ops = NodeOperations(server.hub, node_id)
     step = gate.step
     facts = replace(await _repair_facts(server, node_id, row, step), force=force)
+    if choice is not None:
+        facts = replace(facts, choice=choice[0], enabled=choice[1])
     arguments = dict(row.build(facts)) if row.build else {}
     if row.id == "chown-engine-caches" and facts.error:
         # Unknown is not clean: say nothing was done and let the next
@@ -2655,6 +2683,8 @@ async def _via_helper(
         return None
     request = getattr(helper_pb2, row.helper_action)(**arguments)
     shown = f"helper {row.helper_action}({', '.join(f'{k}={v!r}' for k, v in arguments.items())})"
+    if choice is not None:
+        shown = f"helper {row.helper_action}(id={choice[0]!r}, enabled={choice[1]})"
     try:
         reply = await tools.helper.ainvoke(ops, request)
     except tools.helper.HelperUnavailable:
@@ -2805,6 +2835,8 @@ async def _helper_detail(
             if reply.enabled
             else "the node's time service still reads off"
         )
+    if row.id == "set-kernel-snippet":
+        return True, _snippet_outcome(reply)
     return True, "done"
 
 
@@ -3104,6 +3136,134 @@ async def _ssh_enable_linger(step: _SshStep, finding: Finding) -> Repair:
     )
 
 
+def _snippet_outcome(reply: Any) -> str:
+    """What the helper did, and what is still owed: the reboot, which is never
+    the doctor's."""
+    did = "wrote" if reply.enabled else "removed"
+    if not reply.changed:
+        did = "found it already " + ("written" if reply.enabled else "removed")
+    return (
+        f"{did} {reply.path} and ran update-grub; it takes effect at the next "
+        "reboot, which the doctor never does"
+    )
+
+
+def _kernel_jobs(
+    report: DoctorReport, fixes: Sequence[str], unfixes: Sequence[str]
+) -> list[tuple[Finding | None, str, bool]]:
+    """The fixes a treat names, each with the finding that anchors it (or
+    ``None``, reported as not done): a fix is written for a finding that offers
+    it and taken away from one whose fix is written or in effect. Once per fix,
+    however many findings carry it."""
+    jobs: list[tuple[Finding | None, str, bool]] = []
+    for fix, enabled in [(f, True) for f in fixes] + [(f, False) for f in unfixes]:
+        wanted = (
+            (kernel_checks.OFFERED,)
+            if enabled
+            else (kernel_checks.PENDING, kernel_checks.APPLIED)
+        )
+        anchor = next(
+            (
+                f
+                for f in report.findings
+                if kernel_checks.fix_of(f)[1] == fix
+                and kernel_checks.fix_of(f)[0] in wanted
+            ),
+            None,
+        )
+        jobs.append((anchor, fix, enabled))
+    return jobs
+
+
+async def _carry_out_fix(
+    server: ControlPlaneServer,
+    node_id: str,
+    finding: Finding | None,
+    fix: str,
+    enabled: bool,
+    env: doctor_repairs.RepairEnv,
+    gate: _SshGate,
+    report: DoctorReport,
+) -> None:
+    """One named kernel fix, by the first transport that is available here."""
+    verb = "apply" if enabled else "restore"
+    if finding is None:
+        report.repairs.append(
+            Repair(
+                "kernel-known-issues",
+                "none",
+                False,
+                f"not attempted: no finding on this node offers to {verb} {fix} "
+                "(it is not needed, or it is already "
+                + ("written" if enabled else "removed")
+                + ")",
+            )
+        )
+        return
+    row = doctor_repairs.row_named("set-kernel-snippet")
+    try:
+        await _carry_out(
+            server,
+            node_id,
+            finding,
+            row,
+            doctor_repairs.select(row, env),
+            env,
+            gate,
+            report,
+            choice=(fix, enabled),
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the report is still returned
+        logger.warning("doctor: the %s fix failed: %s", fix, exc)
+        report.repairs.append(
+            Repair(finding.check, "none", False, f"stopped on an error: {exc}")
+        )
+
+
+async def _ssh_set_kernel_snippet(
+    step: _SshStep, finding: Finding, fix: str, enabled: bool
+) -> Repair:
+    """The helper's change by login: the drop-in written (or removed) with its
+    fixed text, then ``update-grub``; a failing ``update-grub`` puts the file
+    back. Never a reboot."""
+    path = known_issues.SNIPPET_FILES[fix]
+    text = known_issues.SNIPPET_FILE_TEXT[fix]
+    action = f"write {path}" if enabled else f"remove {path}"
+    if enabled:
+        wrote = await step.runner.run(
+            f"tee {path}", why=f"write the {fix} snippet", stdin=text
+        )
+    else:
+        wrote = await step.runner.run(f"rm -f {path}", why=f"remove the {fix} snippet")
+    if not wrote.ok:
+        return Repair(finding.check, action, False, wrote.stderr.strip()[:200])
+    grub = await step.runner.run("update-grub", why="regenerate the GRUB config")
+    if grub.ok:
+        return Repair(
+            finding.check,
+            f"{action} && update-grub",
+            True,
+            f"{'wrote' if enabled else 'removed'} {path} and ran update-grub; "
+            "it takes effect at the next reboot, which the doctor never does",
+        )
+    undo = f"rm -f {path}" if enabled else None
+    if undo is not None:
+        await step.runner.run(undo, why="put the GRUB drop-in back as it was")
+    return Repair(
+        finding.check,
+        f"{action} && update-grub",
+        False,
+        f"update-grub failed: {grub.stderr.strip()[:160]}"
+        + (
+            "; the drop-in was removed again"
+            if undo
+            else "; the drop-in is removed, so run sudo update-grub on that machine"
+        ),
+    )
+
+
 async def _ssh_set_time_sync(step: _SshStep, finding: Finding) -> Repair:
     action = "timedatectl set-ntp true"
     result = await step.runner.run(action, why="switch the node's time service on")
@@ -3379,6 +3539,7 @@ _SSH_STEPS: dict[str, Any] = {
     "restart-agent": _ssh_restart_agent,
     "enable-linger": _ssh_enable_linger,
     "set-time-sync": _ssh_set_time_sync,
+    "set-kernel-snippet": _ssh_set_kernel_snippet,
     "enable-gpu-persistence": _ssh_enable_gpu_persistence,
     "add-docker-group": _ssh_add_docker_group,
     "move-buildkit-database": _ssh_move_buildkit,

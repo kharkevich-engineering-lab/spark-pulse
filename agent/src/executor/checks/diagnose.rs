@@ -453,6 +453,7 @@ fn answer(check: &str, req: &Diagnose, env: &Env, deadline: Instant) -> Vec<Chec
         "storage" => storage(env, &req.model_dir),
         "swap" => vec![swap(env)],
         "nvme" => nvme(env),
+        "kernel" => vec![kernel(env)],
         "fabric_peers" => fabric_peers(env, &req.peers),
         "engine_caches" => engine_caches(env, &req.cache_dirs, deadline),
         "tunings" => tunings(env, &req.tunings),
@@ -1119,6 +1120,64 @@ fn versions(env: &Env) -> CheckFinding {
             text("runtime", runtime),
         ],
     )
+}
+
+// -- the kernel (#267) ---------------------------------------------------------
+
+/// The file the helper's `SetKernelCmdlineSnippet` writes for `kho-off`. Read
+/// here (it is world-readable) so "applied, pending reboot" is the file set
+/// against `/proc/cmdline`, never a guess.
+pub const KHO_SNIPPET: &str = "/etc/default/grub.d/99-zz-kho-off.cfg";
+
+/// One `Name:   123 kB` line of `/proc/meminfo`, in kB.
+fn meminfo_kb(meminfo: &str, key: &str) -> Option<u64> {
+    meminfo.lines().find_map(|line| {
+        let (name, rest) = line.split_once(':')?;
+        if name != key {
+            return None;
+        }
+        rest.split_whitespace().next()?.parse::<u64>().ok()
+    })
+}
+
+/// What the doctor needs to name a kernel's known problems: the release and
+/// version line, the machine's architecture, the CMA pool as `/proc/meminfo`
+/// reports it (absent on a kernel without one, which is *not reported*, never
+/// zero), the command line as words, the uptime, and the KHO snippet file. A
+/// file that could not be read leaves its readings out and its flag false.
+fn kernel(env: &Env) -> CheckFinding {
+    let release = read_trim(env.host, "/proc/sys/kernel/osrelease");
+    let version = first(&env.host.read("/proc/version").unwrap_or_default());
+    let meminfo = env.host.read("/proc/meminfo");
+    let cmdline = env.host.read("/proc/cmdline");
+    let snippet = env.host.read(KHO_SNIPPET);
+    let mut readings = vec![
+        text("release", release),
+        text("version", version),
+        text("arch", std::env::consts::ARCH),
+        flag("meminfo_read", meminfo.is_some()),
+        flag("cmdline_read", cmdline.is_some()),
+        flag("kho_snippet_present", snippet.is_some()),
+        text("kho_snippet", snippet.unwrap_or_default()),
+    ];
+    if let Some(info) = &meminfo {
+        if let (Some(total), Some(free)) =
+            (meminfo_kb(info, "CmaTotal"), meminfo_kb(info, "CmaFree"))
+        {
+            readings.push(int("cma_total_kb", total));
+            readings.push(int("cma_free_kb", free));
+        }
+    }
+    let words: Vec<String> = cmdline
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    readings.push(list("cmdline", &words));
+    if let Some(up) = uptime_seconds(env.host) {
+        readings.push(int("uptime_seconds", up));
+    }
+    read_ok("kernel", readings)
 }
 
 // -- the GPU stack (#268) ------------------------------------------------------
@@ -3009,10 +3068,68 @@ mod tests {
     }
 
     #[test]
+    fn the_kernel_read_carries_release_cma_cmdline_uptime_and_the_snippet() {
+        let root = scratch("kernel");
+        write(&root, "/proc/sys/kernel/osrelease", "7.0.0-1019-nvidia\n");
+        write(
+            &root,
+            "/proc/version",
+            "Linux version 7.0.0-1019-nvidia (buildd) #19\nsecond\n",
+        );
+        write(
+            &root,
+            "/proc/meminfo",
+            "MemTotal:  1 kB\nCmaTotal:              0 kB\nCmaFree:         9437184 kB\n",
+        );
+        write(&root, "/proc/cmdline", "BOOT_IMAGE=/vmlinuz ro kho=off\n");
+        write(&root, "/proc/uptime", "864000.10 1.00\n");
+        write(
+            &root,
+            KHO_SNIPPET,
+            "GRUB_CMDLINE_LINUX_DEFAULT=\"kho=off\"\n",
+        );
+        let found = ask(&root, &Table::new(&[]), "kernel", |_| {});
+        assert_eq!(found.len(), 1);
+        let k = &found[0];
+        assert_eq!(text_of(k, "release"), "7.0.0-1019-nvidia");
+        assert_eq!(
+            text_of(k, "version"),
+            "Linux version 7.0.0-1019-nvidia (buildd) #19"
+        );
+        assert_eq!(text_of(k, "arch"), std::env::consts::ARCH);
+        assert!(flag_of(k, "meminfo_read") && flag_of(k, "cmdline_read"));
+        assert_eq!(int_of(k, "cma_total_kb"), 0);
+        assert_eq!(int_of(k, "cma_free_kb"), 9_437_184);
+        assert_eq!(
+            list_of(k, "cmdline"),
+            vec!["BOOT_IMAGE=/vmlinuz", "ro", "kho=off"]
+        );
+        assert_eq!(int_of(k, "uptime_seconds"), 864_000);
+        assert!(flag_of(k, "kho_snippet_present"));
+        assert!(text_of(k, "kho_snippet").contains("kho=off"));
+    }
+
+    #[test]
+    fn a_kernel_with_no_cma_lines_or_files_reports_nothing_not_zero() {
+        let root = scratch("kernel-bare");
+        write(&root, "/proc/meminfo", "MemTotal: 1 kB\n");
+        let found = ask(&root, &Table::new(&[]), "kernel", |_| {});
+        let k = &found[0];
+        assert!(flag_of(k, "meminfo_read") && !flag_of(k, "cmdline_read"));
+        assert!(k.readings.iter().all(|r| r.name != "cma_total_kb"));
+        assert!(k.readings.iter().all(|r| r.name != "uptime_seconds"));
+        assert!(!flag_of(k, "kho_snippet_present"));
+        // One of the two CMA lines alone is not a reading.
+        write(&root, "/proc/meminfo", "CmaTotal: 0 kB\n");
+        let found = ask(&root, &Table::new(&[]), "kernel", |_| {});
+        assert!(found[0].readings.iter().all(|r| r.name != "cma_total_kb"));
+    }
+
+    #[test]
     fn the_host_reads_are_light_tier() {
         let root = scratch("host-tier");
         let exec = Table::new(&[]);
-        for check in ["time_sync", "storage", "swap", "nvme"] {
+        for check in ["time_sync", "storage", "swap", "nvme", "kernel"] {
             let found = ask(&root, &exec, check, |r| r.tier = "light".to_string());
             assert!(!found.is_empty(), "{check}");
         }

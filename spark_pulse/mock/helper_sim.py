@@ -640,6 +640,37 @@ def _set_time_sync(request: Any, node: Any) -> Any:
     return helper_pb2.TimeSyncSet(enabled=request.enabled)
 
 
+@simulated_action("SetKernelCmdlineSnippet")
+def _set_kernel_cmdline_snippet(request: Any, node: Any) -> Any:
+    """What the real helper does (#267): write or remove the fixed GRUB drop-in
+    and run ``update-grub``. It never reboots, so ``/proc/cmdline`` is exactly
+    as it was: the running kernel gains the word only after a reboot, which a
+    test simulates by adding it to the command line."""
+    from spark_pulse.mock import node_signals
+
+    if request.id != helper_pb2.KERNEL_SNIPPET_ID_KHO_OFF:
+        return _failure(
+            helper_pb2.INVALID_ARGUMENT, f"{request.id} is not a snippet it knows"
+        )
+    changed = True
+    if node is not None:
+        path = node.path(node_signals.KHO_SNIPPET_PATH, "root")
+        before = path.read_text() if path.exists() else None
+        wanted = node_signals.KHO_SNIPPET_TEXT if request.enabled else None
+        changed = before != wanted
+        if wanted is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(wanted)
+    return helper_pb2.KernelCmdlineSnippetSet(
+        id=request.id,
+        enabled=request.enabled,
+        changed=changed,
+        path=node_signals.KHO_SNIPPET_PATH,
+    )
+
+
 @simulated_action("SetGpuPersistence")
 def _set_gpu_persistence(request: Any, node: Any) -> Any:
     """What the real helper does (#406): the persistence daemon's unit where

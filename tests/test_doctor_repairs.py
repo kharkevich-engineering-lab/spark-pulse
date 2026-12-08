@@ -42,6 +42,7 @@ EXPECTED_UNIT = {
     "MoveAsideBuildkitDb": "ACTIONS",
     "RestartDocker": "ACTIONS",
     "SetTimeSync": "ACTIONS",
+    "SetKernelCmdlineSnippet": "ACTIONS",
     "SetGpuPersistence": "ACTIONS",
 }
 

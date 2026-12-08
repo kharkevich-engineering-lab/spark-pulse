@@ -613,6 +613,18 @@
       "moreChecks": {
         "one": "{count} more check, passed or not looked at",
         "other": "{count} more checks, passed or not looked at"
+      },
+      "kernelFix": {
+        "title": "Kernel setting",
+        "state": {
+          "offered": "A known kernel problem has a setting that cleared it before. It needs a reboot, which the doctor never does.",
+          "pending": "The setting is written and waits for a reboot. Nothing changes until someone restarts the node.",
+          "applied": "The setting is on the running kernel's command line."
+        },
+        "apply": "Apply {fix} (needs a reboot)",
+        "remove": "Remove {fix}",
+        "confirmTitle": "Apply {fix} on {node}?",
+        "confirmBody": "This writes a GRUB setting and runs update-grub. It does not reboot the node: the setting takes effect the next time someone restarts it."
       }
     },
     "updating": "Updating…",

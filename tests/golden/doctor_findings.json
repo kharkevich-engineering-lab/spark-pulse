@@ -61,6 +61,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -225,6 +237,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -700,6 +724,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -876,6 +912,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -1375,6 +1423,18 @@
    "verdict": "needs-a-human-on-that-machine"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -1539,6 +1599,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -2014,6 +2086,18 @@
    "verdict": "needs-a-human-on-that-machine"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -2190,6 +2274,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -2689,6 +2785,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "",
    "channel": "agent",
    "check": "container-runtime",
@@ -2853,6 +2961,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -3328,6 +3448,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "",
    "channel": "agent",
    "check": "container-runtime",
@@ -3504,6 +3636,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -4003,6 +4147,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -4227,6 +4383,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -4702,6 +4870,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -4938,6 +5118,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -5437,6 +5629,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -5601,6 +5805,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -6076,6 +6292,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -6252,6 +6480,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -6751,6 +6991,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -6975,6 +7227,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -7450,6 +7714,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -7686,6 +7962,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -8185,6 +8473,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -8349,6 +8649,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -8824,6 +9136,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -9000,6 +9324,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -9499,6 +9835,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -9663,6 +10011,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -10138,6 +10498,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -10314,6 +10686,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -10813,6 +11197,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -10977,6 +11373,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -11452,6 +11860,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -11628,6 +12048,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -12127,6 +12559,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -12291,6 +12735,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -12766,6 +13222,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -12942,6 +13410,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -13441,6 +13921,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -13605,6 +14097,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -14080,6 +14584,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -14256,6 +14772,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -14755,6 +15283,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -14919,6 +15459,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -15394,6 +15946,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -15570,6 +16134,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -16069,6 +16645,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -16233,6 +16821,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -16708,6 +17308,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -16884,6 +17496,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -17383,6 +18007,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -17547,6 +18183,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -18022,6 +18670,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -18198,6 +18858,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -18697,6 +19369,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -18861,6 +19545,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -19336,6 +20032,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -19512,6 +20220,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -20011,6 +20731,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -20175,6 +20907,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -20650,6 +21394,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -20826,6 +21582,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -21325,6 +22093,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "",
    "channel": "agent",
    "check": "container-runtime",
@@ -21489,6 +22269,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -21964,6 +22756,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "",
    "channel": "agent",
    "check": "container-runtime",
@@ -22140,6 +22944,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -22639,6 +23455,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -22803,6 +23631,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -23278,6 +24118,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -23454,6 +24306,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -23953,6 +24817,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -24117,6 +24993,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -24592,6 +25480,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -24768,6 +25668,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -25205,6 +26117,4092 @@
    "verdict": "nothing-to-do"
   }
  ],
+ "kernel-fix-applied/agent-only": [
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-connection",
+   "detail": "connected and heartbeating",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "agent-privilege",
+   "detail": "the agent can use all three sudoers drop-ins (nmcli, memory, tuning)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-version",
+   "detail": "agent 1.2.3",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "certificate",
+   "detail": "valid for another 89d",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "clock",
+   "detail": "within 0s",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal is 0 kB with 9.0 GiB of CmaFree on kernel 7.0.0-1019-nvidia: the reading of a known regression (source: https://forums.developer.nvidia.com/t/dgx-spark-regression-kernel-7-0-0-1019-nvidia-causes-nccl-roce-ibv-reg-mr-iova2-enomem-6-17-0-1032-works/383023); kho=off is on the kernel command line, the setting reported to clear it",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "disk",
+   "detail": "400 GiB free",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "docker-daemon",
+   "detail": "Docker 29.2.1 responding",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "runtime",
+   "channel": "agent",
+   "check": "docker-socket",
+   "detail": "reachable as alex (docker 29.2.1)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "docker-storage",
+   "detail": "docker stores layers with overlayfs",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "engine-cache-ownership",
+   "detail": "alex owns everything in the 9 directories the engine binds",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "gpu-access",
+   "detail": "nvidia-container-runtime-hook is installed, which is what --gpus all uses",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-actions",
+   "detail": "the actions helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-caches",
+   "detail": "the caches helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-serve",
+   "detail": "the serve helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "identity",
+   "detail": "no SSH access was offered, so this was not looked at",
+   "install": false,
+   "remedy": "",
+   "status": "unknown",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 7.0.0-1019-nvidia is a known regression: Kernel 7.0.0-1019-nvidia, NCCL over RoCE fails to register memory (source: https://forums.developer.nvidia.com/t/dgx-spark-regression-kernel-7-0-0-1019-nvidia-causes-nccl-roce-ibv-reg-mr-iova2-enomem-6-17-0-1032-works/383023); kho=off is on the kernel command line, the setting reported to clear it",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "linger",
+   "detail": "lingering is on for alex",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "membership",
+   "detail": "enrolled as worker-1 in state accepted",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "model-disk",
+   "detail": "the Hugging Face cache: 400.0 GiB free, 200000000 inodes free; the container runtime's root: 400.0 GiB free, 200000000 inodes free",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "nvme-health",
+   "detail": "nvme0 (Samsung SSD 990 PRO 4TB) is live at 41 C (critical 85 C)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "reachability",
+   "detail": "no SSH access was offered, so this was not looked at",
+   "install": false,
+   "remedy": "",
+   "status": "unknown",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "swap",
+   "detail": "no swap is configured",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "time-sync",
+   "detail": "the clock is synchronised, and the time service is on",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-bluetooth",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "bluetooth",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "bluetooth.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-desktop",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "sudo systemctl set-default multi-user.target"
+    ],
+    "can_treat": false,
+    "consequential": true,
+    "default_target": "multi-user.target",
+    "id": "desktop",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo systemctl set-default graphical.target"
+    ],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "gdm3.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-dgx-dashboard",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "dgx_dashboard",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard-admin.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-fwupd-refresh",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "fwupd_refresh",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd-refresh.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-printing",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "printing",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.path",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups-browsed.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-snapd",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": true,
+    "id": "snapd",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "snaps": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.seeded.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.snap-repair.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-splash",
+   "detail": "the boot splash, a little memory held until the desktop starts. It costs: the graphical boot screen.",
+   "install": false,
+   "remedy": "do: edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and remove splash, then sudo update-grub, then sudo reboot. To undo: edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back, then sudo update-grub, then sudo reboot",
+   "status": "warn",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and remove splash",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "can_treat": false,
+    "cmdline_has_splash": true,
+    "consequential": false,
+    "id": "splash",
+    "memory_bytes": null,
+    "present": true,
+    "restore_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "needs-a-human-on-that-machine"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-watermark-boost",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.watermark_boost_factor = 0' | sudo tee /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=0"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "watermark_boost",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=15000"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "unit",
+   "detail": "spark-pulse-agent.service is active and enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "versions",
+   "detail": "kernel 7.0.0-1019-nvidia, driver 580.95.05, firmware 28.45.1020 (NVD0000000033), runtime 29.2.1",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  }
+ ],
+ "kernel-fix-applied/ssh": [
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-connection",
+   "detail": "connected and heartbeating",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "agent-privilege",
+   "detail": "the agent can use all three sudoers drop-ins (nmcli, memory, tuning)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-version",
+   "detail": "agent 1.2.3",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "certificate",
+   "detail": "valid for another 89d",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "clock",
+   "detail": "within 0s",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal is 0 kB with 9.0 GiB of CmaFree on kernel 7.0.0-1019-nvidia: the reading of a known regression (source: https://forums.developer.nvidia.com/t/dgx-spark-regression-kernel-7-0-0-1019-nvidia-causes-nccl-roce-ibv-reg-mr-iova2-enomem-6-17-0-1032-works/383023); kho=off is on the kernel command line, the setting reported to clear it",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "disk",
+   "detail": "400 GiB free",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "docker-daemon",
+   "detail": "Docker 29.2.1 responding",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "runtime",
+   "channel": "agent",
+   "check": "docker-socket",
+   "detail": "reachable as alex (docker 29.2.1)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "docker-storage",
+   "detail": "docker stores layers with overlayfs",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "engine-cache-ownership",
+   "detail": "alex owns everything in the 9 directories the engine binds",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "gpu-access",
+   "detail": "nvidia-container-runtime-hook is installed, which is what --gpus all uses",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-actions",
+   "detail": "the actions helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-caches",
+   "detail": "the caches helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-serve",
+   "detail": "the serve helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "identity",
+   "detail": "node <node-id> at /home/alex/.local/share/spark-pulse/agent-identity",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "identity-permissions",
+   "detail": "node.key is mode 600",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 7.0.0-1019-nvidia is a known regression: Kernel 7.0.0-1019-nvidia, NCCL over RoCE fails to register memory (source: https://forums.developer.nvidia.com/t/dgx-spark-regression-kernel-7-0-0-1019-nvidia-causes-nccl-roce-ibv-reg-mr-iova2-enomem-6-17-0-1032-works/383023); kho=off is on the kernel command line, the setting reported to clear it",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "linger",
+   "detail": "lingering is on for alex",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "membership",
+   "detail": "enrolled as worker-1 in state accepted",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "model-disk",
+   "detail": "the Hugging Face cache: 400.0 GiB free, 200000000 inodes free; the container runtime's root: 400.0 GiB free, 200000000 inodes free",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "nvme-health",
+   "detail": "nvme0 (Samsung SSD 990 PRO 4TB) is live at 41 C (critical 85 C)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "reachability",
+   "detail": "the node can reach the session port",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "swap",
+   "detail": "no swap is configured",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "time-sync",
+   "detail": "the clock is synchronised, and the time service is on",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "trust-bundle",
+   "detail": "the pin matches this CA",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "trust-bundle-file",
+   "detail": "ca.pem is intact",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-bluetooth",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "bluetooth",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "bluetooth.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-desktop",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "sudo systemctl set-default multi-user.target"
+    ],
+    "can_treat": true,
+    "consequential": true,
+    "default_target": "multi-user.target",
+    "id": "desktop",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo systemctl set-default graphical.target"
+    ],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "gdm3.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-dgx-dashboard",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "dgx_dashboard",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard-admin.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-fwupd-refresh",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "fwupd_refresh",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd-refresh.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-printing",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "printing",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.path",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups-browsed.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-snapd",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": true,
+    "id": "snapd",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "snaps": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.seeded.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.snap-repair.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-splash",
+   "detail": "the boot splash, a little memory held until the desktop starts. It costs: the graphical boot screen.",
+   "install": false,
+   "remedy": "do: edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and remove splash, then sudo update-grub, then sudo reboot. To undo: edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back, then sudo update-grub, then sudo reboot",
+   "status": "warn",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and remove splash",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "can_treat": false,
+    "cmdline_has_splash": true,
+    "consequential": false,
+    "id": "splash",
+    "memory_bytes": null,
+    "present": true,
+    "restore_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "needs-a-human-on-that-machine"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-watermark-boost",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.watermark_boost_factor = 0' | sudo tee /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=0"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "watermark_boost",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=15000"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "unit",
+   "detail": "spark-pulse-agent.service is active and enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "versions",
+   "detail": "kernel 7.0.0-1019-nvidia, driver 580.95.05, firmware 28.45.1020 (NVD0000000033), runtime 29.2.1",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  }
+ ],
+ "kernel-fix-pending/agent-only": [
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-connection",
+   "detail": "connected and heartbeating",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "agent-privilege",
+   "detail": "the agent can use all three sudoers drop-ins (nmcli, memory, tuning)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-version",
+   "detail": "agent 1.2.3",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "certificate",
+   "detail": "valid for another 89d",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "clock",
+   "detail": "within 0s",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal is 0 kB with 9.0 GiB of CmaFree on kernel 7.0.0-1019-nvidia: the reading of a known regression (source: https://forums.developer.nvidia.com/t/dgx-spark-regression-kernel-7-0-0-1019-nvidia-causes-nccl-roce-ibv-reg-mr-iova2-enomem-6-17-0-1032-works/383023); the setting is applied and waits for a reboot: the running kernel does not have it yet",
+   "install": false,
+   "remedy": "restart this node when it is free of work; the doctor never reboots anything",
+   "status": "warn",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "disk",
+   "detail": "400 GiB free",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "docker-daemon",
+   "detail": "Docker 29.2.1 responding",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "runtime",
+   "channel": "agent",
+   "check": "docker-socket",
+   "detail": "reachable as alex (docker 29.2.1)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "docker-storage",
+   "detail": "docker stores layers with overlayfs",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "engine-cache-ownership",
+   "detail": "alex owns everything in the 9 directories the engine binds",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "gpu-access",
+   "detail": "nvidia-container-runtime-hook is installed, which is what --gpus all uses",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-actions",
+   "detail": "the actions helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-caches",
+   "detail": "the caches helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-serve",
+   "detail": "the serve helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "identity",
+   "detail": "no SSH access was offered, so this was not looked at",
+   "install": false,
+   "remedy": "",
+   "status": "unknown",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 7.0.0-1019-nvidia is a known regression: Kernel 7.0.0-1019-nvidia, NCCL over RoCE fails to register memory (source: https://forums.developer.nvidia.com/t/dgx-spark-regression-kernel-7-0-0-1019-nvidia-causes-nccl-roce-ibv-reg-mr-iova2-enomem-6-17-0-1032-works/383023); the setting is applied and waits for a reboot: the running kernel does not have it yet",
+   "install": false,
+   "remedy": "restart this node when it is free of work; the doctor never reboots anything",
+   "status": "warn",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "linger",
+   "detail": "lingering is on for alex",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "membership",
+   "detail": "enrolled as worker-1 in state accepted",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "model-disk",
+   "detail": "the Hugging Face cache: 400.0 GiB free, 200000000 inodes free; the container runtime's root: 400.0 GiB free, 200000000 inodes free",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "nvme-health",
+   "detail": "nvme0 (Samsung SSD 990 PRO 4TB) is live at 41 C (critical 85 C)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "reachability",
+   "detail": "no SSH access was offered, so this was not looked at",
+   "install": false,
+   "remedy": "",
+   "status": "unknown",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "swap",
+   "detail": "no swap is configured",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "time-sync",
+   "detail": "the clock is synchronised, and the time service is on",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-bluetooth",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "bluetooth",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "bluetooth.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-desktop",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "sudo systemctl set-default multi-user.target"
+    ],
+    "can_treat": false,
+    "consequential": true,
+    "default_target": "multi-user.target",
+    "id": "desktop",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo systemctl set-default graphical.target"
+    ],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "gdm3.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-dgx-dashboard",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "dgx_dashboard",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard-admin.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-fwupd-refresh",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "fwupd_refresh",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd-refresh.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-printing",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "printing",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.path",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups-browsed.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-snapd",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": true,
+    "id": "snapd",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "snaps": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.seeded.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.snap-repair.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-splash",
+   "detail": "the boot splash, a little memory held until the desktop starts. It costs: the graphical boot screen.",
+   "install": false,
+   "remedy": "do: edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and remove splash, then sudo update-grub, then sudo reboot. To undo: edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back, then sudo update-grub, then sudo reboot",
+   "status": "warn",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and remove splash",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "can_treat": false,
+    "cmdline_has_splash": true,
+    "consequential": false,
+    "id": "splash",
+    "memory_bytes": null,
+    "present": true,
+    "restore_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "needs-a-human-on-that-machine"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-watermark-boost",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.watermark_boost_factor = 0' | sudo tee /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=0"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "watermark_boost",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=15000"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "unit",
+   "detail": "spark-pulse-agent.service is active and enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "versions",
+   "detail": "kernel 7.0.0-1019-nvidia, driver 580.95.05, firmware 28.45.1020 (NVD0000000033), runtime 29.2.1",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  }
+ ],
+ "kernel-fix-pending/ssh": [
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-connection",
+   "detail": "connected and heartbeating",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "agent-privilege",
+   "detail": "the agent can use all three sudoers drop-ins (nmcli, memory, tuning)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-version",
+   "detail": "agent 1.2.3",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "certificate",
+   "detail": "valid for another 89d",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "clock",
+   "detail": "within 0s",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal is 0 kB with 9.0 GiB of CmaFree on kernel 7.0.0-1019-nvidia: the reading of a known regression (source: https://forums.developer.nvidia.com/t/dgx-spark-regression-kernel-7-0-0-1019-nvidia-causes-nccl-roce-ibv-reg-mr-iova2-enomem-6-17-0-1032-works/383023); the setting is applied and waits for a reboot: the running kernel does not have it yet",
+   "install": false,
+   "remedy": "restart this node when it is free of work; the doctor never reboots anything",
+   "status": "warn",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "disk",
+   "detail": "400 GiB free",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "docker-daemon",
+   "detail": "Docker 29.2.1 responding",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "runtime",
+   "channel": "agent",
+   "check": "docker-socket",
+   "detail": "reachable as alex (docker 29.2.1)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "docker-storage",
+   "detail": "docker stores layers with overlayfs",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "engine-cache-ownership",
+   "detail": "alex owns everything in the 9 directories the engine binds",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "gpu-access",
+   "detail": "nvidia-container-runtime-hook is installed, which is what --gpus all uses",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-actions",
+   "detail": "the actions helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-caches",
+   "detail": "the caches helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-serve",
+   "detail": "the serve helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "identity",
+   "detail": "node <node-id> at /home/alex/.local/share/spark-pulse/agent-identity",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "identity-permissions",
+   "detail": "node.key is mode 600",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 7.0.0-1019-nvidia is a known regression: Kernel 7.0.0-1019-nvidia, NCCL over RoCE fails to register memory (source: https://forums.developer.nvidia.com/t/dgx-spark-regression-kernel-7-0-0-1019-nvidia-causes-nccl-roce-ibv-reg-mr-iova2-enomem-6-17-0-1032-works/383023); the setting is applied and waits for a reboot: the running kernel does not have it yet",
+   "install": false,
+   "remedy": "restart this node when it is free of work; the doctor never reboots anything",
+   "status": "warn",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "linger",
+   "detail": "lingering is on for alex",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "membership",
+   "detail": "enrolled as worker-1 in state accepted",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "model-disk",
+   "detail": "the Hugging Face cache: 400.0 GiB free, 200000000 inodes free; the container runtime's root: 400.0 GiB free, 200000000 inodes free",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "nvme-health",
+   "detail": "nvme0 (Samsung SSD 990 PRO 4TB) is live at 41 C (critical 85 C)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "reachability",
+   "detail": "the node can reach the session port",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "swap",
+   "detail": "no swap is configured",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "time-sync",
+   "detail": "the clock is synchronised, and the time service is on",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "trust-bundle",
+   "detail": "the pin matches this CA",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "trust-bundle-file",
+   "detail": "ca.pem is intact",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-bluetooth",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "bluetooth",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "bluetooth.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-desktop",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "sudo systemctl set-default multi-user.target"
+    ],
+    "can_treat": true,
+    "consequential": true,
+    "default_target": "multi-user.target",
+    "id": "desktop",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo systemctl set-default graphical.target"
+    ],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "gdm3.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-dgx-dashboard",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "dgx_dashboard",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard-admin.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-fwupd-refresh",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "fwupd_refresh",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd-refresh.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-printing",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "printing",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.path",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups-browsed.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-snapd",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": true,
+    "id": "snapd",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "snaps": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.seeded.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.snap-repair.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-splash",
+   "detail": "the boot splash, a little memory held until the desktop starts. It costs: the graphical boot screen.",
+   "install": false,
+   "remedy": "do: edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and remove splash, then sudo update-grub, then sudo reboot. To undo: edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back, then sudo update-grub, then sudo reboot",
+   "status": "warn",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and remove splash",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "can_treat": false,
+    "cmdline_has_splash": true,
+    "consequential": false,
+    "id": "splash",
+    "memory_bytes": null,
+    "present": true,
+    "restore_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "needs-a-human-on-that-machine"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-watermark-boost",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.watermark_boost_factor = 0' | sudo tee /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=0"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "watermark_boost",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=15000"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "unit",
+   "detail": "spark-pulse-agent.service is active and enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "versions",
+   "detail": "kernel 7.0.0-1019-nvidia, driver 580.95.05, firmware 28.45.1020 (NVD0000000033), runtime 29.2.1",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  }
+ ],
+ "kernel-regression/agent-only": [
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-connection",
+   "detail": "connected and heartbeating",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "agent-privilege",
+   "detail": "the agent can use all three sudoers drop-ins (nmcli, memory, tuning)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-version",
+   "detail": "agent 1.2.3",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "certificate",
+   "detail": "valid for another 89d",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "clock",
+   "detail": "within 0s",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal is 0 kB with 9.0 GiB of CmaFree on kernel 7.0.0-1019-nvidia: the reading of a known regression (source: https://forums.developer.nvidia.com/t/dgx-spark-regression-kernel-7-0-0-1019-nvidia-causes-nccl-roce-ibv-reg-mr-iova2-enomem-6-17-0-1032-works/383023)",
+   "install": false,
+   "remedy": "echo 'GRUB_CMDLINE_LINUX_DEFAULT=\"$GRUB_CMDLINE_LINUX_DEFAULT kho=off\"' | sudo tee /etc/default/grub.d/99-zz-kho-off.cfg && sudo update-grub && sudo reboot (to undo: sudo rm /etc/default/grub.d/99-zz-kho-off.cfg && sudo update-grub, then reboot)",
+   "status": "warn",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "needs-a-human-on-that-machine"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "disk",
+   "detail": "400 GiB free",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "docker-daemon",
+   "detail": "Docker 29.2.1 responding",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "runtime",
+   "channel": "agent",
+   "check": "docker-socket",
+   "detail": "reachable as alex (docker 29.2.1)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "docker-storage",
+   "detail": "docker stores layers with overlayfs",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "engine-cache-ownership",
+   "detail": "alex owns everything in the 9 directories the engine binds",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "gpu-access",
+   "detail": "nvidia-container-runtime-hook is installed, which is what --gpus all uses",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-actions",
+   "detail": "the actions helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-caches",
+   "detail": "the caches helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-serve",
+   "detail": "the serve helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "identity",
+   "detail": "no SSH access was offered, so this was not looked at",
+   "install": false,
+   "remedy": "",
+   "status": "unknown",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 7.0.0-1019-nvidia is a known regression: Kernel 7.0.0-1019-nvidia, NCCL over RoCE fails to register memory (source: https://forums.developer.nvidia.com/t/dgx-spark-regression-kernel-7-0-0-1019-nvidia-causes-nccl-roce-ibv-reg-mr-iova2-enomem-6-17-0-1032-works/383023)",
+   "install": false,
+   "remedy": "echo 'GRUB_CMDLINE_LINUX_DEFAULT=\"$GRUB_CMDLINE_LINUX_DEFAULT kho=off\"' | sudo tee /etc/default/grub.d/99-zz-kho-off.cfg && sudo update-grub && sudo reboot (to undo: sudo rm /etc/default/grub.d/99-zz-kho-off.cfg && sudo update-grub, then reboot)",
+   "status": "warn",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "needs-a-human-on-that-machine"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "linger",
+   "detail": "lingering is on for alex",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "membership",
+   "detail": "enrolled as worker-1 in state accepted",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "model-disk",
+   "detail": "the Hugging Face cache: 400.0 GiB free, 200000000 inodes free; the container runtime's root: 400.0 GiB free, 200000000 inodes free",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "nvme-health",
+   "detail": "nvme0 (Samsung SSD 990 PRO 4TB) is live at 41 C (critical 85 C)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "reachability",
+   "detail": "no SSH access was offered, so this was not looked at",
+   "install": false,
+   "remedy": "",
+   "status": "unknown",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "swap",
+   "detail": "no swap is configured",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "time-sync",
+   "detail": "the clock is synchronised, and the time service is on",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-bluetooth",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "bluetooth",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "bluetooth.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-desktop",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "sudo systemctl set-default multi-user.target"
+    ],
+    "can_treat": false,
+    "consequential": true,
+    "default_target": "multi-user.target",
+    "id": "desktop",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo systemctl set-default graphical.target"
+    ],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "gdm3.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-dgx-dashboard",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "dgx_dashboard",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard-admin.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-fwupd-refresh",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "fwupd_refresh",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd-refresh.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-printing",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "printing",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.path",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups-browsed.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-snapd",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": true,
+    "id": "snapd",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "snaps": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.seeded.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.snap-repair.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-splash",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and remove splash",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "can_treat": false,
+    "cmdline_has_splash": false,
+    "consequential": false,
+    "id": "splash",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-watermark-boost",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.watermark_boost_factor = 0' | sudo tee /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=0"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "watermark_boost",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=15000"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "unit",
+   "detail": "spark-pulse-agent.service is active and enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "versions",
+   "detail": "kernel 7.0.0-1019-nvidia, driver 580.95.05, firmware 28.45.1020 (NVD0000000033), runtime 29.2.1",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  }
+ ],
+ "kernel-regression/ssh": [
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-connection",
+   "detail": "connected and heartbeating",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "agent-privilege",
+   "detail": "the agent can use all three sudoers drop-ins (nmcli, memory, tuning)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-version",
+   "detail": "agent 1.2.3",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "certificate",
+   "detail": "valid for another 89d",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "clock",
+   "detail": "within 0s",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal is 0 kB with 9.0 GiB of CmaFree on kernel 7.0.0-1019-nvidia: the reading of a known regression (source: https://forums.developer.nvidia.com/t/dgx-spark-regression-kernel-7-0-0-1019-nvidia-causes-nccl-roce-ibv-reg-mr-iova2-enomem-6-17-0-1032-works/383023)",
+   "install": false,
+   "remedy": "Known regression: /proc/meminfo shows CmaTotal 0 kB with several GiB of CmaFree, the reading seen on the node that hit NCCL over RoCE ibv_reg_mr_iova2 \"Cannot allocate memory\" (see the thread). The thread does not name a cause. kho=off on the kernel command line cleared it there; it needs a reboot.",
+   "status": "warn",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "needs-a-decision"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "disk",
+   "detail": "400 GiB free",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "docker-daemon",
+   "detail": "Docker 29.2.1 responding",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "runtime",
+   "channel": "agent",
+   "check": "docker-socket",
+   "detail": "reachable as alex (docker 29.2.1)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "docker-storage",
+   "detail": "docker stores layers with overlayfs",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "engine-cache-ownership",
+   "detail": "alex owns everything in the 9 directories the engine binds",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "gpu-access",
+   "detail": "nvidia-container-runtime-hook is installed, which is what --gpus all uses",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-actions",
+   "detail": "the actions helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-caches",
+   "detail": "the caches helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-serve",
+   "detail": "the serve helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "identity",
+   "detail": "node <node-id> at /home/alex/.local/share/spark-pulse/agent-identity",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "identity-permissions",
+   "detail": "node.key is mode 600",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 7.0.0-1019-nvidia is a known regression: Kernel 7.0.0-1019-nvidia, NCCL over RoCE fails to register memory (source: https://forums.developer.nvidia.com/t/dgx-spark-regression-kernel-7-0-0-1019-nvidia-causes-nccl-roce-ibv-reg-mr-iova2-enomem-6-17-0-1032-works/383023)",
+   "install": false,
+   "remedy": "Known regression: on this kernel NCCL over RoCE fails with ibv_reg_mr_iova2 \"Cannot allocate memory\", on one node at a time, and the forum thread reports 6.17.0-1031 and 6.17.0-1032 working. The thread does not name a cause. Boot one of those kernels, or try the kho=off command-line setting that cleared it on the cluster this check came from (it needs a reboot).",
+   "status": "warn",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "needs-a-decision"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "linger",
+   "detail": "lingering is on for alex",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "membership",
+   "detail": "enrolled as worker-1 in state accepted",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "model-disk",
+   "detail": "the Hugging Face cache: 400.0 GiB free, 200000000 inodes free; the container runtime's root: 400.0 GiB free, 200000000 inodes free",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "nvme-health",
+   "detail": "nvme0 (Samsung SSD 990 PRO 4TB) is live at 41 C (critical 85 C)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "reachability",
+   "detail": "the node can reach the session port",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "swap",
+   "detail": "no swap is configured",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "time-sync",
+   "detail": "the clock is synchronised, and the time service is on",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "trust-bundle",
+   "detail": "the pin matches this CA",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "trust-bundle-file",
+   "detail": "ca.pem is intact",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-bluetooth",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "bluetooth",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "bluetooth.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-desktop",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "sudo systemctl set-default multi-user.target"
+    ],
+    "can_treat": true,
+    "consequential": true,
+    "default_target": "multi-user.target",
+    "id": "desktop",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo systemctl set-default graphical.target"
+    ],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "gdm3.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-dgx-dashboard",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "dgx_dashboard",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard-admin.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-fwupd-refresh",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "fwupd_refresh",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd-refresh.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-printing",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "printing",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.path",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups-browsed.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-snapd",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": true,
+    "id": "snapd",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "snaps": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.seeded.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.snap-repair.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-splash",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and remove splash",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "can_treat": false,
+    "cmdline_has_splash": false,
+    "consequential": false,
+    "id": "splash",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-watermark-boost",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.watermark_boost_factor = 0' | sudo tee /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=0"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "watermark_boost",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=15000"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "unit",
+   "detail": "spark-pulse-agent.service is active and enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "versions",
+   "detail": "kernel 7.0.0-1019-nvidia, driver 580.95.05, firmware 28.45.1020 (NVD0000000033), runtime 29.2.1",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  }
+ ],
  "low-disk/agent-only": [
   {
    "category": "",
@@ -25259,6 +30257,18 @@
    "channel": "agent",
    "check": "clock",
    "detail": "within 0s",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
    "install": false,
    "remedy": "",
    "status": "ok",
@@ -25431,6 +30441,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -25906,6 +30928,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -26082,6 +31116,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -26581,6 +31627,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -26745,6 +31803,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -27264,6 +32334,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -27440,6 +32522,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -27983,6 +33077,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -28147,6 +33253,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -28622,6 +33740,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "CmaTotal 1048576 kB, CmaFree 1 GiB: not the signature of the known regression",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -28798,6 +33928,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.17.0-1021-nvidia: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -29297,6 +34439,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "not applicable: this check is for aarch64 NVIDIA kernels, and this node runs x86_64 6.8.0-45-generic",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -29437,6 +34591,18 @@
    "remedy": "",
    "status": "unknown",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.8.0-45-generic: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -29985,6 +35151,18 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "cma-signature",
+   "detail": "not applicable: this check is for aarch64 NVIDIA kernels, and this node runs x86_64 6.8.0-45-generic",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "host",
    "channel": "agent",
    "check": "disk",
@@ -30137,6 +35315,18 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "kernel",
+   "channel": "agent",
+   "check": "kernel-known-issues",
+   "detail": "kernel 6.8.0-45-generic: no known issue in this release's table",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
    "tuning": null,
    "verdict": "nothing-to-do"
   },

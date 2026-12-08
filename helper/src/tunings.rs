@@ -102,10 +102,22 @@ pub(crate) fn run_bounded(
     args: &[&str],
     limit: Duration,
 ) -> Result<String, String> {
+    run_bounded_env(program, args, limit, &[])
+}
+
+/// [`run_bounded`] with the named variables and nothing else in the
+/// environment (a script that finds its own tools through `PATH`).
+pub(crate) fn run_bounded_env(
+    program: &Path,
+    args: &[&str],
+    limit: Duration,
+    vars: &[(&str, &str)],
+) -> Result<String, String> {
     use std::io::Read;
     let mut child = Command::new(program)
         .args(args)
         .env_clear()
+        .envs(vars.iter().copied())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()

@@ -78,6 +78,85 @@ function FindingRow({ f }: { f: DoctorFinding }) {
   );
 }
 
+type KernelFixState = "offered" | "pending" | "applied";
+
+/** The fix of a known kernel problem a finding offers, has written or has in
+ *  effect, from the finding's typed marker: `kernel_fix[_pending|_applied]:id`. */
+function kernelFixOf(f: DoctorFinding): { id: string; state: KernelFixState } | null {
+  const [kind, id] = (f.reading ?? "").split(":");
+  const states: Record<string, KernelFixState> = {
+    kernel_fix: "offered",
+    kernel_fix_pending: "pending",
+    kernel_fix_applied: "applied",
+  };
+  const state = states[kind ?? ""];
+  return state && id ? { id, state } : null;
+}
+
+/** What a person decides about a known kernel problem. Writing the setting is
+ *  a click here and never a side effect of "Repair what is fixable"; it does
+ *  not reboot the node, and the row says so before it is asked. */
+function KernelFixSection({
+  findings,
+  node,
+  busy,
+  onChange,
+}: {
+  findings: DoctorFinding[];
+  node: ClusterNode;
+  /** The fix being changed, or null. */
+  busy: string | null;
+  onChange: (id: string, direction: "apply" | "restore") => void;
+}) {
+  const { t } = useI18n();
+  const [asking, setAsking] = useState<string | null>(null);
+  const fixes = new Map<string, { id: string; state: KernelFixState; decide: boolean }>();
+  for (const f of findings) {
+    const fix = kernelFixOf(f);
+    if (!fix || fixes.has(fix.id)) continue;
+    fixes.set(fix.id, { ...fix, decide: f.verdict === "needs-a-decision" });
+  }
+  if (fixes.size === 0) return null;
+  return (
+    <div data-testid="doctor-kernel-fix" className="space-y-2">
+      <p className="text-[13px] font-medium">{t("nodes.doctor.kernelFix.title")}</p>
+      {[...fixes.values()].map((fix) => (
+        <div
+          key={fix.id}
+          data-testid={`doctor-kernel-fix-${fix.id}`}
+          className="flex flex-wrap items-center justify-between gap-2 text-[13px]"
+        >
+          <span className="text-muted">{t(`nodes.doctor.kernelFix.state.${fix.state}`)}</span>
+          {fix.state === "offered" && fix.decide && (
+            <Button size="sm" variant="primary" loading={busy === fix.id} disabled={busy !== null} onClick={() => setAsking(fix.id)}>
+              {t("nodes.doctor.kernelFix.apply", { fix: "kho=off" })}
+            </Button>
+          )}
+          {fix.state !== "offered" && (
+            <Button size="sm" variant="ghost" loading={busy === fix.id} disabled={busy !== null} onClick={() => onChange(fix.id, "restore")}>
+              {t("nodes.doctor.kernelFix.remove", { fix: "kho=off" })}
+            </Button>
+          )}
+        </div>
+      ))}
+      {asking && (
+        <ConfirmModal
+          open
+          onClose={() => setAsking(null)}
+          onConfirm={() => {
+            const id = asking;
+            setAsking(null);
+            onChange(id, "apply");
+          }}
+          title={t("nodes.doctor.kernelFix.confirmTitle", { fix: "kho=off", node: node.name })}
+          message={t("nodes.doctor.kernelFix.confirmBody")}
+          confirmLabel={t("nodes.doctor.kernelFix.apply", { fix: "kho=off" })}
+        />
+      )}
+    </div>
+  );
+}
+
 /** The node clean-ups, kept apart from the faults: nothing here is wrong with
  *  the node, it is memory a model could have. Applying one is a click on that
  *  row, never a side effect of "Repair what is fixable". */
@@ -365,6 +444,8 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
           </div>
 
           <Findings report={report} />
+
+          <KernelFixSection findings={faults} node={node} busy={changing} onChange={change} />
 
           {tunings.length > 0 && <TuningSection findings={tunings} busy={changing ?? (repairing || installing ? "" : null)} onChange={change} />}
 
