@@ -210,6 +210,17 @@ def test_a_job_on_the_same_node_for_other_files_is_refused_not_reused(
         models._jobs.pop("r4", None)
 
 
+def test_a_run_whose_nodes_hold_the_model_gets_no_jobs_from_an_unrelated_download(
+    monkeypatch, one_source, fleet
+):
+    _running("r5", node="b")
+    monkeypatch.setattr(dt, "nodes_lacking", lambda model, nodes: [])
+    try:
+        assert models.start_downloads("m", run_nodes=["a"]) == []
+    finally:
+        models._jobs.pop("r5", None)
+
+
 def test_a_different_explicit_node_is_a_409(fleet, one_source):
     _running("r2")
     try:

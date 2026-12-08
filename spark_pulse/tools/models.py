@@ -1016,11 +1016,13 @@ def start_downloads(
             return running
         lacking = download_target.nodes_lacking(model, run_nodes)
         if all(any(download_target.names_job(n, j) for j in running) for n in lacking):
+            # Only jobs that name a node of this run: nothing lacking is no
+            # jobs, so a run never waits on an unrelated download.
             return [
                 j
                 for j in running
                 if any(download_target.names_job(n, j) for n in lacking)
-            ] or running
+            ]
         nodes = lacking
     else:
         nodes = download_target.nodes_lacking(model, run_nodes or [])
