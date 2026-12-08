@@ -610,7 +610,10 @@ def bundle_binary(bundle: AgentBundle) -> bytes:
     and runs (``spark-pulse-agent install``), since the installer lays the
     release out itself."""
     with tarfile.open(fileobj=io.BytesIO(bundle.data), mode="r:gz") as tar:
-        member = tar.extractfile("bin/spark-pulse-agent")
+        try:
+            member = tar.extractfile("bin/spark-pulse-agent")
+        except KeyError:
+            member = None
         if member is None:
             raise MissingAgentBinary("the bundle carries no bin/spark-pulse-agent")
         return member.read()

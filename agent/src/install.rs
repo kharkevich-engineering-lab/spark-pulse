@@ -663,11 +663,7 @@ pub fn validate_account(account: &Account) -> Result<()> {
     if !account.home.starts_with('/') {
         bail!("HOME is not an absolute path");
     }
-    if !account
-        .home
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
-    {
+    if !render::unit_path_safe(&account.home) {
         bail!("HOME holds characters this installer will not write into a unit");
     }
     Ok(())
@@ -1171,12 +1167,7 @@ async fn install_steps(
     }
     let work = Work::create(args.dry_run)?;
     if args.sudoers_only {
-        for kind in &sudoers {
-            stage_dropin(doer, &work, kind, &account.user)?;
-        }
-        for kind in &sudoers {
-            install_dropin(doer, &work, kind)?;
-        }
+        place_dropins(doer, &work, &sudoers, account)?;
         return Ok(());
     }
     let unpacked = work.path.join("unpacked");
@@ -1206,12 +1197,7 @@ async fn install_steps(
         // Everything that needs root is done *now*, before the token is spent:
         // the drop-ins staged, checked and installed, the helper's root-owned
         // copy staged and hashed. What follows the enrolment is the user's own.
-        for kind in &sudoers {
-            stage_dropin(doer, &work, kind, &account.user)?;
-        }
-        for kind in &sudoers {
-            install_dropin(doer, &work, kind)?;
-        }
+        place_dropins(doer, &work, &sudoers, account)?;
         let mut prepared = None;
         if args.helper {
             doer.record(
@@ -1234,12 +1220,7 @@ async fn install_steps(
         .await?;
         helper_plan = prepared;
     } else {
-        for kind in &sudoers {
-            stage_dropin(doer, &work, kind, &account.user)?;
-        }
-        for kind in &sudoers {
-            install_dropin(doer, &work, kind)?;
-        }
+        place_dropins(doer, &work, &sudoers, account)?;
         // Enrol before anything is installed or started, and after every
         // privileged step: the token is spent last.
         if enrolling {
@@ -1482,6 +1463,51 @@ fn stage_dropin(doer: &mut Doer<'_>, work: &Work, kind: &str, user: &str) -> Res
         );
     }
     Ok(())
+}
+
+/// Stage, check and install each drop-in, then record which are now there in
+/// the agent's own state: `/etc/sudoers.d` is root's, so the removal that comes
+/// later can only know what was written from this.
+fn place_dropins(
+    doer: &mut Doer<'_>,
+    work: &Work,
+    kinds: &[String],
+    account: &Account,
+) -> Result<()> {
+    for kind in kinds {
+        stage_dropin(doer, work, kind, &account.user)?;
+    }
+    for kind in kinds {
+        install_dropin(doer, work, kind)?;
+    }
+    if kinds.is_empty() {
+        return Ok(());
+    }
+    let layout = UserLayout::new(&account.home);
+    let state = PathBuf::from(layout.dropins_state_path());
+    let mut held = read_dropins_state(&state);
+    for kind in kinds {
+        if !held.contains(kind) {
+            held.push(kind.clone());
+        }
+    }
+    if let Some(parent) = state.parent() {
+        doer.mkdir(parent, 0o700, false)?;
+    }
+    doer.write(&state, format!("{}\n", held.join("\n")).as_bytes(), 0o600)
+}
+
+/// The drop-in kinds the agent recorded as written; empty when it recorded none.
+fn read_dropins_state(path: &Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .map(|text| {
+            text.lines()
+                .map(str::trim)
+                .filter(|line| render::dropin_file(line).is_some())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Put a drop-in in place. The bytes are copied to a root-owned temporary name
@@ -2246,18 +2272,21 @@ fn uninstall_steps(
     }
 
     // What needs root lives where only root can look: the sudoers drop-ins and,
-    // from an older control plane, a system unit. Only asked about when there is
-    // something to remove (or no way to tell), through sudo, and left (said so,
-    // `sudo_pending`) when sudo cannot be used.
+    // from an older control plane, a system unit. Whether the drop-ins exist is
+    // the agent's own record (written when it installed them) or, where the
+    // directory happens to be readable, what is there; `unknown` is neither, and
+    // is tried only with a passwordless sudo, never asked about.
     let files: Vec<String> = render::DROPINS
         .iter()
         .map(|(_, file)| format!("{SUDOERS_DIR}/{file}"))
         .collect();
+    let state_path = PathBuf::from(layout.dropins_state_path());
+    let recorded = !read_dropins_state(&state_path).is_empty();
     let states: Vec<Presence> = files
         .iter()
         .map(|file| doer.runner.presence(Path::new(file)))
         .collect();
-    findings.dropins = if states.contains(&Presence::Present) {
+    findings.dropins = if recorded || states.contains(&Presence::Present) {
         "present"
     } else if states.contains(&Presence::Unknown) {
         "unknown"
@@ -2268,17 +2297,23 @@ fn uninstall_steps(
     if findings.dropins == "absent" && !system {
         return Ok(());
     }
+    // Only a thing known to be there is worth a password.
+    let known = findings.dropins == "present" || system;
 
     if !doer.dry_run {
         if let Err(why) = check_sudo(doer.runner, doer.sudo_password.as_deref()) {
-            findings.sudo_pending = true;
-            doer.warn(
-                "sudoers",
-                &format!(
-                    "{why}; the sudoers drop-ins under {SUDOERS_DIR}{} were left in place",
-                    if system { " and the system unit" } else { "" }
-                ),
-            );
+            if known {
+                findings.sudo_pending = true;
+                doer.warn(
+                    "sudoers",
+                    &format!(
+                        "{why}; the sudoers drop-ins under {SUDOERS_DIR}{} were left in place",
+                        if system { " and the system unit" } else { "" }
+                    ),
+                );
+            } else {
+                doer.say("sudo needs a password and no drop-in is recorded; leaving /etc/sudoers.d as it is");
+            }
             return Ok(());
         }
     }
@@ -2286,7 +2321,12 @@ fn uninstall_steps(
         let mut command = doer.privileged(&["rm", "-f"]);
         command.extend(files);
         match doer.run(command) {
-            Ok(done) if done.ok() || doer.dry_run => doer.say("removed the sudoers drop-ins"),
+            Ok(done) if done.ok() || doer.dry_run => {
+                doer.say("removed the sudoers drop-ins");
+                if !doer.dry_run {
+                    let _ = std::fs::remove_file(&state_path);
+                }
+            }
             Ok(done) => doer.warn(
                 "sudoers",
                 &format!(
@@ -2302,6 +2342,12 @@ fn uninstall_steps(
     }
     if system {
         // One-time migration: the unit an older control plane installed as root.
+        // Its node id is read first (the directory is root's, so through sudo
+        // when this account cannot read it), because the control plane forgets
+        // that node only if it is told which one went.
+        if findings.node_id.is_none() {
+            findings.node_id = system_node_id(doer);
+        }
         let _ = doer.run(doer.privileged(&["systemctl", "disable", "--now", render::UNIT_NAME]));
         for path in [SYSTEM_UNIT, SYSTEM_ROOT] {
             doer.run_ok(
@@ -2323,6 +2369,26 @@ fn uninstall_steps(
         }
     }
     Ok(())
+}
+
+/// The node id a system-scope install holds, from its identity directory.
+fn system_node_id(doer: &mut Doer<'_>) -> Option<String> {
+    if let Ok(Some(held)) = identity::AgentIdentity::load(Path::new(SYSTEM_IDENTITY)) {
+        return Some(held.meta.node_id.clone());
+    }
+    if doer.dry_run {
+        return None;
+    }
+    let file = format!("{SYSTEM_IDENTITY}/identity.json");
+    let read = doer.run(doer.privileged(&["cat", &file])).ok()?;
+    if !read.ok() {
+        return None;
+    }
+    serde_json::from_str::<serde_json::Value>(&read.stdout)
+        .ok()?
+        .get("node_id")?
+        .as_str()
+        .map(str::to_string)
 }
 
 /// `spark-pulse-agent uninstall`. Returns the process exit code.
@@ -3433,8 +3499,14 @@ mod tests {
         let fake = Fake::new(&[]);
         let report = run(&a, home.path(), &fake, None).await;
         assert!(report.ok, "{:?}", report.error);
-        assert!(!home.path().join(".local").exists());
         assert!(!home.path().join(".config").exists());
+        // The only thing written is the agent's own record of the drop-ins.
+        let layout = UserLayout::new(&home.path().display().to_string());
+        assert_eq!(
+            std::fs::read_to_string(layout.dropins_state_path()).unwrap(),
+            "nmcli\nmemory\n"
+        );
+        assert!(!Path::new(&layout.install_root()).exists());
         let calls = fake.calls();
         assert!(calls
             .iter()
@@ -3537,6 +3609,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let layout = UserLayout::new(&home.path().display().to_string());
         std::fs::create_dir_all(layout.install_root()).unwrap();
+        record_dropins(&layout);
         let u = UninstallArgs {
             remove_identity: false,
             sudo_password_stdin: false,
@@ -3619,6 +3692,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let layout = UserLayout::new(&home.path().display().to_string());
         std::fs::create_dir_all(layout.install_root()).unwrap();
+        record_dropins(&layout);
         let first = Fake::new(&["sudo -n true"]);
         let report = uninstall(
             &quiet_uninstall(false, false),
@@ -3628,7 +3702,7 @@ mod tests {
         );
         assert!(report.ok);
         assert_eq!(report.sudo_pending, Some(true));
-        assert_eq!(report.dropins.as_deref(), Some("unknown"));
+        assert_eq!(report.dropins.as_deref(), Some("present"));
         assert!(report.warnings.iter().any(|w| w.capability == "sudoers"));
         // The tree is gone; the second pass is the privileged part alone.
         let second = Fake::new(&[]);
@@ -3700,5 +3774,80 @@ mod tests {
             .steps
             .iter()
             .any(|s| s.action == "run" && s.status == Some(0)));
+    }
+
+    fn record_dropins(layout: &UserLayout) {
+        let state = PathBuf::from(layout.dropins_state_path());
+        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+        std::fs::write(&state, "nmcli\nmemory\n").unwrap();
+    }
+
+    #[test]
+    fn drop_ins_nobody_recorded_are_never_worth_a_password() {
+        let home = tempfile::tempdir().unwrap();
+        let layout = UserLayout::new(&home.path().display().to_string());
+        std::fs::create_dir_all(layout.install_root()).unwrap();
+        let report = uninstall(
+            &quiet_uninstall(false, false),
+            &account(home.path()),
+            &Fake::new(&["sudo -n true"]),
+            None,
+        );
+        assert!(report.ok);
+        assert_eq!(report.dropins.as_deref(), Some("unknown"));
+        assert_eq!(report.sudo_pending, Some(false));
+        assert!(report.warnings.is_empty());
+    }
+
+    #[test]
+    fn removing_the_drop_ins_removes_the_record_of_them() {
+        let home = tempfile::tempdir().unwrap();
+        let layout = UserLayout::new(&home.path().display().to_string());
+        std::fs::create_dir_all(layout.install_root()).unwrap();
+        record_dropins(&layout);
+        let report = uninstall(
+            &quiet_uninstall(false, false),
+            &account(home.path()),
+            &Fake::new(&[]),
+            None,
+        );
+        assert!(report.ok, "{:?}", report.error);
+        assert!(!Path::new(&layout.dropins_state_path()).exists());
+    }
+
+    #[test]
+    fn a_system_install_names_its_node_so_the_ledger_can_forget_it() {
+        struct System(Fake);
+        impl Runner for System {
+            fn run(&self, argv: &[String]) -> Result<Outcome> {
+                self.0.run(argv)
+            }
+            fn interactive(&self, argv: &[String]) -> Result<bool> {
+                self.0.interactive(argv)
+            }
+            fn presence(&self, path: &Path) -> Presence {
+                if path == Path::new(SYSTEM_UNIT) || path == Path::new(SYSTEM_IDENTITY) {
+                    Presence::Present
+                } else {
+                    Presence::Absent
+                }
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let runner = System(Fake::new(&[]).saying("cat", "{\"node_id\": \"sys-node-3\"}"));
+        let report = uninstall(
+            &quiet_uninstall(true, false),
+            &account(home.path()),
+            &runner,
+            None,
+        );
+        assert!(report.ok, "{:?}", report.error);
+        assert_eq!(report.node_id.as_deref(), Some("sys-node-3"));
+        assert_eq!(report.removed_identity, Some(true));
+        assert!(runner
+            .0
+            .calls()
+            .iter()
+            .any(|c| c == "sudo -n rm -rf /var/lib/spark-pulse/agent"));
     }
 }

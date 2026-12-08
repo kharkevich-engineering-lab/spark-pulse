@@ -251,3 +251,58 @@ def test_uninstall_on_a_home_with_no_agent_reports_nothing_found(agent, tmp_path
     )
     assert ran.returncode == 0, ran.stderr
     assert json.loads(ran.stdout)["ok"]
+
+
+def test_a_failed_render_is_an_error_with_its_reason_not_no_binary(
+    monkeypatch, tmp_path
+):
+    from spark_pulse.agent import agent_render
+    from spark_pulse.agent.bundle import MissingAgentBinary
+
+    def missing():
+        raise MissingAgentBinary("none")
+
+    monkeypatch.setattr(agent_render.agent_bundle, "host_binary", missing)
+    # (the suite's golden fallback wraps ``sudoers``; ask the renderer itself)
+    assert agent_render._render(["unit"], "the unit") is None, "no binary is None"
+
+    broken = tmp_path / "spark-pulse-agent"
+    broken.write_text("#!/bin/sh\necho 'no such kind' >&2\nexit 3\n")
+    broken.chmod(0o755)
+    monkeypatch.setattr(agent_render.agent_bundle, "host_binary", lambda: broken)
+    with pytest.raises(agent_render.RenderFailed, match="no such kind"):
+        agent_render._render(["sudoers", "nmcli", "--user", "spark"], "the drop-in")
+
+
+def test_the_doctor_says_why_it_cannot_compare_when_the_render_failed(monkeypatch):
+    from spark_pulse.agent import agent_render
+    from spark_pulse.agent.doctor_checks import node
+
+    def failing(kind, user):
+        raise agent_render.RenderFailed("the binary is for another architecture")
+
+    monkeypatch.setattr(node.agent_render, "sudoers", failing)
+    monkeypatch.setattr(node, "_AGENT_RENDERED", None)
+    assert node.expected_sudoers_commands() == {}
+    assert "another architecture" in node._RENDER_ERROR
+
+
+def test_a_home_with_an_at_sign_renders_into_the_unit(agent):
+    rendered = _run(
+        agent,
+        "render",
+        "unit",
+        "--home",
+        "/home/alice@corp.example",
+        "--control",
+        "10.0.0.1:8110",
+    )
+    assert rendered.returncode == 0, rendered.stderr
+    assert (
+        "Environment=SPARK_PULSE_AGENT_DIR=/home/alice@corp.example/.local/share/"
+        in rendered.stdout
+    )
+    hostile = _run(
+        agent, "render", "unit", "--home", "/home/a%h", "--control", "10.0.0.1:8110"
+    )
+    assert hostile.returncode != 0

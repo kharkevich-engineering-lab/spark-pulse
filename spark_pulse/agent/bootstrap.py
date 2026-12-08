@@ -411,7 +411,13 @@ class SudoersDropin:
     def text(self, user: str) -> str:
         """The drop-in for ``user`` as the shipped agent renders it
         (``spark-pulse-agent render sudoers``): the one copy of the rules."""
-        text = agent_render.sudoers(self.name, user)
+        try:
+            text = agent_render.sudoers(self.name, user)
+        except agent_render.RenderFailed as exc:
+            raise BootstrapError(
+                f"the agent binary could not render the {self.label} sudoers "
+                f"drop-in: {exc}"
+            ) from exc
         if text is None:
             raise BootstrapError(
                 f"this machine has no agent binary to render the {self.label} "
@@ -1485,7 +1491,6 @@ async def _place_agent(
             result, report, "the agent's installer", identity_dir=paths.identity_dir
         )
         report.note(f"the agent's installer ran on {report.host}")
-        _record_agent_steps(report, outcome)
 
         node_id = converge_on or str(outcome.get("node_id") or "")
         if not node_id:
@@ -1666,23 +1671,22 @@ async def install_sudoers_dropins(
     else:
         binary = bundle_binary(bundle)
     installer = await _stage_installer(session, paths, binary, report)
-    sudo_stdin = await _sudo_for_agent(runner, report)
-    argv = [
-        installer,
-        "install",
-        "--json",
-        "--sudoers-only",
-        "--sudoers",
-        ",".join(d.name for d in SUDOERS_DROPINS),
-    ]
-    if sudo_stdin is not None:
-        argv.append("--sudo-password-stdin")
     try:
+        sudo_stdin = await _sudo_for_agent(runner, report)
+        argv = [
+            installer,
+            "install",
+            "--json",
+            "--sudoers-only",
+            "--sudoers",
+            ",".join(d.name for d in SUDOERS_DROPINS),
+        ]
+        if sudo_stdin is not None:
+            argv.append("--sudo-password-stdin")
         result = await session.run(
             shlex.join(argv), stdin=sudo_stdin, timeout=INSTALL_TIMEOUT
         )
-        outcome = _agent_report(result, report, "the agent's installer")
-        _record_agent_steps(report, outcome)
+        _agent_report(result, report, "the agent's installer")
     finally:
         await _remove_staged(session, installer)
 
@@ -1742,13 +1746,15 @@ def _agent_report(
     what: str,
     *,
     identity_dir: str = "",
+    warnings: bool = True,
 ) -> dict[str, Any]:
     """The JSON the agent printed, or the reason there is none.
 
     Exit status 2 is the installer's own refusal to replace an identity it
     holds (another control plane's, or one it could not ask about): it raises
     :class:`ExistingIdentity`, with the directory, so the router's specific
-    answer still applies."""
+    answer still applies. The agent's steps, sudo calls and (unless
+    ``warnings`` is false) warnings are recorded before any of that."""
     try:
         outcome = json.loads(result.stdout)
         if not isinstance(outcome, dict):
@@ -1758,6 +1764,11 @@ def _agent_report(
             f"{what} on {report.host} printed no report: "
             f"{(result.stderr or result.stdout).strip()[:400] or 'no output'}"
         ) from None
+    # What the agent did is recorded whether or not it finished: a run that
+    # failed on its fourth step still took three, and the report says which.
+    _record_agent_steps(report, outcome)
+    if warnings:
+        _record_agent_warnings(report, outcome)
     if not outcome.get("ok"):
         reason = str(outcome.get("error") or result.stderr).strip()[:400]
         if result.returncode == 2:
@@ -1769,15 +1780,12 @@ def _agent_report(
     return outcome
 
 
-def _record_agent_steps(
-    report: InstallReport, outcome: dict[str, Any], *, warnings: bool = True
-) -> None:
+def _record_agent_steps(report: InstallReport, outcome: dict[str, Any]) -> None:
     """The agent's own account of what it did, in the report's shape.
 
     Each step it took that left something behind becomes a note; each ``sudo``
     it ran is in the privileged calls beside the ones this side made, with the
-    exit status it had; each warning is a concession, filed under the
-    capability the agent named, because it is something the operator gave up."""
+    exit status it had."""
     for step in outcome.get("steps") or []:
         action, target = str(step.get("action", "")), str(step.get("target", ""))
         status = step.get("status")
@@ -1800,12 +1808,14 @@ def _record_agent_steps(
                     "returncode": status if isinstance(status, int) else 0,
                 }
             )
-    if not warnings:
-        return
+
+
+def _record_agent_warnings(report: InstallReport, outcome: dict[str, Any]) -> None:
+    """Each warning is a concession, filed under the capability the agent named,
+    because it is something the operator gave up."""
     for warning in outcome.get("warnings") or []:
-        capability = str(warning.get("capability") or "install")
         report.concede(
-            capability,
+            str(warning.get("capability") or "install"),
             str(warning.get("message") or ""),
             "the agent's installer carried on without it: see the concession",
         )
@@ -1925,18 +1935,17 @@ async def _tear_down(
         if destroy_identity:
             argv.append("--remove-identity")
         first = await session.run(shlex.join(argv), timeout=UNINSTALL_TIMEOUT)
-        outcome = _agent_report(first, report, "the agent's uninstaller")
+        outcome = _agent_report(
+            first, report, "the agent's uninstaller", warnings=False
+        )
 
         # Whatever needs root is the agent's to remove, through sudo. It says
-        # when sudo wanted a password and what it could not look at; a password
-        # is asked for only then, and never failing the rest: an empty one or a
-        # refused one leaves the drop-ins and says so.
+        # when sudo wanted a password for something it knows is there (a
+        # drop-in it recorded, a system unit); a password is asked for only
+        # then, and never failing the rest: an empty one or a refused one
+        # leaves them and says so. Drop-ins nobody recorded are not asked for.
         final = outcome
-        if (
-            outcome.get("sudo_pending")
-            and outcome.get("dropins") != "absent"
-            and sudo_password_prompt is not None
-        ):
+        if outcome.get("sudo_pending") and sudo_password_prompt is not None:
             runner = PrivilegedRunner(session, caps)
             try:
                 typed = await sudo_password_prompt(
@@ -1953,11 +1962,13 @@ async def _tear_down(
                         stdin=sudo_stdin,
                         timeout=UNINSTALL_TIMEOUT,
                     )
+                    done = _agent_report(second, report, "the agent's uninstaller")
                     final = {
-                        **_agent_report(second, report, "the agent's uninstaller"),
+                        **done,
+                        "node_id": done.get("node_id") or outcome.get("node_id"),
                         "removed_identity": bool(
                             outcome.get("removed_identity")
-                            or _safe_flag(second, "removed_identity")
+                            or done.get("removed_identity")
                         ),
                     }
             except BootstrapError as exc:
@@ -1968,10 +1979,9 @@ async def _tear_down(
                 )
             finally:
                 runner.drop()
-        _record_agent_steps(report, outcome, warnings=final is outcome)
-        if final is not outcome:
-            _record_agent_steps(report, final)
-        node_id = str(outcome.get("node_id") or "")
+        if final is outcome:
+            _record_agent_warnings(report, outcome)
+        node_id = str(final.get("node_id") or outcome.get("node_id") or "")
         report.node_id = node_id
         if outcome.get("found"):
             report.note(f"removed {paths.install_root} and {paths.unit_path}")
@@ -2004,14 +2014,6 @@ async def _tear_down(
         if installer:
             await _remove_staged(session, installer)
         await session.close()
-
-
-def _safe_flag(result: RunResult, key: str) -> bool:
-    """``key`` from the JSON the agent printed; false when there is none."""
-    try:
-        return bool(json.loads(result.stdout).get(key))
-    except (ValueError, AttributeError):
-        return False
 
 
 async def reenroll_node(

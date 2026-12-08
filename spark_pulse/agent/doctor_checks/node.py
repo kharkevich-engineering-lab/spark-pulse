@@ -242,6 +242,7 @@ SUDO_LIST_COMMAND = "sudo -n -l"
 
 
 _AGENT_RENDERED: dict[str, tuple[str, ...]] | None = None
+_RENDER_ERROR = ""
 
 
 def expected_sudoers_commands() -> dict[str, tuple[str, ...]]:
@@ -251,13 +252,18 @@ def expected_sudoers_commands() -> dict[str, tuple[str, ...]]:
     agent's renderer is checked. The agent is the only source: a machine with no
     agent binary it can run answers ``{}`` (and is not cached, so a binary
     installed later is picked up), and the check says it could not compare."""
-    global _AGENT_RENDERED
+    global _AGENT_RENDERED, _RENDER_ERROR
     if _AGENT_RENDERED is not None:
         return _AGENT_RENDERED
+    _RENDER_ERROR = ""
     expected: dict[str, tuple[str, ...]] = {}
     for dropin in SUDOERS_DROPINS:
         commands: list[str] = []
-        text = agent_render.sudoers(dropin.name, "agent")
+        try:
+            text = agent_render.sudoers(dropin.name, "agent")
+        except agent_render.RenderFailed as exc:
+            _RENDER_ERROR = str(exc)
+            return {}
         if text is None:
             return {}
         for line in text.splitlines():
@@ -339,12 +345,16 @@ def evaluate_agent_privilege(outputs: Sequence[Outcome], ctx: CheckContext) -> F
     listed = _listed_commands(text)
     expected = expected_sudoers_commands()
     if not expected:
+        why = (
+            f"its agent binary failed to render them: {_RENDER_ERROR}"
+            if _RENDER_ERROR
+            else "this control plane has no agent binary it can run"
+        )
         return Finding(
             "agent-privilege",
             "unknown",
-            "this control plane has no agent binary it can run, so it cannot "
-            "read what the sudoers drop-ins should grant and compare them with "
-            "what the node lists",
+            f"{why}, so it cannot read what the sudoers drop-ins should grant "
+            "and compare them with what the node lists",
         )
     # ``NOPASSWD: ALL`` (a login with unrestricted sudo) grants every command.
     missing = (

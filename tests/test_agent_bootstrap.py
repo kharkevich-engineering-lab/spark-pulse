@@ -1310,3 +1310,84 @@ async def test_nothing_left_means_nothing_wiped_and_the_ledger_is_not_touched(
     assert agent_server.ledger.get(report.node_id) is not None
     assert not any(step.startswith("wiped") for step in wiped.steps)
     assert any("no identity was removed" in step for step in wiped.steps)
+
+
+async def test_a_system_install_removed_with_its_identity_is_forgotten_by_the_ledger(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path, sudo=SudoPolicy(mode="nopasswd"))
+    report = await do_install(agent_server, agent_fleet, node, agent_bundle)
+    paths = bootstrap.paths_for(
+        "user", NodeCapabilities(user=USER, uid=1000, home=f"/home/{USER}")
+    )
+    # What an older control plane left: a root unit and a root-owned identity.
+    node.path(paths.unit_path, USER).unlink()
+    shutil.rmtree(node.path(paths.install_root, USER))
+    shutil.rmtree(node.path(paths.identity_dir, USER))
+    unit = node.path("/etc/systemd/system/spark-pulse-agent.service", "root")
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text("[Unit]\n")
+    identity = node.path("/var/lib/spark-pulse/agent/identity.json", "root")
+    identity.parent.mkdir(parents=True, exist_ok=True)
+    identity.write_text(json.dumps({"node_id": report.node_id}))
+    assert agent_server.ledger.get(report.node_id) is not None
+
+    wiped = await remove_node_and_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        bundle=agent_bundle,
+    )
+    assert not identity.exists() and not unit.exists()
+    assert wiped.node_id == report.node_id
+    assert agent_server.ledger.get(report.node_id) is None
+
+
+async def test_drop_ins_the_agent_never_recorded_are_not_worth_a_password(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path)
+    await do_install(agent_server, agent_fleet, node, agent_bundle)  # no drop-ins
+
+    async def forbidden(_text: str) -> str:
+        raise AssertionError("asked for a password for nothing recorded")
+
+    report = await uninstall_agent_keep_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        sudo_password_prompt=forbidden,
+        bundle=agent_bundle,
+    )
+    assert not any(c.capability == "sudoers" for c in report.concessions)
+    assert len(_installer_commands(node, "uninstall")) == 1
+
+
+async def test_what_a_failed_run_did_is_recorded_before_it_is_raised():
+    report = bootstrap.InstallReport(host="h", username="u")
+    failed = RunResult(
+        1,
+        json.dumps(
+            {
+                "ok": False,
+                "error": "could not move into place",
+                "steps": [
+                    {"action": "write", "target": "/home/u/x"},
+                    {
+                        "action": "run",
+                        "target": "sudo -n mv -T /etc/sudoers.d/.a /etc/sudoers.d/a",
+                        "status": 1,
+                    },
+                ],
+                "warnings": [{"capability": "linger", "message": "no linger"}],
+            }
+        ),
+        "",
+    )
+    with pytest.raises(BootstrapError, match="could not move"):
+        bootstrap._agent_report(failed, report, "the agent's installer")
+    assert any("write /home/u/x" in step for step in report.steps)
+    assert not any("installed" in step for step in report.steps)
+    (call,) = report.privileged_calls
+    assert call["returncode"] == 1
+    assert [c.capability for c in report.concessions] == ["linger"]

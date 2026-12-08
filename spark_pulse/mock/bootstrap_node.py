@@ -2228,6 +2228,7 @@ class _SimulatedInstaller:
         self.root = f"{home}/.local/share/spark-pulse/agent"
         self.identity_dir = f"{home}/.local/share/spark-pulse/agent-identity"
         self.unit_path = f"{home}/.config/systemd/user/spark-pulse-agent.service"
+        self.state_path = f"{home}/.local/share/spark-pulse/sudoers-dropins"
         self.steps: list[dict[str, str]] = []
         self.warnings: list[dict[str, str]] = []
         self.password = (
@@ -2326,6 +2327,14 @@ class _SimulatedInstaller:
             moved = await self._sudo("mv", "-T", held, final)
             if not moved.ok:
                 return f"could not move {final} into place"
+        if kinds:
+            state = self.node.path(self.state_path, self.user.name)
+            state.parent.mkdir(parents=True, exist_ok=True)
+            held_kinds = state.read_text().split() if state.exists() else []
+            held_kinds += [k for k in kinds if k not in held_kinds]
+            state.write_text("\n".join(held_kinds) + "\n")
+            state.chmod(0o600)
+            self.steps.append({"action": "write", "target": self.state_path})
         return None
 
     async def install(self) -> RunResult:
@@ -2506,16 +2515,27 @@ class _SimulatedInstaller:
             f"/etc/sudoers.d/spark-pulse-agent-{kind}"
             for kind in ("nmcli", "memory", "tuning")
         ]
-        # /etc/sudoers.d is root's: this account cannot say which are there.
+        # /etc/sudoers.d is root's: this account knows only what the agent
+        # recorded when it wrote them.
+        state = node.path(self.state_path, user.name)
+        recorded = state.exists() and bool(state.read_text().split())
+        dropins = "present" if recorded else "unknown"
         if not (await self._sudo("true")).ok:
-            self._warn(
-                "sudoers",
-                "sudo needs a password and there is no terminal to ask on; the "
-                "sudoers drop-ins under /etc/sudoers.d were left in place",
-            )
-            return done(dropins="unknown", sudo_pending=True)
+            if recorded or system:
+                self._warn(
+                    "sudoers",
+                    "sudo needs a password and there is no terminal to ask on; "
+                    "the sudoers drop-ins under /etc/sudoers.d were left in place",
+                )
+                return done(dropins=dropins, sudo_pending=True)
+            return done(dropins=dropins, sudo_pending=False)
         await self._sudo("rm", "-f", *files)
+        if state.exists():
+            state.unlink()
         if system:
+            sys_identity = node.path("/var/lib/spark-pulse/agent/identity.json", "root")
+            if node_id is None and sys_identity.exists():
+                node_id = json.loads(sys_identity.read_text()).get("node_id")
             await self._sudo(
                 "systemctl", "disable", "--now", "spark-pulse-agent.service"
             )
@@ -2527,7 +2547,7 @@ class _SimulatedInstaller:
             ):
                 await self._sudo("rm", "-rf", "/var/lib/spark-pulse/agent")
                 removed_identity = True
-        return done(dropins="unknown", sudo_pending=False)
+        return done(dropins=dropins, sudo_pending=False)
 
 
 def _parse_agent_argv(argv: list[str]) -> dict | None:
