@@ -963,7 +963,8 @@ async def treat_node(node_id: str, body: dict[str, Any] = Body(default={})):
     line, never a login to itself); ``repairs[].via`` says which was used. Only
     ``fixable-here`` findings are acted on; re-enrolment and a dead disk are
     reported, never attempted. A disruptive helper repair runs only while
-    sign-in is on. ``sudo_password`` is used for this call, only for an SSH
+    sign-in is on. ``force`` restarts Docker over whatever it still runs, after
+    a repair came back ``needs-a-decision``. ``sudo_password`` is used for this call, only for an SSH
     step, and kept nowhere.
     """
     node = tools.node_registry.get_node(node_id)
@@ -1006,6 +1007,7 @@ async def treat_node(node_id: str, body: dict[str, Any] = Body(default={})):
             restore=restore,
             install_helper=install_helper,
             auth_enabled=config.auth_enabled,
+            force=body.get("force") is True,
         )
     except BootstrapError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc

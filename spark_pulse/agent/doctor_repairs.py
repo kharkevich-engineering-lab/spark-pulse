@@ -68,6 +68,9 @@ class RepairFacts:
     #: Why the node could not be read (a scan that failed, no user): unknown,
     #: which is never the same as clean.
     error: str = ""
+    #: The operator decided to restart Docker over whatever it still runs (the
+    #: ``force`` of a treat). Never set by the doctor itself.
+    force: bool = False
 
 
 @dataclass(frozen=True)
@@ -132,6 +135,12 @@ def _buildkit(finding: Finding) -> bool:
     return finding.remedy == BUILDKIT_INVALID_DATABASE_REMEDY
 
 
+def _daemon_down(finding: Finding) -> bool:
+    from spark_pulse.agent.doctor_checks import DAEMON_DOWN_REMEDY
+
+    return finding.remedy == DAEMON_DOWN_REMEDY
+
+
 REPAIRS: tuple[RepairAction, ...] = (
     RepairAction(
         id="restart-agent",
@@ -170,17 +179,42 @@ REPAIRS: tuple[RepairAction, ...] = (
         verify="docker-socket",
         # Only the case the check found fixable: a daemon that is down for
         # another reason is a person's, whatever the helper offers.
-        when=lambda finding: finding.verdict == FIXABLE and not _buildkit(finding),
+        when=lambda finding: (
+            finding.verdict == FIXABLE
+            and not _buildkit(finding)
+            and not _daemon_down(finding)
+        ),
     ),
     RepairAction(
         id="move-buildkit-database",
         checks=("docker-socket",),
-        transports=(SSH, HUMAN),
+        transports=(HELPER, SSH, HUMAN),
         # Restarts the daemon: whatever it runs stops.
         disruptive=True,
+        # The helper moves the fixed path aside and restarts Docker (#307); it
+        # refuses while it cannot tell that nothing is running, unless forced.
+        helper_action="MoveAsideBuildkitDb",
+        helper_args=("force",),
+        build=lambda facts: {"force": facts.force},
         ssh_privileged=True,
+        reversible="mv /var/lib/docker/buildkit.bak-<time> /var/lib/docker/buildkit",
         verify="docker-socket",
         when=_buildkit,
+    ),
+    RepairAction(
+        id="restart-docker",
+        checks=("docker-socket",),
+        transports=(HELPER, HUMAN),
+        # Whatever the daemon runs stops.
+        disruptive=True,
+        helper_action="RestartDocker",
+        helper_args=("force",),
+        build=lambda facts: {"force": facts.force},
+        verify="docker-socket",
+        # A daemon that is down for a reason the doctor does not recognise: the
+        # helper restarts it unless it cannot tell nothing is running, which is
+        # a decision for a person (`force`).
+        when=_daemon_down,
     ),
     RepairAction(
         id="chown-engine-caches",
@@ -270,7 +304,11 @@ class RepairEnv:
 
     def offers(self, row: RepairAction) -> bool:
         """Whether the helper offers this row's action here."""
-        decl = _declaration(row.helper_action)
+        return self.offers_action(row.helper_action)
+
+    def offers_action(self, name: str) -> bool:
+        """Whether the helper offers the action ``name`` here."""
+        decl = _declaration(name)
         hosted = decl is not None and (
             self.helper_units_running is None or decl.unit in self.helper_units_running
         )
@@ -280,6 +318,22 @@ class RepairEnv:
             and decl is not None
             and decl.capability in self.helper_capabilities
             and decl.capability not in self.helper_unavailable
+        )
+
+    @property
+    def helper_restarts_manager(self) -> bool:
+        """The user manager a new group needs restarted is restarted by the
+        helper (#307): the agent is a user unit of a non-root user (the same
+        ``manager_restart`` the SSH step needs, so a system-unit agent keeps its
+        line), the helper offers it, and the restart is disruptive, so sign-in
+        has to be on. Never on the control node: its user manager hosts the
+        control plane, so restarting it ends the repair and the process that
+        asked for it; that is a line for a person."""
+        return (
+            self.manager_restart
+            and not self.control_node
+            and self.auth_enabled
+            and self.offers_action("RestartUserManager")
         )
 
 
@@ -378,7 +432,11 @@ def plan_entry(finding: Finding, env: RepairEnv) -> dict[str, Any] | None:
     # is seen, which is an SSH step with sudo when there is a login: the plan
     # says so, so no password is asked that it did not announce.
     follow_up = (
-        row.id == "add-docker-group" and transport == HELPER and env.manager_restart
+        row.id == "add-docker-group"
+        and transport == HELPER
+        and env.manager_restart
+        and not env.control_node
+        and not env.helper_restarts_manager
     )
     entry: dict[str, Any] = {
         "check": finding.check,

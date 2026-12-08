@@ -438,6 +438,84 @@ def _add_agent_user_to_group(request: Any, node: Any) -> Any:
     return helper_pb2.GroupAdded(changed=True)
 
 
+def _restart_gate(node: Any, force: bool) -> tuple[Any, int | None]:
+    """The real helper's gate: ``(failure, None)`` when it refuses, else
+    ``(None, running)``. A daemon that is down runs nothing, so it restarts
+    unforced (a simulated daemon is either answering or down)."""
+    if not node.docker_running:
+        return None, 0
+    running = node.managed_running
+    if running == 0 or force:
+        return None, running
+    return (
+        _failure(
+            helper_pb2.REFUSED,
+            f"not restarting Docker: {running} managed container(s) are "
+            "running and a restart stops them; decide, then send it forced",
+        ),
+        None,
+    )
+
+
+@simulated_action("RestartDocker")
+def _restart_docker(request: Any, node: Any) -> Any:
+    """What the real helper does: ask Docker which managed containers run, and
+    refuse (unknown is not "none") unless forced; then restart the daemon."""
+    if node is None:
+        return helper_pb2.DockerRestarted(managed_running_known=True)
+    refusal, running = _restart_gate(node, request.force)
+    if refusal is not None:
+        return refusal
+    node.managed_running = 0
+    node.docker_running = True
+    node.docker_restarts += 1
+    return helper_pb2.DockerRestarted(
+        managed_running=running or 0, managed_running_known=running is not None
+    )
+
+
+@simulated_action("RestartUserManager")
+def _restart_user_manager(request: Any, node: Any) -> Any:
+    user = agent_user(node)
+    if user is None:
+        return helper_pb2.UserManagerRestarting()
+    if request.uid not in (0, user.uid):
+        return _failure(
+            helper_pb2.INVALID_ARGUMENT,
+            f"only the agent's own user manager is restarted (uid {user.uid}), "
+            f"not uid {request.uid}",
+        )
+    node.user_manager_restarts += 1
+    # The restarted manager has the groups the account has now.
+    if "docker" in user.groups:
+        node.docker_socket_users.add(user.name)
+    return helper_pb2.UserManagerRestarting(unit=f"user@{user.uid}.service")
+
+
+@simulated_action("MoveAsideBuildkitDb")
+def _move_aside_buildkit_db(request: Any, node: Any) -> Any:
+    import time
+
+    if node is None:
+        return helper_pb2.BuildkitMoved(managed_running_known=True)
+    refusal, running = _restart_gate(node, request.force)
+    if refusal is not None:
+        return refusal
+    source = node.root / "var/lib/docker/buildkit"
+    if not source.is_dir() or source.is_symlink():
+        return _failure(helper_pb2.FAILED, f"cannot read {source.name}")
+    target = source.with_name(f"buildkit.bak-{int(time.time())}")
+    source.rename(target)
+    node.managed_running = 0
+    node.docker_running = True
+    node.docker_restarts += 1
+    return helper_pb2.BuildkitMoved(
+        moved_to="/var/lib/docker/" + target.name,
+        managed_running=running or 0,
+        managed_running_known=running is not None,
+    )
+
+
 @simulated_action("ConfigureFabricPort")
 def _configure_fabric_port(request: Any, node: Any) -> Any:
     """What the real helper does (#306): check every field against what it can

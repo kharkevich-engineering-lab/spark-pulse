@@ -39,13 +39,18 @@ EXPECTED_UNIT = {
     "ChownEngineCaches": "CACHES",
     "EnableLinger": "ACTIONS",
     "AddAgentUserToGroup": "ACTIONS",
+    "MoveAsideBuildkitDb": "ACTIONS",
+    "RestartDocker": "ACTIONS",
 }
 
 ADDRESS = "10.0.0.7"
 
 
 @pytest.fixture(autouse=True)
-def _clean():
+def _clean(monkeypatch):
+    # The simulated agent never drops when its user manager restarts: do not
+    # wait for a drop that will not come.
+    monkeypatch.setattr(doctor, "AGENT_DROP_WAIT_SECONDS", 0.0)
     profiles.reset()
     helper_sim.reset()
     yield
@@ -285,7 +290,8 @@ def test_every_row_is_well_formed():
         if row.requires_agent_down:
             assert HELPER not in row.transports, row.id
         if row.helper_action:
-            assert row.build is not None and row.helper_args, row.id
+            # An action with no argument (the buildkit move) builds nothing.
+            assert row.build is not None, row.id
         # Every row that can be carried out over SSH has a step.
         if SSH in row.transports:
             assert row.id in doctor._SSH_STEPS, row.id
@@ -710,9 +716,10 @@ async def test_with_sign_in_on_the_disruptive_repair_uses_the_helper(
     repair = next(r for r in treated.repairs if r.check == "docker-socket")
     assert repair.via == "helper" and repair.applied, repair.detail
     assert "docker" in node.users[USER].groups
-    # The group is written; a running manager has it only after a restart,
-    # which is still a step for SSH or a person until the helper does it.
-    assert "systemctl restart user@" in repair.detail
+    # With no login the doctor cannot tell a user unit from a system one, so
+    # it does not restart the manager: the line is what is left.
+    assert "systemctl restart user@" in repair.detail, repair.detail
+    assert node.user_manager_restarts == 0
     assert passwords.asked == 0
     assert opened == []
 
@@ -1033,10 +1040,17 @@ async def test_a_declined_user_manager_restart_never_loses_the_helper_repair():
 
 @pytest.mark.asyncio
 async def test_a_group_repair_with_a_login_that_declines_sudo_stays_applied(
-    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
 ):
-    """The finding's exact mix: the helper wrote the group, the login that
-    would restart the manager has no password to give."""
+    """The finding's exact mix: the helper wrote the group, the helper cannot
+    restart the manager, and the login that would has no password to give."""
+    monkeypatch.setitem(
+        helper_sim._HANDLERS,
+        "RestartUserManager",
+        lambda request, node: helper_pb2.Failure(
+            kind=helper_pb2.FAILED, detail="systemd-run failed"
+        ),
+    )
     node = make_node(tmp_path)
     report = await install(agent_server, agent_fleet, node, agent_bundle)
     helper_fleet.node = node
@@ -1373,8 +1387,8 @@ async def test_after_the_helper_adds_the_group_ssh_restarts_the_user_manager(
     )
     repair = next(r for r in treated.repairs if r.check == "docker-socket")
     assert repair.via == "helper" and repair.applied, repair.detail
-    # With a login, SSH restarts the manager; the line is only the fallback.
-    assert "restarted the user manager" in repair.detail, repair.detail
+    # The helper restarts the manager, so the login is not needed for it.
+    assert "queued the restart of user@" in repair.detail, repair.detail
 
 
 @pytest.mark.asyncio
@@ -1559,11 +1573,20 @@ def test_a_helper_group_repair_is_planned_with_its_restart_step_only_when_it_can
         sudo=True,
         ssh=True,
     )
-    with_login = doctor_repairs.plan_entry(
+    # The helper restarts the manager itself: no login, no password.
+    by_helper = doctor_repairs.plan_entry(
         finding("docker-socket"), RepairEnv(manager_restart=True, **base)
     )
+    assert by_helper["transport"] == HELPER
+    assert not by_helper["needs_ssh"] and not by_helper["needs_password"]
+    # A helper that does not offer the restart leaves it to SSH with sudo: said
+    # before it is asked.
+    without = dict(base)
+    without["helper_capabilities"] = everything - {"action.restart_user_manager"}
+    with_login = doctor_repairs.plan_entry(
+        finding("docker-socket"), RepairEnv(manager_restart=True, **without)
+    )
     assert with_login["transport"] == HELPER
-    # The manager restart is an SSH step with sudo: said before it is asked.
     assert with_login["needs_ssh"] and with_login["needs_password"]
     # A login that cannot restart a user manager (a system unit, root) is a
     # line: nothing is asked that the plan did not say.
@@ -1749,3 +1772,373 @@ def test_a_helper_reading_of_any_shape_serves_nothing():
 
     for reading in (None, SimpleNamespace(), SimpleNamespace(units=()), object()):
         assert doctor._helper_capabilities(reading, None) == frozenset()
+
+
+# ── The disruptive service repairs (#307) ───────────────────────────────────
+
+BUILDKIT_JOURNAL = (
+    "dockerd[912]: failed to start daemon: error initializing buildkit: "
+    "error creating buildkit instance: invalid database"
+)
+
+
+def broken_buildkit(node):
+    node.docker_running = False
+    node.docker_journal_tail = BUILDKIT_JOURNAL
+    (node.root / "var/lib/docker/buildkit").mkdir(parents=True)
+
+
+@pytest.mark.parametrize(
+    "name", ["RestartDocker", "RestartUserManager", "MoveAsideBuildkitDb"]
+)
+def test_each_service_repair_is_declared_disruptive_on_the_actions_unit(name):
+    decl = declaration(name)
+    assert decl.unit == "ACTIONS" and decl.disruptive
+    assert decl.capabilities == ()
+    assert helper_registry.unit_for(name) == "ACTIONS"
+    assert declaration("MoveAsideBuildkitDb").write_paths == ("/var/lib/docker",)
+
+
+def test_a_restart_over_a_running_managed_container_is_refused_unless_forced(tmp_path):
+    node, services, _ = sim_node(tmp_path)
+    node.managed_running = 2
+    with pytest.raises(helper.HelperRefused) as raised:
+        helper.invoke(object(), helper_pb2.RestartDocker(), services=services)
+    assert raised.value.kind == "REFUSED"
+    assert node.docker_restarts == 0 and node.managed_running == 2
+    done = helper.invoke(
+        object(), helper_pb2.RestartDocker(force=True), services=services
+    )
+    assert done.managed_running == 2 and node.docker_restarts == 1
+    # With none running it restarts unforced.
+    again = helper.invoke(object(), helper_pb2.RestartDocker(), services=services)
+    assert again.managed_running == 0 and node.docker_restarts == 2
+
+
+def test_a_daemon_that_is_down_is_restarted_unforced(tmp_path):
+    node, services, _ = sim_node(tmp_path)
+    node.docker_running = False
+    done = helper.invoke(object(), helper_pb2.RestartDocker(), services=services)
+    assert done.managed_running == 0 and node.docker_restarts == 1
+
+
+def test_only_the_agents_own_user_manager_is_restarted(tmp_path):
+    node, services, _ = sim_node(tmp_path)
+    with pytest.raises(helper.HelperRefused) as raised:
+        helper.invoke(
+            object(), helper_pb2.RestartUserManager(uid=4242), services=services
+        )
+    assert raised.value.kind == "INVALID_ARGUMENT"
+    assert node.user_manager_restarts == 0
+    uid = node.users[USER].uid
+    for asked in (0, uid):
+        done = helper.invoke(
+            object(), helper_pb2.RestartUserManager(uid=asked), services=services
+        )
+        assert done.unit == f"user@{uid}.service"
+
+
+async def treat_daemon(agent_server, agent_fleet, report, *, force, auth=True):
+    return await treat(
+        agent_server,
+        report.node_id,
+        access=None,
+        auth_enabled=auth,
+        force=force,
+    )
+
+
+def daemon_down(node, tail="dockerd[1]: panic: runtime error"):
+    node.docker_running = False
+    node.docker_journal_tail = tail
+
+
+@pytest.mark.asyncio
+async def test_a_crash_looping_daemon_is_repaired_by_one_unforced_treat(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    daemon_down(node)
+    found = await doctor.diagnose(agent_server, report.node_id, auth_enabled=True)
+    plan = {p["check"]: p for p in found.repairs_plan}
+    assert plan["docker-socket"]["repair"] == "restart-docker"
+    assert plan["docker-socket"]["transport"] == HELPER
+
+    # Nothing is running under a dead daemon, so there is nothing to decide.
+    treated = await treat_daemon(agent_server, agent_fleet, report, force=False)
+    repair = next(r for r in treated.repairs if r.check == "docker-socket")
+    assert repair.via == "helper" and repair.applied, repair.detail
+    assert doctor.NEEDS_DECISION not in repair.detail
+    assert node.docker_restarts == 1
+    # Re-verified through Diagnose.
+    assert treated.get("docker-socket").status == "ok"
+
+
+@pytest.mark.asyncio
+async def test_with_sign_in_off_a_daemon_down_is_a_line_and_force_does_not_change_it(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    daemon_down(node)
+    treated = await treat_daemon(
+        agent_server, agent_fleet, report, force=True, auth=False
+    )
+    repair = next(r for r in treated.repairs if r.check == "docker-socket")
+    assert not repair.applied and repair.via == "human", repair.detail
+    assert (
+        doctor.NEEDS_HUMAN in repair.detail
+        and "the daemon itself is down" in repair.detail
+    )
+    assert node.docker_restarts == 0
+
+
+def test_a_system_unit_agent_keeps_its_line_for_the_manager_restart():
+    everything = frozenset(a.capability for a in helper_registry.actions())
+    base = dict(
+        helper_running=True,
+        helper_capabilities=everything,
+        auth_enabled=True,
+        sudo=True,
+        ssh=True,
+    )
+    # manager_restart is false for a system-unit or root agent.
+    system = RepairEnv(manager_restart=False, **base)
+    assert not system.helper_restarts_manager
+    plan = doctor_repairs.plan_entry(finding("docker-socket"), system)
+    assert plan["transport"] == HELPER and not plan["needs_ssh"]
+    assert RepairEnv(manager_restart=True, **base).helper_restarts_manager
+
+
+@pytest.mark.asyncio
+async def test_a_system_unit_agent_is_never_sent_the_manager_restart(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    from spark_pulse.agent.doctor import _group_outcome
+
+    seen = []
+
+    env = RepairEnv(
+        helper_running=True,
+        helper_capabilities=frozenset(a.capability for a in helper_registry.actions()),
+        auth_enabled=True,
+        manager_restart=False,
+    )
+
+    async def reads(request):
+        from spark_pulse.agent.diagnosis import Reads
+
+        seen.append(request)
+        return {"docker_socket": Reads(values={"account_groups": ["docker"]})}
+
+    facts = doctor_repairs.RepairFacts(user=USER)
+    ok, detail = await _group_outcome(
+        SimpleNamespace(changed=True),
+        facts,
+        SimpleNamespace(step=None, agent_restarting=False),
+        reads,
+        env,
+        ops=object(),
+    )
+    assert ok and "sudo systemctl restart user@" in detail
+    assert len(seen) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_corrupt_buildkit_database_is_moved_by_the_helper_and_reverified(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    broken_buildkit(node)
+    opened = sabotage_ssh(monkeypatch)
+    passwords = Passwords()
+
+    found = await doctor.diagnose(agent_server, report.node_id, auth_enabled=True)
+    plan = {p["check"]: p for p in found.repairs_plan}
+    assert plan["docker-socket"]["repair"] == "move-buildkit-database"
+    assert plan["docker-socket"]["transport"] == HELPER
+
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=None,
+        sudo_password_prompt=passwords,
+        auth_enabled=True,
+    )
+    repair = next(r for r in treated.repairs if r.check == "docker-socket")
+    assert repair.via == "helper" and repair.applied, repair.detail
+    assert "only the build cache was lost" in repair.detail
+    assert not (node.root / "var/lib/docker/buildkit").exists()
+    assert list((node.root / "var/lib/docker").glob("buildkit.bak-*"))
+    assert node.docker_restarts == 1
+    # Re-verified through Diagnose, not assumed.
+    assert treated.get("docker-socket").status == "ok"
+    assert passwords.asked == 0 and opened == []
+
+
+@pytest.mark.asyncio
+async def test_with_sign_in_off_the_buildkit_move_never_uses_the_helper(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    broken_buildkit(node)
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=access(),
+        connector=agent_fleet,
+        sudo_password_prompt=password_prompt(PASSWORD),
+        auth_enabled=False,
+    )
+    repair = next(r for r in treated.repairs if r.check == "docker-socket")
+    assert repair.via == "ssh" and repair.applied, repair.detail
+    assert node.docker_restarts == 0
+
+
+@pytest.mark.asyncio
+async def test_with_sign_in_off_and_no_login_the_buildkit_move_is_a_line(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    broken_buildkit(node)
+    treated = await treat(agent_server, report.node_id, access=None, auth_enabled=False)
+    repair = next(r for r in treated.repairs if r.check == "docker-socket")
+    assert repair.via == "human" and not repair.applied
+    assert node.docker_restarts == 0 and node.user_manager_restarts == 0
+
+
+def test_the_user_manager_restart_is_the_helpers_only_with_sign_in_on():
+    everything = frozenset(a.capability for a in helper_registry.actions())
+    on = RepairEnv(
+        helper_running=True,
+        helper_capabilities=everything,
+        auth_enabled=True,
+        manager_restart=True,
+    )
+    off = RepairEnv(helper_running=True, helper_capabilities=everything)
+    assert on.helper_restarts_manager and not off.helper_restarts_manager
+    assert not RepairEnv(auth_enabled=True).helper_restarts_manager
+
+
+@pytest.mark.asyncio
+async def test_the_group_repair_runs_last_because_its_restart_takes_the_agent_down(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    node.docker_socket_users.discard(USER)
+    node.users[USER].groups = ("adm", "sudo")
+    node.linger[USER] = False
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=access(),
+        connector=agent_fleet,
+        sudo_password_prompt=password_prompt(PASSWORD),
+        auth_enabled=True,
+    )
+    order = [r.check for r in treated.repairs]
+    assert "linger" in order and "docker-socket" in order, order
+    assert order.index("linger") < order.index("docker-socket"), order
+
+
+@pytest.mark.asyncio
+async def test_a_move_done_but_not_restarted_stops_there_and_never_falls_to_ssh(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    broken_buildkit(node)
+    monkeypatch.setitem(
+        helper_sim._HANDLERS,
+        "MoveAsideBuildkitDb",
+        lambda request, node: helper_pb2.BuildkitMoved(
+            moved_to="/var/lib/docker/buildkit.bak-1",
+            managed_running_known=True,
+            restart_failed=True,
+            restart_error="systemctl restart docker.service failed: timed out",
+        ),
+    )
+    mark = len(node.commands)
+    passwords = Passwords()
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=access(),
+        connector=agent_fleet,
+        sudo_password_prompt=passwords,
+        auth_enabled=True,
+    )
+    repair = next(r for r in treated.repairs if r.check == "docker-socket")
+    assert repair.via == "helper" and not repair.applied, repair.detail
+    assert (
+        "buildkit.bak-1" in repair.detail
+        and "restarting docker failed" in repair.detail
+    )
+    assert "sudo systemctl restart docker" in repair.detail
+    # No SSH step: nothing was run on the node for it, and no password asked.
+    assert not any("buildkit" in m for m in mutations(node, mark))
+    assert not any("restart docker" in m for m in mutations(node, mark))
+    assert passwords.asked == 0
+
+
+def test_the_helper_never_restarts_the_control_nodes_user_manager():
+    everything = frozenset(a.capability for a in helper_registry.actions())
+    base = dict(
+        helper_running=True,
+        helper_capabilities=everything,
+        auth_enabled=True,
+        manager_restart=True,
+        sudo=True,
+        ssh=True,
+    )
+    assert RepairEnv(**base).helper_restarts_manager
+    control = RepairEnv(control_node=True, **base)
+    assert not control.helper_restarts_manager
+    # And the plan does not promise a login the control node never has.
+    entry = doctor_repairs.plan_entry(finding("docker-socket"), control)
+    assert entry["transport"] == HELPER and not entry["needs_ssh"]
+
+
+@pytest.mark.asyncio
+async def test_on_the_control_node_the_manager_restart_is_a_line(monkeypatch):
+    from spark_pulse.agent.doctor import _group_outcome
+    from spark_pulse.agent.diagnosis import Reads
+
+    async def never(*args, **kwargs):
+        raise AssertionError(
+            "the helper was asked to restart the control node's manager"
+        )
+
+    monkeypatch.setattr(helper, "ainvoke", never)
+
+    async def reads(request):
+        return {"docker_socket": Reads(values={"account_groups": ["docker"]})}
+
+    env = RepairEnv(
+        helper_running=True,
+        helper_capabilities=frozenset(a.capability for a in helper_registry.actions()),
+        auth_enabled=True,
+        manager_restart=True,
+        control_node=True,
+    )
+    ok, detail = await _group_outcome(
+        SimpleNamespace(changed=True),
+        doctor_repairs.RepairFacts(user=USER),
+        SimpleNamespace(step=None, agent_restarting=False),
+        reads,
+        env,
+        ops=object(),
+    )
+    assert ok and "sudo systemctl restart user@" in detail

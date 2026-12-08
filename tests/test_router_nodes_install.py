@@ -764,6 +764,7 @@ class TestDoctor:
             restore=(),
             install_helper=False,
             auth_enabled=False,
+            force=False,
         ):
             seen["node_id"] = node_id
             seen["named"] = (list(apply), list(restore))
@@ -827,6 +828,12 @@ class TestDoctor:
         monkeypatch.setattr(node_doctor, "treat", fake_treat)
         await client.post(f"/api/nodes/{PEER_ID}/doctor", json={})
         assert seen["install_helper"] is False
+        # `force` is the operator's word and defaults to no.
+        assert seen["force"] is False
+        await client.post(f"/api/nodes/{PEER_ID}/doctor", json={"force": True})
+        assert seen["force"] is True
+        await client.post(f"/api/nodes/{PEER_ID}/doctor", json={"force": "yes"})
+        assert seen["force"] is False
         response = await client.post(
             f"/api/nodes/{PEER_ID}/doctor", json={"apply": ["helper"]}
         )

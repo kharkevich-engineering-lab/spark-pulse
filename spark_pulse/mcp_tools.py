@@ -1618,6 +1618,11 @@ TOOLS: list[Tool] = [
                 'Node tuning ids to apply, or "helper" to install the privileged helper'
             ),
             "restore": _strings("Node tuning ids to restore"),
+            "force": {
+                "type": "boolean",
+                "description": "Restart Docker over whatever it is still running, "
+                "after a repair answered needs-a-decision",
+            },
         },
         required=("node_id",),
         destructive=True,

@@ -8,6 +8,7 @@
 
 use crate::proto::{self, helper_reply::Outcome, helper_request, Failure, FailureKind, Unit};
 use crate::repairs::{AddAgentUserToGroup, ChownEngineCaches, EnableLinger};
+use crate::services::{MoveAsideBuildkitDb, RestartDocker, RestartUserManager};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -82,6 +83,14 @@ pub struct Env {
     pub linger_dir: PathBuf,
     /// The `loginctl` binary `EnableLinger` runs, by fixed argv.
     pub loginctl: PathBuf,
+    /// The `systemctl` the service repairs run, by fixed argv (#307).
+    pub systemctl: PathBuf,
+    /// The `systemd-run` that queues the user manager's restart.
+    pub systemd_run: PathBuf,
+    /// Docker's API socket, asked which managed containers are running.
+    pub docker_socket: PathBuf,
+    /// Docker's data directory; its `buildkit` database is the one moved aside.
+    pub docker_dir: PathBuf,
     /// Where the kernel lists RDMA devices (`/sys/class/infiniband`).
     pub infiniband_dir: PathBuf,
     /// The `nmcli` the fabric action runs. A bare name is looked up on `PATH`.
@@ -110,6 +119,10 @@ impl Default for Env {
             group_file: PathBuf::from("/etc/group"),
             linger_dir: PathBuf::from("/var/lib/systemd/linger"),
             loginctl: PathBuf::from("/usr/bin/loginctl"),
+            systemctl: PathBuf::from("/usr/bin/systemctl"),
+            systemd_run: PathBuf::from("/usr/bin/systemd-run"),
+            docker_socket: PathBuf::from("/var/run/docker.sock"),
+            docker_dir: PathBuf::from("/var/lib/docker"),
             infiniband_dir: PathBuf::from("/sys/class/infiniband"),
             nmcli: PathBuf::from("nmcli"),
             update: crate::update::UpdateEnv::default(),
@@ -281,7 +294,10 @@ registry![
     UpdateHelper,
     ChownEngineCaches,
     EnableLinger,
-    AddAgentUserToGroup
+    AddAgentUserToGroup,
+    RestartDocker,
+    RestartUserManager,
+    MoveAsideBuildkitDb
 ];
 
 /// Write `drop_caches`, then `compact_memory`. Writing `/proc/sys/vm/*` works
@@ -970,6 +986,9 @@ pub fn action_name(action: &helper_request::Action) -> &'static str {
         helper_request::Action::ChownEngineCaches(_) => "ChownEngineCaches",
         helper_request::Action::EnableLinger(_) => "EnableLinger",
         helper_request::Action::AddAgentUserToGroup(_) => "AddAgentUserToGroup",
+        helper_request::Action::RestartDocker(_) => "RestartDocker",
+        helper_request::Action::RestartUserManager(_) => "RestartUserManager",
+        helper_request::Action::MoveAsideBuildkitDb(_) => "MoveAsideBuildkitDb",
         helper_request::Action::ConfigureFabricPort(_) => "ConfigureFabricPort",
         helper_request::Action::UpdateHelper(_) => "UpdateHelper",
     }

@@ -40,6 +40,12 @@ _BUILDKIT_INVALID_DATABASE = re.compile(
 #: Moving the corrupt database aside is the fix journalctl points to for this
 #: signature: buildkit rebuilds it from nothing on the next start, at the cost
 #: of the build cache alone — nothing a running deployment holds.
+#: The remedy of a daemon that is down for no reason the doctor recognises: the
+#: finding the ``restart-docker`` row answers (#307).
+DAEMON_DOWN_REMEDY = (
+    "the daemon itself is down; restarting it from here would "
+    "kill whatever it is still running"
+)
 BUILDKIT_INVALID_DATABASE_REMEDY = (
     "move /var/lib/docker/buildkit aside and restart docker "
     "(only build cache is lost)"
@@ -145,8 +151,7 @@ def evaluate_docker_socket(reads: Reads, ctx: CheckContext) -> Finding:
             "broken",
             detail,
             verdict=NEEDS_HUMAN,
-            remedy="the daemon itself is down; restarting it from here would "
-            "kill whatever it is still running",
+            remedy=DAEMON_DOWN_REMEDY,
         )
     in_group = "docker" in reads.listing("groups")
     if not in_group and not reads.flag("account_groups_read"):
