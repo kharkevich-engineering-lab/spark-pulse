@@ -1843,6 +1843,7 @@ def apply_updates(
     if fetched:
         with library_store.syncing(library_store.OCI_RECIPES):
             for i, coll, reg, recipes, version in fetched:
+                before = library_store.checkpoint(library_store.OCI_RECIPES)
                 try:
                     installed = _write_collection(reg, coll, version, recipes)
                     results[i] = {
@@ -1851,6 +1852,9 @@ def apply_updates(
                         "installed": installed,
                     }
                 except Exception as exc:
+                    # A collection that failed halfway is not pushed: its
+                    # files go back, and the others are pushed once at the end.
+                    library_store.rollback(before)
                     results[i] = {
                         "collection": coll,
                         "success": False,

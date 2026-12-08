@@ -542,3 +542,36 @@ def test_apply_updates_pulls_once_and_pushes_once(ha, two, monkeypatch):
     assert calls == [(library_store.OCI_RECIPES,)]
     assert "c1.yaml" in rows(library_store.OCI_RECIPES)
     assert "c2.yaml" in rows(library_store.OCI_RECIPES)
+
+
+def test_apply_updates_pushes_the_good_collection_and_not_the_one_that_failed_halfway(
+    ha, two, monkeypatch
+):
+    a, _ = two
+    a.use()
+    monkeypatch.setattr(
+        oci,
+        "_fetch_collection",
+        lambda name, version, reg: ({"name": "r"}, _collection(name)),
+    )
+    real_meta = oci._write_recipe_meta
+
+    def meta(filename, *args, **kwargs):
+        if filename == "c2.yaml":
+            raise OSError("disk full")  # after c2.yaml itself was written
+        return real_meta(filename, *args, **kwargs)
+
+    monkeypatch.setattr(oci, "_write_recipe_meta", meta)
+    calls = _spy_push(monkeypatch)
+    results = oci.apply_updates(
+        [
+            {"collection": "c1", "target_version": "1"},
+            {"collection": "c2", "target_version": "1"},
+        ]
+    )
+    assert [r["success"] for r in results] == [True, False]
+    assert "disk full" in results[1]["error"]
+    assert calls == [(library_store.OCI_RECIPES,)]
+    assert not (oci.RECIPES_DIR / "c2.yaml").exists()
+    assert (oci.RECIPES_DIR / "c1.yaml").exists()
+    assert rows(library_store.OCI_RECIPES) == ["c1.yaml", "c1.yaml.meta"]

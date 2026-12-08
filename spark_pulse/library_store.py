@@ -491,6 +491,17 @@ def _restore(snapshots: dict[str, dict[str, bytes]]) -> None:
             logger.exception("could not restore %s after a failed change", kind)
 
 
+def checkpoint(*kinds: str) -> dict[str, dict[str, bytes]]:
+    """The files of ``kinds`` as they are now, for :func:`rollback`: a step
+    inside a frame that may fail on its own (one collection of a batch)."""
+    return {k: _scan(k) for k in _kinds(kinds)}
+
+
+def rollback(snapshots: dict[str, dict[str, bytes]]) -> None:
+    """Put the files back as a :func:`checkpoint` had them."""
+    _restore(snapshots)
+
+
 def frame_blocks(kind: str) -> bool:
     """True when taking ``kind`` now, inside another kind's frame, would break
     the lock order (names ascending): the frame holds a kind that sorts after
