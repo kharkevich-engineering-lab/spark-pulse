@@ -1136,15 +1136,24 @@ async def test_the_agent_renews_its_certificate_before_it_expires(
     )
     agent = RunningAgent(process, enrolled.stdout.strip())
     try:
-        for _ in range(200):
-            if (directory / "node.crt").read_bytes() != before:
-                break
+        # A renewal commits four files by renaming them in turn, identity.json
+        # last, so the certificate changing is not the renewal finishing: the
+        # key and the metadata may still be the old ones. Wait for the last
+        # rename, and give a slow runner a deadline rather than a guess.
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                if json.loads(meta_path.read_text())["not_after"] > meta["not_after"]:
+                    break
+            except (ValueError, KeyError):
+                pass  # identity.json is mid-rename; look again
             if process.returncode is not None:
                 _, err = await process.communicate()
                 pytest.fail(f"the agent exited early:\n{err.decode()[-2000:]}")
+            if time.monotonic() > deadline:
+                pytest.fail("the certificate was not renewed within a minute")
             await asyncio.sleep(0.05)
-        else:
-            pytest.fail("the certificate was not renewed within ten seconds")
+        assert (directory / "node.crt").read_bytes() != before
 
         # A new key as well as a new certificate: renewal is a fresh CSR, so a
         # key that leaked before is not still in use after.

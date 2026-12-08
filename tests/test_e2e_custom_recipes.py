@@ -70,6 +70,17 @@ def _module_recipe_dir(recipes_dir, monkeypatch):
     monkeypatch.setattr(custom_files, "_CUSTOM_RECIPES_DIR", recipes_dir)
 
 
+@pytest.fixture(scope="module", autouse=True)
+def restore_auth_env():
+    """``e2e_config`` writes the process environment; put it back afterwards."""
+    previous = os.environ.get("SPARK_PULSE_AUTH_ENABLED")
+    yield
+    if previous is None:
+        os.environ.pop("SPARK_PULSE_AUTH_ENABLED", None)
+    else:
+        os.environ["SPARK_PULSE_AUTH_ENABLED"] = previous
+
+
 @pytest.fixture(scope="module")
 def e2e_config(recipes_dir, custom_recipe_file):
     """Configure the app for e2e tests."""

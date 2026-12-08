@@ -152,6 +152,22 @@ def fresh_rate_limits():
 
 
 @pytest.fixture(autouse=True)
+def fresh_oidc_discovery():
+    """No provider's discovery document outlives the test that fetched it.
+
+    ``auth`` caches a document by provider URL, and tests start providers on
+    ephemeral ports, which the OS hands out again: a later test whose provider
+    got a port an earlier one used read that one's document, whose endpoints
+    pointed at a server already shut down (``Connection refused``).
+    """
+    from spark_pulse import auth
+
+    auth._discovery_cache.clear()
+    yield
+    auth._discovery_cache.clear()
+
+
+@pytest.fixture(autouse=True)
 def isolate_the_leader_lease():
     """No lease and no registered loop leaks from one test into the next.
 

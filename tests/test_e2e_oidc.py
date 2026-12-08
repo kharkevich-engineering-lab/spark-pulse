@@ -26,6 +26,32 @@ from spark_pulse.config import config
 # ── Fixtures ─────────────────────────────────────────────────────────────────
 
 
+@pytest.fixture(scope="module", autouse=True)
+def restore_process_wide_auth_settings():
+    """What this module sets on the environment and the config singleton ends with it.
+
+    These fixtures and tests write ``SPARK_PULSE_AUTH_ENABLED`` and the OIDC
+    keys directly, which the per-test ``monkeypatch`` cannot undo, so the next
+    module (``test_join_flow``'s sign-in-off check) ran with whatever this one
+    left behind.
+    """
+    from spark_pulse.config import config as _config
+
+    keys = ("oidc_provider_url", "oidc_client_id", "oidc_client_secret")
+    env = os.environ.get("SPARK_PULSE_AUTH_ENABLED")
+    saved = {k: _config._data[k] for k in keys if k in _config._data}
+    yield
+    if env is None:
+        os.environ.pop("SPARK_PULSE_AUTH_ENABLED", None)
+    else:
+        os.environ["SPARK_PULSE_AUTH_ENABLED"] = env
+    for k in keys:
+        if k in saved:
+            _config._data[k] = saved[k]
+        else:
+            _config._data.pop(k, None)
+
+
 @pytest.fixture(scope="module")
 def oidc_server():
     """Start a mock OIDC provider in a background thread."""
