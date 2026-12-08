@@ -58,3 +58,6 @@ spark_pulse/data/*.db*
 # Helper build output
 helper/target/
 .helper-build-cache/
+
+# the fake nmcli's log if a test ever runs it outside its scratch directory
+helper/argv.log

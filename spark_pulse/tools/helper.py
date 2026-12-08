@@ -58,7 +58,7 @@ __all__ = [
 ]
 
 #: The helper's units, by the ``Unit`` enum's names.
-UNITS = ("SERVE", "ACTIONS", "CACHES")
+UNITS = helper_registry.UNITS
 
 #: The states a unit reports, by the ``UnitStatus.State`` enum's names.
 STATES = tuple(pb.UnitStatus.State.keys())

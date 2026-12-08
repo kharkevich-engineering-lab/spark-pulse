@@ -13,6 +13,7 @@ pub mod proto;
 pub mod repairs;
 pub mod server;
 pub mod trust;
+pub mod units;
 pub mod update;
 
 use proto::Unit;
@@ -108,8 +109,8 @@ fn serve(unit: Unit) -> i32 {
                     "spark-pulse-helper: {} serving the activated socket",
                     unit.as_str_name()
                 );
-                if unit == Unit::Serve {
-                    server::publish_digest(&server::default_runtime_dir(unit));
+                if units::def(unit).publishes_digest {
+                    server::publish_digest(unit, &server::default_runtime_dir(unit));
                 }
                 s.run();
                 0
@@ -135,8 +136,8 @@ fn serve(unit: Unit) -> i32 {
         catalogue::Env::for_config(&config),
     ) {
         Ok(s) => {
-            if unit == Unit::Serve {
-                server::publish_digest(&dir);
+            if units::def(unit).publishes_digest {
+                server::publish_digest(unit, &dir);
             }
             eprintln!(
                 "spark-pulse-helper: {} listening on {}",
@@ -170,11 +171,7 @@ fn started_without_socket(unit: Unit, dir: &std::path::Path) -> bool {
 
 /// What a unit says when systemd started it without its socket.
 pub fn missing_socket_message(unit: Unit) -> String {
-    let name = match unit {
-        Unit::Actions => "spark-pulse-actions",
-        Unit::Caches => "spark-pulse-caches",
-        _ => "spark-pulse-helper",
-    };
+    let name = units::def(unit).service;
     format!(
         "spark-pulse-helper: {name}.service started without its socket; \
          stop it and start it through {name}.socket (systemctl stop {name}.service; \

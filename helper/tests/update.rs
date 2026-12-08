@@ -471,6 +471,49 @@ fn a_unit_on_another_build_restarts_even_when_nothing_changed() {
 }
 
 #[test]
+fn any_one_unit_behind_needs_a_restart_and_all_current_does_not() {
+    fn installed() -> [u8; 32] {
+        Sha256::digest(script("9.9.9")).into()
+    }
+    // One digest per unit in the registry, so the count follows it.
+    fn all_current() -> Vec<Option<[u8; 32]>> {
+        spark_pulse_helper::units::UNITS
+            .iter()
+            .map(|_| Some(installed()))
+            .collect()
+    }
+    fn one_behind(at: usize) -> Vec<Option<[u8; 32]>> {
+        let mut digests = all_current();
+        digests[at] = Some([7u8; 32]);
+        digests
+    }
+    fn one_unreadable() -> Vec<Option<[u8; 32]>> {
+        let mut digests = all_current();
+        digests[1] = None;
+        digests
+    }
+    type Probe = fn() -> Vec<Option<[u8; 32]>>;
+    let probes: [(Probe, bool); 6] = [
+        (all_current, false),
+        (|| one_behind(0), true),
+        (|| one_behind(1), true),
+        (|| one_behind(2), true),
+        (one_unreadable, true),
+        (Vec::new, false),
+    ];
+    for (probe, restart) in probes {
+        let mut f = fixture(Offer::default());
+        std::fs::write(
+            f.env.install_dir.join("spark-pulse-helper-000000000000"),
+            script("9.9.9"),
+        )
+        .unwrap();
+        f.env.running_digests = probe;
+        assert_eq!(update::apply(&f.env).unwrap().restart_needed, restart);
+    }
+}
+
+#[test]
 fn an_untrusted_state_directory_refuses_updates() {
     use std::os::unix::fs::PermissionsExt;
     let f = fixture(Offer::default());
@@ -784,4 +827,34 @@ fn a_bare_phase_is_phase_zero_in_both_spellings_and_semver_tags_order_as_semver(
     // identifiers, ordered as text.
     assert!(!same_version("2.6.0-a.1", "2.6.0a1"));
     assert!(at_least("2.6.0-b.1", "2.6.0-a.9"));
+}
+
+#[test]
+fn liveness_comes_from_systemd_and_a_running_unit_without_a_digest_is_restarted() {
+    use spark_pulse_helper::proto::Unit;
+    use spark_pulse_helper::units::{def, UNITS};
+    let dir = tempfile::tempdir().unwrap();
+    let own = Some([1u8; 32]);
+    let run = |active: fn(&str) -> Option<bool>| {
+        update::running_digests_with(&active, &|_| dir.path().to_path_buf(), own)
+    };
+    let caches = def(Unit::Caches);
+    // The upgrade: the old caches unit is active and never published a file.
+    let found = run(|_| Some(true));
+    assert_eq!(found.len(), UNITS.len());
+    assert!(found.contains(&None), "{found:?}");
+    // Idle (socket-activated, nothing connected): nothing to restart, file or not.
+    std::fs::write(dir.path().join(caches.digest_file), "not a digest\n").unwrap();
+    assert_eq!(run(|_| Some(false)), vec![own]);
+    // Active with a matching digest is current; a stale one is not.
+    let hex = "01".repeat(32);
+    for d in UNITS.iter().filter(|d| d.unit != Unit::Actions) {
+        std::fs::write(dir.path().join(d.digest_file), format!("{hex}\n")).unwrap();
+    }
+    assert!(run(|_| Some(true)).iter().all(|d| *d == own));
+    std::fs::write(dir.path().join(caches.digest_file), "ab".repeat(32)).unwrap();
+    assert!(run(|_| Some(true)).contains(&Some([0xab; 32])));
+    // Unconfirmable: the digest file decides; with none, restart once.
+    std::fs::remove_file(dir.path().join(caches.digest_file)).unwrap();
+    assert!(run(|_| None).contains(&None));
 }

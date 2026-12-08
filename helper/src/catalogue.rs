@@ -1121,16 +1121,19 @@ mod tests {
 
     #[cfg(unix)]
     fn fake_nmcli(dir: &std::path::Path, body: &str) -> (PathBuf, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
-        let log = dir.join("argv.log");
+        // The executable is the checked-in `tests/fixtures/fake-nmcli`, reached
+        // through a symlink; only `body.sh`, which it sources, is written. A
+        // script written and run in the same process fails with ETXTBSY
+        // whenever a parallel test forks while its descriptor is open (#373).
         let script = dir.join("nmcli");
-        std::fs::write(
+        let _ = std::fs::remove_file(&script);
+        std::os::unix::fs::symlink(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-nmcli"),
             &script,
-            format!("#!/bin/sh\necho \"$@\" >> {}\n{body}\n", log.display()),
         )
         .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        (script, log)
+        std::fs::write(dir.join("body.sh"), format!("{body}\n")).unwrap();
+        (script, dir.join("argv.log"))
     }
 
     #[cfg(unix)]
