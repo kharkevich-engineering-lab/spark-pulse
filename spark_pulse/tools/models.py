@@ -492,6 +492,12 @@ def add_finish_listener(hook: Callable[[dict[str, Any]], None]) -> None:
         _finish_hooks.append(hook)
 
 
+def remove_finish_listener(hook: Callable[[dict[str, Any]], None]) -> None:
+    """Unregister a hook added with :func:`add_finish_listener`."""
+    if hook in _finish_hooks:
+        _finish_hooks.remove(hook)
+
+
 def _notify_finished(job: dict[str, Any]) -> None:
     job_id = str(job.get("id") or "")
     if not job_id:

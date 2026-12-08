@@ -194,6 +194,7 @@ async def start_runtime(
     local_agent: bool = True,
     dns_names: list[str] | None = None,
     ip_addresses: list[str] | None = None,
+    leadership: Any | None = None,
 ) -> ControlPlaneRuntime:
     """Start the listeners and the control node's own agent.
 
@@ -227,8 +228,27 @@ async def start_runtime(
     ca = await asyncio.to_thread(
         lambda: ca_store.store_for(Path(directory) / "ca").load_or_create()
     )
-    hub = await asyncio.to_thread(AgentHub, cluster_id=ca.cluster_id)
+    leader_check = None
+    if leadership is not None and leadership.ha:
+        # A lease (#284) decides who leads: its term is the epoch the hub
+        # sends, and a standby answers an agent with NotLeader and a hint. The
+        # port is read lazily because the server binds after this is built.
+        # The hub's epoch is a placeholder until the lease is held; a standby
+        # never sends a command.
+        hub = AgentHub(
+            cluster_id=ca.cluster_id,
+            epoch=max(1, leadership.term),
+            term_source=leadership.raise_floor,
+        )
+        hub.command_gate = leadership.is_leader
+        holder: dict[str, Any] = {}
+        leader_check = leadership.leader_check(
+            lambda: holder["server"].session_port if "server" in holder else 0
+        )
+    else:
+        hub = await asyncio.to_thread(AgentHub, cluster_id=ca.cluster_id)
     server = ControlPlaneServer(
+        leader_check=leader_check,
         hub=hub,
         ca=ca,
         directory=directory,
@@ -237,7 +257,11 @@ async def start_runtime(
         ip_addresses=ip_addresses,
         **ports,
     )
+    if leader_check is not None:
+        holder["server"] = server
     await server.start()
+    if leadership is not None and leadership.ha:
+        leadership.set_agent_port(server.session_port)
     logger.info("listener certificate issued for %s", ", ".join(server.names))
     # A join command printed before a restart is still good until its token
     # expires (#282): reopen the enrolment listener, on its stable port, for

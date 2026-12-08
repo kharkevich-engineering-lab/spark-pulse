@@ -33,6 +33,7 @@ import threading
 from typing import Any, Callable
 
 from spark_pulse import tools
+from spark_pulse.tools import leadership
 from spark_pulse.tools.events import EventType
 
 logger = logging.getLogger(__name__)
@@ -174,6 +175,11 @@ class Reconciler:
         while not self._stop.is_set():
             try:
                 self.sweep()
+            except leadership.LeadershipError as exc:
+                # A write yielded to the lease's renewal, or this process is no
+                # longer the leader: not a failure, the next sweep (or the lease
+                # stopping this loop) settles it.
+                logger.debug("a sweep was refused by the lease: %s", exc)
             except Exception as exc:  # pragma: no cover — the loop must not die
                 logger.warning("Reconciliation sweep failed: %s", exc)
             self._wake.wait(self._interval)
@@ -188,7 +194,14 @@ class Reconciler:
             state = sync_state(record)
             if state == SYNC_OK:
                 continue
-            result = self._converge(record, state)
+            try:
+                result = self._converge(record, state)
+            except leadership.WriteContended as exc:
+                # The lease row was busy: this record waits for the next sweep
+                # and the others go on. Losing the lease (NotLeader) still ends
+                # the whole sweep.
+                logger.debug("%s deferred: %s", record.get("id"), exc)
+                continue
             if result is not None:
                 touched.append(result)
         self.sweeps += 1
@@ -216,6 +229,8 @@ class Reconciler:
         """
         try:
             result = tools.deploy_dispatch.stop_deployment(deployment_id)
+        except leadership.LeadershipError:
+            raise  # not a node that would not answer: the lease, handled by the loop
         except Exception as exc:  # noqa: BLE001 — a node that would not answer
             logger.debug("stop of %s did not complete: %s", deployment_id, exc)
             return mark(
@@ -252,6 +267,8 @@ class Reconciler:
         """
         try:
             gone = tools.deploy_dispatch.delete_deployment(deployment_id)
+        except leadership.LeadershipError:
+            raise
         except Exception as exc:  # noqa: BLE001 — a node that would not answer
             logger.debug("delete of %s did not complete: %s", deployment_id, exc)
             return mark(deployment_id, SYNC_DELETING, f"waiting on a node: {exc}")
@@ -294,6 +311,8 @@ class Reconciler:
 
         try:
             tools.deploy_dispatch.list_deployments()
+        except leadership.LeadershipError:
+            raise
         except Exception as exc:  # noqa: BLE001 — an unreachable node
             logger.debug("could not settle %s: %s", deployment_id, exc)
             return mark(

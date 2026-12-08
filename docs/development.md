@@ -155,8 +155,9 @@ Starts the backend in **production mode** — real tools (no simulation), bundle
 ```bash
 ./scripts/run-production.sh              # port 8100, 1 worker
 ./scripts/run-production.sh --port 443   # custom port
-./scripts/run-production.sh --workers 4  # multiple workers
 ```
+
+`--workers` must be 1: several workers are several control planes on one database, each with its own agent hub and background loops, and both this script and `spark-pulse start` refuse anything else. Replicas are separate processes on PostgreSQL with a cluster key, and one of them leads at a time. In simulation (dev server, e2e, screenshots) a second process on the same database file is allowed on purpose and runs without the lease.
 
 **Authentication:** Production auth mode is determined by your `settings.json`/`secrets.json` configuration or environment variables.
 

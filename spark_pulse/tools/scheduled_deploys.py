@@ -132,7 +132,10 @@ def schedule(
         request=dict(request),
         created_at=_now(),
     )
+    from spark_pulse.tools import leadership
+
     with session_scope() as db:
+        leadership.fence(db)  # a standby may not queue a deploy (503 NotLeader)
         db.add(entry)
         stored = entry.to_dict()
     logger.info(
@@ -295,6 +298,13 @@ def on_download_finished(job: dict[str, Any]) -> None:
     work, it is already a daemon doing something long, and doing the deploy
     inline means the model cannot be deleted between "arrived" and "used".
     """
+    from spark_pulse.tools import leadership
+
+    if not leadership.is_leader():
+        # The hook is installed on every replica (a download can finish on a
+        # standby), but only the leader deploys. What a standby skips is
+        # settled by `reconcile()` when a replica takes the lease.
+        return
     model = str(job.get("model") or "")
     status = str(job.get("status") or "")
     if not model:
