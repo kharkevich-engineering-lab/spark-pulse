@@ -29,7 +29,8 @@ import without the marker and says why (:class:`ConfigImportError`), because an
 empty import marked done would discard the settings for good. After a
 successful import the secrets are scrubbed from the files (rewritten 0600 with
 a note that they live in the cluster store), on the importing replica and on
-every other replica the first time it sees the import is done;
+every other replica the first time it sees the import is done (only values
+equal to the sealed ones; a differing local value stays, with a warning);
 ``database_url`` stays in ``settings.json``. ``spark-pulse cluster
 adopt-settings`` imports another replica's files explicitly; with ``--force``
 the imported secrets are merged over the sealed ones (an empty or scrubbed file
@@ -292,7 +293,24 @@ class DbConfigStore:
         # files must not keep a second copy of what is sealed in the database.
         from spark_pulse import config as cfg
 
-        scrub_files(cfg._SETTINGS_PATH, cfg._SECRETS_PATH)
+        sealed = self._sealed_parts()
+        if sealed is not None:
+            scrub_files(cfg._SETTINGS_PATH, cfg._SECRETS_PATH, *sealed)
+
+    def _sealed_parts(self) -> tuple[dict, dict] | None:
+        """``(secrets, secret settings)`` as sealed now, or None when unreadable."""
+        try:
+            with db.session_scope() as session:
+                srow = session.get(SecretRow, _SECRETS_ROW)
+                if srow is None:
+                    return None
+                opened = self._open(srow.sealed, srow.version)
+            return opened["secrets"], opened["settings"]
+        except cluster.ClusterKeyError:
+            raise
+        except Exception:
+            logger.warning("could not read the sealed secrets to scrub against")
+            return None
 
     def import_files(
         self,
@@ -311,6 +329,8 @@ class DbConfigStore:
         """
         from spark_pulse import config as cfg
 
+        if not force and db.is_done(IMPORTED_KEY):
+            return False  # done already: do not even read the files
         explicit = settings_path is not None or secrets_path is not None
         settings_path = settings_path or cfg._SETTINGS_PATH
         secrets_path = secrets_path or cfg._SECRETS_PATH
@@ -378,7 +398,7 @@ class DbConfigStore:
             self._error = None
         logger.info("imported the settings and secrets files into the database")
         if not explicit:
-            scrub_files(settings_path, secrets_path)
+            scrub_files(settings_path, secrets_path, secrets, secret_part)
         return True
 
     # -- sealing --------------------------------------------------------------
@@ -536,10 +556,13 @@ class DbConfigStore:
                     json.loads(crow.body or "{}"), opened["settings"]
                 )
                 secrets = opened["secrets"]
+                before = (copy.deepcopy(settings), copy.deepcopy(secrets))
                 if settings_change is not None:
                     settings_change(settings)
                 if secrets_change is not None:
                     secrets_change(secrets)
+                if (settings, secrets) == before:
+                    return  # nothing changed (deleting an absent key): no new version
                 clean, secret_part = split_settings(settings)
                 installed = (
                     seen + 1,
@@ -590,31 +613,69 @@ def _on_event_loop() -> bool:
 # -- scrubbing the files after an import -------------------------------------------
 
 
-def scrub_files(settings_path: Path, secrets_path: Path) -> None:
-    """Rewrite the files 0600 without the secrets they just gave the database."""
+def scrub_files(
+    settings_path: Path,
+    secrets_path: Path,
+    sealed_secrets: dict,
+    sealed_settings: dict,
+) -> None:
+    """Remove from the files exactly the secrets the database holds unchanged.
+
+    ``sealed_secrets`` and ``sealed_settings`` are what the sealed row holds
+    (``secrets`` and the secret part of the settings). A local value is removed
+    only when it equals the sealed one; a value that differs, or that the
+    database lacks, was never imported (this replica's own token, say) and
+    stays in the file, with a warning naming the keys.
+    """
     from spark_pulse.tools.atomic_json import write_json_atomic
 
+    kept: list[str] = []
     try:
-        settings = _read_strict(settings_path)
         if settings_path.exists():
+            settings = _read_strict(settings_path)
             clean = copy.deepcopy(settings)
             for name in _SCRUB_SETTING_KEYS:
-                clean.pop(name, None)
-            for entry in clean.get("model_sources") or []:
-                if isinstance(entry, dict):
-                    for field in SECRET_SOURCE_FIELDS:
-                        entry.pop(field, None)
+                if name in clean:
+                    if sealed_settings.get(name) == clean[name]:
+                        clean.pop(name)
+                    else:
+                        kept.append(name)
+            sealed_sources = sealed_settings.get("model_sources") or {}
+            for index, entry in enumerate(clean.get("model_sources") or []):
+                if not isinstance(entry, dict):
+                    continue
+                held = sealed_sources.get(str(index)) or {}
+                for field in SECRET_SOURCE_FIELDS:
+                    if field in entry:
+                        if held.get(field) == entry[field]:
+                            entry.pop(field)
+                        else:
+                            kept.append(f"model_sources[{index}].{field}")
             if clean != settings:
                 clean[NOTE_KEY] = NOTE
                 write_json_atomic(settings_path, clean, mode=0o600, indent=2)
-        if secrets_path.exists() and _read_strict(secrets_path) not in (
-            {},
-            {"_note": NOTE},
-        ):
-            write_json_atomic(secrets_path, {"_note": NOTE}, mode=0o600, indent=None)
+        if secrets_path.exists():
+            local = _read_strict(secrets_path)
+            remaining = {
+                k: v
+                for k, v in local.items()
+                if k != "_note" and sealed_secrets.get(k) != v
+            }
+            kept.extend(k for k in remaining)
+            wanted = {**remaining, "_note": NOTE}
+            if local != wanted and not (not remaining and not local):
+                write_json_atomic(secrets_path, wanted, mode=0o600, indent=None)
     except (ConfigImportError, OSError):
         logger.warning(
             "could not scrub the secrets from the local files", exc_info=True
+        )
+    if kept:
+        logger.warning(
+            "left %s in this replica's local files: they differ from what the "
+            "cluster store holds, so they were not imported; run `spark-pulse "
+            "cluster adopt-settings --force --settings F --secrets F` to take "
+            "them, or remove them by hand",
+            ", ".join(kept),
         )
 
 
@@ -643,6 +704,10 @@ _orphan_checked = False
 def check_not_orphaned() -> None:
     """Refuse a database that holds cluster rows when no cluster key is set.
 
+    Startup only (:func:`check_ready`): never on the config read path, where a
+    database error would break every read. An error here is logged and read as
+    not orphaned.
+
     Falling back to the local files would quietly run on different settings, a
     different HF token and a different SSH identity than the other replicas.
     """
@@ -653,12 +718,20 @@ def check_not_orphaned() -> None:
         return
     from spark_pulse.agent import ssh_store
 
-    held = db.is_done(IMPORTED_KEY) or db.is_done(ssh_store.ADOPTED_KEY)
-    if not held:
-        with db.session_scope() as session:
-            held = session.get(SecretRow, _SECRETS_ROW) is not None or (
-                session.get(ssh_store.SshKeyRow, "bootstrap") is not None
-            )
+    try:
+        held = db.is_done(IMPORTED_KEY) or db.is_done(ssh_store.ADOPTED_KEY)
+        if not held:
+            with db.session_scope() as session:
+                held = session.get(SecretRow, _SECRETS_ROW) is not None or (
+                    session.get(ssh_store.SshKeyRow, "bootstrap") is not None
+                )
+    except Exception:
+        # An unreachable database is not evidence of an orphan: the startup
+        # database check says what is wrong with it.
+        logger.error(
+            "could not check whether the database is a cluster's", exc_info=True
+        )
+        return
     if held:
         raise cluster.ClusterKeyMissing(
             "this database holds cluster settings, secrets or an SSH identity "
@@ -679,7 +752,6 @@ def store() -> ConfigStore:
             cached = (engine, key, DbConfigStore())
             _db_store = cached
         return cached[2]
-    check_not_orphaned()
     return FILES
 
 

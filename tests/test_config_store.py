@@ -192,7 +192,23 @@ def test_cluster_rows_without_a_key_refuse_to_fall_back_to_the_files(
     monkeypatch.setattr(cluster, "postgres_configured", lambda: True)
     monkeypatch.setattr(config_store, "_orphan_checked", False)
     with pytest.raises(cluster.ClusterKeyMissing, match="sealed with the cluster key"):
-        config_store.store()
+        config_store.check_ready()
+    # The config read path never runs the check.
+    assert config_store.store() is config_store.FILES
+
+
+def test_a_database_error_in_the_orphan_check_reads_as_not_orphaned(
+    files, monkeypatch, caplog
+):
+    monkeypatch.setattr(cluster, "postgres_configured", lambda: True)
+    monkeypatch.setattr(config_store, "_orphan_checked", False)
+
+    def down(_key):
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(db, "is_done", down)
+    config_store.check_not_orphaned()
+    assert "could not check" in caplog.text
 
 
 def test_a_version_moves_on_every_settings_write(files, key):
@@ -385,8 +401,29 @@ def test_a_fatal_refresh_failure_throttles_the_next_refresh(ha, monkeypatch):
     assert store._checked > 0.0
 
 
-def test_a_replica_that_did_not_import_scrubs_its_files_once_it_sees_it_done(ha, files):
-    config_store.store().modify_secrets(lambda d: d.update(hf_token="x"))
-    (files / "secrets.json").write_text(json.dumps({"hf_token": "stale"}))
+def test_a_replica_scrubs_only_what_the_database_holds_unchanged(ha, files, caplog):
+    config_store.store().modify_secrets(lambda d: d.update(hf_token="shared", a="1"))
+    # Replica B: the same "a", but its own different token.
+    (files / "secrets.json").write_text(json.dumps({"hf_token": "mine", "a": "1"}))
     config_store.DbConfigStore(key=cluster.cluster_key())._ensure()
-    assert "stale" not in (files / "secrets.json").read_text()
+    left = json.loads((files / "secrets.json").read_text())
+    assert left["hf_token"] == "mine"
+    assert "a" not in left
+    assert "hf_token" in caplog.text and "adopt-settings" in caplog.text
+
+
+def test_import_files_does_not_read_the_files_once_the_marker_is_set(files, key):
+    store = config_store.DbConfigStore(key=key)
+    assert store.import_files() is True
+    (files / "settings.json").write_text("{not json")
+    assert store.import_files() is False
+
+
+def test_deleting_an_absent_secret_does_not_bump_the_version(ha):
+    store = config_store.store()
+    store.modify_secrets(lambda d: d.update(x="y"))
+    before = store.version()
+    store.modify_secrets(lambda d: d.pop("absent", None))
+    assert store.version() == before
+    store.modify_secrets(lambda d: d.pop("x", None))
+    assert store.version() == before + 1

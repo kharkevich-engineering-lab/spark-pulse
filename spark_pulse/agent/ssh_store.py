@@ -177,7 +177,7 @@ def materialise_key(directory: Path, *, key: bytes | None = None) -> tuple[bytes
             found = (row.public, row.private_sealed) if row is not None else None
         if found is not None:
             public, sealed = found
-            private = cluster.unseal(_PURPOSE, sealed, _key_aad(public), key=key)
+            private = _unsealed(public, sealed, key)
             _write_key_files(bootstrap, private, public)
             return private, public
         if private_path.exists():
@@ -192,6 +192,25 @@ def materialise_key(directory: Path, *, key: bytes | None = None) -> tuple[bytes
     raise RuntimeError("could not create or read the control plane's bootstrap key")
 
 
+_cache: dict[tuple[str, str, bytes | None], bytes] = {}
+
+
+def _unsealed(public: str, sealed: str, key: bytes | None) -> bytes:
+    """The private half, unsealed once per process per row.
+
+    Keyed by the row's public half, its sealed text and the key in use, so a
+    changed row (a different key, a re-seal) is a different entry and the old
+    one is dropped.
+    """
+    token = (public, sealed, key)
+    cached = _cache.get(token)
+    if cached is None:
+        cached = cluster.unseal(_PURPOSE, sealed, _key_aad(public), key=key)
+        _cache.clear()
+        _cache[token] = cached
+    return cached
+
+
 def _write_key_files(bootstrap: Path, private: bytes, public: str) -> None:
     private_path = bootstrap / "id_ed25519"
     pub_path = bootstrap / "id_ed25519.pub"
@@ -201,6 +220,7 @@ def _write_key_files(bootstrap: Path, private: bytes, public: str) -> None:
             and private_path.read_bytes() == private
             and (private_path.stat().st_mode & 0o777) == 0o600
             and pub_path.exists()
+            and pub_path.read_text().strip() == public.strip()
         ):
             return
     except OSError:

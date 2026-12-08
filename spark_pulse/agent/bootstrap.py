@@ -1135,7 +1135,7 @@ async def install_agent(
         keypair = keypair_from_private_pem(private_key)
         report.note("using the SSH key supplied by the operator")
     else:
-        keypair = control_plane_keypair(server)
+        keypair = await asyncio.to_thread(control_plane_keypair, server)
         report.key_generated = True
         if username == "root":
             # Detected before a password is even asked for. The node would
@@ -1170,7 +1170,9 @@ async def install_agent(
             # reinstall, a removal — will present. Leave it behind now, while
             # the operator's key is in hand, or the first of those fails on a
             # node that was onboarded a month ago with a key nobody kept.
-            await _install_public_key(session, control_plane_keypair(server))
+            await _install_public_key(
+                session, await asyncio.to_thread(control_plane_keypair, server)
+            )
             report.note("installed the control plane's public key")
         if password is not None:
             await _install_public_key(session, keypair)
@@ -1208,7 +1210,9 @@ async def install_agent(
             force_helper=force_helper,
             connect_timeout=connect_timeout,
         )
-        trust_host_key_for(host, host_key, port=port, report=installed)
+        await asyncio.to_thread(
+            trust_host_key_for, host, host_key, port=port, report=installed
+        )
         return installed
     finally:
         # The password's whole life is this function.

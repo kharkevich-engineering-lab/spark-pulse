@@ -262,3 +262,24 @@ def test_a_row_another_replica_inserted_is_a_duplicate(tmp_path, monkeypatch):
     monkeypatch.setattr(ssh_store, "_trust_row_once", racing)
     assert ssh_store.trust_row("10.0.0.9", "ssh-ed25519 AAAA") is False
     assert ssh_store.known_host_lines() == ["10.0.0.9 ssh-ed25519 AAAA"]
+
+
+def test_the_private_half_is_unsealed_once_per_row(tmp_path, key, monkeypatch):
+    ssh_store.materialise_key(tmp_path / "a", key=key)
+    calls = []
+    real = cluster.unseal
+    monkeypatch.setattr(
+        cluster, "unseal", lambda *a, **k: calls.append(1) or real(*a, **k)
+    )
+    ssh_store._cache.clear()
+    ssh_store.materialise_key(tmp_path / "a", key=key)
+    ssh_store.materialise_key(tmp_path / "b", key=key)
+    assert len(calls) == 1
+
+
+def test_a_stale_pub_file_is_rewritten(tmp_path, key):
+    _, public = ssh_store.materialise_key(tmp_path / "a", key=key)
+    pub = tmp_path / "a" / "bootstrap" / "id_ed25519.pub"
+    pub.write_text("ssh-ed25519 WRONG\n")
+    ssh_store.materialise_key(tmp_path / "a", key=key)
+    assert pub.read_text().strip() == public
