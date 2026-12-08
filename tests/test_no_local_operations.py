@@ -61,6 +61,10 @@ MAY_TOUCH_THE_FILESYSTEM = {
         "the temp file llama-benchy writes its JSON report to on this machine, "
         "read back and deleted here"
     ),
+    "models.py": (
+        "the model manifests the control plane keeps under ~/.config/spark-pulse "
+        "(its own state: what the verifier checks a node's listing against)"
+    ),
     "docker.py": "the executor itself — it runs *on* the node, as the agent",
     "launch_script.py": "a temp directory it owns, copied into containers",
     "ssh.py": (

@@ -413,6 +413,53 @@ class AgentNodeService:
         """Delete a model snapshot from the node."""
         return self._run(self.ops.remove_snapshot(repo_path, revision))
 
+    def download_snapshot(
+        self,
+        repo_path: str,
+        model_id: str,
+        revision: str,
+        files: Any,
+        **kwargs: Any,
+    ) -> Any:
+        """Download a model snapshot onto the node, from the Hub.
+
+        ``progress`` and ``cancel`` are as for :meth:`pull_image`: the first is
+        called on the control plane's loop, the second polled and turned into a
+        ``Cancel`` the node reads between files.
+        """
+        from spark_pulse.agent.operations import DOWNLOAD_TIMEOUT
+
+        return self._run(
+            self.ops.download_snapshot(
+                repo_path,
+                model_id,
+                revision,
+                files,
+                timeout=DOWNLOAD_TIMEOUT,
+                **kwargs,
+            ),
+            timeout=DOWNLOAD_TIMEOUT,
+        )
+
+    def serve_snapshot(
+        self,
+        repo_path: str,
+        revision: str,
+        bind_addresses: list[str],
+        ticket_verifier: bytes,
+        ttl_seconds: int,
+    ) -> Any:
+        """Open a listener on the node to serve one snapshot to one peer."""
+        return self._run(
+            self.ops.serve_snapshot(
+                repo_path, revision, bind_addresses, ticket_verifier, ttl_seconds
+            )
+        )
+
+    def stop_serve(self, serve_id: str) -> bool:
+        """Close a snapshot serve on the node."""
+        return self._run(self.ops.stop_serve(serve_id))
+
     def scan_cache(self, paths: list[str]) -> Any:
         """Measure the engine caches on the node."""
         return self._run(self.ops.scan_cache(paths))

@@ -1,0 +1,100 @@
+"""The control plane's half of the peer-serve ticket (#294).
+
+The agent verifies; this mints. The golden ticket below is also in
+``agent/src/executor/serve.rs``'s tests, so the two languages cannot drift on
+the canonical string without one of them failing.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from spark_pulse.tools import snapshot_ticket as st
+
+KEY = b"0123456789abcdef0123456789abcdef"
+GOLDEN = "v1.eyJkZXN0IjoiZGVzdC1ub2RlIiwic3JjIjoic3JjLW5vZGUiLCJyZXBvX3BhdGgiOiJ-Ly5jYWNoZS9odWdnaW5nZmFjZS9odWIvbW9kZWxzLS1vLS1uIiwicmV2aXNpb24iOiJyZXYwIiwiZmlsZXMiOlsic3ViL3cuYmluIiwiYS5qc29uIl0sImZpbGVzX3NoYTI1NiI6Ijc1MzFhYTNhYjNiMzc4NGUwYTVmZjkwNDcxNTNmZmY4NzJiNjg4ODQ1ZGU3ZDg3NDcwNDBjYTc2NWZkZDRiYTUiLCJleHBpcmVzIjoyMDAwMDAwNjAwLCJub25jZSI6Im5vbmNlLWdvbGRlbiJ9.5caf4aef5ed78eb7b667113efb8a410a83ca8b0463c29d8773b16e6862972175"
+
+
+def _mint(**over):
+    args = dict(
+        dest="dest-node",
+        src="src-node",
+        repo_path="~/.cache/huggingface/hub/models--o--n",
+        revision="rev0",
+        files=["sub/w.bin", "a.json"],
+        ttl_seconds=600,
+        nonce="nonce-golden",
+        now=2_000_000_000,
+    )
+    args.update(over)
+    return st.mint(KEY, **args)
+
+
+def test_the_ticket_is_the_one_the_agent_opens():
+    assert _mint() == GOLDEN
+
+
+def test_a_ticket_opens_with_its_key_and_no_other():
+    claims = st.open_ticket(KEY, GOLDEN)
+    assert claims["dest"] == "dest-node" and claims["src"] == "src-node"
+    assert claims["expires"] == 2_000_000_600
+    with pytest.raises(ValueError, match="signature"):
+        st.open_ticket(b"another key entirely, 32 bytes!!", GOLDEN)
+
+
+def test_an_edited_file_list_is_refused():
+    head, body, tag = GOLDEN.split(".")
+    claims = json.loads(base64.urlsafe_b64decode(body + "=="))
+    claims["files"].append("extra.bin")
+    forged = base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=")
+    with pytest.raises(ValueError, match="file list"):
+        st.open_ticket(KEY, f"{head}.{forged.decode()}.{tag}")
+
+
+def test_the_file_list_hash_ignores_order():
+    assert st.files_hash(["b", "a"]) == st.files_hash(["a", "b"])
+
+
+@pytest.mark.parametrize("ttl", [0, 901, -5])
+def test_a_ticket_lives_at_most_fifteen_minutes(ttl):
+    with pytest.raises(ValueError):
+        _mint(ttl_seconds=ttl)
+
+
+@pytest.mark.parametrize(
+    "path", ["", "../x", "/abs", "a//b", "a/./b", "line\nbreak", "a/.."]
+)
+def test_a_path_no_agent_would_serve_is_not_ticketed(path):
+    with pytest.raises(ValueError):
+        _mint(files=[path])
+
+
+def test_a_ticket_needs_files():
+    with pytest.raises(ValueError):
+        _mint(files=[])
+
+
+def test_each_ticket_has_its_own_nonce():
+    a = st.mint(KEY, dest="d", src="s", repo_path="r", revision="v", files=["f"])
+    b = st.mint(KEY, dest="d", src="s", repo_path="r", revision="v", files=["f"])
+    assert a != b
+
+
+def test_a_source_binds_its_fabric_addresses_first_and_never_everything():
+    source = SimpleNamespace(
+        address="192.168.1.20", fabric_addresses=("192.168.177.12", "10.0.0.2")
+    )
+    assert st.serve_addresses(source) == [
+        "192.168.177.12",
+        "10.0.0.2",
+        "192.168.1.20",
+    ]
+    routed = SimpleNamespace(address="10.0.0.2")
+    assert st.serve_addresses(source, route=routed)[0] == "10.0.0.2"
+    assert "0.0.0.0" not in st.serve_addresses(source)
+    bare = SimpleNamespace(address="192.168.1.20", fabric_addresses=())
+    assert st.serve_addresses(bare) == ["192.168.1.20"]

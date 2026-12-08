@@ -539,6 +539,9 @@ class MockDockerService(DockerService):
             repo: {rev: list(files) for rev, files in revisions.items()}
             for repo, revisions in _models.simulated_snapshots().items()
         }
+        #: Downloads asked of this node (#287) and serves it holds open (#294).
+        self.downloads: list[dict] = []
+        self.serves: dict[str, dict] = {}
         #: Processes a caller asked this node to signal.
         self.terminated: list[tuple[int, bool]] = []
         self.fabric_applied: list = []
@@ -1318,7 +1321,7 @@ class MockDockerService(DockerService):
         """What this simulated node holds for one model snapshot."""
         from spark_pulse.agent import agent_pb2 as pb
 
-        revisions = self.snapshots.get(repo_path) or {}
+        revisions = self.snapshots.get(self._expand(repo_path)) or {}
         resolved = revision or next(iter(revisions), "")
         files = revisions.get(resolved)
         listing = pb.SnapshotListing(revision=resolved, present=files is not None)
@@ -1333,10 +1336,143 @@ class MockDockerService(DockerService):
             listing.bytes_present += size
         return listing
 
+    @staticmethod
+    def _expand(repo_path: str) -> str:
+        """``~/…`` against this simulated node's home, as its agent would."""
+        from pathlib import Path
+
+        if repo_path.startswith("~"):
+            return str(Path.home() / repo_path[1:].lstrip("/"))
+        return repo_path
+
+    def download_snapshot(
+        self,
+        repo_path: str,
+        model_id: str,
+        revision: str,
+        files: Any,
+        **kwargs: Any,
+    ) -> Any:
+        """Land a snapshot on this simulated node, as its agent would.
+
+        Every file is refused unless it is a plain relative path inside the
+        repository — the same rule the agent holds, and the reason a simulated
+        node can never hold a link that leaves its repository directory — and
+        carries a hash. Progress is reported file by file, and a cancel is read
+        between them.
+        """
+        from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.agent.errors import NodeOperationError
+
+        repo = self._expand(repo_path)
+        plan = list(files)
+        for entry in plan:
+            path = str(entry["path"])
+            parts = path.split("/")
+            if not path or any(p in ("", ".", "..") for p in parts):
+                raise NodeOperationError(
+                    "simulated",
+                    "ValueError",
+                    f"{path!r} is not a path inside the repository",
+                )
+            if not (entry.get("sha256") or entry.get("git_sha1")):
+                raise NodeOperationError(
+                    "simulated", "ValueError", f"{path} carries no hash"
+                )
+        total = sum(int(e.get("size") or 0) for e in plan)
+        progress = kwargs.get("progress")
+        cancel = kwargs.get("cancel")
+        landed: list[tuple[str, int]] = []
+        done = 0
+        for index, entry in enumerate(plan, start=1):
+            if cancel is not None and cancel():
+                raise NodeOperationError(
+                    "simulated", "DownloadCancelled", "the download was cancelled"
+                )
+            size = int(entry.get("size") or 0)
+            landed.append((str(entry["path"]), size))
+            done += size
+            if progress is not None:
+                progress(
+                    {
+                        "current_file": str(entry["path"]),
+                        "files_done": index,
+                        "files_total": len(plan),
+                        "bytes_done": done,
+                        "bytes_total": total,
+                    }
+                )
+        self.snapshots.setdefault(repo, {})[revision] = landed
+        self.downloads.append(
+            {
+                "repo_path": repo_path,
+                "model_id": model_id,
+                "revision": revision,
+                "files": [p for p, _ in landed],
+                "token_sent": bool(kwargs.get("token")),
+                "marker": bool(kwargs.get("marker_json")),
+            }
+        )
+        return pb.SnapshotTransfer(
+            files_done=len(landed),
+            bytes_done=done,
+            repo_path=repo,
+            snapshot_path=f"{repo}/snapshots/{revision}",
+        )
+
+    def serve_snapshot(
+        self,
+        repo_path: str,
+        revision: str,
+        bind_addresses: Any,
+        ticket_verifier: bytes,
+        ttl_seconds: int,
+    ) -> Any:
+        """Open a simulated serve, refusing what the agent refuses."""
+        from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.agent.errors import NodeOperationError
+
+        addresses = [str(a) for a in bind_addresses]
+        if not addresses or any(a in ("0.0.0.0", "::", "") for a in addresses):
+            raise NodeOperationError(
+                "simulated",
+                "ValueError",
+                "bind_addresses must name interfaces, never every interface",
+            )
+        if not 1 <= int(ttl_seconds) <= 900:
+            raise NodeOperationError(
+                "simulated", "ValueError", "ttl_seconds must be between 1 and 900"
+            )
+        if revision not in (self.snapshots.get(self._expand(repo_path)) or {}):
+            raise NodeOperationError(
+                "simulated",
+                "FileNotFoundError",
+                "that snapshot is not on this node, so there is nothing to serve",
+            )
+        import time
+
+        serve_id = f"serve-{len(self.serves) + 1}"
+        port = 40000 + len(self.serves) + 1
+        expires = int(time.time()) + int(ttl_seconds)
+        self.serves[serve_id] = {
+            "repo_path": repo_path,
+            "revision": revision,
+            "addresses": addresses,
+            "port": port,
+        }
+        return pb.SnapshotServed(
+            serve_id=serve_id, port=port, expires_unix=expires, addresses=addresses
+        )
+
+    def stop_serve(self, serve_id: str) -> bool:
+        """Close a simulated serve. False when there was none."""
+        return self.serves.pop(serve_id, None) is not None
+
     def remove_snapshot(self, repo_path: str, revision: str = "") -> Any:
         """Delete one revision, or the whole repository."""
         from spark_pulse.agent import agent_pb2 as pb
 
+        repo_path = self._expand(repo_path)
         revisions = self.snapshots.get(repo_path)
         if not revisions:
             return pb.SnapshotRemoval(removed=False)

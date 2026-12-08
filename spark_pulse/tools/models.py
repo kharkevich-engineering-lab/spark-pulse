@@ -190,6 +190,35 @@ def hub_dir() -> Path:
     return hf_home() / "hub"
 
 
+def node_repo_dir(model_id: str) -> str:
+    """Where a node's copy of ``model_id`` lives, as it is told to the node.
+
+    ``~/…`` when the control plane's hub cache is under its own home, so the
+    node expands it against *its* home (the control plane cannot know a peer's);
+    otherwise the same absolute path, which is what a control plane that shares
+    its users' layout has always sent.
+    """
+    repo = hub_dir() / repo_dir_name(model_id)
+    try:
+        return "~/" + repo.relative_to(Path.home()).as_posix()
+    except ValueError:
+        return str(repo)
+
+
+_MANIFEST_STORE = Path.home() / ".config" / "spark-pulse" / "model-manifests"
+
+
+def manifest_store() -> Path:
+    """Where the control plane keeps the manifests of models it did not download.
+
+    A model downloaded onto a node leaves nothing in this machine's hub cache,
+    but the control plane is the verifier: it holds the hub's file list for the
+    revision (``trees/<rev>.json``), the ref and the completion marker, in the
+    same layout a cache entry has, so ``hub_cache`` reads them unchanged.
+    """
+    return _MANIFEST_STORE
+
+
 #: ``org/name`` -> ``models--org--name``.  Defined once, in the standalone
 #: layout module, because the node-side verifier needs it without importing
 #: spark_pulse.
@@ -580,12 +609,107 @@ def _plan_files(
                 continue
             if allow_patterns and not any(fnmatch(name, p) for p in allow_patterns):
                 continue
+            lfs = getattr(sibling, "lfs", None)
             plan.append(
-                {"path": name, "size": int(getattr(sibling, "size", None) or 0)}
+                {
+                    "path": name,
+                    "size": int(getattr(sibling, "size", None) or 0),
+                    "sha256": str(getattr(lfs, "sha256", "") or ""),
+                    "git_sha1": str(getattr(sibling, "blob_id", "") or ""),
+                }
             )
         return plan
     except Exception:
         return []
+
+
+class ManifestError(RuntimeError):
+    """The control plane could not fetch the revision's file list from the Hub.
+
+    A node download is planned from the manifest, and the node verifies every
+    file against it, so a control plane that cannot fetch it fails the job with
+    this reason rather than sending a node to fetch what nothing can vouch for.
+    """
+
+
+def _hub_manifest(
+    model: str,
+    source: dict[str, Any],
+    revision: str | None,
+    allow_patterns: list[str] | None,
+) -> dict[str, Any]:
+    """The hub's file list for one revision, strictly: a failure raises.
+
+    ``plan`` is what the node is sent (the list narrowed by ``allow_patterns``,
+    each with the hash that vouches for it); ``trees`` is the whole revision in
+    the shape ``huggingface_hub``'s own tree cache writes, which is what
+    ``hub_cache`` reads back to verify what landed.
+    """
+    from fnmatch import fnmatch
+
+    try:
+        from huggingface_hub import HfApi
+
+        api = HfApi(
+            endpoint=source.get("endpoint") or None,
+            token=_source_token(source) or None,
+        )
+        info = api.model_info(model, revision=revision, files_metadata=True)
+    except Exception as exc:  # noqa: BLE001 — the reason is the answer
+        raise ManifestError(
+            f"the control plane could not fetch the file list for {model} "
+            f"from the Hub: {_scrub(str(exc) or type(exc).__name__, source)}"
+        ) from exc
+    commit = str(getattr(info, "sha", "") or "")
+    if not hub_cache.is_commit_hash(commit):
+        raise ManifestError(
+            f"the Hub did not name a commit for {model} (got {commit!r}), "
+            "so there is no revision to download"
+        )
+    files: dict[str, dict[str, Any]] = {}
+    plan: list[dict[str, Any]] = []
+    for sibling in getattr(info, "siblings", None) or []:
+        name = getattr(sibling, "rfilename", "")
+        if not name:
+            continue
+        size = int(getattr(sibling, "size", None) or 0)
+        blob_id = str(getattr(sibling, "blob_id", "") or "")
+        lfs = getattr(sibling, "lfs", None)
+        sha256 = str(getattr(lfs, "sha256", "") or "")
+        if not sha256 and not blob_id:
+            raise ManifestError(
+                f"the Hub lists {name} with no hash, so nothing could vouch "
+                "for its bytes"
+            )
+        entry: dict[str, Any] = {"size": size, "blob_id": blob_id}
+        if sha256:
+            entry["lfs_sha256"] = sha256
+            entry["lfs_size"] = int(getattr(lfs, "size", None) or size)
+        files[name] = entry
+        if allow_patterns and not any(fnmatch(name, p) for p in allow_patterns):
+            continue
+        plan.append({"path": name, "size": size, "sha256": sha256, "git_sha1": blob_id})
+    if not plan:
+        raise ManifestError(
+            f"no file of {model} at {commit[:12]} matches "
+            f"{', '.join(allow_patterns or []) or 'the request'}"
+        )
+    return {
+        "commit": commit,
+        "plan": plan,
+        "trees": {
+            "format_version": hub_cache.TREE_CACHE_FORMAT_VERSION,
+            "files": {path: files[path] for path in sorted(files)},
+        },
+    }
+
+
+def _scrub(text: str, source: dict[str, Any]) -> str:
+    """``text`` with this source's token taken out."""
+    token = _source_token(source)
+    if token and len(token) >= 4:
+        return text.replace(token, "[REDACTED]")
+    return text
 
 
 def _plan_bytes(plan: list[dict[str, Any]]) -> int:
@@ -683,8 +807,16 @@ def start_download(
     source: str | None = None,
     revision: str | None = None,
     allow_patterns: list[str] | None = None,
+    node: str | None = None,
+    deploy_node: str | None = None,
 ) -> dict[str, Any]:
-    """Queue a snapshot download and run it on a background thread."""
+    """Queue a snapshot download and run it on a background thread.
+
+    Where it runs is ``download_target.resolve``'s decision: this machine, as it
+    always did, or a node through its own agent (``node``, ``models.download_on``
+    or the ``auto`` rule; ``deploy_node`` is the run's rank-0 node, which the
+    ``auto`` rule prefers when the control node cannot do it).
+    """
     model = (model or "").strip()
     if not model:
         raise ValueError("model is required")
@@ -718,7 +850,16 @@ def start_download(
 
     plan = _plan_files(model, src, revision, allow_patterns)
     estimated = _plan_bytes(plan)
-    check_disk_space(estimated)
+    from spark_pulse.tools import download_target
+
+    target = download_target.resolve(
+        mode=config.models_download_on,
+        requested_node=node,
+        needed_bytes=estimated,
+        deploy_node=deploy_node,
+    )
+    if not target.is_node:
+        check_disk_space(estimated)
 
     job_id = uuid.uuid4().hex[:12]
     job: dict[str, Any] = {
@@ -735,6 +876,11 @@ def start_download(
         "current_file": None,
         "path": None,
         "error": None,
+        # Where it runs: the control node, or a node's agent.
+        "target": target.kind,
+        "node": target.node_id or None,
+        "node_label": target.label or None,
+        "target_reason": target.reason,
         "created_at": _now(),
         "started_at": None,
         "finished_at": None,
@@ -748,8 +894,8 @@ def start_download(
     # thirty paths of bookkeeping, and the job is what every SSE frame and
     # every `/api/models/downloads` response carries.
     thread = threading.Thread(
-        target=_run_download,
-        args=(job_id, src, plan),
+        target=_run_node_download if target.is_node else _run_download,
+        args=(job_id, src, target) if target.is_node else (job_id, src, plan),
         name=f"model-dl-{job_id}",
         daemon=True,
     )
@@ -1067,6 +1213,181 @@ def _run_download(
             _publish_job(EVENT_FAILED, finished)
     finally:
         stop.set()
+        _cancelled.discard(job_id)
+
+
+#: Files a node fetches at once. The Hub's per-file GETs are independent and a
+#: GB10's link is wider than one stream; more than a few is rate-limit risk.
+NODE_PARALLEL_FILES = 2
+
+
+def _node_record(node_id: str) -> Any:
+    from spark_pulse import tools
+
+    # registry-all: looks up the node a job was already bound to
+    records = tools.node_registry.list_nodes()
+    for record in records:
+        if record.id == node_id:
+            return record
+    raise ValueError(f"node {node_id!r} is no longer registered")
+
+
+def _store_manifest(model: str, commit: str, ref: str, trees: dict[str, Any]) -> None:
+    """Keep the manifest, ref and marker the verifier will need, here.
+
+    The control plane is the verifier and a node holds only bytes, so what a
+    control-only plane knows about the model is what it wrote here.
+    """
+    repo = manifest_store() / repo_dir_name(model)
+    (repo / "trees").mkdir(parents=True, exist_ok=True)
+    (repo / "refs").mkdir(parents=True, exist_ok=True)
+    (repo / "trees" / f"{commit}.json").write_text(
+        json.dumps(trees, indent=1), encoding="utf-8"
+    )
+    if ref:
+        (repo / "refs" / ref).parent.mkdir(parents=True, exist_ok=True)
+        (repo / "refs" / ref).write_text(commit, encoding="utf-8")
+
+
+def _run_node_download(job_id: str, source: dict[str, Any], target: Any) -> None:
+    """Download on a node, through its agent: the manifest is the plan.
+
+    The control plane fetches the hub's file list (a failure fails the job with
+    that reason), keeps the manifest, and sends the node exactly the files it
+    wants with the hash that vouches for each. The Hub token travels in that one
+    command to that one node; nothing here logs it and an error that would carry
+    it is scrubbed first.
+    """
+    job = get_download(job_id)
+    if job is None:
+        return
+    if job_id in _cancelled:
+        finished = _set_job(job_id, status="cancelled", finished_at=_now())
+        if finished:
+            _publish_job(EVENT_CANCELLED, finished)
+        _cancelled.discard(job_id)
+        return
+    started = _set_job(job_id, status="running", started_at=_now())
+    if started:
+        _publish_job(EVENT_STARTED, started)
+
+    model = job["model"]
+    patterns = list(job.get("allow_patterns") or [])
+    try:
+        manifest = _hub_manifest(model, source, job.get("revision"), patterns or None)
+        commit = manifest["commit"]
+        plan = manifest["plan"]
+        revision = job.get("revision") or "main"
+        ref = "" if hub_cache.is_commit_hash(str(revision)) else str(revision)
+        _store_manifest(model, commit, ref, manifest["trees"])
+        total = _plan_bytes(plan)
+        _set_job(
+            job_id, bytes_total=total, files_total=len(plan), revision_commit=commit
+        )
+
+        marker = ""
+        if patterns:
+            marker = json.dumps(
+                hub_cache.marker_payload(
+                    model,
+                    commit,
+                    {
+                        "bytes_present": total,
+                        "files_present": len(plan),
+                        "evidence": hub_cache.EVIDENCE_DOWNLOAD,
+                    },
+                    source=str(source.get("name") or ""),
+                    allow_patterns=patterns,
+                ),
+                sort_keys=True,
+            )
+            # The control plane's own copy of the filter, so presence judges the
+            # node's snapshot against the files that were asked for.
+            marker_dir = (
+                manifest_store() / repo_dir_name(model) / hub_cache.MARKER_DIRNAME
+            )
+            marker_dir.mkdir(parents=True, exist_ok=True)
+            (marker_dir / hub_cache.MARKER_FILENAME).write_text(
+                marker, encoding="utf-8"
+            )
+
+        from spark_pulse import tools
+
+        record = _node_record(target.node_id)
+        from spark_pulse.tools.download_target import node_ref
+
+        service = tools.node_service.NodeServices()(node_ref(record))
+
+        def on_progress(frame: dict[str, Any]) -> None:
+            updated = _set_job(
+                job_id,
+                bytes_done=min(int(frame.get("bytes_done") or 0), total or 1 << 62),
+                current_file=frame.get("current_file") or None,
+            )
+            if updated and updated.get("status") == "running":
+                _publish_job(EVENT_PROGRESS, updated)
+
+        done = service.download_snapshot(
+            node_repo_dir(model),
+            model,
+            commit,
+            plan,
+            ref=ref,
+            endpoint=str(source.get("endpoint") or ""),
+            token=_source_token(source),
+            trees_json=json.dumps(manifest["trees"], indent=1),
+            marker_json=marker,
+            parallel_files=NODE_PARALLEL_FILES,
+            progress=on_progress,
+            cancel=lambda: job_id in _cancelled,
+        )
+        # The agent hashed every file as it landed; the verdict is still the
+        # control plane's, from a listing against the manifest it holds.
+        verdict = presence(model, [record.address], revision=commit, services=None)[
+            "nodes"
+        ][0]
+        if verdict.get("state") != hub_cache.STATE_VERIFIED:
+            raise RuntimeError(
+                f"the node reports the download done but it does not verify: "
+                f"{verdict.get('reason') or verdict.get('error') or 'unknown'}"
+            )
+        finished = _set_job(
+            job_id,
+            status="completed",
+            path=str(done.snapshot_path),
+            node_repo_path=str(done.repo_path),
+            bytes_done=int(done.bytes_done),
+            bytes_total=max(int(done.bytes_done), total),
+            current_file=None,
+            cancel_requested=False,
+            finished_at=_now(),
+        )
+        if finished:
+            _publish_job(EVENT_COMPLETED, finished)
+    except BaseException as exc:  # noqa: BLE001 — surface any failure on the job
+        kind = getattr(exc, "error_type", "")
+        if job_id in _cancelled or kind == "DownloadCancelled":
+            finished = _set_job(
+                job_id,
+                status="cancelled",
+                current_file=None,
+                cancel_requested=False,
+                finished_at=_now(),
+            )
+            if finished:
+                _publish_job(EVENT_CANCELLED, finished)
+            return
+        message = _scrub(str(exc) or type(exc).__name__, source)
+        finished = _set_job(
+            job_id,
+            status="failed",
+            error=message,
+            current_file=None,
+            finished_at=_now(),
+        )
+        if finished:
+            _publish_job(EVENT_FAILED, finished)
+    finally:
         _cancelled.discard(job_id)
 
 
@@ -1829,7 +2150,24 @@ def presence(
     # The node's own marker is not in the listing — it sits beside the
     # snapshot, not inside it — so the filter travels from this side.
     allow_patterns = local_report.get("allow_patterns")
-    remote_dir = f"{hub_dir()}/{repo_dir_name(model_id)}"
+    if commit is None or manifest is None:
+        # No copy on this machine: a model downloaded onto a node (#287) leaves
+        # its manifest, ref and marker in the store the control plane keeps, so
+        # the node's listing is still judged against the hub's own file list.
+        stored = str(manifest_store() / repo_dir_name(model_id))
+        stored_commit = hub_cache.resolve_commit(stored, revision)
+        stored_manifest = (
+            hub_cache.read_manifest(stored, stored_commit) if stored_commit else None
+        )
+        if stored_commit and stored_manifest is not None:
+            commit, manifest = stored_commit, stored_manifest
+            require_manifest = True
+            allow_patterns = hub_cache.marker_patterns(
+                hub_cache.read_marker(stored), commit
+            )
+    # Where the *node* keeps it: ``~/…`` when this machine's cache is under its
+    # home, so a node with another home still finds what it downloaded.
+    remote_dir = node_repo_dir(model_id)
     resolve = _node_services(services)
 
     def _one(node: str) -> dict[str, Any]:
@@ -2035,7 +2373,10 @@ def delete_model(
     def _one(target: tuple[str, Any]) -> dict[str, Any]:
         address, node = target
         try:
-            removal = resolve(node).remove_snapshot(str(repo_path), revision or "")
+            removal = resolve(node).remove_snapshot(
+                node_repo_dir(model_id) if address else str(repo_path),
+                revision or "",
+            )
         except Exception as exc:  # noqa: BLE001 — a node that cannot be asked
             return {
                 "node": address,

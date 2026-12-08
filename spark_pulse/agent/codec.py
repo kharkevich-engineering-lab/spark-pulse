@@ -40,6 +40,7 @@ __all__ = [
     "decode_pull_outcome",
     "encode_pull_progress",
     "decode_pull_progress",
+    "decode_snapshot_progress",
     "encode_cache_scan",
     "decode_cache_scan",
     "encode_cache_clean",
@@ -283,6 +284,17 @@ def decode_pull_progress(message: pb.PullProgress) -> dict[str, Any]:
         "bytes_done": message.bytes_done,
         "bytes_total": message.bytes_total,
         "percent": message.percent,
+    }
+
+
+def decode_snapshot_progress(message: pb.SnapshotProgress) -> dict[str, Any]:
+    """A download's progress, in the shape the control plane's job carries."""
+    return {
+        "current_file": message.current_file,
+        "files_done": message.files_done,
+        "files_total": message.files_total,
+        "bytes_done": message.bytes_done,
+        "bytes_total": message.bytes_total,
     }
 
 

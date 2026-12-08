@@ -8,11 +8,11 @@
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { fetchModelSources, saveModelSources } from "@/lib/api";
+import { fetchModelSources, fetchNodes, fetchSettings, saveModelSources, updateSettings } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import type { ModelSource } from "@/lib/types";
 import { IconButton, Input, Select, Spinner } from "@/ui";
-import SettingsSection from "@/components/SettingsSection";
+import SettingsSection, { SettingRow } from "@/components/SettingsSection";
 import SourcesSaveBar from "./SourcesSaveBar";
 
 export const NEW_MODEL_SOURCE: ModelSource = {
@@ -30,7 +30,10 @@ export interface ModelSourcesProps {
 export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
   const { t } = useI18n();
   const { data: saved, refetch } = useQuery(fetchModelSources);
+  const { data: settings, refetch: refetchSettings } = useQuery(fetchSettings);
+  const { data: nodes } = useQuery(fetchNodes);
   const [draft, setDraft] = useState<ModelSource[] | null>(null);
+  const [downloadDraft, setDownloadDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,18 +55,25 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
     );
   }
 
-  const dirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(saved);
+  const savedDownloadOn = settings?.models?.download_on ?? "auto";
+  const downloadOn = downloadDraft ?? savedDownloadOn;
+  const sourcesDirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(saved);
+  const dirty = sourcesDirty || (downloadDraft !== null && downloadDraft !== savedDownloadOn);
+  const peers = (nodes ?? []).filter((n) => !n.is_control_plane);
   const patch = (i: number, change: Partial<ModelSource>) =>
     setDraft(sources.map((s, idx) => (idx === i ? { ...s, ...change } : s)));
 
   const save = async () => {
-    if (!draft) return;
     setSaving(true);
     setError(null);
     try {
-      await saveModelSources(draft);
+      if (draft && sourcesDirty) await saveModelSources(draft);
+      if (downloadDraft !== null && downloadDraft !== savedDownloadOn) {
+        await updateSettings({ models: { download_on: downloadDraft } });
+      }
       setDraft(null);
-      await refetch();
+      setDownloadDraft(null);
+      await Promise.all([refetch(), refetchSettings()]);
     } catch (e) {
       setError(e instanceof Error ? e.message : t("common.unknownError"));
     } finally {
@@ -132,6 +142,21 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
             </div>
           ))}
         </div>
+        <SettingRow label={t("models.downloadOn")} hint={t("models.downloadOnHint")}>
+          <Select
+            aria-label={t("models.downloadOn")}
+            value={downloadOn}
+            onChange={(e) => setDownloadDraft(e.target.value)}
+          >
+            <option value="auto">{t("models.downloadOnAuto")}</option>
+            <option value="control">{t("models.downloadOnControl")}</option>
+            {peers.map((n) => (
+              <option key={n.id} value={`node:${n.id}`}>
+                {n.name || n.address}
+              </option>
+            ))}
+          </Select>
+        </SettingRow>
       </SettingsSection>
 
       <SourcesSaveBar
@@ -141,6 +166,7 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
         onSave={save}
         onDiscard={() => {
           setDraft(null);
+          setDownloadDraft(null);
           setError(null);
         }}
       />

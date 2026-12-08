@@ -28,7 +28,7 @@ use super::OpError;
 /// repository with no ref is not an error: it is a repository with nothing
 /// checked out, which the listing reports as absent.
 fn snapshot_dir(repo_path: &str, revision: &str) -> Option<(PathBuf, String)> {
-    let repo = Path::new(repo_path);
+    let repo = &repo_dir(repo_path);
     let revision = if revision.is_empty() {
         fs::read_to_string(repo.join("refs").join("main"))
             .ok()?
@@ -41,6 +41,14 @@ fn snapshot_dir(repo_path: &str, revision: &str) -> Option<(PathBuf, String)> {
         return None;
     }
     Some((repo.join("snapshots").join(&revision), revision))
+}
+
+/// The repository directory a request names. `~/...` is this node's own home:
+/// the control plane cannot know a peer's, and a model download is told where
+/// to put the bytes in that form, so the same form must find them again.
+fn repo_dir(raw: &str) -> PathBuf {
+    super::cache::expand(raw, super::cache::home_dir().as_deref())
+        .unwrap_or_else(|_| PathBuf::from(raw))
 }
 
 pub fn list(request: &ListSnapshot) -> Result<SnapshotListing, OpError> {
@@ -143,7 +151,7 @@ fn sha256(path: &Path) -> String {
 /// other snapshot in the same repository. Reclaiming everything is what
 /// naming no revision does.
 pub fn remove(request: &RemoveSnapshot) -> Result<SnapshotRemoval, OpError> {
-    let repo = PathBuf::from(&request.repo_path);
+    let repo = repo_dir(&request.repo_path);
     if request.repo_path.trim().is_empty() {
         return Err(OpError::new("ValueError", "repo_path is required"));
     }

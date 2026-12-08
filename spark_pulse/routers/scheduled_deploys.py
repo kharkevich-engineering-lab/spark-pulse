@@ -132,6 +132,7 @@ def schedule_deploy(req: dict) -> dict[str, Any]:
             source=req.get("source"),
             revision=req.get("revision"),
             allow_patterns=patterns,
+            deploy_node=(plan.get("nodes") or [""])[0] or None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

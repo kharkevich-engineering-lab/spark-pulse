@@ -20,6 +20,9 @@ from spark_pulse.tools.hub_cache import (
 from spark_pulse.tools.models import (  # noqa: F401 — shared constants/helpers
     DEFAULT_SOURCES,
     DownloadInProgress,
+    ManifestError,
+    manifest_store,
+    node_repo_dir,
     gguf_quant,
     EVENT_CANCELLED,
     EVENT_COMPLETED,
@@ -282,6 +285,11 @@ _jobs: dict[str, dict[str, Any]] = {}
 _jobs_lock = threading.Lock()
 _cancelled: set[str] = set()
 
+#: Models a simulated node holds because a download ran *on it* (#287):
+#: model -> {node address: revision}. Presence reads it, so a model that never
+#: touched the control node's catalogue still verifies where it landed.
+_node_downloads: dict[str, dict[str, str]] = {}
+
 _TICK_SECONDS = 0.4
 _TICKS = 5
 
@@ -497,7 +505,25 @@ def _simulate(job_id: str) -> None:
         # ``clear_finished_downloads`` racing the last tick). There is nothing
         # left to complete.
         return
-    _record_downloaded(str(job["model"]), total)
+    if job.get("target") == "node":
+        try:
+            _land_on_node(job, total)
+        except Exception as exc:  # noqa: BLE001 — the job says why
+            if job_id in _cancelled or getattr(exc, "error_type", "") == (
+                "DownloadCancelled"
+            ):
+                finished = _set_job(job_id, status="cancelled", finished_at=_now())
+                if finished:
+                    _publish_job(EVENT_CANCELLED, finished)
+                return
+            failed = _set_job(
+                job_id, status="failed", error=str(exc), finished_at=_now()
+            )
+            if failed:
+                _publish_job(EVENT_FAILED, failed)
+            return
+    else:
+        _record_downloaded(str(job["model"]), total)
     finished = _set_job(
         job_id,
         status="completed",
@@ -508,6 +534,38 @@ def _simulate(job_id: str) -> None:
     )
     if finished:
         _publish_job(EVENT_COMPLETED, finished)
+
+
+def _land_on_node(job: dict[str, Any], total: int) -> None:
+    """Put the model on the simulated node the job targets, through its service.
+
+    The same call the real job makes, so the simulated agent's own refusals (a
+    path that leaves the repository, a file with no hash) apply here too.
+    """
+    from spark_pulse import tools
+    from spark_pulse.tools.download_target import node_ref
+
+    model = str(job["model"])
+    # registry-all: a job already bound to a node it chose when it started
+    records = tools.node_registry.list_nodes()
+    wanted = job.get("node")
+    record = next(r for r in records if r.id == wanted)
+    revision = _revision_of(model)
+    plan = [
+        {"path": "config.json", "size": 1024, "git_sha1": "a" * 40},
+        {"path": "model.safetensors", "size": max(total - 1024, 0), "sha256": "b" * 64},
+    ]
+    service = tools.node_service.NodeServices()(node_ref(record))
+    service.download_snapshot(
+        node_repo_dir(model),
+        model,
+        revision,
+        plan,
+        endpoint=str(job.get("endpoint") or ""),
+        parallel_files=2,
+        cancel=lambda: str(job["id"]) in _cancelled,
+    )
+    _node_downloads.setdefault(model, {})[record.address] = revision
 
 
 def _active_download_for(model: str) -> dict[str, Any] | None:
@@ -523,6 +581,8 @@ def start_download(
     source: str | None = None,
     revision: str | None = None,
     allow_patterns: list[str] | None = None,
+    node: str | None = None,
+    deploy_node: str | None = None,
 ) -> dict[str, Any]:
     model = (model or "").strip()
     if not model:
@@ -542,7 +602,18 @@ def start_download(
         return existing
 
     estimated = estimate_size(model, src, revision, allow_patterns)
-    check_disk_space(estimated)
+    from spark_pulse.config import config
+    from spark_pulse.tools import download_target
+
+    # The same decision as production, over this simulated fleet.
+    target = download_target.resolve(
+        mode=config.models_download_on,
+        requested_node=node,
+        needed_bytes=estimated,
+        deploy_node=deploy_node,
+    )
+    if not target.is_node:
+        check_disk_space(estimated)
 
     job_id = uuid.uuid4().hex[:12]
     job = {
@@ -559,6 +630,10 @@ def start_download(
         "current_file": None,
         "path": None,
         "error": None,
+        "target": target.kind,
+        "node": target.node_id or None,
+        "node_label": target.label or None,
+        "target_reason": target.reason,
         "created_at": _now(),
         "started_at": None,
         "finished_at": None,
@@ -688,6 +763,8 @@ def presence(
     rows = []
     for i, node in enumerate(nodes or []):
         state = _PRESENCE_CYCLE[i % len(_PRESENCE_CYCLE)]
+        if node in _node_downloads.get(model_id, {}):
+            state = VERIFIED
         if state == VERIFIED:
             files_present, bytes_present, missing = 42, bytes_expected, []
             reason = f"42 files match the manifest for {commit}"

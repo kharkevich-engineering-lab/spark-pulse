@@ -23,11 +23,13 @@ vi.mock("@/lib/api", () => ({
   updateSettings: vi.fn(),
   fetchModelSources: vi.fn(),
   saveModelSources: vi.fn(),
+  fetchNodes: vi.fn(),
 }));
 
 import {
   fetchEngines,
   fetchModelSources,
+  fetchNodes,
   fetchSettings,
   refreshEngines,
   saveModelSources,
@@ -176,6 +178,24 @@ describe("ModelSources", () => {
       { name: "disk", type: "local_path", path: "/models" },
     ]);
     vi.mocked(saveModelSources).mockResolvedValue([]);
+    vi.mocked(fetchSettings).mockResolvedValue({ models: { download_on: "auto" } } as never);
+    vi.mocked(updateSettings).mockResolvedValue({} as never);
+    vi.mocked(fetchNodes).mockResolvedValue([
+      { id: "ctl", name: "control", address: "10.0.0.1", is_control_plane: true },
+      { id: "n2", name: "spark-02", address: "10.0.0.2", is_control_plane: false },
+    ] as never);
+  });
+
+  it("saves where a download runs as its own key and leaves the sources alone", async () => {
+    const user = userEvent.setup();
+    render(<ModelSources />);
+    await screen.findByLabelText("Source 1 endpoint");
+    await user.selectOptions(await screen.findByLabelText("Download on"), "node:n2");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenCalledWith({ models: { download_on: "node:n2" } }),
+    );
+    expect(saveModelSources).not.toHaveBeenCalled();
   });
 
   it("shows each source by its type and saves an edit through the sources endpoint", async () => {

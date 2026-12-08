@@ -63,6 +63,7 @@ def start_download(req: dict):
             source=req.get("source"),
             revision=req.get("revision"),
             allow_patterns=allow_patterns,
+            node=str(req.get("node") or "").strip() or None,
         )
     except tools.models.DownloadInProgress as exc:
         raise HTTPException(

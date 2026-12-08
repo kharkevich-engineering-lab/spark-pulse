@@ -1,0 +1,307 @@
+"""Where a model download runs (#287).
+
+Until now a download ran on the machine the control plane runs on and was
+replicated outwards. A control plane with no GPU or disk, and nodes joined
+without SSH, cannot work that way, so the download can run on a node, through
+its own agent. This module is the one decision: *which machine*.
+
+``models.download_on`` is ``control``, ``auto`` (the default) or ``node:<id>``,
+and a request may name a node of its own. ``auto`` is three steps, in order:
+
+1. **The control node**, when it has an agent and room for the model. This is
+   today's flow byte for byte, so a colocated install changes nothing.
+2. **The deploy's rank-0 node** (the deploy-driven path through
+   ``scheduled_deploys``): the bytes end up there anyway.
+3. **The node with the most free disk** whose outbound reachability to the Hub
+   is ``reachable`` (#295). ``unknown`` is not chosen: a node that might not
+   reach the Hub would fail the job after the plan.
+
+Every registered node not marked dead is a candidate, filtered by
+``schedulable`` (#277). *Room* is a disk check made on the chosen node
+(``GetNodeStats``), not the control machine's.
+
+The deciding is pure over a :class:`Probes`, so the matrix is tested without a
+fleet.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+logger = logging.getLogger(__name__)
+
+MODE_CONTROL = "control"
+MODE_AUTO = "auto"
+NODE_PREFIX = "node:"
+
+#: What a download target is: this machine, or one node's agent.
+KIND_CONTROL = "control"
+KIND_NODE = "node"
+
+ACCEPTED = "control, auto or node:<node-id>"
+
+
+@dataclass(frozen=True)
+class Target:
+    """Where a download runs, and why."""
+
+    kind: str
+    node_id: str = ""
+    label: str = ""
+    reason: str = ""
+
+    @property
+    def is_node(self) -> bool:
+        return self.kind == KIND_NODE
+
+
+CONTROL = Target(KIND_CONTROL, reason="the control node downloads, as it always did")
+
+
+def parse_mode(value: Any) -> tuple[str, str]:
+    """``(mode, node_id)`` from a ``models.download_on`` value.
+
+    Raises ``ValueError`` naming the accepted values.
+    """
+    text = str(value if value is not None else MODE_AUTO).strip()
+    if text in (MODE_CONTROL, MODE_AUTO):
+        return text, ""
+    if text.startswith(NODE_PREFIX) and text[len(NODE_PREFIX) :].strip():
+        return "node", text[len(NODE_PREFIX) :].strip()
+    raise ValueError(f"models.download_on must be {ACCEPTED}; got {text!r}")
+
+
+class Probes(Protocol):
+    """What the decision asks of the fleet. Replaced in tests."""
+
+    def control_has_agent(self) -> bool: ...
+
+    def control_has_room(self, needed: int) -> bool: ...
+
+    def node_free_bytes(self, record: Any) -> int | None: ...
+
+    def node_reach(self, record: Any) -> str: ...
+
+
+class LiveProbes:
+    """The real answers: the registry, each node's own agent and its facts."""
+
+    def control_has_agent(self) -> bool:
+        from spark_pulse.config import config
+
+        return bool(config.control_agent_enabled)
+
+    def control_has_room(self, needed: int) -> bool:
+        if needed <= 0:
+            return True
+        from spark_pulse import tools
+
+        try:
+            tools.models.check_disk_space(needed)
+        except ValueError:
+            return False
+        return True
+
+    def node_free_bytes(self, record: Any) -> int | None:
+        from spark_pulse import tools
+
+        service = tools.node_service.NodeServices()(node_ref(record))
+        stats = service.get_node_stats(["disks"])
+        return hub_free_bytes(stats.disks)
+
+    def node_reach(self, record: Any) -> str:
+        from spark_pulse import tools
+
+        payload = tools.outbound.reach_payload(
+            tools.node_facts.facts_for(record.id),
+            received_age=tools.node_facts.facts_age(record.id),
+        )
+        return str(payload.get("huggingface") or "unknown")
+
+
+def node_ref(record: Any) -> Any:
+    """The node-service handle for a registry record."""
+    from spark_pulse import tools
+
+    if getattr(record, "is_control_plane", False):
+        return tools.node_service.control_node(address=record.address or "")
+    return tools.node_service.node_for(
+        record.address, ssh_user=getattr(record, "ssh_user", "") or ""
+    )
+
+
+def hub_free_bytes(disks: Any) -> int | None:
+    """Free bytes of the filesystem the model cache is most likely on.
+
+    The control plane cannot know a peer's ``$HOME`` and the agent reports
+    mounts, so this takes ``/home`` when the node has a mount of its own there
+    and ``/`` otherwise, falling back to the roomiest one. ``None`` when the
+    node reported no disks, which is *unknown*, not full.
+    """
+    rows = [(str(d.mount), int(d.free_bytes)) for d in disks]
+    if not rows:
+        return None
+    for wanted in ("/home", "/"):
+        for mount, free in rows:
+            if mount == wanted:
+                return free
+    return max(free for _, free in rows)
+
+
+def _candidates() -> list[Any]:
+    from spark_pulse import tools
+
+    return list(tools.node_registry.schedulable_of(tools.node_registry.list_nodes()))
+
+
+def _all_known() -> list[Any]:
+    from spark_pulse import tools
+
+    return list(tools.node_registry.admitted_of(tools.node_registry.list_nodes()))
+
+
+def _find(token: str, records: list[Any]) -> Any | None:
+    """A record by id, address or name."""
+    wanted = (token or "").strip()
+    if not wanted:
+        return None
+    for record in records:
+        if wanted in (record.id, record.address, record.name):
+            return record
+    return None
+
+
+def _label(record: Any) -> str:
+    return str(getattr(record, "name", "") or getattr(record, "id", ""))
+
+
+def _named(token: str, probes: Probes, needed: int, *, why: str) -> Target:
+    """A node the operator (or a setting) named: refused with a reason, never replaced."""
+    record = _find(token, _all_known())
+    if record is None:
+        raise ValueError(
+            f"{why}: no registered node {token!r}; name one of the nodes "
+            "listed on the Nodes page"
+        )
+    if getattr(record, "state", "") == "dead" and not record.is_control_plane:
+        raise ValueError(f"{why}: node {_label(record)} is marked dead")
+    if record.is_control_plane:
+        if needed and not probes.control_has_room(needed):
+            raise ValueError(
+                f"Not enough free disk space on the control node for "
+                f"{needed / 1e9:.1f} GB"
+            )
+        return Target(KIND_CONTROL, reason=f"{why}: the control node")
+    free = _free(record, probes)
+    if needed and free is not None and free < needed:
+        raise ValueError(
+            f"Not enough free disk space on node {_label(record)}: "
+            f"{free / 1e9:.1f} GB available, {needed / 1e9:.1f} GB required"
+        )
+    return Target(KIND_NODE, record.id, _label(record), f"{why}: node {_label(record)}")
+
+
+def _free(record: Any, probes: Probes) -> int | None:
+    try:
+        return probes.node_free_bytes(record)
+    except Exception as exc:  # noqa: BLE001 — a node that cannot be asked
+        logger.info("free disk on %s is unknown: %s", _label(record), exc)
+        return None
+
+
+def resolve(
+    *,
+    mode: str,
+    requested_node: str | None = None,
+    needed_bytes: int = 0,
+    deploy_node: str | None = None,
+    probes: Probes | None = None,
+) -> Target:
+    """Decide where a download runs. Raises ``ValueError`` with the reason.
+
+    A node named by the request wins over the setting; a node named at all is
+    taken or refused, never silently swapped for another.
+    """
+    probes = probes or LiveProbes()
+    chosen_mode, pinned = parse_mode(mode)
+    if requested_node:
+        return _named(requested_node, probes, needed_bytes, why="the request names it")
+    if chosen_mode == "node":
+        return _named(pinned, probes, needed_bytes, why="models.download_on pins it")
+    if chosen_mode == MODE_CONTROL:
+        return Target(KIND_CONTROL, reason="models.download_on is control")
+
+    # auto, step 1: today's flow when the control node can do it.
+    if probes.control_has_agent() and probes.control_has_room(needed_bytes):
+        return Target(
+            KIND_CONTROL,
+            reason="the control node has an agent and room for the model",
+        )
+    skipped: list[str] = []
+    if not probes.control_has_agent():
+        skipped.append("the control node has no agent")
+    else:
+        skipped.append("the control node has no room for the model")
+
+    candidates = [c for c in _candidates() if not c.is_control_plane]
+    if not candidates:
+        # A one-machine install has nowhere else to go: stay on the control
+        # node and let its own disk check say what is wrong.
+        return Target(KIND_CONTROL, reason="no other node is registered")
+
+    # Step 2: the node the deploy will run rank 0 on.
+    rank0 = _find(deploy_node or "", candidates)
+    if rank0 is not None:
+        reach = _safe_reach(rank0, probes)
+        free = _free(rank0, probes)
+        if reach == "unreachable":
+            skipped.append(f"{_label(rank0)} (rank 0) cannot reach the Hub")
+        elif needed_bytes and free is not None and free < needed_bytes:
+            skipped.append(f"{_label(rank0)} (rank 0) has no room")
+        else:
+            return Target(
+                KIND_NODE,
+                rank0.id,
+                _label(rank0),
+                f"{'; '.join(skipped)}; the run's rank-0 node {_label(rank0)} downloads",
+            )
+
+    # Step 3: the roomiest node that reaches the Hub.
+    best: tuple[int, Any] | None = None
+    for record in candidates:
+        reach = _safe_reach(record, probes)
+        if reach != "reachable":
+            skipped.append(f"{_label(record)} is {reach} to the Hub")
+            continue
+        free = _free(record, probes)
+        if free is None:
+            skipped.append(f"{_label(record)} did not report its disk")
+            continue
+        if needed_bytes and free < needed_bytes:
+            skipped.append(f"{_label(record)} has no room")
+            continue
+        if best is None or free > best[0]:
+            best = (free, record)
+    if best is not None:
+        record = best[1]
+        return Target(
+            KIND_NODE,
+            record.id,
+            _label(record),
+            f"{'; '.join(skipped)}; {_label(record)} has the most free disk "
+            "and reaches the Hub",
+        )
+    raise ValueError(
+        "no machine can download this model: " + "; ".join(skipped)
+        if skipped
+        else "no machine can download this model"
+    )
+
+
+def _safe_reach(record: Any, probes: Probes) -> str:
+    try:
+        return probes.node_reach(record)
+    except Exception:  # noqa: BLE001 — never asked is unknown
+        return "unknown"

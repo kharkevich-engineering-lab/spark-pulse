@@ -649,6 +649,28 @@ class _Config:
             return []
         return [i for i in TUNING_IDS if i in raw]
 
+    # ── Model Settings ─────────────────────────────────────────────────────
+
+    @property
+    def models_download_on(self) -> str:
+        """Where a model download runs: ``control``, ``auto`` or ``node:<id>``.
+
+        ``auto`` (the default) is the control node when it has an agent and
+        room, else the deploy's rank-0 node, else the node with the most free
+        disk that reaches the Hub (``tools/download_target.py``). A value that
+        is none of the three reads as ``auto``, so a settings file written by
+        hand cannot make a download refuse to start.
+        """
+        from spark_pulse.tools.download_target import parse_mode
+
+        block = self._data.get("models")
+        raw = block.get("download_on") if isinstance(block, dict) else None
+        try:
+            parse_mode(raw if raw is not None else "auto")
+        except ValueError:
+            return "auto"
+        return str(raw if raw is not None else "auto").strip()
+
     # ── Mod Settings ───────────────────────────────────────────────────────
 
     @property
