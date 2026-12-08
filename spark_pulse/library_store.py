@@ -473,14 +473,59 @@ def _advisory(kind: str):
                 conn.invalidate()
 
 
+def _restore(snapshots: dict[str, dict[str, bytes]]) -> None:
+    """Put the files of each kind back as the snapshot had them: a file the body
+    created goes, one it changed or removed returns with its prior bytes. A
+    failed mutation must not leave this replica's files ahead of the rows."""
+    for kind, before in snapshots.items():
+        try:
+            root = _KINDS[kind].root()
+            now, _ = _scan_full(kind)
+            for name in sorted(now.keys() - before.keys()):
+                (root / name).unlink(missing_ok=True)
+                _prune(root, (root / name).parent)
+            for name, data in before.items():
+                if now.get(name) != data:
+                    _write(root / name, data)
+        except Exception:
+            logger.exception("could not restore %s after a failed change", kind)
+
+
+def frame_blocks(kind: str) -> bool:
+    """True when taking ``kind`` now, inside another kind's frame, would break
+    the lock order (names ascending): the frame holds a kind that sorts after
+    it and not ``kind`` itself. A caller that can wait does (a sweep that runs
+    on every listing is done at the next one)."""
+    active = getattr(_frame, "kinds", None)
+    if active is None or kind in active or not cluster.ha_mode() or not _leader():
+        return False
+    return any(k > kind for k in active)
+
+
+@contextlib.contextmanager
+def pulling(*kinds: str):
+    """In HA mode, on the leader: take each kind's lock and pull it, run the
+    body, push nothing. For a caller that must read the current rows before it
+    decides what to fetch. Inside a frame it adds nothing."""
+    if not cluster.ha_mode() or not _leader() or getattr(_frame, "kinds", None):
+        yield
+        return
+    with contextlib.ExitStack() as stack:
+        for kind in sorted(_kinds(kinds)):
+            stack.enter_context(_lock_of(kind))
+            stack.enter_context(_advisory(kind))
+        pull(*kinds)
+        yield
+
+
 @contextlib.contextmanager
 def syncing(*kinds: str):
     """In HA mode, on the leader: take each kind's lock (in name order), import
     what the cluster lacks, pull ``kinds``, run the body, push every kind it
-    touched, and only when the body returned (an exception pushes nothing and
-    propagates as it was). Elsewhere the body runs on the local files alone.
-    Nested use locks and pulls the kinds it adds and the outermost pushes the
-    union."""
+    touched, and only when the body returned. An exception pushes nothing,
+    puts the files the body changed back as they were, and propagates as it
+    was. Elsewhere the body runs on the local files alone. Nested use locks
+    and pulls the kinds it adds and the outermost pushes the union."""
     if not cluster.ha_mode() or not _leader():
         yield
         return
@@ -493,6 +538,7 @@ def syncing(*kinds: str):
                 stack.enter_context(_advisory(kind))
             if added:
                 pull(*added)
+                _frame.snapshots.update({k: _scan(k) for k in added})
                 active.update(added)
             yield
         return
@@ -504,18 +550,28 @@ def syncing(*kinds: str):
         if mine:
             pull(*mine)
         _frame.kinds = mine
+        _frame.snapshots = {k: _scan(k) for k in mine}
         done = False
+        before = _frame.snapshots
         try:
             yield
             done = True
+        except BaseException:
+            _restore(before)
+            raise
         finally:
             _frame.kinds = None
+            _frame.snapshots = {}
             # Only a mutation that succeeded is pushed: a failed one propagates
             # unchanged and the rows stay as they were. A push that then fails
             # is logged and raised, so the caller never believes it was shared.
-            if mine and done:
+            # A kind whose files the body left as it found them (the pull made
+            # them equal the rows) has nothing to push.
+            if done:
                 try:
-                    push(*mine)
+                    changed = [k for k, was in before.items() if _scan(k) != was]
+                    if changed:
+                        push(*changed)
                 except Exception:
                     logger.exception(
                         "could not push %s to the cluster store", sorted(mine)

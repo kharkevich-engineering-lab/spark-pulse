@@ -1035,11 +1035,14 @@ class TestUpdateOciRecipe:
 
         with (
             patch.object(oci, "_fetch_recipe", return_value=({}, {})) as fetch,
-            patch.object(oci, "_write_recipe", return_value={"action": "updated"}),
+            patch.object(
+                oci, "_write_recipe", return_value={"action": "updated"}
+            ) as write,
         ):
             oci.update_oci_recipe("alpha.yaml", "pack")
 
         assert fetch.call_args.args == ("pack", "alpha.yaml", "1.0.0", "reg")
+        assert write.call_args.kwargs == {"overwrite": True}
 
     def test_explicit_version_and_registry_win(self, env):
         (env.recipes_dir / "alpha.yaml").write_text("name: alpha")
@@ -1338,9 +1341,14 @@ class TestRunAutoUpdate:
     def test_available_updates_are_installed(self, env, monkeypatch):
         monkeypatch.setattr(oci, "config", self._config())
         with patch.object(oci, "check_updates", return_value=[self._update()]):
-            with patch.object(
-                oci, "install_collection", return_value=["a.yaml", "b.yaml"]
-            ) as install:
+            with (
+                patch.object(
+                    oci, "_fetch_collection", return_value=({"name": "r"}, [])
+                ) as install,
+                patch.object(
+                    oci, "_write_collection", return_value=["a.yaml", "b.yaml"]
+                ),
+            ):
                 result = oci.run_auto_update()
 
         assert result == {
@@ -1348,11 +1356,7 @@ class TestRunAutoUpdate:
             "updated": 2,
             "log": result["log"],
         }
-        assert install.call_args.kwargs == {
-            "name": "pack",
-            "version": "2.0.0",
-            "registry_name": None,
-        }
+        assert install.call_args.args == ("pack", "2.0.0", None)
         assert any("Updated pack: 2 recipes installed" in ln for ln in result["log"])
 
     def test_locally_modified_collections_are_skipped_by_default(
@@ -1362,7 +1366,7 @@ class TestRunAutoUpdate:
         with patch.object(
             oci, "check_updates", return_value=[self._update(local_changes=True)]
         ):
-            with patch.object(oci, "install_collection") as install:
+            with patch.object(oci, "_fetch_collection") as install:
                 result = oci.run_auto_update()
 
         assert result["updated"] == 0
@@ -1374,7 +1378,12 @@ class TestRunAutoUpdate:
         with patch.object(
             oci, "check_updates", return_value=[self._update(local_changes=True)]
         ):
-            with patch.object(oci, "install_collection", return_value=["a.yaml"]):
+            with (
+                patch.object(
+                    oci, "_fetch_collection", return_value=({"name": "r"}, [])
+                ),
+                patch.object(oci, "_write_collection", return_value=["a.yaml"]),
+            ):
                 result = oci.run_auto_update()
         assert result["updated"] == 1
 
@@ -1382,7 +1391,7 @@ class TestRunAutoUpdate:
         monkeypatch.setattr(oci, "config", self._config())
         with patch.object(oci, "check_updates", return_value=[self._update()]):
             with patch.object(
-                oci, "install_collection", side_effect=RuntimeError("registry down")
+                oci, "_fetch_collection", side_effect=RuntimeError("registry down")
             ):
                 result = oci.run_auto_update()
 
@@ -1403,8 +1412,13 @@ class TestRunAutoUpdate:
 
 class TestApplyUpdates:
     def test_each_update_is_installed_and_reported(self, env):
-        with patch.object(
-            oci, "install_collection", side_effect=[["a.yaml"], ValueError("nope")]
+        with (
+            patch.object(
+                oci,
+                "_fetch_collection",
+                side_effect=[({"name": "reg"}, []), ValueError("nope")],
+            ),
+            patch.object(oci, "_write_collection", return_value=["a.yaml"]),
         ):
             results = oci.apply_updates(
                 [
