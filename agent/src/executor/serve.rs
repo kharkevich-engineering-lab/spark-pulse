@@ -586,14 +586,15 @@ pub(super) fn revision_ok(revision: &str) -> bool {
 /// escapes through deeper links. Answers the resolved directory and, beside
 /// it, the hub as it is on disk, which a linked repository's blob links name.
 fn confined_repo(repo: &std::path::Path) -> Result<(PathBuf, PathBuf), OpError> {
-    super::snapshots::confine(repo, &repo.to_string_lossy())?;
+    let (_, resolved) = super::snapshots::confine_resolved(repo, &repo.to_string_lossy())?;
     let not_here = || {
         OpError::new(
             "FileNotFoundError",
             "that snapshot is not on this node, so there is nothing to serve",
         )
     };
-    let real = std::fs::canonicalize(repo).map_err(|_| not_here())?;
+    // The one resolution `confine_resolved` checked, not a second one.
+    let real = resolved.ok_or_else(not_here)?;
     let hub = repo
         .parent()
         .and_then(|p| std::fs::canonicalize(p).ok())
@@ -1399,6 +1400,16 @@ mod tests {
         assert_eq!(named_hub, std::fs::canonicalize(&hub).unwrap());
         symlink(hub.join("models--o--n"), hub.join("models--o--hop")).unwrap();
         assert!(confined_repo(&hub.join("models--o--hop")).is_err());
+        // A link to something that is not shaped like a hub entry is refused.
+        let elsewhere = tmp.path().join("home");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        symlink(&elsewhere, hub.join("models--o--home")).unwrap();
+        let error = confined_repo(&hub.join("models--o--home")).unwrap_err();
+        assert!(
+            error.message.contains("not a hub entry"),
+            "{}",
+            error.message
+        );
         // Outside any hub, a repository is refused whatever it is.
         assert!(confined_repo(&moved).is_err());
     }

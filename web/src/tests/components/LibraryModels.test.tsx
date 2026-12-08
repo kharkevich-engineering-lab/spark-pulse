@@ -622,6 +622,30 @@ describe("Library — deleting a model across nodes", () => {
     expect(await screen.findByText(/only the link was removed.*\/mnt\/disk2\/m/)).toBeInTheDocument();
   });
 
+  it("shows the link lines and the freed summary when a delete is mixed", async () => {
+    vi.mocked(deleteModel).mockResolvedValue({
+      deleted: "acme/plain-7b",
+      path: "/hub",
+      freed_bytes: 2_000_000_000,
+      nodes: [
+        { node: "10.0.0.11", removed: true, freed_bytes: 0, left_behind: "/mnt/disk2/m", error: null },
+        { node: "10.0.0.12", removed: true, freed_bytes: 1_000_000_000, left_behind: "", error: null },
+        { node: "10.0.0.13", removed: true, freed_bytes: 1_000_000_000, left_behind: "", error: null },
+      ],
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByLabelText("Remove acme/plain-7b"));
+    const dialog = within(screen.getByRole("dialog"));
+    await waitFor(() => expect(dialog.getByText("10.0.0.11")).toBeInTheDocument());
+    await user.click(dialog.getByRole("button", { name: /Delete everywhere selected/ }));
+
+    expect(
+      await screen.findByText(/only the link was removed.*\/mnt\/disk2\/m.*Removed from 2 node\(s\), freeing/),
+    ).toBeInTheDocument();
+  });
+
   it("keeps a node the operator ticked when presence answers late", async () => {
     // The answer arrives after a click; preselecting over it would undo the
     // operator's own choice.
@@ -763,6 +787,33 @@ describe("Library — replicating a model across nodes", () => {
       ),
     );
     expect(await dialog.findByText("verified")).toBeInTheDocument();
+  });
+
+  it("says in the node's row when its agent must be updated", async () => {
+    vi.mocked(syncModelToNodes).mockResolvedValue({
+      model: "acme/plain-7b",
+      path: "/hub",
+      ok: false,
+      results: [
+        {
+          node: "10.0.0.12",
+          ok: false,
+          error: "update the agent on 10.0.0.12: it does not report its home directory",
+          reason: "the node's agent is too old to place the copy",
+          duration_s: 0,
+          skipped: false,
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByLabelText("Replicate acme/plain-7b to other nodes"));
+    const dialog = within(screen.getByRole("dialog"));
+    await waitFor(() => expect(dialog.getByText("10.0.0.11")).toBeInTheDocument());
+    await user.click(dialog.getByRole("button", { name: "Replicate" }));
+
+    expect(await dialog.findByText(/update the agent on 10\.0\.0\.12/)).toBeInTheDocument();
   });
 
   it("shows a node the server skipped because it already verified", async () => {

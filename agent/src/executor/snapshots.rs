@@ -70,6 +70,19 @@ fn confined_repo(raw: &str) -> Result<PathBuf, OpError> {
 /// one named, never the target: removing it removes the link, not the data.
 /// A path that does not exist yet is fine (a download makes it).
 pub(super) fn confine(repo: &Path, raw: &str) -> Result<PathBuf, OpError> {
+    confine_resolved(repo, raw).map(|(named, _)| named)
+}
+
+/// `confine`, and beside the named path the directory it was resolved to
+/// (`None` when nothing exists there yet). A caller that goes on to read the
+/// repository uses that one answer rather than resolving the link a second
+/// time, when the link may already point somewhere else. A link must lead to
+/// something shaped like a hub entry, one holding `snapshots/`: a link to
+/// `/etc` or to a home directory is not a model moved to another disk.
+pub(super) fn confine_resolved(
+    repo: &Path,
+    raw: &str,
+) -> Result<(PathBuf, Option<PathBuf>), OpError> {
     let refuse = |why: &str| OpError::new("ValueError", format!("repo_path {raw:?}: {why}"));
     if !repo.is_absolute()
         || repo
@@ -89,12 +102,12 @@ pub(super) fn confine(repo: &Path, raw: &str) -> Result<PathBuf, OpError> {
         .filter(|p| p.file_name().is_some_and(|n| n == "hub"))
         .ok_or_else(|| refuse("must sit directly inside a hub directory"))?;
     let Ok(meta) = fs::symlink_metadata(repo) else {
-        return Ok(repo.to_path_buf());
+        return Ok((repo.to_path_buf(), None));
     };
     let hub = fs::canonicalize(parent).map_err(|_| refuse("its hub cannot be read"))?;
     if !meta.file_type().is_symlink() {
         return match fs::canonicalize(repo) {
-            Ok(real) if real == hub.join(&name) => Ok(repo.to_path_buf()),
+            Ok(real) if real == hub.join(&name) => Ok((repo.to_path_buf(), Some(real))),
             _ => Err(refuse("resolves outside its hub")),
         };
     }
@@ -118,7 +131,13 @@ pub(super) fn confine(repo: &Path, raw: &str) -> Result<PathBuf, OpError> {
         .zip(target.file_name())
         .and_then(|(dir, leaf)| fs::canonicalize(dir).ok().map(|dir| dir.join(leaf)));
     match (fs::canonicalize(&target), direct) {
-        (Ok(real), Some(direct)) if real == direct && real.is_dir() => Ok(repo.to_path_buf()),
+        (Ok(real), Some(direct)) if real == direct && real.is_dir() => {
+            if real.join("snapshots").is_dir() {
+                Ok((repo.to_path_buf(), Some(real)))
+            } else {
+                Err(refuse("is a link to a directory that is not a hub entry"))
+            }
+        }
         // A dangling link names nothing to remove or serve; the rest is a
         // chain of links, which is what could lead out.
         (Ok(_), _) => Err(refuse("is a link whose target is itself a link")),
@@ -578,7 +597,7 @@ mod tests {
         let victim = tmp.path().join("hub/models--o--n");
         fs::create_dir_all(victim.join("snapshots/rev")).unwrap();
         let outside = tmp.path().join("precious");
-        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(outside.join("snapshots")).unwrap();
         fs::write(outside.join("x"), "x").unwrap();
         let ask = |path: &str, revision: &str| {
             remove(&RemoveSnapshot {
@@ -610,7 +629,12 @@ mod tests {
         std::os::unix::fs::symlink("../precious", hub.join("models--o--climb")).unwrap();
         std::os::unix::fs::symlink(tmp.path().join("gone"), hub.join("models--o--dangling"))
             .unwrap();
-        for bad in ["chain", "climb", "dangling"] {
+        // A link to a directory that is no hub entry (nothing in it named
+        // `snapshots`) is not a model moved to another disk: a home, `/etc`.
+        let plain = tmp.path().join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        std::os::unix::fs::symlink(&plain, hub.join("models--o--plain")).unwrap();
+        for bad in ["chain", "climb", "dangling", "plain"] {
             let path = named(hub.join(format!("models--o--{bad}")));
             assert!(ask(&path, "").is_err(), "{bad} must be refused");
         }
