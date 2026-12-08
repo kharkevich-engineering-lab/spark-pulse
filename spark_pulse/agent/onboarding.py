@@ -27,6 +27,7 @@ prompts, and it is deliberately small so the rules are all in one place:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -192,7 +193,8 @@ async def onboard(
             request.private_key, passphrase=request.passphrase
         ).private_openssh
     elif request.auth == "control_plane_key":
-        private_key = control_plane_keypair(server).private_openssh
+        keypair = await asyncio.to_thread(control_plane_keypair, server)
+        private_key = keypair.private_openssh
 
     report = await install_agent(
         server,

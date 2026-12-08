@@ -1214,6 +1214,11 @@ message SnapshotListing {
   bool present = 2;
   repeated SnapshotFile files = 3;
   uint64 bytes_present = 4;
+  // The completion marker beside the snapshot (`<repo>/.spark-pulse/replica.json`)
+  // as the node holds it, or "" when there is none. It records the filter a
+  // filtered download was made with, which the node alone still knows when the
+  // control plane's own manifest store is empty (an HA standby).
+  string marker_json = 5;
 }
 
 message SnapshotRemoval {

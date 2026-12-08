@@ -2907,6 +2907,12 @@ def presence(
             if found is not None:
                 commit, manifest, allow_patterns = found
                 seen[node] = str(commit)
+        if allow_patterns is None:
+            # A standby holds no store: the node's own marker still says which
+            # files its download was narrowed to.
+            allow_patterns = _node_marker_patterns(
+                getattr(listing, "marker_json", ""), listing.revision or commit
+            )
         report = hub_cache.verify_listing(
             _listed_files(listing),
             commit=listing.revision or str(commit or ""),
@@ -2935,6 +2941,21 @@ def presence(
         "local_report": local_report,
         "nodes": results,
     }
+
+
+def _node_marker_patterns(raw: str, commit: str | None) -> list[str] | None:
+    """The filter a node's completion marker records, or ``None``.
+
+    The marker arrives as text in the listing; one that does not parse says
+    nothing, and the copy is judged against the whole revision as before.
+    """
+    if not raw:
+        return None
+    try:
+        marker = json.loads(raw)
+    except ValueError:
+        return None
+    return hub_cache.marker_patterns(marker, commit)
 
 
 def _listed_files(listing: Any) -> list[dict[str, Any]]:

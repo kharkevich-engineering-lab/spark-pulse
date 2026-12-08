@@ -468,6 +468,21 @@ class TestConfirmation:
         )
         assert response.json()["error"]["code"] == -32602
 
+    def test_a_database_error_is_a_structured_answer_without_its_details(
+        self, client, monkeypatch
+    ):
+        state = self.ask(client)["requestState"]
+
+        def boom(*_a, **_k):
+            raise RuntimeError("psycopg: password authentication failed for db01")
+
+        monkeypatch.setattr(mcp_confirm, "read_state", boom)
+        response = self.retry(
+            client, state, {"action": "accept", "content": {"confirm": True}}
+        )
+        assert response.json()["error"]["code"] == -32603
+        assert "db01" not in response.text and "password" not in response.text
+
     def test_a_retry_without_an_answer_is_asked_again(self, client):
         state = self.ask(client)["requestState"]
         response = send(

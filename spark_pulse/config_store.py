@@ -79,6 +79,7 @@ __all__ = [
     "split_settings",
     "join_settings",
     "check_ready",
+    "warm",
 ]
 
 #: ``meta`` key set by the one-time import of the two files.
@@ -763,4 +764,18 @@ def check_ready() -> None:
         return
     if not cluster.key_configured():
         return
-    DbConfigStore()._ensure()
+    warm()
+
+
+def warm() -> None:
+    """Fill the HA store's snapshot, blocking: call it off the event loop.
+
+    A read with no snapshot yet refreshes where it stands, and on the loop
+    that is a database round trip (the import and scrub on a first start). The
+    startup check and ``lifespan`` call this first, in a thread, so a request
+    only ever meets a snapshot that exists.
+    """
+    current = store()
+    if isinstance(current, DbConfigStore):
+        current._ensure()
+        current._refresh()

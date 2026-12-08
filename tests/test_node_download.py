@@ -245,6 +245,27 @@ def test_a_node_with_files_fetches_the_manifest_once_per_revision(hub, monkeypat
     assert models_tool._stored_copy("acme/standby", "n9", None) is not None
 
 
+def test_a_standby_honours_the_filter_on_the_nodes_marker(hub, monkeypatch):
+    """Empty manifest store, a filtered copy on the node: judged by its marker."""
+    models_tool._manifest_fetches.clear()
+    monkeypatch.setattr(
+        models_tool, "get_source", lambda name=None: dict(SOURCE, type="hf_hub")
+    )
+    listing = _listing([("m.gguf", 90)])
+    whole = _presence_with(listing, monkeypatch)["nodes"][0]
+    assert whole["state"] != "verified"  # config.json is missing from the whole
+
+    models_tool._manifest_fetches.clear()
+    listing.marker_json = json.dumps({"revision": COMMIT, "allow_patterns": ["*.gguf"]})
+    narrowed = _presence_with(listing, monkeypatch)["nodes"][0]
+    assert narrowed["state"] == "verified"
+
+
+def test_an_unparsable_node_marker_says_nothing():
+    assert models_tool._node_marker_patterns("{not json", COMMIT) is None
+    assert models_tool._node_marker_patterns("", COMMIT) is None
+
+
 def test_a_failed_fetch_leaves_the_copy_unverifiable_and_is_not_retried(
     hub, monkeypatch
 ):

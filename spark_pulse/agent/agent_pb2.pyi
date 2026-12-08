@@ -1333,16 +1333,18 @@ class SnapshotFile(_message.Message):
     def __init__(self, path: _Optional[str] = ..., size_bytes: _Optional[int] = ..., sha256: _Optional[str] = ..., is_symlink: _Optional[bool] = ..., resolved: _Optional[bool] = ...) -> None: ...
 
 class SnapshotListing(_message.Message):
-    __slots__ = ("revision", "present", "files", "bytes_present")
+    __slots__ = ("revision", "present", "files", "bytes_present", "marker_json")
     REVISION_FIELD_NUMBER: _ClassVar[int]
     PRESENT_FIELD_NUMBER: _ClassVar[int]
     FILES_FIELD_NUMBER: _ClassVar[int]
     BYTES_PRESENT_FIELD_NUMBER: _ClassVar[int]
+    MARKER_JSON_FIELD_NUMBER: _ClassVar[int]
     revision: str
     present: bool
     files: _containers.RepeatedCompositeFieldContainer[SnapshotFile]
     bytes_present: int
-    def __init__(self, revision: _Optional[str] = ..., present: _Optional[bool] = ..., files: _Optional[_Iterable[_Union[SnapshotFile, _Mapping]]] = ..., bytes_present: _Optional[int] = ...) -> None: ...
+    marker_json: str
+    def __init__(self, revision: _Optional[str] = ..., present: _Optional[bool] = ..., files: _Optional[_Iterable[_Union[SnapshotFile, _Mapping]]] = ..., bytes_present: _Optional[int] = ..., marker_json: _Optional[str] = ...) -> None: ...
 
 class SnapshotRemoval(_message.Message):
     __slots__ = ("removed", "freed_bytes", "paths")

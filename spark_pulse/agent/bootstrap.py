@@ -354,7 +354,11 @@ async def open_node_session(
 ) -> NodeSession:
     """Connect to an already-bootstrapped node with the control plane's key."""
     connector = connector or AsyncSSHConnector()
-    key = access.private_key or control_plane_keypair(server).private_openssh
+    key = access.private_key
+    if key is None:
+        # The keypair is in the database in HA mode: off the event loop.
+        keypair = await asyncio.to_thread(control_plane_keypair, server)
+        key = keypair.private_openssh
     host_key = access.host_key
     if host_key is None:
         host_key = await connector.host_key(access.host, access.port)
@@ -2308,6 +2312,10 @@ async def reenroll_node(
     when that is the intention.
     """
     await remove_node_and_identity(server, access, connector=connector)
+    private_key = access.private_key
+    if private_key is None:
+        keypair = await asyncio.to_thread(control_plane_keypair, server)
+        private_key = keypair.private_openssh
     return await install_agent(
         server,
         host=access.host,
@@ -2316,7 +2324,7 @@ async def reenroll_node(
         name=name or access.host,
         port=access.port,
         connector=connector,
-        private_key=access.private_key or control_plane_keypair(server).private_openssh,
+        private_key=private_key,
         **install_kwargs,
     )
 

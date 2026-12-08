@@ -91,6 +91,7 @@ pub fn list(request: &ListSnapshot) -> Result<SnapshotListing, OpError> {
             present: false,
             files: Vec::new(),
             bytes_present: 0,
+            marker_json: String::new(),
         });
     };
 
@@ -100,6 +101,7 @@ pub fn list(request: &ListSnapshot) -> Result<SnapshotListing, OpError> {
             present: false,
             files: Vec::new(),
             bytes_present: 0,
+            marker_json: String::new(),
         });
     }
 
@@ -113,7 +115,24 @@ pub fn list(request: &ListSnapshot) -> Result<SnapshotListing, OpError> {
         present: true,
         files,
         bytes_present: bytes,
+        marker_json: read_marker(&request.repo_path),
     })
+}
+
+/// The most of a completion marker that is read: it holds a handful of fields
+/// and a filter, and a file that large is not one of ours.
+const MARKER_LIMIT: u64 = 64 * 1024;
+
+/// The completion marker beside the repository's snapshots, as written, or
+/// empty when there is none. Interpreting it is the control plane's job.
+fn read_marker(repo_path: &str) -> String {
+    let path = repo_dir(repo_path).join(".spark-pulse").join("replica.json");
+    match fs::metadata(&path) {
+        Ok(meta) if meta.is_file() && meta.len() <= MARKER_LIMIT => {
+            fs::read_to_string(&path).unwrap_or_default()
+        }
+        _ => String::new(),
+    }
 }
 
 /// Walk a snapshot, recording each file's relative path and size.

@@ -404,6 +404,15 @@ async def lifespan(app: FastAPI):
     except Exception as e:  # pragma: no cover - defensive
         print(f"Warning: could not set the worker thread pool size: {e}")
 
+    # HA: the shared settings snapshot is filled in a thread, so no request
+    # meets an empty one and refreshes it on the event loop.
+    from spark_pulse import config_store
+
+    try:
+        await asyncio.to_thread(config_store.warm)
+    except Exception as e:
+        print(f"Warning: could not read the shared settings at startup: {e}")
+
     mode = "SIMULATION" if is_simulation() else "PRODUCTION"
     print(f"Spark Pulse starting in {mode} mode")
 
