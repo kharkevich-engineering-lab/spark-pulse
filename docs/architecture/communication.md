@@ -145,7 +145,9 @@ On a single control plane the epoch is a persisted term. In HA it is the lease t
 1. `install.sh` fetches the bundle from `/agent/bundle` and checks its SHA-256 against the command.
 2. The agent fetches the CA bundle over 8111 and checks it against the pin.
 3. Only then does it send the token with `Enroll`. The token never touches the web port.
-4. The node waits for approval until an operator admits it, unless the token was preapproved.
+4. The node's certificate is issued, but its session and `Renew` are refused until an operator admits it, unless the token was preapproved.
+
+A node that already holds an identity is asked first: `spark-pulse-agent --check-identity` sends, on the session port, a `Hello` with `probe` set, which the control plane answers without attaching, so it never displaces a live session. The answer is `accepted`, `awaiting`, `denied`, `unknown`, `expired`, `none` or `unreachable`. The installer keeps an accepted or awaiting identity and moves aside a denied, unknown or expired one before it enrols again.
 
 ## High availability
 
@@ -170,6 +172,7 @@ flowchart TB
 - The lease is one row: holder, URL, term, expiry and the holder's agent port. Every comparison uses the database clock.
 - The TTL is 15 seconds and the leader renews every 3. A leader that has not renewed for 10 seconds, by its own monotonic clock, stops believing it leads and closes its agent streams.
 - Each agent keeps a list of control endpoints. `Welcome.endpoints` fills it, and an address is stored only after a verified `Welcome`. The operator's `--control` targets are kept apart.
+- In HA the lease is taken before the node registry, the agent runtime or mDNS. Only the leader announces itself on mDNS; a standby never does.
 - A plain load balancer in front of 8110 is enough.
 - HA replicas run no local agent. A GPU machine on a replica's host runs a normal agent.
 
@@ -195,6 +198,8 @@ The standby checks the certificate, reads the `Hello`, and names the leader. It 
 
 The agent follows the hint at once and keeps its back-off. Only the first few hints since the last `Welcome` are prompt, so two replicas that name each other cannot cause a dial storm. A hint with a term older than the agent's own counts as a failed dial. For `Enroll` and `Renew`, a standby answers `FAILED_PRECONDITION`, `not the leader`, with the hint in the trailing metadata.
 
+A standby that cannot tell who leads answers `UNAVAILABLE`, and the agent redials.
+
 ### Failover
 
 ```mermaid
@@ -219,6 +224,12 @@ sequenceDiagram
 4. Agents redial, learn the new term from the `Welcome`, and from then on refuse any command with an older epoch. An old leader that wakes up cannot act on a node.
 5. Record writes are fenced too. Each write to a run record checks the lease row for this holder and term, inside the same transaction. A leader that paused past its TTL fails with `NotLeader` instead of committing.
 
+### Failure modes on the leader
+
+- **Contended lease row.** A busy row fails only that write with `WriteContended`. The API answers 503 with `Retry-After`. A record write on a deploy thread retries three times with back-off. The reconciler skips that record until its next sweep.
+- **Lost lease.** A fenced write, or a command sent after the hub's gate has closed, raises `NotLeader`. That stops the deploy thread and ends the reconciler's sweep.
+- **Stuck runs.** A pulling or starting record carries `progress_at`, stamped by each start phase. Only the leader settles one with no progress for 120 seconds (plus the memory-gate wait) as an error.
+
 ## Where to look
 
 | Question | File |
@@ -228,4 +239,4 @@ sequenceDiagram
 | Session and enrolment handlers | `spark_pulse/agent/servicer.py` |
 | The agent's dial loop and endpoint book | `agent/src/session.rs`, `agent/src/endpoints.rs` |
 | The lease and the write fence | `spark_pulse/tools/leadership.py` |
-| Joining without SSH | `spark_pulse/agent/join.py`, `spark_pulse/agent/install.sh` |
+| Joining without SSH | `spark_pulse/agent/join.py`, `spark_pulse/agent/install.sh`, `spark_pulse/routers/agent_public.py` |
