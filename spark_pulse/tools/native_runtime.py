@@ -108,6 +108,7 @@ from spark_pulse.tools.backends.docker.planning import (
     _home_relative as _home_relative,
     _resolve_model_file as _resolve_model_file,
     engine_cache_dirs as engine_cache_dirs,
+    model_cache_dir as model_cache_dir,
     plan as plan,
     realise as realise,
 )

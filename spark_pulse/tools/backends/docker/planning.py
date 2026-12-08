@@ -242,6 +242,12 @@ def _hf_home() -> str:
         return state._expand("~/.cache/huggingface")
 
 
+def model_cache_dir() -> str:
+    """The model cache (`HF_HOME`) a deploy binds, as ``engine_cache_dirs``
+    writes it: ``~``-relative under a home."""
+    return _home_relative(_hf_home())
+
+
 def engine_cache_dirs(engine_obj: Engine | None = None) -> list[str]:
     """Every host directory a deploy bind-mounts into an engine container.
 
