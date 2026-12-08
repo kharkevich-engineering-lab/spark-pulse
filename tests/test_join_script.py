@@ -797,6 +797,7 @@ def _keep_switch(
     existing,
     rendered="agent_uid = 7\nallow_unsigned_updates = true\n",
     unreadable=False,
+    private=False,
 ):
     """Run install.sh's `keep_helper_switch` alone against a node's file."""
     import re
@@ -809,11 +810,16 @@ def _keep_switch(
         conf.mkdir()  # exists, and `cat` cannot read it
     elif existing is not None:
         conf.write_text(existing)
+        if private:
+            Path(f"{conf}.real").write_text(existing)  # what `sudo cat` reads
+            conf.chmod(0o000)  # the operator cannot read it; `sudo` can
     work = tmp_path / "helper.toml"
     work.write_text(rendered)
     harness = tmp_path / "harness.sh"
     harness.write_text(
         'set -eu\ndie() { echo "$*" >&2; exit 1; }\n'
+        # A stand-in for sudo that can read a file the operator cannot.
+        + 'sudo() { if [ "$1" = cat ] && [ -e "$2.real" ]; then cat "$2.real"; else "$@"; fi; }\n'
         + function.group(0)
         + f'keep_helper_switch "{conf}" "{work}"\n'
     )
@@ -852,3 +858,15 @@ def test_an_unparseable_switch_or_an_unreadable_file_stops_the_join(tmp_path):
     assert "true" in text  # nothing was rewritten to anything else
     done, _ = _keep_switch(tmp_path / "u", None, unreadable=True)
     assert done.returncode != 0 and "cannot read" in done.stderr
+
+
+def test_a_file_the_operator_cannot_read_is_read_through_sudo(tmp_path):
+    """A 0600 helper.toml (or an untraversable /etc/spark-pulse) must neither
+    flip an explicit `false` to `true` nor abort the join."""
+    done, text = _keep_switch(
+        tmp_path, "agent_uid = 7\nallow_unsigned_updates = false\n", private=True
+    )
+    assert done.returncode == 0, done.stderr
+    assert "allow_unsigned_updates = false" in text
+    script = (Path(bootstrap.__file__).parent / "install.sh").read_text()
+    assert "sudo cat" in script and "sudo test -e" in script

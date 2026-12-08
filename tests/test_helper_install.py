@@ -928,6 +928,11 @@ def test_an_unparseable_switch_is_refused_never_rewritten_to_true():
         )
 
 
+def test_an_install_that_writes_true_says_updates_are_unsigned():
+    assert "unsigned until release signing lands" in helper_install.UNSIGNED_NOTICE
+    assert "allow_unsigned_updates = false" in helper_install.UNSIGNED_NOTICE
+
+
 def test_the_binary_is_installed_before_the_config_that_names_a_new_key():
     plan = helper_install.plan_install(
         b"bin", user="a", group="a", uid=1000, home="/h", version="1.0.0"

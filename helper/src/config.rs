@@ -31,6 +31,26 @@ pub fn config_path() -> PathBuf {
     }
 }
 
+const KNOWN_KEYS: [&str; 2] = ["agent_uid", "allow_unsigned_updates"];
+
+/// Levenshtein distance, for catching a typo of a known key.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut prev = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let next = (row[j + 1] + 1)
+                .min(row[j] + 1)
+                .min(prev + usize::from(ca != cb));
+            prev = row[j + 1];
+            row[j + 1] = next;
+        }
+    }
+    row[b.len()]
+}
+
 /// Parse `agent_uid = <n>` and `allow_unsigned_updates = true|false`; comments
 /// and blank lines are skipped. An unknown key is logged and ignored (a typo
 /// still leaves `agent_uid` unset, which is an error).
@@ -64,10 +84,19 @@ pub fn parse(text: &str) -> Result<Config, String> {
                     }
                 };
             }
-            // Unknown, not an error: a newer installer's key must not stop an
-            // older helper from starting (#356 made `allow_unsigned_updates`
-            // one that did).
-            other => eprintln!("spark-pulse-helper: ignoring unknown key {other:?} in helper.toml"),
+            // A key this helper does not know is logged and ignored, so a newer
+            // installer's key cannot stop an older helper from starting (#356
+            // made `allow_unsigned_updates` one that did). One within edit
+            // distance 2 of a known key is a typo, and an error: a mistyped
+            // switch must not pass silently.
+            other => {
+                if let Some(known) = KNOWN_KEYS.iter().find(|k| edit_distance(other, k) <= 2) {
+                    return Err(format!("unknown key {other:?}: did you mean {known:?}?"));
+                }
+                eprintln!(
+                    "spark-pulse-helper: warning: ignoring unknown key {other:?} in helper.toml"
+                );
+            }
         }
     }
     agent_uid
@@ -186,8 +215,12 @@ mod tests {
         assert!(parse("").is_err());
         assert!(parse("agent_uid = -1").is_err());
         assert!(parse("agent_uid = root").is_err());
-        // An unknown key is ignored (logged), not fatal.
-        assert_eq!(parse("agent_uid = 1\nagent_gid = 2").unwrap().agent_uid, 1);
+        // A key unlike any known one is ignored (logged), not fatal; one close
+        // to a known key is a typo and refused.
+        assert_eq!(parse("agent_uid = 1\nfuture_key = 2").unwrap().agent_uid, 1);
+        assert!(parse("agent_uid = 1\nallow_unsigned_update = false").is_err());
+        assert!(parse("agent_uid = 1\nallow_unsigned_updtes = false").is_err());
+        assert!(parse("agent_uid = 1\nagent_gid = 2").is_err());
         assert!(parse("garbage").is_err());
     }
 }

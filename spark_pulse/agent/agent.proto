@@ -1023,7 +1023,8 @@ message NodeFacts {
   // the field, which is unknown, never absent.
   repeated UnitStatus helper_units = 27;
   // Why `helper_staged_sha256` is empty: the stage directory is missing, the
-  // bundle carries no signed helper, or the stage is incomplete. Empty when
+  // bundle carries no helper, or the stage is incomplete (a set is the binary
+  // and its `.meta`; `.sig` and `.cert` ride along when the bundle has them). Empty when
   // the stage is complete.
   string helper_stage_reason = 28;
   // Whether the stage holds a `.sig` and `.cert` beside the helper (#356): a

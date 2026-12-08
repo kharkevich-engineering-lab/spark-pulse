@@ -772,6 +772,47 @@ class TestHelperUpdate:
         au.update_helper(self.node())
         assert calls["invoked"] == [PEER_ID]
 
+    async def test_a_signed_node_with_an_unsigned_stage_reads_unavailable_not_pending(
+        self, running, helper
+    ):
+        from spark_pulse.agent import helper_pb2
+
+        au, calls, state = helper
+        units = [
+            pb.UnitStatus(
+                unit=helper_pb2.Unit.Value(name),
+                state=pb.UnitStatus.State.RUNNING,
+                binary_sha256="old",
+                update_mode="signed",
+            )
+            for name in ("SERVE", "ACTIONS")
+        ]
+        self.attach(
+            running,
+            state,
+            helper_units=units,
+            helper_staged_sha256=self.PACKAGED,
+            helper_stage_signed=False,
+        )
+        listed = au.helper_state_now(self.node())
+        assert listed.startswith("unavailable") and "no signature" in listed
+        # And the update path reads the heartbeat's mode: no live status call.
+        from spark_pulse import tools
+
+        calls_made = []
+        original = tools.helper.status
+
+        def watched(node, services=None):
+            calls_made.append(node)
+            return original(node, services)
+
+        tools.helper.status = watched
+        try:
+            assert au._update_mode(self.node()) == ("signed", "")
+        finally:
+            tools.helper.status = original
+        assert calls_made == []
+
     async def test_a_version_the_bytes_do_not_print_is_final(self, running, helper):
         au, calls, state = helper
         self.attach(running, state, helper_staged_sha256=self.PACKAGED)

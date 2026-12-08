@@ -292,19 +292,12 @@ pub fn stage_own_bundle(exe: &Path, stage: &Path) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     };
-    // The `.meta` must be one this agent would write: an older format (no
-    // `sha256=`) is rewritten, since an unsigned helper needs the digest.
-    let digest = std::fs::read(bundle.join("BUNDLE.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .and_then(|m| {
-            m.get("helper_sha256")
-                .and_then(|v| v.as_str())
-                .map(String::from)
-        })
-        .unwrap_or_default();
-    let meta_current = std::fs::read_to_string(stage.join("spark-pulse-helper.meta"))
-        .is_ok_and(|text| digest.is_empty() || text.contains(&format!("sha256={digest}")));
+    // The whole `.meta` must be the one this agent would write now (version,
+    // protocol, target and sha256): an older format or another release's is
+    // rewritten.
+    let meta_current = expected_meta(bundle).ok().is_some_and(|want| {
+        std::fs::read_to_string(stage.join("spark-pulse-helper.meta")).is_ok_and(|got| got == want)
+    });
     // A stale `.sig` beside an unsigned set is not current either.
     let sig_state = |name: &str| stage.join(name).exists();
     let current = meta_current
@@ -325,7 +318,9 @@ pub fn stage_own_bundle(exe: &Path, stage: &Path) {
     }
 }
 
-fn stage_files(bundle: &Path, stage: &Path, files: &[(&str, &str)]) -> Result<(), String> {
+/// The `.meta` the bundle's helper is staged with: version, protocol, target,
+/// and the digest `BUNDLE.json` records (always present for an unsigned set).
+fn expected_meta(bundle: &Path) -> Result<String, String> {
     let manifest: serde_json::Value = std::fs::read(bundle.join("BUNDLE.json"))
         .map_err(|e| format!("no BUNDLE.json: {e}"))
         .and_then(|b| serde_json::from_slice(&b).map_err(|e| format!("BUNDLE.json: {e}")))?;
@@ -342,9 +337,25 @@ fn stage_files(bundle: &Path, stage: &Path, files: &[(&str, &str)]) -> Result<()
         text("helper_version"),
         text("helper_target")
     );
+    if !text("helper_sha256").is_empty() {
+        meta.push_str(&format!("sha256={}\n", text("helper_sha256")));
+    }
+    Ok(meta)
+}
+
+fn stage_files(bundle: &Path, stage: &Path, files: &[(&str, &str)]) -> Result<(), String> {
+    let meta = expected_meta(bundle)?;
     // The digest the bundle recorded, which an unsigned update is checked
     // against (#356). The copy must be the bytes it describes.
-    let digest = text("helper_sha256");
+    let digest = std::fs::read(bundle.join("BUNDLE.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|m| {
+            m.get("helper_sha256")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+        })
+        .unwrap_or_default();
     let unsigned = files.len() == 1;
     if unsigned && digest.is_empty() {
         return Err("BUNDLE.json does not record the helper's sha256".into());
@@ -352,11 +363,9 @@ fn stage_files(bundle: &Path, stage: &Path, files: &[(&str, &str)]) -> Result<()
     if !digest.is_empty() {
         let bytes = std::fs::read(bundle.join(files[0].0))
             .map_err(|e| format!("cannot read the helper: {e}"))?;
-        let actual = crate::facts::hex(Sha256::digest(&bytes));
-        if actual != digest {
+        if crate::facts::hex(Sha256::digest(&bytes)) != digest {
             return Err("the bundle's helper is not the one BUNDLE.json describes".into());
         }
-        meta.push_str(&format!("sha256={digest}\n"));
     }
     // Invalidate the previous set first: no file of an old release may pair
     // with the new ones.
@@ -789,6 +798,18 @@ mod tests {
         super::stage_own_bundle(&exe, &stage);
         let meta = std::fs::read_to_string(stage.join("spark-pulse-helper.meta")).unwrap();
         assert!(meta.contains("sha256="), "{meta}");
+        // Another release's meta, digest and all, is rewritten too.
+        let want = meta;
+        std::fs::write(
+            stage.join("spark-pulse-helper.meta"),
+            want.replace("version=1.2.3", "version=1.2.2"),
+        )
+        .unwrap();
+        super::stage_own_bundle(&exe, &stage);
+        assert_eq!(
+            std::fs::read_to_string(stage.join("spark-pulse-helper.meta")).unwrap(),
+            want
+        );
         let signed = dir.path().join("signed");
         bundle_with_helper(&signed, true);
         stage_helper(&signed, &stage).unwrap();

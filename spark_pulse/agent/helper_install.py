@@ -469,6 +469,10 @@ def _switch_value(config: str | None) -> str | None:
     return found
 
 
+#: Said by every install that writes the switch ``true`` (#356).
+UNSIGNED_NOTICE = "helper updates are unsigned until release signing lands; set allow_unsigned_updates = false in /etc/spark-pulse/helper.toml to require a reinstall instead"
+
+
 def switch_of(config: str | None) -> bool | None:
     """``allow_unsigned_updates`` as a ``helper.toml`` text sets it: ``True`` or
     ``False`` when it says so, ``None`` when the key is absent or is neither
@@ -1149,6 +1153,8 @@ def apply_locally(
     decision = assess(plan, facts, force=force)
     if notes is not None:
         notes.extend(decision.notes)
+        if decision.action != "unchanged" and switch_of(plan.config) is True:
+            notes.append(UNSIGNED_NOTICE)
     if decision.action == "unchanged":
         return "unchanged"
 

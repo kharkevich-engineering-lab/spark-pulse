@@ -324,8 +324,10 @@ if [ "$HELPER" -eq 1 ]; then
     # installed before the config, so a failed swap never leaves an old helper
     # facing a config it was not written for.)
     keep_helper_switch() {
-        [ -e "$1" ] || [ -L "$1" ] || return 0
-        existing=$(cat "$1") || die "cannot read $1 to keep its allow_unsigned_updates setting"
+        # Through sudo, as everything else here: a 0600 file or a directory the
+        # operator cannot traverse must neither read as "no switch" nor stop a join.
+        sudo test -e "$1" || sudo test -L "$1" || return 0
+        existing=$(sudo cat "$1") || die "cannot read $1 to keep its allow_unsigned_updates setting"
         key_line=$(printf '%s\n' "$existing" | grep -E '^[[:space:]]*allow_unsigned_updates[[:space:]]*=' | tail -n 1 || true)
         [ -n "$key_line" ] || return 0
         if printf '%s\n' "$key_line" | grep -Eq '^[[:space:]]*allow_unsigned_updates[[:space:]]*=[[:space:]]*false[[:space:]]*(#.*)?$'; then
@@ -374,6 +376,9 @@ if [ "$HELPER" -eq 1 ]; then
     # Root's switch for unsigned updates is written `true` by every install for
     # now (#356), but a node whose root set it to `false` keeps it so.
     keep_helper_switch /etc/spark-pulse/helper.toml "$WORK/helper/helper.toml"
+    if grep -Eq '^[[:space:]]*allow_unsigned_updates[[:space:]]*=[[:space:]]*true' "$WORK/helper/helper.toml"; then
+        say "helper updates are unsigned until release signing lands; set allow_unsigned_updates = false in /etc/spark-pulse/helper.toml to require a reinstall instead"
+    fi
     if [ -n "$HELPER_VERSION" ]; then
         printf '%s\n' "$HELPER_VERSION" >"$WORK/helper/helper.version"
     fi

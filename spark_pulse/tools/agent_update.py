@@ -317,14 +317,28 @@ def _unsigned_reason(mode: str) -> str:
     return "unsigned release"
 
 
+def _heartbeat_mode(node: Any) -> str:
+    """The ``update_mode`` the node's last heartbeat carried for its actions
+    unit, or ``""`` (no heartbeat, a helper that predates the field)."""
+    facts = _facts(node)
+    for unit in list(getattr(facts, "helper_units", []) or []) if facts else []:
+        if _unit_name(unit) == "ACTIONS":
+            return str(getattr(unit, "update_mode", "") or "")
+    return ""
+
+
 def _update_mode(node: Any) -> tuple[str, str]:
     """``(mode, error)``: the ``update_mode`` ``node``'s actions unit reports
-    right now (``signed``, ``unsigned``, ``unavailable``), or ``""`` when it
-    does not say (a helper that predates the field, a unit that is not
-    running). ``error`` is set when reading it failed, which is not the same
-    as the helper saying nothing."""
+    (``signed``, ``unsigned``, ``unavailable``), from its last heartbeat and,
+    only when that lacks the field, from a live read; ``""`` when neither says
+    (a helper that predates the field, a unit that is not running). ``error``
+    is set when the live read failed, which is not the same as the helper
+    saying nothing."""
     from spark_pulse import tools
 
+    mode = _heartbeat_mode(node)
+    if mode:
+        return mode, ""
     try:
         return (
             str(
@@ -458,6 +472,15 @@ def _helper_state_now(node: Any) -> str | None:
         )
         if mode != UNSIGNED:
             return f"unavailable: {_unsigned_reason(mode)}"
+    elif (
+        facts is not None
+        and getattr(facts, "helper_staged_sha256", "") == plan[1]
+        and not _stage_signed(node)
+        and next((u.update_mode for u in units if _unit_name(u) == "ACTIONS"), "")
+        == "signed"
+    ):
+        # A signed helper cannot install the stage it was left (#356).
+        return "unavailable: could not stage: the staged helper carries no signature"
     if not units:
         return recorded
     try:

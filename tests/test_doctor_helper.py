@@ -724,7 +724,7 @@ def test_a_treat_names_the_helper_in_apply_beside_the_tunings():
         nodes._tuning_ids({"apply": ["nonsense"]}, "apply", extra=("helper",))
 
 
-def test_a_helper_that_cannot_update_itself_warns():
+def test_a_helper_with_updates_off_by_roots_choice_is_ok_and_offers_nothing():
     found = findings(
         read(
             profiles.NodeProfile(
@@ -736,8 +736,9 @@ def test_a_helper_that_cannot_update_itself_warns():
         )
     )
     finding = found["helper-actions"]
-    assert finding.status == "warn"
-    assert "allow_unsigned_updates is off" in finding.detail
+    assert finding.status == "ok"
+    assert "updates off by root's choice; reinstall to update" in finding.detail
+    assert not finding.remedy
 
 
 def test_a_helper_that_does_not_report_its_mode_is_noted_not_a_fault():
