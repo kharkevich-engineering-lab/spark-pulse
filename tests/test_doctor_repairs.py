@@ -862,7 +862,7 @@ async def test_a_healthy_node_makes_no_helper_call_and_has_an_empty_plan(
 
 @pytest.mark.asyncio
 async def test_agent_privilege_reads_four_states_from_the_simulated_node(
-    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
 ):
     node = make_node(tmp_path)
     report = await install(agent_server, agent_fleet, node, agent_bundle)
@@ -880,6 +880,11 @@ async def test_agent_privilege_reads_four_states_from_the_simulated_node(
     assert partial.status == "warn" and "memory" in partial.detail
     assert partial.verdict == FIXABLE
     node.agent_dropins = set()
+    # The simulated helper serves the fabric and memory jobs, so only tuning is
+    # a gap; with no helper to count, all three are missing (#353).
+    served = await read()
+    assert served.status == "warn" and "missing: tuning" in served.detail
+    monkeypatch.setattr(doctor, "_helper_capabilities", lambda *_a: frozenset())
     assert "absent" in (await read()).detail
     node.agent_dropins = None
     node.no_new_privileges = True
@@ -1711,3 +1716,53 @@ def test_a_row_is_offered_only_by_the_unit_that_hosts_its_action():
     )
     assert actions_down.offers(by_id["chown-engine-caches"])
     assert not actions_down.offers(by_id["enable-linger"])
+
+
+def _privilege(listing, capabilities=()):
+    from spark_pulse.agent.doctor_checks import CheckContext, Outcome
+    from spark_pulse.agent.doctor_checks.node import evaluate_agent_privilege
+
+    ctx = CheckContext(now=0.0, helper_capabilities=frozenset(capabilities))
+    return evaluate_agent_privilege([Outcome(True, 0, listing)], ctx)
+
+
+_NO_DROPINS = "User alex may run the following commands on spark:\n    (ALL) NOPASSWD: /bin/true\n"
+_SERVED = ("action.configure_fabric_port", "action.write_kernel_knobs")
+
+
+def test_a_helper_serving_the_fabric_and_memory_leaves_only_tuning_a_gap():
+    found = _privilege(_NO_DROPINS, _SERVED)
+    assert found.status == "warn"
+    assert "absent; the helper serves nmcli, memory; missing: tuning" in found.detail
+
+
+def test_a_helper_missing_one_capability_leaves_that_drop_in_a_gap():
+    found = _privilege(_NO_DROPINS, ("action.configure_fabric_port",))
+    assert "partial" not in found.detail and "absent;" in found.detail
+    assert "the helper serves nmcli; missing: memory, tuning" in found.detail
+
+
+def test_with_no_helper_the_privilege_finding_is_unchanged():
+    found = _privilege(_NO_DROPINS)
+    assert found.status == "warn"
+    assert "missing nmcli, memory, tuning" in found.detail
+    assert "helper" not in found.detail
+
+
+def test_a_helper_covering_every_missing_drop_in_is_ok():
+    from spark_pulse.agent.doctor_checks.node import expected_sudoers_commands
+
+    commands = expected_sudoers_commands()
+    listing = "User alex may run the following commands on spark:\n" + "".join(
+        f"    (ALL) NOPASSWD: {c}\n" for c in commands["tuning"]
+    )
+    found = _privilege(listing, _SERVED)
+    assert found.status == "ok"
+    assert "nmcli, memory" in found.detail and "helper serves" in found.detail
+
+
+def test_a_helper_reading_of_any_shape_serves_nothing():
+    from types import SimpleNamespace
+
+    for reading in (None, SimpleNamespace(), SimpleNamespace(units=()), object()):
+        assert doctor._helper_capabilities(reading, None) == frozenset()

@@ -277,6 +277,14 @@ def _listed_commands(text: str) -> set[str]:
     return listed
 
 
+#: The helper capability that does a drop-in's job, by drop-in name. ``tuning``
+#: has none yet, so it stays a gap until the tuning actions move onto the helper.
+HELPER_SERVES = {
+    "nmcli": "action.configure_fabric_port",
+    "memory": "action.write_kernel_knobs",
+}
+
+
 def evaluate_agent_privilege(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
     """Whether the agent can use the three sudoers drop-ins it was given.
 
@@ -332,13 +340,33 @@ def evaluate_agent_privilege(outputs: Sequence[Outcome], ctx: CheckContext) -> F
             + ", ".join(expected)
             + ")",
         )
+    # A job the running, current helper already serves is not a gap.
+    served = [
+        name for name in missing if HELPER_SERVES.get(name) in ctx.helper_capabilities
+    ]
+    originally_missing = missing
+    missing = [name for name in missing if name not in served]
+    if not missing:
+        return Finding(
+            "agent-privilege",
+            "ok",
+            f"the sudoers drop-ins {', '.join(served)} are absent, and the helper "
+            "serves their jobs (the drop-ins are only a fallback)",
+        )
     features = {d.name: d.feature for d in SUDOERS_DROPINS}
     lost = ", ".join(features[name] for name in missing)
-    state = "partial" if len(missing) < len(expected) else "absent"
+    # The state is the drop-ins' own; the helper only changes what is lost.
+    state = "partial" if len(originally_missing) < len(expected) else "absent"
     detail = (
         f"the agent's sudoers drop-ins are {state}: missing "
         f"{', '.join(missing)}; without them it cannot do without a password: {lost}"
     )
+    if served:
+        detail = (
+            f"the agent's sudoers drop-ins are {state}; the helper serves "
+            f"{', '.join(served)}; missing: {', '.join(missing)}; without them it "
+            f"cannot do without a password: {lost}"
+        )
     if ctx.control_node:
         return Finding(
             "agent-privilege",
