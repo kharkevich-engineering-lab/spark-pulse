@@ -162,9 +162,12 @@ def fresh_oidc_discovery():
     """
     from spark_pulse import auth
 
-    auth._discovery_cache.clear()
+    def clear():
+        auth._discovery_cache.clear()
+
+    clear()
     yield
-    auth._discovery_cache.clear()
+    clear()
 
 
 @pytest.fixture(autouse=True)

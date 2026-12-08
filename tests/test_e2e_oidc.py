@@ -26,6 +26,27 @@ from spark_pulse.config import config
 # ── Fixtures ─────────────────────────────────────────────────────────────────
 
 
+@pytest.fixture(autouse=True)
+def restore_auth_per_test():
+    """Each test leaves the auth env and OIDC keys as it found them, so the
+    order of tests inside this module does not matter either."""
+    from spark_pulse.config import config as _config
+
+    keys = ("oidc_provider_url", "oidc_client_id", "oidc_client_secret")
+    env = os.environ.get("SPARK_PULSE_AUTH_ENABLED")
+    saved = {k: _config._data.get(k) for k in keys}
+    yield
+    if env is None:
+        os.environ.pop("SPARK_PULSE_AUTH_ENABLED", None)
+    else:
+        os.environ["SPARK_PULSE_AUTH_ENABLED"] = env
+    for k, v in saved.items():
+        if v is None:
+            _config._data.pop(k, None)
+        else:
+            _config._data[k] = v
+
+
 @pytest.fixture(scope="module", autouse=True)
 def restore_process_wide_auth_settings():
     """What this module sets on the environment and the config singleton ends with it.

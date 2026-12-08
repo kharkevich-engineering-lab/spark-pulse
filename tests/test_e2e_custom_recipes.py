@@ -12,7 +12,6 @@ Usage:
 
 from __future__ import annotations
 
-import os
 import socket
 import threading
 
@@ -70,39 +69,23 @@ def _module_recipe_dir(recipes_dir, monkeypatch):
     monkeypatch.setattr(custom_files, "_CUSTOM_RECIPES_DIR", recipes_dir)
 
 
-@pytest.fixture(scope="module", autouse=True)
-def restore_auth_env():
-    """``e2e_config`` writes the process environment; put it back afterwards."""
-    previous = os.environ.get("SPARK_PULSE_AUTH_ENABLED")
-    yield
-    if previous is None:
-        os.environ.pop("SPARK_PULSE_AUTH_ENABLED", None)
-    else:
-        os.environ["SPARK_PULSE_AUTH_ENABLED"] = previous
-
-
 @pytest.fixture(scope="module")
 def e2e_config(recipes_dir, custom_recipe_file):
-    """Configure the app for e2e tests."""
+    """Configure the app for e2e tests; everything set is undone at module end."""
     from spark_pulse.config import config
 
-    os.environ["SPARK_PULSE_AUTH_ENABLED"] = "false"
-
+    import spark_pulse.mock.recipes as mock_recipes
     import spark_pulse.tools.custom_files as custom_files
-
-    custom_files._CUSTOM_RECIPES_DIR = recipes_dir
-
-    # Patch custom recipes path (both standalone and inline synthetic module)
     import spark_pulse.tools.custom_recipes as cr
 
-    cr._CUSTOM_PATH = custom_recipe_file
-
-    # Also patch the synthetic custom_recipes submodule inside mock/recipes.py
-    import spark_pulse.mock.recipes as mock_recipes
-
-    mock_recipes.custom_recipes._CUSTOM_PATH = custom_recipe_file
-
-    return config
+    patch = pytest.MonkeyPatch()
+    patch.setenv("SPARK_PULSE_AUTH_ENABLED", "false")
+    patch.setattr(custom_files, "_CUSTOM_RECIPES_DIR", recipes_dir)
+    # Both the real module and the synthetic one inside mock/recipes.py.
+    patch.setattr(cr, "_CUSTOM_PATH", custom_recipe_file)
+    patch.setattr(mock_recipes.custom_recipes, "_CUSTOM_PATH", custom_recipe_file)
+    yield config
+    patch.undo()
 
 
 @pytest.fixture(scope="module")
