@@ -35,7 +35,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -136,31 +136,18 @@ pub mod ticket {
         format!("{:x}", Sha256::digest(sorted.join("\n").as_bytes()))
     }
 
-    /// The string the MAC covers: `dest || src || repo_path || revision ||
-    /// sha256(file list) || expires || nonce`, newline-separated.
-    fn canonical(claims: &Claims) -> String {
-        [
-            claims.dest.as_str(),
-            claims.src.as_str(),
-            claims.repo_path.as_str(),
-            claims.revision.as_str(),
-            claims.files_sha256.as_str(),
-            &claims.expires.to_string(),
-            claims.nonce.as_str(),
-        ]
-        .join("\n")
-    }
-
-    fn mac(key: &[u8], claims: &Claims) -> HmacSha256 {
+    /// The MAC covers the claims' JSON bytes exactly as carried, so a ticket
+    /// is authenticated *before* anything parses it.
+    fn mac(key: &[u8], body: &[u8]) -> HmacSha256 {
         let mut mac = HmacSha256::new_from_slice(key).expect("HMAC takes any key length");
-        mac.update(canonical(claims).as_bytes());
+        mac.update(body);
         mac
     }
 
-    /// `v1.<claims, base64url JSON>.<hex MAC>`.
+    /// `v1.<claims, base64url JSON>.<hex MAC over that JSON>`.
     pub fn encode(key: &[u8], claims: &Claims) -> String {
         let body = serde_json::to_vec(claims).expect("claims serialise");
-        let tag = mac(key, claims).finalize().into_bytes();
+        let tag = mac(key, &body).finalize().into_bytes();
         let hex: String = tag.iter().map(|b| format!("{b:02x}")).collect();
         format!("v1.{}.{hex}", URL_SAFE_NO_PAD.encode(body))
     }
@@ -175,12 +162,12 @@ pub mod ticket {
         let body = URL_SAFE_NO_PAD
             .decode(body)
             .map_err(|_| Refusal::Malformed("claims are not base64url".into()))?;
-        let claims: Claims = serde_json::from_slice(&body)
-            .map_err(|e| Refusal::Malformed(format!("claims are not valid: {e}")))?;
         let tag = decode_hex(tag).ok_or_else(|| Refusal::Malformed("mac is not hex".into()))?;
-        mac(key, &claims)
+        mac(key, &body)
             .verify_slice(&tag)
             .map_err(|_| Refusal::BadSignature)?;
+        let claims: Claims = serde_json::from_slice(&body)
+            .map_err(|e| Refusal::Malformed(format!("claims are not valid: {e}")))?;
         if claims.files_sha256 != files_hash(&claims.files) {
             return Err(Refusal::TamperedFileList);
         }
@@ -239,6 +226,13 @@ struct Serve {
     repo: PathBuf,
     revision: String,
     now: fn() -> i64,
+    /// When this serve ends. No ticket outlives it, whatever it claims.
+    expires: i64,
+    /// Connections still open, from accept to the last byte flushed: a body
+    /// being dropped is not its bytes having left, so this is counted per
+    /// connection.
+    inflight: AtomicUsize,
+    idle: Notify,
     state: Mutex<State>,
     /// Set once the file set has been read: no new connection is served.
     closed: AtomicBool,
@@ -267,7 +261,7 @@ impl Serve {
     /// Everything the ticket has to satisfy, against the peer that presented it.
     fn authorize(&self, ticket: &str, peer: Option<&str>, path: &str) -> Result<Claims, Refusal> {
         let claims = ticket::open(&self.key, ticket)?;
-        if (self.now)() >= claims.expires {
+        if (self.now)() >= claims.expires.min(self.expires) {
             return Err(Refusal::Expired);
         }
         if claims.src != self.node_id {
@@ -298,7 +292,7 @@ impl Serve {
         Ok(claims)
     }
 
-    /// Record that `[start, end)` of `path` has been sent. When every file has
+    /// Record that `[start, end)` of `path` was delivered. When every file has
     /// been read to its end the ticket is spent and the serve finishes.
     fn sent(&self, claims: &Claims, path: &str, size: u64, start: u64, end: u64) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -335,17 +329,32 @@ impl Serve {
             .map_err(|_| (404u16, "the file is not on this node".to_string()))?;
         let repo = std::fs::canonicalize(&self.repo)
             .map_err(|_| (404u16, "the repository is not on this node".to_string()))?;
-        let blobs = repo.parent().map(|hub| hub.join("blobs"));
-        let inside = real.starts_with(&repo)
-            || blobs
-                .as_ref()
-                .and_then(|b| std::fs::canonicalize(b).ok())
-                .is_some_and(|b| real.starts_with(b));
-        if !inside {
-            return Err((
-                403,
-                "the file resolves outside the repository and the hub's blobs".into(),
-            ));
+        let snapshot = repo.join("snapshots").join(&self.revision);
+        if !real.starts_with(&snapshot) {
+            // A snapshot entry is a link to one blob. It may leave the
+            // snapshot only for the blob it names, in a `blobs/` directory of
+            // this repository or its hub: not for a file the link's target
+            // merely happens to sit beside.
+            let named = std::fs::read_link(&entry)
+                .ok()
+                .and_then(|t| t.file_name().map(|n| n.to_os_string()));
+            let in_blobs = real.parent().is_some_and(|dir| {
+                dir.file_name().is_some_and(|n| n == "blobs")
+                    && (dir == repo.join("blobs")
+                        || repo.parent().map(|hub| hub.join("blobs")).as_deref() == Some(dir))
+            });
+            let is_that_blob = named.is_some() && named.as_deref() == real.file_name();
+            let finished = real
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| !n.ends_with(".incomplete"));
+            if !(in_blobs && is_that_blob && finished) {
+                return Err((
+                    403,
+                    "the file resolves outside the snapshot, and is not the blob its entry names"
+                        .into(),
+                ));
+            }
         }
         if !real.is_file() {
             return Err((404, "the file is not on this node".into()));
@@ -365,6 +374,32 @@ struct Live {
 #[derive(Default)]
 pub struct Serves {
     live: Arc<Mutex<HashMap<String, Live>>>,
+    limits: Limits,
+}
+
+/// What keeps one open port from being a way to hold the agent down.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Handshakes and connections together, across every listener of a serve;
+    /// a connection over the cap is dropped at accept.
+    pub max_connections: usize,
+    /// A peer that has not finished its TLS handshake by now is dropped.
+    pub handshake: Duration,
+    /// A peer that has not sent a whole request head by now is dropped.
+    pub header: Duration,
+    /// A connection that moves no bytes for this long is dropped.
+    pub idle: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_connections: 8,
+            handshake: Duration::from_secs(5),
+            header: Duration::from_secs(10),
+            idle: Duration::from_secs(60),
+        }
+    }
 }
 
 /// What a serve needs from this node's identity.
@@ -377,6 +412,14 @@ pub struct Identity {
 }
 
 impl Serves {
+    /// The same registry with other limits (tests shorten them).
+    pub fn with_limits(limits: Limits) -> Self {
+        Self {
+            live: Arc::default(),
+            limits,
+        }
+    }
+
     pub fn count(&self) -> usize {
         self.live.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
@@ -407,12 +450,13 @@ impl Serves {
         if request.ticket_verifier.len() < 16 {
             return Err(refused("ticket_verifier is missing or too short"));
         }
-        if request.revision.trim().is_empty() || request.revision.contains(['/', '\\']) {
+        if !revision_ok(&request.revision) {
             return Err(refused("revision must name one commit"));
         }
         let repo = cache::expand(&request.repo_path, cache::home_dir().as_deref())
             .map_err(|m| refused(&m))?;
-        if !repo.is_absolute() || !repo.join("snapshots").join(&request.revision).is_dir() {
+        let repo = confined_repo(&repo)?;
+        if !repo.join("snapshots").join(&request.revision).is_dir() {
             return Err(OpError::new(
                 "FileNotFoundError",
                 "that snapshot is not on this node, so there is nothing to serve",
@@ -423,13 +467,13 @@ impl Serves {
         // One port: the first address picks it, the rest take the same number.
         let first = tokio::net::TcpListener::bind(SocketAddr::new(addresses[0], 0))
             .await
-            .map_err(|e| OpError::new("OSError", format!("binding {}: {e}", addresses[0])))?;
+            .map_err(|e| bind_error(addresses[0], 0, &e))?;
         let port = first.local_addr().map(|a| a.port()).unwrap_or(0);
         let mut listeners = vec![first];
         for address in &addresses[1..] {
             let listener = tokio::net::TcpListener::bind(SocketAddr::new(*address, port))
                 .await
-                .map_err(|e| OpError::new("OSError", format!("binding {address}:{port}: {e}")))?;
+                .map_err(|e| bind_error(*address, port, &e))?;
             listeners.push(listener);
         }
 
@@ -440,6 +484,9 @@ impl Serves {
             repo,
             revision: request.revision.clone(),
             now,
+            expires: now() + i64::from(ttl),
+            inflight: AtomicUsize::new(0),
+            idle: Notify::new(),
             state: Mutex::new(State::default()),
             closed: AtomicBool::new(false),
             finished: Notify::new(),
@@ -454,6 +501,7 @@ impl Serves {
             tokio_rustls::TlsAcceptor::from(config),
             Duration::from_secs(u64::from(ttl)),
             drain,
+            self.limits,
             Arc::clone(&stop),
             Arc::clone(&self.live),
             serve_id.clone(),
@@ -486,6 +534,18 @@ impl Serves {
     }
 }
 
+/// A bind that fails because the address is not this node's own is said so:
+/// the control plane named an address that is not on an interface here.
+fn bind_error(address: IpAddr, port: u16, error: &std::io::Error) -> OpError {
+    if error.kind() == std::io::ErrorKind::AddrNotAvailable {
+        return OpError::new(
+            "ValueError",
+            format!("{address} is not an address of any interface on this node"),
+        );
+    }
+    OpError::new("OSError", format!("binding {address}:{port}: {error}"))
+}
+
 fn refused(message: &str) -> OpError {
     OpError::new("ValueError", message)
 }
@@ -495,6 +555,47 @@ fn random_id() -> String {
     let mut bytes = [0_u8; 8];
     rand::rng().fill_bytes(&mut bytes);
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A commit id, or at least one plain name: never `.`, `..` or a path.
+fn revision_ok(revision: &str) -> bool {
+    !revision.is_empty()
+        && revision != "."
+        && revision != ".."
+        && revision.len() <= 128
+        && revision
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// The repository must be a real `models--*` directory directly inside its hub,
+/// not a link out of it: what is canonical must be what was named.
+fn confined_repo(repo: &std::path::Path) -> Result<PathBuf, OpError> {
+    let name = repo
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| n.starts_with("models--") && n.len() > "models--".len())
+        .ok_or_else(|| refused("repo_path must name a models--* directory of the hub"))?
+        .to_string();
+    if !repo.is_absolute()
+        || repo
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(refused("repo_path must be an absolute path with no .."));
+    }
+    let not_here = || {
+        OpError::new(
+            "FileNotFoundError",
+            "that snapshot is not on this node, so there is nothing to serve",
+        )
+    };
+    let real = std::fs::canonicalize(repo).map_err(|_| not_here())?;
+    let hub = std::fs::canonicalize(repo.parent().ok_or_else(not_here)?).map_err(|_| not_here())?;
+    if real != hub.join(&name) {
+        return Err(refused("repo_path resolves outside its hub"));
+    }
+    Ok(real)
 }
 
 /// The addresses to bind: at least one, none unspecified, no duplicates.
@@ -511,7 +612,10 @@ pub fn bind_addresses(listed: &[String]) -> Result<Vec<IpAddr>, OpError> {
             .trim_matches(['[', ']'])
             .parse()
             .map_err(|_| refused(&format!("{raw:?} is not an IP address")))?;
-        if address.is_unspecified() || address.is_multicast() {
+        // A v4-mapped v6 address is the v4 address it wraps.
+        let address = address.to_canonical();
+        let broadcast = matches!(address, IpAddr::V4(v4) if v4.is_broadcast());
+        if address.is_unspecified() || address.is_multicast() || broadcast {
             return Err(refused(&format!(
                 "{address} is not a bindable address: name the address of one interface"
             )));
@@ -589,11 +693,19 @@ async fn supervise(
     acceptor: tokio_rustls::TlsAcceptor,
     ttl: Duration,
     drain: Duration,
+    limits: Limits,
     stop: Arc<Notify>,
     live: Arc<Mutex<HashMap<String, Live>>>,
     serve_id: String,
 ) {
+    enum End {
+        Expired,
+        Stopped,
+        Finished,
+    }
+    let started = tokio::time::Instant::now();
     let connections: Arc<Mutex<JoinSet<()>>> = Arc::new(Mutex::new(JoinSet::new()));
+    let permits = Arc::new(tokio::sync::Semaphore::new(limits.max_connections));
     let mut accepts = JoinSet::new();
     for listener in listeners {
         accepts.spawn(accept_loop(
@@ -601,19 +713,40 @@ async fn supervise(
             Arc::clone(&serve),
             acceptor.clone(),
             Arc::clone(&connections),
+            Arc::clone(&permits),
+            limits,
         ));
     }
-    let finished = tokio::select! {
-        _ = tokio::time::sleep(ttl) => false,
-        _ = stop.notified() => false,
-        _ = serve.finished.notified() => true,
+    let end = tokio::select! {
+        _ = tokio::time::sleep(ttl) => End::Expired,
+        _ = stop.notified() => End::Stopped,
+        _ = serve.finished.notified() => End::Finished,
     };
     serve.closed.store(true, Ordering::SeqCst);
     // The listening sockets close here, before anything else.
     accepts.shutdown().await;
-    if finished {
-        // The last response may still be on its way out.
-        tokio::time::sleep(drain).await;
+    // A response still on its way out is let finish: within what is left of
+    // the ticket's life when the file set was read, within a short grace when
+    // the time ran out, and not at all when somebody stopped the serve.
+    let deadline = match end {
+        End::Finished => Some(started + ttl),
+        End::Expired => Some(tokio::time::Instant::now() + drain),
+        End::Stopped => None,
+    };
+    if let Some(deadline) = deadline {
+        loop {
+            let woken = serve.idle.notified();
+            tokio::pin!(woken);
+            woken.as_mut().enable();
+            if serve.inflight.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            tokio::select! {
+                _ = &mut woken => {}
+                _ = tokio::time::sleep_until(deadline) => break,
+                _ = stop.notified() => break,
+            }
+        }
     }
     let mut set = std::mem::take(&mut *connections.lock().unwrap_or_else(|e| e.into_inner()));
     set.shutdown().await;
@@ -622,11 +755,113 @@ async fn supervise(
         .remove(&serve_id);
 }
 
+/// Counts one connection as open until it is dropped, however the task ends.
+struct OpenConnection(Arc<Serve>);
+
+impl Drop for OpenConnection {
+    fn drop(&mut self) {
+        self.0.inflight.fetch_sub(1, Ordering::SeqCst);
+        self.0.idle.notify_one();
+    }
+}
+
+/// An I/O wrapper that fails a read or write which makes no progress for too
+/// long: a peer that opens a connection and then says nothing, or stops reading
+/// a body, would otherwise hold its slot for ever.
+struct IdleTimeout<S> {
+    inner: S,
+    idle: Duration,
+    timer: std::pin::Pin<Box<tokio::time::Sleep>>,
+}
+
+impl<S> IdleTimeout<S> {
+    fn new(inner: S, idle: Duration) -> Self {
+        Self {
+            inner,
+            idle,
+            timer: Box::pin(tokio::time::sleep(idle)),
+        }
+    }
+
+    fn touch(&mut self) {
+        self.timer
+            .as_mut()
+            .reset(tokio::time::Instant::now() + self.idle);
+    }
+
+    fn expired(&mut self, cx: &mut std::task::Context<'_>) -> bool {
+        std::future::Future::poll(self.timer.as_mut(), cx).is_ready()
+    }
+}
+
+fn timed_out() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::TimedOut, "the connection was idle")
+}
+
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for IdleTimeout<S> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        match std::pin::Pin::new(&mut self.inner).poll_read(cx, buf) {
+            std::task::Poll::Ready(result) => {
+                if buf.filled().len() > before {
+                    self.touch();
+                }
+                std::task::Poll::Ready(result)
+            }
+            std::task::Poll::Pending if self.expired(cx) => {
+                std::task::Poll::Ready(Err(timed_out()))
+            }
+            std::task::Poll::Pending => std::task::Poll::Pending,
+        }
+    }
+}
+
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for IdleTimeout<S> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        data: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        match std::pin::Pin::new(&mut self.inner).poll_write(cx, data) {
+            std::task::Poll::Ready(result) => {
+                if matches!(result, Ok(n) if n > 0) {
+                    self.touch();
+                }
+                std::task::Poll::Ready(result)
+            }
+            std::task::Poll::Pending if self.expired(cx) => {
+                std::task::Poll::Ready(Err(timed_out()))
+            }
+            std::task::Poll::Pending => std::task::Poll::Pending,
+        }
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
 async fn accept_loop(
     listener: tokio::net::TcpListener,
     serve: Arc<Serve>,
     acceptor: tokio_rustls::TlsAcceptor,
     connections: Arc<Mutex<JoinSet<()>>>,
+    permits: Arc<tokio::sync::Semaphore>,
+    limits: Limits,
 ) {
     loop {
         let Ok((stream, _)) = listener.accept().await else {
@@ -637,47 +872,86 @@ async fn accept_loop(
         if serve.closed.load(Ordering::SeqCst) {
             continue;
         }
+        // Over the cap, the connection is dropped here, before any TLS work.
+        let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
+            tracing::debug!("a snapshot connection was dropped: too many open");
+            continue;
+        };
         let serve = Arc::clone(&serve);
         let acceptor = acceptor.clone();
-        connections
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .spawn(async move {
-                let handshake = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(stream));
-                let Ok(Ok(tls)) = handshake.await else {
-                    tracing::debug!("a peer's TLS handshake was refused or timed out");
-                    return;
-                };
-                let peer = tls
-                    .get_ref()
-                    .1
-                    .peer_certificates()
-                    .and_then(|chain| chain.first())
-                    .and_then(|leaf| node_of_certificate(leaf.as_ref()));
-                let service = service_fn(move |request| {
-                    let serve = Arc::clone(&serve);
-                    let peer = peer.clone();
-                    async move { Ok::<_, std::convert::Infallible>(handle(serve, peer, request).await) }
-                });
-                let _ = hyper::server::conn::http1::Builder::new()
-                    .serve_connection(TokioIo::new(tls), service)
-                    .await;
+        serve.inflight.fetch_add(1, Ordering::SeqCst);
+        let open = OpenConnection(Arc::clone(&serve));
+        let mut set = connections.lock().unwrap_or_else(|e| e.into_inner());
+        // Finished connections are collected so the set does not grow.
+        while set.try_join_next().is_some() {}
+        set.spawn(async move {
+            let _permit = permit;
+            let _open = open;
+            let handshake = tokio::time::timeout(limits.handshake, acceptor.accept(stream));
+            let Ok(Ok(tls)) = handshake.await else {
+                tracing::debug!("a peer's TLS handshake was refused or timed out");
+                return;
+            };
+            let peer = tls
+                .get_ref()
+                .1
+                .peer_certificates()
+                .and_then(|chain| chain.first())
+                .and_then(|leaf| node_of_certificate(leaf.as_ref()));
+            let pending: Pending = Arc::default();
+            let carried = Arc::clone(&pending);
+            let committing = Arc::clone(&serve);
+            let service = service_fn(move |request| {
+                let serve = Arc::clone(&serve);
+                let peer = peer.clone();
+                let pending = Arc::clone(&pending);
+                async move {
+                    Ok::<_, std::convert::Infallible>(handle(serve, peer, pending, request).await)
+                }
             });
+            let outcome = hyper::server::conn::http1::Builder::new()
+                .timer(hyper_util::rt::TokioTimer::new())
+                .header_read_timeout(limits.header)
+                // One request per connection: nothing sits idle between them.
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(IdleTimeout::new(tls, limits.idle)), service)
+                .await;
+            // Delivered means the connection carried the whole body out and
+            // closed cleanly. One that broke first leaves its range unspent,
+            // so the peer can reconnect and ask for the rest.
+            if outcome.is_ok() {
+                let done = std::mem::take(&mut *carried.lock().unwrap_or_else(|e| e.into_inner()));
+                for (claims, path, size, start, end) in done {
+                    committing.sent(&claims, &path, size, start, end);
+                }
+            }
+        });
     }
 }
 
 type Body = BoxBody<Bytes, std::io::Error>;
 
+/// Ranges a connection's responses read to their end, committed as delivered
+/// only if the connection then finished cleanly.
+type Pending = Arc<Mutex<Vec<(Claims, String, u64, u64, u64)>>>;
+
 fn text(status: u16, reason: &str) -> hyper::Response<Body> {
-    hyper::Response::builder()
-        .status(status)
-        .header("X-Refusal", reason.replace(['\r', '\n'], " "))
-        .body(
-            Full::new(Bytes::from(reason.to_string()))
-                .map_err(|never| match never {})
-                .boxed(),
-        )
-        .expect("a static response")
+    // A header value is visible ASCII only; the body carries the full text.
+    let header: String = reason
+        .chars()
+        .map(|c| if (' '..='~').contains(&c) { c } else { ' ' })
+        .collect();
+    let mut response = hyper::Response::new(
+        Full::new(Bytes::from(reason.to_string()))
+            .map_err(|never| match never {})
+            .boxed(),
+    );
+    *response.status_mut() =
+        hyper::StatusCode::from_u16(status).unwrap_or(hyper::StatusCode::INTERNAL_SERVER_ERROR);
+    if let Ok(value) = hyper::header::HeaderValue::from_str(&header) {
+        response.headers_mut().insert("X-Refusal", value);
+    }
+    response
 }
 
 fn status_of(refusal: &Refusal) -> u16 {
@@ -693,6 +967,7 @@ fn status_of(refusal: &Refusal) -> u16 {
 async fn handle(
     serve: Arc<Serve>,
     peer: Option<String>,
+    pending: Pending,
     request: hyper::Request<Incoming>,
 ) -> hyper::Response<Body> {
     if request.method() != hyper::Method::GET {
@@ -744,23 +1019,59 @@ async fn handle(
         return text(500, "could not seek in the file");
     }
 
+    if size == 0 {
+        // Nothing to stream: an empty file is delivered once it is served.
+        // (an empty body has no bytes to flush, so it is done at once)
+        serve.sent(&claims, &path, 0, 0, 0);
+        return hyper::Response::builder()
+            .status(200)
+            .header("Content-Length", "0")
+            .body(
+                Full::new(Bytes::new())
+                    .map_err(|never| match never {})
+                    .boxed(),
+            )
+            .unwrap_or_else(|_| text(500, "could not build the response"));
+    }
+
+    /// Owns one response's reading. Dropped when the body is: if every byte was
+    /// handed to the connection by then, the range counts as delivered; if the
+    /// connection died first it does not, and the file can be asked for again.
     struct Cursor {
         file: tokio::fs::File,
+        start: u64,
         at: u64,
         end: u64,
-        serve: Arc<Serve>,
         claims: Claims,
         path: String,
         size: u64,
+        pending: Pending,
+    }
+    impl Drop for Cursor {
+        fn drop(&mut self) {
+            if self.at >= self.end {
+                self.pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((
+                        self.claims.clone(),
+                        self.path.clone(),
+                        self.size,
+                        self.start,
+                        self.end,
+                    ));
+            }
+        }
     }
     let cursor = Cursor {
         file,
+        start,
         at: start,
         end,
-        serve: Arc::clone(&serve),
         claims,
         path,
         size,
+        pending,
     };
     let stream = futures_util::stream::unfold(cursor, |mut c| async move {
         if c.at >= c.end {
@@ -779,11 +1090,8 @@ async fn handle(
             }
             Ok(n) => {
                 buffer.truncate(n);
-                // Accounted as it is handed to the connection, not when the
-                // body is polled once more: hyper stops at Content-Length.
-                let from = c.at;
+                // Counted as delivered by the guard, when the body is dropped.
                 c.at += n as u64;
-                c.serve.sent(&c.claims, &c.path, c.size, from, c.at);
                 Some((Ok(Frame::data(Bytes::from(buffer))), c))
             }
             Err(error) => {
@@ -805,7 +1113,7 @@ async fn handle(
     }
     response
         .body(StreamBody::new(stream).boxed())
-        .expect("a well-formed response")
+        .unwrap_or_else(|_| text(500, "could not build the response"))
 }
 
 /// `bytes=a-b`, `bytes=a-` or `bytes=-n`, as a half-open `[start, end)`.
@@ -831,13 +1139,21 @@ fn parse_range(raw: &str, size: u64) -> Option<(u64, u64)> {
 }
 
 fn percent_decode(raw: &str) -> String {
+    fn hex(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(byte) = u8::from_str_radix(&raw[i + 1..i + 3], 16) {
-                out.push(byte);
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push(hi << 4 | lo);
                 i += 3;
                 continue;
             }
@@ -942,7 +1258,7 @@ mod tests {
     /// with the same inputs): the two sides agree on the canonical string.
     #[test]
     fn a_ticket_minted_by_the_control_plane_opens_here() {
-        const GOLDEN: &str = "v1.eyJkZXN0IjoiZGVzdC1ub2RlIiwic3JjIjoic3JjLW5vZGUiLCJyZXBvX3BhdGgiOiJ-Ly5jYWNoZS9odWdnaW5nZmFjZS9odWIvbW9kZWxzLS1vLS1uIiwicmV2aXNpb24iOiJyZXYwIiwiZmlsZXMiOlsic3ViL3cuYmluIiwiYS5qc29uIl0sImZpbGVzX3NoYTI1NiI6Ijc1MzFhYTNhYjNiMzc4NGUwYTVmZjkwNDcxNTNmZmY4NzJiNjg4ODQ1ZGU3ZDg3NDcwNDBjYTc2NWZkZDRiYTUiLCJleHBpcmVzIjoyMDAwMDAwNjAwLCJub25jZSI6Im5vbmNlLWdvbGRlbiJ9.5caf4aef5ed78eb7b667113efb8a410a83ca8b0463c29d8773b16e6862972175";
+        const GOLDEN: &str = "v1.eyJkZXN0IjoiZGVzdC1ub2RlIiwic3JjIjoic3JjLW5vZGUiLCJyZXBvX3BhdGgiOiJ-Ly5jYWNoZS9odWdnaW5nZmFjZS9odWIvbW9kZWxzLS1vLS1uIiwicmV2aXNpb24iOiJyZXYwIiwiZmlsZXMiOlsic3ViL3cuYmluIiwiYS5qc29uIl0sImZpbGVzX3NoYTI1NiI6Ijc1MzFhYTNhYjNiMzc4NGUwYTVmZjkwNDcxNTNmZmY4NzJiNjg4ODQ1ZGU3ZDg3NDcwNDBjYTc2NWZkZDRiYTUiLCJleHBpcmVzIjoyMDAwMDAwNjAwLCJub25jZSI6Im5vbmNlLWdvbGRlbiJ9.e10467947df1f04d573fa504489e303d71c3243fd6c614f5dd7c03bbdf6d9bea";
         let claims = ticket::open(b"0123456789abcdef0123456789abcdef", GOLDEN).unwrap();
         assert_eq!(claims.dest, "dest-node");
         assert_eq!(claims.src, "src-node");
@@ -961,6 +1277,9 @@ mod tests {
             repo: dir.to_path_buf(),
             revision: "rev".into(),
             now: || 1_000,
+            expires: i64::MAX,
+            inflight: AtomicUsize::new(0),
+            idle: Notify::new(),
             state: Mutex::new(State::default()),
             closed: AtomicBool::new(false),
             finished: Notify::new(),
@@ -1052,13 +1371,17 @@ mod tests {
         std::fs::create_dir_all(&snapshot).unwrap();
         std::fs::create_dir_all(hub.join("blobs/ab")).unwrap();
         std::fs::write(hub.join("blobs/ab/shared"), b"xet").unwrap();
+        std::fs::write(hub.join("blobs/flat"), b"flat").unwrap();
         std::fs::create_dir_all(repo.join("blobs")).unwrap();
         std::fs::write(repo.join("blobs/own"), b"own").unwrap();
         let outside = dir.path().join("secret");
         std::fs::write(&outside, b"nope").unwrap();
 
         symlink("../../blobs/own", snapshot.join("own.bin")).unwrap();
-        symlink("../../../blobs/ab/shared", snapshot.join("shared.bin")).unwrap();
+        symlink("../../../blobs/flat", snapshot.join("shared.bin")).unwrap();
+        // Not a blob the entry names: a nested path, and a link to a link.
+        symlink("../../../blobs/ab/shared", snapshot.join("nested.bin")).unwrap();
+        symlink("own.bin", snapshot.join("chain.bin")).unwrap();
         symlink(&outside, snapshot.join("escape.bin")).unwrap();
         symlink("/etc/passwd", snapshot.join("passwd")).unwrap();
         std::fs::create_dir_all(snapshot.join("sub")).unwrap();
@@ -1067,10 +1390,59 @@ mod tests {
         let serve = serve_for(&repo);
         assert!(serve.resolve("own.bin").is_ok());
         assert!(serve.resolve("shared.bin").is_ok());
+        assert_eq!(serve.resolve("nested.bin").unwrap_err().0, 403);
+        assert_eq!(serve.resolve("chain.bin").unwrap_err().0, 403);
         assert_eq!(serve.resolve("escape.bin").unwrap_err().0, 403);
         assert_eq!(serve.resolve("passwd").unwrap_err().0, 403);
         assert_eq!(serve.resolve("sub/up.bin").unwrap_err().0, 403);
         assert_eq!(serve.resolve("../x").unwrap_err().0, 403);
         assert_eq!(serve.resolve("missing").unwrap_err().0, 404);
+    }
+
+    #[test]
+    fn percent_decoding_checks_its_hex_digits_on_bytes() {
+        assert_eq!(percent_decode("a%2Fb"), "a/b");
+        // Not hex, a multi-byte character where the digits would be, a short tail.
+        assert_eq!(percent_decode("%zz"), "%zz");
+        assert_eq!(percent_decode("%é"), "%é");
+        assert_eq!(percent_decode("%4"), "%4");
+        assert_eq!(percent_decode("é%41"), "éA");
+    }
+
+    #[test]
+    fn a_bind_address_is_canonical_and_never_broadcast_or_multicast() {
+        let ok = bind_addresses(&["::ffff:10.0.0.1".into()]).unwrap();
+        assert_eq!(ok, vec!["10.0.0.1".parse::<IpAddr>().unwrap()]);
+        assert!(bind_addresses(&["255.255.255.255".into()]).is_err());
+        assert!(bind_addresses(&["224.0.0.1".into()]).is_err());
+        assert!(bind_addresses(&["ff02::1".into()]).is_err());
+        assert!(bind_addresses(&["::ffff:0.0.0.0".into()]).is_err());
+    }
+
+    #[test]
+    fn a_revision_is_one_plain_name() {
+        assert!(revision_ok(&"a".repeat(40)));
+        for bad in ["", ".", "..", "a/b", "a\\b", "a b", "../x"] {
+            assert!(!revision_ok(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_ticket_cannot_outlive_its_serve() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut serve = serve_for(dir.path());
+        serve.expires = 900;
+        let t = ticket::encode(KEY, &claims());
+        assert_eq!(
+            serve.authorize(&t, Some("dest"), "a.json").unwrap_err(),
+            Refusal::Expired
+        );
+    }
+
+    #[test]
+    fn a_refusal_header_is_visible_ascii() {
+        let response = text(403, "bad\r\nthing \u{e9}\u{0}");
+        let value = response.headers().get("x-refusal").unwrap();
+        assert!(value.as_bytes().iter().all(|b| (b' '..=b'~').contains(b)));
     }
 }

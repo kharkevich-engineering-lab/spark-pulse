@@ -16,7 +16,7 @@ import pytest
 from spark_pulse.tools import snapshot_ticket as st
 
 KEY = b"0123456789abcdef0123456789abcdef"
-GOLDEN = "v1.eyJkZXN0IjoiZGVzdC1ub2RlIiwic3JjIjoic3JjLW5vZGUiLCJyZXBvX3BhdGgiOiJ-Ly5jYWNoZS9odWdnaW5nZmFjZS9odWIvbW9kZWxzLS1vLS1uIiwicmV2aXNpb24iOiJyZXYwIiwiZmlsZXMiOlsic3ViL3cuYmluIiwiYS5qc29uIl0sImZpbGVzX3NoYTI1NiI6Ijc1MzFhYTNhYjNiMzc4NGUwYTVmZjkwNDcxNTNmZmY4NzJiNjg4ODQ1ZGU3ZDg3NDcwNDBjYTc2NWZkZDRiYTUiLCJleHBpcmVzIjoyMDAwMDAwNjAwLCJub25jZSI6Im5vbmNlLWdvbGRlbiJ9.5caf4aef5ed78eb7b667113efb8a410a83ca8b0463c29d8773b16e6862972175"
+GOLDEN = "v1.eyJkZXN0IjoiZGVzdC1ub2RlIiwic3JjIjoic3JjLW5vZGUiLCJyZXBvX3BhdGgiOiJ-Ly5jYWNoZS9odWdnaW5nZmFjZS9odWIvbW9kZWxzLS1vLS1uIiwicmV2aXNpb24iOiJyZXYwIiwiZmlsZXMiOlsic3ViL3cuYmluIiwiYS5qc29uIl0sImZpbGVzX3NoYTI1NiI6Ijc1MzFhYTNhYjNiMzc4NGUwYTVmZjkwNDcxNTNmZmY4NzJiNjg4ODQ1ZGU3ZDg3NDcwNDBjYTc2NWZkZDRiYTUiLCJleHBpcmVzIjoyMDAwMDAwNjAwLCJub25jZSI6Im5vbmNlLWdvbGRlbiJ9.e10467947df1f04d573fa504489e303d71c3243fd6c614f5dd7c03bbdf6d9bea"
 
 
 def _mint(**over):
@@ -51,7 +51,7 @@ def test_an_edited_file_list_is_refused():
     claims = json.loads(base64.urlsafe_b64decode(body + "=="))
     claims["files"].append("extra.bin")
     forged = base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=")
-    with pytest.raises(ValueError, match="file list"):
+    with pytest.raises(ValueError, match="signature"):
         st.open_ticket(KEY, f"{head}.{forged.decode()}.{tag}")
 
 
@@ -84,17 +84,23 @@ def test_each_ticket_has_its_own_nonce():
     assert a != b
 
 
-def test_a_source_binds_its_fabric_addresses_first_and_never_everything():
+def test_a_shared_fabric_is_the_only_address_bound():
     source = SimpleNamespace(
-        address="192.168.1.20", fabric_addresses=("192.168.177.12", "10.0.0.2")
+        address="192.168.1.20", fabric_addresses=("10.9.9.1", "192.168.177.12")
     )
-    assert st.serve_addresses(source) == [
-        "192.168.177.12",
-        "10.0.0.2",
-        "192.168.1.20",
-    ]
-    routed = SimpleNamespace(address="10.0.0.2")
-    assert st.serve_addresses(source, route=routed)[0] == "10.0.0.2"
-    assert "0.0.0.0" not in st.serve_addresses(source)
+    dest = SimpleNamespace(address="192.168.1.21", fabric_addresses=("192.168.177.11",))
+    chosen = st.serve_addresses(source, dest)
+    assert chosen["addresses"] == ["192.168.177.12"]
+    assert chosen["via_fabric"] is True
+
+
+def test_no_shared_fabric_falls_back_to_the_registered_address_and_says_so():
+    source = SimpleNamespace(address="192.168.1.20", fabric_addresses=("10.0.0.2",))
+    dest = SimpleNamespace(address="192.168.1.21", fabric_addresses=("172.16.0.9",))
+    chosen = st.serve_addresses(source, dest)
+    assert chosen["addresses"] == ["192.168.1.20"]
+    assert chosen["via_fabric"] is False
+    assert "registered address" in chosen["reason"]
     bare = SimpleNamespace(address="192.168.1.20", fabric_addresses=())
-    assert st.serve_addresses(bare) == ["192.168.1.20"]
+    assert st.serve_addresses(bare, dest)["addresses"] == ["192.168.1.20"]
+    assert "0.0.0.0" not in chosen["addresses"]

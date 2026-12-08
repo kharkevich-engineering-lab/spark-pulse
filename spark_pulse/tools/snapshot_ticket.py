@@ -7,9 +7,9 @@ and which files*, so a compromised peer cannot read another node's whole cache.
 
 * A fresh random key per serve is handed to the source agent as its
   ``ticket_verifier`` — no agent holds a long-lived secret.
-* The ticket is ``HMAC-SHA256(key, dest ‖ src ‖ repo_path ‖ revision ‖
-  sha256(file list) ‖ expires ‖ nonce)`` (newline-separated), carried with its
-  claims as ``v1.<base64url JSON>.<hex MAC>``. It names both nodes, lasts at
+* The ticket is ``v1.<base64url JSON claims>.<hex HMAC-SHA256(key, those JSON
+  bytes)>``: the MAC covers the bytes as carried, so the agent verifies before
+  it parses. It names both nodes, lasts at
   most fifteen minutes, and is spent once its file set has been read.
 * The agent (``agent/src/executor/serve.rs``) is the verifier and agrees with
   this module byte for byte; ``tests/test_snapshot_ticket.py`` and the agent's
@@ -28,6 +28,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import secrets
 import time
 from typing import Any, Sequence
@@ -41,6 +42,8 @@ DEFAULT_TTL_SECONDS = 600
 
 VERSION = "v1"
 
+logger = logging.getLogger(__name__)
+
 
 def new_key() -> bytes:
     """A fresh per-serve key: 32 random bytes."""
@@ -50,20 +53,6 @@ def new_key() -> bytes:
 def files_hash(files: Sequence[str]) -> str:
     """Hex SHA-256 of the sorted file list, newline-joined."""
     return hashlib.sha256("\n".join(sorted(files)).encode()).hexdigest()
-
-
-def _canonical(claims: dict[str, Any]) -> str:
-    return "\n".join(
-        [
-            claims["dest"],
-            claims["src"],
-            claims["repo_path"],
-            claims["revision"],
-            claims["files_sha256"],
-            str(claims["expires"]),
-            claims["nonce"],
-        ]
-    )
 
 
 def mint(
@@ -109,10 +98,11 @@ def mint(
         "expires": int((now if now is not None else time.time()) + int(ttl_seconds)),
         "nonce": nonce or secrets.token_hex(16),
     }
-    tag = hmac.new(key, _canonical(claims).encode(), hashlib.sha256).hexdigest()
-    body = base64.urlsafe_b64encode(
-        json.dumps(claims, separators=(",", ":")).encode()
-    ).rstrip(b"=")
+    # The MAC covers the claims' JSON bytes exactly as carried, so the agent
+    # authenticates a ticket before it parses one.
+    raw = json.dumps(claims, separators=(",", ":")).encode()
+    tag = hmac.new(key, raw, hashlib.sha256).hexdigest()
+    body = base64.urlsafe_b64encode(raw).rstrip(b"=")
     return f"{VERSION}.{body.decode()}.{tag}"
 
 
@@ -128,12 +118,16 @@ def open_ticket(key: bytes, ticket: str) -> dict[str, Any]:
         raise ValueError("malformed ticket: expected v1.<claims>.<mac>")
     padded = parts[1] + "=" * (-len(parts[1]) % 4)
     try:
-        claims = json.loads(base64.urlsafe_b64decode(padded))
+        raw = base64.urlsafe_b64decode(padded)
     except ValueError as exc:
         raise ValueError(f"malformed ticket: {exc}") from exc
-    expected = hmac.new(key, _canonical(claims).encode(), hashlib.sha256).hexdigest()
+    expected = hmac.new(key, raw, hashlib.sha256).hexdigest()
     if not hmac.compare_digest(expected, parts[2]):
         raise ValueError("ticket signature does not match")
+    try:
+        claims = json.loads(raw)
+    except ValueError as exc:
+        raise ValueError(f"malformed ticket: {exc}") from exc
     if claims["files_sha256"] != files_hash(claims["files"]):
         raise ValueError("ticket file list does not match its hash")
     return claims
@@ -142,29 +136,47 @@ def open_ticket(key: bytes, ticket: str) -> dict[str, Any]:
 # ── Which addresses the source binds, and the serve itself ───────────────────
 
 
-def serve_addresses(source: Any, *, route: Any | None = None) -> list[str]:
-    """The addresses a source node binds its listener on, fabric first.
+def _same_24(a: str, b: str) -> bool:
+    import ipaddress
 
-    A node's fabric addresses are the cable between it and its peers, and bulk
-    bytes take the fabric (``node_service.transfer_route``); the registered
-    address, usually Wi-Fi or the management LAN, comes last so a peer that
-    shares no fabric subnet with it (a mesh node's other peers, or a dedicated
-    control node) still has something to dial. Never ``0.0.0.0``: the agent
-    refuses it.
+    try:
+        left = ipaddress.ip_network(f"{a}/24", strict=False)
+        return ipaddress.ip_address(b) in left
+    except ValueError:
+        return False
+
+
+def serve_addresses(source: Any, dest: Any) -> dict[str, Any]:
+    """The one address a source binds, and why.
+
+    The cable between two machines is a ``/24`` their fabric addresses share,
+    and bulk bytes take it (``llama_cpp.rpc_endpoint``'s rule). When the source
+    and the destination share one, **only** that fabric address is bound: the
+    listener is never also open on the management network. With no shared
+    fabric the registered address is the explicit fallback, and the answer says
+    so (``via_fabric: False`` and a ``reason``) so it is logged and surfaced on
+    the plan rather than inferred from a slow transfer. Never ``0.0.0.0``: the
+    agent refuses it.
     """
     registered = (getattr(source, "address", "") or "").strip()
-    fabric = [a for a in getattr(source, "fabric_addresses", ()) if a]
-    ordered: list[str] = []
-    if route is not None and getattr(route, "address", ""):
-        ordered.append(str(route.address))
-    ordered.extend(fabric)
-    if registered:
-        ordered.append(registered)
-    out: list[str] = []
-    for address in ordered:
-        if address and address not in out:
-            out.append(address)
-    return out
+    theirs = [a for a in getattr(dest, "fabric_addresses", ()) if a]
+    for mine in (a for a in getattr(source, "fabric_addresses", ()) if a):
+        if any(_same_24(mine, other) for other in theirs):
+            return {
+                "addresses": [mine],
+                "via_fabric": True,
+                "reason": f"{mine} shares a fabric subnet with the destination",
+            }
+    if not registered:
+        raise ValueError("the source node has no address to serve on")
+    return {
+        "addresses": [registered],
+        "via_fabric": False,
+        "reason": (
+            "no fabric subnet is shared with the destination, so the registered "
+            f"address {registered} is used"
+        ),
+    }
 
 
 def agent_id_of(record: Any) -> str:
@@ -191,7 +203,6 @@ def serve_to_peer(
     files: Sequence[str],
     ttl_seconds: int = DEFAULT_TTL_SECONDS,
     services: Any | None = None,
-    route: Any | None = None,
 ) -> dict[str, Any]:
     """Open a listener on ``source`` for ``dest`` and return what to dial.
 
@@ -217,8 +228,11 @@ def serve_to_peer(
     from spark_pulse.tools.download_target import node_ref
 
     service = resolve(node_ref(source))
+    chosen = serve_addresses(source, dest)
+    if not chosen["via_fabric"]:
+        logger.warning("snapshot serve on %s: %s", source.id, chosen["reason"])
     served = service.serve_snapshot(
-        repo_path, revision, serve_addresses(source, route=route), key, ttl_seconds
+        repo_path, revision, chosen["addresses"], key, ttl_seconds
     )
     return {
         "serve_id": served.serve_id,
@@ -226,6 +240,8 @@ def serve_to_peer(
         "addresses": list(served.addresses),
         "expires_unix": int(served.expires_unix),
         "ticket": ticket,
+        "via_fabric": chosen["via_fabric"],
+        "address_reason": chosen["reason"],
         "source": source.id,
         "dest": dest.id,
     }

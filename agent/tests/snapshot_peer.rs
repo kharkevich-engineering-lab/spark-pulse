@@ -24,7 +24,7 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use spark_pulse_agent::executor::serve::{
     node_of_certificate,
     ticket::{self, Claims},
-    Identity, Serves,
+    Identity, Limits, Serves,
 };
 use spark_pulse_agent::proto::ServeSnapshot;
 
@@ -449,7 +449,7 @@ async fn an_expired_a_tampered_and_a_foreign_ticket_are_each_named() {
         .unwrap();
     assert_eq!(
         (status, reason.as_str()),
-        (401, "ticket file list does not match its hash")
+        (401, "ticket signature does not match")
     );
 
     let (status, reason, _) = get(port, &f.pki, &dest, "garbage", "a.json", None)
@@ -566,4 +566,227 @@ async fn nothing_listens_on_every_interface_and_a_snapshot_must_exist() {
     long.ttl_seconds = 901;
     assert!(serves.start(&long, identity(&pki, "src")).await.is_err());
     assert_eq!(serves.count(), 0, "a refused serve leaves nothing open");
+}
+
+/// A reader that stops after `take` bytes of a body, as a dropped connection does.
+async fn get_partial(
+    port: u32,
+    ca: &Pki,
+    client: &(String, String),
+    ticket: &str,
+    path: &str,
+    take: usize,
+) {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let chain: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut client.0.as_bytes())
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let key = rustls_pemfile::private_key(&mut client.1.as_bytes())
+        .unwrap()
+        .unwrap();
+    let config = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(PeerVerifier {
+            ca: ca.der.clone(),
+            expected: "src".into(),
+            provider,
+        }))
+        .with_client_auth_cert(chain, key)
+        .unwrap();
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port as u16))
+        .await
+        .unwrap();
+    let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await
+        .unwrap();
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let request = hyper::Request::builder()
+        .uri(format!("/v1/read/{path}"))
+        .header("host", "peer")
+        .header("x-snapshot-ticket", ticket)
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let response = sender.send_request(request).await.unwrap();
+    let mut body = response.into_body();
+    let mut got = 0;
+    while got < take {
+        match body.frame().await {
+            Some(Ok(frame)) => got += frame.data_ref().map_or(0, |d| d.len()),
+            _ => break,
+        }
+    }
+    // Dropping `body` and `sender` here closes the connection mid-response.
+}
+
+#[tokio::test]
+async fn a_file_cut_off_mid_body_can_be_read_again_from_where_it_stopped() {
+    let (mut f, ticket) = fixture(&["sub/w.bin"], 60).await;
+    // Larger than any socket buffer, so the cut is felt by the sender.
+    let big: Vec<u8> = (0..96_000_000_u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(f._dir.path().join("hub/models--o--n/blobs/wwww"), &big).unwrap();
+    f.w = big;
+    let dest = f.pki.node("dest");
+    let port = f.served.port;
+    get_partial(port, &f.pki, &dest, &ticket, "sub/w.bin", 100_000).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Not spent: the peer reconnects and asks for the rest.
+    let at = 100_000;
+    let (status, reason, tail) = get(
+        port,
+        &f.pki,
+        &dest,
+        &ticket,
+        "sub/w.bin",
+        Some(&format!("bytes={at}-")),
+    )
+    .await
+    .unwrap();
+    assert_eq!((status, reason.as_str()), (206, ""), "{reason}");
+    assert_eq!(tail, f.w[at..]);
+    f.serves.stop(&f.served.serve_id).await;
+}
+
+#[tokio::test]
+async fn an_empty_file_is_done_once_it_is_served() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, _, _) = snapshot(dir.path());
+    std::fs::write(repo.join("blobs/empty"), b"").unwrap();
+    symlink(
+        "../../blobs/empty",
+        repo.join("snapshots").join(REV).join("empty.txt"),
+    )
+    .unwrap();
+    let pki = Pki::new("cluster-ca");
+    let serves = Serves::default();
+    let repo_path = repo.to_string_lossy().to_string();
+    let served = serves
+        .start_with(
+            &ServeSnapshot {
+                repo_path: repo_path.clone(),
+                revision: REV.into(),
+                bind_addresses: vec!["127.0.0.1".into()],
+                ticket_verifier: KEY.to_vec(),
+                ttl_seconds: 60,
+            },
+            identity(&pki, "src"),
+            now,
+            Duration::from_millis(200),
+        )
+        .await
+        .unwrap();
+    let mut c = claims("dest", &["empty.txt"]);
+    c.repo_path = repo_path;
+    let ticket = ticket::encode(KEY, &c);
+    let dest = pki.node("dest");
+    let (status, _, body) = get(served.port, &pki, &dest, &ticket, "empty.txt", None)
+        .await
+        .unwrap();
+    assert_eq!((status, body.len()), (200, 0));
+    assert!(closed(served.port).await, "the only file was delivered");
+}
+
+#[tokio::test]
+async fn many_idle_connections_are_capped_and_then_time_out() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, _, _) = snapshot(dir.path());
+    let pki = Pki::new("cluster-ca");
+    let serves = Serves::with_limits(Limits {
+        max_connections: 4,
+        handshake: Duration::from_millis(600),
+        header: Duration::from_millis(600),
+        idle: Duration::from_millis(600),
+    });
+    let served = serves
+        .start_with(
+            &ServeSnapshot {
+                repo_path: repo.to_string_lossy().to_string(),
+                revision: REV.into(),
+                bind_addresses: vec!["127.0.0.1".into()],
+                ticket_verifier: KEY.to_vec(),
+                ttl_seconds: 60,
+            },
+            identity(&pki, "src"),
+            now,
+            Duration::from_millis(200),
+        )
+        .await
+        .unwrap();
+    // Sixty connects that never say anything.
+    let mut idle = Vec::new();
+    for _ in 0..60 {
+        idle.push(
+            tokio::net::TcpStream::connect(("127.0.0.1", served.port as u16))
+                .await
+                .unwrap(),
+        );
+    }
+    // Everything past the cap was dropped at accept: the peer sees EOF at once.
+    let mut dropped = 0;
+    for stream in idle.iter_mut() {
+        let mut byte = [0_u8; 1];
+        if let Ok(Ok(0)) = tokio::time::timeout(
+            Duration::from_millis(100),
+            tokio::io::AsyncReadExt::read(stream, &mut byte),
+        )
+        .await
+        {
+            dropped += 1;
+        }
+    }
+    assert!(
+        dropped >= 50,
+        "{dropped} connections were dropped at accept"
+    );
+    // The held ones are cut off by the handshake timeout, freeing the slots.
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let mut gone = 0;
+    for stream in idle.iter_mut() {
+        let mut byte = [0_u8; 1];
+        if let Ok(Ok(0)) = tokio::time::timeout(
+            Duration::from_millis(200),
+            tokio::io::AsyncReadExt::read(stream, &mut byte),
+        )
+        .await
+        {
+            gone += 1;
+        }
+    }
+    assert_eq!(gone, 60);
+    serves.stop(&served.serve_id).await;
+}
+
+#[tokio::test]
+async fn a_repository_outside_a_models_directory_is_refused() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, _, _) = snapshot(dir.path());
+    let pki = Pki::new("cluster-ca");
+    let serves = Serves::default();
+    let renamed = repo.parent().unwrap().join("anything");
+    std::fs::rename(&repo, &renamed).unwrap();
+    let request = |path: &Path, revision: &str| ServeSnapshot {
+        repo_path: path.to_string_lossy().to_string(),
+        revision: revision.into(),
+        bind_addresses: vec!["127.0.0.1".into()],
+        ticket_verifier: KEY.to_vec(),
+        ttl_seconds: 60,
+    };
+    assert!(serves
+        .start(&request(&renamed, REV), identity(&pki, "src"))
+        .await
+        .is_err());
+    for bad in ["..", ".", "a/b", ""] {
+        assert!(serves
+            .start(&request(&repo, bad), identity(&pki, "src"))
+            .await
+            .is_err());
+    }
 }
