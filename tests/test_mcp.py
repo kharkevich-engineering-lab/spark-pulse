@@ -960,3 +960,38 @@ class TestCallsThatTimeOutInside:
         assert result["isError"] is True
         assert "timed out inside the app" in result["content"][0]["text"]
         assert "still running" not in result["content"][0]["text"]
+
+
+class TestThroughAStandby:
+    """``/mcp`` on a standby is the leader's ``/mcp`` (#285)."""
+
+    @pytest.fixture
+    def pair(self, tmp_path, monkeypatch):
+        from spark_pulse import cluster
+        from standby_fixtures import standby_of
+
+        # Only the key, not HA mode: these apps are real but run without a lease.
+        monkeypatch.setattr(cluster, "cluster_key", lambda: b"k" * 32)
+        leader_app = create_app()
+        standby_app, _http = standby_of(leader_app)
+        with TestClient(leader_app) as leader, TestClient(standby_app) as standby:
+            yield leader, standby
+
+    def test_the_catalogue_is_the_same(self, pair):
+        leader, standby = pair
+
+        def names(c):
+            return [
+                t["name"] for t in modern(c, "tools/list").json()["result"]["tools"]
+            ]
+
+        assert names(standby) == names(leader) == [t.name for t in TOOLS]
+
+    def test_a_tool_call_answers_alike(self, pair):
+        leader, standby = pair
+        assert call(standby, "list_nodes") == call(leader, "list_nodes")
+
+    def test_the_protocol_checks_still_run_on_the_leader(self, pair):
+        _leader, standby = pair
+        response = modern(standby, "tools/list", headers={"Mcp-Method": "tools/call"})
+        assert response.json()["error"]["code"] == -32020

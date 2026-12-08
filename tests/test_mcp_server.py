@@ -19,7 +19,7 @@ import json
 import httpx
 import pytest
 
-from spark_pulse import mcp_server, oauth, sessions
+from spark_pulse import mcp_server, sessions
 from spark_pulse.app import create_app
 from spark_pulse.mcp_server import OAuth, Bridge, TokenStore, endpoint_for, serve
 
@@ -460,7 +460,6 @@ TOOLS_CALL = {
 async def guarded(monkeypatch):
     """The app with sign-in on, an ASGI client for the bridge and one for the
     operator's browser (signed in)."""
-    oauth._pending.clear()
     app = create_app()
     monkeypatch.setenv("SPARK_PULSE_AUTH_ENABLED", "true")
     transport = httpx.ASGITransport(app=app)

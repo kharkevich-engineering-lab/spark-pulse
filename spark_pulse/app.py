@@ -14,6 +14,11 @@ from spark_pulse.agent import runtime as agent_runtime
 from spark_pulse.agent.control_state import TermCorrupt
 from spark_pulse.config import config, assert_safe_startup
 from spark_pulse.engines import get_registry
+from spark_pulse.leader_proxy import (
+    LeaderProxy,
+    ProxySignature,
+    close_shared_client,
+)
 from spark_pulse.routers import (
     recipes,
     deployments,
@@ -38,7 +43,7 @@ from spark_pulse.routers import (
 )
 from spark_pulse.auth import AuthMiddleware, CsrfMiddleware, router as auth_router
 from spark_pulse.sse import router as sse_router
-from spark_pulse import oauth, tools
+from spark_pulse import mcp_tasks, oauth, tools
 from spark_pulse.tools import leadership
 from spark_pulse.tools import is_simulation
 from sqlalchemy.exc import OperationalError
@@ -310,6 +315,16 @@ def _build_leadership(app: FastAPI) -> leadership.Leadership:
         if lease.ha and current is not None:
             current.server.ledger.reload()
 
+    def fail_stale_tasks() -> None:
+        # MCP tasks a lower term left running will never finish: say so, so a
+        # client polling one gets a terminal state (#286).
+        try:
+            ended = mcp_tasks.fail_stale(lease.term)
+            if ended:
+                print(f"Ended {ended} MCP task(s) a previous control plane left")
+        except Exception as e:
+            print(f"Warning: could not settle MCP tasks: {e}")
+
     def announce() -> None:
         # HA, control-only: the leader announces itself, a standby never does.
         if lease.ha and not config.control_agent_enabled:
@@ -322,7 +337,7 @@ def _build_leadership(app: FastAPI) -> leadership.Leadership:
         url=config.advertise_url,
         prepare=prepare,
         before_ready=reload_ledger,
-        settle=[announce, recover, reconcile_scheduled],
+        settle=[announce, fail_stale_tasks, recover, reconcile_scheduled],
         on_term=on_term,
         on_lose=on_lose,
     )
@@ -590,6 +605,9 @@ async def lifespan(app: FastAPI):
 
     yield
 
+    # The standby proxy's connection pool belongs to this lifespan.
+    await close_shared_client()
+
     # Cleanup on shutdown: stop the loops and give the lease up first, so a
     # standby takes over now rather than after the TTL.
     try:
@@ -657,6 +675,11 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    # A standby hands the stateful surface to the leader (#285). Added before
+    # the auth and CSRF layers so it sits inside CSRF: a foreign Origin is
+    # refused by the standby itself, and the leader runs auth and CSRF again.
+    app.add_middleware(LeaderProxy)
+
     # Auth middleware (only active when auth is configured)
     app.add_middleware(AuthMiddleware)
 
@@ -664,6 +687,10 @@ def create_app() -> FastAPI:
     # because the CSRF case is precisely one where the browser *has* the
     # operator's credentials. Added after AuthMiddleware so it runs first.
     app.add_middleware(CsrfMiddleware)
+
+    # Outermost: a request claiming to come from a standby must prove it
+    # before anything else reads it.
+    app.add_middleware(ProxySignature)
 
     # API routes
     app.include_router(custom_files_router.router)

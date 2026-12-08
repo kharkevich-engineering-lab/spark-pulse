@@ -23,6 +23,16 @@ LOOPS = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _no_standby_proxy(monkeypatch):
+    """These tests are about a replica's *own* answers and refusals, which the
+    standby proxy (#285) normally shields a client from. They are the defence
+    for a request that reaches a standby anyway, so run them unproxied."""
+    from spark_pulse import leader_proxy
+
+    monkeypatch.setattr(leader_proxy, "is_proxied_path", lambda path: False)
+
+
 @pytest.fixture
 def counted(monkeypatch):
     """Count every start and stop of a leader-only loop and the recovery pass."""

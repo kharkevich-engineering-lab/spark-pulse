@@ -260,6 +260,7 @@ def _create_engine(url: str) -> Engine:
 _MODEL_MODULES = (
     "spark_pulse.sessions",
     "spark_pulse.oauth_store",
+    "spark_pulse.mcp_tasks",
     "spark_pulse.blobs",
     "spark_pulse.tools.deployment_records",
     "spark_pulse.tools.event_log",

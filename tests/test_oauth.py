@@ -44,7 +44,6 @@ def pkce() -> tuple[str, str]:
 def app_client(monkeypatch):
     """Auth on, flipped after the app is built (which skips the start-up OIDC
     completeness check), no static MCP token."""
-    oauth._pending.clear()
     with TestClient(create_app(), follow_redirects=False) as client:
         monkeypatch.setenv("SPARK_PULSE_AUTH_ENABLED", "true")
         yield client
@@ -992,3 +991,167 @@ class TestReturnPath:
         from spark_pulse.auth import safe_return_path
 
         assert safe_return_path(value) == expected
+
+
+# ── Pending authorisations live in the database (#286) ──────────────────────
+
+
+class TestPendingAuthorisations:
+    def pending_rows(self):
+        from sqlalchemy import select
+
+        from spark_pulse.db import session_scope
+
+        with session_scope() as db:
+            return list(db.execute(select(oauth_store.OAuthPending)).scalars())
+
+    def start(self, client):
+        registered = register(client)
+        _verifier, challenge = pkce()
+        page = client.get(
+            "/oauth/authorize",
+            params=authorize_params(registered["client_id"], challenge),
+        )
+        return page.text.split('name="request_id" value="')[1].split('"')[0]
+
+    def test_a_request_is_a_row_holding_only_digests(self, signed_in):
+        request_id = self.start(signed_in)
+        (row,) = self.pending_rows()
+        assert row.key_hash == oauth_store.digest(request_id)
+        assert row.session_hash == oauth_store.digest(signed_in.cookies["token"])
+        assert request_id not in str(row.payload)
+        assert signed_in.cookies["token"] not in str(row.payload)
+
+    def test_the_answer_may_come_from_another_process(self, signed_in):
+        """Nothing about the request is held in this process: a leader change
+        between the page and the answer loses nothing."""
+        request_id = self.start(signed_in)
+        # What a new process would have: the same database, no memory.
+        answer = signed_in.post(
+            "/oauth/authorize", data={"request_id": request_id, "decision": "allow"}
+        )
+        assert "code" in code_from(answer)
+        assert self.pending_rows() == []
+
+    def test_an_answer_is_good_once(self, signed_in):
+        request_id = self.start(signed_in)
+        data = {"request_id": request_id, "decision": "allow"}
+        assert signed_in.post("/oauth/authorize", data=data).status_code == 302
+        assert "expired" in signed_in.post("/oauth/authorize", data=data).text
+
+    def test_another_session_cannot_answer(self, signed_in):
+        request_id = self.start(signed_in)
+        other = sessions.create(
+            expires_at=time.time() + 3600, user={"sub": "someone-else"}
+        )
+        signed_in.cookies.set("token", other)
+        response = signed_in.post(
+            "/oauth/authorize", data={"request_id": request_id, "decision": "allow"}
+        )
+        assert "expired" in response.text
+
+    def test_an_old_request_is_refused_and_swept_on_write(self, signed_in, monkeypatch):
+        monkeypatch.setattr(oauth_store, "SWEEP_SECONDS", 0)
+        old = self.start(signed_in)
+        from sqlalchemy import update
+
+        from spark_pulse.db import session_scope
+
+        with session_scope() as db:
+            db.execute(update(oauth_store.OAuthPending).values(expires_at=1.0))
+        self.start(signed_in)  # a write: the old row goes
+        assert [r.key_hash for r in self.pending_rows()] != [oauth_store.digest(old)]
+        assert len(self.pending_rows()) == 1
+        response = signed_in.post(
+            "/oauth/authorize", data={"request_id": old, "decision": "allow"}
+        )
+        assert "expired" in response.text
+
+
+class TestSingleUse:
+    """Two replicas answering the same consent or callback: one wins."""
+
+    @staticmethod
+    def race(take, key, workers=8):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        gate = threading.Barrier(workers)
+
+        def attempt():
+            gate.wait()
+            return take(key)
+
+        with ThreadPoolExecutor(workers) as pool:
+            return [f.result() for f in [pool.submit(attempt) for _ in range(workers)]]
+
+    def test_only_one_taker_gets_a_consent_request(self):
+        for round_ in range(10):
+            key = f"req-{round_}"
+            oauth_store.put_pending(key, "session", {"n": round_}, 600)
+            got = [r for r in self.race(oauth_store.take_pending, key) if r is not None]
+            assert got == [(oauth_store.digest("session"), {"n": round_})]
+
+    def test_only_one_taker_gets_a_login(self):
+        for round_ in range(10):
+            state = f"state-{round_}"
+            oauth_store.put_login(state, "nonce", "/x", 600)
+            got = [r for r in self.race(oauth_store.take_login, state) if r is not None]
+            assert got == [("nonce", "/x")]
+
+    def test_the_fallback_without_returning_is_as_single_use(self, monkeypatch):
+        """SQLite before 3.35 has no ``DELETE ... RETURNING``."""
+        monkeypatch.setattr(oauth_store, "_supports_returning", lambda db: False)
+        for round_ in range(5):
+            key = f"fb-{round_}"
+            oauth_store.put_pending(key, "session", {"n": round_}, 600)
+            got = [r for r in self.race(oauth_store.take_pending, key) if r is not None]
+            assert got == [(oauth_store.digest("session"), {"n": round_})]
+        oauth_store.put_login("fb-state", "nonce", "/x", 600)
+        assert oauth_store.take_login("fb-state") == ("nonce", "/x")
+        assert oauth_store.take_login("fb-state") is None
+
+    def test_an_expired_row_is_refused_even_before_a_sweep(self):
+        oauth_store.put_login("old", "n", "", -1)
+        oauth_store.put_pending("old", "s", {}, -1)
+        assert oauth_store.take_login("old") is None
+        assert oauth_store.take_pending("old") is None
+
+    def test_a_full_table_refuses_the_new_row_and_keeps_every_live_one(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(oauth_store, "MAX_PENDING", 5)
+        oauth_store.put_login("legit", "nonce", "/x", 600)
+        oauth_store.put_pending("legit", "session", {"n": 1}, 600)
+        for i in range(4):
+            oauth_store.put_login(f"flood{i}", "n", "", 600)
+            oauth_store.put_pending(f"flood{i}", "s", {}, 600)
+        for i in range(10):
+            with pytest.raises(oauth_store.PendingFull):
+                oauth_store.put_login(f"more{i}", "n", "", 600)
+            with pytest.raises(oauth_store.PendingFull):
+                oauth_store.put_pending(f"more{i}", "s", {}, 600)
+        # The legitimate ones were never evicted.
+        assert oauth_store.take_login("legit") == ("nonce", "/x")
+        assert oauth_store.take_pending("legit")[1] == {"n": 1}
+        # A taken row frees a slot.
+        oauth_store.put_login("after", "n", "", 600)
+
+    def test_only_expired_rows_are_dropped_to_make_room(self, monkeypatch):
+        monkeypatch.setattr(oauth_store, "MAX_PENDING", 3)
+        monkeypatch.setattr(oauth_store, "SWEEP_SECONDS", 3600)
+        oauth_store.put_login("a", "n", "", -1)
+        oauth_store.put_login("b", "n", "", -1)
+        oauth_store.put_login("live", "n", "", 600)
+        oauth_store.put_login("new", "n", "", 600)  # full: sweeps the expired
+        assert oauth_store.take_login("live") is not None
+        assert oauth_store.take_login("new") is not None
+
+    def test_the_window_limiter_counts_per_key(self):
+        from spark_pulse.rate_limit import SlidingWindow
+
+        window = SlidingWindow(2, 10)
+        assert window.hit("a", 0) is None and window.hit("a", 1) is None
+        assert window.hit("a", 2) >= 1
+        assert window.hit("b", 2) is None
+        assert window.hit("a", 11) is None

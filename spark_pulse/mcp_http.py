@@ -411,7 +411,7 @@ async def call_tool(
                 )
             return result(followed, is_error=failed)
 
-        record = mcp_tasks.start(call.subject, work, message=f"{name} started")
+        record = await mcp_tasks.start(call.subject, work, message=f"{name} started")
         return {"resultType": "task", **record.wire()}
 
     task = await _start(call, tool, args)
@@ -561,14 +561,14 @@ async def complete(call: Call, params: dict[str, Any]) -> dict[str, Any]:
 # ── Tasks ────────────────────────────────────────────────────────────────────
 
 
-def _task_for(call: Call, params: dict[str, Any]) -> mcp_tasks.TaskRecord:
+async def _task_for(call: Call, params: dict[str, Any]) -> mcp_tasks.TaskRecord:
     if not call.has_tasks:
         raise McpError(
             MISSING_CLIENT_CAPABILITY,
             "Missing required client capability",
             {"requiredCapabilities": {"extensions": {mcp_tasks.EXTENSION: {}}}},
         )
-    record = mcp_tasks.get(params.get("taskId"), call.subject)
+    record = await mcp_tasks.get(params.get("taskId"), call.subject)
     if record is None:
         raise McpError(INVALID_PARAMS, "Unknown task", {"taskId": params.get("taskId")})
     return record
@@ -748,15 +748,15 @@ async def _dispatch(call: Call, method: str, params: dict) -> dict[str, Any]:
     if method == "completion/complete":
         return await complete(call, params)
     if method == "tasks/get":
-        return _task_for(call, params).wire()
+        return (await _task_for(call, params)).wire()
     if method == "tasks/update":
-        _task_for(call, params)
+        await _task_for(call, params)
         # No task here ever asks for input — a destructive call is confirmed
         # before its task exists — so any response is to a key not
         # outstanding, which the extension says to ignore.
         return {}
     if method == "tasks/cancel":
-        mcp_tasks.cancel(_task_for(call, params))
+        await mcp_tasks.cancel(await _task_for(call, params))
         return {}
     raise McpError(METHOD_NOT_FOUND, f"Method not found: {method}")
 
@@ -898,7 +898,7 @@ async def handle_message(
                     "Accept: text/event-stream",
                 )
             try:
-                accepted = mcp_listen.accepted_filter(
+                accepted = await mcp_listen.accepted_filter(
                     params, subject=call.subject, has_tasks=call.has_tasks
                 )
             except mcp_listen.ListenError as exc:

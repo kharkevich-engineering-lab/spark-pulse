@@ -43,7 +43,7 @@ class ListenError(ValueError):
         self.code, self.message, self.data = code, message, data
 
 
-def accepted_filter(
+async def accepted_filter(
     params: dict[str, Any], *, subject: str, has_tasks: bool
 ) -> dict[str, Any]:
     """The part of the requested filter this server will honour.
@@ -74,7 +74,9 @@ def accepted_filter(
         if not isinstance(task_ids, list):
             raise ListenError(-32602, "taskIds must be a list")
         mine = [
-            t for t in dict.fromkeys(task_ids) if mcp_tasks.get(t, subject) is not None
+            t
+            for t in dict.fromkeys(task_ids)
+            if await mcp_tasks.get(t, subject) is not None
         ]
         if mine:
             accepted["taskIds"] = mine
@@ -115,7 +117,7 @@ async def run(
     try:
         # A task that ended before the stream opened is reported once, now.
         for task_id in task_ids:
-            record = mcp_tasks.get(task_id, subject)
+            record = await mcp_tasks.get(task_id, subject)
             if record is not None and record.status in mcp_tasks.TERMINAL:
                 await _task_note(emit, meta, record.wire())
             else:
