@@ -602,6 +602,26 @@ describe("Library — deleting a model across nodes", () => {
     );
   });
 
+  it("says where a linked model's files stay when only the link was removed", async () => {
+    vi.mocked(deleteModel).mockResolvedValue({
+      deleted: "acme/plain-7b",
+      path: "/hub",
+      freed_bytes: 0,
+      nodes: [
+        { node: "10.0.0.11", removed: true, freed_bytes: 0, left_behind: "/mnt/disk2/m", error: null },
+      ],
+    });
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByLabelText("Remove acme/plain-7b"));
+    const dialog = within(screen.getByRole("dialog"));
+    await waitFor(() => expect(dialog.getByText("10.0.0.11")).toBeInTheDocument());
+    await user.click(dialog.getByRole("button", { name: /Delete everywhere selected/ }));
+
+    expect(await screen.findByText(/only the link was removed.*\/mnt\/disk2\/m/)).toBeInTheDocument();
+  });
+
   it("keeps a node the operator ticked when presence answers late", async () => {
     // The answer arrives after a click; preselecting over it would undo the
     // operator's own choice.

@@ -957,6 +957,7 @@
     "notThere": "not there",
     "deleteConfirm": "Delete everywhere selected",
     "removedFrom": "Removed from {count} node(s), freeing {size}",
+    "linkRemoved": "{node}: only the link was removed. The model's files stay in {target}.",
     "replicateTitle": "Replicate to nodes",
     "replicateBody": "Copy the cached snapshot for \"{model}\" to the selected nodes.",
     "replicateTo": "Replicate to",

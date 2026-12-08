@@ -1230,6 +1230,10 @@ message SnapshotRemoval {
   uint64 freed_bytes = 2;
   // What was removed, for a log the operator can read afterwards.
   repeated string paths = 3;
+  // When the repository removed was a link in the hub: the directory it
+  // named, which was left where it is (only the link was removed, so
+  // `freed_bytes` is 0). Empty otherwise.
+  string left_behind = 4;
 }
 
 message NodeFacts {
@@ -1336,6 +1340,10 @@ message NodeFacts {
   // field names (`probe_serve_process`, ...). Empty means the agent predates
   // the list, which is unknown, never "answers none". Added with #354.
   repeated string capabilities = 30;
+  // The agent user's home directory (`$HOME`, else the passwd entry). What the
+  // control plane resolves a `~/`-relative path against for a rsync, so it no
+  // longer logs in to ask (#392). Empty from an agent older than the field.
+  string home = 31;
 }
 
 // ── The privileged helper (#249) ────────────────────────────────────────────

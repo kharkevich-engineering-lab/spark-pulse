@@ -192,24 +192,30 @@ def hub_dir() -> Path:
     return hf_home() / "hub"
 
 
+def _facts_of(node: str | None) -> Any:
+    """What the node's agent reported about itself, or ``None`` when unknown."""
+    if not node:
+        return None
+    from spark_pulse import tools
+
+    try:
+        # registry-all: looks up a node a path was already addressed to
+        records = tools.node_registry.list_nodes()
+        record = next((r for r in records if node in (r.id, r.address)), None)
+        return tools.node_facts.facts_for(record.id if record else node)
+    except Exception:  # noqa: BLE001 — never asked is unknown
+        return None
+
+
 def _agent_lacks_tilde(node: str | None) -> bool:
     """Whether ``node``'s connected agent is one that cannot expand ``~/``.
 
     An agent that has reported its facts without the ``tilde_paths`` capability
     would take ``~/…`` literally. A node nothing is known about is not judged.
     """
-    if not node:
-        return False
-    from spark_pulse import tools
     from spark_pulse.tools import download_target
 
-    try:
-        # registry-all: looks up a node a path was already addressed to
-        records = tools.node_registry.list_nodes()
-        record = next((r for r in records if node in (r.id, r.address)), None)
-        facts = tools.node_facts.facts_for(record.id if record else node)
-    except Exception:  # noqa: BLE001 — never asked is unknown
-        return False
+    facts = _facts_of(node)
     if facts is None:
         return False
     return download_target.CAP_TILDE_PATHS not in list(
@@ -227,6 +233,9 @@ def node_repo_dir(model_id: str, node: str | None = None) -> str:
     ``tilde_paths`` capability is given the absolute path.
     """
     repo = hub_dir() / repo_dir_name(model_id)
+    # The agent refuses anything but `hub/models--*`; build nothing else.
+    if repo.parent.name != "hub" or not repo.name.startswith("models--"):
+        raise ValueError(f"{repo} is not a models--* entry directly inside a hub")
     if _agent_lacks_tilde(node):
         return str(repo)
     try:
@@ -995,16 +1004,28 @@ def start_downloads(
     from spark_pulse.tools import download_target
 
     # A retry gets the running jobs back before anything is asked of the hub
-    # or the fleet.
+    # or the fleet. A different run of the same model asks only for what the
+    # running jobs do not already cover (#392).
     running = _active_downloads_for(model)
     if running and not node:
         if not all(
             _same_request(j, src.get("name"), revision, allow_patterns) for j in running
         ):
             raise DownloadInProgress(running[0])
-        return running
-
-    nodes = download_target.nodes_lacking(model, run_nodes or [])
+        if not run_nodes:
+            return running
+        lacking = download_target.nodes_lacking(model, run_nodes)
+        if all(any(download_target.names_job(n, j) for j in running) for n in lacking):
+            # Only jobs that name a node of this run: nothing lacking is no
+            # jobs, so a run never waits on an unrelated download.
+            return [
+                j
+                for j in running
+                if any(download_target.names_job(n, j) for n in lacking)
+            ]
+        nodes = lacking
+    else:
+        nodes = download_target.nodes_lacking(model, run_nodes or [])
     needed = _plan_bytes(_plan_files(model, src, revision, allow_patterns))
     targets = download_target.resolve_run(
         mode=config.models_download_on,
@@ -1012,16 +1033,27 @@ def start_downloads(
         needed_bytes=needed,
         run_nodes=nodes,
     )
-    return [
-        start_download(
-            model,
-            source=source,
-            revision=revision,
-            allow_patterns=allow_patterns,
-            target=target,
+    # A running job already fetching for a target is that target's job; only
+    # the targets nobody is fetching for get a new one.
+    jobs: list[dict[str, Any]] = []
+    for target in targets:
+        reused = next((j for j in running if _same_target(j, target)), None)
+        if reused is not None and not _same_request(
+            reused, src.get("name"), revision, allow_patterns
+        ):
+            raise DownloadInProgress(reused)
+        jobs.append(
+            reused
+            if reused is not None
+            else start_download(
+                model,
+                source=source,
+                revision=revision,
+                allow_patterns=allow_patterns,
+                target=target,
+            )
         )
-        for target in targets
-    ]
+    return jobs
 
 
 class _DownloadCancelled(Exception):
@@ -1661,26 +1693,47 @@ def _remote_helper_path(hub: str | None = None) -> str:
     return f"{_staging_root(hub)}/{REMOTE_HELPER_NAME}"
 
 
-def _node_hub(ssh: SSHClient, host: str, node: str) -> str:
+class _NodeHomeUnknown(RuntimeError):
+    """The node's agent does not report its home, so its hub cannot be placed."""
+
+
+#: Nodes already named once as needing an agent update, so a replication loop
+#: says it once per node and not on every call.
+_HOME_REFUSAL_LOGGED: set[str] = set()
+
+
+def _node_hub(node: str) -> str:
     """The hub directory under *the node's own* home, for replication.
 
     Replication used to write to the control plane's absolute hub path on the
     node, the wrong place on a node whose home differs. The same ``~``-relative
-    form the agent ops use is applied here, resolved once against the node's
-    own home. An agent without ``tilde_paths``, a hub that is not under this
-    machine's home and a node that will not say its home keep the absolute path.
+    form the agent ops use is applied here, resolved against the home the
+    node's agent reports in its facts (``NodeFacts.home``). An agent without
+    ``tilde_paths``, a hub that is not under this machine's home and a node
+    nothing is known about keep the absolute path. An agent that reports facts
+    but no home is too old for this and is refused, naming the node (logged
+    once per node): the agent is updated, never asked over a shell.
     """
     hub = hub_dir()
     if _agent_lacks_tilde(node):
         return str(hub)
     try:
         relative = hub.relative_to(Path.home()).as_posix()
-        answer = ssh.exec(host, 'printf %s "$HOME"', timeout=CONTROL_COMMAND_TIMEOUT)
-    except Exception:  # noqa: BLE001 — keep the absolute path
+    except ValueError:
         return str(hub)
-    home = str(getattr(answer, "stdout", "") or "").strip()
-    if not getattr(answer, "ok", False) or not home.startswith("/"):
+    facts = _facts_of(node)
+    if facts is None:
         return str(hub)
+    home = str(getattr(facts, "home", "") or "").strip()
+    if not home.startswith("/"):
+        message = (
+            f"node {node}'s agent does not report its home directory: "
+            f"update the agent on {node}"
+        )
+        if node not in _HOME_REFUSAL_LOGGED:
+            _HOME_REFUSAL_LOGGED.add(node)
+            logger.warning(message)
+        raise _NodeHomeUnknown(message)
     return f"{home.rstrip('/')}/{relative}"
 
 
@@ -2243,6 +2296,13 @@ _FINAL_PULL_ERRORS = frozenset(
 _PULL_TTL_REFUSAL = "TicketExpired"
 _PULL_STREAM_CUT = "TransferInterrupted"
 
+#: How many cuts of a stream *before* the serve's lifetime are carried on by a
+#: new serve (#405). The destination resumes from what it staged, so a network
+#: blip costs a reconnect; a link that keeps cutting is still a failure, and
+#: falls back to rsync, after this many.
+MAX_EARLY_CUT_RETRIES = MAX_PULL_ATTEMPTS // 4
+assert MAX_EARLY_CUT_RETRIES < MAX_PULL_ATTEMPTS
+
 
 class _PullUnavailable(Exception):
     """The agents cannot copy this snapshot (before a byte was asked for)."""
@@ -2257,6 +2317,26 @@ _SECRET_SHAPES = re.compile(
 )
 
 
+_HUB_REFUSAL = "must sit directly inside a hub directory"
+
+
+def _repo_refusal(text: str) -> str:
+    """Put the agent's refusal of a repository path in the operator's terms.
+
+    The agent holds every repository path it writes, serves or removes to a
+    ``models--*`` entry directly inside a ``hub`` directory; the control plane
+    only ever builds such a path, so seeing this means a cache layout it does
+    not know (a ``HF_HOME`` whose hub is not named ``hub`` on that node).
+    """
+    if _HUB_REFUSAL in text or "must name a models--* directory" in text:
+        return (
+            "the node refused the model's location: models are kept in a "
+            "`models--*` folder directly inside a `hub` folder of the Hugging Face "
+            f"cache ({text})"
+        )
+    return text
+
+
 def _scrub_error(exc: BaseException) -> str:
     """An error's text without a ticket or a bearer credential, then truncated.
 
@@ -2264,7 +2344,7 @@ def _scrub_error(exc: BaseException) -> str:
     that no pattern recognises.
     """
     text = _SECRET_SHAPES.sub("[REDACTED]", str(exc) or type(exc).__name__)
-    return text[:500]
+    return _repo_refusal(text)[:500]
 
 
 def _record_for(node: str) -> Any | None:
@@ -2457,6 +2537,7 @@ def _replicate_pull(
 
     done: Any = None
     served: dict[str, Any] = {}
+    early_cuts = 0
     try:
         for attempt in range(1, MAX_PULL_ATTEMPTS + 1):
             served = snapshot_ticket.serve_to_peer(
@@ -2493,8 +2574,13 @@ def _replicate_pull(
                 # A serve that ran out its time mid-transfer is carried on by the
                 # next one: the destination resumes from what it already holds.
                 outlived = time.monotonic() - began >= PULL_TTL_SECONDS - 60
+                cut = exc.error_type == _PULL_STREAM_CUT
+                # A cut before the serve ran out (a network blip) is carried
+                # on too, a bounded number of times: the staged bytes resume.
+                if cut and not outlived:
+                    early_cuts += 1
                 resumable = exc.error_type == _PULL_TTL_REFUSAL or (
-                    exc.error_type == _PULL_STREAM_CUT and outlived
+                    cut and (outlived or early_cuts <= MAX_EARLY_CUT_RETRIES)
                 )
                 if exc.error_type in _FINAL_PULL_ERRORS or not resumable:
                     raise
@@ -2618,12 +2704,6 @@ def _replicate_one(
     host = route.address
     # The node's own hub: the same ``~``-relative place the agent ops use,
     # resolved against its home (absolute for an agent without ``tilde_paths``).
-    node_hub = _node_hub(ssh, host, node)
-    local_hub = str(hub_dir())
-    if node_hub != local_hub:
-        final_dir = node_hub + final_dir[len(local_hub) :]
-        staging_dir = _staging_root(node_hub) + staging_dir[len(_staging_root()) :]
-    helper = _remote_helper_path(node_hub)
     result = _node_result(
         node,
         revision=commit,
@@ -2632,6 +2712,17 @@ def _replicate_one(
         transfer_via_fabric=route.via_fabric,
         transfer_reason=route.reason,
     )
+    try:
+        node_hub = _node_hub(node)
+    except _NodeHomeUnknown as exc:
+        result["error"] = str(exc)
+        result["reason"] = "the node's agent is too old to place the copy"
+        return result
+    local_hub = str(hub_dir())
+    if node_hub != local_hub:
+        final_dir = node_hub + final_dir[len(local_hub) :]
+        staging_dir = _staging_root(node_hub) + staging_dir[len(_staging_root()) :]
+    helper = _remote_helper_path(node_hub)
     try:
         prepared = ssh.exec(
             host,
@@ -3174,12 +3265,14 @@ def delete_model(
                 "node": address,
                 "removed": False,
                 "freed_bytes": 0,
-                "error": str(exc)[:500],
+                "left_behind": "",
+                "error": _repo_refusal(str(exc))[:500],
             }
         return {
             "node": address,
             "removed": bool(removal.removed),
             "freed_bytes": int(removal.freed_bytes),
+            "left_behind": str(getattr(removal, "left_behind", "") or ""),
             "error": None,
         }
 

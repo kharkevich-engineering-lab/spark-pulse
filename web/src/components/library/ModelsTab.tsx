@@ -437,6 +437,17 @@ export default function ModelsTab({
           title: t("models.deleteFailed"),
           message: refused.map((n) => `${n.node || t("library.thisNode")}: ${n.error}`).join("\n"),
         });
+      } else if ((result.nodes ?? []).some((n) => n.left_behind)) {
+        // A model that was a link: nothing was freed, and where its data is
+        // says so rather than a size of zero.
+        setAlert({
+          title: t("models.deleteTitle"),
+          message: (result.nodes ?? [])
+            .filter((n) => n.left_behind)
+            .map((n) => t("models.linkRemoved", { node: n.node || t("library.thisNode"), target: n.left_behind ?? "" }))
+            .join("\n"),
+          tone: "info",
+        });
       } else if (onNodes.length > 0) {
         setAlert({
           title: t("models.deleteTitle"),

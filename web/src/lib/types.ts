@@ -1253,7 +1253,14 @@ export interface ModelDeleteResult {
   path: string;
   freed_bytes: number;
   /** One row per node asked: the control node first, then those named. */
-  nodes?: { node: string; removed: boolean; freed_bytes: number; error: string | null }[];
+  nodes?: {
+    node: string;
+    removed: boolean;
+    freed_bytes: number;
+    /** A linked model: only the link went, and this is where its data stays. */
+    left_behind?: string;
+    error: string | null;
+  }[];
 }
 
 // ── Engine images ──────────────────────────────────────────────────

@@ -589,6 +589,18 @@ impl Plan {
         if !repo.is_absolute() {
             return Err(value_error("repo_path must be absolute or start with ~/"));
         }
+        // What this writes under, and may replace, is held to what delete and
+        // serve hold theirs to: a `models--*` entry directly inside a hub.
+        let repo = super::snapshots::confine(&repo, &request.repo_path)?;
+        // Staging and the swap would work on the link, not the disk it leads
+        // to; a download into a linked model is refused rather than half done.
+        if std::fs::symlink_metadata(&repo).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(value_error(&format!(
+                "{} is a link to another directory: downloads into a linked model \
+                are not supported; remove the link or download elsewhere",
+                repo.display()
+            )));
+        }
         let mut entries = Vec::with_capacity(request.files.len());
         for file in &request.files {
             entries.push(Entry::from_proto(file)?);
@@ -1521,7 +1533,11 @@ mod tests {
         let b = b"bbbb".to_vec();
         let hub = hub(files(&[("a.json", &a), ("b.bin", &b)]), false, true).await;
         let dir = tempfile::tempdir().unwrap();
-        let req = request(&hub, &dir.path().join("r"), &[("a.json", &a, false)]);
+        let req = request(
+            &hub,
+            &dir.path().join("hub/models--t--r"),
+            &[("a.json", &a, false)],
+        );
         run(req, not_cancelled(), None, None).await.unwrap();
         let seen = hub.seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
@@ -1533,7 +1549,7 @@ mod tests {
         let weights = big();
         let hub = hub(files(&[("w.bin", &weights)]), false, true).await;
         let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("r");
+        let repo = dir.path().join("hub/models--t--r");
         let req = request(&hub, &repo, &[("w.bin", &weights, true)]);
         // What a kill -9 left behind.
         std::fs::create_dir_all(repo.join("blobs")).unwrap();
@@ -1557,7 +1573,7 @@ mod tests {
         let weights = big();
         let hub = hub(files(&[("w.bin", &weights)]), false, false).await;
         let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("r");
+        let repo = dir.path().join("hub/models--t--r");
         let req = request(&hub, &repo, &[("w.bin", &weights, true)]);
         std::fs::create_dir_all(repo.join("blobs")).unwrap();
         std::fs::write(
@@ -1576,7 +1592,7 @@ mod tests {
         let weights = big();
         let hub = hub(files(&[("w.bin", &weights)]), true, true).await;
         let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("r");
+        let repo = dir.path().join("hub/models--t--r");
         let req = request(&hub, &repo, &[("w.bin", &weights, true)]);
         let error = run(req, not_cancelled(), None, None).await.unwrap_err();
         assert_eq!(error.kind, "HashMismatch");
@@ -1600,7 +1616,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let req = request(
             &hub,
-            &dir.path().join("r"),
+            &dir.path().join("hub/models--t--r"),
             &[("config.json", &config, false)],
         );
         let error = run(req, not_cancelled(), None, None).await.unwrap_err();
@@ -1613,7 +1629,7 @@ mod tests {
         let b = b"second file".to_vec();
         let hub = hub(files(&[("a.json", &a), ("b.json", &b)]), false, true).await;
         let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("r");
+        let repo = dir.path().join("hub/models--t--r");
         let mut req = request(&hub, &repo, &[("a.json", &a, false), ("b.json", &b, false)]);
         req.parallel_files = 1;
         let cancel = not_cancelled();
@@ -1642,7 +1658,11 @@ mod tests {
         let a = b"private".to_vec();
         let hub = hub(files(&[("a.json", &a)]), false, true).await;
         let dir = tempfile::tempdir().unwrap();
-        let mut req = request(&hub, &dir.path().join("r"), &[("a.json", &a, false)]);
+        let mut req = request(
+            &hub,
+            &dir.path().join("hub/models--t--r"),
+            &[("a.json", &a, false)],
+        );
         req.token = "hf_supersecrettoken123".into();
         let frames = Arc::new(Mutex::new(Vec::<String>::new()));
         let sink = Arc::clone(&frames);
@@ -1671,9 +1691,49 @@ mod tests {
             "Bearer [REDACTED] refused"
         );
         req.endpoint = "http://127.0.0.1:1/hf_supersecrettoken123".into();
-        req.repo_path = dir.path().join("elsewhere").to_string_lossy().to_string();
+        req.repo_path = dir
+            .path()
+            .join("hub/models--t--elsewhere")
+            .to_string_lossy()
+            .to_string();
         let error = run(req, not_cancelled(), None, None).await.unwrap_err();
         assert!(!error.message.contains("supersecret"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_pull_is_confined_to_a_models_entry_of_a_hub() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = |path: &Path| DownloadSnapshot {
+            repo_path: path.to_string_lossy().to_string(),
+            model_id: "org/name".into(),
+            revision: REV.into(),
+            files: vec![SnapshotEntry {
+                path: "a".into(),
+                size_bytes: 1,
+                sha256: String::new(),
+                git_sha1: "0".repeat(40),
+            }],
+            ..Default::default()
+        };
+        for bad in [
+            dir.path().join("elsewhere"),
+            dir.path().join("models--o--n"),
+            dir.path().join("hub/other"),
+            dir.path().join("hub/models--o--n/../models--x--y"),
+        ] {
+            let error = Plan::from_request(&base(&bad)).err().expect("refused");
+            assert_eq!(error.kind, "ValueError", "{bad:?}");
+        }
+        Plan::from_request(&base(&dir.path().join("hub/models--o--n"))).unwrap();
+        // A link in the hub is a model on another disk: not downloaded into.
+        let moved = dir.path().join("disk2/models--o--m");
+        std::fs::create_dir_all(&moved).unwrap();
+        std::fs::create_dir_all(dir.path().join("hub")).unwrap();
+        std::os::unix::fs::symlink(&moved, dir.path().join("hub/models--o--m")).unwrap();
+        let error = Plan::from_request(&base(&dir.path().join("hub/models--o--m")))
+            .err()
+            .expect("refused");
+        assert!(error.message.contains("is a link"), "{}", error.message);
     }
 
     #[tokio::test]
@@ -1682,13 +1742,21 @@ mod tests {
         let hub = hub(files(&[("a", &a)]), false, true).await;
         let dir = tempfile::tempdir().unwrap();
         for bad in ["../escape", "/abs", "a/../../b", "a//b", ""] {
-            let mut req = request(&hub, &dir.path().join("r"), &[("a", &a, false)]);
+            let mut req = request(
+                &hub,
+                &dir.path().join("hub/models--t--r"),
+                &[("a", &a, false)],
+            );
             req.files[0].path = bad.into();
             let error = run(req, not_cancelled(), None, None).await.unwrap_err();
             assert_eq!(error.kind, "ValueError", "{bad}");
         }
         // A hash that is not hex cannot name a blob outside blobs/.
-        let mut req = request(&hub, &dir.path().join("r"), &[("a", &a, true)]);
+        let mut req = request(
+            &hub,
+            &dir.path().join("hub/models--t--r"),
+            &[("a", &a, true)],
+        );
         req.files[0].sha256 = "../../etc/passwd".into();
         assert_eq!(
             run(req, not_cancelled(), None, None)
@@ -1705,7 +1773,7 @@ mod tests {
         let a = b"cached bytes".to_vec();
         let hub = hub(files(&[("a.json", &a)]), false, true).await;
         let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("r");
+        let repo = dir.path().join("hub/models--t--r");
         let req = request(&hub, &repo, &[("a.json", &a, false)]);
         run(req.clone(), not_cancelled(), None, None).await.unwrap();
         run(req, not_cancelled(), None, None).await.unwrap();
@@ -1717,7 +1785,11 @@ mod tests {
         let hub = hub(HashMap::new(), false, true).await;
         let dir = tempfile::tempdir().unwrap();
         let a = b"x".to_vec();
-        let req = request(&hub, &dir.path().join("r"), &[("a.json", &a, false)]);
+        let req = request(
+            &hub,
+            &dir.path().join("hub/models--t--r"),
+            &[("a.json", &a, false)],
+        );
         let error = run(req, not_cancelled(), None, None).await.unwrap_err();
         assert!(error.message.contains("404"), "{}", error.message);
     }
@@ -1795,7 +1867,11 @@ mod tests {
     async fn one_blob_with_two_sizes_is_refused() {
         let hub = hub(HashMap::new(), false, true).await;
         let dir = tempfile::tempdir().unwrap();
-        let mut req = request(&hub, &dir.path().join("r"), &[("a", b"xx", true)]);
+        let mut req = request(
+            &hub,
+            &dir.path().join("hub/models--t--r"),
+            &[("a", b"xx", true)],
+        );
         let mut other = req.files[0].clone();
         other.path = "b".into();
         other.size_bytes = 3;
@@ -1841,7 +1917,10 @@ mod tests {
     #[test]
     fn a_failed_swap_puts_the_previous_snapshot_back() {
         let dir = tempfile::tempdir().unwrap();
-        let (staging, published) = (dir.path().join("stage"), dir.path().join("repo"));
+        let (staging, published) = (
+            dir.path().join("stage"),
+            dir.path().join("hub/models--t--repo"),
+        );
         std::fs::create_dir_all(published.join("snapshots").join(REV)).unwrap();
         std::fs::write(published.join("snapshots").join(REV).join("old"), b"old").unwrap();
         // The staged snapshot is missing, so the second rename fails.
@@ -1994,7 +2073,11 @@ mod tests {
         std::fs::create_dir_all(&locked).unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
         let probe = std::fs::create_dir(locked.join("probe")).is_ok();
-        let outcome = publish(&dir.path().join("stage"), &locked.join("repo"), REV);
+        let outcome = publish(
+            &dir.path().join("stage"),
+            &locked.join("hub/models--t--repo"),
+            REV,
+        );
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         if probe {
             return; // running as a user the mode does not bind
@@ -2018,7 +2101,10 @@ mod tests {
     #[test]
     fn a_failure_after_the_swap_removes_the_staging() {
         let dir = tempfile::tempdir().unwrap();
-        let (staging, published) = (dir.path().join("stage/rev"), dir.path().join("repo"));
+        let (staging, published) = (
+            dir.path().join("stage/rev"),
+            dir.path().join("hub/models--t--repo"),
+        );
         std::fs::create_dir_all(staging.join("snapshots").join(REV)).unwrap();
         // A file where the marker's directory must go: the marker step fails.
         std::fs::create_dir_all(staging.join(".spark-pulse")).unwrap();

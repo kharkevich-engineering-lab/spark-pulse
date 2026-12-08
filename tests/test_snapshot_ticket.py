@@ -55,6 +55,34 @@ def test_an_edited_file_list_is_refused():
         st.open_ticket(KEY, f"{head}.{forged.decode()}.{tag}")
 
 
+def _signed(raw: bytes) -> str:
+    """A ticket whose MAC is right for ``raw``, whatever ``raw`` says."""
+    import hashlib
+    import hmac
+
+    tag = hmac.new(KEY, raw, hashlib.sha256).hexdigest()
+    body = base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+    return f"v1.{body}.{tag}"
+
+
+@pytest.mark.parametrize(
+    "ticket",
+    [
+        "v1.e30." + "é" * 64,  # a non-ASCII MAC
+        "v1.éé." + "0" * 64,  # a non-ASCII body
+        _signed(b"{}"),  # no claims at all
+        _signed(b'{"files_sha256":"x"}'),  # no file list
+        _signed(b'{"files":[1,2],"files_sha256":"x"}'),  # files that are not names
+        _signed(b'{"files":null,"files_sha256":"x"}'),
+        _signed(b"[1]"),  # not an object
+        _signed(b"\xff\xfe"),  # not text
+    ],
+)
+def test_a_malformed_ticket_is_a_value_error_and_nothing_else(ticket):
+    with pytest.raises(ValueError):
+        st.open_ticket(KEY, ticket)
+
+
 def test_the_file_list_hash_ignores_order():
     assert st.files_hash(["b", "a"]) == st.files_hash(["a", "b"])
 

@@ -1052,6 +1052,9 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
         rootless: runtime.rootless,
         cdi_devices: cdi_devices(),
         platform: platform(),
+        home: crate::executor::cache::home_dir()
+            .map(|home| home.to_string_lossy().to_string())
+            .unwrap_or_default(),
         // Set by the executor, which owns the last check (#295).
         outbound: None,
         helper_staged_sha256,

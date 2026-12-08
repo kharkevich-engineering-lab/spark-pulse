@@ -53,11 +53,24 @@ fn repo_dir(raw: &str) -> PathBuf {
 
 /// The repository directory a destructive request may name: absolute once
 /// expanded, no `..`, a final component `models--*` whose parent is `hub`, and
-/// not a link that leads somewhere else.
+/// nothing that leads somewhere else.
 fn confined_repo(raw: &str) -> Result<PathBuf, OpError> {
-    let refuse = |why: &str| OpError::new("ValueError", format!("repo_path {raw:?}: {why}"));
     let repo = super::cache::expand(raw, super::cache::home_dir().as_deref())
         .map_err(|message| OpError::new("ValueError", message))?;
+    confine(&repo, raw)
+}
+
+/// Whether `repo` is a `models--*` entry directly inside a `hub` directory.
+///
+/// The entry itself may be a symlink (an operator moves a large model to
+/// another disk and links it back), provided the link sits directly in the hub
+/// and its target is a real directory rather than another link: the hub must
+/// be real, and what the link names must be the directory itself.
+/// Anything else that resolves elsewhere is refused. The path returned is the
+/// one named, never the target: removing it removes the link, not the data.
+/// A path that does not exist yet is fine (a download makes it).
+pub(super) fn confine(repo: &Path, raw: &str) -> Result<PathBuf, OpError> {
+    let refuse = |why: &str| OpError::new("ValueError", format!("repo_path {raw:?}: {why}"));
     if !repo.is_absolute()
         || repo
             .components()
@@ -75,13 +88,42 @@ fn confined_repo(raw: &str) -> Result<PathBuf, OpError> {
         .parent()
         .filter(|p| p.file_name().is_some_and(|n| n == "hub"))
         .ok_or_else(|| refuse("must sit directly inside a hub directory"))?;
-    if let Ok(real) = fs::canonicalize(&repo) {
-        let hub = fs::canonicalize(parent).map_err(|_| refuse("its hub cannot be read"))?;
-        if real != hub.join(&name) {
-            return Err(refuse("resolves outside its hub"));
-        }
+    let Ok(meta) = fs::symlink_metadata(repo) else {
+        return Ok(repo.to_path_buf());
+    };
+    let hub = fs::canonicalize(parent).map_err(|_| refuse("its hub cannot be read"))?;
+    if !meta.file_type().is_symlink() {
+        return match fs::canonicalize(repo) {
+            Ok(real) if real == hub.join(&name) => Ok(repo.to_path_buf()),
+            _ => Err(refuse("resolves outside its hub")),
+        };
     }
-    Ok(repo)
+    let target = fs::read_link(repo).map_err(|_| refuse("its link cannot be read"))?;
+    let target = if target.is_absolute() {
+        target
+    } else {
+        hub.join(target)
+    };
+    if target
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(refuse("is a link that climbs with .."));
+    }
+    // The target's own final component must be the directory itself, not
+    // another link; a link higher up (a symlinked `/home`) is the machine's
+    // layout and is looked through.
+    let direct = target
+        .parent()
+        .zip(target.file_name())
+        .and_then(|(dir, leaf)| fs::canonicalize(dir).ok().map(|dir| dir.join(leaf)));
+    match (fs::canonicalize(&target), direct) {
+        (Ok(real), Some(direct)) if real == direct && real.is_dir() => Ok(repo.to_path_buf()),
+        // A dangling link names nothing to remove or serve; the rest is a
+        // chain of links, which is what could lead out.
+        (Ok(_), _) => Err(refuse("is a link whose target is itself a link")),
+        (Err(_), _) => Err(refuse("is a link to a place that cannot be read")),
+    }
 }
 
 pub fn list(request: &ListSnapshot) -> Result<SnapshotListing, OpError> {
@@ -231,11 +273,27 @@ pub fn remove(request: &RemoveSnapshot) -> Result<SnapshotRemoval, OpError> {
             removed: false,
             freed_bytes: 0,
             paths: Vec::new(),
+            left_behind: String::new(),
         });
     }
 
-    let freed = size_on_disk(&target);
-    fs::remove_dir_all(&target).map_err(|error| {
+    // A link in the hub is only unlinked: the data it names may be another
+    // disk's, and is the operator's to keep, so nothing is freed and the
+    // reply names what was left.
+    let link = fs::symlink_metadata(&target)
+        .ok()
+        .filter(|m| m.file_type().is_symlink())
+        .and_then(|_| fs::read_link(&target).ok());
+    let (freed, left_behind) = match &link {
+        Some(to) => (0, to.to_string_lossy().to_string()),
+        None => (size_on_disk(&target), String::new()),
+    };
+    let removal = if link.is_some() {
+        fs::remove_file(&target)
+    } else {
+        fs::remove_dir_all(&target)
+    };
+    removal.map_err(|error| {
         OpError::new(
             "RuntimeError",
             format!("could not remove {}: {error}", target.display()),
@@ -246,6 +304,7 @@ pub fn remove(request: &RemoveSnapshot) -> Result<SnapshotRemoval, OpError> {
         removed: true,
         freed_bytes: freed,
         paths: vec![target.to_string_lossy().to_string()],
+        left_behind,
     })
 }
 
@@ -540,9 +599,27 @@ mod tests {
             ""
         )
         .is_err());
-        // A link out of the hub, named like a model.
-        std::os::unix::fs::symlink(&outside, tmp.path().join("hub/models--o--link")).unwrap();
-        assert!(ask(&named(tmp.path().join("hub/models--o--link")), "").is_err());
+        // A link in the hub to a real directory (a model moved to another
+        // disk) is allowed, and removing it removes the link, not the data.
+        let hub = tmp.path().join("hub");
+        std::os::unix::fs::symlink(&outside, hub.join("models--o--link")).unwrap();
+        // A link whose target is itself reached through a link, one that
+        // climbs with `..`, and one that dangles lead nowhere safe.
+        std::os::unix::fs::symlink(&outside, tmp.path().join("hop")).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("hop"), hub.join("models--o--chain")).unwrap();
+        std::os::unix::fs::symlink("../precious", hub.join("models--o--climb")).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("gone"), hub.join("models--o--dangling"))
+            .unwrap();
+        for bad in ["chain", "climb", "dangling"] {
+            let path = named(hub.join(format!("models--o--{bad}")));
+            assert!(ask(&path, "").is_err(), "{bad} must be refused");
+        }
+        assert!(
+            ask(&named(hub.join("models--o--link")), "")
+                .unwrap()
+                .removed
+        );
+        assert!(!hub.join("models--o--link").exists());
         assert!(outside.join("x").exists());
         // A revision is one plain name.
         let repo_path = named(victim.clone());

@@ -57,6 +57,20 @@ def test_a_pinned_node_that_holds_the_model_does_not_cage_the_lacking_one(fleet)
     assert "not among the nodes lacking" in dt.pin_override_note("a", ["b"])
 
 
+def test_a_peer_pin_cannot_take_the_download_of_a_solo_run_on_the_control_node(fleet):
+    # `download_on: node:a`, a solo run: it lands on the control node, which is
+    # what `intent.landing_nodes` hands the planner, so that is where the
+    # model is fetched (#392).
+    targets = dt.resolve_run(
+        mode="node:a",
+        needed_bytes=10,
+        run_nodes=["ctl"],
+        probes=Probes(free={"a": 100}),
+    )
+    assert [t.kind for t in targets] == [dt.KIND_CONTROL]
+    assert "not among the nodes" in dt.pin_override_note("a", ["ctl"])
+
+
 def test_a_pinned_node_that_is_the_only_lacking_one_is_kept(fleet):
     targets = dt.resolve_run(
         mode="node:a",
@@ -120,7 +134,7 @@ def one_source(monkeypatch):
 
 
 def test_a_retry_gets_the_running_job_before_any_target_is_decided(
-    monkeypatch, one_source
+    monkeypatch, one_source, fleet
 ):
     _running("r1")
 
@@ -131,12 +145,80 @@ def test_a_retry_gets_the_running_job_before_any_target_is_decided(
     monkeypatch.setattr(models, "_plan_files", boom)
     try:
         assert models.start_download("m")["id"] == "r1"
+        monkeypatch.setattr(dt, "nodes_lacking", lambda model, nodes: ["a"])
         jobs = models.start_downloads("m", run_nodes=["a", "b"])
         assert [j["id"] for j in jobs] == ["r1"]
         with pytest.raises(models.DownloadInProgress):
             models.start_download("m", revision="other")
     finally:
         models._jobs.pop("r1", None)
+
+
+def test_a_second_run_on_other_nodes_reuses_matching_jobs_and_starts_the_rest(
+    monkeypatch, one_source, fleet
+):
+    """A run lacking the model on a and b, with a job already on a (#392)."""
+    _running("r3", node="a")
+    monkeypatch.setattr(dt, "nodes_lacking", lambda model, nodes: ["a", "b"])
+    monkeypatch.setattr(models, "_plan_files", lambda *a, **k: [])
+    monkeypatch.setattr(
+        dt,
+        "resolve_run",
+        lambda **k: [
+            dt.Target(dt.KIND_NODE, "a", "a"),
+            dt.Target(dt.KIND_NODE, "b", "b"),
+        ],
+    )
+    started = []
+    monkeypatch.setattr(
+        models,
+        "start_download",
+        lambda model, **k: started.append(k["target"].node_id)
+        or {"id": "new-" + k["target"].node_id},
+    )
+    try:
+        jobs = models.start_downloads("m", run_nodes=["a", "b"])
+    finally:
+        models._jobs.pop("r3", None)
+    assert [j["id"] for j in jobs] == ["r3", "new-b"]
+    assert started == ["b"]
+
+
+def test_a_job_on_the_same_node_for_other_files_is_refused_not_reused(
+    monkeypatch, one_source, fleet
+):
+    """A job at revision A, then revision B on the same node (#392)."""
+    models._jobs["r4"] = {
+        "id": "r4",
+        "model": "m",
+        "source": "hf",
+        "status": "running",
+        "target": "node",
+        "node": "a",
+        "allow_patterns": None,
+        "revision": "A",
+    }
+    monkeypatch.setattr(dt, "nodes_lacking", lambda model, nodes: ["a"])
+    monkeypatch.setattr(models, "_plan_files", lambda *a, **k: [])
+    monkeypatch.setattr(
+        dt, "resolve_run", lambda **k: [dt.Target(dt.KIND_NODE, "a", "a")]
+    )
+    try:
+        with pytest.raises(models.DownloadInProgress):
+            models.start_downloads("m", revision="B", node="a", run_nodes=["a"])
+    finally:
+        models._jobs.pop("r4", None)
+
+
+def test_a_run_whose_nodes_hold_the_model_gets_no_jobs_from_an_unrelated_download(
+    monkeypatch, one_source, fleet
+):
+    _running("r5", node="b")
+    monkeypatch.setattr(dt, "nodes_lacking", lambda model, nodes: [])
+    try:
+        assert models.start_downloads("m", run_nodes=["a"]) == []
+    finally:
+        models._jobs.pop("r5", None)
 
 
 def test_a_different_explicit_node_is_a_409(fleet, one_source):

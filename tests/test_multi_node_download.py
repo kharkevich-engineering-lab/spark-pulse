@@ -198,7 +198,7 @@ def test_a_node_without_tilde_paths_is_given_the_absolute_path(monkeypatch):
         "facts_for",
         lambda node: SimpleNamespace(capabilities=[]),
     )
-    monkeypatch.setattr(models, "hub_dir", lambda: models.Path.home() / ".cache/h")
+    monkeypatch.setattr(models, "hub_dir", lambda: models.Path.home() / ".cache/h/hub")
     assert models.node_repo_dir("org/m", "a").startswith("/")
     monkeypatch.setattr(
         tools.node_facts,
@@ -208,18 +208,55 @@ def test_a_node_without_tilde_paths_is_given_the_absolute_path(monkeypatch):
     assert models.node_repo_dir("org/m", "a").startswith("~/")
 
 
-def test_replication_goes_to_the_nodes_own_home(monkeypatch):
+def _hub_setup(monkeypatch, facts):
     models = importlib.import_module("spark_pulse.tools.models")
     monkeypatch.setattr(models, "hub_dir", lambda: models.Path.home() / ".cache/h")
     monkeypatch.setattr(models, "_agent_lacks_tilde", lambda node: False)
+    monkeypatch.setattr(models, "_facts_of", lambda node: facts)
+    return models
 
-    class Ssh:
-        def exec(self, host, command, timeout=0):
-            return SimpleNamespace(ok=True, stdout="/home/peer", stderr="")
 
-    assert models._node_hub(Ssh(), "h", "n") == "/home/peer/.cache/h"
+def test_replication_goes_to_the_home_the_agent_reports(monkeypatch):
+    models = _hub_setup(monkeypatch, SimpleNamespace(home="/home/peer"))
+    assert models._node_hub("n") == "/home/peer/.cache/h"
     monkeypatch.setattr(models, "_agent_lacks_tilde", lambda node: True)
-    assert models._node_hub(Ssh(), "h", "n") == str(models.hub_dir())
+    assert models._node_hub("n") == str(models.hub_dir())
+
+
+def test_an_agent_without_a_home_is_refused_with_an_update_and_logged_once(
+    monkeypatch, caplog
+):
+    models = _hub_setup(monkeypatch, SimpleNamespace(home=""))
+    models._HOME_REFUSAL_LOGGED.discard("n")
+    with caplog.at_level("WARNING"):
+        for _ in range(3):
+            with pytest.raises(models._NodeHomeUnknown, match="update the agent on n"):
+                models._node_hub("n")
+    assert caplog.text.count("update the agent on n") == 1
+
+
+def test_a_node_nothing_is_known_about_keeps_the_absolute_hub(monkeypatch):
+    models = _hub_setup(monkeypatch, None)
+    assert models._node_hub("n") == str(models.hub_dir())
+
+
+def test_every_node_repo_dir_is_a_models_entry_directly_in_a_hub(monkeypatch):
+    models = importlib.import_module("spark_pulse.tools.models")
+    monkeypatch.setattr(models, "_agent_lacks_tilde", lambda node: False)
+    for hf_home in ("/data/hf", str(models.Path.home() / "x")):
+        monkeypatch.setenv("HF_HOME", hf_home)
+        for node in (None, "n"):
+            path = models.node_repo_dir("org/m", node)
+            assert path.endswith("/hub/models--org--m"), path
+
+
+def test_the_agents_hub_refusal_is_put_in_words(monkeypatch):
+    models = importlib.import_module("spark_pulse.tools.models")
+    said = models._repo_refusal(
+        'repo_path "/x/models--a": must sit directly inside a hub directory'
+    )
+    assert "`models--*` folder directly inside a `hub` folder" in said
+    assert models._repo_refusal("disk full") == "disk full"
 
 
 def test_the_mock_twin_offers_start_downloads():
