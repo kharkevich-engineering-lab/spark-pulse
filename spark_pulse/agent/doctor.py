@@ -2586,6 +2586,17 @@ async def _via_helper(
             via=doctor_repairs.HELPER,
         )
     except tools.helper.HelperRefused as exc:
+        if exc.kind == "FAILED" and exc.detail.startswith("partial: "):
+            # A step ran and a later one did not: running it all again over SSH
+            # would stack a second attempt on a node in an unknown state.
+            return Repair(
+                check,
+                shown,
+                False,
+                "the helper stopped part-way and the node may be half-changed "
+                f"(not retried over SSH): {exc.detail.removeprefix('partial: ')}",
+                via=doctor_repairs.HELPER,
+            )
         if exc.kind not in ("REFUSED", "INVALID_ARGUMENT"):
             # UNSUPPORTED (this helper lacks it) and FAILED (it tried and could
             # not) are not policy answers: the next transport may still do it.
@@ -2700,6 +2711,12 @@ async def _helper_detail(
         return True, "restarted docker" + _stopped(reply)
     if row.id == "chown-engine-caches":
         return await _caches_outcome(reply, facts, arguments, gate)
+    if row.id == "set-time-sync":
+        return True, (
+            "the node's time service is switched on"
+            if reply.enabled
+            else "the node's time service still reads off"
+        )
     return True, "done"
 
 
@@ -2969,6 +2986,21 @@ async def _ssh_enable_linger(step: _SshStep, finding: Finding) -> Repair:
     )
 
 
+async def _ssh_set_time_sync(step: _SshStep, finding: Finding) -> Repair:
+    action = "timedatectl set-ntp true"
+    result = await step.runner.run(action, why="switch the node's time service on")
+    return Repair(
+        finding.check,
+        action,
+        result.ok,
+        (
+            "the node's time service is switched on"
+            if result.ok
+            else result.stderr.strip()[:200]
+        ),
+    )
+
+
 async def _ssh_move_buildkit(step: _SshStep, finding: Finding) -> Repair:
     # Guarded to exactly this signature (the row's ``when``): a corrupt buildkit
     # database is the one docker-daemon failure whose fix is safe to automate —
@@ -3138,6 +3170,7 @@ async def _ssh_repush_bundle(step: _SshStep, finding: Finding) -> Repair:
 _SSH_STEPS: dict[str, Any] = {
     "restart-agent": _ssh_restart_agent,
     "enable-linger": _ssh_enable_linger,
+    "set-time-sync": _ssh_set_time_sync,
     "add-docker-group": _ssh_add_docker_group,
     "move-buildkit-database": _ssh_move_buildkit,
     "chown-engine-caches": _ssh_chown_caches,

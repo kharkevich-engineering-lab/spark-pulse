@@ -365,6 +365,132 @@ class _Reads:
             )
         ]
 
+    # -- the host --------------------------------------------------------------
+
+    def time_sync(self) -> list[Finding]:
+        code, text = self._run("timedatectl show -p NTPSynchronized -p NTP")
+        values = dict(
+            line.partition("=")[::2] for line in text.splitlines() if "=" in line
+        )
+        synchronized = values.get("NTPSynchronized", "").strip()
+        return [
+            _ok(
+                "time_sync",
+                {
+                    "read": code == 0 and synchronized in ("yes", "no"),
+                    "problem": "" if code == 0 else _first(text),
+                    "synchronized": synchronized,
+                    "ntp": values.get("NTP", "").strip(),
+                },
+            )
+        ]
+
+    def storage(self) -> list[Finding]:
+        signals = self.node.signals
+        podman = signals.container_runtime == "podman"
+        code, text = self._run(
+            "podman info --format '{{.Store.GraphDriverName}} {{.Store.GraphRoot}}'"
+            if podman
+            else "docker info --format '{{.Driver}} {{.DockerRootDir}}'"
+        )
+        driver, _, root = text.strip().partition(" ")
+        read = code == 0 and bool(driver)
+        found = [
+            _ok(
+                "storage",
+                {
+                    "runtime": "podman" if podman else "docker",
+                    "driver": driver if read else "",
+                    "root": root.strip() if read else "",
+                    "driver_read": read,
+                    "problem": "" if read else _first(text),
+                },
+            )
+        ]
+        total = 4 * 1024**4
+        inodes = signals.inodes_free if signals.inodes_free is not None else 200_000_000
+        places = [
+            (
+                "hf-cache",
+                signals.model_disk_free,
+                "/home/" + self.user + "/.cache/huggingface",
+            )
+        ]
+        if read and root.strip().startswith("/"):
+            places.append(("engine-root", signals.engine_root_free, root.strip()))
+        for subject, free, path in places:
+            free = free if free is not None else (self.node.free_bytes // 1024) * 1024
+            found.append(
+                Finding(
+                    "storage",
+                    "fs",
+                    "ok",
+                    "read",
+                    subject,
+                    {
+                        "path": path,
+                        "exact": True,
+                        "free_bytes": free,
+                        "total_bytes": total,
+                        "free_inodes": inodes,
+                        "total_inodes": 244_000_000,
+                    },
+                )
+            )
+        return found
+
+    def swap(self) -> list[Finding]:
+        _, swaps = self._run("cat /proc/swaps")
+        _, vmstat = self._run("cat /proc/vmstat")
+        areas = []
+        for line in swaps.splitlines()[1:]:
+            fields = line.split()
+            if len(fields) >= 4:
+                areas.append((fields[0], int(fields[2]), int(fields[3])))
+        counters = {}
+        for line in vmstat.splitlines():
+            name, _, number = line.partition(" ")
+            if name in ("pswpin", "pswpout") and number.strip().isdigit():
+                counters[name] = int(number)
+        readings: dict[str, Any] = {
+            "swaps_read": bool(swaps.strip()),
+            "counters_read": len(counters) == 2,
+            "total_kb": sum(a[1] for a in areas),
+            "used_kb": sum(a[2] for a in areas),
+            "areas": [f"{n}|{s}|{u}" for n, s, u in areas],
+        }
+        if len(counters) == 2:
+            readings.update(counters)
+        return [_ok("swap", readings)]
+
+    def nvme(self) -> list[Finding]:
+        code, names = self._run("ls /sys/class/nvme")
+        listed = [n for n in names.split() if n.startswith("nvme")]
+        found = [_ok("nvme", {"present": bool(listed), "listed": code == 0})]
+        for name in listed:
+            base = f"/sys/class/nvme/{name}"
+
+            def cat(leaf: str, base: str = base) -> str:
+                got, body = self._run(f"cat {base}/{leaf}")
+                return body.strip() if got == 0 else ""
+
+            state = cat("state")
+            readings: dict[str, Any] = {
+                "model": cat("model"),
+                "firmware_rev": cat("firmware_rev"),
+                "state_read": bool(state),
+                "state": state,
+            }
+            for leaf, key in (("temp1_input", "temp_c"), ("temp1_crit", "crit_c")):
+                number = cat(f"hwmon0/{leaf}")
+                if number.lstrip("-").isdigit():
+                    readings[key] = int(number) / 1000.0
+            alarm = cat("hwmon0/temp1_alarm")
+            if alarm.isdigit():
+                readings["alarm"] = int(alarm)
+            found.append(Finding("nvme", "controller", "ok", "read", name, readings))
+        return found
+
     # -- the caches and the clean-ups ------------------------------------------
 
     def engine_caches(self) -> list[Finding]:

@@ -271,6 +271,32 @@ pub(super) fn statvfs(path: &Path) -> Option<(u64, u64)> {
     Some((stat.f_blocks as u64 * block, stat.f_bavail as u64 * block))
 }
 
+/// Free and total bytes and inodes of the filesystem holding a path. A
+/// filesystem that keeps no inode table (btrfs, zfs) reports zero inodes: that
+/// is *not reported*, and the caller must not judge it.
+pub(super) struct FsStats {
+    pub free_bytes: u64,
+    pub total_bytes: u64,
+    pub free_inodes: u64,
+    pub total_inodes: u64,
+}
+
+pub(super) fn statvfs_inodes(path: &Path) -> Option<FsStats> {
+    let c_path = CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
+    // SAFETY: statvfs fills a struct we own from a NUL-terminated path.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } != 0 {
+        return None;
+    }
+    let block = stat.f_frsize as u64;
+    Some(FsStats {
+        free_bytes: stat.f_bavail as u64 * block,
+        total_bytes: stat.f_blocks as u64 * block,
+        free_inodes: stat.f_favail as u64,
+        total_inodes: stat.f_files as u64,
+    })
+}
+
 /// The longest mount point in a `mountinfo` table that holds `path`.
 pub fn mount_of(mountinfo: &str, path: &Path) -> String {
     let mut best = "/".to_string();

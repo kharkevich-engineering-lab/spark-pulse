@@ -32,8 +32,10 @@ adding a branch to :func:`answer`):
 * ``ping -c 3 -W 2 -w 6 -M do -s N <addr>`` (refused when a port's MTU is below N+28)
 * ``ls /sys/class/infiniband``; ``cat /sys/class/infiniband/<dev>/ports/1/state``
   (also ``phys_state``, ``rate``, ``counters/<name>``, ``hw_counters/<name>``)
-* ``timedatectl show [-p NTPSynchronized] [--value]``
-* ``docker info --format '{{.Driver}} {{.DockerRootDir}}'``
+* ``timedatectl show [-p NTPSynchronized] [-p NTP] [--value]``; ``timedatectl set-ntp
+  true|false`` (privileged)
+* ``docker info --format '{{.Driver}} {{.DockerRootDir}}'``; ``podman info --format
+  '{{.Store.GraphDriverName}} {{.Store.GraphRoot}}'`` on a Podman node
 * ``ls /sys/class/nvme``; ``cat /sys/class/nvme/<n>/{model,firmware_rev,state}``;
   ``cat /sys/class/nvme/<n>/hwmon*/temp1_{input,crit,alarm}``
 
@@ -41,7 +43,8 @@ Injectors (each changes the answers it names and nothing else, and returns the
 node so they chain): ``with_kernel``, ``with_cmdline``, ``with_cma_signature``,
 ``with_xid``, ``with_journal_line``, ``with_journal_unreadable``,
 ``with_driver``, ``with_persistence``, ``with_toolkit``, ``with_cdi``,
-``with_clock_unsynced``, ``with_port_down``, ``with_link_rate``,
+``with_clock_unsynced``, ``with_ntp_off``, ``with_model_disk_free``,
+``with_engine_root_free``, ``with_inodes_free``, ``with_port_down``, ``with_link_rate``,
 ``with_fabric_mtu``, ``with_mtu_mismatch``, ``with_link_errors``, ``with_rdma_counter``,
 ``with_swap``, ``with_swap_activity``, ``with_docker_storage``, ``with_nvme``,
 ``with_nvme_hot``, ``with_nvme_failing``, ``with_uptime``. ``skewed_pair`` (in
@@ -118,6 +121,13 @@ class NodeSignals:
     ctk_version: str = "1.18.0"
     cdi_specs: list[str] = field(default_factory=lambda: ["nvidia.com/gpu=all"])
     ntp_synchronized: bool = True
+    #: Whether the node's time service is switched on (``timedatectl show -p NTP``).
+    ntp_enabled: bool = True
+    #: Free bytes on the filesystems a model and an engine image land on, and
+    #: free inodes on both; ``None`` is the node's own ``free_bytes`` / plenty.
+    model_disk_free: int | None = None
+    engine_root_free: int | None = None
+    inodes_free: int | None = None
     docker_driver: str = "overlayfs"
     docker_root: str = "/var/lib/docker"
     #: ``docker`` or ``podman``: a Podman node has no ``docker info``.
@@ -202,7 +212,7 @@ class NodeSignals:
     def timedatectl(self) -> dict[str, str]:
         return {
             "Timezone": "Etc/UTC",
-            "NTP": "yes",
+            "NTP": "yes" if self.ntp_enabled else "no",
             "NTPSynchronized": "yes" if self.ntp_synchronized else "no",
         }
 
@@ -272,6 +282,13 @@ def answer(
         return _OK, text or "-- No entries --\n", ""
     if verb == "timedatectl" and args[:1] == ["show"]:
         return _OK, _timedatectl(signals, args[1:]), ""
+    if verb == "timedatectl" and args in (["set-ntp", "true"], ["set-ntp", "false"]):
+        if not privileged:
+            return 1, "", "Failed to set ntp: Interactive authentication required.\n"
+        signals.ntp_enabled = args[1] == "true"
+        # A time service that is switched on finds its source in a moment.
+        signals.ntp_synchronized = signals.ntp_enabled
+        return _OK, "", ""
     if verb == "nvidia-smi":
         return _nvidia_smi(signals, args)
     if verb == "nvidia-ctk":
@@ -297,6 +314,14 @@ def answer(
                 "socket at unix:///var/run/docker.sock\n",
             )
         return _OK, f"{signals.docker_driver} {signals.docker_root}\n", ""
+    if verb == "podman" and args == [
+        "info",
+        "--format",
+        "{{.Store.GraphDriverName}} {{.Store.GraphRoot}}",
+    ]:
+        if signals.container_runtime != "podman":
+            return 127, "", "podman: command not found\n"
+        return _OK, f"overlay {signals.docker_root}\n", ""
     if verb == "ethtool" and len(args) == 2 and args[0] in ("-i", "-S"):
         return _ethtool(signals, args[0], args[1])
     if verb == "ping":
@@ -650,6 +675,24 @@ class FaultInjectors:
 
     def with_clock_unsynced(self):
         self.signals.ntp_synchronized = False
+        return self
+
+    def with_ntp_off(self):
+        """The node's time service is switched off, so it is not synchronised."""
+        self.signals.ntp_enabled = False
+        self.signals.ntp_synchronized = False
+        return self
+
+    def with_model_disk_free(self, free_bytes: int):
+        self.signals.model_disk_free = free_bytes
+        return self
+
+    def with_engine_root_free(self, free_bytes: int):
+        self.signals.engine_root_free = free_bytes
+        return self
+
+    def with_inodes_free(self, count: int):
+        self.signals.inodes_free = count
         return self
 
     def with_port_down(self, dev: str | None = None):

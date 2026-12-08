@@ -135,6 +135,12 @@ def _buildkit(finding: Finding) -> bool:
     return finding.remedy == BUILDKIT_INVALID_DATABASE_REMEDY
 
 
+def _time_sync_off(finding: Finding) -> bool:
+    from spark_pulse.agent.doctor_checks import TIME_SYNC_REMEDY
+
+    return finding.remedy == TIME_SYNC_REMEDY
+
+
 def _daemon_down(finding: Finding) -> bool:
     from spark_pulse.agent.doctor_checks import DAEMON_DOWN_REMEDY
 
@@ -215,6 +221,21 @@ REPAIRS: tuple[RepairAction, ...] = (
         # helper restarts it unless it cannot tell nothing is running, which is
         # a decision for a person (`force`).
         when=_daemon_down,
+    ),
+    RepairAction(
+        id="set-time-sync",
+        checks=("time-sync",),
+        transports=(HELPER, SSH, HUMAN),
+        # Switching the node's time service on interrupts nothing.
+        helper_action="SetTimeSync",
+        helper_args=("enabled",),
+        build=lambda facts: {"enabled": True},
+        ssh_privileged=True,
+        reversible="sudo timedatectl set-ntp false",
+        verify="time-sync",
+        # Only a node whose time service is off: one that has it on and still
+        # cannot reach a source is the network's, and a person's.
+        when=_time_sync_off,
     ),
     RepairAction(
         id="chown-engine-caches",

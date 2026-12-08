@@ -74,9 +74,10 @@ message HelperRequest {
     RestartDocker restart_docker = 23;
     RestartUserManager restart_user_manager = 24;
     MoveAsideBuildkitDb move_aside_buildkit_db = 25;
-    // Node tunings as repairs (#308).
+    // Node tunings as repairs (#308), and time sync once its check exists (#270).
     SetTuning set_tuning = 26;
     SetConsequentialTuning set_consequential_tuning = 27;
+    SetTimeSync set_time_sync = 28;
 
     ConfigureFabricPort configure_fabric_port = 7;
     // Reclaim and compaction stall histograms, per container (#256).
@@ -101,6 +102,7 @@ message HelperReply {
     UserManagerRestarting user_manager_restarting = 24;
     BuildkitMoved buildkit_moved = 25;
     TuningSet tuning_set = 26;
+    TimeSyncSet time_sync_set = 27;
 
     FabricPortConfigured fabric_port = 8;
     StallSummaries stalls = 9;
@@ -473,6 +475,23 @@ message TuningSet {
   // A failure carries the steps that ran in its detail (`partial: ...`).
   uint32 steps_run = 3;
   uint32 steps_skipped = 4;
+}
+
+// `timedatectl set-ntp true|false`, then a read of the answer back. Reversible;
+// not disruptive. The caller names a switch and nothing else. A failure after
+// the switch was set says so in its detail (`partial: ...`).
+message SetTimeSync {
+  option (action) = {
+    capability: "action.set_time_sync"
+    unit: ACTIONS
+    disruptive: false
+  };
+  bool enabled = 1;
+}
+
+message TimeSyncSet {
+  // What `timedatectl show -p NTP` reads after the change.
+  bool enabled = 1;
 }
 
 // Give one ConnectX port its fabric address through NetworkManager (#306): quiet
