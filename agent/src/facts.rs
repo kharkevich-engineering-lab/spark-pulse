@@ -331,6 +331,46 @@ fn ipv4_via_getifaddrs(want: &str) -> Option<(String, u32)> {
     answer
 }
 
+/// Every IPv4 address a netdev holds as `address/prefix`, in the order the
+/// kernel lists them (a link-local one may come first). Unlike [`interfaces`],
+/// nothing is filtered: the doctor wants what is really there.
+pub fn ipv4_cidrs(want: &str) -> Vec<String> {
+    use std::ffi::CStr;
+    let mut found = Vec::new();
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: as in `ipv4_via_getifaddrs`: the list is freed below and every
+    // pointer is null-checked before it is read.
+    if unsafe { libc::getifaddrs(&mut head) } != 0 {
+        return found;
+    }
+    let mut cursor = head;
+    while !cursor.is_null() {
+        let entry = unsafe { &*cursor };
+        cursor = entry.ifa_next;
+        if entry.ifa_name.is_null() || entry.ifa_addr.is_null() {
+            continue;
+        }
+        if unsafe { CStr::from_ptr(entry.ifa_name) }.to_string_lossy() != want {
+            continue;
+        }
+        if unsafe { &*entry.ifa_addr }.sa_family as i32 != libc::AF_INET {
+            continue;
+        }
+        let sin = unsafe { &*(entry.ifa_addr as *const libc::sockaddr_in) };
+        let o = u32::from_be(sin.sin_addr.s_addr).to_be_bytes();
+        let prefix = if entry.ifa_netmask.is_null() {
+            0
+        } else {
+            let mask = unsafe { &*(entry.ifa_netmask as *const libc::sockaddr_in) };
+            u32::from_be(mask.sin_addr.s_addr).count_ones()
+        };
+        found.push(format!("{}.{}.{}.{}/{}", o[0], o[1], o[2], o[3], prefix));
+    }
+    // SAFETY: `head` came from getifaddrs and is freed exactly once.
+    unsafe { libc::freeifaddrs(head) };
+    found
+}
+
 fn board_serial() -> String {
     for candidate in SERIAL_PATHS {
         if let Some(value) = read_trimmed(candidate) {
@@ -973,6 +1013,7 @@ fn unquote(value: &str) -> String {
 pub const CAPABILITIES: &[&str] = &[
     "probe_serve_process",
     "check_node",
+    "diagnose",
     // `~/...` repo paths in the snapshot ops, and `hub` space in GetNodeStats (#287).
     "tilde_paths",
     "hub_space",

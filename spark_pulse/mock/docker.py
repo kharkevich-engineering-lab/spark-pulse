@@ -1282,24 +1282,20 @@ class MockDockerService(DockerService):
             answered=True, alive=bool(found.serve_process_running)
         )
 
-    def run_host_probe(self, command_line: str, timeout_seconds: int = 0) -> Any:
-        """Run a host probe on a simulated node.
+    def diagnose(self, request: Any) -> Any:
+        """The doctor's node-local reads on a simulated node.
 
-        Simulation reads its host facts through ``mock.preflight``'s simulated
-        host, not this transport, so this exists only to satisfy the machine
-        service contract and records the command it was asked to run. It answers
-        the reachability probe truthfully and everything else with an empty
-        success, which is enough for a caller that resolves a mock service
-        directly.
+        A node the doctor is run against is a :class:`~spark_pulse.mock.
+        bootstrap_node.SimulatedNode`, whose own agent stub answers through
+        :mod:`spark_pulse.mock.node_diagnosis`; this service only satisfies the
+        machine-service contract. It answers no read, which the doctor reads
+        as *unknown*, never as a pass.
         """
         from spark_pulse.agent import agent_pb2 as pb
 
-        self.host_probes = getattr(self, "host_probes", [])
-        self.host_probes.append(command_line)
-        stdout = (
-            "spark-pulse-preflight\n" if "spark-pulse-preflight" in command_line else ""
-        )
-        return pb.HostProbeResult(exit_code=0, stdout=stdout, stderr="")
+        self.diagnoses = getattr(self, "diagnoses", [])
+        self.diagnoses.append(request)
+        return pb.Diagnosis()
 
     def check_node(self, request: Any) -> Any:
         """The node-local checks of a simulated node, judged as its agent would.

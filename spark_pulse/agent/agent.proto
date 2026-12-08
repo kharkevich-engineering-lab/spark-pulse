@@ -242,7 +242,6 @@ message Command {
     TerminateProcess terminate_process = 30;
     ConfigureFabric configure_fabric = 31;
     InstallBundle install_bundle = 32;
-    RunHostProbe run_host_probe = 33;
     ScanCache scan_cache = 34;
     CleanCache clean_cache = 35;
     CompactMemory compact_memory = 36;
@@ -252,10 +251,15 @@ message Command {
     GetHostEvents get_host_events = 40;
     ProbeServeProcess probe_serve_process = 41;
     CheckNode check_node = 42;
+    Diagnose diagnose = 43;
     DownloadSnapshot download_snapshot = 44;
     ServeSnapshot serve_snapshot = 45;
     StopServe stop_serve = 46;
   }
+  // 33 was RunHostProbe, a shell line the control plane chose and the agent ran
+  // under /bin/sh. Removed (#366): nothing sends a node a command to run.
+  reserved 33;
+  reserved "run_host_probe";
 }
 
 message CommandResult {
@@ -282,7 +286,6 @@ message CommandResult {
     ProcessTermination termination = 17;
     FabricResult fabric = 18;
     BundleInstalled bundle_installed = 19;
-    HostProbeResult host_probe = 20;
     CacheScan cache_scan = 21;
     CacheClean cache_clean = 22;
     MemoryCompaction memory_compaction = 23;
@@ -292,9 +295,12 @@ message CommandResult {
     HostEvents host_events = 27;
     ServeProcessProbe serve_probe = 28;
     NodeChecks node_checks = 29;
+    Diagnosis diagnosis = 30;
     SnapshotTransfer snapshot_transfer = 31;
     SnapshotServed snapshot_served = 32;
   }
+  reserved 20;
+  reserved "host_probe";
 }
 
 message CommandFailure {
@@ -918,28 +924,60 @@ message NodeChecks {
   repeated NetworkInterface interfaces = 10;
 }
 
-message RunHostProbe {
-  // A read-only host diagnostic. The agent runs it with `/bin/sh -c` as its
-  // own unprivileged user — never under sudo — with a hard timeout, and
-  // returns what the shell said. This is how the pre-flight learns a node's
-  // host facts (docker version, GPU, free memory, listening ports, network
-  // interfaces, free disk) now that it no longer logs in over SSH to ask. It
-  // grants the control plane nothing `InstallBundle` does not: that op already
-  // unpacks and runs a delivered binary as this same user. The command is set
-  // by the control plane's own pre-flight, not by any node input.
-  string command = 1;
-  // Seconds before the command is killed. 0 means the agent's default.
-  uint32 timeout_seconds = 2;
+// The doctor's node-local reads, taken by the agent itself (#366).
+//
+// What the doctor used to send as shell text (`systemctl is-active`, `df -Pk`,
+// `sudo -n -l`, a `for` loop over /sys/class/infiniband, `find ! -user`) is a
+// fixed catalogue the agent holds: it reads the files and execs the few
+// programs it needs by argv, never through a shell, and answers with typed
+// readings. Nothing the control plane sends is ever run as a command line; the
+// request names *which* reads and carries the few values they need (peer
+// addresses, directories, the units of the clean-ups the operator selected).
+//
+// The reply is one finding per read, in the shape of `CheckNode`'s: a status,
+// a `reason_code` the control plane puts into words, and the readings. A read
+// the agent could not take is `unknown` with a reason, never a pass. The
+// verdicts that depend on policy and on the fleet (what a low disk is, what a
+// skew is) stay on the control plane, which holds the registry, the catalogue
+// of clean-ups and the wording.
+//
+// Checks: unit, linger, docker_socket, agent_disk, clock, agent_privilege,
+// fabric, fabric_counters, versions, fabric_peers, engine_caches, tunings.
+message Diagnose {
+  // light | full. A read whose tier is `full` is skipped in a `light` request.
+  string tier = 1;
+  repeated string checks = 2;
+  // The agent's own unit name (the control plane's catalogue says it).
+  string unit = 3;
+  // Directories whose filesystem is the agent's identity store, in the order
+  // they are tried; `~/` is expanded on the node.
+  repeated string identity_dirs = 4;
+  // Fabric peer addresses to ping (the `fabric_peers` check): three
+  // unfragmentable 9000-byte echoes each. IPv4 only; anything else is refused.
+  repeated string peers = 5;
+  // Directories whose entries owned by someone else are counted (the
+  // `engine_caches` check); `~/` is expanded on the node.
+  repeated string cache_dirs = 6;
+  // The node clean-ups to read (the `tunings` check).
+  repeated TuningRead tunings = 7;
+  // The RDMA port counters to read (the `fabric_counters` check), as
+  // `counters/<name>` or `hw_counters/<name>` under each port. The control
+  // plane owns which counters are judged and which only reported; the agent
+  // reads exactly these and refuses a name that is not a plain leaf.
+  repeated string counters = 8;
 }
 
-message HostProbeResult {
-  // The shell's exit status. 124 is a timeout, matching coreutils `timeout`;
-  // 127 means the shell itself could not be started. A result arriving at all
-  // means the node was reachable — that distinction lives in the transport,
-  // never in this message.
-  int32 exit_code = 1;
-  string stdout = 2;
-  string stderr = 3;
+message TuningRead {
+  string id = 1;
+  // The units whose state is read (`systemctl show`), in the order asked.
+  repeated string units = 2;
+  // What else it needs: `default_target` (systemd's), `watermark` (the
+  // kernel's vm.watermark_boost_factor), `cmdline` (/proc/cmdline) or `snaps`.
+  repeated string also = 3;
+}
+
+message Diagnosis {
+  repeated CheckFinding findings = 1;
 }
 
 // The engine caches on this node's disk, measured.

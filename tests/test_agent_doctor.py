@@ -34,7 +34,7 @@ from spark_pulse.agent.local import start_local_agent
 from spark_pulse.mock.bootstrap_node import (
     SudoPolicy,
     _split_operators,
-    host_probe_handler,
+    agent_stub_handler,
 )
 from spark_pulse.mock.docker import MockDockerClient, MockDockerService
 from tests.agent_bootstrap_fixtures import (
@@ -149,9 +149,9 @@ def mutations(node, since: int = 0) -> list[str]:
 async def install(
     agent_server, agent_fleet, node, agent_bundle, *, probes=True, **kwargs
 ):
-    """Install the agent; by default one that answers ``RunHostProbe``, the way
+    """Install the agent; by default one that answers ``Diagnose``, the way
     a real agent does. ``probes=False`` is an agent that refuses it."""
-    node.answers_probes = probes
+    node.answers_diagnose = probes
     return await do_install(agent_server, agent_fleet, node, agent_bundle, **kwargs)
 
 
@@ -307,7 +307,7 @@ async def test_a_docker_daemon_that_is_down_needs_a_human_on_that_machine(
         agent_server, report.node_id, access=access(), connector=agent_fleet
     )
     socket = found.get("docker-socket")
-    assert socket.status == "broken"
+    assert socket.status == "broken", socket.detail
     assert socket.verdict == NEEDS_HUMAN
     assert "not answering" in socket.detail
     # The daemon's own last word, from `journalctl -u docker`, not just "it
@@ -685,7 +685,7 @@ async def test_a_node_whose_caches_are_its_operators_is_clean(
     )
     caches = found.get(ENGINE_CACHE_CHECK)
     assert caches.status == "ok"
-    assert caches.channel == "ssh"
+    assert caches.channel == "agent"
     assert USER in caches.detail
     assert found.healthy
     assert mutations(node, mark) == []
@@ -774,7 +774,7 @@ async def test_the_control_nodes_caches_are_read_over_its_own_agent(
 
     It is the machine the 17,980 root-owned entries were found on, and it is
     the one the doctor never treats over SSH, so the check has to reach it
-    some other way: `RunHostProbe`, unprivileged, and the verdict is the
+    some other way: `Diagnose`, unprivileged, and the verdict is the
     `chown` line to run there.
     """
     node = make_node(tmp_path)
@@ -782,7 +782,7 @@ async def test_the_control_nodes_caches_are_read_over_its_own_agent(
     make_caches(node)
     node.foreign_owned.update({"~/.cache/huggingface": 12})
     stub = node.agent_runner.agent_for(node.host)
-    stub.handler = host_probe_handler(node, USER)
+    stub.handler = agent_stub_handler(node, USER)
 
     found = await diagnose(agent_server, report.node_id)
     caches = found.get(ENGINE_CACHE_CHECK)
@@ -824,10 +824,14 @@ async def test_the_doctor_works_over_ssh_when_the_agent_is_unreachable(
     )
     assert "ssh" in found.channels
     assert "agent" not in found.channels
-    # SSH still answered everything host-level.
+    # SSH still answers what only it can: the agent service's own state and
+    # the identity files. What the agent alone reads is unknown, never read
+    # over the login.
     assert found.get("linger").status == "ok"
+    assert found.get("unit").channel == "ssh"
     assert found.get("identity").status == "ok"
-    assert found.get("docker-socket").status == "ok"
+    assert found.get("docker-socket").status == "unknown"
+    assert found.get("disk").status == "unknown"
     assert found.get("agent-connection").status == "broken"
 
 
@@ -866,51 +870,55 @@ async def test_an_agent_that_fails_the_host_reads_is_unknown_with_the_reason(
         assert finding.channel == "agent"
 
 
-async def test_an_agent_that_did_not_answer_is_read_over_ssh_when_a_session_is_open(
+async def test_an_agent_that_did_not_answer_is_read_over_ssh_only_for_its_own_service(
     agent_server, agent_fleet, agent_bundle, tmp_path
 ):
-    """A pre-op agent ("command carries no op") must not hide a host that SSH
-    can read: the five checks come from the login, and the channels say so."""
+    """A pre-op agent ("command carries no op") must not hide the agent
+    service's own state, which a login can say; every other check is unknown and
+    nothing is read by logging in for it."""
     node = make_node(tmp_path)
     report = await install(agent_server, agent_fleet, node, agent_bundle, probes=False)
+    mark = len(node.commands)
 
     found = await diagnose(
         agent_server, report.node_id, access=access(), connector=agent_fleet
     )
     assert found.channels == ["agent", "ssh"]
-    for check in ("unit", "linger", "docker-socket", "disk", "clock"):
+    for check in ("unit", "linger"):
         finding = found.get(check)
         assert finding.status == "ok", (check, finding)
         assert finding.channel == "ssh"
+    for check in ("docker-socket", "disk", "clock"):
+        finding = found.get(check)
+        assert finding.status == "unknown", (check, finding)
+        assert finding.channel == "agent"
     assert len([f for f in found.findings if f.check == "disk"]) == 1
+    asked = " ".join(c["command"] for c in node.commands[mark:])
+    assert "df -" not in asked and "date +%s" not in asked
 
 
-async def test_one_hung_command_marks_only_its_own_check_unknown(
+async def test_one_read_that_timed_out_marks_only_its_own_check_unknown(
     agent_server, agent_fleet, agent_bundle, tmp_path
 ):
-    from spark_pulse.agent import agent_pb2 as pb
-
     node = make_node(tmp_path)
     report = await install(agent_server, agent_fleet, node, agent_bundle)
-    answer = host_probe_handler(node, USER)
+    answer = agent_stub_handler(node, USER)
 
     def handler(command):
-        if (
-            command.WhichOneof("op") == "run_host_probe"
-            and "docker version" in command.run_host_probe.command
-        ):
-            result = pb.CommandResult(command_id=command.command_id)
-            result.host_probe.CopyFrom(
-                pb.HostProbeResult(exit_code=124, stderr="timed out after 15s")
-            )
-            return result
-        return answer(command)
+        result = answer(command)
+        if command.WhichOneof("op") == "diagnose":
+            for finding in result.diagnosis.findings:
+                if finding.check == "docker_socket":
+                    finding.status = "unknown"
+                    finding.reason_code = "timeout"
+                    del finding.readings[:]
+        return result
 
     node.agent_runner.agent_for(node.host).handler = handler
     found = await diagnose(agent_server, report.node_id)
     socket = found.get("docker-socket")
     assert socket.status == "unknown"
-    assert "timed out" in socket.detail
+    assert "took too long" in socket.detail
     assert found.get("disk").status == "ok"
     assert found.get("clock").status == "ok"
     assert found.get("unit").status == "ok"
@@ -923,27 +931,24 @@ async def test_a_silent_agent_costs_one_wait_not_one_per_command(
 
     node = make_node(tmp_path)
     report = await install(agent_server, agent_fleet, node, agent_bundle)
-    calls = []
-
-    async def silent(self, command_line, timeout_seconds=0):
-        calls.append(command_line)
-        raise TimeoutError("no answer from the agent")
-
     asked = []
+    diagnoses = []
 
     async def silent_check(self, request):
         asked.append(request)
         raise TimeoutError("no answer from the agent")
 
-    monkeypatch.setattr(NodeOperations, "run_host_probe", silent)
+    async def silent_diagnose(self, request, timeout=None):
+        diagnoses.append(request)
+        raise TimeoutError("no answer from the agent")
+
+    monkeypatch.setattr(NodeOperations, "diagnose", silent_diagnose)
     monkeypatch.setattr(NodeOperations, "check_node", silent_check)
     found = await diagnose(agent_server, report.node_id)
-    # The runtime check is a typed op of its own and sends no command. Its
-    # silence is the one wait for the node: the catalogue is spared (one guard
-    # for both), and the cache check has its own transport (one more ask).
+    # The runtime check is a typed op of its own. Its silence is the one wait
+    # for the node: the catalogue is spared (one guard for both).
     assert len(asked) == 1
-    assert len(calls) <= 1, calls
-    assert not [c for c in calls if c.startswith(("systemctl", "df", "date"))]
+    assert len(diagnoses) == 0
     for check in ("unit", "linger", "docker-socket", "disk", "clock"):
         assert found.get(check).status == "unknown", check
 
@@ -997,21 +1002,7 @@ async def test_the_control_node_is_diagnosed_by_the_same_function(
     reading a test must not take from it, so ``df`` is answered with a fixed
     healthy value and every other command goes through to the real agent.
     """
-    from spark_pulse.agent import agent_pb2 as pb
-    from spark_pulse.agent.operations import NodeOperations
 
-    real = NodeOperations.run_host_probe
-
-    async def probe(self, command_line, timeout_seconds=0):
-        if command_line.startswith("df -Pk"):
-            return pb.HostProbeResult(
-                exit_code=0,
-                stdout="Filesystem 1024-blocks Used Available Capacity Mounted on\n"
-                f"/dev/test {400 * 1024**2} 1 {200 * 1024**2} 50% /\n",
-            )
-        return await real(self, command_line, timeout_seconds)
-
-    monkeypatch.setattr(NodeOperations, "run_host_probe", probe)
     local = await start_local_agent(
         agent_server,
         directory=tmp_path / "local-agent",
@@ -1067,6 +1058,11 @@ async def test_the_control_node_is_diagnosed_by_the_same_function(
                 # What drop-ins the machine running the tests holds is the
                 # host's, not this test's (#266).
                 "agent-privilege",
+                # Read for real from this machine by its own agent: its disk,
+                # its clock and who owns its caches are the host's.
+                "disk",
+                "clock",
+                "engine-cache-ownership",
             )
             # The agent is real and reads this machine's own fabric: a CI
             # runner with a 100 Gb/s mlx5 NIC is not a Spark, and what it
@@ -1156,7 +1152,6 @@ async def test_an_old_agent_leaves_fabric_checks_unknown_once_and_never_over_ssh
     agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
 ):
     from spark_pulse.agent import doctor as doctor_module
-    from spark_pulse.agent.doctor_checks import fabric as fc
 
     monkeypatch.setattr(
         doctor_module, "fabric_record_for", lambda *a, **k: _fabric_record()
@@ -1171,8 +1166,8 @@ async def test_an_old_agent_leaves_fabric_checks_unknown_once_and_never_over_ssh
         assert len(mine) == 1, check
         assert (mine[0].status, mine[0].channel) == ("unknown", "agent")
     assert len([f for f in found.findings if f.check == "versions"]) == 1
-    asked = [c["command"] for c in node.commands]
-    assert fc.PORTS_COMMAND not in asked and fc.COUNTERS_COMMAND not in asked
+    asked = " ".join(c["command"] for c in node.commands)
+    assert "infiniband" not in asked and "ping" not in asked
 
 
 async def test_a_node_with_no_fabric_record_reports_no_fabric_check_even_unreachable(
@@ -1212,9 +1207,8 @@ async def test_with_the_agent_down_no_fabric_check_is_read_over_ssh(
         )
     assert [f.status for f in found.findings if f.check == "versions"] == ["unknown"]
     assert len([f for f in found.findings if f.check == "disk"]) == 1
-    from spark_pulse.agent.doctor_checks import fabric as fc
-
-    assert fc.PORTS_COMMAND not in [c["command"] for c in node.commands]
+    asked = " ".join(c["command"] for c in node.commands)
+    assert "infiniband" not in asked and "ping" not in asked
 
 
 async def _unknown_once(found):
@@ -1295,3 +1289,41 @@ async def test_a_registry_failure_makes_the_fabric_checks_unknown_not_absent(
             "could not read the fabric record: the registry is locked" in finding.detail
         )
     assert len(mine) == len({f.check for f in mine})
+
+
+async def test_an_agent_too_old_for_diagnose_says_so_at_the_top_of_the_report(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    from spark_pulse.agent.operations import NodeOperations
+
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+
+    async def old(self, request, timeout=None):
+        raise RuntimeError("command carries no op")
+
+    monkeypatch.setattr(NodeOperations, "diagnose", old)
+    found = await diagnose(agent_server, report.node_id)
+    top = next(f for f in found.findings if f.check == "agent-version")
+    assert top.status == "warn"
+    assert top.detail.startswith("update the agent on ")
+    assert report.node_id in top.remedy and "/update" in top.remedy
+    assert [f.check for f in found.findings].count("agent-version") == 1
+    for check in ("docker-socket", "disk", "clock"):
+        assert found.get(check).status == "unknown"
+        assert "update the agent" in found.get(check).detail
+
+
+@pytest.mark.asyncio
+async def test_the_control_nodes_outdated_agent_is_told_to_upgrade_the_package():
+    from spark_pulse.agent import doctor
+    from spark_pulse.agent.local import CONTROL_NODE_NAME
+
+    report = doctor.DoctorReport(node_id="local")
+    reads = {"clock": doctor.Reads(reachable=False, error="update the agent")}
+    entry = type("Entry", (), {"name": CONTROL_NODE_NAME})()
+    doctor._explain_outdated(report, reads, "local", entry)
+    top = report.findings[0]
+    assert top.check == "agent-version"
+    assert "upgrade the spark-pulse package" in top.remedy
+    assert "/update" not in top.remedy

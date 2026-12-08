@@ -1,15 +1,14 @@
-"""The doctor's catalogue of checks: its shape, its read-only promise, and the
-fleet and helper rules. Pure — nothing here touches a node."""
+"""The doctor's catalogue of checks: its shape, its promise that nothing is sent
+to a node as a command line, and the fleet and helper rules. Pure — nothing here
+touches a node."""
 
 from __future__ import annotations
 
-import re
-
+from spark_pulse.agent import diagnosis
 from spark_pulse.agent import doctor_checks as dc
 from spark_pulse.agent.doctor_checks import (
     CATEGORIES,
     CHECKS,
-    NEEDS,
     PRIVILEGES,
     TIERS,
     Check,
@@ -17,21 +16,9 @@ from spark_pulse.agent.doctor_checks import (
     Finding,
     FleetCheck,
     FleetFinding,
-    Outcome,
+    Reads,
+    Row,
 )
-
-#: Commands that would change a node. ``sudo -n -l`` (#266's ``agent-privilege``)
-#: only lists the policy, and is the one named exception when that check lands.
-FORBIDDEN_WORDS = re.compile(
-    r"(?<![\w-])(sudo|rm|mv|chmod|chown|tee)(?![\w-])"
-    r"|systemctl(\s+--user)?\s+(start|stop|restart|enable|disable)\b"
-)
-ALLOWED_SUDO = {"agent-privilege"}
-
-
-def _redirects(command: str) -> list[str]:
-    stripped = command.replace("2>/dev/null", "")
-    return re.findall(r"[<>]", stripped)
 
 
 def test_ids_are_unique_and_every_check_is_classified():
@@ -41,8 +28,13 @@ def test_ids_are_unique_and_every_check_is_classified():
         assert check.category in CATEGORIES, check.id
         assert check.tier in TIERS, check.id
         assert check.privilege in PRIVILEGES, check.id
-        assert set(check.needs) <= set(NEEDS), check.id
-        assert check.commands, check.id
+
+
+def test_every_check_names_a_read_the_agent_has():
+    """A check is a name the agent knows, never a line of text for a shell."""
+    for check in CHECKS:
+        assert check.read in diagnosis.READS, check.id
+    assert not hasattr(CHECKS[0], "commands")
 
 
 def test_check_for_finds_by_id():
@@ -50,34 +42,11 @@ def test_check_for_finds_by_id():
     assert dc.check_for("no-such-check") is None
 
 
-def test_every_catalogued_command_is_read_only():
-    for check in CHECKS:
-        for command in check.commands:
-            if check.id in ALLOWED_SUDO:
-                continue
-            assert not FORBIDDEN_WORDS.search(command), (check.id, command)
-            assert not _redirects(command), (check.id, command)
-
-
-def test_the_ratchet_catches_what_it_is_for():
-    for bad in (
-        "sudo -n true",
-        "echo x > /etc/y",
-        "rm -rf /tmp/x",
-        "systemctl restart docker",
-        "systemctl --user disable x",
-        "cat /etc/passwd | tee /tmp/a",
-    ):
-        assert FORBIDDEN_WORDS.search(bad) or _redirects(bad), bad
-    assert not FORBIDDEN_WORDS.search("systemctl --user is-active x")
-    assert not _redirects("df -Pk /x 2>/dev/null || df -Pk /y")
-
-
 def test_a_transport_failure_is_unknown_with_the_reason_never_ok():
     check = dc.check_for("clock")
-    finding = dc.evaluate_outputs(
+    finding = dc.evaluate_reads(
         check,
-        [Outcome(reachable=False, error="the stream is gone")],
+        Reads(reachable=False, error="the stream is gone"),
         CheckContext(now=0.0),
         channel="agent",
     )
@@ -90,21 +59,28 @@ def test_a_transport_failure_is_unknown_with_the_reason_never_ok():
     )
 
 
-def test_a_command_that_ran_and_failed_is_read_not_hidden():
-    finding = dc.evaluate_outputs(
-        dc.check_for("clock"),
-        [Outcome(reachable=True, returncode=127, stderr="date: not found")],
-        CheckContext(now=0.0),
+def test_a_read_the_agent_could_not_take_is_unknown_in_the_operators_words():
+    finding = dc.evaluate_reads(
+        dc.check_for("disk"),
+        Reads(status="unknown", reason="unmeasured"),
+        CheckContext(),
         channel="agent",
     )
     assert finding.status == "unknown"
-    assert finding.detail == "date did not answer"
+    assert finding.detail == dc.REASON_WORDS["unmeasured"]
+
+
+def test_a_clock_the_node_did_not_report_is_unknown():
+    finding = dc.evaluate_reads(
+        dc.check_for("clock"), Reads(), CheckContext(now=0.0), channel="agent"
+    )
+    assert finding.status == "unknown"
 
 
 def test_a_helper_read_check_with_no_dispatcher_is_unknown_needs_the_helper():
     ran: list[str] = []
 
-    def evaluate(outputs, ctx):  # pragma: no cover - must not be reached
+    def evaluate(reads, ctx):  # pragma: no cover - must not be reached
         ran.append("evaluated")
         return Finding("kernel-log", "ok", "fine")
 
@@ -112,14 +88,12 @@ def test_a_helper_read_check_with_no_dispatcher_is_unknown_needs_the_helper():
         "kernel-log",
         "kernel",
         "full",
-        ("dmesg --level=err",),
+        "kernel_log",
         evaluate,
         privilege="helper-read",
         helper_action="ReadKernelLog",
     )
-    finding = dc.evaluate_outputs(
-        check, [Outcome(True, 0, "x")], CheckContext(), channel="agent"
-    )
+    finding = dc.evaluate_reads(check, Reads(), CheckContext(), channel="agent")
     assert finding.status == "unknown"
     assert "needs the helper" in finding.detail
     assert "ReadKernelLog" in finding.detail
@@ -127,18 +101,18 @@ def test_a_helper_read_check_with_no_dispatcher_is_unknown_needs_the_helper():
 
 
 def test_the_context_carries_previous_so_delta_checks_are_pure():
-    def evaluate(outputs, ctx):
-        now = float(outputs[0].stdout)
+    def evaluate(reads, ctx):
+        now = float(reads.get("errors"))
         before = (ctx.previous or {}).get("errors")
         if before is None:
             return Finding("errs", "ok", "first reading")
         return Finding("errs", "warn" if now > before else "ok", f"{now - before:+.0f}")
 
-    check = Check("errs", "kernel", "light", ("cat /x",), evaluate)
-    out = [Outcome(True, 0, "7")]
-    first = dc.evaluate_outputs(check, out, CheckContext(), channel="agent")
-    again = dc.evaluate_outputs(
-        check, out, CheckContext(previous={"errors": 3.0}), channel="agent"
+    check = Check("errs", "kernel", "light", "errs", evaluate)
+    reads = Reads(values={"errors": 7})
+    first = dc.evaluate_reads(check, reads, CheckContext(), channel="agent")
+    again = dc.evaluate_reads(
+        check, reads, CheckContext(previous={"errors": 3.0}), channel="agent"
     )
     assert first.detail == "first reading"
     assert again.status == "warn"
@@ -147,7 +121,8 @@ def test_the_context_carries_previous_so_delta_checks_are_pure():
 def test_a_fleet_check_over_a_pair_attaches_a_finding_to_each_node_it_concerns():
     def evaluate(readings):
         seen = {
-            node: checks["clock"][0].stdout.strip() for node, checks in readings.items()
+            node: checks["clock"].get("epoch_seconds")
+            for node, checks in readings.items()
         }
         if len(set(seen.values())) == 1:
             return []
@@ -160,8 +135,8 @@ def test_a_fleet_check_over_a_pair_attaches_a_finding_to_each_node_it_concerns()
 
     stub = FleetCheck("stub-skew", "host", evaluate)
     readings = {
-        "node-a": {"clock": [Outcome(True, 0, "100\n")]},
-        "node-b": {"clock": [Outcome(True, 0, "400\n")]},
+        "node-a": {"clock": Reads(values={"epoch_seconds": 100})},
+        "node-b": {"clock": Reads(values={"epoch_seconds": 400})},
     }
     found = dc.evaluate_fleet(readings, [stub])
     assert len(found) == 1
@@ -171,18 +146,30 @@ def test_a_fleet_check_over_a_pair_attaches_a_finding_to_each_node_it_concerns()
     assert dc.evaluate_fleet({"node-a": readings["node-a"]}, [stub]) == []
 
 
+def _linger(**values):
+    return Reads(values={"user": "alex", **values})
+
+
 def test_an_unreadable_linger_is_unknown_not_a_fault():
     check = dc.check_for("linger")
-    out = [
-        Outcome(True, 3, "inactive\n"),
-        Outcome(True, 0, "active\n"),
-        Outcome(True, 0, "alex\n"),
-        Outcome(True, 1, "", "Failed to query: Access denied"),
-    ]
     # A system unit does not depend on lingering, whatever loginctl says.
-    assert dc.evaluate_outputs(check, out, CheckContext(), channel="agent").ok
-    out[1] = Outcome(True, 3, "inactive\n")
-    finding = dc.evaluate_outputs(check, out, CheckContext(), channel="agent")
+    assert dc.evaluate_reads(
+        check,
+        _linger(user_active="inactive", system_active="active", linger_ok=False),
+        CheckContext(),
+        channel="agent",
+    ).ok
+    finding = dc.evaluate_reads(
+        check,
+        _linger(
+            user_active="inactive",
+            system_active="inactive",
+            linger_ok=False,
+            linger_message="Failed to query: Access denied",
+        ),
+        CheckContext(),
+        channel="agent",
+    )
     assert finding.status == "unknown"
     assert finding.detail.startswith("could not read lingering")
     assert finding.verdict == dc.NOTHING_TO_DO
@@ -192,17 +179,23 @@ def test_the_disk_check_looks_where_the_installer_put_the_identity():
     from types import SimpleNamespace
 
     from spark_pulse.agent.bootstrap import paths_for
+    from spark_pulse.agent.doctor_checks import node
 
-    home = SimpleNamespace(home="$HOME", user="u", uid=1)
-    command = dc.check_for("disk").commands[0]
-    assert paths_for("user", home).identity_dir in command
-    assert paths_for("system", home).identity_dir in command
+    home = SimpleNamespace(home="~", user="u", uid=1)
+    assert node.USER_IDENTITY_DIR == paths_for("user", home).identity_dir
+    assert node.SYSTEM_IDENTITY_DIR == paths_for("system", home).identity_dir
 
 
 def test_ssh_only_are_the_identity_and_reachability_checks():
     assert dc.SSH_ONLY == ("identity", "reachability")
     for check_id in dc.SSH_ONLY:
         assert dc.check_for(check_id) is None
+
+
+def test_the_agent_service_is_the_only_thing_a_login_reads_for_a_silent_agent():
+    assert dc.AGENT_SERVICE_CHECKS == {"unit", "linger"}
+    for check_id in dc.AGENT_SERVICE_CHECKS:
+        assert dc.check_for(check_id) is not None
 
 
 def test_the_docker_socket_check_does_not_apply_to_podman():
@@ -219,3 +212,14 @@ def test_the_control_node_has_no_unit_of_its_own():
     for check_id in ("unit", "linger"):
         assert not dc.check_for(check_id).applies(CheckContext(control_node=True))
     assert dc.check_for("disk").applies(CheckContext(control_node=True))
+
+
+def test_reads_are_typed_and_a_missing_value_is_empty_never_a_guess():
+    reads = Reads(
+        values={"n": 3, "on": True, "name": "x", "names": ["a", "b"]},
+        rows=(Row("rocep1s0f0", "port"), Row("peer", "other")),
+    )
+    assert reads.text("name") == "x" and reads.text("absent") == ""
+    assert reads.flag("on") and not reads.flag("absent")
+    assert reads.listing("names") == ("a", "b") and reads.listing("n") == ()
+    assert [r.subject for r in reads.rows_of("port")] == ["rocep1s0f0"]

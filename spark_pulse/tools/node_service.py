@@ -496,8 +496,8 @@ class NodeService(Protocol):
         """Update this node's agent over its stream (no SSH)."""
         ...
 
-    def run_host_probe(self, command_line: str, timeout_seconds: int = 0) -> Any:
-        """Run one read-only host diagnostic on the node (for the doctor)."""
+    def diagnose(self, request: Any) -> Any:
+        """The doctor's node-local reads, taken by the node's agent."""
         ...
 
     def check_node(self, request: Any) -> Any:
@@ -591,7 +591,7 @@ NODE_MACHINE_METHODS: tuple[str, ...] = (
     "terminate_process",
     "configure_fabric",
     "install_bundle",
-    "run_host_probe",
+    "diagnose",
     "check_node",
     "probe_outbound",
     "invoke_helper",
