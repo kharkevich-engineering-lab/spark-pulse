@@ -777,5 +777,8 @@ def warm() -> None:
     """
     current = store()
     if isinstance(current, DbConfigStore):
-        current._ensure()
+        # ``_refresh`` runs ``_ensure`` itself. It also reads the settings, so a
+        # key that cannot open them (or an unreachable database with nothing
+        # held yet) refuses at start, where an operator is watching, rather
+        # than at the first request.
         current._refresh()

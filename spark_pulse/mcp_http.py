@@ -230,6 +230,25 @@ _BACKGROUND: set[asyncio.Task] = set()
 HEARTBEAT_SECONDS = 5.0
 
 
+async def _confirm_state(fn: Any, *args: Any, what: str, **kwargs: Any) -> Any:
+    """Run a confirmation-state call off the event loop (the table is in the database).
+
+    A refused state is the caller's mistake (-32602); anything else is the
+    store failing, answered as a structured -32603 that names no database detail
+    (it is logged here), ``what`` saying whether the state was read or recorded.
+    """
+    try:
+        return await asyncio.to_thread(fn, *args, **kwargs)
+    except mcp_confirm.StateError as exc:
+        raise McpError(INVALID_PARAMS, f"Invalid requestState: {exc}")
+    except Exception:
+        logger.exception("MCP confirmation state could not be %s", what)
+        raise McpError(
+            INTERNAL_ERROR,
+            f"The confirmation state could not be {what}; try again",
+        )
+
+
 async def _rest(
     app: Any, tool: Tool, args: dict[str, Any], principal: dict[str, Any] | None = None
 ) -> httpx.Response:
@@ -362,33 +381,17 @@ async def call_tool(
     if mcp_confirm.applies(tool, call.capabilities, modern=call.modern):
         verdict = mcp_confirm.answer(params)
         if "requestState" in params or verdict is not None:
-            try:
-                # The table is in the database: off the event loop.
-                state = await asyncio.to_thread(
-                    mcp_confirm.read_state,
-                    params.get("requestState"),
-                    tool=tool,
-                    args=args,
-                    subject=call.subject,
-                )
-            except mcp_confirm.StateError as exc:
-                raise McpError(INVALID_PARAMS, f"Invalid requestState: {exc}")
-            except Exception:  # the database, in HA mode: no details to the caller
-                logger.exception("MCP confirmation state could not be read")
-                raise McpError(
-                    INTERNAL_ERROR, "The confirmation state is unavailable; try again"
-                )
+            state = await _confirm_state(
+                mcp_confirm.read_state,
+                params.get("requestState"),
+                what="read",
+                tool=tool,
+                args=args,
+                subject=call.subject,
+            )
             if verdict is None:
                 return mcp_confirm.ask(tool, args, subject=call.subject)
-            try:
-                await asyncio.to_thread(mcp_confirm.consume, state)
-            except mcp_confirm.StateError as exc:
-                raise McpError(INVALID_PARAMS, f"Invalid requestState: {exc}")
-            except Exception:  # the database, in HA mode: no details to the caller
-                logger.exception("MCP confirmation state could not be read")
-                raise McpError(
-                    INTERNAL_ERROR, "The confirmation state is unavailable; try again"
-                )
+            await _confirm_state(mcp_confirm.consume, state, what="recorded")
             if verdict != "yes":
                 reason = verdict.split(": ", 1)[1]
                 return result(

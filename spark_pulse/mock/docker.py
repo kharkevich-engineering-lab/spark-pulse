@@ -539,6 +539,9 @@ class MockDockerService(DockerService):
             repo: {rev: list(files) for rev, files in revisions.items()}
             for repo, revisions in _models.simulated_snapshots().items()
         }
+        #: The completion marker beside each repository, as its agent would
+        #: list it: what a filtered download or a replica wrote.
+        self.snapshot_markers: dict[str, str] = {}
         #: Downloads asked of this node (#287) and serves it holds open (#294).
         self.downloads: list[dict] = []
         self.serves: dict[str, dict] = {}
@@ -1352,7 +1355,11 @@ class MockDockerService(DockerService):
         revisions = self.snapshots.get(self._expand(repo_path)) or {}
         resolved = revision or next(iter(revisions), "")
         files = revisions.get(resolved)
-        listing = pb.SnapshotListing(revision=resolved, present=files is not None)
+        listing = pb.SnapshotListing(
+            revision=resolved,
+            present=files is not None,
+            marker_json=self.snapshot_markers.get(self._expand(repo_path), ""),
+        )
         for name, size in files or []:
             entry = listing.files.add()
             entry.path = name
@@ -1443,6 +1450,9 @@ class MockDockerService(DockerService):
                     }
                 )
         self.snapshots.setdefault(repo, {})[revision] = landed
+        marker = kwargs.get("marker_json")
+        if marker:
+            self.snapshot_markers[repo] = str(marker)
         self.downloads.append(
             {
                 "repo_path": repo_path,
@@ -1528,6 +1538,7 @@ class MockDockerService(DockerService):
             freed = sum(size for files in revisions.values() for _name, size in files)
             paths = [repo_path]
             self.snapshots.pop(repo_path, None)
+            self.snapshot_markers.pop(repo_path, None)
         return pb.SnapshotRemoval(removed=True, freed_bytes=freed, paths=paths)
 
     def copy_to_container(

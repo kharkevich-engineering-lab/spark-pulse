@@ -276,6 +276,58 @@ mod tests {
         snapshot
     }
 
+    fn marker_path(root: &Path) -> PathBuf {
+        root.join(".spark-pulse").join("replica.json")
+    }
+
+    fn marker_of(root: &Path) -> String {
+        read_marker(&root.to_string_lossy())
+    }
+
+    #[test]
+    fn a_marker_is_listed_verbatim() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(marker_path(tmp.path()).parent().unwrap()).unwrap();
+        let body = "{\"allow_patterns\": [\"*.gguf\"],\n \"revision\":\"abc\"}";
+        fs::write(marker_path(tmp.path()), body).unwrap();
+        assert_eq!(marker_of(tmp.path()), body);
+    }
+
+    #[test]
+    fn no_marker_lists_as_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(marker_of(tmp.path()), "");
+    }
+
+    #[test]
+    fn a_marker_over_the_limit_is_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(marker_path(tmp.path()).parent().unwrap()).unwrap();
+        fs::write(
+            marker_path(tmp.path()),
+            vec![b'x'; MARKER_LIMIT as usize + 1],
+        )
+        .unwrap();
+        assert_eq!(marker_of(tmp.path()), "");
+        fs::write(marker_path(tmp.path()), vec![b'x'; MARKER_LIMIT as usize]).unwrap();
+        assert_eq!(marker_of(tmp.path()).len(), MARKER_LIMIT as usize);
+    }
+
+    #[test]
+    fn a_marker_that_is_a_directory_is_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(marker_path(tmp.path())).unwrap();
+        assert_eq!(marker_of(tmp.path()), "");
+    }
+
+    #[test]
+    fn a_marker_that_is_not_utf8_is_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(marker_path(tmp.path()).parent().unwrap()).unwrap();
+        fs::write(marker_path(tmp.path()), [0xff, 0xfe, 0x00]).unwrap();
+        assert_eq!(marker_of(tmp.path()), "");
+    }
+
     #[test]
     fn lists_a_snapshot_by_its_revision() {
         let tmp = tempfile::tempdir().unwrap();

@@ -26,8 +26,8 @@ BLOCKING = {
 }
 
 
-def _direct_calls(coroutine: ast.AsyncFunctionDef) -> list[tuple[int, str]]:
-    """Calls made by the coroutine itself, not by a function nested in it."""
+def _direct_calls(scope: ast.AST, names: set[str] = BLOCKING) -> list[tuple[int, str]]:
+    """Calls to ``names`` made by the scope itself, not by a function nested in it."""
     found: list[tuple[int, str]] = []
 
     def walk(node: ast.AST) -> None:
@@ -39,25 +39,48 @@ def _direct_calls(coroutine: ast.AsyncFunctionDef) -> list[tuple[int, str]]:
                 name = func.attr if isinstance(func, ast.Attribute) else None
                 if isinstance(func, ast.Name):
                     name = func.id
-                if name in BLOCKING:
+                if name in names:
                     found.append((child.lineno, name))
             walk(child)
 
-    walk(coroutine)
+    walk(scope)
     return found
+
+
+def _wrappers(tree: ast.Module) -> set[str]:
+    """Sync functions of this module that call a blocking helper themselves.
+
+    One level only: a coroutine calling ``_trust_on_the_fabric`` is as blocked
+    as one calling ``trust_alias``. A wrapper of a wrapper is out of scope.
+    """
+    return {
+        node.name
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and _direct_calls(node)
+    }
 
 
 def test_no_coroutine_calls_the_database_backed_helpers_directly():
     offenders = []
     for path in sorted(ROOT.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        names = BLOCKING | _wrappers(tree)
         for node in ast.walk(tree):
             if isinstance(node, ast.AsyncFunctionDef):
-                for line, name in _direct_calls(node):
+                for line, name in _direct_calls(node, names):
                     offenders.append(f"{path.relative_to(ROOT)}:{line} {name}")
     assert not offenders, "call these through asyncio.to_thread:\n" + "\n".join(
         offenders
     )
+
+
+def test_the_check_follows_a_local_wrapper():
+    tree = ast.parse(
+        "def wrap():\n    return trust_alias(1, 2)\n"
+        "async def f():\n    return wrap()\n"
+    )
+    assert _wrappers(tree) == {"wrap"}
+    assert _direct_calls(tree.body[1], BLOCKING | _wrappers(tree))
 
 
 def test_the_check_sees_a_direct_call():
@@ -82,7 +105,7 @@ def test_warm_fills_the_ha_snapshot(monkeypatch):
 
     monkeypatch.setattr(config_store, "store", lambda: Fake())
     config_store.warm()
-    assert refreshed == ["ensure", "refresh"]
+    assert refreshed == ["refresh"]  # which runs _ensure itself
 
 
 @pytest.mark.asyncio

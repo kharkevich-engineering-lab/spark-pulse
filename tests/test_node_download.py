@@ -261,9 +261,42 @@ def test_a_standby_honours_the_filter_on_the_nodes_marker(hub, monkeypatch):
     assert narrowed["state"] == "verified"
 
 
-def test_an_unparsable_node_marker_says_nothing():
-    assert models_tool._node_marker_patterns("{not json", COMMIT) is None
-    assert models_tool._node_marker_patterns("", COMMIT) is None
+def test_a_full_copy_known_here_is_not_narrowed_by_the_nodes_marker(hub, monkeypatch):
+    """A node replicated ``*.gguf`` earlier; this side holds the whole model."""
+    models_tool._manifest_fetches.clear()
+    # What a full download here left: the manifest in the store, no marker.
+    trees = models_tool._hub_manifest("acme/standby", SOURCE, None, None)["trees"]
+    models_tool._store_manifest("acme/standby", COMMIT, "main", trees, "n9")
+    listing = _listing([("m.gguf", 90)])
+    listing.marker_json = json.dumps({"revision": COMMIT, "allow_patterns": ["*.gguf"]})
+    entry = _presence_with(listing, monkeypatch)["nodes"][0]
+    assert entry["state"] == "partial"
+
+
+@pytest.mark.parametrize(
+    "raw", ["{not json", "", "[" * 100000, '"text"', '{"allow_patterns": 5}', "null"]
+)
+def test_a_bad_node_marker_says_nothing(raw):
+    assert models_tool._node_marker_patterns(raw, COMMIT) is None
+
+
+def test_one_nodes_bad_marker_does_not_fail_presence_for_the_others(hub, monkeypatch):
+    models_tool._manifest_fetches.clear()
+    monkeypatch.setattr(
+        models_tool, "get_source", lambda name=None: dict(SOURCE, type="hf_hub")
+    )
+    bad = _listing([("m.gguf", 90)])
+    bad.marker_json = "[" * 100000
+    monkeypatch.setattr(models_tool, "_scope_of", lambda node: "n9")
+    listings = {"a": bad, "b": _listing([("config.json", 10), ("m.gguf", 90)])}
+    result = models_tool.presence(
+        "acme/standby",
+        ["a", "b"],
+        services=lambda node: SimpleNamespace(
+            list_snapshot=lambda *a, **k: listings[node]
+        ),
+    )
+    assert [n["node"] for n in result["nodes"]] == ["a", "b"]
 
 
 def test_a_failed_fetch_leaves_the_copy_unverifiable_and_is_not_retried(

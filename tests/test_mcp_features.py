@@ -483,6 +483,20 @@ class TestConfirmation:
         assert response.json()["error"]["code"] == -32603
         assert "db01" not in response.text and "password" not in response.text
 
+    def test_a_database_error_recording_the_state_says_so(self, client, monkeypatch):
+        state = self.ask(client)["requestState"]
+
+        def boom(*_a, **_k):
+            raise RuntimeError("connection to server at db01 refused")
+
+        monkeypatch.setattr(mcp_confirm, "consume", boom)
+        response = self.retry(
+            client, state, {"action": "accept", "content": {"confirm": True}}
+        )
+        error = response.json()["error"]
+        assert error["code"] == -32603 and "recorded" in error["message"]
+        assert "db01" not in response.text
+
     def test_a_retry_without_an_answer_is_asked_again(self, client):
         state = self.ask(client)["requestState"]
         response = send(
