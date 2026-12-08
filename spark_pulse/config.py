@@ -162,14 +162,14 @@ class _Config:
         self._raw = getattr(self, "_previous", self._raw)
 
     def _refresh(self) -> None:
-        from spark_pulse import cluster
 
         self._loading = True  # ha_mode() reads the database URL, i.e. us
         try:
-            if not cluster.ha_mode():
+            store = config_store.store()
+            if store is config_store.FILES:
                 return
             try:
-                version = config_store.store().version()
+                version = store.version()
             except _FATAL:
                 raise  # a wrong key or a bad import never serves stale settings
             except Exception:  # an unreachable database keeps what is loaded

@@ -523,7 +523,7 @@ class TestConfirmation:
     def test_used_nonces_are_swept_when_they_expire(self, monkeypatch):
         from spark_pulse import cluster, db
 
-        monkeypatch.setattr(cluster, "ha_mode", lambda: True)
+        monkeypatch.setattr(cluster, "ha_key", lambda: b"k" * 32)
 
         with db.session_scope() as session:
             session.add(mcp_confirm.UsedNonce(digest="old", expires_at=time.time() - 1))
@@ -552,8 +552,8 @@ class TestConfirmation:
     def test_a_confirmation_is_spent_once_in_the_table(self, monkeypatch):
         from spark_pulse import cluster
 
-        monkeypatch.setattr(cluster, "ha_mode", lambda: True)
-        monkeypatch.setattr(cluster, "subkey", lambda purpose: b"k" * 32)
+        monkeypatch.setattr(cluster, "ha_key", lambda: b"k" * 32)
+        monkeypatch.setattr(cluster, "subkey", lambda purpose, **kw: b"k" * 32)
         tool = TOOLS_BY_NAME["delete_benchmark"]
         state = mcp_confirm.ask(tool, self.ARGS, subject="alice")["requestState"]
         payload = mcp_confirm.read_state(
@@ -1404,3 +1404,44 @@ class TestConfirmationAcrossReplicas:
         monkeypatch.setattr(mcp_confirm, "_KEY", b"\x09" * 32)
         with pytest.raises(mcp_confirm.StateError, match="not one this server"):
             mcp_confirm.read_state(state, tool=tool, args=self.ARGS, subject="alice")
+
+    def test_the_environment_changing_between_the_check_and_the_read_changes_nothing(
+        self, ha, monkeypatch
+    ):
+        # #403: the key path used to be read twice, once to decide HA and once
+        # to read the key. Unset the variable at the point between the two: one
+        # read decides both, so it neither crashes nor falls back.
+        from spark_pulse import cluster
+
+        expected = cluster.cluster_key()
+
+        def postgres_then_the_environment_unwinds():
+            monkeypatch.delenv(cluster.CLUSTER_KEY_FILE_ENV)
+            return True
+
+        monkeypatch.setattr(
+            cluster, "postgres_configured", postgres_then_the_environment_unwinds
+        )
+        assert cluster.ha_key() == expected
+
+    def test_without_a_key_path_it_is_not_ha(self, monkeypatch):
+        from spark_pulse import cluster, config_store
+
+        monkeypatch.delenv(cluster.CLUSTER_KEY_FILE_ENV, raising=False)
+        monkeypatch.setattr(cluster, "postgres_configured", lambda: True)
+        assert cluster.ha_key() is None
+        assert config_store.store() is config_store.FILES
+
+    def test_a_configured_key_file_that_is_gone_still_raises(self, ha):
+        # The other half: a replica whose key vanished must stop, never write
+        # to its local files.
+        from spark_pulse import cluster, config_store
+
+        ha.unlink()
+        for call in (
+            cluster.ha_key,
+            config_store.store,
+            lambda: mcp_confirm.sign_state({"exp": 1}),
+        ):
+            with pytest.raises(cluster.ClusterKeyError, match="cannot read"):
+                call()

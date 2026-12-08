@@ -252,8 +252,9 @@ def store_for(directory: Path | str) -> CertificateStore:
     that already holds a sealed CA but no key to open it is refused rather
     than quietly falling back to a different, file CA.
     """
-    if cluster.ha_mode():
-        return DbStore(directory)
+    key = cluster.ha_key()
+    if key is not None:
+        return DbStore(directory, key=key)
     if cluster.postgres_configured():
         with db.session_scope() as session:
             if session.get(CaRow, _CA_ROW) is not None:

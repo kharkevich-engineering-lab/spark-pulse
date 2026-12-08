@@ -750,7 +750,7 @@ def store() -> ConfigStore:
         engine = db.engine()
         cached = _db_store
         if cached is None or cached[0] is not engine or cached[1] != key:
-            cached = (engine, key, DbConfigStore())
+            cached = (engine, key, DbConfigStore(key=key))
             _db_store = cached
         return cached[2]
     return FILES

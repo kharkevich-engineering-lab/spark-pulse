@@ -106,7 +106,7 @@ def ha_mode() -> bool:
 
 def key_permission_warning(path: Path | None = None) -> str | None:
     """A sentence when the key file can be read by its group or by others."""
-    path = key_file()
+    path = path or key_file()
     if path is None:
         return None
     try:
@@ -128,17 +128,16 @@ def ha_key() -> bytes | None:
     """The cluster key when this process is in HA mode, else ``None``.
 
     ``ha_mode()`` followed by ``cluster_key()`` is two reads of the
-    environment, and a key configured at the first and gone at the second (the
-    environment unwinding under a reader, #403) raised ``ClusterKeyMissing``
-    out of code that only meant "not HA". Here that race reads as not HA; a key
-    that is configured but unreadable or malformed still raises.
+    environment (#403). This is one: the key file's path is read once, and
+    that value decides both. No path, or no PostgreSQL, is not HA. A path with
+    PostgreSQL is HA, and a key that is missing, unreadable or malformed then
+    raises exactly as ``cluster_key()`` does: a replica whose key file vanished
+    must stop, never fall back to its local files.
     """
-    if not ha_mode():
+    path = key_file()
+    if path is None or not postgres_configured():
         return None
-    try:
-        return cluster_key()
-    except ClusterKeyMissing:
-        return None
+    return _read_key(path)
 
 
 def cluster_key() -> bytes:
@@ -154,6 +153,10 @@ def cluster_key() -> bytes:
             "`spark-pulse cluster key generate` and give the same file to "
             "every control plane."
         )
+    return _read_key(path)
+
+
+def _read_key(path: Path) -> bytes:
     warning = key_permission_warning(path)
     if warning and str(path) not in _warned:
         _warned.add(str(path))
