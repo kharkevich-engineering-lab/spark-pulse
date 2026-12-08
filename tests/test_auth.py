@@ -6,7 +6,7 @@ from fastapi import HTTPException
 
 import time
 
-from spark_pulse import auth, sessions
+from spark_pulse import auth, oauth_store, sessions
 
 
 class DummyRequest:
@@ -352,8 +352,12 @@ class TestOidcState:
 
     def test_a_state_expires(self, monkeypatch):
         state, _nonce = auth._issue_state()
-        minted, nonce = auth._pending_states[state]
-        auth._pending_states[state] = (minted - auth._STATE_TTL_SECONDS - 1, nonce)
+        from sqlalchemy import update
+
+        from spark_pulse.db import session_scope
+
+        with session_scope() as db:
+            db.execute(update(oauth_store.AuthPending).values(expires_at=1.0))
 
         assert auth._consume_state(state) is None
 
@@ -431,3 +435,43 @@ class TestSessionExpiry:
 
         assert resp.status_code == 401
         assert sessions.count() == 0, "an expired session is dropped as it is read"
+
+
+class TestLoginStateInTheDatabase:
+    """The state, nonce and return path are rows, not process memory (#286)."""
+
+    def rows(self):
+        from sqlalchemy import select
+
+        from spark_pulse.db import session_scope
+
+        with session_scope() as db:
+            return list(db.execute(select(oauth_store.AuthPending)).scalars())
+
+    def test_a_state_is_a_hashed_row(self):
+        state, nonce = auth._issue_state("/oauth/authorize?x=1")
+        (row,) = self.rows()
+        assert row.state_hash == oauth_store.digest(state)
+        assert row.nonce == nonce and row.return_to == "/oauth/authorize?x=1"
+        assert state not in row.state_hash
+
+    def test_the_return_path_comes_back_once_with_the_nonce(self):
+        state, nonce = auth._issue_state("/oauth/authorize?x=1")
+        assert auth._consume_login(state) == (nonce, "/oauth/authorize?x=1")
+        assert auth._consume_login(state) is None
+
+    def test_no_return_path_means_the_root(self):
+        state, nonce = auth._issue_state()
+        assert auth._consume_login(state) == (nonce, "/")
+
+    def test_expired_states_are_swept_on_write(self):
+        from sqlalchemy import update
+
+        from spark_pulse.db import session_scope
+
+        old, _ = auth._issue_state()
+        with session_scope() as db:
+            db.execute(update(oauth_store.AuthPending).values(expires_at=1.0))
+        new, _ = auth._issue_state()
+        assert [r.state_hash for r in self.rows()] == [oauth_store.digest(new)]
+        assert auth._consume_state(old) is None

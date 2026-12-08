@@ -1024,3 +1024,23 @@ def test_a_lock_that_cannot_be_taken_warns_and_continues(tmp_path, monkeypatch, 
         ran.append(1)
     assert ran == [1]
     assert ".startup.lock" in caplog.text
+
+
+def test_the_pending_and_task_tables_are_part_of_the_portable_schema():
+    """#286: the state that must outlive a process is portable like the rest."""
+    from spark_pulse import mcp_tasks, oauth_store  # noqa: F401 — register tables
+
+    for name in ("oauth_pending", "auth_pending", "mcp_tasks"):
+        table = db.Base.metadata.tables[name]
+        statement = str(CreateTable(table).compile(dialect=postgresql.dialect()))
+        assert "DATETIME" not in statement.upper()
+        assert "AUTOINCREMENT" not in statement.upper()
+    assert {"key_hash", "session_hash", "payload", "expires_at"} <= set(
+        db.Base.metadata.tables["oauth_pending"].columns.keys()
+    )
+    assert {"state_hash", "nonce", "return_to", "expires_at"} <= set(
+        db.Base.metadata.tables["auth_pending"].columns.keys()
+    )
+    assert {"task_id", "status", "result", "term"} <= set(
+        db.Base.metadata.tables["mcp_tasks"].columns.keys()
+    )

@@ -99,7 +99,7 @@ A `tools/call` carrying `_meta.progressToken`, sent with `Accept: text/event-str
 
 ### Tasks
 
-A client that declares the `io.modelcontextprotocol/tasks` extension gets a task handle (`resultType: "task"`) for those four tools and for every tool whose budget is over a minute, and the task follows the operation to its end with no budget at all. `tasks/get` reads it (`working` with a status message, then `completed` with the result, or `failed` with a JSON-RPC error), `tasks/cancel` stops following (the operation itself is not undone — stop a run with `stop_deployment`), and `tasks/update` is acknowledged. Task ids are unguessable and bound to the caller who started them; tasks live in memory and are kept for an hour after they finish, and a restart forgets them.
+A client that declares the `io.modelcontextprotocol/tasks` extension gets a task handle (`resultType: "task"`) for those four tools and for every tool whose budget is over a minute, and the task follows the operation to its end with no budget at all. `tasks/get` reads it (`working` with a status message, then `completed` with the result, or `failed` with a JSON-RPC error), `tasks/cancel` stops following (the operation itself is not undone — stop a run with `stop_deployment`), and `tasks/update` is acknowledged. Task ids are unguessable and bound to the caller who started them; tasks are rows in the database (`mcp_tasks`) and are kept for an hour after they finish. A restart or a leader change does not forget them: the process that takes the lease marks every task a lower term left `working` as `failed` (*control plane restarted*), so polling one always ends in a definite state.
 
 ### `subscriptions/listen`
 

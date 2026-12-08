@@ -23,7 +23,16 @@ import secrets
 import time
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, Float, String, Text, delete, select, update
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Float,
+    String,
+    Text,
+    delete,
+    select,
+    update,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from spark_pulse.db import Base, session_scope
@@ -99,6 +108,35 @@ class OAuthToken(Base):
     created_at: Mapped[float] = mapped_column(Float, default=0.0)
     #: A rotated refresh token stays, marked, so its replay is recognised.
     revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class OAuthPending(Base):
+    """A consent request between the page that shows it and the answer (#286).
+
+    Keyed by the SHA-256 of the ``request_id`` the page carries; the session
+    that saw the page is held the same way, so the table holds nothing a
+    reader could replay. It lives in the database, not in the process, so a
+    request proxied through a standby, or a leader that changed between the
+    two halves, loses nothing.
+    """
+
+    __tablename__ = "oauth_pending"
+
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    session_hash: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    expires_at: Mapped[float] = mapped_column(Float, index=True)
+
+
+class AuthPending(Base):
+    """An OIDC login in flight: the ``state``, its nonce and where to return."""
+
+    __tablename__ = "auth_pending"
+
+    state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    nonce: Mapped[str] = mapped_column(String(128))
+    return_to: Mapped[str] = mapped_column(Text, default="")
+    expires_at: Mapped[float] = mapped_column(Float, index=True)
 
 
 # ── Clients ──────────────────────────────────────────────────────────────────
@@ -398,15 +436,80 @@ def forget_unused_clients(created_before: float) -> int:
         return len(stale)
 
 
+# ── Pending authorisations and logins (#286) ─────────────────────────────────
+
+
+def put_pending(
+    key: str, session_token: str, payload: dict[str, Any], ttl: float
+) -> None:
+    """Remember a consent request until it is answered or ``ttl`` passes.
+
+    Expired rows are swept on this write, so nothing needs a timer.
+    """
+    now = time.time()
+    with session_scope() as db:
+        db.execute(delete(OAuthPending).where(OAuthPending.expires_at < now))
+        db.add(
+            OAuthPending(
+                key_hash=digest(key),
+                session_hash=digest(session_token),
+                payload=payload,
+                expires_at=now + ttl,
+            )
+        )
+
+
+def take_pending(key: str) -> tuple[str, dict[str, Any]] | None:
+    """The request and its session's digest, once; None when absent or expired."""
+    now = time.time()
+    with session_scope() as db:
+        db.execute(delete(OAuthPending).where(OAuthPending.expires_at < now))
+        row = db.get(OAuthPending, digest(key))
+        if row is None:
+            return None
+        found = (row.session_hash, dict(row.payload or {}))
+        db.delete(row)
+    return found
+
+
+def put_login(state: str, nonce: str, return_to: str, ttl: float) -> None:
+    now = time.time()
+    with session_scope() as db:
+        db.execute(delete(AuthPending).where(AuthPending.expires_at < now))
+        db.add(
+            AuthPending(
+                state_hash=digest(state),
+                nonce=nonce,
+                return_to=return_to,
+                expires_at=now + ttl,
+            )
+        )
+
+
+def take_login(state: str) -> tuple[str, str] | None:
+    """``(nonce, return_to)`` of an issued state, once; None if unknown or old."""
+    now = time.time()
+    with session_scope() as db:
+        db.execute(delete(AuthPending).where(AuthPending.expires_at < now))
+        row = db.get(AuthPending, digest(state))
+        if row is None:
+            return None
+        found = (row.nonce, row.return_to or "")
+        db.delete(row)
+    return found
+
+
 def clear() -> None:
     """Every row, for tests."""
     with session_scope() as db:
-        for model in (OAuthToken, OAuthCode, OAuthClient):
+        for model in (OAuthToken, OAuthCode, OAuthClient, OAuthPending, AuthPending):
             db.execute(delete(model))
 
 
 __all__ = [
+    "AuthPending",
     "OAuthClient",
+    "OAuthPending",
     "OAuthCode",
     "OAuthToken",
     "access_token",
@@ -416,9 +519,13 @@ __all__ = [
     "grants",
     "issue_code",
     "issue_tokens",
+    "put_login",
+    "put_pending",
     "redeem_code",
     "revoke_client",
     "revoke_token",
     "rotate_refresh",
     "save_client",
+    "take_login",
+    "take_pending",
 ]

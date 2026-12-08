@@ -1,0 +1,481 @@
+"""Standby replicas serve the UI and hand everything else to the leader (#285).
+
+In HA mode every replica answers the web port, and a load balancer may send a
+browser, an MCP client or ``curl`` to any of them. Only the leader holds the
+agent hub, so a standby must not answer a route that reaches a node. Two ASGI
+middlewares keep that true:
+
+* :class:`LeaderProxy` runs on a **standby** and reverse-proxies the stateful
+  surface (``/api``, ``/sse``, ``/mcp``, ``/oauth``, ``/auth`` and the join
+  script and bundle under ``/agent``) to the URL the lease row names. It serves
+  locally what needs no hub: ``/health``, ``/version``, ``/assets``, the
+  ``/.well-known`` metadata and the SPA itself. The client's ``Host``,
+  ``Origin``, ``Cookie`` and ``Authorization`` pass through untouched, so
+  ``CsrfMiddleware`` and ``AuthMiddleware`` run on the leader exactly as they
+  would have had the request arrived there. Streaming is preserved both ways:
+  an SSE stream or a Streamable HTTP response is forwarded chunk by chunk and
+  closed when the client goes. A leader that is not known, or that this
+  process is itself, answers ``503`` with ``Retry-After``; a connection that
+  fails answers ``502``.
+* :class:`ProxySignature` runs on **every** replica and refuses a request that
+  claims to come from a standby unless it proves it.
+
+**The signature** is an HMAC-SHA256 under the cluster key's ``proxy-mac``
+HKDF subkey over the method, the path and query, a timestamp, a random nonce
+and the SHA-256 of the body, carried in one header
+(``X-Spark-Pulse-Proxy: v1.<timestamp>.<nonce>.<mac>``). The leader accepts
+it within :data:`SKEW_SECONDS` of its own clock, once per nonce, and
+recomputes the body digest from what it received, so a replayed header cannot
+carry another body, another path or another method. A request with the header
+and no valid proof is refused ``403`` before anything else sees it, and a
+signed request is never proxied again, so two replicas that disagree about
+who leads cannot bounce a request between them.
+
+Real-only: it needs the lease and the cluster key, neither of which exists in
+simulation, and appears in neither tools ``__init__`` list.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import logging
+import secrets
+import threading
+import time
+from typing import Any, Callable, Iterable
+
+import httpx
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from spark_pulse import cluster, mcp_auth
+
+logger = logging.getLogger(__name__)
+
+PROXY_HEADER = "x-spark-pulse-proxy"
+VERSION = "v1"
+#: How far a signature's timestamp may be from the verifier's clock.
+SKEW_SECONDS = 30.0
+#: The largest request body a standby will buffer to sign. The proxied surface
+#: carries JSON and forms; nothing on it uploads a model.
+MAX_BODY_BYTES = 64 * 1024 * 1024
+#: Paths a standby proxies. Anything else it serves itself.
+PROXIED_PREFIXES = ("/api/", "/sse/", "/oauth/", "/auth/", "/agent/")
+PROXIED_EXACT = ("/api", "/sse", "/mcp", "/oauth", "/auth", "/agent")
+
+_HOP_BY_HOP = frozenset(
+    {
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailer",
+        "trailers",
+        "transfer-encoding",
+        "upgrade",
+        # Recomputed by the client library from the body it is given.
+        "content-length",
+    }
+)
+
+
+class ProxyRefused(Exception):
+    """A signed header that did not verify, and why."""
+
+
+def is_proxied_path(path: str) -> bool:
+    return path in PROXIED_EXACT or path.startswith(PROXIED_PREFIXES)
+
+
+# ── The signature ────────────────────────────────────────────────────────────
+
+
+def _mac(
+    key: bytes, method: str, target: str, timestamp: str, nonce: str, body: bytes
+) -> str:
+    message = "\n".join(
+        (
+            "spark-pulse-proxy",
+            VERSION,
+            method.upper(),
+            target,
+            timestamp,
+            nonce,
+            hashlib.sha256(body).hexdigest(),
+        )
+    )
+    return hmac.new(key, message.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def sign(
+    method: str,
+    target: str,
+    body: bytes,
+    *,
+    key: bytes | None = None,
+    now: float | None = None,
+    nonce: str | None = None,
+) -> str:
+    """The header value for a request: ``target`` is the path plus any query."""
+    key = key if key is not None else cluster.subkey("proxy-mac")
+    timestamp = str(int(time.time() if now is None else now))
+    nonce = nonce or secrets.token_hex(16)
+    return f"{VERSION}.{timestamp}.{nonce}.{_mac(key, method, target, timestamp, nonce, body)}"
+
+
+class NonceCache:
+    """Nonces seen inside the skew window, so a captured header is good once."""
+
+    def __init__(self, lifetime: float = 2 * SKEW_SECONDS) -> None:
+        self.lifetime = lifetime
+        self._seen: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def first_use(self, nonce: str, now: float) -> bool:
+        with self._lock:
+            for old in [n for n, until in self._seen.items() if until <= now]:
+                del self._seen[old]
+            if nonce in self._seen:
+                return False
+            self._seen[nonce] = now + self.lifetime
+            return True
+
+    def clear(self) -> None:
+        with self._lock:
+            self._seen.clear()
+
+
+_NONCES = NonceCache()
+
+
+def verify(
+    header: str,
+    method: str,
+    target: str,
+    body: bytes,
+    *,
+    key: bytes | None = None,
+    now: float | None = None,
+    nonces: NonceCache | None = None,
+) -> None:
+    """Raise :class:`ProxyRefused` unless ``header`` signs exactly this request."""
+    now = time.time() if now is None else now
+    parts = header.split(".")
+    if len(parts) != 4 or parts[0] != VERSION:
+        raise ProxyRefused("malformed proxy header")
+    _, timestamp, nonce, presented = parts
+    try:
+        stamped = float(timestamp)
+    except ValueError:
+        raise ProxyRefused("malformed proxy timestamp") from None
+    if abs(now - stamped) > SKEW_SECONDS:
+        raise ProxyRefused("stale proxy signature")
+    key = key if key is not None else cluster.subkey("proxy-mac")
+    expected = _mac(key, method, target, timestamp, nonce, body)
+    if not hmac.compare_digest(expected, presented):
+        raise ProxyRefused("bad proxy signature")
+    # Only a signature that verified may spend a nonce, or anybody could burn
+    # the nonces of requests they have not seen.
+    if not (nonces or _NONCES).first_use(nonce, now):
+        raise ProxyRefused("replayed proxy signature")
+
+
+# ── Plumbing ─────────────────────────────────────────────────────────────────
+
+
+def _target(scope: Scope) -> str:
+    path = scope.get("raw_path")
+    path = path.decode("latin-1") if isinstance(path, bytes) else scope["path"]
+    path = path.split("?", 1)[0]
+    query = scope.get("query_string") or b""
+    return path + ("?" + query.decode("latin-1") if query else "")
+
+
+async def _read_body(receive: Receive) -> bytes | None:
+    """The whole request body, or None when it is over :data:`MAX_BODY_BYTES`
+    or the client went away before finishing."""
+    chunks: list[bytes] = []
+    size = 0
+    while True:
+        message = await receive()
+        if message["type"] == "http.disconnect":
+            return None
+        chunks.append(message.get("body", b""))
+        size += len(chunks[-1])
+        if size > MAX_BODY_BYTES:
+            return None
+        if not message.get("more_body"):
+            return b"".join(chunks)
+
+
+def _replay(body: bytes, receive: Receive) -> Receive:
+    sent = False
+
+    async def replay() -> Message:
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return await receive()
+
+    return replay
+
+
+def _header(scope: Scope, name: str) -> str | None:
+    wanted = name.encode("latin-1")
+    for key, value in scope.get("headers", ()):
+        if key == wanted:
+            return value.decode("latin-1")
+    return None
+
+
+class ProxySignature:
+    """Refuse a request that carries the proxy header without proving it."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        header = _header(scope, PROXY_HEADER)
+        if header is None:
+            await self.app(scope, receive, send)
+            return
+        refusal: str | None = None
+        body = b""
+        if not cluster.key_configured():
+            refusal = "this control plane does not accept proxied requests"
+        else:
+            read = await _read_body(receive)
+            if read is None:
+                refusal = "unreadable proxied body"
+            else:
+                body = read
+                try:
+                    verify(header, scope["method"], _target(scope), body)
+                except ProxyRefused as exc:
+                    refusal = str(exc)
+                except cluster.ClusterKeyError as exc:
+                    refusal = f"no cluster key: {exc}"
+        if refusal is not None:
+            logger.warning("refused a proxied request: %s", refusal)
+            await JSONResponse({"detail": refusal}, status_code=403)(
+                scope, receive, send
+            )
+            return
+        scope.setdefault("state", {})["via_replica"] = True
+        await self.app(scope, _replay(body, receive), send)
+
+
+Client = Callable[[], httpx.AsyncClient]
+
+
+class LeaderProxy:
+    """On a standby, send the stateful surface to the leader."""
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        client: Client | None = None,
+        lease: Callable[[], Any] | None = None,
+    ) -> None:
+        self.app = app
+        self._client_factory = client
+        self._lease = lease or _current_lease
+        self._client: httpx.AsyncClient | None = None
+
+    def _http(self) -> httpx.AsyncClient:
+        if self._client_factory is not None:
+            return self._client_factory()
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                timeout=httpx.Timeout(10.0, read=None, write=60.0),
+                follow_redirects=False,
+                limits=httpx.Limits(max_connections=200),
+            )
+        return self._client
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not is_proxied_path(scope["path"]):
+            await self.app(scope, receive, send)
+            return
+        lease = self._lease()
+        if lease is None or not getattr(lease, "ha", False) or lease.is_leader():
+            await self.app(scope, receive, send)
+            return
+        headers = scope.get("headers", ())
+        if (
+            _header(scope, PROXY_HEADER) is not None
+            or scope.get("state", {}).get("via_replica")
+            or mcp_auth.is_internal(_Headers(headers))
+        ):
+            # Already one hop in, or this process's own in-process call: never
+            # a second hop.
+            await self.app(scope, receive, send)
+            return
+        await self._forward(lease, scope, receive, send)
+
+    async def _forward(self, lease: Any, scope: Scope, receive: Receive, send: Send):
+        hint = lease.leader_hint()
+        url = (hint.get("leader") or "").rstrip("/")
+        if not url or hint.get("holder") == getattr(lease, "holder", None):
+            await _unavailable(
+                scope, receive, send, "no leader is known yet; retry shortly"
+            )
+            return
+        body = await _read_body(receive)
+        if body is None:
+            await JSONResponse(
+                {"detail": "request body too large or interrupted"}, status_code=413
+            )(scope, receive, send)
+            return
+        target = _target(scope)
+        try:
+            signed = sign(scope["method"], target, body)
+        except cluster.ClusterKeyError as exc:
+            await _unavailable(
+                scope, receive, send, f"cannot sign for the leader: {exc}"
+            )
+            return
+        out = _outbound_headers(scope)
+        out.append((PROXY_HEADER, signed))
+        client_ip = (scope.get("client") or ("", 0))[0]
+        if client_ip:
+            out.append(("x-forwarded-for", client_ip))
+        out.append(("x-forwarded-proto", scope.get("scheme", "http")))
+        http = self._http()
+        request = http.build_request(
+            scope["method"], url + target, headers=out, content=body
+        )
+        try:
+            response = await http.send(request, stream=True)
+        except httpx.HTTPError as exc:
+            logger.warning("the leader at %s did not answer: %s", url, exc)
+            await JSONResponse(
+                {
+                    "detail": "the leader did not answer",
+                    "leader": url,
+                    "term": hint.get("term"),
+                },
+                status_code=502,
+                headers={"Retry-After": "3"},
+            )(scope, receive, send)
+            return
+        await _relay(response, receive, send)
+
+
+class _Headers:
+    """The ``.get`` the MCP internal-token check reads, over ASGI header pairs."""
+
+    def __init__(self, pairs: Iterable[tuple[bytes, bytes]]) -> None:
+        self._pairs = {
+            k.decode("latin-1").lower(): v.decode("latin-1") for k, v in pairs
+        }
+
+    def get(self, name: str) -> str | None:
+        return self._pairs.get(name.lower())
+
+
+def _current_lease() -> Any:
+    from spark_pulse.tools import leadership
+
+    return leadership.current()
+
+
+def _outbound_headers(scope: Scope) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for key, value in scope.get("headers", ()):
+        name = key.decode("latin-1").lower()
+        if name in _HOP_BY_HOP or name == PROXY_HEADER:
+            continue
+        # A client cannot name who it is to the leader: only this hop does.
+        if name.startswith("x-forwarded-") or name in (
+            mcp_auth.INTERNAL_HEADER,
+            mcp_auth.PRINCIPAL_HEADER,
+        ):
+            continue
+        out.append((name, value.decode("latin-1")))
+    return out
+
+
+async def _unavailable(scope: Scope, receive: Receive, send: Send, detail: str) -> None:
+    await JSONResponse(
+        {"detail": detail},
+        status_code=503,
+        headers={"Retry-After": "3"},
+    )(scope, receive, send)
+
+
+async def _relay(response: httpx.Response, receive: Receive, send: Send) -> None:
+    """Stream ``response`` to the client until it ends or the client leaves."""
+    started = False
+    gone = asyncio.Event()
+
+    async def watch_client() -> None:
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                gone.set()
+                return
+
+    watcher = asyncio.ensure_future(watch_client())
+    left = asyncio.ensure_future(gone.wait())
+    try:
+        headers = [
+            (k, v)
+            for k, v in response.headers.raw
+            if k.decode("latin-1").lower() not in _HOP_BY_HOP - {"content-length"}
+        ]
+        await send(
+            {
+                "type": "http.response.start",
+                "status": response.status_code,
+                "headers": headers,
+            }
+        )
+        started = True
+        stream = response.aiter_raw()
+        while True:
+            next_chunk = asyncio.ensure_future(stream.__anext__())
+            done, _ = await asyncio.wait(
+                {next_chunk, left},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if next_chunk not in done:
+                next_chunk.cancel()
+                return
+            try:
+                chunk = next_chunk.result()
+            except StopAsyncIteration:
+                break
+            await send({"type": "http.response.body", "body": chunk, "more_body": True})
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+    except httpx.HTTPError as exc:
+        # The leader went mid-stream: end it; an EventSource reconnects and
+        # lands on whoever leads next.
+        logger.info("the leader's stream ended early: %s", exc)
+        if started:
+            await send({"type": "http.response.body", "body": b"", "more_body": False})
+    finally:
+        watcher.cancel()
+        left.cancel()
+        await response.aclose()
+
+
+__all__ = [
+    "LeaderProxy",
+    "NonceCache",
+    "PROXY_HEADER",
+    "ProxyRefused",
+    "ProxySignature",
+    "SKEW_SECONDS",
+    "is_proxied_path",
+    "sign",
+    "verify",
+]

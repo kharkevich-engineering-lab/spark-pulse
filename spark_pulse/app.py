@@ -49,6 +49,8 @@ from spark_pulse.tools.oci_registry import (
     stop_background_updater,
 )
 from spark_pulse.version import get_version
+from spark_pulse import mcp_tasks
+from spark_pulse.leader_proxy import LeaderProxy, ProxySignature
 from spark_pulse.mcp_http import MCP_PATH, handle_http, sse_event
 from spark_pulse.mcp_http import Stream as McpStream
 from spark_pulse.mcp_tools import TOOLS as MCP_TOOLS
@@ -310,6 +312,16 @@ def _build_leadership(app: FastAPI) -> leadership.Leadership:
         if lease.ha and current is not None:
             current.server.ledger.reload()
 
+    def fail_stale_tasks() -> None:
+        # MCP tasks a lower term left running will never finish: say so, so a
+        # client polling one gets a terminal state (#286).
+        try:
+            ended = mcp_tasks.fail_stale(lease.term)
+            if ended:
+                print(f"Ended {ended} MCP task(s) a previous control plane left")
+        except Exception as e:
+            print(f"Warning: could not settle MCP tasks: {e}")
+
     def announce() -> None:
         # HA, control-only: the leader announces itself, a standby never does.
         if lease.ha and not config.control_agent_enabled:
@@ -322,7 +334,7 @@ def _build_leadership(app: FastAPI) -> leadership.Leadership:
         url=config.advertise_url,
         prepare=prepare,
         before_ready=reload_ledger,
-        settle=[announce, recover, reconcile_scheduled],
+        settle=[announce, fail_stale_tasks, recover, reconcile_scheduled],
         on_term=on_term,
         on_lose=on_lose,
     )
@@ -648,6 +660,11 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    # A standby hands the stateful surface to the leader (#285). Added before
+    # the auth and CSRF layers so it sits inside CSRF: a foreign Origin is
+    # refused by the standby itself, and the leader runs auth and CSRF again.
+    app.add_middleware(LeaderProxy)
+
     # Auth middleware (only active when auth is configured)
     app.add_middleware(AuthMiddleware)
 
@@ -655,6 +672,10 @@ def create_app() -> FastAPI:
     # because the CSRF case is precisely one where the browser *has* the
     # operator's credentials. Added after AuthMiddleware so it runs first.
     app.add_middleware(CsrfMiddleware)
+
+    # Outermost: a request claiming to come from a standby must prove it
+    # before anything else reads it.
+    app.add_middleware(ProxySignature)
 
     # API routes
     app.include_router(custom_files_router.router)

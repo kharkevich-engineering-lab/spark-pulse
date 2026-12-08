@@ -44,7 +44,6 @@ def pkce() -> tuple[str, str]:
 def app_client(monkeypatch):
     """Auth on, flipped after the app is built (which skips the start-up OIDC
     completeness check), no static MCP token."""
-    oauth._pending.clear()
     with TestClient(create_app(), follow_redirects=False) as client:
         monkeypatch.setenv("SPARK_PULSE_AUTH_ENABLED", "true")
         yield client
@@ -992,3 +991,77 @@ class TestReturnPath:
         from spark_pulse.auth import safe_return_path
 
         assert safe_return_path(value) == expected
+
+
+# ── Pending authorisations live in the database (#286) ──────────────────────
+
+
+class TestPendingAuthorisations:
+    def pending_rows(self):
+        from sqlalchemy import select
+
+        from spark_pulse.db import session_scope
+
+        with session_scope() as db:
+            return list(db.execute(select(oauth_store.OAuthPending)).scalars())
+
+    def start(self, client):
+        registered = register(client)
+        _verifier, challenge = pkce()
+        page = client.get(
+            "/oauth/authorize",
+            params=authorize_params(registered["client_id"], challenge),
+        )
+        return page.text.split('name="request_id" value="')[1].split('"')[0]
+
+    def test_a_request_is_a_row_holding_only_digests(self, signed_in):
+        request_id = self.start(signed_in)
+        (row,) = self.pending_rows()
+        assert row.key_hash == oauth_store.digest(request_id)
+        assert row.session_hash == oauth_store.digest(signed_in.cookies["token"])
+        assert request_id not in str(row.payload)
+        assert signed_in.cookies["token"] not in str(row.payload)
+
+    def test_the_answer_may_come_from_another_process(self, signed_in):
+        """Nothing about the request is held in this process: a leader change
+        between the page and the answer loses nothing."""
+        request_id = self.start(signed_in)
+        # What a new process would have: the same database, no memory.
+        answer = signed_in.post(
+            "/oauth/authorize", data={"request_id": request_id, "decision": "allow"}
+        )
+        assert "code" in code_from(answer)
+        assert self.pending_rows() == []
+
+    def test_an_answer_is_good_once(self, signed_in):
+        request_id = self.start(signed_in)
+        data = {"request_id": request_id, "decision": "allow"}
+        assert signed_in.post("/oauth/authorize", data=data).status_code == 302
+        assert "expired" in signed_in.post("/oauth/authorize", data=data).text
+
+    def test_another_session_cannot_answer(self, signed_in):
+        request_id = self.start(signed_in)
+        other = sessions.create(
+            expires_at=time.time() + 3600, user={"sub": "someone-else"}
+        )
+        signed_in.cookies.set("token", other)
+        response = signed_in.post(
+            "/oauth/authorize", data={"request_id": request_id, "decision": "allow"}
+        )
+        assert "expired" in response.text
+
+    def test_an_old_request_is_refused_and_swept_on_write(self, signed_in, monkeypatch):
+        old = self.start(signed_in)
+        from sqlalchemy import update
+
+        from spark_pulse.db import session_scope
+
+        with session_scope() as db:
+            db.execute(update(oauth_store.OAuthPending).values(expires_at=1.0))
+        self.start(signed_in)  # a write: the old row goes
+        assert [r.key_hash for r in self.pending_rows()] != [oauth_store.digest(old)]
+        assert len(self.pending_rows()) == 1
+        response = signed_in.post(
+            "/oauth/authorize", data={"request_id": old, "decision": "allow"}
+        )
+        assert "expired" in response.text

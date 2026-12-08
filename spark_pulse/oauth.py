@@ -85,11 +85,6 @@ _AUTH_METHODS = ("none", "client_secret_post", "client_secret_basic")
 _FORBIDDEN_SCHEMES = {"javascript", "data", "file", "vbscript", "about", "blob"}
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
 
-#: Consent requests between the GET that shows the page and the POST that
-#: answers it: ``request_id`` → (minted, session token, the request).
-_pending: dict[str, tuple[float, str, dict[str, Any]]] = {}
-
-
 # ── Where this server is ─────────────────────────────────────────────────────
 
 
@@ -480,13 +475,6 @@ button.primary{{background:#3b82f6;border-color:#3b82f6;color:#fff}}
     )
 
 
-def _sweep_pending(now: float | None = None) -> None:
-    now = time.time() if now is None else now
-    for key, (minted, _token, _req) in list(_pending.items()):
-        if now - minted > PENDING_SECONDS:
-            _pending.pop(key, None)
-
-
 async def _session(request: Request) -> tuple[str, dict[str, Any]] | None:
     token = request.cookies.get("token")
     if not token:
@@ -549,10 +537,10 @@ async def authorize(request: Request):
     if not _same_resource(resource, resource_url(request)):
         return fail("invalid_target", f"the resource must be {resource_url(request)}")
 
-    _sweep_pending()
     request_id = secrets.token_urlsafe(24)
-    _pending[request_id] = (
-        time.time(),
+    await run_in_threadpool(
+        oauth_store.put_pending,
+        request_id,
         session_token,
         {
             "client_id": client["client_id"],
@@ -564,6 +552,7 @@ async def authorize(request: Request):
             "user": user,
             "issuer": issuer,
         },
+        PENDING_SECONDS,
     )
     name = client.get("client_name") or client["client_id"]
     who = user.get("email") or user.get("name") or user.get("sub") or "you"
@@ -608,12 +597,15 @@ async def authorize_decision(request: Request):
     _enabled()
     form = await request.form()
     request_id = str(form.get("request_id") or "")
-    _sweep_pending()
-    entry = _pending.pop(request_id, None)
+    entry = await run_in_threadpool(oauth_store.take_pending, request_id)
     session = await _session(request)
-    if entry is None or session is None or session[0] != entry[1]:
+    if (
+        entry is None
+        or session is None
+        or not secrets.compare_digest(oauth_store.digest(session[0]), entry[0])
+    ):
         return _error_page("This approval has expired. Start again from the client.")
-    pending = entry[2]
+    pending = entry[1]
     answer: dict[str, str] = {"iss": pending["issuer"]}
     if pending["state"] is not None:
         answer["state"] = pending["state"]

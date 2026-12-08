@@ -876,9 +876,8 @@ class TestTasks:
     def test_a_finished_task_is_forgotten_after_its_ttl(self):
         record = mcp_tasks.TaskRecord(task_id="t", subject="s", status="completed")
         record.finished = time.time() - mcp_tasks.TTL_MS / 1000 - 1
-        mcp_tasks._tasks["t"] = record
-        mcp_tasks._sweep()
-        assert "t" not in mcp_tasks._tasks
+        mcp_tasks._insert(record)
+        assert mcp_tasks.get("t", "s") is None
         assert mcp_tasks.get(5, "s") is None
 
     @pytest.mark.parametrize(
@@ -1112,3 +1111,72 @@ class TestListen:
         call = mcp_http.Call(app=None, version=MODERN, modern=True)
         contents = await mcp_http._contents(call, "spark-pulse://nope")
         assert contents["error"] == "Resource not found"
+
+
+class TestTasksInTheDatabase:
+    """Task state outlives the process that started it (#286)."""
+
+    @staticmethod
+    def stored(task_id):
+        from spark_pulse.db import session_scope
+
+        with session_scope() as db:
+            return db.get(mcp_tasks.McpTask, task_id)
+
+    def test_a_task_is_a_row_with_the_term_that_owns_it(self, client, monkeypatch):
+        monkeypatch.setattr(mcp_tasks, "_term", lambda: 5)
+        monkeypatch.setattr(mcp_http, "_rest", fake_rest({"list_cache": {}}))
+        handle = TestTasks().start(client, "list_cache", {})
+        row = self.stored(handle["taskId"])
+        assert row is not None and row.term == 5 and row.subject == "anonymous"
+
+    def test_a_task_is_found_with_no_memory_of_it(self):
+        record = mcp_tasks.TaskRecord(task_id="t1", subject="s", status="completed")
+        record.result = {"ok": True}
+        mcp_tasks._insert(record)
+        found = mcp_tasks.get("t1", "s")
+        assert found is not None and found.result == {"ok": True}
+        assert found.worker is None
+        assert mcp_tasks.get("t1", "other") is None
+
+    def test_a_new_term_ends_what_an_older_one_left_working(self):
+        for task_id, term, status in (
+            ("old", 1, "working"),
+            ("older-done", 1, "completed"),
+            ("same", 2, "working"),
+            ("newer", 3, "working"),
+        ):
+            mcp_tasks._insert(
+                mcp_tasks.TaskRecord(
+                    task_id=task_id, subject="s", status=status, term=term
+                )
+            )
+        assert mcp_tasks.fail_stale(2) == 1
+        old = mcp_tasks.get("old", "s")
+        assert old.status == "failed" and old.finished is not None
+        assert mcp_tasks.RESTARTED in old.error["message"]
+        assert old.wire()["error"]["code"] == -32603
+        assert mcp_tasks.get("older-done", "s").status == "completed"
+        assert mcp_tasks.get("same", "s").status == "working"
+        assert mcp_tasks.get("newer", "s").status == "working"
+
+    def test_a_deposed_followers_late_answer_does_not_undo_the_failure(self):
+        record = mcp_tasks.TaskRecord(task_id="late", subject="s", term=1)
+        mcp_tasks._insert(record)
+        mcp_tasks.fail_stale(2)
+        record.status, record.result = "completed", {"ok": True}
+        assert mcp_tasks._save(record) is False
+        assert mcp_tasks.get("late", "s").status == "failed"
+
+    def test_a_cancel_from_another_process_is_recorded(self):
+        record = mcp_tasks.TaskRecord(task_id="c", subject="s")
+        mcp_tasks._insert(record)
+        mcp_tasks.cancel(mcp_tasks.get("c", "s"))
+        assert mcp_tasks.get("c", "s").status == "cancelled"
+
+    def test_the_sweep_runs_on_write(self):
+        old = mcp_tasks.TaskRecord(task_id="gone", subject="s", status="completed")
+        old.finished = time.time() - mcp_tasks.TTL_MS / 1000 - 1
+        mcp_tasks._insert(old)
+        mcp_tasks._sweep()
+        assert self.stored("gone") is None
