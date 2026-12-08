@@ -2795,6 +2795,14 @@ class _SimulatedHelperInstaller:
                 "`--force` replaces it",
                 refused="downgrade",
             )
+        if not self.force and link and not self.version and recorded:
+            return self._report(
+                "skipped",
+                "this bundle names no helper version and the node records "
+                f"{recorded}; the record is kept. `--force` replaces the helper "
+                "regardless",
+                refused="unversioned",
+            )
         extra: dict[str, Any] = {}
         if not self.force and link:
             if not recorded:

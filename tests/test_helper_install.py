@@ -578,6 +578,89 @@ async def test_an_installer_too_old_for_the_command_is_a_failed_helper_not_a_fai
 # ── Versions: the doctor's reading of what a node runs ──────────────────────
 
 
+def test_a_version_part_above_u64_is_not_a_version_as_in_the_agent():
+    # The agent reads every number as u64 and calls anything above it not a
+    # version, so the downgrade check is skipped there; this side must agree.
+    huge = "99999999999999999999.0.0"
+    assert helper_version.parse_version(huge) is None
+    assert helper_version.parse_version("1.0.0-rc.99999999999999999999") is None
+    assert not helper_version.refuses_downgrade(huge, "1.0.0")
+    assert helper_version.parse_version("18446744073709551615.0.0") is not None
+
+
+async def test_sudo_is_checked_for_the_commands_that_will_run_not_a_placeholder(
+    agent_server, agent_fleet, tmp_path, shipped, monkeypatch
+):
+    from spark_pulse.agent.bootstrap_probe import PrivilegedRunner
+
+    asked: list[str] = []
+    real = PrivilegedRunner.can
+
+    def can(self, command):
+        asked.append(command)
+        return real(self, command)
+
+    monkeypatch.setattr(PrivilegedRunner, "can", can)
+    report = await install(agent_server, agent_fleet, sudoer(tmp_path), shipped)
+    assert report.helper["status"] == "installed", report.helper
+    assert not any(".XXXXXX/" in c for c in asked), asked
+    for verb in ("mktemp -d", "install -m 0755", "sha256sum"):
+        assert any(c.startswith(verb) for c in asked), (verb, asked)
+    assert any(" install-helper " in c for c in asked)
+
+
+async def test_a_command_root_cannot_run_skips_the_helper_and_removes_what_was_made(
+    agent_server, agent_fleet, tmp_path, shipped, monkeypatch
+):
+    from spark_pulse.agent.bootstrap_probe import PrivilegedRunner
+
+    real = PrivilegedRunner.can
+    monkeypatch.setattr(
+        PrivilegedRunner,
+        "can",
+        lambda self, command: (
+            False if command.startswith("sha256sum") else real(self, command)
+        ),
+    )
+    node = sudoer(tmp_path)
+    report = await install(agent_server, agent_fleet, node, shipped)
+    assert report.connected
+    assert report.helper["status"] == "skipped"
+    assert "no root through systemd" in report.helper["reason"]
+    assert not any(
+        " install-helper " in e["command"] and e["command"].startswith("sudo ")
+        for e in node.commands
+    )
+    left = [p.name for p in node.path("/var/lib", "root").iterdir()]
+    assert not [n for n in left if n.startswith("spark-pulse-installer.")]
+
+
+def test_a_part_of_thousands_of_digits_is_not_a_version_and_does_not_raise():
+    assert helper_version.parse_version("1." + "9" * 5000 + ".0") is None
+    assert helper_version.parse_version("1.0.0rc" + "9" * 5000) is None
+    # Leading zeros are not length.
+    assert helper_version.parse_version("1.000000000000000000000002.0") is not None
+
+
+async def test_root_copy_that_cannot_be_removed_is_a_concession_naming_it(
+    agent_server, agent_fleet, tmp_path, shipped, monkeypatch
+):
+    from spark_pulse.agent.bootstrap_probe import PrivilegedRunner
+
+    real = PrivilegedRunner.run
+
+    async def run(self, command, *, why, timeout=60.0, stdin=None):
+        if command.startswith("rm -rf /var/lib/spark-pulse-installer."):
+            raise bootstrap.BootstrapError("sudo went away")
+        return await real(self, command, why=why, timeout=timeout, stdin=stdin)
+
+    monkeypatch.setattr(PrivilegedRunner, "run", run)
+    report = await install(agent_server, agent_fleet, sudoer(tmp_path), shipped)
+    assert report.helper["status"] == "installed", report.helper
+    left = [c for c in report.concessions if "left on the node" in c.detail]
+    assert left and "sudo rm -rf /var/lib/spark-pulse-installer." in left[0].cost
+
+
 def test_the_downgrade_rule():
     refuses = helper_version.refuses_downgrade
     assert refuses("spark-pulse-helper 2.10.0", "2.9.1")

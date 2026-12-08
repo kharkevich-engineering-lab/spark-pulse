@@ -693,6 +693,17 @@ pub fn assess(plan: &Plan, facts: &Facts, force: bool, root_uid: u32) -> Result<
             ),
         ));
     }
+    if !force && !facts.link.is_empty() && plan.version.is_empty() && !recorded.is_empty() {
+        // The record is never wiped because a bundle lacks a version: what it
+        // says is the only evidence of what is installed.
+        return Err(refused(
+            "unversioned",
+            true,
+            format!(
+                "this bundle names no helper version and the node records {recorded}; the record is kept. `--force` replaces the helper regardless"
+            ),
+        ));
+    }
     let mut notes = Vec::new();
     if !force && !facts.link.is_empty() {
         if recorded.is_empty() {
@@ -889,6 +900,9 @@ pub trait Answers {
     /// Unit name (`SERVE`, `ACTIONS`, `CACHES`) to whether it answered and why
     /// not.
     fn ask(&self, plan: &Plan) -> Result<BTreeMap<String, (bool, String)>>;
+
+    /// Called once the polling is over: whatever `ask` set up is removed.
+    fn finish(&self) {}
 }
 
 /// Probes the real sockets. The helper answers one uid, so root runs the probe
@@ -901,6 +915,38 @@ pub struct AsAgent {
     /// be able to execute, and one root must not re-exec after the digest
     /// check).
     pub dir: PathBuf,
+    /// The probe's copy, placed on the first `ask` and reused by the polls
+    /// after it (up to forty), removed by `finish`.
+    pub placed: std::cell::RefCell<Option<PathBuf>>,
+}
+
+impl AsAgent {
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            placed: std::cell::RefCell::new(None),
+        }
+    }
+}
+
+impl AsAgent {
+    /// The probe's copy: placed once, then the same file for every poll.
+    pub fn probe_path(&self) -> Result<PathBuf> {
+        let mut placed = self.placed.borrow_mut();
+        if let Some(path) = placed.as_ref() {
+            return Ok(path.clone());
+        }
+        let exe = std::env::current_exe().context("finding this binary")?;
+        let path = place_probe(&self.dir, &exe)?;
+        *placed = Some(path.clone());
+        Ok(path)
+    }
+}
+
+impl Drop for AsAgent {
+    fn drop(&mut self) {
+        self.finish();
+    }
 }
 
 /// Run `exe args...` as `name` (`uid:gid`): supplementary groups first, then
@@ -981,8 +1027,7 @@ impl Answers for AsAgent {
         if unsafe { libc::geteuid() } != 0 || plan.uid == 0 {
             return Ok(probe_all());
         }
-        let exe = std::env::current_exe().context("finding this binary")?;
-        let probe = place_probe(&self.dir, &exe)?;
+        let probe = self.probe_path()?;
         let output = spawn_as(
             &probe,
             &["install-helper", "--answer-check"],
@@ -990,7 +1035,6 @@ impl Answers for AsAgent {
             plan.uid,
             plan.gid,
         );
-        let _ = std::fs::remove_file(&probe);
         let output = output.context("asking the helper as the agent user")?;
         serde_json::from_slice(&output.stdout).with_context(|| {
             format!(
@@ -998,6 +1042,12 @@ impl Answers for AsAgent {
                 String::from_utf8_lossy(&output.stderr).trim()
             )
         })
+    }
+
+    fn finish(&self) {
+        if let Some(path) = self.placed.borrow_mut().take() {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -1162,23 +1212,95 @@ impl<'a> Installer<'a> {
         }
     }
 
-    /// Put the previous config, units, version record and link back.
+    /// Put the previous config, units, version record and link back. A file
+    /// that will not go back does not stop the rest: every error is collected,
+    /// and `daemon-reload` and the link always follow.
     fn restore(&mut self, previous: &Previous) -> Result<()> {
+        let mut errors: Vec<String> = Vec::new();
         for (path, bytes) in &previous.files {
             match bytes {
                 Some(bytes) => {
-                    self.put(&format!("restore the previous {path}"), path, bytes, 0o644)?
+                    if let Err(error) =
+                        self.put(&format!("restore the previous {path}"), path, bytes, 0o644)
+                    {
+                        errors.push(format!("{error:#}"));
+                    }
                 }
                 None => {
-                    let _ = std::fs::remove_file(self.layout.at(path));
+                    let target = self.layout.at(path);
+                    if let Err(error) = std::fs::remove_file(&target) {
+                        if error.kind() != std::io::ErrorKind::NotFound {
+                            errors.push(format!("removing {}: {error}", target.display()));
+                        }
+                    }
                 }
             }
         }
         self.systemctl_best_effort(&["daemon-reload"]);
-        self.point_link(
+        if let Err(error) = self.point_link(
             "point the helper path back at the previous binary",
             &previous.link,
-        )
+        ) {
+            errors.push(format!("{error:#}"));
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(anyhow!("{}", errors.join("; ")))
+        }
+    }
+
+    /// After a failed activation: with a previous helper, put its files and link
+    /// back and start its sockets onto them; with none, leave the new files and
+    /// disable the helper. Says what happened, for the failure's message.
+    fn roll_back(&mut self, plan: &Plan, previous: &Previous) -> String {
+        // Nothing of the new helper may keep running while its files go back.
+        self.deactivate(plan);
+        if previous.link.is_empty() {
+            return "the files were left in place, with the helper disabled".to_string();
+        }
+        let restored = self.restore(previous);
+        match restored {
+            Ok(()) => {
+                // The failed version's binary goes, unless it is the one that
+                // was already installed (a forced reinstall of the same file).
+                // The link may be a bare name or, from an older installer or by
+                // hand, an absolute path: compare the file it names.
+                let kept = Path::new(&previous.link)
+                    .file_name()
+                    .is_some_and(|name| name == plan.versioned_name().as_str());
+                if !kept {
+                    let _ = std::fs::remove_file(self.layout.at(&plan.versioned_path()));
+                }
+                // Only the units the previous helper had are started, and each
+                // is asked a hello, so the message says what was seen.
+                let mut before = plan.clone();
+                before.units.retain(|name, _| {
+                    previous
+                        .files
+                        .get(&format!("{UNIT_DIR}/{name}"))
+                        .is_some_and(|text| text.is_some())
+                });
+                let mut seen = HelperReport::default();
+                match self.activate(&before, &mut seen) {
+                    Ok(()) => format!(
+                        "the previous files and link ({}) were restored and its units answered a hello again",
+                        previous.link
+                    ),
+                    Err(error) => {
+                        self.deactivate(&before);
+                        format!(
+                            "the previous files and link ({}) were restored, but the previous helper did not come back up ({error:#}); it is left disabled",
+                            previous.link
+                        )
+                    }
+                }
+            }
+            Err(error) => format!(
+                "restoring the previous files and link ({}) FAILED ({error:#}), so what is on the node is a mix of old and new, with the helper left disabled",
+                previous.link
+            ),
+        }
     }
 
     /// Stop the sockets and the services they activated, so a helper that was
@@ -1254,11 +1376,25 @@ impl<'a> Installer<'a> {
     /// Ask each unit a `Hello`, retrying while a socket settles, and fail
     /// naming the units that never answered.
     fn check_answers(&mut self, plan: &Plan, report: &mut HelperReport) -> Result<()> {
-        let wanted: Vec<(String, &'static str)> = plan
-            .services()
+        let services = plan.services();
+        let unmapped: Vec<&str> = services
+            .iter()
+            .filter(|s| unit_of(s).is_none())
+            .map(String::as_str)
+            .collect();
+        if !unmapped.is_empty() {
+            bail!(
+                "cannot check that {} answers: this installer does not know which helper unit it is",
+                unmapped.join(", ")
+            );
+        }
+        let wanted: Vec<(String, &'static str)> = services
             .into_iter()
             .filter_map(|s| unit_of(&s).map(|u| (s, u)))
             .collect();
+        if wanted.is_empty() {
+            bail!("there is no helper service to ask a hello of");
+        }
         let mut last = BTreeMap::new();
         for poll in 0..self.polls.min(40) {
             // A probe that could not even run is one failed poll, with its
@@ -1285,6 +1421,7 @@ impl<'a> Installer<'a> {
                 std::thread::sleep(self.pace);
             }
         }
+        self.answers.finish();
         report.answers = wanted
             .iter()
             .map(|(service, unit)| {
@@ -1477,7 +1614,15 @@ impl<'a> Installer<'a> {
             self.deactivate(&plan);
             return Err(refused("unsafe", false, message));
         }
-        self.activate(&plan, report)?;
+        if let Err(error) = self.activate(&plan, report) {
+            let said = format!("{error:#}");
+            let outcome = self.roll_back(&plan, &previous);
+            return Err(refused(
+                "activation_failed",
+                false,
+                format!("{said}; {outcome}"),
+            ));
+        }
         self.prune(&plan, &facts.link);
         report.ok = true;
         report.status = "installed".to_string();
@@ -1630,18 +1775,87 @@ pub fn run_here(
     report
 }
 
-/// The `sudo` command that re-runs this install as root. The account is the one
-/// the caller named, so a plan (`--dry-run`) and its apply name the same agent;
-/// the invoking account is only the default.
-fn sudo_command(
-    args: &InstallHelperArgs,
+/// Where root keeps the copy of the installer it runs (`mktemp -d` appends the
+/// suffix): a directory only root can write, under `/var/lib`.
+pub const ROOT_COPY_DIR: &str = "/var/lib/spark-pulse-installer";
+
+/// Run an `install-helper` command from a root-owned copy of `exe`, the way the
+/// SSH path does: the file the login user holds stays theirs to replace until
+/// it is executed, so root never execs it. `sudo` runs one command's parts as
+/// root. The copy's digest is checked against the one read here, and the
+/// directory is removed again whatever happens. `build` makes the command's
+/// parts from the copy's path.
+pub(crate) fn run_from_root_copy(
     exe: &Path,
-    invoking_user: &str,
-    with_password: bool,
-) -> Vec<String> {
+    sudo: &mut dyn FnMut(&[&str]) -> Result<Outcome>,
+    build: &dyn Fn(&str) -> Vec<String>,
+) -> Result<Outcome> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(exe)
+        .and_then(|file| file.take(MAX_BUNDLE).read_to_end(&mut bytes))
+        .with_context(|| format!("reading {}", exe.display()))?;
+    let digest = hex(&Sha256::digest(&bytes));
+    drop(bytes);
+    let template = format!("{ROOT_COPY_DIR}.XXXXXX");
+    let made = sudo(&["mktemp", "-d", &template])?;
+    // The path is the last line `mktemp` printed, and it must be exactly what
+    // the template makes: one name directly under /var/lib.
+    let dir = made
+        .stdout
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+        .to_string();
+    let made_here = dir
+        .strip_prefix(&format!("{ROOT_COPY_DIR}."))
+        .is_some_and(|tail| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_alphanumeric()));
+    if !made.ok() || !made_here {
+        // Whatever was created is removed, but only a name we can vouch for.
+        if made_here {
+            let _ = sudo(&["rm", "-rf", &dir]);
+        }
+        bail!(
+            "could not make a root-owned directory for the installer ({}): {}",
+            if dir.is_empty() {
+                "no path printed"
+            } else {
+                &dir
+            },
+            made.stderr.trim()
+        );
+    }
+    let result = (|| -> Result<Outcome> {
+        let copy = format!("{dir}/spark-pulse-agent");
+        let source = exe.display().to_string();
+        let put = sudo(&[
+            "install", "-m", "0755", "-o", "root", "-g", "root", &source, &copy,
+        ])?;
+        if !put.ok() {
+            bail!("could not copy the installer: {}", put.stderr.trim());
+        }
+        let summed = sudo(&["sha256sum", &copy])?;
+        let held = summed.stdout.split_whitespace().next().unwrap_or("");
+        if !summed.ok() || !held.eq_ignore_ascii_case(&digest) {
+            bail!(
+                "the installer changed between the check and the root copy; nothing was installed"
+            );
+        }
+        let command = build(&copy);
+        let parts: Vec<&str> = command.iter().map(String::as_str).collect();
+        sudo(&parts)
+    })();
+    let _ = sudo(&["rm", "-rf", &dir]);
+    result
+}
+
+/// The `install-helper` command's arguments after the executable. The account
+/// is the one the caller named, so a plan (`--dry-run`) and its apply name the
+/// same agent; the invoking account is only the default.
+fn install_parts(args: &InstallHelperArgs, exe: &str, invoking_user: &str) -> Vec<String> {
     let user = args.agent_user.as_deref().unwrap_or(invoking_user);
-    let mut command = sudo_prefix(with_password);
-    command.push(exe.display().to_string());
+    let mut command = vec![exe.to_string()];
     command.extend(argv(&["install-helper", "--json", "--agent-user", user]));
     if let Some(bundle) = &args.bundle {
         command.extend(["--bundle".to_string(), bundle.display().to_string()]);
@@ -1653,6 +1867,22 @@ fn sudo_command(
         command.push("--force".to_string());
     }
     command
+}
+
+/// Runs one command's parts as root through `sudo`: `sudo -n`, or `sudo -S`
+/// with the password on its stdin.
+fn as_root<'a>(
+    runner: &'a dyn Runner,
+    password: Option<&'a str>,
+) -> impl FnMut(&[&str]) -> Result<Outcome> + 'a {
+    move |parts| {
+        let mut command = sudo_prefix(password.is_some());
+        command.extend(parts.iter().map(|p| p.to_string()));
+        match password {
+            Some(password) => runner.run_with_input(&command, &format!("{password}\n")),
+            None => runner.run(&command),
+        }
+    }
 }
 
 /// The same command re-run under `sudo` from a login user, its report read back.
@@ -1667,11 +1897,10 @@ fn via_sudo(args: &InstallHelperArgs, password: Option<String>) -> HelperReport 
     let result = (|| -> Result<HelperReport> {
         let exe = std::env::current_exe().context("finding this binary")?;
         let account = Account::current()?;
-        let command = sudo_command(args, &exe, &account.user, password.is_some());
-        let outcome = match &password {
-            Some(password) => runner.run_with_input(&command, &format!("{password}\n"))?,
-            None => runner.run(&command)?,
-        };
+        let outcome =
+            run_from_root_copy(&exe, &mut as_root(&runner, password.as_deref()), &|copy| {
+                install_parts(args, copy, &account.user)
+            })?;
         serde_json::from_str(&outcome.stdout).map_err(|_| {
             anyhow!(
                 "the helper installer printed no report (exit {}): {}",
@@ -1718,9 +1947,7 @@ pub fn run_install_helper(args: InstallHelperArgs) -> i32 {
     let report = if euid == 0 || args.dry_run {
         {
             let layout = Layout::system();
-            let answers = AsAgent {
-                dir: layout.at(Plan::binary_dir()),
-            };
+            let answers = AsAgent::new(layout.at(Plan::binary_dir()));
             run_here(&args, layout, &SystemRunner, &answers)
         }
     } else {

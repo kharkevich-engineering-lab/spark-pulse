@@ -20,6 +20,7 @@ from spark_pulse.service import (
     persist_control_only,
     read_control_only,
     read_role,
+    ROLE_ENV,
     read_env_values,
     get_agent_status,
     AGENT_UNIT_NAME,
@@ -421,6 +422,13 @@ def install(
             env_extra = kept
             control_only = True
             click.echo("Keeping the control role and its replica settings.")
+    if control_only:
+        # One source for the role: whichever way the setup came to be
+        # control-only (the flag, the kept env file or an older install's
+        # settings.json), the env file says so, or `status` reads it as both.
+        if not explicit and ROLE_ENV not in env_extra:
+            click.echo("Recorded the control role in the environment file.")
+        env_extra[ROLE_ENV] = "control"
     if explicit:
         # Before anything starts: the unit reads this on its first boot, and a
         # setting that cannot be written must stop the install, not follow it.
@@ -561,6 +569,7 @@ def _install_agent_role(
     base = Path.home() / ".cache" / "spark-pulse"
     base.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="agent-install-", dir=base))
+    keep_work = False
     try:
         installer = work / "spark-pulse-agent"
         shutil.copyfile(binary, installer)
@@ -580,11 +589,27 @@ def _install_agent_role(
         )
         try:
             code = subprocess.run(argv, timeout=1800).returncode
+        except subprocess.TimeoutExpired:
+            # The child was killed, but what it started may not have been, and
+            # the node may already be enrolled: its token was spent when it
+            # enrolled. Keep the work directory, whose binary a survivor may
+            # still be running from.
+            keep_work = True
+            click.echo(
+                "Error: the install did not finish within 30 minutes. The node "
+                "may already be enrolled: look for it on the control plane's "
+                "Nodes page before running the command again. "
+                f"{work} was left in place because a part of the install may "
+                "still be running from it; remove it once nothing is.",
+                err=True,
+            )
+            sys.exit(1)
         except (OSError, subprocess.SubprocessError) as exc:
             click.echo(f"Error: the install stopped: {exc}", err=True)
             sys.exit(1)
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        if not keep_work:
+            shutil.rmtree(work, ignore_errors=True)
     if code != 0:
         sys.exit(code)
     click.echo("Installed this machine as an agent-only node.")
@@ -672,7 +697,15 @@ def install_helper(apply_, force, agent_user, binary):
         )
         sys.exit(1)
     target = target_for_machine(platform.machine())
-    if binary is None and (not target or helper_binary(target) is None):
+    if not target:
+        click.echo(
+            "Error: this package ships no agent for "
+            f"{platform.machine() or 'an unknown architecture'}, which the helper "
+            "installer runs from; nothing was installed.",
+            err=True,
+        )
+        sys.exit(1)
+    if binary is None and helper_binary(target) is None:
         click.echo(
             "Error: this package ships no helper for "
             f"{platform.machine()}; pass --binary.",
@@ -744,6 +777,8 @@ def install_helper(apply_, force, agent_user, binary):
         for note in [outcome.get("note")]:
             if note:
                 click.echo(f"  ({note})")
+        for notice in outcome.get("notices") or ():
+            click.echo(f"Note: {notice}")
         again = ["spark-pulse", "install-helper", "--apply", "--agent-user", name]
         if force:
             again.append("--force")

@@ -1616,3 +1616,47 @@ async def test_a_partial_identity_still_forgets_the_node_when_the_agent_names_no
         bundle=agent_bundle,
     )
     assert agent_server.ledger.get(report.node_id) is None
+
+
+async def test_a_wipe_that_could_not_use_sudo_says_the_identity_was_left_for_want_of_it(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    node = make_node(tmp_path)
+    await do_install(agent_server, agent_fleet, node, agent_bundle)
+    real = bootstrap._agent_report
+
+    def pending(*args, **kwargs):
+        outcome = real(*args, **kwargs)
+        return {**outcome, "removed_identity": False, "sudo_pending": True}
+
+    monkeypatch.setattr(bootstrap, "_agent_report", pending)
+    wiped = await remove_node_and_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        bundle=agent_bundle,
+    )
+    said = [step for step in wiped.steps if "no identity was removed" in step]
+    assert said and "sudo was not available" in said[0], wiped.steps
+    assert "found none to wipe" not in said[0]
+
+
+async def test_an_installer_warning_about_a_dropin_is_filed_under_what_that_dropin_costs():
+    report = bootstrap.InstallReport(host="n1", username=USER)
+    bootstrap._record_agent_warnings(
+        report,
+        {
+            "warnings": [
+                {
+                    "capability": "sudoers",
+                    "message": "refused; carrying on without that sudoers drop-in",
+                    "dropin": "nmcli",
+                },
+                {"capability": "linger", "message": "no lingering"},
+            ]
+        },
+    )
+    fabric, linger = report.concessions
+    assert fabric.cost == bootstrap.SUDOERS_DROPINS[0].lost
+    assert "the fabric cannot be configured" in fabric.cost
+    assert "see the concession" not in fabric.cost + linger.cost

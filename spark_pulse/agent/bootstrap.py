@@ -136,11 +136,11 @@ UNIT_NAME = "spark-pulse-agent.service"
 #: How long to wait for the agent to appear in the hub after being started.
 CONNECT_TIMEOUT = 90.0
 
-#: The agent's installer waits up to 30s for the user's systemd bus and runs
-#: several privileged steps; nothing about it is quick on a cold node.
 #: How long the listener stays up after the token is seen spent: the same
 #: allowance a join gives the answer to leave (``ControlPlaneServer.release_soon``).
 ENROL_ANSWER_GRACE = 1.5
+#: The agent's installer waits up to 30s for the user's systemd bus and runs
+#: several privileged steps; nothing about it is quick on a cold node.
 INSTALL_TIMEOUT = 300.0
 #: The helper install restarts three sockets and waits for their services.
 HELPER_TIMEOUT = 300.0
@@ -414,15 +414,10 @@ class SudoersDropin:
 
     name: str
     filename: str
-    #: The concession's key, its noun in a sentence, what is lost without it
-    #: (and, when it differs, what is lost until a declined one is accepted),
-    #: why root is asked, and the note on success.
-    concession: str
+    #: Its noun in a sentence, and what is lost without it (the cost an
+    #: installer warning about this drop-in is filed under).
     label: str
     lost: str
-    why: str
-    note: str
-    lost_declined: str = ""
     #: What the control node cannot do without it, for a scope that cannot
     #: write one.
     feature: str = ""
@@ -450,33 +445,22 @@ SUDOERS_DROPINS: tuple[SudoersDropin, ...] = (
     SudoersDropin(
         name="nmcli",
         filename="spark-pulse-agent-nmcli",
-        concession="fabric-sudoers",
         label="nmcli",
         lost="the fabric cannot be configured through this node's agent",
-        lost_declined="the fabric cannot be configured through this node's agent until it is",
-        why="grant the agent passwordless nmcli for fabric config",
-        note="passwordless nmcli for fabric config",
         feature="configuring the fabric",
     ),
     SudoersDropin(
         name="memory",
         filename="spark-pulse-agent-memory",
-        concession="memory-sudoers",
         label="memory",
         lost="memory cannot be compacted before a run through this node's agent",
-        lost_declined="memory cannot be compacted before a run through this node's agent until it is",
-        why="let the agent compact memory before a run",
-        note="memory compaction before a run",
         feature="compacting memory before a run",
     ),
     SudoersDropin(
         name="tuning",
         filename="spark-pulse-agent-tuning",
-        concession="tuning-sudoers",
         label="node clean-up",
         lost="the doctor needs the sudo password to apply a node clean-up",
-        why="let the doctor apply node clean-ups without a password",
-        note="node clean-ups through the doctor",
         feature="applying node clean-ups without a password",
     ),
 )
@@ -1283,20 +1267,13 @@ async def _run_helper_installer(
         # the login user uploaded stays theirs to replace until the moment it
         # is executed, so root never execs it.
         make = f"mktemp -d {HELPER_ROOT_DIR}.XXXXXX"
-        probe = helper_agent.install_argv(
-            f"{HELPER_ROOT_DIR}.XXXXXX/spark-pulse-agent",
-            agent_user=caps.user,
-            bundle=bundle_path,
-            bundle_sha256=hashlib.sha256(bundle.data).hexdigest(),
-            force=force,
-        )
-        for command in (make, shlex.join(probe)):
-            if not runner.can(command):
-                return skipped(
-                    "skipped",
-                    "no root through systemd for `install-helper`: "
-                    + runner.why_not(command),
-                )
+        # Only ``mktemp`` is known before it runs: the rest is checked against
+        # the commands that will actually run, once the directory has a name.
+        if not runner.can(make):
+            return skipped(
+                "skipped",
+                "no root through systemd for `install-helper`: " + runner.why_not(make),
+            )
         try:
             made = await runner.run(
                 make, why="make a root-owned directory for the installer", timeout=60
@@ -1305,11 +1282,29 @@ async def _run_helper_installer(
             if not made.ok or not root_dir.startswith("/"):
                 return skipped("failed", "could not make a root-owned directory")
             copy = f"{root_dir}/spark-pulse-agent"
+            put_command = shlex.join(
+                ["install", "-m", "0755", "-o", "root", "-g", "root"]
+                + [installer, copy]
+            )
+            sum_command = f"sha256sum {shlex.quote(copy)}"
+            run_command = shlex.join(
+                helper_agent.install_argv(
+                    copy,
+                    agent_user=caps.user,
+                    bundle=bundle_path,
+                    bundle_sha256=hashlib.sha256(bundle.data).hexdigest(),
+                    force=force,
+                )
+            )
+            for command in (put_command, sum_command, run_command):
+                if not runner.can(command):
+                    return skipped(
+                        "skipped",
+                        "no root through systemd for `install-helper`: "
+                        + runner.why_not(command),
+                    )
             put = await runner.run(
-                shlex.join(
-                    ["install", "-m", "0755", "-o", "root", "-g", "root"]
-                    + [installer, copy]
-                ),
+                put_command,
                 why="copy the installer where only root can change it",
                 timeout=120,
             )
@@ -1319,7 +1314,7 @@ async def _run_helper_installer(
                     f"could not copy the installer: {put.stderr.strip()[:200]}",
                 )
             summed = await runner.run(
-                f"sha256sum {shlex.quote(copy)}",
+                sum_command,
                 why="check the copy of the installer",
                 timeout=120,
             )
@@ -1331,15 +1326,7 @@ async def _run_helper_installer(
                     "root copy; nothing was installed",
                 )
             done = await runner.run(
-                shlex.join(
-                    helper_agent.install_argv(
-                        copy,
-                        agent_user=caps.user,
-                        bundle=bundle_path,
-                        bundle_sha256=hashlib.sha256(bundle.data).hexdigest(),
-                        force=force,
-                    )
-                ),
+                run_command,
                 why="install the privileged helper's root services",
                 timeout=HELPER_TIMEOUT,
             )
@@ -1353,13 +1340,26 @@ async def _run_helper_installer(
     finally:
         if root_dir.startswith("/var/lib/"):
             try:
-                await runner.run(
+                gone = await runner.run(
                     f"rm -rf {shlex.quote(root_dir)}",
                     why="remove the root copy of the installer",
                     timeout=60,
                 )
-            except Exception:  # noqa: BLE001 - cleanup must not hide the real error
+                if not gone.ok:
+                    raise BootstrapError(gone.stderr.strip() or "rm failed")
+            except (
+                Exception
+            ) as exc:  # noqa: BLE001 - cleanup must not hide the real error
                 logger.warning("could not remove %s", root_dir, exc_info=True)
+                # `rm -rf` is not known until the directory has its name, so it
+                # cannot be part of the up-front sudo check: a refusal here is
+                # a leftover the operator is told about.
+                report.concede(
+                    "helper",
+                    f"a root-owned directory was left on the node: {root_dir} "
+                    f"({exc})",
+                    f"remove it by hand: sudo rm -rf {shlex.quote(root_dir)}",
+                )
         await _remove_staged(session, installer, bundle_path)
 
 
@@ -2021,11 +2021,13 @@ def _record_agent_steps(report: InstallReport, outcome: dict[str, Any]) -> None:
 def _record_agent_warnings(report: InstallReport, outcome: dict[str, Any]) -> None:
     """Each warning is a concession, filed under the capability the agent named,
     because it is something the operator gave up."""
+    lost = {d.name: d.lost for d in SUDOERS_DROPINS}
     for warning in outcome.get("warnings") or []:
+        cost = lost.get(str(warning.get("dropin") or ""))
         report.concede(
             str(warning.get("capability") or "install"),
             str(warning.get("message") or ""),
-            "the agent's installer carried on without it: see the concession",
+            cost or "the agent's installer carried on without it",
         )
 
 
@@ -2259,6 +2261,12 @@ async def _tear_down_agent(
                     f"wiped {paths.identity_dir}"
                     + (f" and forgot {node_id}" if node_id else "")
                     + "; this node must be enrolled again to rejoin"
+                )
+            elif outcome.get("sudo_pending") and final is outcome:
+                report.note(
+                    "no identity was removed: sudo was not available, so a "
+                    "root-owned identity left by an older install stays"
+                    + (f" at {paths.identity_dir}" if paths.identity_dir else "")
                 )
             else:
                 report.note(

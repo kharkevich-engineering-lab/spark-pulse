@@ -19,6 +19,11 @@ _VERSION = re.compile(
     r"(?:\+[0-9A-Za-z.\-]+)?",
     re.IGNORECASE,
 )
+#: The longest run of digits a part may carry: the agent's installer reads them
+#: as ``u64`` and reads anything above as not a version, so this side does too,
+#: and the two downgrade rules cannot disagree about a huge one.
+_MAX_PART = 2**64 - 1
+_MAX_DIGITS = len(str(_MAX_PART))
 # PEP 440's order: dev < a < b < rc < the release itself.
 _PHASES = {
     "dev": 0,
@@ -47,10 +52,18 @@ def parse_version(text: str) -> tuple[tuple[int, ...], tuple[int, int]] | None:
             break
     else:
         return None
-    numbers = tuple(int(p) for p in found.group(1).split("."))
+    runs = [*found.group(1).split("."), found.group(3) or "0"]
+    # By length first: ``int()`` of a very long digit run is slow, and past
+    # 4300 digits it raises.
+    if any(len(run.lstrip("0")) > _MAX_DIGITS for run in runs):
+        return None
+    *parts, last = (int(run) for run in runs)
+    if max(parts + [last]) > _MAX_PART:
+        return None
+    numbers, counter = tuple(parts), last
     if not found.group(2):
         return numbers, (4, 0)
-    return numbers, (_PHASES[found.group(2).lower()], int(found.group(3) or 0))
+    return numbers, (_PHASES[found.group(2).lower()], counter)
 
 
 def refuses_downgrade(installed_line: str, shipped: str) -> bool:

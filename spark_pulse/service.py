@@ -360,22 +360,21 @@ def read_role(scope: ServiceScope = "system") -> str:
     """The role this machine was installed as, read from the env file.
 
     ``both`` writes no role line (its env file is the one it always was), so an
-    env file without one is ``both``. Both scopes' env files are read (the
-    given one first); with neither, an agent unit in the user's systemd
-    directory is ``agent``; otherwise ``both``.
+    env file without one is ``both``. The requested scope's env file answers
+    alone; the other scope's is read only when the requested one does not
+    exist, so ``status --user`` never prints a role from a leftover system
+    file beside the user unit's state. With no env file at all, an agent unit
+    in the user's systemd directory is ``agent``; otherwise ``both``.
     """
-    found = False
     for candidate in dict.fromkeys((scope, "system", "user")):
         try:
             text = _get_env_file(candidate).read_text()
         except OSError:
             continue
-        found = True
         for line in text.splitlines():
             key, _, value = line.partition("=")
             if key.strip() == ROLE_ENV and parse_env_value(value) in ROLES:
                 return parse_env_value(value)
-    if found:
         return "both"
     agent_unit = Path.home() / ".config" / "systemd" / "user" / AGENT_UNIT_NAME
     return "agent" if agent_unit.exists() else "both"
