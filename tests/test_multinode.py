@@ -921,6 +921,119 @@ class TestSizeOneIsUntouched:
         assert fleet.hosts_seen() == []
 
 
+# ── Where rank zero's API is dialled ─────────────────────────────────────────
+#
+# Rank zero serves the API on its node's host network, and the readiness URL
+# said ``127.0.0.1`` whatever that node was. On a real pair a one-node chat
+# run placed on the peer therefore stayed ``starting`` for the whole deadline
+# and failed naming the image run that held port 8000 on the control node,
+# while its own engine answered at the peer's address the entire time.
+
+
+class TestTheApiIsDialledOnRankZerosNode:
+    def peer_plan(self, **overrides: Any):
+        return nr.plan(
+            "multinode",
+            nodes=[PEERS[0]],
+            solo=False,
+            params={"tensor_parallel": 1},
+            deployment_id=overrides.pop("deployment_id", "on-a-peer"),
+            **overrides,
+        )
+
+    def test_a_solo_plan_is_still_loopback(self, fleet):
+        plan = nr.plan("multinode", deployment_id="solo")
+
+        assert plan.readiness_url == f"http://127.0.0.1:{plan.port}/v1/models"
+
+    def test_naming_the_control_node_is_still_loopback(self, fleet):
+        plan = plan_for(1)
+
+        assert plan.nodes == [CONTROL]
+        assert plan.readiness_url == f"http://127.0.0.1:{plan.port}/v1/models"
+
+    @pytest.mark.parametrize("size", [2, 3, 4])
+    def test_a_gang_led_by_the_control_node_is_still_loopback(self, fleet, size):
+        plan = plan_for(size)
+
+        assert plan.readiness_url == f"http://127.0.0.1:{plan.port}/v1/models"
+
+    def test_one_node_on_a_peer_is_asked_at_the_peers_address(self, fleet):
+        plan = self.peer_plan()
+
+        assert plan.node_count == 1
+        assert plan.readiness_url == f"http://{PEERS[0]}:{plan.port}/v1/models"
+
+    def test_a_gang_led_by_a_peer_is_asked_at_that_peers_address(self, fleet):
+        plan = nr.plan(
+            "multinode",
+            nodes=[PEERS[1], PEERS[0]],
+            solo=False,
+            params={"tensor_parallel": 2},
+            deployment_id="peer-led",
+        )
+
+        assert plan.readiness_url == f"http://{PEERS[1]}:{plan.port}/v1/models"
+
+    def test_the_wait_probes_the_peer_and_the_record_keeps_the_address(self, fleet):
+        plan = self.peer_plan()
+        asked: list[str] = []
+
+        def probe(url: str, **_kw: Any) -> bool:
+            asked.append(url)
+            return True
+
+        with patch.object(docker_lifecycle, "probe_ready", probe):
+            record = nr.start(plan, wait=True)
+
+        url = f"http://{PEERS[0]}:{plan.port}/v1/models"
+        assert asked == [url]
+        assert record["status"] == "running"
+        assert record["readiness_url"] == url
+        assert tools.readiness.api_host_of(record) == PEERS[0]
+
+    def test_a_status_read_probes_the_peer_too(self, fleet):
+        plan = self.peer_plan()
+        nr.start(plan, wait=True)
+        asked: list[str] = []
+
+        def probe(url: str, **_kw: Any) -> bool:
+            asked.append(url)
+            return True
+
+        with patch.object(docker_lifecycle, "probe_ready", probe):
+            status = nr.status(plan.deployment_id)
+
+        assert asked == [f"http://{PEERS[0]}:{plan.port}/v1/models"]
+        assert status["ready"] is True
+
+    def test_the_deadline_names_the_peers_address(self, fleet):
+        plan = self.peer_plan()
+        nr.start(plan, wait=True)
+
+        message = nr._readiness_deadline_message(nr.rank_services(), plan, 5)
+
+        assert f"within 5s at http://{PEERS[0]}:{plan.port}/v1/models" in message
+
+    def test_a_record_led_by_the_control_node_is_this_machine(self, fleet):
+        record = nr.start(plan_for(2), wait=True)
+
+        assert tools.readiness.api_host_of(record) == "127.0.0.1"
+
+    def test_a_record_that_names_no_node_is_this_machine(self, fleet):
+        assert tools.readiness.api_host_of({}) == "127.0.0.1"
+        assert tools.readiness.api_host_of({"nodes": None, "ranks": []}) == (
+            "127.0.0.1"
+        )
+        # A record written before ranks existed names its nodes only.
+        assert tools.readiness.api_host_of({"nodes": [PEERS[0]]}) == PEERS[0]
+
+    def test_an_ipv6_node_is_bracketed(self, fleet):
+        assert tools.readiness.api_host("fd00::12") == "[fd00::12]"
+        assert tools.readiness.api_host("[fd00::12]") == "[fd00::12]"
+        assert tools.readiness.api_host("::1") == "127.0.0.1"
+
+
 # ── Rank state: three answers, not two, and none of them serial ──────────────
 #
 # `docs/rank-state-transport.md` measured all of this on a real GB10 and found

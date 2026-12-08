@@ -445,6 +445,13 @@ class TestAddressing:
     def test_the_url_is_the_readiness_host_with_the_metrics_path_on_it(self):
         assert em.metrics_url(record()) == "http://127.0.0.1:9000/metrics"
 
+    def test_a_run_on_a_peer_is_scraped_at_the_peers_address(self):
+        """The readiness URL names rank zero's node, and the scrape follows it:
+        a run on a peer was scraped on the control plane's own loopback."""
+        on_peer = record(readiness_url="http://10.0.0.11:9000/v1/models")
+
+        assert em.metrics_url(on_peer) == "http://10.0.0.11:9000/metrics"
+
     def test_a_path_without_a_leading_slash_still_makes_a_url(self):
         assert em.metrics_url(record(metrics_path="metrics")) == (
             "http://127.0.0.1:9000/metrics"

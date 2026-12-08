@@ -383,7 +383,7 @@
     }
   ],
   "readiness_path": "/v1/models",
-  "readiness_url": "http://127.0.0.1:8000/v1/models",
+  "readiness_url": "http://10.0.0.1:8000/v1/models",
   "recipe_id": "qwen3-8b-tp2",
   "recipe_name": "Qwen3 8B",
   "rendezvous_port": 29501,

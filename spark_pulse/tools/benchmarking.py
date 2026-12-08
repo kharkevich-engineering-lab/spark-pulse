@@ -549,8 +549,9 @@ def _run_llama_benchy(record: dict, params: dict) -> dict:
     """Run llama-benchy against the deployment the record names, and summarise.
 
     The endpoint is the deployment's own: its port from the record (a request
-    may override it), on this machine — rank zero of a native deployment runs
-    here, which is also what the readiness probe assumes.
+    may override it), on the node rank zero runs on — this machine over
+    loopback when that is here, the node's address when it is a peer, which
+    is the same answer the readiness probe is given.
     """
     # A plain import is the availability check: nothing is called on the
     # module (the tool runs as a subprocess), and an import failure is the one
@@ -567,7 +568,7 @@ def _run_llama_benchy(record: dict, params: dict) -> dict:
     deployment = tools.deploy_dispatch.get_deployment(record.get("deployment_id", ""))
     deployment = deployment or {}
     port = int(params.get("port") or deployment.get("port") or 8000)
-    base_url = f"http://127.0.0.1:{port}/v1"
+    base_url = f"http://{tools.readiness.api_host_of(deployment)}:{port}/v1"
     run_params = dict(params)
     run_params.setdefault("model", deployment.get("model") or "")
 
