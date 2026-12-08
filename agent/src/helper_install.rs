@@ -693,6 +693,17 @@ pub fn assess(plan: &Plan, facts: &Facts, force: bool, root_uid: u32) -> Result<
             ),
         ));
     }
+    if !force && !facts.link.is_empty() && plan.version.is_empty() && !recorded.is_empty() {
+        // The record is never wiped because a bundle lacks a version: what it
+        // says is the only evidence of what is installed.
+        return Err(refused(
+            "unversioned",
+            true,
+            format!(
+                "this bundle names no helper version and the node records {recorded}; the record is kept. `--force` replaces the helper regardless"
+            ),
+        ));
+    }
     let mut notes = Vec::new();
     if !force && !facts.link.is_empty() {
         if recorded.is_empty() {
@@ -727,12 +738,6 @@ pub fn assess(plan: &Plan, facts: &Facts, force: bool, root_uid: u32) -> Result<
     let mut reasons = Vec::new();
     if !plan.version.is_empty() && recorded != plan.version {
         reasons.push(format!("{VERSION_PATH} does not record {}", plan.version));
-    } else if plan.version.is_empty() && !recorded.is_empty() {
-        // A bundle that names no version over a node that records one: the old
-        // record would otherwise keep standing for a helper it no longer is.
-        reasons.push(format!(
-            "{VERSION_PATH} records {recorded}, and this bundle ships no version"
-        ));
     }
     if facts.link != plan.versioned_name() {
         reasons.push(format!("the installed binary is not {}", plan.sha12()));
@@ -1257,14 +1262,34 @@ impl<'a> Installer<'a> {
         let restored = self.restore(previous);
         match restored {
             Ok(()) => {
-                let mut start = vec!["enable", "--now"];
-                let sockets = plan.sockets();
-                start.extend(sockets.iter().map(String::as_str));
-                self.systemctl_best_effort(&start);
-                format!(
-                    "the previous files and link ({}) were restored and its sockets started again",
-                    previous.link
-                )
+                // The failed version's binary goes, unless it is the one that
+                // was already installed (a forced reinstall of the same file).
+                if plan.versioned_name() != previous.link {
+                    let _ = std::fs::remove_file(self.layout.at(&plan.versioned_path()));
+                }
+                // Only the units the previous helper had are started, and each
+                // is asked a hello, so the message says what was seen.
+                let mut before = plan.clone();
+                before.units.retain(|name, _| {
+                    previous
+                        .files
+                        .get(&format!("{UNIT_DIR}/{name}"))
+                        .is_some_and(|text| text.is_some())
+                });
+                let mut seen = HelperReport::default();
+                match self.activate(&before, &mut seen) {
+                    Ok(()) => format!(
+                        "the previous files and link ({}) were restored and its units answered a hello again",
+                        previous.link
+                    ),
+                    Err(error) => {
+                        self.deactivate(&before);
+                        format!(
+                            "the previous files and link ({}) were restored, but the previous helper did not come back up ({error:#}); it is left disabled",
+                            previous.link
+                        )
+                    }
+                }
             }
             Err(error) => format!(
                 "restoring the previous files and link ({}) FAILED ({error:#}), so what is on the node is a mix of old and new, with the helper left disabled",
@@ -1768,10 +1793,31 @@ pub(crate) fn run_from_root_copy(
     drop(bytes);
     let template = format!("{ROOT_COPY_DIR}.XXXXXX");
     let made = sudo(&["mktemp", "-d", &template])?;
-    let dir = made.stdout.trim().to_string();
-    if !made.ok() || !dir.starts_with("/var/lib/") {
+    // The path is the last line `mktemp` printed, and it must be exactly what
+    // the template makes: one name directly under /var/lib.
+    let dir = made
+        .stdout
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+        .to_string();
+    let made_here = dir
+        .strip_prefix(&format!("{ROOT_COPY_DIR}."))
+        .is_some_and(|tail| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_alphanumeric()));
+    if !made.ok() || !made_here {
+        // Whatever was created is removed, but only a name we can vouch for.
+        if made_here {
+            let _ = sudo(&["rm", "-rf", &dir]);
+        }
         bail!(
-            "could not make a root-owned directory for the installer: {}",
+            "could not make a root-owned directory for the installer ({}): {}",
+            if dir.is_empty() {
+                "no path printed"
+            } else {
+                &dir
+            },
             made.stderr.trim()
         );
     }
@@ -1818,21 +1864,20 @@ fn install_parts(args: &InstallHelperArgs, exe: &str, invoking_user: &str) -> Ve
     command
 }
 
-/// The `sudo` command that re-runs this install as root from `exe`.
-#[cfg(test)]
-fn sudo_command(
-    args: &InstallHelperArgs,
-    exe: &Path,
-    invoking_user: &str,
-    with_password: bool,
-) -> Vec<String> {
-    let mut command = sudo_prefix(with_password);
-    command.extend(install_parts(
-        args,
-        &exe.display().to_string(),
-        invoking_user,
-    ));
-    command
+/// Runs one command's parts as root through `sudo`: `sudo -n`, or `sudo -S`
+/// with the password on its stdin.
+fn as_root<'a>(
+    runner: &'a dyn Runner,
+    password: Option<&'a str>,
+) -> impl FnMut(&[&str]) -> Result<Outcome> + 'a {
+    move |parts| {
+        let mut command = sudo_prefix(password.is_some());
+        command.extend(parts.iter().map(|p| p.to_string()));
+        match password {
+            Some(password) => runner.run_with_input(&command, &format!("{password}\n")),
+            None => runner.run(&command),
+        }
+    }
 }
 
 /// The same command re-run under `sudo` from a login user, its report read back.
@@ -1847,18 +1892,10 @@ fn via_sudo(args: &InstallHelperArgs, password: Option<String>) -> HelperReport 
     let result = (|| -> Result<HelperReport> {
         let exe = std::env::current_exe().context("finding this binary")?;
         let account = Account::current()?;
-        let outcome = run_from_root_copy(
-            &exe,
-            &mut |parts| {
-                let mut command = sudo_prefix(password.is_some());
-                command.extend(parts.iter().map(|p| p.to_string()));
-                match &password {
-                    Some(password) => runner.run_with_input(&command, &format!("{password}\n")),
-                    None => runner.run(&command),
-                }
-            },
-            &|copy| install_parts(args, copy, &account.user),
-        )?;
+        let outcome =
+            run_from_root_copy(&exe, &mut as_root(&runner, password.as_deref()), &|copy| {
+                install_parts(args, copy, &account.user)
+            })?;
         serde_json::from_str(&outcome.stdout).map_err(|_| {
             anyhow!(
                 "the helper installer printed no report (exit {}): {}",

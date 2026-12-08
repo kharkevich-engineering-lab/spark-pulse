@@ -2795,6 +2795,14 @@ class _SimulatedHelperInstaller:
                 "`--force` replaces it",
                 refused="downgrade",
             )
+        if not self.force and link and not self.version and recorded:
+            return self._report(
+                "skipped",
+                "this bundle names no helper version and the node records "
+                f"{recorded}; the record is kept. `--force` replaces the helper "
+                "regardless",
+                refused="unversioned",
+            )
         extra: dict[str, Any] = {}
         if not self.force and link:
             if not recorded:
@@ -2815,11 +2823,6 @@ class _SimulatedHelperInstaller:
         else:
             if self.version and recorded != self.version:
                 reasons.append(f"{self.VERSION} does not record {self.version}")
-            elif not self.version and recorded:
-                reasons.append(
-                    f"{self.VERSION} records {recorded}, and this bundle ships "
-                    "no version"
-                )
             if link != versioned_name:
                 reasons.append(f"the installed binary is not {self.sha256[:12]}")
             if held != config:

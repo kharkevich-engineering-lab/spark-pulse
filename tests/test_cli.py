@@ -1392,6 +1392,7 @@ class TestInstallRolesReinstall:
         assert result.exit_code == 0, result.output
         assert install.call_args.kwargs["control_only"] is True
         assert install.call_args.kwargs["env_extra"] == {"SPARK_PULSE_ROLE": "control"}
+        assert "Recorded the control role" in result.output
 
     def test_an_agent_install_that_times_out_says_the_node_may_be_enrolled_and_keeps_its_work_dir(
         self, runner, monkeypatch, tmp_path

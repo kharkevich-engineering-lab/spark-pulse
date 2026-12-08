@@ -1143,24 +1143,43 @@ fn a_restore_that_fails_on_one_file_still_reloads_systemd_and_points_the_link_ba
     );
 }
 
+/// Silent for the first `bad` asks, then answering: the new helper fails its
+/// check and the restored one passes it.
+struct SilentFirst {
+    bad: usize,
+    asked: Mutex<usize>,
+}
+
+impl Answers for SilentFirst {
+    fn ask(&self, plan: &Plan) -> Result<BTreeMap<String, (bool, String)>> {
+        let mut asked = self.asked.lock().unwrap();
+        *asked += 1;
+        if *asked <= self.bad {
+            return Hello {
+                silent: vec!["ACTIONS"],
+            }
+            .ask(plan);
+        }
+        ALL_ANSWER.ask(plan)
+    }
+}
+
+/// The polls `check_answers` makes before it gives up.
+const CHECK_POLLS: usize = 40;
+
 #[test]
-fn a_failed_activation_restores_the_previous_helper_and_starts_its_sockets_again() {
+fn a_failed_activation_restores_the_previous_helper_and_asks_it_a_hello() {
     let node = Node::new();
     let old = plan_of("1.0.0", b"old");
     assert!(node.install(&old, false, &Machine::new()).ok);
     let config = node.read(CONFIG_PATH);
     let machine = Machine::new();
-    let silent = Hello {
-        silent: vec!["ACTIONS"],
+    let new = plan_of("1.1.0", b"new");
+    let answers = SilentFirst {
+        bad: CHECK_POLLS,
+        asked: Mutex::new(0),
     };
-    let report = node.install_with(
-        &plan_of("1.1.0", b"new"),
-        false,
-        false,
-        &machine,
-        &silent,
-        None,
-    );
+    let report = node.install_with(&new, false, false, &machine, &answers, None);
     assert_eq!(report.status, "failed");
     assert_eq!(report.refused.as_deref(), Some("activation_failed"));
     assert!(
@@ -1171,7 +1190,7 @@ fn a_failed_activation_restores_the_previous_helper_and_starts_its_sockets_again
     assert!(
         report
             .reason
-            .contains("were restored and its sockets started again"),
+            .contains("were restored and its units answered a hello again"),
         "{}",
         report.reason
     );
@@ -1191,8 +1210,44 @@ fn a_failed_activation_restores_the_previous_helper_and_starts_its_sockets_again
         enable > last_reload,
         "the sockets come back after the reload: {calls:?}"
     );
-    // The previous binary was kept, so it is still there to run.
+    // The previous binary is kept to run; the failed version's is pruned.
     assert!(node.exists(&old.versioned_path()));
+    assert!(!node.exists(&new.versioned_path()));
+}
+
+#[test]
+fn a_rollback_whose_restored_helper_stays_silent_says_so_and_leaves_it_disabled() {
+    let node = Node::new();
+    let old = plan_of("1.0.0", b"old");
+    assert!(node.install(&old, false, &Machine::new()).ok);
+    let machine = Machine::new();
+    let silent = Hello {
+        silent: vec!["ACTIONS"],
+    };
+    let report = node.install_with(
+        &plan_of("1.1.0", b"new"),
+        false,
+        false,
+        &machine,
+        &silent,
+        None,
+    );
+    assert_eq!(report.refused.as_deref(), Some("activation_failed"));
+    assert!(
+        report.reason.contains("did not come back up"),
+        "{}",
+        report.reason
+    );
+    assert!(!report.reason.contains("answered a hello again"));
+    assert_eq!(node.link(), old.versioned_name());
+    let calls = machine.calls();
+    assert!(
+        calls
+            .last()
+            .unwrap()
+            .starts_with("systemctl stop spark-pulse-"),
+        "{calls:?}"
+    );
 }
 
 #[test]
@@ -1245,27 +1300,27 @@ fn an_unmapped_service_or_no_service_fails_the_answer_check() {
 }
 
 #[test]
-fn a_bundle_with_no_version_over_a_recorded_one_is_an_install_that_forgets_it() {
+fn a_bundle_with_no_version_never_wipes_a_recorded_one() {
     let node = Node::new();
     assert!(
-        node.install(&plan_of("1.0.0", b"same"), false, &Machine::new())
+        node.install(&plan_of("2.5.0", b"same"), false, &Machine::new())
             .ok
     );
-    let unversioned = plan_of("", b"same");
-    let report = node.install(&unversioned, false, &Machine::new());
-    assert_eq!(report.status, "installed", "{report:?}");
-    assert!(
-        report
-            .reasons
-            .iter()
-            .any(|r| r.contains("ships no version")),
-        "{:?}",
-        report.reasons
-    );
+    let machine = Machine::new();
+    let report = node.install(&plan_of("", b"same"), false, &machine);
+    assert_eq!(report.status, "skipped", "{report:?}");
+    assert_eq!(report.refused.as_deref(), Some("unversioned"));
+    assert!(report.reason.contains("2.5.0"), "{}", report.reason);
+    assert_eq!(node.read(VERSION_PATH), "2.5.0\n", "the record is kept");
+    assert!(machine.calls().iter().all(|c| !c.contains("stop")));
+    // A different, unversioned binary is refused the same way.
+    let other = node.install(&plan_of("", b"other"), false, &Machine::new());
+    assert_eq!(other.refused.as_deref(), Some("unversioned"));
+    assert_eq!(node.read(VERSION_PATH), "2.5.0\n");
+    // Only --force replaces it, and that is the one path that forgets the record.
+    let forced = node.install(&plan_of("", b"other"), true, &Machine::new());
+    assert_eq!(forced.status, "installed", "{forced:?}");
     assert!(!node.exists(VERSION_PATH));
-    // And now the node and the bundle agree.
-    let again = node.install(&unversioned, false, &Machine::new());
-    assert_eq!(again.status, "unchanged", "{again:?}");
 }
 
 /// Counts how many times the probe was told the polling was over.
@@ -1454,15 +1509,15 @@ fn a_planted_link_where_a_root_directory_belongs_is_refused_too() {
 // ── Who the installer runs as, and who the probe runs as ───────────────────
 
 #[test]
-fn the_sudo_command_names_the_account_the_caller_named() {
+fn the_install_command_names_the_account_the_caller_named() {
     let named = InstallHelperArgs {
         agent_user: Some("agent".into()),
         bundle: Some(PathBuf::from("/b.tar.gz")),
         bundle_sha256: Some("ab".repeat(32)),
         ..Default::default()
     };
-    let exe = Path::new("/opt/spark-pulse-agent");
-    let apply = sudo_command(&named, exe, "login", false);
+    let apply = install_parts(&named, "/root/copy", "login");
+    assert_eq!(apply[0], "/root/copy");
     let account = apply
         .iter()
         .position(|a| a == "--agent-user")
@@ -1474,8 +1529,95 @@ fn the_sudo_command_names_the_account_the_caller_named() {
         agent_user: None,
         ..named
     };
-    let apply = sudo_command(&unnamed, exe, "login", true);
+    let apply = install_parts(&unnamed, "/root/copy", "login");
     assert!(apply.windows(2).any(|w| w == ["--agent-user", "login"]));
+}
+
+/// Records every command and what it was fed on stdin.
+struct Recording {
+    calls: Mutex<Vec<(String, Option<String>)>>,
+    digest: String,
+}
+
+impl Recording {
+    fn record(&self, command: &[String], input: Option<String>) -> Result<Outcome> {
+        let text = command.join(" ");
+        self.calls.lock().unwrap().push((text.clone(), input));
+        let stdout = if text.contains("mktemp") {
+            "/var/lib/spark-pulse-installer.k3\n".to_string()
+        } else if text.contains("sha256sum") {
+            format!("{}  copy\n", self.digest)
+        } else {
+            String::new()
+        };
+        Ok(Outcome {
+            code: 0,
+            stdout,
+            stderr: String::new(),
+        })
+    }
+}
+
+impl Runner for Recording {
+    fn run(&self, command: &[String]) -> Result<Outcome> {
+        self.record(command, None)
+    }
+    fn interactive(&self, _: &[String]) -> Result<bool> {
+        Ok(false)
+    }
+    fn run_with_input(&self, command: &[String], input: &str) -> Result<Outcome> {
+        self.record(command, Some(input.to_string()))
+    }
+}
+
+#[test]
+fn via_sudo_runs_every_step_through_sudo_in_order_and_feeds_the_password_each_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = agent_file(dir.path());
+    let recording = Recording {
+        calls: Mutex::new(Vec::new()),
+        digest: hex(&Sha256::digest(b"binary")),
+    };
+    let args = InstallHelperArgs {
+        agent_user: Some("agent".into()),
+        ..Default::default()
+    };
+    run_from_root_copy(&exe, &mut as_root(&recording, Some("hunter2")), &|copy| {
+        install_parts(&args, copy, "login")
+    })
+    .unwrap();
+    let calls = recording.calls.lock().unwrap().clone();
+    let verbs: Vec<&str> = calls
+        .iter()
+        .map(|(c, _)| {
+            c.strip_prefix("sudo -S -p  ")
+                .unwrap_or_else(|| panic!("not through sudo -S: {c}"))
+                .split_whitespace()
+                .next()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(verbs[0], "mktemp");
+    assert_eq!(verbs[1], "install");
+    assert_eq!(verbs[2], "sha256sum");
+    assert!(verbs[3].starts_with("/var/lib/spark-pulse-installer.k3/"));
+    assert_eq!(verbs[4], "rm");
+    assert!(calls
+        .iter()
+        .all(|(_, input)| input.as_deref() == Some("hunter2\n")));
+    // Without a password it is `sudo -n`, and nothing is fed.
+    let quiet = Recording {
+        calls: Mutex::new(Vec::new()),
+        digest: hex(&Sha256::digest(b"binary")),
+    };
+    run_from_root_copy(&exe, &mut as_root(&quiet, None), &|copy| {
+        install_parts(&args, copy, "login")
+    })
+    .unwrap();
+    let calls = quiet.calls.lock().unwrap().clone();
+    assert!(calls
+        .iter()
+        .all(|(c, input)| c.starts_with("sudo -n ") && input.is_none()));
 }
 
 #[test]
@@ -1514,4 +1656,86 @@ fn as_root_the_probe_runs_with_the_agent_users_uid_gid_and_groups() {
         .map(|g| g.parse().unwrap())
         .collect();
     assert_eq!(held, groups_of("nobody", gid), "root's groups were dropped");
+}
+
+#[test]
+fn the_directory_is_the_last_line_mktemp_printed_and_must_match_the_template() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = agent_file(dir.path());
+    let seen: Calls = Default::default();
+    let log = seen.clone();
+    let digest = hex(&Sha256::digest(b"binary"));
+    // A noisy sudo: a warning line before the path.
+    let mut noisy = move |parts: &[&str]| -> Result<Outcome> {
+        let text = parts.join(" ");
+        log.lock().unwrap().push(text.clone());
+        let stdout = if text.starts_with("mktemp") {
+            "sudo: unable to resolve host\n/var/lib/spark-pulse-installer.k3\n".to_string()
+        } else if text.starts_with("sha256sum") {
+            format!("{digest}  copy\n")
+        } else {
+            String::new()
+        };
+        Ok(Outcome {
+            code: 0,
+            stdout,
+            stderr: String::new(),
+        })
+    };
+    run_from_root_copy(&exe, &mut noisy, &|copy| vec![copy.to_string()]).unwrap();
+    assert_eq!(
+        seen.lock().unwrap().last().unwrap(),
+        "rm -rf /var/lib/spark-pulse-installer.k3"
+    );
+}
+
+#[test]
+fn a_path_off_the_template_is_refused_and_never_removed_or_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = agent_file(dir.path());
+    for printed in [
+        "/etc\n",
+        "/var/lib/spark-pulse-installer.k3/../../etc\n",
+        "\n",
+    ] {
+        let seen: Calls = Default::default();
+        let log = seen.clone();
+        let printed = printed.to_string();
+        let mut run = move |parts: &[&str]| -> Result<Outcome> {
+            log.lock().unwrap().push(parts.join(" "));
+            Ok(Outcome {
+                code: 0,
+                stdout: printed.clone(),
+                stderr: String::new(),
+            })
+        };
+        let error = run_from_root_copy(&exe, &mut run, &|copy| vec![copy.to_string()]).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("root-owned directory"),
+            "{error:#}"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1, "nothing else ran");
+    }
+}
+
+#[test]
+fn a_failed_mktemp_that_still_made_its_directory_has_it_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = agent_file(dir.path());
+    let seen: Calls = Default::default();
+    let log = seen.clone();
+    let mut run = move |parts: &[&str]| -> Result<Outcome> {
+        let text = parts.join(" ");
+        log.lock().unwrap().push(text.clone());
+        Ok(Outcome {
+            code: if text.starts_with("mktemp") { 1 } else { 0 },
+            stdout: "/var/lib/spark-pulse-installer.k3\n".into(),
+            stderr: "boom".into(),
+        })
+    };
+    assert!(run_from_root_copy(&exe, &mut run, &|c| vec![c.to_string()]).is_err());
+    assert_eq!(
+        seen.lock().unwrap().last().unwrap(),
+        "rm -rf /var/lib/spark-pulse-installer.k3"
+    );
 }

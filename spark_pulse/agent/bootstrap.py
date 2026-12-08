@@ -1340,13 +1340,26 @@ async def _run_helper_installer(
     finally:
         if root_dir.startswith("/var/lib/"):
             try:
-                await runner.run(
+                gone = await runner.run(
                     f"rm -rf {shlex.quote(root_dir)}",
                     why="remove the root copy of the installer",
                     timeout=60,
                 )
-            except Exception:  # noqa: BLE001 - cleanup must not hide the real error
+                if not gone.ok:
+                    raise BootstrapError(gone.stderr.strip() or "rm failed")
+            except (
+                Exception
+            ) as exc:  # noqa: BLE001 - cleanup must not hide the real error
                 logger.warning("could not remove %s", root_dir, exc_info=True)
+                # `rm -rf` is not known until the directory has its name, so it
+                # cannot be part of the up-front sudo check: a refusal here is
+                # a leftover the operator is told about.
+                report.concede(
+                    "helper",
+                    f"a root-owned directory was left on the node: {root_dir} "
+                    f"({exc})",
+                    f"remove it by hand: sudo rm -rf {shlex.quote(root_dir)}",
+                )
         await _remove_staged(session, installer, bundle_path)
 
 

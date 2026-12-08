@@ -426,6 +426,8 @@ def install(
         # One source for the role: whichever way the setup came to be
         # control-only (the flag, the kept env file or an older install's
         # settings.json), the env file says so, or `status` reads it as both.
+        if not explicit and ROLE_ENV not in env_extra:
+            click.echo("Recorded the control role in the environment file.")
         env_extra[ROLE_ENV] = "control"
     if explicit:
         # Before anything starts: the unit reads this on its first boot, and a

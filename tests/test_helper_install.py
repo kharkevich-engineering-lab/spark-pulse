@@ -635,6 +635,32 @@ async def test_a_command_root_cannot_run_skips_the_helper_and_removes_what_was_m
     assert not [n for n in left if n.startswith("spark-pulse-installer.")]
 
 
+def test_a_part_of_thousands_of_digits_is_not_a_version_and_does_not_raise():
+    assert helper_version.parse_version("1." + "9" * 5000 + ".0") is None
+    assert helper_version.parse_version("1.0.0rc" + "9" * 5000) is None
+    # Leading zeros are not length.
+    assert helper_version.parse_version("1.000000000000000000000002.0") is not None
+
+
+async def test_root_copy_that_cannot_be_removed_is_a_concession_naming_it(
+    agent_server, agent_fleet, tmp_path, shipped, monkeypatch
+):
+    from spark_pulse.agent.bootstrap_probe import PrivilegedRunner
+
+    real = PrivilegedRunner.run
+
+    async def run(self, command, *, why, timeout=60.0, stdin=None):
+        if command.startswith("rm -rf /var/lib/spark-pulse-installer."):
+            raise bootstrap.BootstrapError("sudo went away")
+        return await real(self, command, why=why, timeout=timeout, stdin=stdin)
+
+    monkeypatch.setattr(PrivilegedRunner, "run", run)
+    report = await install(agent_server, agent_fleet, sudoer(tmp_path), shipped)
+    assert report.helper["status"] == "installed", report.helper
+    left = [c for c in report.concessions if "left on the node" in c.detail]
+    assert left and "sudo rm -rf /var/lib/spark-pulse-installer." in left[0].cost
+
+
 def test_the_downgrade_rule():
     refuses = helper_version.refuses_downgrade
     assert refuses("spark-pulse-helper 2.10.0", "2.9.1")
