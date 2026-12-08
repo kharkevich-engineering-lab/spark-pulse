@@ -380,9 +380,13 @@ pub struct Serves {
 /// What keeps one open port from being a way to hold the agent down.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// Handshakes and connections together, across every listener of a serve;
-    /// a connection over the cap is dropped at accept.
+    /// Authenticated connections, across every listener of a serve. A slot is
+    /// taken only after the handshake and the client-certificate check, so a
+    /// peer that never authenticates cannot hold one.
     pub max_connections: usize,
+    /// Connections still in the handshake (nobody has proven anything yet): a
+    /// small cap of their own, over which a connection is dropped at accept.
+    pub max_handshakes: usize,
     /// A peer that has not finished its TLS handshake by now is dropped.
     pub handshake: Duration,
     /// A peer that has not sent a whole request head by now is dropped.
@@ -395,6 +399,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             max_connections: 8,
+            max_handshakes: 16,
             handshake: Duration::from_secs(5),
             header: Duration::from_secs(10),
             idle: Duration::from_secs(60),
@@ -706,6 +711,7 @@ async fn supervise(
     let started = tokio::time::Instant::now();
     let connections: Arc<Mutex<JoinSet<()>>> = Arc::new(Mutex::new(JoinSet::new()));
     let permits = Arc::new(tokio::sync::Semaphore::new(limits.max_connections));
+    let handshakes = Arc::new(tokio::sync::Semaphore::new(limits.max_handshakes));
     let mut accepts = JoinSet::new();
     for listener in listeners {
         accepts.spawn(accept_loop(
@@ -714,6 +720,7 @@ async fn supervise(
             acceptor.clone(),
             Arc::clone(&connections),
             Arc::clone(&permits),
+            Arc::clone(&handshakes),
             limits,
         ));
     }
@@ -861,6 +868,7 @@ async fn accept_loop(
     acceptor: tokio_rustls::TlsAcceptor,
     connections: Arc<Mutex<JoinSet<()>>>,
     permits: Arc<tokio::sync::Semaphore>,
+    handshakes: Arc<tokio::sync::Semaphore>,
     limits: Limits,
 ) {
     loop {
@@ -872,11 +880,13 @@ async fn accept_loop(
         if serve.closed.load(Ordering::SeqCst) {
             continue;
         }
-        // Over the cap, the connection is dropped here, before any TLS work.
-        let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
-            tracing::debug!("a snapshot connection was dropped: too many open");
+        // Over the handshake cap, the connection is dropped here, before any
+        // TLS work.
+        let Ok(handshake_permit) = Arc::clone(&handshakes).try_acquire_owned() else {
+            tracing::debug!("a snapshot connection was dropped: too many handshakes");
             continue;
         };
+        let permits = Arc::clone(&permits);
         let serve = Arc::clone(&serve);
         let acceptor = acceptor.clone();
         serve.inflight.fetch_add(1, Ordering::SeqCst);
@@ -885,7 +895,6 @@ async fn accept_loop(
         // Finished connections are collected so the set does not grow.
         while set.try_join_next().is_some() {}
         set.spawn(async move {
-            let _permit = permit;
             let _open = open;
             let handshake = tokio::time::timeout(limits.handshake, acceptor.accept(stream));
             let Ok(Ok(tls)) = handshake.await else {
@@ -898,6 +907,17 @@ async fn accept_loop(
                 .peer_certificates()
                 .and_then(|chain| chain.first())
                 .and_then(|leaf| node_of_certificate(leaf.as_ref()));
+            // The handshake is over and the certificate chains to the CA: now
+            // the peer must name a node, and only then does it take a slot.
+            drop(handshake_permit);
+            if peer.is_none() {
+                tracing::debug!("a peer's certificate names no node: dropped");
+                return;
+            }
+            let Ok(_permit) = permits.try_acquire_owned() else {
+                tracing::debug!("a snapshot connection was dropped: too many open");
+                return;
+            };
             let pending: Pending = Arc::default();
             let carried = Arc::clone(&pending);
             let committing = Arc::clone(&serve);
@@ -1046,10 +1066,12 @@ async fn handle(
         path: String,
         size: u64,
         pending: Pending,
+        /// A read error or a premature EOF: never counted as delivered.
+        failed: bool,
     }
     impl Drop for Cursor {
         fn drop(&mut self) {
-            if self.at >= self.end {
+            if self.at >= self.end && !self.failed {
                 self.pending
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -1072,6 +1094,7 @@ async fn handle(
         path,
         size,
         pending,
+        failed: false,
     };
     let stream = futures_util::stream::unfold(cursor, |mut c| async move {
         if c.at >= c.end {
@@ -1085,6 +1108,7 @@ async fn handle(
                     std::io::ErrorKind::UnexpectedEof,
                     "the file is shorter than it was",
                 );
+                c.failed = true;
                 c.at = c.end;
                 Some((Err(error), c))
             }
@@ -1095,6 +1119,7 @@ async fn handle(
                 Some((Ok(Frame::data(Bytes::from(buffer))), c))
             }
             Err(error) => {
+                c.failed = true;
                 c.at = c.end;
                 Some((Err(error), c))
             }

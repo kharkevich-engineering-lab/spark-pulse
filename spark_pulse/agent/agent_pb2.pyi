@@ -882,7 +882,7 @@ class DiskStat(_message.Message):
     def __init__(self, mount: _Optional[str] = ..., total_bytes: _Optional[int] = ..., used_bytes: _Optional[int] = ..., free_bytes: _Optional[int] = ...) -> None: ...
 
 class NodeStats(_message.Message):
-    __slots__ = ("gpus", "memory", "disks", "processes", "cpu_count", "load_average_1m", "unavailable", "buddy", "pressure", "vm_counters")
+    __slots__ = ("gpus", "memory", "disks", "processes", "cpu_count", "load_average_1m", "unavailable", "buddy", "pressure", "vm_counters", "hub")
     class VmCountersEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -900,6 +900,7 @@ class NodeStats(_message.Message):
     BUDDY_FIELD_NUMBER: _ClassVar[int]
     PRESSURE_FIELD_NUMBER: _ClassVar[int]
     VM_COUNTERS_FIELD_NUMBER: _ClassVar[int]
+    HUB_FIELD_NUMBER: _ClassVar[int]
     gpus: _containers.RepeatedCompositeFieldContainer[GpuStat]
     memory: MemoryStat
     disks: _containers.RepeatedCompositeFieldContainer[DiskStat]
@@ -910,7 +911,18 @@ class NodeStats(_message.Message):
     buddy: BuddyInfo
     pressure: PressureStat
     vm_counters: _containers.ScalarMap[str, int]
-    def __init__(self, gpus: _Optional[_Iterable[_Union[GpuStat, _Mapping]]] = ..., memory: _Optional[_Union[MemoryStat, _Mapping]] = ..., disks: _Optional[_Iterable[_Union[DiskStat, _Mapping]]] = ..., processes: _Optional[_Iterable[_Union[GpuProcess, _Mapping]]] = ..., cpu_count: _Optional[int] = ..., load_average_1m: _Optional[float] = ..., unavailable: _Optional[_Iterable[str]] = ..., buddy: _Optional[_Union[BuddyInfo, _Mapping]] = ..., pressure: _Optional[_Union[PressureStat, _Mapping]] = ..., vm_counters: _Optional[_Mapping[str, int]] = ...) -> None: ...
+    hub: HubSpace
+    def __init__(self, gpus: _Optional[_Iterable[_Union[GpuStat, _Mapping]]] = ..., memory: _Optional[_Union[MemoryStat, _Mapping]] = ..., disks: _Optional[_Iterable[_Union[DiskStat, _Mapping]]] = ..., processes: _Optional[_Iterable[_Union[GpuProcess, _Mapping]]] = ..., cpu_count: _Optional[int] = ..., load_average_1m: _Optional[float] = ..., unavailable: _Optional[_Iterable[str]] = ..., buddy: _Optional[_Union[BuddyInfo, _Mapping]] = ..., pressure: _Optional[_Union[PressureStat, _Mapping]] = ..., vm_counters: _Optional[_Mapping[str, int]] = ..., hub: _Optional[_Union[HubSpace, _Mapping]] = ...) -> None: ...
+
+class HubSpace(_message.Message):
+    __slots__ = ("path", "total_bytes", "free_bytes")
+    PATH_FIELD_NUMBER: _ClassVar[int]
+    TOTAL_BYTES_FIELD_NUMBER: _ClassVar[int]
+    FREE_BYTES_FIELD_NUMBER: _ClassVar[int]
+    path: str
+    total_bytes: int
+    free_bytes: int
+    def __init__(self, path: _Optional[str] = ..., total_bytes: _Optional[int] = ..., free_bytes: _Optional[int] = ...) -> None: ...
 
 class PressureStat(_message.Message):
     __slots__ = ("some", "full")

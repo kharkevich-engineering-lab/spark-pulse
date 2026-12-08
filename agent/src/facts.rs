@@ -970,7 +970,13 @@ fn unquote(value: &str) -> String {
 
 /// Operations added after the first release that a control plane may want to
 /// know this agent answers before it asks (#354). Older agents send none.
-pub const CAPABILITIES: &[&str] = &["probe_serve_process", "check_node"];
+pub const CAPABILITIES: &[&str] = &[
+    "probe_serve_process",
+    "check_node",
+    // `~/...` repo paths in the snapshot ops, and `hub` space in GetNodeStats (#287).
+    "tilde_paths",
+    "hub_space",
+];
 
 /// Describe this machine. Never fails.
 pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {

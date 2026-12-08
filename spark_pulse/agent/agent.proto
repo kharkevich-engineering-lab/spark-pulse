@@ -738,6 +738,18 @@ message NodeStats {
   // compact_fail, oom_kill, pgmajfault, pswpin, pswpout), cumulative since
   // boot. A counter the kernel does not have is simply not in the map.
   map<string, uint64> vm_counters = 10;
+  // The filesystem the Hugging Face hub cache lives on (statvfs of that
+  // directory, or of its nearest existing parent): where a model downloaded on
+  // this node would land, which `disks` cannot say because it lists mounts.
+  // Absent from an agent older than the field, and when it could not be read.
+  HubSpace hub = 11;
+}
+
+message HubSpace {
+  // The hub directory this answers for.
+  string path = 1;
+  uint64 total_bytes = 2;
+  uint64 free_bytes = 3;
 }
 
 // Memory pressure stall information: the share of time tasks were stalled on

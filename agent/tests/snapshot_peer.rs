@@ -700,6 +700,7 @@ async fn many_idle_connections_are_capped_and_then_time_out() {
     let pki = Pki::new("cluster-ca");
     let serves = Serves::with_limits(Limits {
         max_connections: 4,
+        max_handshakes: 4,
         handshake: Duration::from_millis(600),
         header: Duration::from_millis(600),
         idle: Duration::from_millis(600),
