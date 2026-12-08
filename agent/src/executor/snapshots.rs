@@ -126,7 +126,9 @@ const MARKER_LIMIT: u64 = 64 * 1024;
 /// The completion marker beside the repository's snapshots, as written, or
 /// empty when there is none. Interpreting it is the control plane's job.
 fn read_marker(repo_path: &str) -> String {
-    let path = repo_dir(repo_path).join(".spark-pulse").join("replica.json");
+    let path = repo_dir(repo_path)
+        .join(".spark-pulse")
+        .join("replica.json");
     match fs::metadata(&path) {
         Ok(meta) if meta.is_file() && meta.len() <= MARKER_LIMIT => {
             fs::read_to_string(&path).unwrap_or_default()
