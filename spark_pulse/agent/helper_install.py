@@ -44,7 +44,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
@@ -453,6 +453,37 @@ class HelperPlan:
         return list(found)
 
 
+def switch_of(config: str | None) -> bool | None:
+    """``allow_unsigned_updates`` as a ``helper.toml`` text sets it: ``True`` or
+    ``False`` when it says so, ``None`` when the key is absent or unreadable."""
+    for raw in (config or "").splitlines():
+        key, sep, value = raw.split("#", 1)[0].partition("=")
+        if sep and key.strip() == "allow_unsigned_updates":
+            return {"true": True, "false": False}.get(value.strip())
+    return None
+
+
+def with_existing_switch(plan: HelperPlan, facts: "Facts") -> HelperPlan:
+    """``plan`` with root's switch kept as the node has it: a node whose
+    ``helper.toml`` says ``allow_unsigned_updates = false`` keeps it ``false``
+    through a reinstall, because only root turns it back on (#356). Any other
+    state (absent, ``true``, no file) installs the default."""
+    if switch_of(facts.config) is not False:
+        return plan
+    config = bootstrap.render_helper_config(plan.uid, allow_unsigned_updates=False)
+    if config == plan.config:
+        return plan
+    return replace(
+        plan,
+        config=config,
+        staged={**plan.staged, "helper.toml": config.encode()},
+        digests={
+            **plan.digests,
+            "helper.toml": hashlib.sha256(config.encode()).hexdigest(),
+        },
+    )
+
+
 def plan_install(
     binary: bytes, *, user: str, group: str, uid: int, home: str, version: str
 ) -> HelperPlan:
@@ -614,6 +645,7 @@ def assess(plan: HelperPlan, facts: Facts, *, force: bool = False) -> Decision:
     directory right and the safety check passing. Anything less is an
     ``install``, which repairs it.
     """
+    plan = with_existing_switch(plan, facts)
     if (
         not force
         and facts.link
@@ -767,6 +799,7 @@ async def install_over_session(
                 return result
 
         facts = await _gather(session, plan)
+        plan = with_existing_switch(plan, facts)
         try:
             decision = assess(plan, facts, force=force)
         except HelperDowngrade as exc:
@@ -1072,6 +1105,7 @@ def apply_locally(
     """
     run = run or subprocess.run
     facts = gather_locally(plan, run)
+    plan = with_existing_switch(plan, facts)
     decision = assess(plan, facts, force=force)
     if notes is not None:
         notes.extend(decision.notes)

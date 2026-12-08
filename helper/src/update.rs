@@ -1,7 +1,13 @@
-//! `UpdateHelper`: the root-owned helper replaces itself from a signed bundle
+//! `UpdateHelper`: the root-owned helper replaces itself from a staged bundle
 //! (#302). The agent runs as the operator, so nothing it can write may reach
 //! root without passing the trust chain of #299 against roots the operator's
 //! account cannot change.
+//!
+//! Until release signing lands (#297, #300) no root is compiled in, and a root
+//! switch, `allow_unsigned_updates` in `/etc/spark-pulse/helper.toml` (#356),
+//! lets a helper with no roots install an unsigned bundle: everything that
+//! needs no key is still checked (see [`UpdateMode`]). With roots compiled in
+//! the signed path is the only one, whatever the switch says.
 //!
 //! The action takes **no path**. The agent stages four files under fixed names
 //! in [`UpdateEnv::stage_dir`]; this reads them with `openat(O_NOFOLLOW)` into
@@ -54,6 +60,43 @@ pub struct UpdateEnv {
     pub running_digests: fn() -> Vec<Option<[u8; 32]>>,
     /// The uid that must own the directory holding `min_serial_path`.
     pub state_uid: u32,
+    /// `allow_unsigned_updates` from the root-owned `helper.toml`: with no
+    /// roots compiled in, install a bundle that carries no signature.
+    pub allow_unsigned: bool,
+}
+
+/// How this helper would accept an update, reported in `Hello` (#356).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateMode {
+    /// Roots are compiled in: a bundle must verify against them.
+    Signed,
+    /// No roots, and root's switch is on: the bundle's digest is checked
+    /// against its metadata, nothing is signed.
+    Unsigned,
+    /// No roots and the switch is off: no update is accepted.
+    Unavailable,
+}
+
+impl UpdateMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            UpdateMode::Signed => "signed",
+            UpdateMode::Unsigned => "unsigned",
+            UpdateMode::Unavailable => "unavailable",
+        }
+    }
+}
+
+impl UpdateEnv {
+    pub fn mode(&self) -> UpdateMode {
+        if !self.roots.is_empty() {
+            UpdateMode::Signed
+        } else if self.allow_unsigned {
+            UpdateMode::Unsigned
+        } else {
+            UpdateMode::Unavailable
+        }
+    }
 }
 
 impl Default for UpdateEnv {
@@ -73,6 +116,7 @@ impl Default for UpdateEnv {
             after_copy: None,
             running_digests: real_running_digests,
             state_uid: 0,
+            allow_unsigned: false,
         }
     }
 }
@@ -363,8 +407,17 @@ pub fn same_version(a: &str, b: &str) -> bool {
     version_at_least(a, b) && version_at_least(b, a)
 }
 
-fn parse_meta(text: &str) -> Result<(String, u32, String), Failure> {
-    let (mut version, mut protocol, mut target) = (None, None, None);
+/// What `.meta` says: the version, protocol and target, and (unsigned bundles
+/// only) the digest of the binary the agent recorded from the bundle manifest.
+struct Meta {
+    version: String,
+    protocol: u32,
+    target: String,
+    sha256: Option<[u8; 32]>,
+}
+
+fn parse_meta(text: &str) -> Result<Meta, Failure> {
+    let (mut version, mut protocol, mut target, mut sha256) = (None, None, None, None);
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let (k, v) = line
             .split_once('=')
@@ -373,12 +426,27 @@ fn parse_meta(text: &str) -> Result<(String, u32, String), Failure> {
             "version" => version = Some(v.trim().to_string()),
             "protocol" => protocol = v.trim().parse().ok(),
             "target" => target = Some(v.trim().to_string()),
+            "sha256" => {
+                sha256 = Some(
+                    trust::from_hex(v.trim())
+                        .ok()
+                        .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+                        .ok_or_else(|| {
+                            refused("malformed stage metadata", "sha256 is not a SHA-256 digest")
+                        })?,
+                );
+            }
             // Only what the signature covers is read; anything else is noise.
             _ => {}
         }
     }
     match (version, protocol, target) {
-        (Some(v), Some(p), Some(t)) if !v.is_empty() => Ok((v, p, t)),
+        (Some(version), Some(protocol), Some(target)) if !version.is_empty() => Ok(Meta {
+            version,
+            protocol,
+            target,
+            sha256,
+        }),
         _ => Err(refused(
             "malformed stage metadata",
             "version, protocol and target are all required",
@@ -442,7 +510,8 @@ pub struct Installed {
 /// Everything but the restart. A refusal changes nothing on disk.
 pub fn apply(env: &UpdateEnv) -> Result<Installed, Failure> {
     let _one_at_a_time = APPLY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if env.roots.is_empty() {
+    let mode = env.mode();
+    if mode == UpdateMode::Unavailable {
         return Err(named(trust::Refusal {
             reason: Reason::NoRoots,
             component: None,
@@ -451,12 +520,19 @@ pub fn apply(env: &UpdateEnv) -> Result<Installed, Failure> {
     check_state_dir(env)?;
     let dir = open_stage_dir(&env.stage_dir)?;
     let read = (|| {
-        Ok::<_, Failure>((
-            read_staged(dir, BINARY_NAME, MAX_BINARY)?,
-            read_staged(dir, SIG_NAME, MAX_SMALL)?,
-            read_staged(dir, CERT_NAME, MAX_SMALL)?,
-            read_staged(dir, META_NAME, MAX_SMALL)?,
-        ))
+        let binary = read_staged(dir, BINARY_NAME, MAX_BINARY)?;
+        // An unsigned update never looks at a signature, so a stale one left
+        // in the stage cannot matter.
+        let (sig, cert) = if mode == UpdateMode::Signed {
+            (
+                read_staged(dir, SIG_NAME, MAX_SMALL)?,
+                read_staged(dir, CERT_NAME, MAX_SMALL)?,
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let meta = read_staged(dir, META_NAME, MAX_SMALL)?;
+        Ok::<_, Failure>((binary, sig, cert, meta))
     })();
     // SAFETY: `dir` is ours and not used again.
     unsafe { libc::close(dir) };
@@ -481,11 +557,12 @@ pub fn apply(env: &UpdateEnv) -> Result<Installed, Failure> {
 
     // From here on only the bytes read above are used: nothing is written to
     // disk to be run, and the staged files are not read again.
-    verify_and_install(env, &binary, &sig, &cert, &meta)
+    verify_and_install(env, mode, &binary, &sig, &cert, &meta)
 }
 
 fn verify_and_install(
     env: &UpdateEnv,
+    mode: UpdateMode,
     binary: &[u8],
     sig: &[u8],
     cert: &[u8],
@@ -497,7 +574,12 @@ fn verify_and_install(
 
     let meta = String::from_utf8(meta.to_vec())
         .map_err(|_| refused("malformed stage metadata", "not UTF-8"))?;
-    let (version, protocol, target) = parse_meta(&meta)?;
+    let Meta {
+        version,
+        protocol,
+        target,
+        sha256: recorded,
+    } = parse_meta(&meta)?;
     if target != env.target {
         return Err(refused(
             "wrong target",
@@ -517,17 +599,40 @@ fn verify_and_install(
         ));
     }
     let min_serial = read_min_serial(&env.min_serial_path)?;
-    let verified = trust::verify_bundle(
-        &env.roots,
-        min_serial,
-        &env.target,
-        env.protocol,
-        &trust::sha256(binary),
-        &version,
-        sig,
-        cert,
-    )
-    .map_err(named)?;
+    let verified = match mode {
+        UpdateMode::Signed => trust::verify_bundle(
+            &env.roots,
+            min_serial,
+            &env.target,
+            env.protocol,
+            &trust::sha256(binary),
+            &version,
+            sig,
+            cert,
+        )
+        .map_err(named)?,
+        // No key to check against: the digest the agent recorded must be the
+        // one of the bytes read, and `min_serial` is left alone (nothing here
+        // can raise a ratchet a signature never set).
+        _ => {
+            let Some(recorded) = recorded else {
+                return Err(refused(
+                    "malformed stage metadata",
+                    "an unsigned update needs the binary's sha256",
+                ));
+            };
+            if recorded != trust::sha256(binary) {
+                return Err(refused(
+                    "digest mismatch",
+                    "the staged helper is not the one its metadata describes",
+                ));
+            }
+            trust::Verified {
+                serial: 0,
+                min_serial_ratchet: 0,
+            }
+        }
+    };
     if !version_at_least(&version, &env.running_version) {
         return Err(refused(
             "lower version",
@@ -535,7 +640,8 @@ fn verify_and_install(
         ));
     }
 
-    // The verified bytes must run, and say what the signature said.
+    // The verified bytes must run, and say what the signature (or, unsigned,
+    // the metadata) said.
     let said = run_version(binary, &version)?;
     let reported = said
         .trim()

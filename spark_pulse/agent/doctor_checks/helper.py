@@ -128,13 +128,19 @@ def evaluate_helper(
         offered = verdict == FIXABLE
         install = False
         stood = currency(unit, current, shipped_version)
+        # Reported, not a warning: root allowed it in helper.toml (#356).
+        updates = (
+            "; updates unsigned (allowed by helper.toml)"
+            if state == "RUNNING" and getattr(unit, "update_mode", "") == "unsigned"
+            else ""
+        )
         if state == "RUNNING":
             if stood == "unreported":
                 finding = Finding(
                     CHECK_IDS[name],
                     "ok",
                     f"the {label} helper unit is running{version}; "
-                    "its digest was not reported",
+                    f"its digest was not reported{updates}",
                 )
             elif stood in ("out_of_date", "newer"):
                 if stood == "newer":
@@ -165,7 +171,7 @@ def evaluate_helper(
                 finding = Finding(
                     CHECK_IDS[name],
                     "ok",
-                    f"the {label} helper unit is running{version}",
+                    f"the {label} helper unit is running{version}{updates}",
                 )
         elif state == "UNKNOWN":
             finding = Finding(

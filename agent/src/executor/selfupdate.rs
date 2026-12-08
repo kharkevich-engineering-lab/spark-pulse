@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
+
 use super::bounded;
 use super::OpError;
 use crate::proto::{BundleInstalled, InstallBundle};
@@ -137,14 +139,14 @@ pub fn install(request: &InstallBundle) -> Result<BundleInstalled, OpError> {
         });
     }
 
-    // A signed helper in the bundle is staged for the helper's own update
+    // The helper in the bundle is staged for the helper's own update
     // action (#302). Advisory like the check above: a missing or unwritable
     // stage never fails the agent's update; the control plane reads what the
     // stage holds from the agent's facts and says why when it is not ready.
-    match stage_signed_helper(&target, Path::new(HELPER_STAGE_DIR)) {
+    match stage_helper(&target, Path::new(HELPER_STAGE_DIR)) {
         Ok(()) => {}
-        Err(StageError::NoSignedHelper(why)) => {
-            tracing::info!(reason = %why, "this bundle carries no signed helper; nothing staged");
+        Err(StageError::NoHelper(why)) => {
+            tracing::info!(reason = %why, "this bundle carries no helper; nothing staged");
         }
         Err(StageError::Io(e)) => {
             tracing::warn!(error = %e, "the bundle's helper could not be staged");
@@ -210,18 +212,18 @@ pub fn install(request: &InstallBundle) -> Result<BundleInstalled, OpError> {
 /// is ever executed by root without the helper's own signature check (#299).
 pub use crate::facts::HELPER_STAGE_DIR;
 
-/// Why a bundle's helper was not staged: the expected case (an unsigned or
-/// helper-less bundle) apart from a real failure.
+/// Why a bundle's helper was not staged: the expected case (a helper-less
+/// bundle) apart from a real failure.
 #[derive(Debug)]
 pub enum StageError {
-    NoSignedHelper(String),
+    NoHelper(String),
     Io(String),
 }
 
 impl std::fmt::Display for StageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            StageError::NoSignedHelper(s) | StageError::Io(s) => f.write_str(s),
+            StageError::NoHelper(s) | StageError::Io(s) => f.write_str(s),
         }
     }
 }
@@ -233,21 +235,39 @@ const STAGE_FILES: [(&str, &str); 3] = [
     ("bin/spark-pulse-helper.cert", "spark-pulse-helper.cert"),
 ];
 
-/// Copy the helper, its `.sig` and `.cert`, and a `.meta` naming what the
-/// signature covers, from an unpacked bundle into `stage`. A bundle without all
-/// three is not staged (an unsigned helper must never reach the action). Each
-/// file is written under a temporary name and renamed, and the `.meta` goes
-/// first (removed) and last (written), so a half-staged set is never complete.
-pub fn stage_signed_helper(bundle: &Path, stage: &Path) -> Result<(), StageError> {
-    use StageError::{Io, NoSignedHelper};
-    for (from, _) in STAGE_FILES {
-        if !bundle.join(from).is_file() {
-            // An older set must not stay valid beside a bundle that has none.
-            let _ = std::fs::remove_file(stage.join("spark-pulse-helper.meta"));
-            return Err(NoSignedHelper(format!("the bundle carries no {from}")));
-        }
+/// The files of `bundle` that go to the stage: the helper with its `.sig` and
+/// `.cert` when it is signed, the helper alone otherwise (#356: a helper with
+/// no roots installs it unsigned when root's switch allows; with roots it
+/// refuses it for want of a signature, so staging it is harmless). `None` when
+/// the bundle carries no helper.
+fn stage_set(bundle: &Path) -> Option<&'static [(&'static str, &'static str)]> {
+    let has = |from: &str| bundle.join(from).is_file();
+    if !has(STAGE_FILES[0].0) {
+        None
+    } else if has(STAGE_FILES[1].0) && has(STAGE_FILES[2].0) {
+        Some(&STAGE_FILES)
+    } else {
+        Some(&STAGE_FILES[..1])
     }
-    stage_files(bundle, stage).map_err(Io)
+}
+
+/// Copy the helper (with its `.sig` and `.cert` when the bundle has them) and a
+/// `.meta` naming version, protocol, target and the binary's digest, from an
+/// unpacked bundle into `stage`. Each file is written under a temporary name
+/// and renamed, and the `.meta` goes first (removed) and last (written), so a
+/// half-staged set is never complete. The helper decides what it accepts: an
+/// unsigned set only when it has no roots and root allows it.
+pub fn stage_helper(bundle: &Path, stage: &Path) -> Result<(), StageError> {
+    use StageError::{Io, NoHelper};
+    let Some(files) = stage_set(bundle) else {
+        // An older set must not stay valid beside a bundle that has none.
+        let _ = std::fs::remove_file(stage.join("spark-pulse-helper.meta"));
+        return Err(NoHelper(format!(
+            "the bundle carries no {}",
+            STAGE_FILES[0].0
+        )));
+    };
+    stage_files(bundle, stage, files).map_err(Io)
 }
 
 /// At startup: stage the helper of the bundle this agent was unpacked from, when
@@ -262,6 +282,9 @@ pub fn stage_own_bundle(exe: &Path, stage: &Path) {
     if !bundle.join("BUNDLE.json").is_file() || !bundle.join("bin/spark-pulse-helper").is_file() {
         return;
     }
+    let Some(files) = stage_set(bundle) else {
+        return;
+    };
     let same = |from: &str, name: &str| match (
         std::fs::read(bundle.join(from)),
         std::fs::read(stage.join(name)),
@@ -269,15 +292,19 @@ pub fn stage_own_bundle(exe: &Path, stage: &Path) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     };
+    // A stale `.sig` beside an unsigned set is not current either.
+    let sig_state = |name: &str| stage.join(name).exists();
     let current = stage.join("spark-pulse-helper.meta").is_file()
-        && STAGE_FILES.iter().all(|(from, name)| same(from, name));
+        && files.iter().all(|(from, name)| same(from, name))
+        && (files.len() == STAGE_FILES.len()
+            || !(sig_state("spark-pulse-helper.sig") || sig_state("spark-pulse-helper.cert")));
     if current {
         return;
     }
-    match stage_signed_helper(bundle, stage) {
+    match stage_helper(bundle, stage) {
         Ok(()) => tracing::info!("staged the helper of this agent's own bundle"),
-        Err(StageError::NoSignedHelper(why)) => {
-            tracing::info!(reason = %why, "this agent's bundle carries no signed helper");
+        Err(StageError::NoHelper(why)) => {
+            tracing::info!(reason = %why, "this agent's bundle carries no helper");
         }
         Err(StageError::Io(e)) => {
             tracing::warn!(error = %e, "this agent's own helper could not be staged");
@@ -285,7 +312,7 @@ pub fn stage_own_bundle(exe: &Path, stage: &Path) {
     }
 }
 
-fn stage_files(bundle: &Path, stage: &Path) -> Result<(), String> {
+fn stage_files(bundle: &Path, stage: &Path, files: &[(&str, &str)]) -> Result<(), String> {
     let manifest: serde_json::Value = std::fs::read(bundle.join("BUNDLE.json"))
         .map_err(|e| format!("no BUNDLE.json: {e}"))
         .and_then(|b| serde_json::from_slice(&b).map_err(|e| format!("BUNDLE.json: {e}")))?;
@@ -297,15 +324,37 @@ fn stage_files(bundle: &Path, stage: &Path) -> Result<(), String> {
     if text("helper_version").is_empty() || text("helper_target").is_empty() || protocol == 0 {
         return Err("BUNDLE.json does not name the helper's version, target and protocol".into());
     }
-    let meta = format!(
+    let mut meta = format!(
         "version={}\nprotocol={protocol}\ntarget={}\n",
         text("helper_version"),
         text("helper_target")
     );
+    // The digest the bundle recorded, which an unsigned update is checked
+    // against (#356). The copy must be the bytes it describes.
+    let digest = text("helper_sha256");
+    let unsigned = files.len() == 1;
+    if unsigned && digest.is_empty() {
+        return Err("BUNDLE.json does not record the helper's sha256".into());
+    }
+    if !digest.is_empty() {
+        let bytes = std::fs::read(bundle.join(files[0].0))
+            .map_err(|e| format!("cannot read the helper: {e}"))?;
+        let actual = crate::facts::hex(Sha256::digest(&bytes));
+        if actual != digest {
+            return Err("the bundle's helper is not the one BUNDLE.json describes".into());
+        }
+        meta.push_str(&format!("sha256={digest}\n"));
+    }
     // Invalidate the previous set first: no file of an old release may pair
     // with the new ones.
     let _ = std::fs::remove_file(stage.join("spark-pulse-helper.meta"));
-    for (from, name) in STAGE_FILES {
+    if unsigned {
+        // A signature of an older release must not stay beside new bytes.
+        for (_, name) in &STAGE_FILES[1..] {
+            let _ = std::fs::remove_file(stage.join(name));
+        }
+    }
+    for (from, name) in files {
         let tmp = stage.join(format!(".{name}.new"));
         std::fs::copy(bundle.join(from), &tmp).map_err(|e| format!("cannot stage {name}: {e}"))?;
         std::fs::rename(&tmp, stage.join(name)).map_err(|e| format!("cannot stage {name}: {e}"))?;
@@ -457,10 +506,9 @@ fn prune_old_versions(root: &Path, keep_new: &str, keep_prev: Option<&str>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        extract_bundle, install, prune_old_versions, stage_signed_helper, validate_tar_members,
-    };
+    use super::{extract_bundle, install, prune_old_versions, stage_helper, validate_tar_members};
     use crate::proto::InstallBundle;
+    use sha2::{Digest, Sha256};
     use std::path::Path;
 
     /// Build a `.tar.gz` at `path` containing one member named `member_name`,
@@ -612,15 +660,29 @@ mod tests {
     }
 
     fn bundle_with_helper(dir: &Path, signed: bool) {
+        bundle_with_helper_from(dir, signed, true)
+    }
+
+    fn bundle_with_helper_from(dir: &Path, signed: bool, recorded: bool) {
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         std::fs::write(dir.join("bin/spark-pulse-helper"), b"helper").unwrap();
         if signed {
             std::fs::write(dir.join("bin/spark-pulse-helper.sig"), b"sig").unwrap();
             std::fs::write(dir.join("bin/spark-pulse-helper.cert"), b"cert").unwrap();
         }
+        let sha = if recorded {
+            format!(
+                r#","helper_sha256":"{}""#,
+                crate::facts::hex(Sha256::digest(b"helper"))
+            )
+        } else {
+            String::new()
+        };
         std::fs::write(
             dir.join("BUNDLE.json"),
-            r#"{"helper_version":"1.2.3","helper_protocol":1,"helper_target":"aarch64-unknown-linux-gnu"}"#,
+            format!(
+                r#"{{"helper_version":"1.2.3","helper_protocol":1,"helper_target":"aarch64-unknown-linux-gnu"{sha}}}"#
+            ),
         )
         .unwrap();
     }
@@ -631,7 +693,7 @@ mod tests {
         let (bundle, stage) = (dir.path().join("b"), dir.path().join("s"));
         std::fs::create_dir(&stage).unwrap();
         bundle_with_helper(&bundle, true);
-        stage_signed_helper(&bundle, &stage).unwrap();
+        stage_helper(&bundle, &stage).unwrap();
         for name in [
             "spark-pulse-helper",
             "spark-pulse-helper.sig",
@@ -641,7 +703,10 @@ mod tests {
         }
         assert_eq!(
             std::fs::read_to_string(stage.join("spark-pulse-helper.meta")).unwrap(),
-            "version=1.2.3\nprotocol=1\ntarget=aarch64-unknown-linux-gnu\n"
+            format!(
+                "version=1.2.3\nprotocol=1\ntarget=aarch64-unknown-linux-gnu\nsha256={}\n",
+                crate::facts::hex(Sha256::digest(b"helper"))
+            )
         );
     }
 
@@ -673,29 +738,54 @@ mod tests {
     }
 
     #[test]
-    fn an_unsigned_helper_is_never_staged_and_the_old_set_stays_untouched() {
+    fn an_unsigned_helper_is_staged_with_its_digest_and_no_signature() {
         let dir = tempfile::tempdir().unwrap();
         let (bundle, stage) = (dir.path().join("b"), dir.path().join("s"));
         std::fs::create_dir(&stage).unwrap();
+        // A signature of an older release is removed, not left beside new bytes.
+        std::fs::write(stage.join("spark-pulse-helper.sig"), b"old").unwrap();
+        std::fs::write(stage.join("spark-pulse-helper.cert"), b"old").unwrap();
         bundle_with_helper(&bundle, false);
-        assert!(stage_signed_helper(&bundle, &stage).is_err());
+        stage_helper(&bundle, &stage).unwrap();
+        assert!(stage.join("spark-pulse-helper").is_file());
+        assert!(!stage.join("spark-pulse-helper.sig").exists());
+        assert!(!stage.join("spark-pulse-helper.cert").exists());
+        let meta = std::fs::read_to_string(stage.join("spark-pulse-helper.meta")).unwrap();
+        assert!(meta.contains("sha256="), "{meta}");
+        // The agent stages its own bundle's helper the same way.
+        std::fs::remove_file(stage.join("spark-pulse-helper.meta")).unwrap();
+        super::stage_own_bundle(&bundle.join("bin/spark-pulse-agent"), &stage);
+        assert!(stage.join("spark-pulse-helper.meta").is_file());
+    }
+
+    #[test]
+    fn an_unsigned_helper_with_no_recorded_digest_or_a_wrong_one_is_not_staged() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bundle, stage) = (dir.path().join("b"), dir.path().join("s"));
+        std::fs::create_dir(&stage).unwrap();
+        bundle_with_helper_from(&bundle, false, false);
+        assert!(stage_helper(&bundle, &stage).is_err());
+        assert_eq!(std::fs::read_dir(&stage).unwrap().count(), 0);
+        bundle_with_helper(&bundle, false);
+        std::fs::write(bundle.join("bin/spark-pulse-helper"), b"tampered").unwrap();
+        assert!(stage_helper(&bundle, &stage).is_err());
         assert_eq!(std::fs::read_dir(&stage).unwrap().count(), 0);
     }
 
     #[test]
-    fn a_bundle_with_no_signed_helper_invalidates_a_stale_stage() {
+    fn a_bundle_with_no_helper_invalidates_a_stale_stage() {
         use super::StageError;
         let dir = tempfile::tempdir().unwrap();
         let (bundle, stage) = (dir.path().join("b"), dir.path().join("s"));
         std::fs::create_dir(&stage).unwrap();
         bundle_with_helper(&bundle, true);
-        stage_signed_helper(&bundle, &stage).unwrap();
-        let unsigned = dir.path().join("u");
-        bundle_with_helper(&unsigned, false);
+        stage_helper(&bundle, &stage).unwrap();
+        let none = dir.path().join("u");
+        std::fs::create_dir_all(none.join("bin")).unwrap();
         // The expected case is not an I/O failure, and the old `.meta` goes.
         assert!(matches!(
-            stage_signed_helper(&unsigned, &stage),
-            Err(StageError::NoSignedHelper(_))
+            stage_helper(&none, &stage),
+            Err(StageError::NoHelper(_))
         ));
         assert!(!stage.join("spark-pulse-helper.meta").exists());
     }
@@ -712,17 +802,18 @@ mod tests {
         std::fs::create_dir(&stage).unwrap();
         let (sha, _, why) = crate::facts::stage_state(&stage, &exe);
         assert!(sha.is_empty() && why.contains("incomplete"), "{why}");
-        stage_signed_helper(&bundle, &stage).unwrap();
+        // The binary and its `.meta` are the set; `.sig` and `.cert` are the
+        // helper's business, and an unsigned release has none.
+        stage_helper(&bundle, &stage).unwrap();
         let (sha, _, why) = crate::facts::stage_state(&stage, &exe);
         assert_eq!(sha.len(), 64);
         assert!(why.is_empty());
-        // A bundle that carries no signed helper says so, not "stage broken".
-        let unsigned = dir.path().join("u");
-        bundle_with_helper(&unsigned, false);
+        // A bundle that carries no helper says so, not "stage broken".
+        let none = dir.path().join("u");
+        std::fs::create_dir_all(none.join("bin")).unwrap();
         std::fs::remove_file(stage.join("spark-pulse-helper.meta")).unwrap();
-        let (_, _, why) =
-            crate::facts::stage_state(&stage, &unsigned.join("bin/spark-pulse-agent"));
-        assert_eq!(why, "the bundle carries no signed helper");
+        let (_, _, why) = crate::facts::stage_state(&stage, &none.join("bin/spark-pulse-agent"));
+        assert_eq!(why, "the bundle carries no helper");
     }
 
     #[test]

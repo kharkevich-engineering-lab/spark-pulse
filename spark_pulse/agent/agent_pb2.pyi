@@ -1137,7 +1137,7 @@ class GetHelperStatus(_message.Message):
     def __init__(self) -> None: ...
 
 class UnitStatus(_message.Message):
-    __slots__ = ("unit", "state", "version", "binary_sha256", "protocol_version", "capabilities", "unavailable", "detail")
+    __slots__ = ("unit", "state", "version", "binary_sha256", "protocol_version", "capabilities", "unavailable", "detail", "update_mode")
     class State(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
         __slots__ = ()
         UNKNOWN: _ClassVar[UnitStatus.State]
@@ -1160,6 +1160,7 @@ class UnitStatus(_message.Message):
     CAPABILITIES_FIELD_NUMBER: _ClassVar[int]
     UNAVAILABLE_FIELD_NUMBER: _ClassVar[int]
     DETAIL_FIELD_NUMBER: _ClassVar[int]
+    UPDATE_MODE_FIELD_NUMBER: _ClassVar[int]
     unit: _helper_pb2.Unit
     state: UnitStatus.State
     version: str
@@ -1168,7 +1169,8 @@ class UnitStatus(_message.Message):
     capabilities: _containers.RepeatedScalarFieldContainer[str]
     unavailable: _containers.RepeatedCompositeFieldContainer[_helper_pb2.Unavailable]
     detail: str
-    def __init__(self, unit: _Optional[_Union[_helper_pb2.Unit, str]] = ..., state: _Optional[_Union[UnitStatus.State, str]] = ..., version: _Optional[str] = ..., binary_sha256: _Optional[str] = ..., protocol_version: _Optional[int] = ..., capabilities: _Optional[_Iterable[str]] = ..., unavailable: _Optional[_Iterable[_Union[_helper_pb2.Unavailable, _Mapping]]] = ..., detail: _Optional[str] = ...) -> None: ...
+    update_mode: str
+    def __init__(self, unit: _Optional[_Union[_helper_pb2.Unit, str]] = ..., state: _Optional[_Union[UnitStatus.State, str]] = ..., version: _Optional[str] = ..., binary_sha256: _Optional[str] = ..., protocol_version: _Optional[int] = ..., capabilities: _Optional[_Iterable[str]] = ..., unavailable: _Optional[_Iterable[_Union[_helper_pb2.Unavailable, _Mapping]]] = ..., detail: _Optional[str] = ..., update_mode: _Optional[str] = ...) -> None: ...
 
 class HelperStatus(_message.Message):
     __slots__ = ("units",)

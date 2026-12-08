@@ -107,8 +107,34 @@ fn fixture(offer: Offer) -> Fixture {
         after_copy: None,
         running_digests: Vec::new,
         state_uid: std::fs::metadata(dir.path()).unwrap().uid(),
+        allow_unsigned: false,
     };
     Fixture { dir, env }
+}
+
+/// The same stage as an unsigned release leaves it (#356): the binary and a
+/// `.meta` with its digest, no signature, no roots, root's switch on.
+fn unsigned(offer: Offer) -> Fixture {
+    let mut f = fixture(offer);
+    f.env.roots.clear();
+    f.env.allow_unsigned = true;
+    let stage = f.env.stage_dir.clone();
+    std::fs::remove_file(stage.join(update::SIG_NAME)).unwrap();
+    std::fs::remove_file(stage.join(update::CERT_NAME)).unwrap();
+    record_digest(&f);
+    f
+}
+
+fn record_digest(f: &Fixture) {
+    let stage = &f.env.stage_dir;
+    let digest: String = Sha256::digest(std::fs::read(stage.join(update::BINARY_NAME)).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let meta = stage.join(update::META_NAME);
+    let mut text = std::fs::read_to_string(&meta).unwrap();
+    text.push_str(&format!("sha256={digest}\n"));
+    std::fs::write(meta, text).unwrap();
 }
 
 fn assert_untouched(f: &Fixture) {
@@ -565,4 +591,119 @@ fn a_different_pre_release_printed_is_refused_as_not_running() {
         "{}",
         err.detail
     );
+}
+
+#[test]
+fn an_unsigned_bundle_installs_when_root_allows_it_and_no_roots_are_compiled_in() {
+    let f = unsigned(Offer::default());
+    assert_eq!(f.env.mode(), update::UpdateMode::Unsigned);
+    let done = update::apply(&f.env).unwrap();
+    assert!(done.changed);
+    assert_eq!(done.version, "9.9.9");
+    let target = std::fs::read_link(&f.env.link).unwrap();
+    assert_ne!(target.to_str().unwrap(), "spark-pulse-helper-000000000000");
+    assert_eq!(
+        std::fs::read_to_string(&f.env.version_file).unwrap().trim(),
+        "9.9.9"
+    );
+    // Nothing signed raised a ratchet.
+    assert!(!f.env.min_serial_path.exists());
+}
+
+#[test]
+fn an_unsigned_update_ignores_a_signature_left_in_the_stage() {
+    let f = unsigned(Offer::default());
+    std::fs::write(f.env.stage_dir.join(update::SIG_NAME), b"stale").unwrap();
+    std::fs::write(f.env.stage_dir.join(update::CERT_NAME), b"stale").unwrap();
+    update::apply(&f.env).unwrap();
+}
+
+#[test]
+fn unsigned_refusals_leave_the_link_and_min_serial_untouched() {
+    let f = unsigned(Offer {
+        meta_target: "x86_64-unknown-linux-gnu",
+        ..Offer::default()
+    });
+    refusal(&f, "wrong target");
+    let f = unsigned(Offer {
+        meta_protocol: 2,
+        ..Offer::default()
+    });
+    refusal(&f, "protocol mismatch");
+    let f = unsigned(Offer {
+        version: "0.1.0",
+        ..Offer::default()
+    });
+    refusal(&f, "lower version");
+    // The bytes are not the ones the metadata describes.
+    let f = unsigned(Offer::default());
+    let mut other = script("9.9.9");
+    other.extend_from_slice(b"# x");
+    std::fs::write(f.env.stage_dir.join(update::BINARY_NAME), other).unwrap();
+    refusal(&f, "digest mismatch");
+    // No digest recorded at all.
+    let f = unsigned(Offer::default());
+    let meta = f.env.stage_dir.join(update::META_NAME);
+    let text = std::fs::read_to_string(&meta).unwrap();
+    let kept: Vec<&str> = text.lines().filter(|l| !l.starts_with("sha256=")).collect();
+    std::fs::write(&meta, kept.join("\n")).unwrap();
+    refusal(&f, "malformed stage metadata");
+}
+
+#[test]
+fn swapping_the_staged_binary_after_the_read_changes_nothing_unsigned() {
+    let mut f = unsigned(Offer::default());
+    fn swap(stage: &Path) {
+        std::fs::write(stage.join(update::BINARY_NAME), b"#!/bin/sh\necho evil\n").unwrap();
+    }
+    f.env.after_copy = Some(swap);
+    update::apply(&f.env).unwrap();
+    let target = std::fs::read_link(&f.env.link).unwrap();
+    assert_eq!(
+        std::fs::read(f.env.install_dir.join(target)).unwrap(),
+        script("9.9.9")
+    );
+}
+
+#[test]
+fn with_the_switch_off_and_no_roots_updates_stay_unavailable() {
+    let mut f = unsigned(Offer::default());
+    f.env.allow_unsigned = false;
+    assert_eq!(f.env.mode(), update::UpdateMode::Unavailable);
+    refusal(&f, "no trust roots compiled in");
+    let env = Env {
+        update: f.env.clone(),
+        ..Env::default()
+    };
+    let reg = catalogue::registry();
+    let action = reg.iter().find(|r| r.name == "UpdateHelper").unwrap();
+    assert_eq!(
+        (action.available)(&env).unwrap_err(),
+        "no trust roots compiled in"
+    );
+}
+
+#[test]
+fn the_switch_does_not_open_an_unsigned_path_when_roots_are_compiled_in() {
+    // Test roots are compiled in (the fixture's): an unsigned stage is refused
+    // even with root's switch on.
+    let mut f = fixture(Offer::default());
+    f.env.allow_unsigned = true;
+    assert_eq!(f.env.mode(), update::UpdateMode::Signed);
+    std::fs::remove_file(f.env.stage_dir.join(update::SIG_NAME)).unwrap();
+    std::fs::remove_file(f.env.stage_dir.join(update::CERT_NAME)).unwrap();
+    record_digest(&f);
+    refusal(&f, "nothing staged");
+}
+
+#[test]
+fn update_helper_is_available_unsigned_only_with_the_switch() {
+    let mut env = Env::default();
+    env.update.roots.clear();
+    let reg = catalogue::registry();
+    let action = reg.iter().find(|r| r.name == "UpdateHelper").unwrap();
+    assert!((action.available)(&env).is_err());
+    env.update.allow_unsigned = true;
+    assert!((action.available)(&env).is_ok());
+    assert_eq!(env.update.mode().name(), "unsigned");
 }

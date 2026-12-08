@@ -134,6 +134,9 @@ class NodeProfile:
     #: Capabilities a running helper knows and cannot offer on this machine, as
     #: ``(capability, reason)``: what its ``Hello`` reports as ``unavailable``.
     helper_unavailable: tuple[tuple[str, str], ...] = ()
+    #: The ``update_mode`` a running helper reports (#356): ``unsigned`` is what
+    #: every release does until signing lands, with root's switch on.
+    helper_update_mode: str = "unsigned"
     #: Whether the sudoers drop-in for the memory writes is installed (#259):
     #: what `CompactMemory` falls back to when the helper's `actions` unit is
     #: not running. Every profile has it, as every installed agent does today.

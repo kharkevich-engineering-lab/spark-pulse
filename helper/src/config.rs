@@ -18,6 +18,10 @@ pub fn overrides_allowed() -> bool {
 pub struct Config {
     /// The only uid whose connections are answered.
     pub agent_uid: u32,
+    /// `allow_unsigned_updates = true`: until release signing lands a helper
+    /// has no trust roots, and root may let it install an unsigned bundle
+    /// anyway (#356). Absent means off; only root can write this file.
+    pub allow_unsigned_updates: bool,
 }
 
 pub fn config_path() -> PathBuf {
@@ -31,6 +35,7 @@ pub fn config_path() -> PathBuf {
 /// key is an error, so a typo cannot silently leave the helper unconfigured.
 pub fn parse(text: &str) -> Result<Config, String> {
     let mut agent_uid = None;
+    let mut allow_unsigned_updates = false;
     for raw in text.lines() {
         let line = raw.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
@@ -47,11 +52,25 @@ pub fn parse(text: &str) -> Result<Config, String> {
                     .map_err(|_| format!("agent_uid is not a uid: {:?}", value.trim()))?;
                 agent_uid = Some(n);
             }
+            "allow_unsigned_updates" => {
+                allow_unsigned_updates = match value.trim() {
+                    "true" => true,
+                    "false" => false,
+                    other => {
+                        return Err(format!(
+                            "allow_unsigned_updates is not true or false: {other:?}"
+                        ))
+                    }
+                };
+            }
             other => return Err(format!("unknown key {other:?}")),
         }
     }
     agent_uid
-        .map(|agent_uid| Config { agent_uid })
+        .map(|agent_uid| Config {
+            agent_uid,
+            allow_unsigned_updates,
+        })
         .ok_or_else(|| "agent_uid is not set".to_string())
 }
 
@@ -119,6 +138,22 @@ mod tests {
                 .agent_uid,
             1001
         );
+    }
+
+    #[test]
+    fn the_unsigned_update_switch_is_off_unless_root_turns_it_on() {
+        assert!(!parse("agent_uid = 1\n").unwrap().allow_unsigned_updates);
+        assert!(
+            parse("agent_uid = 1\nallow_unsigned_updates = true # for now\n")
+                .unwrap()
+                .allow_unsigned_updates
+        );
+        assert!(
+            !parse("agent_uid = 1\nallow_unsigned_updates = false\n")
+                .unwrap()
+                .allow_unsigned_updates
+        );
+        assert!(parse("agent_uid = 1\nallow_unsigned_updates = yes").is_err());
     }
 
     #[test]

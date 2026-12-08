@@ -747,6 +747,7 @@ mod tests {
                         unit: hp::Unit::Actions as i32,
                         capabilities: vec![HELPER_CAPABILITY.to_string()],
                         unavailable: vec![],
+                        update_mode: "unsigned".into(),
                     }),
                 };
                 let reply = hp::HelperReply {

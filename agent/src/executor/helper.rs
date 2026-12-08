@@ -266,6 +266,7 @@ pub fn probe(paths: &Paths, unit: hp::Unit) -> UnitStatus {
             status.protocol_version = hello.protocol_version;
             status.capabilities = hello.capabilities;
             status.unavailable = hello.unavailable;
+            status.update_mode = hello.update_mode;
             if hello.protocol_version != PROTOCOL_VERSION {
                 let detail = format!(
                     "the helper speaks protocol {}, this agent speaks {PROTOCOL_VERSION}",
@@ -408,6 +409,7 @@ impl Cache {
                 state: u.state,
                 version: u.version,
                 binary_sha256: u.binary_sha256,
+                update_mode: u.update_mode,
                 ..Default::default()
             })
             .collect()
@@ -502,6 +504,7 @@ mod tests {
                     capability: "x".into(),
                     reason: "y".into(),
                 }],
+                update_mode: "unsigned".into(),
             })),
         }
         .encode_to_vec()
@@ -560,6 +563,7 @@ mod tests {
         assert_eq!(status.binary_sha256, "abc");
         assert_eq!(status.capabilities, vec!["protocol.hello"]);
         assert_eq!(status.unavailable.len(), 1);
+        assert_eq!(status.update_mode, "unsigned");
     }
 
     #[test]

@@ -353,6 +353,12 @@ if [ "$HELPER" -eq 1 ]; then
             -e "s|/SPARKPULSE_AGENT_HOME|$AGENT_HOME|g" \
             "$WORK/unpacked/helper/$name.in" >"$WORK/helper/$name"
     done
+    # Root's switch for unsigned updates is written `true` by every install for
+    # now (#356), but a node whose root set it to `false` keeps it so.
+    if grep -Eq '^[[:space:]]*allow_unsigned_updates[[:space:]]*=[[:space:]]*false' /etc/spark-pulse/helper.toml 2>/dev/null; then
+        sed 's/^allow_unsigned_updates = true$/allow_unsigned_updates = false/' "$WORK/helper/helper.toml" >"$WORK/helper/helper.toml.kept"
+        mv "$WORK/helper/helper.toml.kept" "$WORK/helper/helper.toml"
+    fi
     if [ -n "$HELPER_VERSION" ]; then
         printf '%s\n' "$HELPER_VERSION" >"$WORK/helper/helper.version"
     fi

@@ -590,7 +590,11 @@ def get_node_helper(node_id: str) -> dict[str, Any]:
     """The node's privileged helper, one reading per unit.
 
     ``{units: [{unit, state, version, binary_sha256, protocol_version,
-    capabilities, unavailable, detail, currency}], reason}``, ``currency`` being
+    capabilities, unavailable, detail, update_mode, currency}], reason}``,
+    ``update_mode`` being how the helper would accept an update (``signed``,
+    ``unsigned`` while release signing is not in place and root's
+    ``allow_unsigned_updates`` is on, ``unavailable``, or empty from a helper
+    that does not say), ``currency`` being
     ``current``, ``out_of_date``, ``newer`` than shipped, ``unreported`` or
     empty (not running, or no helper packaged to compare against). ``serve`` and ``actions``
     are independent services and are reported separately; ``state`` is

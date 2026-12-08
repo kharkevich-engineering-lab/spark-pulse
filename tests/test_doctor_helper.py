@@ -105,6 +105,24 @@ def test_an_absent_unit_names_what_the_node_goes_without():
     assert "eBPF" in found["helper-serve"].detail
 
 
+def test_unsigned_updates_read_ok_and_say_so():
+    found = findings(read())
+    for name in ("helper-serve", "helper-actions"):
+        assert found[name].status == "ok"
+        assert found[name].detail.endswith("updates unsigned (allowed by helper.toml)")
+    off = findings(
+        read(
+            profiles.NodeProfile(
+                **{
+                    **profiles.SPARK_WITH_HELPER.__dict__,
+                    "helper_update_mode": "unavailable",
+                }
+            )
+        )
+    )
+    assert "unsigned" not in off["helper-actions"].detail
+
+
 def test_a_running_unit_reports_its_version():
     found = findings(read())
     assert found["helper-serve"].detail.startswith("the serve helper unit is running (")

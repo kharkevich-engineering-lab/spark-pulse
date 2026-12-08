@@ -65,7 +65,10 @@ async def test_both_helper_units_are_installed_root_owned(
         assert node.exists(f"/etc/systemd/system/{unit}")
         if unit.endswith(".socket"):  # the services are socket-activated
             assert node.units[unit].enabled and node.units[unit].active
-    assert node.read("/etc/spark-pulse/helper.toml").decode() == "agent_uid = 1000\n"
+    assert (
+        node.read("/etc/spark-pulse/helper.toml").decode()
+        == "agent_uid = 1000\nallow_unsigned_updates = true\n"
+    )
 
     link = node.path(bootstrap.HELPER_BINARY, USER)
     assert link.is_symlink()
@@ -410,7 +413,10 @@ async def test_a_changed_agent_uid_restarts_the_units(
     report = await install(agent_server, agent_fleet, node, agent_bundle)
 
     assert report.helper["status"] == "installed"
-    assert node.read("/etc/spark-pulse/helper.toml").decode() == "agent_uid = 1234\n"
+    assert (
+        node.read("/etc/spark-pulse/helper.toml").decode()
+        == "agent_uid = 1234\nallow_unsigned_updates = true\n"
+    )
     restarts = [
         e["command"] for e in node.commands[mark:] if "try-restart" in e["command"]
     ]
@@ -798,3 +804,57 @@ async def test_the_helper_binary_is_read_once_off_the_event_loop(
     monkeypatch.setattr(Path, "read_bytes", spy)
     await install(agent_server, agent_fleet, sudoer(tmp_path), agent_bundle)
     assert reads == [False]
+
+
+async def test_a_reinstall_keeps_an_explicit_false_for_unsigned_updates(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build
+):
+    """Root's switch (#356): every install writes it `true`, and one root set to
+    `false` stays `false` through the next install."""
+    node = sudoer(tmp_path)
+    await install(agent_server, agent_fleet, node, agent_bundle)
+    assert b"allow_unsigned_updates = true" in node.read("/etc/spark-pulse/helper.toml")
+    path = node.path("/etc/spark-pulse/helper.toml", "root")
+    path.write_text("agent_uid = 1000\nallow_unsigned_updates = false\n")
+    helper_build.write_bytes(BINARY + b" v2")  # something to install
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+
+    assert report.helper["status"] == "installed", report.helper
+    assert (
+        node.read("/etc/spark-pulse/helper.toml").decode()
+        == "agent_uid = 1000\nallow_unsigned_updates = false\n"
+    )
+
+
+def test_the_switch_is_read_from_the_config_text():
+    switch = helper_install.switch_of
+    assert switch("agent_uid = 1\nallow_unsigned_updates = false\n") is False
+    assert switch("agent_uid = 1\nallow_unsigned_updates = true # now\n") is True
+    assert switch("agent_uid = 1\n") is None
+    assert switch(None) is None
+    assert switch("allow_unsigned_updates = maybe\n") is None
+
+
+def test_only_an_explicit_false_changes_what_a_plan_writes():
+    plan = helper_install.plan_install(
+        b"bin", user="a", group="a", uid=1000, home="/h", version="1.0.0"
+    )
+    assert "allow_unsigned_updates = true" in plan.config
+    for existing in (None, "agent_uid = 1000\n", plan.config):
+        same = helper_install.with_existing_switch(
+            plan, helper_install.Facts(config=existing)
+        )
+        assert same is plan
+    kept = helper_install.with_existing_switch(
+        plan,
+        helper_install.Facts(
+            config="agent_uid = 1000\nallow_unsigned_updates = false\n"
+        ),
+    )
+    assert "allow_unsigned_updates = false" in kept.config
+    assert kept.staged["helper.toml"] == kept.config.encode()
+    import hashlib
+
+    assert (
+        kept.digests["helper.toml"] == hashlib.sha256(kept.config.encode()).hexdigest()
+    )

@@ -43,8 +43,26 @@ hex digits.
 
 ## Updating the helper
 
-The helper updates itself from a signed bundle, pushed by the control plane
-after an agent update. A node reports one of `current`, `pending` or
+The helper updates itself from a bundle pushed by the control plane after an
+agent update. **Until release signing lands, updates are unsigned**: no trust
+root is compiled in, so a helper installs what its agent stages, checked
+against the digest in the bundle's metadata but not against a signature. That
+is governed by one switch, `allow_unsigned_updates` in
+`/etc/spark-pulse/helper.toml`, which is root-owned, is written `true` by every
+install for now, and which a reinstall leaves at an explicit `false`. The
+trade-off is one line: with it on, anyone who controls the operator's account or
+the control plane that drives its agent can install a root binary, which on
+these nodes adds no reach the account's sudo does not already have; signing
+closes it. To turn it off, set `allow_unsigned_updates = false` in
+`/etc/spark-pulse/helper.toml` and restart the helper units
+(`sudo systemctl restart spark-pulse-helper.service spark-pulse-actions.service`);
+updates then read `unavailable: unsigned release; allow_unsigned_updates is off
+on the node` and the helper has to be reinstalled by hand. A helper built with
+trust roots ignores the switch and accepts only a signed bundle. Each unit
+reports how it would update as `update_mode` (`signed`, `unsigned` or
+`unavailable`), shown by `GET /api/nodes/{id}/helper` and by the doctor, which
+reads `ok` with "updates unsigned (allowed by helper.toml)" rather than a
+warning. A node reports one of `current`, `pending` or
 `unavailable: <reason>` as `helper_update` on `/api/nodes`. It is `current` only
 when both helper units run the shipped build. If a release changes the helper
 protocol, the old helper cannot be updated in place: the node reads
@@ -70,8 +88,9 @@ back on the pushed bundle and for its stage to be checked, then updates the
 helper; `helper_update` on `/api/nodes` shows where it got to. A refusal that
 the same release will always get (a lower version, a revoked serial, a wrong
 target or root, a bad signature) is final for
-that release, as a protocol mismatch is; a helper with no trust root compiled in
-reads `unavailable: unsigned release`. An untrusted state directory is fixable
+that release, as a protocol mismatch is; a helper that verifies signatures is
+never sent an unsigned release (`unavailable: unsigned release`), and a helper
+with no root and the switch off reads the same with the switch named. An untrusted state directory is fixable
 on the node, so it is retried at most once an hour. The release script verifies every signed helper in
 the wheel against `helper/trust/roots.pub` before building it, and a signed
 helper with no recorded version fails the build.

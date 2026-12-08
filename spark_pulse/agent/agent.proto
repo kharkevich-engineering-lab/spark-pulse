@@ -1076,6 +1076,9 @@ message UnitStatus {
   repeated string capabilities = 6;
   repeated sparkpulse.helper.v1.Unavailable unavailable = 7;
   string detail = 8;
+  // The helper's own `HelloReply.update_mode` (#356): `signed`, `unsigned` or
+  // `unavailable`; empty from a helper that predates it or a unit not running.
+  string update_mode = 9;
 }
 
 message HelperStatus {

@@ -416,6 +416,7 @@ def test_the_route_reports_each_unit_for_each_profile(client):
         "capabilities",
         "unavailable",
         "detail",
+        "update_mode",
         "currency",
     }
 
@@ -437,6 +438,24 @@ def test_the_route_reports_each_unit_for_each_profile(client):
         for u in client.get(f"/api/nodes/{node['id']}/helper").json()["units"]
     }
     assert mixed == {"SERVE": "RUNNING", "ACTIONS": "STOPPED", "CACHES": "STOPPED"}
+
+
+def test_the_route_and_the_listing_carry_the_update_mode(client):
+    node = first_node(client)
+    profiles.use(node["address"], profiles.SPARK_WITH_HELPER)
+    units = client.get(f"/api/nodes/{node['id']}/helper").json()["units"]
+    assert {u["update_mode"] for u in units} == {"unsigned"}
+    profiles.use(
+        node["address"],
+        profiles.NodeProfile(
+            **{
+                **profiles.SPARK_WITH_HELPER.__dict__,
+                "helper_update_mode": "unavailable",
+            }
+        ),
+    )
+    units = client.get(f"/api/nodes/{node['id']}/helper").json()["units"]
+    assert {u["update_mode"] for u in units} == {"unavailable"}
 
 
 def test_the_route_404s_an_unknown_node(client):

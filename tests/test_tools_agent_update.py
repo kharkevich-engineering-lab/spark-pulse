@@ -643,6 +643,73 @@ class TestHelperUpdate:
         self.attach(running, state)
         assert au.helper_state_now(self.node()) == "unavailable: unsigned release"
 
+    async def test_an_unsigned_release_is_pushed_only_to_a_node_that_allows_it(
+        self, running, helper, monkeypatch
+    ):
+        """#356: no signature for this release. A node whose helper reports
+        `update_mode: unsigned` is pushed to; `unavailable` and `signed` are not."""
+        from spark_pulse import tools
+
+        au, calls, state = helper
+        state["signed"] = False
+        modes = {"mode": "unavailable"}
+
+        class Report:
+            def unit(self, name):
+                return type(
+                    "U",
+                    (),
+                    {
+                        "state": "RUNNING",
+                        "binary_sha256": "old",
+                        "detail": "",
+                        "update_mode": modes["mode"],
+                    },
+                )()
+
+        monkeypatch.setattr(
+            tools.helper, "status", lambda node, services=None: Report()
+        )
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        for mode in ("unavailable", "signed"):
+            modes["mode"] = mode
+            report = au.update_helper(self.node())
+            assert report["state"].startswith("unavailable: unsigned release")
+            assert calls["invoked"] == [] and calls["pushed"] == []
+        modes["mode"] = "unavailable"
+        assert "allow_unsigned_updates is off" in au.update_helper(self.node())["state"]
+        modes["mode"] = "unsigned"
+        au.update_helper(self.node())
+        assert calls["invoked"] == [PEER_ID]
+
+    async def test_the_listing_reads_unsigned_from_the_heartbeat_not_as_unavailable(
+        self, running, helper
+    ):
+        from spark_pulse.agent import helper_pb2
+
+        au, calls, state = helper
+        state["signed"] = False
+
+        def units(mode):
+            return [
+                pb.UnitStatus(
+                    unit=helper_pb2.Unit.Value(name),
+                    state=pb.UnitStatus.State.RUNNING,
+                    binary_sha256="old",
+                    update_mode=mode,
+                )
+                for name in ("SERVE", "ACTIONS")
+            ]
+
+        connection = self.attach(running, state, helper_units=units("unsigned"))
+        assert au.helper_state_now(self.node()) == "pending"
+        connection.facts.ClearField("helper_units")
+        connection.facts.helper_units.extend(units("unavailable"))
+        assert "allow_unsigned_updates is off" in au.helper_state_now(self.node())
+        connection.facts.ClearField("helper_units")
+        connection.facts.helper_units.extend(units(""))
+        assert au.helper_state_now(self.node()) == "unavailable: unsigned release"
+
     async def test_a_version_the_bytes_do_not_print_is_final(self, running, helper):
         au, calls, state = helper
         self.attach(running, state, helper_staged_sha256=self.PACKAGED)

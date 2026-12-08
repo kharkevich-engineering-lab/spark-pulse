@@ -151,6 +151,7 @@ def unit_status(unit: str, state: str, profile: Any) -> Any:
     if state == "RUNNING":
         status.capabilities.extend(capabilities_for(number, profile))
         status.unavailable.extend(unavailable_for(profile))
+        status.update_mode = profile.helper_update_mode
     return status
 
 
@@ -176,6 +177,7 @@ def unit_facts(profile: Any) -> list[Any]:
                 state=full.state,
                 version=full.version,
                 binary_sha256=full.binary_sha256,
+                update_mode=full.update_mode,
             )
         )
     return units
@@ -252,6 +254,7 @@ def _hello(request: Any, node: Any) -> Any:
         unit=context.unit,
         capabilities=capabilities_for(context.unit, context.profile),
         unavailable=unavailable_for(context.profile),
+        update_mode=context.profile.helper_update_mode,
     )
 
 
