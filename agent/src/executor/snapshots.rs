@@ -91,6 +91,7 @@ pub fn list(request: &ListSnapshot) -> Result<SnapshotListing, OpError> {
             present: false,
             files: Vec::new(),
             bytes_present: 0,
+            marker_json: String::new(),
         });
     };
 
@@ -100,6 +101,7 @@ pub fn list(request: &ListSnapshot) -> Result<SnapshotListing, OpError> {
             present: false,
             files: Vec::new(),
             bytes_present: 0,
+            marker_json: String::new(),
         });
     }
 
@@ -113,7 +115,26 @@ pub fn list(request: &ListSnapshot) -> Result<SnapshotListing, OpError> {
         present: true,
         files,
         bytes_present: bytes,
+        marker_json: read_marker(&request.repo_path),
     })
+}
+
+/// The most of a completion marker that is read: it holds a handful of fields
+/// and a filter, and a file that large is not one of ours.
+const MARKER_LIMIT: u64 = 64 * 1024;
+
+/// The completion marker beside the repository's snapshots, as written, or
+/// empty when there is none. Interpreting it is the control plane's job.
+fn read_marker(repo_path: &str) -> String {
+    let path = repo_dir(repo_path)
+        .join(".spark-pulse")
+        .join("replica.json");
+    match fs::metadata(&path) {
+        Ok(meta) if meta.is_file() && meta.len() <= MARKER_LIMIT => {
+            fs::read_to_string(&path).unwrap_or_default()
+        }
+        _ => String::new(),
+    }
 }
 
 /// Walk a snapshot, recording each file's relative path and size.
@@ -253,6 +274,58 @@ mod tests {
         fs::create_dir_all(root.join("refs")).unwrap();
         fs::write(root.join("refs").join("main"), revision).unwrap();
         snapshot
+    }
+
+    fn marker_path(root: &Path) -> PathBuf {
+        root.join(".spark-pulse").join("replica.json")
+    }
+
+    fn marker_of(root: &Path) -> String {
+        read_marker(&root.to_string_lossy())
+    }
+
+    #[test]
+    fn a_marker_is_listed_verbatim() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(marker_path(tmp.path()).parent().unwrap()).unwrap();
+        let body = "{\"allow_patterns\": [\"*.gguf\"],\n \"revision\":\"abc\"}";
+        fs::write(marker_path(tmp.path()), body).unwrap();
+        assert_eq!(marker_of(tmp.path()), body);
+    }
+
+    #[test]
+    fn no_marker_lists_as_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(marker_of(tmp.path()), "");
+    }
+
+    #[test]
+    fn a_marker_over_the_limit_is_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(marker_path(tmp.path()).parent().unwrap()).unwrap();
+        fs::write(
+            marker_path(tmp.path()),
+            vec![b'x'; MARKER_LIMIT as usize + 1],
+        )
+        .unwrap();
+        assert_eq!(marker_of(tmp.path()), "");
+        fs::write(marker_path(tmp.path()), vec![b'x'; MARKER_LIMIT as usize]).unwrap();
+        assert_eq!(marker_of(tmp.path()).len(), MARKER_LIMIT as usize);
+    }
+
+    #[test]
+    fn a_marker_that_is_a_directory_is_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(marker_path(tmp.path())).unwrap();
+        assert_eq!(marker_of(tmp.path()), "");
+    }
+
+    #[test]
+    fn a_marker_that_is_not_utf8_is_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(marker_path(tmp.path()).parent().unwrap()).unwrap();
+        fs::write(marker_path(tmp.path()), [0xff, 0xfe, 0x00]).unwrap();
+        assert_eq!(marker_of(tmp.path()), "");
     }
 
     #[test]

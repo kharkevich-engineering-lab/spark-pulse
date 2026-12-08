@@ -2784,6 +2784,9 @@ def _node_services(services: Any | None = None) -> Callable[[Any], Any]:
     return tools.node_service.NodeServices()
 
 
+#: The store marker's ``source`` for a manifest presence fetched from the hub
+#: for a node whose download this side never saw.
+_FETCHED_SOURCE = "presence-fetch"
 _manifest_fetches: set[tuple[str, str]] = set()
 _manifest_fetches_lock = threading.Lock()
 
@@ -2816,8 +2819,9 @@ def _fetch_manifest_once(
     (a standby that never ran the download: the store is on the leader's
     disk), and at most once per (repo, revision) for the life of the process,
     so a page that polls presence cannot become a hub client. The filter a
-    filtered download used lives only with the store, so a fetched manifest
-    judges against the whole revision.
+    filtered download used lives with the node's marker, not here, so the
+    store marker written beside it says ``presence-fetch`` and presence reads
+    the filter off the node's own marker instead (``_filter_unknown``).
     """
     key = (repo_dir_name(model), str(revision or ""))
     with _manifest_fetches_lock:
@@ -2834,7 +2838,33 @@ def _fetch_manifest_once(
         _store_manifest(model, fetched["commit"], ref, fetched["trees"], scope)
     except Exception:  # noqa: BLE001 — the hub cannot be asked: unverifiable
         return None
+    _mark_filter_unknown(model, scope, fetched["commit"])
     return _stored_copy(model, scope, revision or fetched["commit"])
+
+
+def _mark_filter_unknown(model: str, scope: str, commit: str) -> None:
+    """Say that a fetched manifest's filter is unknown, not "none".
+
+    A full download leaves no marker, so without this the two look alike. A
+    marker that is already there is never replaced: one carrying
+    ``allow_patterns`` is the recorded filter. A failed write costs only the
+    node-marker fallback, never the manifest that was stored.
+    """
+    repo = str(store_marker_repo(model, scope, commit))
+    try:
+        if Path(hub_cache.marker_path(repo)).exists():
+            return
+        hub_cache.write_marker(
+            repo,
+            {
+                "model": model,
+                "revision": commit,
+                "source": _FETCHED_SOURCE,
+                "allow_patterns": None,
+            },
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("could not record the fetched manifest's marker for %s", model)
 
 
 def presence(
@@ -2868,9 +2898,13 @@ def presence(
         hub_cache.EVIDENCE_HASHES,
     )
     manifest = hub_cache.read_manifest(str(repo_path), str(commit)) if commit else None
-    # What a filtered download fetched here is what replication shipped there.
-    # The node's own marker is not in the listing — it sits beside the
-    # snapshot, not inside it — so the filter travels from this side.
+    # What a filtered download fetched here is what replication shipped there,
+    # so the filter this side knows (its own report, or the store's marker for
+    # a copy downloaded on the node) is the expectation. Only when this side
+    # knows nothing of the filter — a manifest fetched for a standby with an
+    # empty store — does the node's own marker, which the listing carries,
+    # narrow it; a full copy known here keeps judging the node against the
+    # full manifest.
     allow_patterns = local_report.get("allow_patterns")
     local = (commit, manifest, require_manifest, allow_patterns)
     seen: dict[str, str] = {}
@@ -2882,6 +2916,7 @@ def presence(
         from spark_pulse import tools
 
         commit, manifest, require_manifest, allow_patterns = local
+        filter_unknown = False
         if commit is None or manifest is None:
             # No copy on this machine: a model downloaded onto this node (#287)
             # left its manifest and marker in the store, keyed by the node.
@@ -2907,6 +2942,14 @@ def presence(
             if found is not None:
                 commit, manifest, allow_patterns = found
                 seen[node] = str(commit)
+        if commit and manifest is not None and (local[0] is None or local[1] is None):
+            filter_unknown = _filter_unknown(model_id, _scope_of(node), str(commit))
+        if filter_unknown and allow_patterns is None:
+            # This side only fetched the manifest and cannot know the filter;
+            # the node's own marker still says which files it was narrowed to.
+            allow_patterns = _node_marker_patterns(
+                getattr(listing, "marker_json", ""), listing.revision or commit
+            )
         report = hub_cache.verify_listing(
             _listed_files(listing),
             commit=listing.revision or str(commit or ""),
@@ -2935,6 +2978,28 @@ def presence(
         "local_report": local_report,
         "nodes": results,
     }
+
+
+def _node_marker_patterns(raw: str, commit: str | None) -> list[str] | None:
+    """The filter a node's completion marker records, or ``None``.
+
+    The marker is text a node sent: anything wrong with it (not JSON, nested
+    until the parser gives up, the wrong shape) says nothing, the copy is
+    judged against the whole revision, and one node's marker never fails
+    presence for the others.
+    """
+    if not raw:
+        return None
+    try:
+        return hub_cache.marker_patterns(json.loads(raw), commit)
+    except Exception:  # noqa: BLE001 — RecursionError included
+        return None
+
+
+def _filter_unknown(model: str, scope: str, commit: str) -> bool:
+    """Whether the stored copy's manifest was fetched, so its filter is unknown."""
+    marker = hub_cache.read_marker(str(store_marker_repo(model, scope, commit)))
+    return isinstance(marker, dict) and marker.get("source") == _FETCHED_SOURCE
 
 
 def _listed_files(listing: Any) -> list[dict[str, Any]]:

@@ -245,6 +245,60 @@ def test_a_node_with_files_fetches_the_manifest_once_per_revision(hub, monkeypat
     assert models_tool._stored_copy("acme/standby", "n9", None) is not None
 
 
+def test_a_standby_honours_the_filter_on_the_nodes_marker(hub, monkeypatch):
+    """Empty manifest store, a filtered copy on the node: judged by its marker."""
+    models_tool._manifest_fetches.clear()
+    monkeypatch.setattr(
+        models_tool, "get_source", lambda name=None: dict(SOURCE, type="hf_hub")
+    )
+    listing = _listing([("m.gguf", 90)])
+    whole = _presence_with(listing, monkeypatch)["nodes"][0]
+    assert whole["state"] != "verified"  # config.json is missing from the whole
+
+    models_tool._manifest_fetches.clear()
+    listing.marker_json = json.dumps({"revision": COMMIT, "allow_patterns": ["*.gguf"]})
+    narrowed = _presence_with(listing, monkeypatch)["nodes"][0]
+    assert narrowed["state"] == "verified"
+
+
+def test_a_full_copy_known_here_is_not_narrowed_by_the_nodes_marker(hub, monkeypatch):
+    """A node replicated ``*.gguf`` earlier; this side holds the whole model."""
+    models_tool._manifest_fetches.clear()
+    # What a full download here left: the manifest in the store, no marker.
+    trees = models_tool._hub_manifest("acme/standby", SOURCE, None, None)["trees"]
+    models_tool._store_manifest("acme/standby", COMMIT, "main", trees, "n9")
+    listing = _listing([("m.gguf", 90)])
+    listing.marker_json = json.dumps({"revision": COMMIT, "allow_patterns": ["*.gguf"]})
+    entry = _presence_with(listing, monkeypatch)["nodes"][0]
+    assert entry["state"] == "partial"
+
+
+@pytest.mark.parametrize(
+    "raw", ["{not json", "", "[" * 100000, '"text"', '{"allow_patterns": 5}', "null"]
+)
+def test_a_bad_node_marker_says_nothing(raw):
+    assert models_tool._node_marker_patterns(raw, COMMIT) is None
+
+
+def test_one_nodes_bad_marker_does_not_fail_presence_for_the_others(hub, monkeypatch):
+    models_tool._manifest_fetches.clear()
+    monkeypatch.setattr(
+        models_tool, "get_source", lambda name=None: dict(SOURCE, type="hf_hub")
+    )
+    bad = _listing([("m.gguf", 90)])
+    bad.marker_json = "[" * 100000
+    monkeypatch.setattr(models_tool, "_scope_of", lambda node: "n9")
+    listings = {"a": bad, "b": _listing([("config.json", 10), ("m.gguf", 90)])}
+    result = models_tool.presence(
+        "acme/standby",
+        ["a", "b"],
+        services=lambda node: SimpleNamespace(
+            list_snapshot=lambda *a, **k: listings[node]
+        ),
+    )
+    assert [n["node"] for n in result["nodes"]] == ["a", "b"]
+
+
 def test_a_failed_fetch_leaves_the_copy_unverifiable_and_is_not_retried(
     hub, monkeypatch
 ):
@@ -256,3 +310,31 @@ def test_a_failed_fetch_leaves_the_copy_unverifiable_and_is_not_retried(
     result = _presence_with(_listing([("config.json", 10)]), monkeypatch)
     assert result["nodes"][0]["present"] is False
     assert models_tool._fetch_manifest_once("acme/standby", "n9", None) is None
+
+
+def test_a_presence_fetch_never_replaces_a_recorded_filter(hub, monkeypatch):
+    models_tool._manifest_fetches.clear()
+    monkeypatch.setattr(
+        models_tool, "get_source", lambda name=None: dict(SOURCE, type="hf_hub")
+    )
+    from spark_pulse.tools import hub_cache
+
+    repo = str(models_tool.store_marker_repo("acme/standby", "n9", COMMIT))
+    hub_cache.write_marker(repo, {"revision": COMMIT, "allow_patterns": ["*.gguf"]})
+    _presence_with(_listing([("m.gguf", 90)]), monkeypatch)
+    kept = hub_cache.read_marker(repo)
+    assert kept["allow_patterns"] == ["*.gguf"] and "source" not in kept
+
+
+def test_a_failed_marker_write_still_returns_the_stored_copy(hub, monkeypatch):
+    models_tool._manifest_fetches.clear()
+    monkeypatch.setattr(
+        models_tool, "get_source", lambda name=None: dict(SOURCE, type="hf_hub")
+    )
+
+    def boom(*a, **k):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(models_tool.hub_cache, "write_marker", boom)
+    found = models_tool._fetch_manifest_once("acme/standby", "n9", None)
+    assert found is not None and found[0] == COMMIT
