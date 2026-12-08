@@ -347,7 +347,7 @@ async def test_offer_sudoers_installs_the_nmcli_grant_for_fabric_config(
         # tests); a machine with no agent binary to ask gets a marked stand-in.
         assert written == (
             agent_render.sudoers(kind, USER)
-            or f"# simulated {kind} drop-in for {USER}\n"
+            or f"# simulated {kind} drop-in\n{USER} ALL=(root) NOPASSWD: /usr/bin/true\n"
         )
         assert not node.exists(f"/etc/sudoers.d/.spark-pulse-agent-{kind}.new")
     assert not any(c.capability == "fabric-sudoers" for c in report.concessions)

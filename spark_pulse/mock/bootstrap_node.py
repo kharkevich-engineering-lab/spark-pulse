@@ -2292,7 +2292,10 @@ class _SimulatedInstaller:
         from spark_pulse.agent import agent_render
 
         text = agent_render.sudoers(kind, self.user.name)
-        return text or f"# simulated {kind} drop-in for {self.user.name}\n"
+        return text or (
+            f"# simulated {kind} drop-in\n"
+            f"{self.user.name} ALL=(root) NOPASSWD: /usr/bin/true\n"
+        )
 
     async def _dropins(self, kinds: list[str]) -> str | None:
         """Stage, check, install each; the failure's text, or ``None``."""
@@ -2410,6 +2413,7 @@ class _SimulatedInstaller:
         ) or (
             "[Unit]\nDescription=spark-pulse node agent (simulated unit)\n\n"
             "[Service]\n"
+            "RestartPreventExitStatus=2\n"
             f"Environment=SPARK_PULSE_AGENT_DIR={self.identity_dir}\n"
             f"ExecStart={self.root}/current/bin/spark-pulse-agent "
             f"--control {flags['control']}\n\n"

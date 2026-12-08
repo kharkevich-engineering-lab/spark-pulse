@@ -219,7 +219,7 @@ async def test_an_install_that_offers_sudoers_writes_and_validates_the_rule(
     written = node.read("/etc/sudoers.d/spark-pulse-agent-tuning").decode()
     assert written == (
         agent_render.sudoers("tuning", USER)
-        or f"# simulated tuning drop-in for {USER}\n"
+        or f"# simulated tuning drop-in\n{USER} ALL=(root) NOPASSWD: /usr/bin/true\n"
     )
     assert not any(c.capability == "tuning-sudoers" for c in report.concessions)
     # Staged and parsed before it was installed.
