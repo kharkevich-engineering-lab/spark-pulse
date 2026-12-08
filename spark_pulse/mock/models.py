@@ -41,6 +41,7 @@ from spark_pulse.tools.models import (  # noqa: F401 — shared constants/helper
     _notified,
     _notify_finished,
     _same_request,
+    _same_target,
     add_finish_listener,
     publish_event,
     register_event_loop,
@@ -568,12 +569,57 @@ def _land_on_node(job: dict[str, Any], total: int) -> None:
     _node_downloads.setdefault(model, {})[record.address] = revision
 
 
-def _active_download_for(model: str) -> dict[str, Any] | None:
+def _active_download_for(
+    model: str, target: Any | None = None
+) -> dict[str, Any] | None:
     with _jobs_lock:
         for job in _jobs.values():
-            if job.get("status") in ("queued", "running") and job.get("model") == model:
+            if (
+                job.get("status") in ("queued", "running")
+                and job.get("model") == model
+                and (target is None or _same_target(job, target))
+            ):
                 return dict(job)
     return None
+
+
+def start_downloads(
+    model: str,
+    source: str | None = None,
+    revision: str | None = None,
+    allow_patterns: list[str] | None = None,
+    node: str | None = None,
+    run_nodes: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """As production: one job per node for a multi-node run the control node cannot serve."""
+    model = (model or "").strip()
+    if not model:
+        raise ValueError("model is required")
+    src = get_source(source)
+    if src.get("type") != "hf_hub":
+        raise ValueError(
+            f"Source '{src.get('name')}' is a local path — nothing to download"
+        )
+    from spark_pulse.config import config
+    from spark_pulse.tools import download_target
+
+    nodes = download_target.nodes_lacking(model, run_nodes or [])
+    targets = download_target.resolve_run(
+        mode=config.models_download_on,
+        requested_node=node,
+        needed_bytes=estimate_size(model, src, revision, allow_patterns),
+        run_nodes=nodes,
+    )
+    return [
+        start_download(
+            model,
+            source=source,
+            revision=revision,
+            allow_patterns=allow_patterns,
+            target=target,
+        )
+        for target in targets
+    ]
 
 
 def start_download(
@@ -583,6 +629,7 @@ def start_download(
     allow_patterns: list[str] | None = None,
     node: str | None = None,
     deploy_node: str | None = None,
+    target: Any | None = None,
 ) -> dict[str, Any]:
     model = (model or "").strip()
     if not model:
@@ -592,26 +639,26 @@ def start_download(
         raise ValueError(
             f"Source '{src.get('name')}' is a local path — nothing to download"
         )
-    # Same rule as production: one active job per model — the same request
-    # gets the running job back, a different one gets a refusal. See
-    # ``tools.models.start_download`` for why two are never two downloads.
-    existing = _active_download_for(model)
-    if existing is not None:
-        if not _same_request(existing, src.get("name"), revision, allow_patterns):
-            raise DownloadInProgress(existing)
-        return existing
-
     estimated = estimate_size(model, src, revision, allow_patterns)
     from spark_pulse.config import config
     from spark_pulse.tools import download_target
 
     # The same decision as production, over this simulated fleet.
-    target = download_target.resolve(
-        mode=config.models_download_on,
-        requested_node=node,
-        needed_bytes=estimated,
-        deploy_node=deploy_node,
-    )
+    if target is None:
+        target = download_target.resolve(
+            mode=config.models_download_on,
+            requested_node=node,
+            needed_bytes=estimated,
+            deploy_node=deploy_node,
+        )
+    # Same rule as production: one active job per model *and target* — the
+    # same request gets the running job back, a different one gets a refusal.
+    # See ``tools.models.start_download`` for why two are never two downloads.
+    existing = _active_download_for(model, target)
+    if existing is not None:
+        if not _same_request(existing, src.get("name"), revision, allow_patterns):
+            raise DownloadInProgress(existing)
+        return existing
     if not target.is_node:
         check_disk_space(estimated)
 

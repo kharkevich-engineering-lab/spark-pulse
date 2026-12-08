@@ -276,9 +276,15 @@ def resolve_intent(
     if version_reason:
         warnings.append(version_reason)
 
-    resolved_model, model_present = _resolve_model(
+    resolved_model, model_present, lacking = _resolve_model(
         recipe, model, allow_missing_model, warnings, node_list
     )
+    if not model_present and not allow_missing_model:
+        # The refusal is the caller's, not the resolver's: a preview and a
+        # schedule plan with ``allow_missing_model`` and read the finding.
+        raise MissingModelError(
+            resolved_model, _partial_message(resolved_model, lacking, node_list)
+        )
 
     mods = engine_obj.block_mods(recipe)
     if mods and not engine_obj.supports_mods():
@@ -405,8 +411,8 @@ def _resolve_model(
     allow_missing_model: bool,
     warnings: list[str],
     nodes: list[str] | None = None,
-) -> tuple[str, bool]:
-    """Resolve the model and say whether the run can have it.
+) -> tuple[str, bool, list[str]]:
+    """Resolve the model: ``(model, present, lacking nodes)``. Never raises.
 
     The presence check runs even when ``allow_missing_model`` is set, because
     the two questions are different: *may* this proceed without the model, and
@@ -426,7 +432,7 @@ def _resolve_model(
     resolved = str(model or recipe.get("model") or "").strip()
     if not resolved or resolved == "unknown":
         # v1 recipes embed the model in the command template; nothing to check.
-        return "", True
+        return "", True, []
     try:
         entry = tools.models.get_model(resolved)
     except Exception as exc:  # pragma: no cover - catalogue is best effort
@@ -434,26 +440,40 @@ def _resolve_model(
         # Unknown, not absent. Reported as present so an unreachable catalogue
         # cannot invent a missing model and offer to download one that is
         # already here.
-        return resolved, True
+        return resolved, True, []
     if entry is None:
         held, lacking = _held_on_nodes(resolved, nodes or [])
         if held and not lacking:
-            return resolved, True
+            return resolved, True, []
         if held and lacking:
-            raise NativeRuntimeError(
-                f"model '{resolved}' is on {', '.join(held)} but not on "
-                f"{', '.join(lacking)}, and this control plane does not hold a "
-                "copy to replicate from; download it on each node, or on the "
-                "control plane"
-            )
-        if not allow_missing_model:
-            raise MissingModelError(resolved)
+            warnings.append(_partial_message(resolved, lacking, nodes or [], held))
+            return resolved, False, lacking
         warnings.append(
             f"model '{resolved}' is not in the local catalogue and would have "
             "to be downloaded before this can run"
         )
-        return resolved, False
-    return resolved, True
+        return resolved, False, list(nodes or [])
+    return resolved, True, []
+
+
+def _partial_message(
+    model: str,
+    lacking: list[str],
+    nodes: list[str],
+    held: list[str] | None = None,
+) -> str:
+    """The finding for a model some of the run's nodes lack."""
+    held = held if held is not None else [n for n in nodes if n not in lacking]
+    if not held:
+        return (
+            f"model '{model}' is not in the local catalogue; "
+            "download it first or deploy with allow_missing_model"
+        )
+    return (
+        f"model '{model}' is on {', '.join(held)} but not on "
+        f"{', '.join(lacking)}, and this control plane does not hold a copy to "
+        "replicate from; download it on each node, or on the control plane"
+    )
 
 
 def _held_on_nodes(model: str, nodes: list[str]) -> tuple[list[str], list[str]]:

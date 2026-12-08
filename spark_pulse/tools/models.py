@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import posixpath
 import shlex
 import shutil
 import socket
@@ -190,15 +191,44 @@ def hub_dir() -> Path:
     return hf_home() / "hub"
 
 
-def node_repo_dir(model_id: str) -> str:
+def _agent_lacks_tilde(node: str | None) -> bool:
+    """Whether ``node``'s connected agent is one that cannot expand ``~/``.
+
+    An agent that has reported its facts without the ``tilde_paths`` capability
+    would take ``~/…`` literally. A node nothing is known about is not judged.
+    """
+    if not node:
+        return False
+    from spark_pulse import tools
+    from spark_pulse.tools import download_target
+
+    try:
+        record = next(
+            (r for r in tools.node_registry.list_nodes() if node in (r.id, r.address)),
+            None,
+        )
+        facts = tools.node_facts.facts_for(record.id if record else node)
+    except Exception:  # noqa: BLE001 — never asked is unknown
+        return False
+    if facts is None:
+        return False
+    return download_target.CAP_TILDE_PATHS not in list(
+        getattr(facts, "capabilities", None) or []
+    )
+
+
+def node_repo_dir(model_id: str, node: str | None = None) -> str:
     """Where a node's copy of ``model_id`` lives, as it is told to the node.
 
     ``~/…`` when the control plane's hub cache is under its own home, so the
     node expands it against *its* home (the control plane cannot know a peer's);
     otherwise the same absolute path, which is what a control plane that shares
-    its users' layout has always sent.
+    its users' layout has always sent. A node whose agent lacks the
+    ``tilde_paths`` capability is given the absolute path.
     """
     repo = hub_dir() / repo_dir_name(model_id)
+    if _agent_lacks_tilde(node):
+        return str(repo)
     try:
         return "~/" + repo.relative_to(Path.home()).as_posix()
     except ValueError:
@@ -749,22 +779,35 @@ def check_disk_space(estimated_bytes: int, target: Path | None = None) -> None:
 _ACTIVE_DOWNLOAD_STATES = ("queued", "running")
 
 
-def _active_download_for(model: str) -> dict[str, Any] | None:
-    """An unfinished job for this model, whatever it was asked to fetch.
+def _active_download_for(
+    model: str, target: Any | None = None
+) -> dict[str, Any] | None:
+    """An unfinished job for this model on this target, whatever it fetches.
 
-    Keyed on the model alone because the model is what decides *which cache
-    entry is being written*: one ``models--org--name`` directory, one set of
-    ``.locks``, one blob store. Two jobs there are not two downloads whatever
-    revision or mirror they name.
+    Keyed on the model and where it lands, because together they decide *which
+    cache entry is being written*: one ``models--org--name`` directory, one set
+    of ``.locks``, one blob store, on one machine. Two jobs there are not two
+    downloads whatever revision or mirror they name; two jobs for one model on
+    *different* machines (the control node and a node, or each node of a run)
+    write different caches and are each their own. With no ``target`` any job
+    for the model counts.
     """
     with _jobs_lock:
         for job in _jobs.values():
             if (
                 job.get("status") in _ACTIVE_DOWNLOAD_STATES
                 and job.get("model") == model
+                and (target is None or _same_target(job, target))
             ):
                 return dict(job)
     return None
+
+
+def _same_target(job: dict[str, Any], target: Any) -> bool:
+    """Whether a job runs where ``target`` says: same kind, same node id."""
+    return (job.get("target") or "control") == target.kind and (
+        job.get("node") or ""
+    ) == (target.node_id or "")
 
 
 def _same_request(
@@ -797,8 +840,9 @@ class DownloadInProgress(RuntimeError):
         self.job = dict(job)
         super().__init__(
             f"{job.get('model')} is already downloading as job "
-            f"{job.get('id')}; cancel it before starting a different download "
-            "of the same model"
+            f"{job.get('id')} on "
+            f"{job.get('node_label') or job.get('node') or 'the control node'}; "
+            "cancel it before starting a different download of the same model"
         )
 
 
@@ -809,6 +853,7 @@ def start_download(
     allow_patterns: list[str] | None = None,
     node: str | None = None,
     deploy_node: str | None = None,
+    target: Any | None = None,
 ) -> dict[str, Any]:
     """Queue a snapshot download and run it on a background thread.
 
@@ -826,16 +871,28 @@ def start_download(
             f"Source '{src.get('name')}' is a local path — nothing to download"
         )
 
-    # Already downloading? Two jobs for one model are not two downloads: they
-    # write into the same HuggingFace cache directory, so both fetch the same
-    # files, both report the size of that shared directory as their own
-    # progress, and cancelling one leaves the other running. What an operator
-    # sees is the same model listed twice at identical byte counts.
-    #
-    # The same request gets the running job back — a deploy that offers to
-    # fetch a missing model has to be safe to retry. A *different* one gets a
-    # refusal instead: see ``DownloadInProgress``.
-    existing = _active_download_for(model)
+    plan = _plan_files(model, src, revision, allow_patterns)
+    estimated = _plan_bytes(plan)
+    from spark_pulse.tools import download_target
+
+    if target is None:
+        target = download_target.resolve(
+            mode=config.models_download_on,
+            requested_node=node,
+            needed_bytes=estimated,
+            deploy_node=deploy_node,
+        )
+
+    # Already downloading *there*? Two jobs for one model on one machine are
+    # not two downloads: they write into the same HuggingFace cache directory,
+    # so both fetch the same files, both report the size of that shared
+    # directory as their own progress, and cancelling one leaves the other
+    # running. The same request gets the running job back — a deploy that
+    # offers to fetch a missing model has to be safe to retry. A *different*
+    # one gets a refusal instead: see ``DownloadInProgress``. The target is part
+    # of the key, so the one-job-per-node downloads of a multi-node run are
+    # not mistaken for duplicates of each other.
+    existing = _active_download_for(model, target)
     if existing is not None:
         if not _same_request(existing, src.get("name"), revision, allow_patterns):
             raise DownloadInProgress(existing)
@@ -847,17 +904,6 @@ def start_download(
             existing.get("id"),
         )
         return existing
-
-    plan = _plan_files(model, src, revision, allow_patterns)
-    estimated = _plan_bytes(plan)
-    from spark_pulse.tools import download_target
-
-    target = download_target.resolve(
-        mode=config.models_download_on,
-        requested_node=node,
-        needed_bytes=estimated,
-        deploy_node=deploy_node,
-    )
     if not target.is_node:
         check_disk_space(estimated)
 
@@ -901,6 +947,51 @@ def start_download(
     )
     thread.start()
     return snapshot
+
+
+def start_downloads(
+    model: str,
+    source: str | None = None,
+    revision: str | None = None,
+    allow_patterns: list[str] | None = None,
+    node: str | None = None,
+    run_nodes: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """The jobs that put a run's model where the run needs it.
+
+    One job, except for a multi-node run under ``auto`` when the control node
+    cannot take the download: nodes cannot copy to each other yet (#313), so
+    each node that lacks the model gets a job of its own, and every target is
+    checked for room before the first starts.
+    """
+    model = (model or "").strip()
+    if not model:
+        raise ValueError("model is required")
+    src = get_source(source)
+    if src.get("type") != "hf_hub":
+        raise ValueError(
+            f"Source '{src.get('name')}' is a local path — nothing to download"
+        )
+    from spark_pulse.tools import download_target
+
+    nodes = download_target.nodes_lacking(model, run_nodes or [])
+    needed = _plan_bytes(_plan_files(model, src, revision, allow_patterns))
+    targets = download_target.resolve_run(
+        mode=config.models_download_on,
+        requested_node=node,
+        needed_bytes=needed,
+        run_nodes=nodes,
+    )
+    return [
+        start_download(
+            model,
+            source=source,
+            revision=revision,
+            allow_patterns=allow_patterns,
+            target=target,
+        )
+        for target in targets
+    ]
 
 
 class _DownloadCancelled(Exception):
@@ -1338,7 +1429,7 @@ def _run_node_download(job_id: str, source: dict[str, Any], target: Any) -> None
                 _publish_job(EVENT_PROGRESS, updated)
 
         done = service.download_snapshot(
-            node_repo_dir(model),
+            node_repo_dir(model, target.node_id),
             model,
             commit,
             plan,
@@ -1510,12 +1601,35 @@ def _helper_source() -> Path:
     return Path(hub_cache.__file__)
 
 
-def _staging_root() -> str:
-    return f"{hub_dir()}/{STAGING_DIRNAME}"
+def _staging_root(hub: str | None = None) -> str:
+    return f"{hub or hub_dir()}/{STAGING_DIRNAME}"
 
 
-def _remote_helper_path() -> str:
-    return f"{_staging_root()}/{REMOTE_HELPER_NAME}"
+def _remote_helper_path(hub: str | None = None) -> str:
+    return f"{_staging_root(hub)}/{REMOTE_HELPER_NAME}"
+
+
+def _node_hub(ssh: SSHClient, host: str, node: str) -> str:
+    """The hub directory under *the node's own* home, for replication.
+
+    Replication used to write to the control plane's absolute hub path on the
+    node, the wrong place on a node whose home differs. The same ``~``-relative
+    form the agent ops use is applied here, resolved once against the node's
+    own home. An agent without ``tilde_paths``, a hub that is not under this
+    machine's home and a node that will not say its home keep the absolute path.
+    """
+    hub = hub_dir()
+    if _agent_lacks_tilde(node):
+        return str(hub)
+    try:
+        relative = hub.relative_to(Path.home()).as_posix()
+        answer = ssh.exec(host, 'printf %s "$HOME"', timeout=CONTROL_COMMAND_TIMEOUT)
+    except Exception:  # noqa: BLE001 — keep the absolute path
+        return str(hub)
+    home = str(getattr(answer, "stdout", "") or "").strip()
+    if not getattr(answer, "ok", False) or not home.startswith("/"):
+        return str(hub)
+    return f"{home.rstrip('/')}/{relative}"
 
 
 def _q(value: str) -> str:
@@ -1607,11 +1721,12 @@ def _remote_verify_command(
     require_manifest: bool,
     deep: bool,
     marker: dict[str, Any] | None = None,
+    helper: str | None = None,
 ) -> str:
     """The verifier invocation to run on a node."""
     args = [
         REMOTE_PYTHON,
-        _remote_helper_path(),
+        helper or _remote_helper_path(),
         "verify",
         "--repo",
         repo,
@@ -1664,9 +1779,14 @@ def _remote_bytes(ssh: SSHClient, node: str, path: str) -> int:
     GNU-only and whose default answer is block usage rather than the byte count
     a progress bar has to compare against the manifest.
     """
+    # The verifier sits beside the staging directories it measures, wherever
+    # that is on this node.
+    helper = _remote_helper_path()
+    parent = posixpath.dirname(path.rstrip("/"))
+    if posixpath.basename(parent) == STAGING_DIRNAME:
+        helper = f"{parent}/{REMOTE_HELPER_NAME}"
     command = " ".join(
-        _q(part)
-        for part in (REMOTE_PYTHON, _remote_helper_path(), "du", "--path", path)
+        _q(part) for part in (REMOTE_PYTHON, helper, "du", "--path", path)
     )
     try:
         result = ssh.exec(node, command, timeout=60)
@@ -1969,6 +2089,14 @@ def _replicate_one(
     """
     route = route if route is not None else _transfer_route(node)
     host = route.address
+    # The node's own hub: the same ``~``-relative place the agent ops use,
+    # resolved against its home (absolute for an agent without ``tilde_paths``).
+    node_hub = _node_hub(ssh, host, node)
+    local_hub = str(hub_dir())
+    if node_hub != local_hub:
+        final_dir = node_hub + final_dir[len(local_hub) :]
+        staging_dir = _staging_root(node_hub) + staging_dir[len(_staging_root()) :]
+    helper = _remote_helper_path(node_hub)
     result = _node_result(
         node,
         revision=commit,
@@ -1980,7 +2108,7 @@ def _replicate_one(
     try:
         prepared = ssh.exec(
             host,
-            f"mkdir -p {_q(_staging_root())}",
+            f"mkdir -p {_q(_staging_root(node_hub))}",
             timeout=CONTROL_COMMAND_TIMEOUT,
         )
         if not prepared.ok:
@@ -1992,7 +2120,7 @@ def _replicate_one(
         ssh.copy(
             str(_helper_source()),
             host,
-            _remote_helper_path(),
+            helper,
             timeout=CONTROL_COMMAND_TIMEOUT,
         )
 
@@ -2004,6 +2132,7 @@ def _replicate_one(
                 commit,
                 require_manifest=require_manifest,
                 deep=False,
+                helper=helper,
             )
             if already is not None and already["state"] == hub_cache.STATE_VERIFIED:
                 return _node_result(
@@ -2048,6 +2177,7 @@ def _replicate_one(
             require_manifest=require_manifest,
             deep=deep,
             marker=marker,
+            helper=helper,
         )
         if report is None:
             result["error"] = "the node did not return a verification report"
@@ -2103,6 +2233,7 @@ def _remote_verify(
     require_manifest: bool,
     deep: bool,
     marker: dict[str, Any] | None = None,
+    helper: str | None = None,
 ) -> dict[str, Any] | None:
     """Run the shipped verifier on a node and return its report."""
     command = _remote_verify_command(
@@ -2111,6 +2242,7 @@ def _remote_verify(
         require_manifest=require_manifest,
         deep=deep,
         marker=marker,
+        helper=helper,
     )
     result = ssh.exec(node, command, timeout=CONTROL_COMMAND_TIMEOUT)
     return _parse_report(result.stdout)
@@ -2177,12 +2309,12 @@ def presence(
             )
     # Where the *node* keeps it: ``~/…`` when this machine's cache is under its
     # home, so a node with another home still finds what it downloaded.
-    remote_dir = node_repo_dir(model_id)
     resolve = _node_services(services)
 
     def _one(node: str) -> dict[str, Any]:
         from spark_pulse import tools
 
+        remote_dir = node_repo_dir(model_id, node)
         try:
             service = resolve(
                 tools.node_service.node_for(node, ssh_user=ssh_user or "")
@@ -2384,7 +2516,7 @@ def delete_model(
         address, node = target
         try:
             removal = resolve(node).remove_snapshot(
-                node_repo_dir(model_id) if address else str(repo_path),
+                node_repo_dir(model_id, address) if address else str(repo_path),
                 revision or "",
             )
         except Exception as exc:  # noqa: BLE001 — a node that cannot be asked

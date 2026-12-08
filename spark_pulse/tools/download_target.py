@@ -108,7 +108,13 @@ class LiveProbes:
         from spark_pulse import tools
 
         service = tools.node_service.NodeServices()(node_ref(record))
-        stats = service.get_node_stats(["disks"])
+        stats = service.get_node_stats(["disks", "hub"])
+        # An agent that reports where its hub cache is says it outright; only
+        # one without the ``hub_space`` capability is guessed from its mounts.
+        if has_capability(record.id, CAP_HUB_SPACE):
+            hub = getattr(stats, "hub", None)
+            if hub is not None and getattr(hub, "path", ""):
+                return int(hub.free_bytes)
         return hub_free_bytes(stats.disks)
 
     def node_reach(self, record: Any) -> str:
@@ -119,6 +125,22 @@ class LiveProbes:
             received_age=tools.node_facts.facts_age(record.id),
         )
         return str(payload.get("huggingface") or "unknown")
+
+
+#: Agent capabilities this module depends on (#287).
+CAP_HUB_SPACE = "hub_space"
+CAP_TILDE_PATHS = "tilde_paths"
+
+
+def has_capability(node_id: str, name: str) -> bool:
+    """Whether the node's agent advertised ``name``. Unknown is no."""
+    from spark_pulse import tools
+
+    try:
+        facts = tools.node_facts.facts_for(node_id)
+    except Exception:  # noqa: BLE001 — never asked is unknown
+        return False
+    return name in list(getattr(facts, "capabilities", None) or [])
 
 
 def node_ref(record: Any) -> Any:
@@ -300,8 +322,109 @@ def resolve(
     )
 
 
+def nodes_lacking(model: str, run_nodes: list[str]) -> list[str]:
+    """The run's nodes that do not hold a verified copy: the ones to fill.
+
+    Only a multi-node run is narrowed; with fewer than two nodes there is
+    nothing to decide and the list is returned as it came. A node that cannot
+    be asked lacks the model: unknown is not held.
+    """
+    nodes = [n for n in run_nodes if n]
+    if len(nodes) < 2:
+        return nodes
+    from spark_pulse import tools
+
+    try:
+        rows = tools.models.presence(model, list(nodes))["nodes"]
+    except Exception:  # noqa: BLE001 — a presence that cannot be had is absence
+        return nodes
+    held = {r["node"] for r in rows if r.get("present")}
+    return [n for n in nodes if n not in held]
+
+
 def _safe_reach(record: Any, probes: Probes) -> str:
     try:
         return probes.node_reach(record)
     except Exception:  # noqa: BLE001 — never asked is unknown
         return "unknown"
+
+
+def resolve_run(
+    *,
+    mode: str,
+    requested_node: str | None = None,
+    needed_bytes: int = 0,
+    run_nodes: list[str] | None = None,
+    probes: Probes | None = None,
+) -> list[Target]:
+    """Where a run's model is downloaded: one target, or one per node.
+
+    A node cannot yet copy a model to another (#313), so under ``auto`` a run
+    across several nodes must not take a single node's copy: the control node
+    when it can do the download (it replicates outwards), else **every node of
+    the run downloads for itself**, one target each. Any node that lacks room
+    refuses the whole thing here, naming it, before a byte moves. A named node,
+    a pinned setting and a one-node run decide as :func:`resolve` does.
+    """
+    probes = probes or LiveProbes()
+    nodes = [n for n in (run_nodes or []) if n]
+    chosen_mode, _ = parse_mode(mode)
+    if requested_node or chosen_mode != MODE_AUTO or len(nodes) < 2:
+        return [
+            resolve(
+                mode=mode,
+                requested_node=requested_node,
+                needed_bytes=needed_bytes,
+                deploy_node=nodes[0] if nodes else None,
+                probes=probes,
+            )
+        ]
+    if probes.control_has_agent() and probes.control_has_room(needed_bytes):
+        return [
+            Target(
+                KIND_CONTROL,
+                reason="the control node has an agent and room for the model",
+            )
+        ]
+    why = (
+        "the control node has no agent"
+        if not probes.control_has_agent()
+        else "the control node has no room for the model"
+    )
+    targets: list[Target] = []
+    lacking: list[str] = []
+    for token in nodes:
+        record = _find(token, _all_known())
+        if record is None:
+            raise ValueError(f"the run names {token!r}, which is not a registered node")
+        if getattr(record, "state", "") == "dead" and not record.is_control_plane:
+            raise ValueError(f"node {_label(record)} of the run is marked dead")
+        if record.is_control_plane:
+            if needed_bytes and not probes.control_has_room(needed_bytes):
+                lacking.append(_label(record))
+            else:
+                targets.append(Target(KIND_CONTROL, reason=f"{why}; it is on the run"))
+            continue
+        free = _free(record, probes)
+        if needed_bytes and free is not None and free < needed_bytes:
+            lacking.append(f"{_label(record)} ({free / 1e9:.1f} GB free)")
+            continue
+        targets.append(
+            Target(
+                KIND_NODE,
+                record.id,
+                _label(record),
+                f"{why}, and nodes cannot copy to each other yet: "
+                f"{_label(record)} downloads for itself",
+            )
+        )
+    if lacking:
+        raise ValueError(
+            f"Not enough free disk space for {needed_bytes / 1e9:.1f} GB on "
+            f"{', '.join(lacking)}; every node of a multi-node run downloads "
+            "its own copy"
+        )
+    unique: dict[tuple[str, str], Target] = {}
+    for target in targets:
+        unique.setdefault((target.kind, target.node_id), target)
+    return list(unique.values())

@@ -62,12 +62,25 @@ def test_a_model_on_every_node_of_the_run_is_present(peers):
     assert _plan(peers[:2])["model_present"] is True
 
 
-def test_a_model_on_some_nodes_only_names_the_lacking_ones_and_the_remedy(peers):
+def test_a_model_on_some_nodes_only_is_a_finding_not_an_exception(peers):
     _hold(MODEL, peers[0])
-    with pytest.raises(tools.native_runtime.NativeRuntimeError) as caught:
-        _plan(peers[:2])
-    message = str(caught.value)
-    assert peers[1] in message and "download it on each node" in message
+    plan = _plan(peers[:2])
+    assert plan["model_present"] is False
+    text = " ".join(plan["warnings"])
+    assert peers[1] in text and "download it on each node" in text
+
+
+def test_the_create_refuses_a_partial_hold_naming_the_lacking_node(peers):
+    _hold(MODEL, peers[0])
+    with pytest.raises(tools.native_runtime.MissingModelError) as caught:
+        tools.deploy_dispatch.plan_deployment(
+            recipe_id=RECIPE,
+            model=MODEL,
+            nodes=peers[:2],
+            params={"tensor_parallel": 2},
+            allow_missing_model=False,
+        )
+    assert peers[1] in str(caught.value)
 
 
 def test_a_model_nobody_holds_is_still_missing(peers):
@@ -84,27 +97,41 @@ def test_the_scheduled_deploy_does_not_offer_what_the_node_has(client, peers):
     assert "already here" in response.text
 
 
-def test_a_partial_hold_is_a_refusal_not_an_offer(client, peers):
+def test_a_partial_hold_is_still_offered_the_download_for_the_lacking(
+    client, peers, monkeypatch
+):
     _hold(MODEL, peers[0])
+    asked = {}
+
+    def start_downloads(model, **kwargs):
+        asked.update(kwargs)
+        return [{"id": "job-1", "model": model}]
+
+    monkeypatch.setattr(tools.models, "start_downloads", start_downloads)
     response = client.post(
         "/api/scheduled-deploys",
-        json={"recipe_id": RECIPE, "model": MODEL, "nodes": peers[:2]},
+        json={
+            "recipe_id": RECIPE,
+            "model": MODEL,
+            "nodes": peers[:2],
+            "params": {"tensor_parallel": 2},
+        },
     )
-    assert response.status_code == 400
-    assert "download it on each node" in response.text
+    assert response.status_code == 200, response.text
+    assert asked["run_nodes"] == peers[:2]
 
 
 def test_the_download_is_told_the_runs_first_node(client, peers, monkeypatch):
     asked = {}
 
-    def start_download(model, **kwargs):
+    def start_downloads(model, **kwargs):
         asked.update(kwargs)
-        return {"id": "job-1", "model": model}
+        return [{"id": "job-1", "model": model}]
 
-    monkeypatch.setattr(tools.models, "start_download", start_download)
+    monkeypatch.setattr(tools.models, "start_downloads", start_downloads)
     response = client.post(
         "/api/scheduled-deploys",
         json={"recipe_id": RECIPE, "model": MODEL, "nodes": [peers[1]]},
     )
     assert response.status_code == 200, response.text
-    assert asked["deploy_node"] == peers[1]
+    assert asked["run_nodes"] == [peers[1]]
