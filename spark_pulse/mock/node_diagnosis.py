@@ -332,7 +332,7 @@ class _Reads:
 
     def gpu_xid(self) -> list[Finding]:
         code, log = self._run(
-            "journalctl -k --since=-24h -g 'NVRM: Xid' -o short-iso --no-pager"
+            "journalctl -k -b --since=-24h -g 'NVRM: Xid' -o short-iso --no-pager"
         )
         if code != 0 or "insufficient permissions" in log.lower():
             return [

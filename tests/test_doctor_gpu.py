@@ -296,3 +296,11 @@ def test_the_simulated_read_names_exist_in_the_agents_catalogue():
 
     assert {"gpu", "gpu_xid"} <= set(diagnosis.READS)
     assert "gpu_xid" in node_diagnosis.FULL_ONLY
+
+
+def test_a_journal_xid_from_a_previous_boot_is_ignored():
+    boot = int(NOW - 3600)
+    old = _xid((79, NOW - 7200), boot=boot)
+    assert _gpu("gpu-xid", old, CheckContext(stored_xids=())).status == "ok"
+    new = _xid((79, NOW - 60), boot=boot)
+    assert _gpu("gpu-xid", new, CheckContext(stored_xids=())).status == "broken"

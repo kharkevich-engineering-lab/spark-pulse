@@ -183,7 +183,7 @@ def merged_xids(reads: Reads, ctx: CheckContext) -> dict[int, list[float]]:
     for item in reads.listing("xid_events"):
         code, _, stamp = item.partition("|")
         epoch = _epoch_of(stamp)
-        if code.isdigit() and epoch is not None:
+        if code.isdigit() and epoch is not None and epoch >= boot:
             logged[(int(code), _minute(epoch))].append(epoch)
     by_code: dict[int, list[float]] = defaultdict(list)
     for key in {*stored, *logged}:

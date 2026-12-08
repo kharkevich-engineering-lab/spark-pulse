@@ -1370,6 +1370,7 @@ fn gpu_xid(env: &Env) -> CheckFinding {
         "journalctl",
         &[
             "-k",
+            "-b",
             "--since=-24h",
             "-g",
             "NVRM: Xid",
@@ -2266,7 +2267,7 @@ mod tests {
         assert!(flag_of(&found[0], "ctk_present"));
     }
 
-    const XID_READ: &str = "journalctl -k --since=-24h -g NVRM: Xid -o short-iso --no-pager";
+    const XID_READ: &str = "journalctl -k -b --since=-24h -g NVRM: Xid -o short-iso --no-pager";
     const XID_PROBE: &str = "journalctl -k -n 0 --no-pager";
     const HINT: &str = "Hint: You are currently not seeing messages from other users and the system.\n      Users in groups 'adm', 'systemd-journal' can see all messages.\n";
 
