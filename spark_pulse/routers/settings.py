@@ -230,7 +230,7 @@ def _environment_block() -> dict:
         # Where settings and secrets are read from (#292), and which fields
         # *this process's* environment pins. Overrides are per replica, not
         # shared state: another replica may report a different list.
-        "config_store": "database" if cluster.ha_mode() else "files",
+        "config_store": "database" if cluster.ha_configured() else "files",
         "env_overrides": config.env_managed,
         "mcp_enabled": config.mcp_enabled,
         "mcp_path": config.mcp_path,

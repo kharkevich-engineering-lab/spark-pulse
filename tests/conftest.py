@@ -581,3 +581,13 @@ def agent_rendering_from_goldens(monkeypatch):
         return re.sub(r"(?m)^spark ", f"{user} ", golden.read_text())
 
     monkeypatch.setattr(agent_render, "sudoers", sudoers)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_cluster_key_cache():
+    """The cluster key cache is process-wide; no test inherits another's reads."""
+    from spark_pulse import cluster
+
+    cluster._cache.clear()
+    yield
+    cluster._cache.clear()

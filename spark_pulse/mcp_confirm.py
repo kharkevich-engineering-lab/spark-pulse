@@ -40,6 +40,7 @@ import json
 import secrets
 import threading
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import Float, String, delete
@@ -80,6 +81,18 @@ def _signing_key(cluster_key: bytes | None) -> bytes:
 
 def _nonce_digest(nonce: Any) -> str:
     return hashlib.sha256(str(nonce).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class Verified:
+    """A state :func:`read_state` accepted, with the HA decision it made.
+
+    Not a payload dict, so nothing can re-sign it: it exists only to be handed
+    to :func:`consume`, which spends the nonce in the store this checked.
+    """
+
+    payload: dict[str, Any]
+    ha: bool
 
 
 class StateError(ValueError):
@@ -128,8 +141,13 @@ def sign_state(payload: dict[str, Any]) -> str:
 
 def read_state(
     state: Any, *, tool: Tool, args: dict[str, Any], subject: str
-) -> dict[str, Any]:
-    """The verified payload of ``state`` for this call. Raises StateError."""
+) -> Verified:
+    """The verified state for this call. Raises StateError.
+
+    HA is decided here, once, and :func:`consume` spends the nonce in the same
+    store (#416); the key file changing between the two cannot check it in one
+    place and spend it in the other.
+    """
     if not isinstance(state, str) or state.count(".") != 1:
         raise StateError("requestState is not one this server issued")
     body, mac = state.split(".")
@@ -149,9 +167,10 @@ def read_state(
         raise StateError("requestState was issued for a different call")
     if float(payload.get("exp", 0)) < time.time():
         raise StateError("requestState expired; call the tool again")
-    if _is_spent(_nonce_digest(payload.get("nonce")), ha=ha_key is not None):
+    ha = ha_key is not None
+    if _is_spent(_nonce_digest(payload.get("nonce")), ha=ha):
         raise StateError("requestState was already used; call the tool again")
-    return payload
+    return Verified(payload, ha)
 
 
 #: Expired rows are swept at most this often (a write path, so cheap enough).
@@ -192,10 +211,11 @@ def _sweep(
             session.execute(delete(UsedNonce).where(UsedNonce.expires_at < now))
 
 
-def consume(payload: dict[str, Any]) -> None:
+def consume(verified: Verified) -> None:
     """Spend the confirmation. The primary key makes it once across replicas:
-    the insert that loses the race raises, and nothing runs."""
-    ha = _is_ha()  # decided once: the sweep and the spend must agree
+    the insert that loses the race raises, and nothing runs. The store is the
+    one :func:`read_state` checked (``verified.ha``)."""
+    payload, ha = verified.payload, verified.ha
     _sweep(ha=ha)
     digest = _nonce_digest(payload["nonce"])
     # Kept past the state's own expiry by one more window, so clock skew

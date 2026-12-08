@@ -1461,6 +1461,28 @@ class TestConfirmationAcrossReplicas:
         assert cluster.ha_key() is None
         assert config_store.store() is config_store.FILES
 
+    def test_the_ha_decision_is_carried_from_read_state_to_consume(
+        self, ha, monkeypatch
+    ):
+        # #416: the key file changing between the two cannot check the nonce in
+        # the table and spend it in memory (or the reverse).
+        from spark_pulse import cluster, db
+
+        tool = TOOLS_BY_NAME["delete_benchmark"]
+        state = mcp_confirm.ask(tool, self.ARGS, subject="alice")["requestState"]
+        payload = mcp_confirm.read_state(
+            state, tool=tool, args=self.ARGS, subject="alice"
+        )
+        assert payload.ha is True
+        monkeypatch.delenv(cluster.CLUSTER_KEY_FILE_ENV)  # not HA any more
+        mcp_confirm.consume(payload)
+        with db.session_scope() as session:
+            assert session.query(mcp_confirm.UsedNonce).count() == 1
+        assert (
+            mcp_confirm._nonce_digest(payload.payload["nonce"])
+            not in mcp_confirm._spent
+        )
+
     def test_a_configured_key_file_that_is_gone_still_raises(self, ha):
         # The other half: a replica whose key vanished must stop, never write
         # to its local files.

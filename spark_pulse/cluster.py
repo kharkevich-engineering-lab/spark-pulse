@@ -43,6 +43,7 @@ __all__ = [
     "ClusterKeyMissing",
     "SealError",
     "ha_mode",
+    "ha_configured",
     "postgres_configured",
     "key_permission_warning",
     "key_configured",
@@ -99,9 +100,26 @@ def postgres_configured() -> bool:
     return db.database_url().lower().startswith(("postgresql", "postgres"))
 
 
-def ha_mode() -> bool:
-    """PostgreSQL and a cluster key: the one switch for replica behaviour."""
+def ha_configured() -> bool:
+    """PostgreSQL and a key *path*, without reading the key (#416).
+
+    For sites that report or choose and must not crash on a broken key file: a
+    status display, the registry's host note. Anything that reads or writes
+    shared state asks :func:`ha_mode` instead, which raises on a key that
+    cannot be used, so a replica whose key vanished stops rather than falling
+    back to its local files.
+    """
     return key_configured() and postgres_configured()
+
+
+def ha_mode() -> bool:
+    """PostgreSQL and a usable cluster key: the one switch for replica behaviour.
+
+    ``ha_key() is not None``, so it raises :class:`ClusterKeyError` for a
+    configured key that is missing, unreadable or malformed (the read is
+    cached, so asking is cheap).
+    """
+    return ha_key() is not None
 
 
 def key_permission_warning(path: Path | None = None) -> str | None:
@@ -121,7 +139,8 @@ def key_permission_warning(path: Path | None = None) -> str | None:
     return None
 
 
-_warned: set[str] = set()
+#: path -> (raw file bytes, mode bits, key): the last good read of each key file.
+_cache: dict[str, tuple[bytes, int, bytes]] = {}
 
 
 def ha_key() -> bytes | None:
@@ -141,11 +160,7 @@ def ha_key() -> bytes | None:
 
 
 def cluster_key() -> bytes:
-    """The 32 raw key bytes, read from the configured file every time.
-
-    Not cached: a supervisor that re-execs with a rotated file, and the tests,
-    both change it, and the read costs nothing against what it guards.
-    """
+    """The 32 raw key bytes of the configured file (see :func:`_read_key`)."""
     path = key_file()
     if path is None:
         raise ClusterKeyMissing(
@@ -157,22 +172,36 @@ def cluster_key() -> bytes:
 
 
 def _read_key(path: Path) -> bytes:
-    warning = key_permission_warning(path)
-    if warning and str(path) not in _warned:
-        _warned.add(str(path))
-        logger.warning(warning)
+    """The key in ``path``, validated once per distinct content (#416).
+
+    The file (44 bytes) is read on every call and the cache is keyed by what it
+    holds, never by a timestamp: an in-place rewrite that leaves mtime and size
+    alone still yields the new key, a vanished file raises even when it was
+    cached, and a malformed one raises on every call (only good reads are
+    cached). The permission warning is logged when the content or the mode bits
+    change, so once per file version.
+    """
+    name = str(path)
     try:
-        text = path.read_text().strip()
+        raw = path.read_bytes()
+        mode = path.stat().st_mode & 0o777
     except OSError as exc:
+        _cache.pop(name, None)
         raise ClusterKeyError(f"cannot read the cluster key {path}: {exc}") from exc
+    cached = _cache.get(name)
+    if cached is not None and cached[0] == raw and cached[1] == mode:
+        return cached[2]
+    if mode & 0o077:
+        logger.warning(key_permission_warning(path))
     try:
-        key = base64.b64decode(text, validate=True)
+        key = base64.b64decode(raw.decode().strip(), validate=True)
     except (binascii.Error, ValueError) as exc:
         raise ClusterKeyError(f"{path} is not base64 ({exc})") from exc
     if len(key) != KEY_BYTES:
         raise ClusterKeyError(
             f"{path} decodes to {len(key)} bytes; the cluster key is {KEY_BYTES}"
         )
+    _cache[name] = (raw, mode, key)
     return key
 
 
