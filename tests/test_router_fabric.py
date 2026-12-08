@@ -304,8 +304,8 @@ class TestShapesAndPinning:
         # The simulated registry seeds the addresses a verified apply would
         # have recorded on this pair; nothing in this request wrote them.
         assert peer["pinned"] == {
-            "ethernet_interface": "eth0",
-            "infiniband_interfaces": ["ib0", "ib1"],
+            "ethernet_interface": "enp1s0f0np0",
+            "infiniband_interfaces": ["rocep1s0f0", "rocep1s0f1"],
             "fabric_addresses": ["192.168.177.12", "192.168.178.12"],
             "fabric_mode": "",
         }

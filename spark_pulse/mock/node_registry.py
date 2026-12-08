@@ -70,6 +70,13 @@ _FABRIC = {
     "10.0.0.11": ("192.168.177.12", "192.168.178.12"),
 }
 
+#: The names the simulated Spark's agent reports for its ConnectX ports (the
+#: SPARK profile's ``rdma_ports``): what a registry that was written by a
+#: verified apply holds, so the doctor's fabric-registry check agrees with the
+#: node instead of warning on every simulated one.
+_FABRIC_NETDEV = "enp1s0f0np0"
+_FABRIC_DEVICES = ("rocep1s0f0", "rocep1s0f1")
+
 _nodes: list[NodeRecord] = []
 
 
@@ -91,7 +98,8 @@ def _fleet(name: str) -> list[NodeRecord]:
                 address=address,
                 is_control_plane=control,
                 ssh_user="" if control else "spark",
-                ethernet_interface="eth0",
+                ethernet_interface=_FABRIC_NETDEV if address in _FABRIC else "",
+                infiniband_interfaces=_FABRIC_DEVICES if address in _FABRIC else (),
                 fabric_addresses=_FABRIC.get(address, ()),
                 schedulable=schedulable,
                 state="healthy",
@@ -123,8 +131,8 @@ def _seed_all() -> list[NodeRecord]:
             name="spark-01",
             address="192.168.1.100",
             is_control_plane=True,
-            ethernet_interface="eth0",
-            infiniband_interfaces=(),
+            ethernet_interface=_FABRIC_NETDEV,
+            infiniband_interfaces=_FABRIC_DEVICES,
             fabric_addresses=_FABRIC["192.168.1.100"],
             state="healthy",
             last_seen="2026-09-04T09:00:00+00:00",
@@ -135,8 +143,8 @@ def _seed_all() -> list[NodeRecord]:
             name="spark-02",
             address="10.0.0.11",
             ssh_user="spark",
-            ethernet_interface="eth0",
-            infiniband_interfaces=("ib0", "ib1"),
+            ethernet_interface=_FABRIC_NETDEV,
+            infiniband_interfaces=_FABRIC_DEVICES,
             fabric_addresses=_FABRIC["10.0.0.11"],
             state="unknown",
             last_seen="2026-09-04T08:41:00+00:00",

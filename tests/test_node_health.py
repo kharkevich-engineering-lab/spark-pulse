@@ -296,8 +296,19 @@ def test_a_node_a_run_is_starting_on_is_not_asked(fleet, monkeypatch):
 def test_the_starting_nodes_are_read_from_the_records(monkeypatch):
     from spark_pulse.tools import placement
 
+    import time
+
+    fresh = time.time() - 30
+    from datetime import datetime
+
+    stamp = datetime.fromtimestamp(fresh).isoformat()
     records = [
-        {"id": "r1", "status": "starting", "nodes": ["10.0.0.1"]},
+        {
+            "id": "r1",
+            "status": "starting",
+            "nodes": ["10.0.0.1"],
+            "created_at": stamp,
+        },
         {"id": "r2", "status": "running", "nodes": ["10.0.0.2"]},
         {"id": "r3", "status": "stopped", "nodes": ["10.0.0.3"]},
     ]
@@ -627,7 +638,20 @@ def test_a_run_stuck_queued_or_pulling_for_hours_does_not_hold_a_node_back(
             "nodes": ["10.0.0.3"],
             "started_at": at(60),
         },
-        {"id": "r4", "status": "starting", "nodes": ["10.0.0.4"]},
+        {
+            "id": "r4",
+            "status": "starting",
+            "nodes": ["10.0.0.4"],
+            "created_at": at(10),
+        },
+        # Times that cannot be read, or none: not recent, so no node is held.
+        {
+            "id": "r5",
+            "status": "starting",
+            "nodes": ["10.0.0.5"],
+            "started_at": "not a time",
+        },
+        {"id": "r6", "status": "pulling", "nodes": ["10.0.0.6"]},
     ]
     monkeypatch.setattr(placement, "_load_records", lambda: records)
     assert node_health._starting_keys() == {"10.0.0.3", "10.0.0.4"}
@@ -727,3 +751,106 @@ def test_with_the_sweep_off_a_stored_ok_row_reads_stale_and_turning_it_on_clears
     # Switched back on, the row is current again with nothing to undo.
     box["every"] = 600
     assert not node_health.health_of("a")["stale"]
+
+
+# -- follow-ups (#420, #428's leftovers) ------------------------------------------
+
+
+def test_the_signature_ignores_the_numbers_in_a_sentence():
+    one = [{"check": "swap", "status": "ok", "detail": "1 MiB in use"}]
+    two = [{"check": "swap", "status": "ok", "detail": "2 MiB in use"}]
+    assert node_health._signature(one, False) == node_health._signature(two, False)
+    worse = [{"check": "swap", "status": "warn", "detail": "1 MiB in use"}]
+    assert node_health._signature(one, False) != node_health._signature(worse, False)
+    assert node_health._signature(one, False) != node_health._signature(one, True)
+
+
+def test_a_peer_with_no_address_does_not_alias_the_control_node():
+    from types import SimpleNamespace
+
+    control = SimpleNamespace(id="c", is_control_plane=True, address="")
+    nameless = SimpleNamespace(id="p1", is_control_plane=False, address="")
+    assert node_health._node_key_of(control) == ""
+    assert node_health._node_key_of(nameless) not in (
+        "",
+        node_health._node_key_of(control),
+    )
+    # Two address-less peers are two nodes.
+    other = SimpleNamespace(id="p2", is_control_plane=False, address=" ")
+    assert node_health._node_key_of(other) != node_health._node_key_of(nameless)
+
+
+def test_no_checks_is_not_a_node_that_failed_to_answer(monkeypatch):
+    from types import SimpleNamespace
+
+    from spark_pulse.agent import doctor
+
+    monkeypatch.setattr(doctor, "light_checks", lambda base: [])
+    monkeypatch.setattr(node_health, "_context_of", lambda rec: (object(), ""))
+
+    def never(_node):
+        raise AssertionError("an empty question must not be sent")
+
+    record = SimpleNamespace(id="a", is_control_plane=False, address="10.0.0.1")
+    checks, request, _base, reads = node_health._ask(record, never)
+    assert checks == [] and request.checks == [] and reads == {}
+
+
+def test_a_single_node_route_does_not_read_the_whole_health_table(monkeypatch):
+    from types import SimpleNamespace
+
+    from spark_pulse import tools
+    from spark_pulse.routers import nodes as nodes_router
+
+    calls = []
+    monkeypatch.setattr(
+        tools.node_health, "worst_status", lambda *a, **k: calls.append(a) or "ok"
+    )
+    monkeypatch.setattr(tools.node_registry, "is_inert_control", lambda n: True)
+    node = SimpleNamespace(id="a", to_dict=lambda: {"id": "a"})
+    assert "health" not in nodes_router._node_payload(node)
+    assert calls == []
+    # The listing asks for it, and passes the rows it already holds.
+    rows = {"a": {"findings": []}}
+    assert nodes_router._node_payload(node, rows, with_health=True)["health"] == "ok"
+    assert calls == [("a", rows)]
+
+
+def test_two_threads_asking_for_one_simulated_address_get_one_node():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from spark_pulse.mock import node_diagnosis
+
+    with ThreadPoolExecutor(8) as pool:
+        got = list(
+            pool.map(lambda _: node_diagnosis.simulated_node("10.9.9.9"), range(16))
+        )
+    assert len({id(n) for n in got}) == 1
+
+
+def test_every_simulated_node_agrees_with_its_fabric_registry_record():
+    from spark_pulse.agent.doctor_checks import CheckContext, FabricRecord, Reads, Row
+    from spark_pulse.agent.doctor_checks.fabric import evaluate_registry
+    from spark_pulse.mock import node_diagnosis, node_registry
+
+    for address in node_registry._FABRIC:
+        node = node_diagnosis.simulated_node(address)
+        reads = node_diagnosis._Reads(
+            node, node_diagnosis._SIMULATED_USER, node_diagnosis.DiagnoseRequest()
+        )
+        rows = tuple(
+            Row(f.subject, f.kind, dict(f.readings))
+            for f in reads.fabric()
+            if f.kind == "port"
+        )
+        record = next(r for r in node_registry._seed_all() if r.address == address)
+        ctx = CheckContext(
+            fabric=FabricRecord(
+                record.ethernet_interface,
+                tuple(record.infiniband_interfaces),
+                tuple(a.partition("/")[0] for a in record.fabric_addresses),
+                (),
+            )
+        )
+        found = evaluate_registry(Reads(values={}, rows=rows), ctx)
+        assert found is not None and found.status == "ok", (address, found)

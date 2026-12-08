@@ -12,8 +12,8 @@ and this module words them. Two rules run through it:
 
 Xid errors come from two sources, merged and counted once: the node events the
 control plane already stores (``gpu.xid``, #254) and the kernel log the agent
-reads itself. The same Xid reaches both, so an error is identified by its code
-and the minute it happened in.
+reads itself. The same Xid reaches both, so two sightings of one code within a
+minute of each other are one error.
 
 Critical Xids are the ones NVIDIA's Xid catalogue answers with a GPU reset
 or support (read 2026-12-08, https://docs.nvidia.com/deploy/xid-errors/
@@ -47,6 +47,11 @@ CRITICAL_XIDS = frozenset({48, 62, 64, 79, 95, 119, 120, 140})
 
 #: Xids that are a warning with a specific hint, not the generic one.
 CONTAINED_ECC_XID = 94
+
+#: Two sightings of one Xid code this close are one error: the journal's stamp
+#: and the stored event's differ by seconds, and either can fall either side of
+#: a minute boundary.
+XID_MATCH_SECONDS = 60
 
 #: How far back the doctor looks, in seconds. The agent's journal read and the
 #: stored-event filter both use this window.
@@ -109,8 +114,16 @@ def evaluate_toolkit(reads: Reads, ctx: CheckContext) -> Finding:
         return Finding(
             "gpu-toolkit",
             "unknown",
-            "nvidia-ctk is not installed, so the toolkit and its CDI spec "
-            "cannot be read; the container runtime may carry its own GPU hook",
+            "nvidia-ctk was not found on the agent's PATH or in the usual "
+            "install places, so the toolkit and its CDI spec cannot be read; "
+            "the container runtime may carry its own GPU hook",
+        )
+    if reads.flag("ctk_timed_out"):
+        return Finding(
+            "gpu-toolkit",
+            "unknown",
+            "nvidia-ctk is there but did not answer in time, so the toolkit "
+            "version could not be read",
         )
     stale = [(p, v) for p, v in specs if v and driver and v != driver]
     if stale:
@@ -176,25 +189,38 @@ def evaluate_persistence(reads: Reads, ctx: CheckContext) -> Finding:
 
 def merged_xids(reads: Reads, ctx: CheckContext) -> dict[int, list[float]]:
     """Every Xid of the current boot by code. The two sources see the same
-    errors, so an error is identified by its code and the minute, and counted as
-    the larger of what each source holds for that minute (one source may have
-    missed some, neither can have invented any). Stored events from before the
-    node booted are dropped: the GPU they describe has been reset since."""
+    errors, so a stored event and a log line of one code within
+    ``XID_MATCH_SECONDS`` of each other are one error (neither source can have
+    invented one, and either may have missed some). Stored events from before
+    the node booted are dropped: the GPU they describe has been reset since."""
     boot = reads.get("boot_epoch") or 0
-    stored: dict[tuple[int, int], list[float]] = defaultdict(list)
-    logged: dict[tuple[int, int], list[float]] = defaultdict(list)
+    stored: dict[int, list[float]] = defaultdict(list)
+    logged: dict[int, list[float]] = defaultdict(list)
     for code, epoch in ctx.stored_xids or ():
         if epoch >= boot:
-            stored[(code, _minute(epoch))].append(epoch)
+            stored[code].append(epoch)
     for item in reads.listing("xid_events"):
         code, _, stamp = item.partition("|")
         epoch = _epoch_of(stamp)
         if code.isdigit() and epoch is not None and epoch >= boot:
-            logged[(int(code), _minute(epoch))].append(epoch)
-    by_code: dict[int, list[float]] = defaultdict(list)
-    for key in {*stored, *logged}:
-        biggest = max(stored.get(key, []), logged.get(key, []), key=len)
-        by_code[key[0]].extend(biggest)
+            logged[int(code)].append(epoch)
+    by_code: dict[int, list[float]] = {}
+    for code in {*stored, *logged}:
+        spare = sorted(logged.get(code, []))
+        times: list[float] = []
+        for seen in sorted(stored.get(code, [])):
+            near = min(
+                (t for t in spare if abs(t - seen) <= XID_MATCH_SECONDS),
+                key=lambda t: abs(t - seen),
+                default=None,
+            )
+            if near is None:
+                times.append(seen)
+            else:
+                spare.remove(near)
+                times.append(near)
+        times.extend(spare)
+        by_code[code] = times
     return by_code
 
 
@@ -203,9 +229,17 @@ def evaluate_xid(reads: Reads, ctx: CheckContext) -> Finding:
     log_read = reads.flag("xid_read")
     if not found:
         if log_read:
-            stored = "" if ctx.stored_xids is None else " or in the stored events"
+            if ctx.stored_xids is None:
+                return Finding(
+                    "gpu-xid",
+                    "ok",
+                    "no Xid error in the kernel log in 24 h; the stored events "
+                    "could not be read, so only the log was checked",
+                )
             return Finding(
-                "gpu-xid", "ok", f"no Xid error in the kernel log{stored} in 24 h"
+                "gpu-xid",
+                "ok",
+                "no Xid error in the kernel log or in the stored events in 24 h",
             )
         why = reads.text("xid_problem").strip()
         return Finding(

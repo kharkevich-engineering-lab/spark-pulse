@@ -191,10 +191,12 @@ def forget(node_id: str) -> None:
 
 
 def _signature(findings: list[dict[str, Any]], stale: bool) -> tuple:
-    """What a viewer would see change: not the time, not the raw readings."""
+    """What a viewer would see change: which check says what, not the time, the
+    raw readings or the numbers in a sentence (a delta check's detail changes on
+    every sweep, and a frame per sweep says nothing a poll would not)."""
     return (
         stale,
-        tuple(sorted((f["check"], f["status"], f["detail"]) for f in findings)),
+        tuple(sorted((f["check"], f["status"]) for f in findings)),
     )
 
 
@@ -204,8 +206,9 @@ STARTING_FRESH_SECONDS = 1800.0
 
 
 def _recent(record: dict[str, Any], now: float) -> bool:
-    """Whether a starting run has a start or creation time inside the window;
-    one with no readable time is taken as recent (the cautious answer)."""
+    """Whether a starting run has a start or creation time inside the window.
+    A record whose times cannot be read is not recent: taking it as recent would
+    hold its nodes back for as long as the record lasts."""
     from datetime import datetime
 
     for key in ("started_at", "created_at"):
@@ -217,7 +220,7 @@ def _recent(record: dict[str, Any], now: float) -> bool:
         except ValueError:
             continue
         return now - moment <= STARTING_FRESH_SECONDS
-    return True
+    return False
 
 
 def _starting_keys(now: float | None = None) -> set[str]:
@@ -242,7 +245,12 @@ def _node_key_of(record: Any) -> str:
 
     if getattr(record, "is_control_plane", False):
         return ""
-    return placement._node_key(getattr(record, "address", ""))
+    address = str(getattr(record, "address", "") or "").strip()
+    if not address:
+        # A peer with no address is not the control node, whatever an empty
+        # key would say: it can match no run, so it is keyed by its own id.
+        return f"node:{getattr(record, 'id', '')}"
+    return placement._node_key(address)
 
 
 class _Before:
@@ -359,6 +367,10 @@ def _ask(record: Any, resolve: Callable[[Any], Any]) -> tuple[Any, Any, Any, dic
         if not (fabric_error and c.category == "fabric")
     ]
     request = doctor.light_request(checks)
+    if not request.checks:
+        # Nothing to ask for (every light check is off for this node): an empty
+        # answer to an empty question is not a node that failed to answer.
+        return checks, request, base, {}
     service = resolve(tools.node_stats._node_for(record))
     request.sent_at = time.time()
     try:

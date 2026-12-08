@@ -60,7 +60,7 @@ router = APIRouter(prefix="/api/nodes", tags=["nodes"])
 
 
 def _node_payload(
-    node: Any, health_rows: dict[str, Any] | None = None, with_health: bool = True
+    node: Any, health_rows: dict[str, Any] | None = None, with_health: bool = False
 ) -> dict[str, Any]:
     """The record, with what the agent transport knows laid over it.
 

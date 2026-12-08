@@ -105,6 +105,9 @@ class NodeSignals:
 
     kernel_release: str = "6.17.0-1021-nvidia"
     uptime_seconds: int = 3 * 86400 + 4 * 3600
+    #: ``/proc/cmdline`` cannot be read (the agent reports ``cmdline_read:
+    #: false`` and no words).
+    cmdline_unreadable: bool = False
     mem_total_kb: int = 126_900_000
     mem_available_kb: int = 122_000_000
     cma_total_kb: int = 1_048_576
@@ -649,6 +652,10 @@ class FaultInjectors:
         path.parent.mkdir(parents=True, exist_ok=True)
         current = path.read_text().strip() if path.exists() else DEFAULT_CMDLINE
         path.write_text(f"{current} {extra}\n")
+        return self
+
+    def with_unreadable_cmdline(self):
+        self.signals.cmdline_unreadable = True
         return self
 
     def with_kho_cma_signature(self, free_gib: int = 9):
