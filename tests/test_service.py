@@ -107,3 +107,123 @@ def test_a_control_only_unit_sets_the_env_and_needs_no_docker(monkeypatch, tmp_p
         assert "docker.service" in plain
         assert "Environment=SPARK_PULSE_CONTROL_AGENT=off\n" in only
         assert "docker.service" not in only
+
+
+def _install_into(monkeypatch, tmp_path, **kwargs):
+    monkeypatch.setattr(service.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(service.sys, "executable", "/tmp/venv/bin/python")
+    monkeypatch.setattr(service, "_run_cmd", lambda *a, **k: SimpleNamespace(stdout=""))
+    monkeypatch.setattr(service, "_agent_privilege_notes", lambda *a: [])
+    service.install_systemd(scope="user", user="alice", start=False, **kwargs)
+    unit = (tmp_path / ".config/systemd/user" / service.SERVICE_NAME).read_text()
+    env = (tmp_path / ".config/spark-pulse/spark-pulse.env").read_text()
+    return unit, env
+
+
+def test_the_both_role_is_the_unit_and_env_it_always_was(monkeypatch, tmp_path):
+    unit, env = _install_into(monkeypatch, tmp_path)
+    assert env == "WEBUI_PORT=8100\n"
+    assert "Requires=docker.service" in unit or "docker.service" in unit
+    assert service.read_role("user") == "both"
+
+
+def test_the_control_role_has_no_docker_requirement_and_records_the_role(
+    monkeypatch, tmp_path
+):
+    unit, env = _install_into(
+        monkeypatch,
+        tmp_path,
+        control_only=True,
+        env_extra={
+            "SPARK_PULSE_ROLE": "control",
+            "SPARK_PULSE_DATABASE_URL": "postgresql+psycopg://u:p@db/sp",
+            "SPARK_PULSE_ADVERTISE_URL": "https://a.example",
+        },
+    )
+    assert "docker.service" not in unit
+    assert "Environment=SPARK_PULSE_CONTROL_AGENT=off" in unit
+    assert "SPARK_PULSE_ROLE=control\n" in env
+    assert "SPARK_PULSE_DATABASE_URL=postgresql+psycopg://u:p@db/sp\n" in env
+    mode = (tmp_path / ".config/spark-pulse/spark-pulse.env").stat().st_mode
+    assert mode & 0o77 == 0
+    assert service.read_role("user") == "control"
+
+
+def test_an_env_value_with_a_newline_is_refused():
+    import pytest
+
+    with pytest.raises(ValueError):
+        service.render_env_line("SPARK_PULSE_DATABASE_URL", "x\nEvil=1")
+
+
+def test_the_role_is_agent_when_only_the_agents_unit_exists(monkeypatch, tmp_path):
+    monkeypatch.setattr(service.Path, "home", lambda: tmp_path)
+    assert service.read_role("user") == "both"
+    unit = tmp_path / ".config/systemd/user" / service.AGENT_UNIT_NAME
+    unit.parent.mkdir(parents=True)
+    unit.write_text("")
+    assert service.read_role("user") == "agent"
+
+
+def test_the_both_unit_pins_its_docker_dependency_lines(monkeypatch, tmp_path):
+    unit, _ = _install_into(monkeypatch, tmp_path)
+    assert "After=network.target docker.service\n" in unit
+    system = service._render_service_content(
+        scope="system",
+        user="a",
+        work_dir=tmp_path,
+        env_file=tmp_path / "e",
+        host="127.0.0.1",
+        port=8100,
+        data_dir=tmp_path,
+    )
+    assert "After=network.target docker.service\nRequires=docker.service\n" in system
+
+
+def test_env_values_are_quoted_for_systemd_and_read_back():
+    for value in ('p"a ss', "back\\slash", "trail ", "it's", "a#b", "plain"):
+        line = service.render_env_line("K", value)
+        assert service.parse_env_value(line.split("=", 1)[1]) == value
+    assert service.render_env_line("K", "plain") == "K=plain\n"
+    assert service.render_env_line("K", 'a"b') == 'K="a\\"b"\n'
+
+
+def test_the_env_file_is_private_from_the_start_and_never_widened(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(service.Path, "home", lambda: tmp_path)
+    path = tmp_path / "e.env"
+    service._write_env_file(path, "A=1\n", private=True, system=True)
+    assert path.stat().st_mode & 0o777 == 0o600
+    service._write_env_file(path, "A=2\n", private=True, system=True)
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_read_role_checks_both_scopes_before_the_agent_unit(monkeypatch, tmp_path):
+    monkeypatch.setattr(service.Path, "home", lambda: tmp_path)
+    system_env = tmp_path / "system.env"
+    system_env.write_text("SPARK_PULSE_ROLE=control\n")
+    monkeypatch.setattr(
+        service,
+        "_get_env_file",
+        lambda scope="system": system_env if scope == "system" else tmp_path / "no",
+    )
+    unit = tmp_path / ".config/systemd/user" / service.AGENT_UNIT_NAME
+    unit.parent.mkdir(parents=True)
+    unit.write_text("")
+    assert service.read_role("user") == "control"
+
+
+def test_a_database_url_makes_a_reinstalled_env_file_0600_and_none_leaves_0644(
+    monkeypatch, tmp_path
+):
+    path = tmp_path / "e.env"
+    path.write_text("old\n")
+    path.chmod(0o644)
+    service._write_env_file(path, "A=1\n", private=True, system=True)
+    assert path.stat().st_mode & 0o777 == 0o600
+    path.chmod(0o644)
+    service._write_env_file(path, "A=1\n", private=False, system=True)
+    assert path.stat().st_mode & 0o777 == 0o644
+    service._write_env_file(path, "A=1\n", private=False, system=False)
+    assert path.stat().st_mode & 0o777 == 0o600

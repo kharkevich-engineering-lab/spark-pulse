@@ -42,7 +42,7 @@ adding a branch to :func:`answer`):
 Injectors (each changes the answers it names and nothing else, and returns the
 node so they chain): ``with_kernel``, ``with_cmdline``, ``with_cma_signature``,
 ``with_xid``, ``with_journal_line``, ``with_journal_unreadable``,
-``with_driver``, ``with_persistence``, ``with_toolkit``, ``with_cdi``,
+``with_driver``, ``with_persistence``, ``with_persistence_daemon_off``, ``with_toolkit``, ``with_cdi``,
 ``with_clock_unsynced``, ``with_ntp_off``, ``with_model_disk_free``,
 ``with_engine_root_free``, ``with_inodes_free``, ``with_port_down``, ``with_link_rate``,
 ``with_fabric_mtu``, ``with_mtu_mismatch``, ``with_link_errors``, ``with_rdma_counter``,
@@ -118,6 +118,9 @@ class NodeSignals:
     cdi_spec_present: bool = True
     #: ``True`` and ``False`` are Enabled and Disabled; ``None`` is ``N/A``.
     persistence: bool | None = True
+    #: Whether starting ``nvidia-persistenced`` turns persistence mode on (a
+    #: daemon started with ``--no-persistence-mode`` does not).
+    daemon_sets_persistence: bool = True
     ctk_version: str = "1.18.0"
     cdi_specs: list[str] = field(default_factory=lambda: ["nvidia.com/gpu=all"])
     ntp_synchronized: bool = True
@@ -299,7 +302,7 @@ def answer(
         signals.ntp_synchronized = signals.ntp_enabled
         return _OK, "", ""
     if verb == "nvidia-smi":
-        return _nvidia_smi(signals, args)
+        return _nvidia_smi(signals, args, privileged)
     if verb == "nvidia-ctk":
         if args == ["--version"] and not signals.ctk_version:
             return 127, "", "nvidia-ctk: command not found\n"
@@ -430,7 +433,16 @@ def _persistence_word(signals: NodeSignals) -> str:
     return "Enabled" if signals.persistence else "Disabled"
 
 
-def _nvidia_smi(signals: NodeSignals, args: list[str]) -> Answer | None:
+def _nvidia_smi(
+    signals: NodeSignals, args: list[str], privileged: bool = False
+) -> Answer | None:
+    if args == ["-pm", "1"]:
+        if not privileged:
+            return 1, "", "Unable to set persistence mode: Insufficient Permissions\n"
+        if signals.persistence is None:
+            return 1, "", "Setting persistence mode is not supported for GPU.\n"
+        signals.persistence = True
+        return _OK, "Enabled persistence mode for GPU 00000000:0F:00.0.\n", ""
     if args == ["-q", "-d", "PERSISTENCE_MODE"]:
         return (
             _OK,
@@ -672,6 +684,11 @@ class FaultInjectors:
     def with_cdi_driver(self, version: str):
         """The CDI spec was generated for another driver than the loaded one."""
         self.signals.cdi_driver_version = version
+        return self
+
+    def with_persistence_daemon_off(self):
+        """The persistence daemon, once started, leaves the mode disabled."""
+        self.signals.daemon_sets_persistence = False
         return self
 
     def with_persistence_not_reported(self):

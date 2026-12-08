@@ -634,6 +634,54 @@ def _set_time_sync(request: Any, node: Any) -> Any:
     return helper_pb2.TimeSyncSet(enabled=request.enabled)
 
 
+@simulated_action("SetGpuPersistence")
+def _set_gpu_persistence(request: Any, node: Any) -> Any:
+    """What the real helper does (#406): the persistence daemon's unit where
+    the node has one, else ``nvidia-smi -pm 1``, which a GPU that does not
+    report persistence mode refuses."""
+    if node is None:
+        return helper_pb2.GpuPersistenceSet(
+            method="nvidia-persistenced", observed="enabled"
+        )
+    signals = node.signals
+
+    def observed() -> str:
+        if signals.persistence is None:
+            return "not_reported"
+        return "enabled" if signals.persistence else "disabled"
+
+    def flag() -> Any | None:
+        if signals.persistence is None:
+            return _failure(
+                helper_pb2.FAILED,
+                "/usr/bin/nvidia-smi -pm 1 failed: Setting persistence mode is "
+                "not supported for GPU.",
+            )
+        signals.persistence = True
+        return None
+
+    unit = node.system_units.get("nvidia-persistenced.service")
+    if unit is not None:
+        unit.enabled = unit.active = True
+        if signals.persistence is not None and signals.daemon_sets_persistence:
+            signals.persistence = True
+        # Enabling the unit is not the mode being on: read it back, and set it
+        # with the flag as well when the daemon left it off.
+        flag_run = False
+        if observed() == "disabled":
+            flag_run = True
+            flag()
+        return helper_pb2.GpuPersistenceSet(
+            method="nvidia-persistenced", observed=observed(), flag_run=flag_run
+        )
+    refusal = flag()
+    if refusal is not None:
+        return refusal
+    return helper_pb2.GpuPersistenceSet(
+        method="nvidia-smi", observed=observed(), flag_run=True
+    )
+
+
 @simulated_action("ConfigureFabricPort")
 def _configure_fabric_port(request: Any, node: Any) -> Any:
     """What the real helper does (#306): check every field against what it can

@@ -97,7 +97,11 @@ fn budget(steps: usize) -> Duration {
 }
 
 /// Run `program` with `args` and an empty environment, for at most `limit`.
-fn run_bounded(program: &Path, args: &[&str], limit: Duration) -> Result<String, String> {
+pub(crate) fn run_bounded(
+    program: &Path,
+    args: &[&str],
+    limit: Duration,
+) -> Result<String, String> {
     use std::io::Read;
     let mut child = Command::new(program)
         .args(args)
@@ -144,7 +148,7 @@ fn run_bounded(program: &Path, args: &[&str], limit: Duration) -> Result<String,
 }
 
 /// Whether systemd has no such unit (`LoadState=not-found`).
-fn unit_missing(env: &Env, unit: &str, limit: Duration) -> Result<bool, String> {
+pub(crate) fn unit_missing(env: &Env, unit: &str, limit: Duration) -> Result<bool, String> {
     let state = run_bounded(
         &env.systemctl,
         &["show", "--property=LoadState", "--value", unit],

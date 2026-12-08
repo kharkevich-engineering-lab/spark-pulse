@@ -281,6 +281,106 @@ def _render_service_content(
     )
 
 
+ROLE_ENV = "SPARK_PULSE_ROLE"
+ROLES = ("both", "control", "agent")
+#: What an agent-only install leaves: the agent's own user unit (the agent's
+#: ``render::UNIT_NAME``), which ``status`` looks for when no env file says.
+AGENT_UNIT_NAME = "spark-pulse-agent.service"
+
+
+#: The env keys a control-plane role owns; a reinstall without ``--role`` keeps them.
+ROLE_ENV_KEYS = (
+    ROLE_ENV,
+    "SPARK_PULSE_DATABASE_URL",
+    "SPARK_PULSE_CLUSTER_KEY_FILE",
+    "SPARK_PULSE_ADVERTISE_URL",
+    "SPARK_PULSE_REPLICA",
+)
+#: What systemd's ``EnvironmentFile=`` would split, expand or strip.
+_NEEDS_QUOTES = set(" \t\"'\\#;$")
+
+
+def render_env_line(key: str, value: str) -> str:
+    """``KEY=value`` for ``EnvironmentFile=``.
+
+    A value with whitespace, a quote, a backslash or a comment character is
+    written in double quotes with ``\\`` and ``\"`` escaped, which is how
+    systemd reads it back; a newline is refused (it would start another line).
+    """
+    if "\n" in value or "\r" in value or "\0" in value:
+        raise ValueError(f"{key} may not contain a newline")
+    if value and not (_NEEDS_QUOTES & set(value)):
+        return f"{key}={value}\n"
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'{key}="{escaped}"\n'
+
+
+def parse_env_value(raw: str) -> str:
+    """The inverse of :func:`render_env_line`'s value."""
+    raw = raw.strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] == '"':
+        out, i, body = [], 0, raw[1:-1]
+        while i < len(body):
+            if body[i] == "\\" and i + 1 < len(body):
+                i += 1
+            out.append(body[i])
+            i += 1
+        return "".join(out)
+    return raw
+
+
+def read_env_values(scope: ServiceScope = "system") -> dict[str, str]:
+    """The role's own keys from this scope's env file; ``{}`` when it has none."""
+    try:
+        text = _get_env_file(scope).read_text()
+    except OSError:
+        return {}
+    found: dict[str, str] = {}
+    for line in text.splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() in ROLE_ENV_KEYS:
+            found[key.strip()] = parse_env_value(value)
+    return found
+
+
+def _write_env_file(path: Path, content: str, *, private: bool, system: bool) -> None:
+    """Write the env file and set its mode explicitly, whatever it was before.
+
+    0600 when it holds a secret (a database URL) and for a user-scope file;
+    0644 for a system file without one. Created 0600, so it is never readable
+    before the mode is set.
+    """
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        os.fchmod(handle.fileno(), 0o600 if private or not system else 0o644)
+        handle.write(content)
+
+
+def read_role(scope: ServiceScope = "system") -> str:
+    """The role this machine was installed as, read from the env file.
+
+    ``both`` writes no role line (its env file is the one it always was), so an
+    env file without one is ``both``. Both scopes' env files are read (the
+    given one first); with neither, an agent unit in the user's systemd
+    directory is ``agent``; otherwise ``both``.
+    """
+    found = False
+    for candidate in dict.fromkeys((scope, "system", "user")):
+        try:
+            text = _get_env_file(candidate).read_text()
+        except OSError:
+            continue
+        found = True
+        for line in text.splitlines():
+            key, _, value = line.partition("=")
+            if key.strip() == ROLE_ENV and parse_env_value(value) in ROLES:
+                return parse_env_value(value)
+    if found:
+        return "both"
+    agent_unit = Path.home() / ".config" / "systemd" / "user" / AGENT_UNIT_NAME
+    return "agent" if agent_unit.exists() else "both"
+
+
 def install_systemd(
     host: str = "127.0.0.1",
     port: int = 8100,
@@ -288,8 +388,13 @@ def install_systemd(
     start: bool = True,
     scope: ServiceScope = "system",
     control_only: bool = False,
+    env_extra: dict[str, str] | None = None,
 ) -> list[str]:
     """Install the systemd service unit file and environment file.
+
+    ``env_extra`` is written to the env file after the port (a control-plane
+    role's database, cluster key and advertise address); a database URL can
+    carry a password, so it makes the file 0600.
 
     A system-scope install also writes the control node's agent the same three
     sudoers drop-ins (fabric, memory, node clean-ups) a peer's install writes
@@ -321,9 +426,14 @@ def install_systemd(
         # The EnvironmentFile is read after Environment=, so it is the file that
         # has to say it for a hand-edited unit or a later reinstall to agree.
         env_content += "SPARK_PULSE_CONTROL_AGENT=off\n"
-    env_file.write_text(env_content)
-    if scope == "system":
-        env_file.chmod(0o644)
+    for key, value in (env_extra or {}).items():
+        env_content += render_env_line(key, value)
+    _write_env_file(
+        env_file,
+        env_content,
+        private="SPARK_PULSE_DATABASE_URL" in (env_extra or {}),
+        system=scope == "system",
+    )
 
     # Create service unit
     service_content = _render_service_content(
@@ -425,3 +535,14 @@ def get_status(scope: ServiceScope = "system") -> str:
 def _run_cmd(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess:
     """Run a command and return the result."""
     return subprocess.run(cmd, capture_output=True, text=True, check=check)
+
+
+def get_agent_status() -> str:
+    """The agent-only install's user unit: ``active``, ``inactive``, ``failed``…"""
+    try:
+        out = _run_cmd(
+            _systemctl_cmd(["is-active", AGENT_UNIT_NAME], scope="user"), check=False
+        ).stdout.strip()
+    except FileNotFoundError:
+        return "not-installed"
+    return out or "not installed"

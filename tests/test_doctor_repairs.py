@@ -42,6 +42,7 @@ EXPECTED_UNIT = {
     "MoveAsideBuildkitDb": "ACTIONS",
     "RestartDocker": "ACTIONS",
     "SetTimeSync": "ACTIONS",
+    "SetGpuPersistence": "ACTIONS",
 }
 
 ADDRESS = "10.0.0.7"

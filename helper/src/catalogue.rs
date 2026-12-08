@@ -6,6 +6,7 @@
 //! path but `ChownEngineCaches`** (#265), which confines each one (see
 //! `repairs::confine`): an action that must touch a file names it in a constant.
 
+use crate::gpu::SetGpuPersistence;
 use crate::proto::{self, helper_reply::Outcome, helper_request, Failure, FailureKind, Unit};
 use crate::repairs::{AddAgentUserToGroup, ChownEngineCaches, EnableLinger};
 use crate::services::{MoveAsideBuildkitDb, RestartDocker, RestartUserManager};
@@ -98,6 +99,12 @@ pub struct Env {
     pub sysctl_dir: PathBuf,
     /// The `timedatectl` `SetTimeSync` runs, by fixed argv.
     pub timedatectl: PathBuf,
+    /// The `nvidia-smi` the GPU persistence action runs when the node has no
+    /// `nvidia-persistenced` unit (#406).
+    pub nvidia_smi: PathBuf,
+    /// How long `SetGpuPersistence` waits for the persistence daemon to set
+    /// the mode after starting it.
+    pub persistence_settle: Duration,
     /// Where the kernel lists RDMA devices (`/sys/class/infiniband`).
     pub infiniband_dir: PathBuf,
     /// The `nmcli` the fabric action runs. A bare name is looked up on `PATH`.
@@ -133,6 +140,8 @@ impl Default for Env {
             sysctl: PathBuf::from("/usr/sbin/sysctl"),
             sysctl_dir: PathBuf::from("/etc/sysctl.d"),
             timedatectl: PathBuf::from("/usr/bin/timedatectl"),
+            nvidia_smi: PathBuf::from("/usr/bin/nvidia-smi"),
+            persistence_settle: Duration::from_secs(8),
             infiniband_dir: PathBuf::from("/sys/class/infiniband"),
             nmcli: PathBuf::from("nmcli"),
             update: crate::update::UpdateEnv::default(),
@@ -310,6 +319,7 @@ registry![
     MoveAsideBuildkitDb,
     SetTuning,
     SetConsequentialTuning,
+    SetGpuPersistence,
     SetTimeSync
 ];
 
@@ -1005,6 +1015,7 @@ pub fn action_name(action: &helper_request::Action) -> &'static str {
         helper_request::Action::SetTuning(_) => "SetTuning",
         helper_request::Action::SetConsequentialTuning(_) => "SetConsequentialTuning",
         helper_request::Action::SetTimeSync(_) => "SetTimeSync",
+        helper_request::Action::SetGpuPersistence(_) => "SetGpuPersistence",
         helper_request::Action::ConfigureFabricPort(_) => "ConfigureFabricPort",
         helper_request::Action::UpdateHelper(_) => "UpdateHelper",
     }
