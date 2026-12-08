@@ -125,70 +125,64 @@ impl Default for UpdateEnv {
     }
 }
 
-/// What a unit's published digest says.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Published {
-    /// The unit runs this build.
-    Running([u8; 32]),
-    /// Nothing published, or the publisher is gone: the unit is idle (a
-    /// socket-activated unit with no connection) and starts from the installed
-    /// binary, so it has nothing to restart.
-    NotRunning,
-    /// A file that is there and cannot be read or understood.
-    Unreadable,
-}
-
-/// Read `file` in `dir`: `<digest-hex>` with an optional `<pid>` after it (an
-/// older serve wrote the digest alone, and is trusted).
-pub fn read_published(dir: &Path, file: &str) -> Published {
-    let text = match std::fs::read_to_string(dir.join(file)) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Published::NotRunning,
-        Err(_) => return Published::Unreadable,
+/// Whether systemd says `service` is running: `Some(false)` is idle (a
+/// socket-activated unit with no connection, which starts from the installed
+/// binary), `None` is "could not tell". Direct exec, no shell.
+fn service_is_active(service: &str) -> Option<bool> {
+    let systemctl = if Path::new("/usr/bin/systemctl").exists() {
+        "/usr/bin/systemctl"
+    } else {
+        "systemctl"
     };
-    let mut words = text.split_whitespace();
-    let digest = words
-        .next()
-        .and_then(|hex| trust::from_hex(hex).ok())
-        .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok());
-    let Some(digest) = digest else {
-        return Published::Unreadable;
-    };
-    if let Some(pid) = words.next() {
-        // Only where /proc can say; elsewhere the file stands.
-        if Path::new("/proc/self").exists() && !Path::new("/proc").join(pid).exists() {
-            return Published::NotRunning;
-        }
+    let out = std::process::Command::new(systemctl)
+        .args(["is-active", &format!("{service}.service")])
+        .output()
+        .ok()?;
+    match String::from_utf8_lossy(&out.stdout).trim() {
+        "active" => Some(true),
+        "inactive" | "failed" | "deactivating" => Some(false),
+        _ => None,
     }
-    Published::Running(digest)
 }
 
-/// What every unit in [`crate::units::UNITS`] that is running runs: this
-/// process's own executable for the unit running the update, and for the
-/// others the digest they published about themselves (this unit cannot read
-/// another process's `/proc/<pid>/exe`, and their sockets answer only the
-/// agent). An idle unit is left out; a unit that cannot be read is `None`.
-fn real_running_digests() -> Vec<Option<[u8; 32]>> {
+/// The digest a unit published, if the file says one.
+fn read_digest(dir: &Path, file: &str) -> Option<[u8; 32]> {
+    let text = std::fs::read_to_string(dir.join(file)).ok()?;
+    let hex = text.split_whitespace().next()?;
+    <[u8; 32]>::try_from(trust::from_hex(hex).ok()?.as_slice()).ok()
+}
+
+/// What each unit in [`crate::units::UNITS`] runs, by systemd's word for
+/// whether it is running at all. An idle unit is left out: it starts from the
+/// installed binary. A running unit is its digest: this process's own
+/// executable for the unit running the update, the digest file for the rest
+/// (this unit cannot read another process's `/proc/<pid>/exe`). A running unit
+/// with no readable digest (an older build never published one) or one that
+/// cannot be confirmed is `None`: restart it.
+pub fn running_digests_with(
+    is_active: &dyn Fn(&str) -> Option<bool>,
+    runtime_dir: &dyn Fn(crate::proto::Unit) -> PathBuf,
+    own: Option<[u8; 32]>,
+) -> Vec<Option<[u8; 32]>> {
     crate::units::UNITS
         .iter()
         .filter_map(|def| {
-            if !def.publishes_digest {
-                return Some(
-                    std::fs::read("/proc/self/exe")
-                        .ok()
-                        .map(|bytes| trust::sha256(&bytes)),
-                );
+            if def.unit == crate::units::UPDATER {
+                return Some(own);
             }
-            match read_published(
-                &crate::server::default_runtime_dir(def.unit),
-                def.digest_file,
-            ) {
-                Published::Running(digest) => Some(Some(digest)),
-                Published::NotRunning => None,
-                Published::Unreadable => Some(None),
+            if is_active(def.service) == Some(false) {
+                return None;
             }
+            Some(read_digest(&runtime_dir(def.unit), def.digest_file))
         })
         .collect()
+}
+
+fn real_running_digests() -> Vec<Option<[u8; 32]>> {
+    let own = std::fs::read("/proc/self/exe")
+        .ok()
+        .map(|bytes| trust::sha256(&bytes));
+    running_digests_with(&service_is_active, &crate::server::default_runtime_dir, own)
 }
 
 /// Run the verified bytes with `--version` and return what they print.
@@ -894,7 +888,7 @@ pub fn schedule_restart() {
         // Logged, not fatal: the control plane reads every unit's digest to
         // see whether each followed.
         let own = crate::units::def(crate::units::UPDATER).service;
-        let mut own_queued = false;
+        let mut own_failed = false;
         for service in crate::units::restart_order(crate::units::UPDATER) {
             let unit = format!("{service}.service");
             match std::process::Command::new(systemctl)
@@ -902,20 +896,21 @@ pub fn schedule_restart() {
                 .status()
             {
                 Ok(status) if status.success() => {
-                    own_queued |= service == own;
                     eprintln!("spark-pulse-helper: restart of {unit} queued");
                 }
                 Ok(status) => {
+                    own_failed |= service == own;
                     eprintln!("spark-pulse-helper: `systemctl restart {unit}` failed: {status}")
                 }
                 Err(e) => eprintln!("spark-pulse-helper: cannot run systemctl: {e}"),
             }
         }
         std::thread::sleep(Duration::from_millis(300));
-        // A failed restart of this unit's own service is not a clean exit:
-        // the non-zero status is what makes it observable, and
-        // `Restart=on-failure` brings the unit back on the installed binary.
-        std::process::exit(if own_queued { 0 } else { 1 });
+        // A restart of this unit's own service that systemctl ran and refused
+        // is not a clean exit: the non-zero status is what makes it
+        // observable, and `Restart=on-failure` brings the unit back on the
+        // installed binary. No systemctl at all exits cleanly, as before.
+        std::process::exit(if own_failed { 1 } else { 0 });
     });
 }
 

@@ -830,44 +830,31 @@ fn a_bare_phase_is_phase_zero_in_both_spellings_and_semver_tags_order_as_semver(
 }
 
 #[test]
-fn an_idle_unit_has_nothing_to_restart_and_a_garbled_digest_does() {
-    use update::{read_published, Published};
+fn liveness_comes_from_systemd_and_a_running_unit_without_a_digest_is_restarted() {
+    use spark_pulse_helper::proto::Unit;
+    use spark_pulse_helper::units::{def, UNITS};
     let dir = tempfile::tempdir().unwrap();
-    let hex = "ab".repeat(32);
-    // Nothing published: an idle socket-activated unit.
-    assert_eq!(
-        read_published(dir.path(), "caches.digest"),
-        Published::NotRunning
-    );
-    // An older serve wrote the digest alone.
-    std::fs::write(dir.path().join("serve.digest"), format!("{hex}\n")).unwrap();
-    assert_eq!(
-        read_published(dir.path(), "serve.digest"),
-        Published::Running([0xab; 32])
-    );
-    // With this process's pid: running.
-    let own = format!("{hex} {}\n", std::process::id());
-    std::fs::write(dir.path().join("caches.digest"), own).unwrap();
-    assert_eq!(
-        read_published(dir.path(), "caches.digest"),
-        Published::Running([0xab; 32])
-    );
-    // A file a stopped unit left behind (its pid is gone): idle.
-    #[cfg(target_os = "linux")]
-    {
-        std::fs::write(
-            dir.path().join("caches.digest"),
-            format!("{hex} 4294967294\n"),
-        )
-        .unwrap();
-        assert_eq!(
-            read_published(dir.path(), "caches.digest"),
-            Published::NotRunning
-        );
+    let own = Some([1u8; 32]);
+    let run = |active: fn(&str) -> Option<bool>| {
+        update::running_digests_with(&active, &|_| dir.path().to_path_buf(), own)
+    };
+    let caches = def(Unit::Caches);
+    // The upgrade: the old caches unit is active and never published a file.
+    let found = run(|_| Some(true));
+    assert_eq!(found.len(), UNITS.len());
+    assert!(found.contains(&None), "{found:?}");
+    // Idle (socket-activated, nothing connected): nothing to restart, file or not.
+    std::fs::write(dir.path().join(caches.digest_file), "not a digest\n").unwrap();
+    assert_eq!(run(|_| Some(false)), vec![own]);
+    // Active with a matching digest is current; a stale one is not.
+    let hex = "01".repeat(32);
+    for d in UNITS.iter().filter(|d| d.unit != Unit::Actions) {
+        std::fs::write(dir.path().join(d.digest_file), format!("{hex}\n")).unwrap();
     }
-    std::fs::write(dir.path().join("caches.digest"), "not a digest\n").unwrap();
-    assert_eq!(
-        read_published(dir.path(), "caches.digest"),
-        Published::Unreadable
-    );
+    assert!(run(|_| Some(true)).iter().all(|d| *d == own));
+    std::fs::write(dir.path().join(caches.digest_file), "ab".repeat(32)).unwrap();
+    assert!(run(|_| Some(true)).contains(&Some([0xab; 32])));
+    // Unconfirmable: the digest file decides; with none, restart once.
+    std::fs::remove_file(dir.path().join(caches.digest_file)).unwrap();
+    assert!(run(|_| None).contains(&None));
 }

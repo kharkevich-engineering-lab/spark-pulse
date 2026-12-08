@@ -379,9 +379,10 @@ def _units_verdict(
     return _verdict_of(tools.helper.status(node), packaged, after_update=after_update)
 
 
-#: Unit states that are not a verdict on a socket-activated unit: it is idle
-#: (or was not asked) and starts from the installed binary.
-IDLE_STATES = ("UNKNOWN", "STOPPED")
+#: A socket-activated unit that is installed and not answering is idle: it
+#: starts from the installed binary, so it is neither behind nor unavailable.
+#: ``UNKNOWN`` (not asked) is not idle: it is not known.
+IDLE_STATES = ("STOPPED",)
 
 
 def _verdict_of(
@@ -407,8 +408,6 @@ def _verdict_of(
         unit = report.unit(name)
         label = name.lower()
         if unit.state in IDLE_STATES:
-            # Socket-activated and not answering (or not asked): it starts from
-            # the installed binary, so it is neither behind nor unavailable.
             continue
         if unit.state != "RUNNING":
             return (
@@ -459,31 +458,29 @@ class _HeartbeatUnits:
 
 
 def helper_units_behind_now(node: Any) -> list[str]:
-    """The helper units (registry names) the node's last heartbeat shows off the
-    shipped build; empty when they are all on it or nothing can be said."""
+    """The helper units (registry names, ``actions`` excluded: an update is what
+    fixes that one) the node's last heartbeat shows running off the shipped
+    build; empty when they are all on it or nothing can be said."""
+    from spark_pulse.agent import agent_pb2 as pb
+    from spark_pulse.agent import helper_registry
+
     try:
         plan = _packaged_helper(node)
         facts = _facts(node)
         units = list(getattr(facts, "helper_units", []) or []) if facts else []
         if isinstance(plan, str) or not units:
             return []
-        reported = {_unit_name(u): u for u in units}
         return [
             name
-            for name, unit in reported.items()
-            if unit.state == pb_running()
+            for name, unit in ((_unit_name(u), u) for u in units)
+            if name != helper_registry.ACTIONS
+            and unit.state == pb.UnitStatus.RUNNING
             and unit.binary_sha256
             and unit.binary_sha256 != plan[1]
         ]
-    except Exception as exc:
+    except (AttributeError, KeyError, ValueError) as exc:
         logger.debug("helper units of %s could not be read: %s", node.id, exc)
         return []
-
-
-def pb_running() -> int:
-    from spark_pulse.agent import agent_pb2 as pb
-
-    return int(pb.UnitStatus.RUNNING)
 
 
 def helper_state_now(node: Any) -> str | None:
@@ -535,7 +532,9 @@ def _helper_state_now(node: Any) -> str | None:
 
     try:
         report = _HeartbeatUnits(units)
-        if report.unit("ACTIONS").state == "UNKNOWN":
+        # A unit that could not be asked is unknown, not stale: the recorded
+        # state stands.
+        if any(report.unit(name).state == "UNKNOWN" for name in helper_registry.UNITS):
             return recorded
         # A running unit that reported no digest (an older agent, a cache not
         # filled yet) is unknown, not stale.

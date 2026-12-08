@@ -71,11 +71,15 @@ def test_one_unit_behind_is_pending_before_an_update_and_named_after(behind):
     assert f"{helper_registry.SERVICES[behind]}.service" in after
 
 
-@pytest.mark.parametrize("state", ["STOPPED", "UNKNOWN"])
-def test_an_idle_socket_activated_unit_is_not_behind_and_not_unavailable(state):
+def test_an_idle_socket_activated_unit_is_not_behind_and_not_unavailable():
     # It starts from the installed binary when something connects.
-    report = Report({"CACHES": ""}, {"CACHES": state})
+    report = Report({"CACHES": ""}, {"CACHES": "STOPPED"})
     assert _verdict_of(report, PACKAGED) == "current"
+
+
+def test_a_unit_nobody_could_ask_is_not_current():
+    verdict = _verdict_of(Report({}, {"CACHES": "UNKNOWN"}), PACKAGED)
+    assert verdict is not None and "caches unit is UNKNOWN" in verdict
 
 
 def test_a_unit_that_answers_wrongly_is_not_current():
