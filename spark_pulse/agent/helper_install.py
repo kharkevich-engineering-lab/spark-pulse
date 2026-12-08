@@ -1083,7 +1083,26 @@ def apply_command(user: str, *, force: bool = False, binary: str | None = None) 
         parts.append("--force")
     if binary:
         parts += ["--binary", shlex.quote(binary)]
-    return "sudo " + " ".join(parts)
+    path = root_python_path()
+    env = f"env PYTHONPATH={shlex.quote(path)} " if path else ""
+    return "sudo " + env + " ".join(parts)
+
+
+def root_python_path() -> str:
+    """The directory holding the ``spark_pulse`` package when root's python
+    would not find it there, else ``""``: a ``pip install --user`` (or an
+    editable checkout) lives outside root's default path, while a virtualenv
+    and a system install need nothing (a venv's entry point runs its own
+    interpreter)."""
+    if sys.prefix != getattr(sys, "base_prefix", sys.prefix):
+        return ""
+    import sysconfig
+
+    here = Path(__file__).resolve().parents[2]
+    system = {
+        Path(sysconfig.get_path(key)).resolve() for key in ("purelib", "platlib")
+    } | {Path("/usr/lib/python3/dist-packages")}
+    return "" if here in system else str(here)
 
 
 def apply_locally(

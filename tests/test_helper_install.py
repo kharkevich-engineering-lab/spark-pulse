@@ -858,3 +858,56 @@ def test_only_an_explicit_false_changes_what_a_plan_writes():
     assert (
         kept.digests["helper.toml"] == hashlib.sha256(kept.config.encode()).hexdigest()
     )
+
+
+def test_a_user_site_install_puts_the_package_on_roots_path(monkeypatch, tmp_path):
+    """Root's python cannot see ``~/.local/lib/pythonX.Y/site-packages``: the
+    printed line carries ``PYTHONPATH``, and with it a root interpreter imports
+    the package from where it really is."""
+    import subprocess
+    import sys
+    import sysconfig
+
+    site = tmp_path / ".local" / "lib" / "python3.12" / "site-packages"
+    (site / "spark_pulse").mkdir(parents=True)
+    (site / "spark_pulse" / "__init__.py").write_text("MARK = 1\n")
+    monkeypatch.setattr(
+        helper_install, "__file__", str(site / "spark_pulse" / "agent" / "x.py")
+    )
+    monkeypatch.setattr(sys, "base_prefix", sys.prefix)  # not a virtualenv
+    monkeypatch.setattr(helper_install.shutil, "which", lambda _n: None)
+    monkeypatch.setattr(sysconfig, "get_path", lambda _k: "/usr/lib/python3/site")
+    command = helper_install.apply_command("alex")
+    assert f"sudo env PYTHONPATH={site} " in command
+    # Root's view: only the env var leads to the package.
+    env_part = command.split("sudo ", 1)[1].split(" ")
+    assert env_part[:2] == ["env", f"PYTHONPATH={site}"]
+    out = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "import spark_pulse; print(spark_pulse.MARK)",
+            str(site),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert out.stdout.strip() == "1"
+
+
+def test_a_venv_or_system_install_needs_no_pythonpath(monkeypatch):
+    import sys
+    import sysconfig
+    from pathlib import Path
+
+    # A virtualenv runs its own interpreter.
+    monkeypatch.setattr(sys, "base_prefix", sys.prefix + "-base")
+    assert helper_install.root_python_path() == ""
+    # A system install: the package sits in the interpreter's own purelib.
+    monkeypatch.setattr(sys, "base_prefix", sys.prefix)
+    here = Path(helper_install.__file__).resolve().parents[2]
+    monkeypatch.setattr(sysconfig, "get_path", lambda _k: str(here))
+    assert helper_install.root_python_path() == ""
+    assert "PYTHONPATH" not in helper_install.apply_command("alex")

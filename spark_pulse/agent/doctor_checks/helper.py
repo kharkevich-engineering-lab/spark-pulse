@@ -93,6 +93,26 @@ def currency(
     )
 
 
+def served_capabilities(
+    units: Iterable[Any],
+    current: Callable[[Any], bool] | None,
+    shipped_version: str = "",
+) -> frozenset[str]:
+    """What the helper's actions unit serves right now: its capabilities when
+    it is running and current (or nothing is packaged to judge it by), and
+    nothing otherwise, so an absent or out-of-date helper changes no finding."""
+    for unit in units:
+        if unit.unit != "ACTIONS" or unit.state != "RUNNING":
+            continue
+        if (
+            current is not None
+            and currency(unit, current, shipped_version) != "current"
+        ):
+            continue
+        return frozenset(unit.capabilities)
+    return frozenset()
+
+
 def evaluate_helper(
     units: Iterable[Any],
     *,
