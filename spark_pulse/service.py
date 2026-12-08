@@ -281,6 +281,39 @@ def _render_service_content(
     )
 
 
+ROLE_ENV = "SPARK_PULSE_ROLE"
+ROLES = ("both", "control", "agent")
+#: What an agent-only install leaves: the agent's own user unit (the agent's
+#: ``render::UNIT_NAME``), which ``status`` looks for when no env file says.
+AGENT_UNIT_NAME = "spark-pulse-agent.service"
+
+
+def render_env_line(key: str, value: str) -> str:
+    """``KEY=value`` for the env file; systemd reads a value to the line's end."""
+    if "\n" in value or "\r" in value or "\0" in value:
+        raise ValueError(f"{key} may not contain a newline")
+    return f"{key}={value}\n"
+
+
+def read_role(scope: ServiceScope = "system") -> str:
+    """The role this machine was installed as, read from the env file.
+
+    ``both`` writes no role line (its env file is the one it always was), so an
+    env file without one is ``both``. With no env file at all, an agent unit
+    in the user's systemd directory is ``agent``; otherwise ``both``.
+    """
+    try:
+        for line in _get_env_file(scope).read_text().splitlines():
+            key, _, value = line.partition("=")
+            if key.strip() == ROLE_ENV and value.strip() in ROLES:
+                return value.strip()
+        return "both"
+    except OSError:
+        pass
+    agent_unit = Path.home() / ".config" / "systemd" / "user" / AGENT_UNIT_NAME
+    return "agent" if agent_unit.exists() else "both"
+
+
 def install_systemd(
     host: str = "127.0.0.1",
     port: int = 8100,
@@ -288,8 +321,13 @@ def install_systemd(
     start: bool = True,
     scope: ServiceScope = "system",
     control_only: bool = False,
+    env_extra: dict[str, str] | None = None,
 ) -> list[str]:
     """Install the systemd service unit file and environment file.
+
+    ``env_extra`` is written to the env file after the port (a control-plane
+    role's database, cluster key and advertise address); a database URL can
+    carry a password, so it makes the file 0600.
 
     A system-scope install also writes the control node's agent the same three
     sudoers drop-ins (fabric, memory, node clean-ups) a peer's install writes
@@ -321,9 +359,14 @@ def install_systemd(
         # The EnvironmentFile is read after Environment=, so it is the file that
         # has to say it for a hand-edited unit or a later reinstall to agree.
         env_content += "SPARK_PULSE_CONTROL_AGENT=off\n"
+    for key, value in (env_extra or {}).items():
+        env_content += render_env_line(key, value)
     env_file.write_text(env_content)
     if scope == "system":
-        env_file.chmod(0o644)
+        secret = bool(env_extra and "SPARK_PULSE_DATABASE_URL" in env_extra)
+        env_file.chmod(0o600 if secret else 0o644)
+    elif env_extra:
+        env_file.chmod(0o600)
 
     # Create service unit
     service_content = _render_service_content(
@@ -425,3 +468,14 @@ def get_status(scope: ServiceScope = "system") -> str:
 def _run_cmd(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess:
     """Run a command and return the result."""
     return subprocess.run(cmd, capture_output=True, text=True, check=check)
+
+
+def get_agent_status() -> str:
+    """The agent-only install's user unit: ``active``, ``inactive``, ``failed``…"""
+    try:
+        out = _run_cmd(
+            _systemctl_cmd(["is-active", AGENT_UNIT_NAME], scope="user"), check=False
+        ).stdout.strip()
+    except FileNotFoundError:
+        return "not-installed"
+    return out or "not installed"

@@ -19,6 +19,9 @@ from spark_pulse.service import (
     default_service_user,
     persist_control_only,
     read_control_only,
+    read_role,
+    get_agent_status,
+    AGENT_UNIT_NAME,
 )
 from spark_pulse.config import (
     config,
@@ -163,22 +166,200 @@ def start(host, port, workers, env_file, control_only, dry_run):
 )
 @click.option("--no-start", is_flag=True, help="Install but don't start")
 @click.option(
+    "--role",
+    type=click.Choice(["control", "agent", "both"]),
+    default=None,
+    help=(
+        "What this machine is: control (the control plane, no agent, no Docker "
+        "needed), agent (only a node's agent, joined with a token) or both (the "
+        "control plane and this machine's own agent; the default, and what a "
+        "reinstall keeps)"
+    ),
+)
+@click.option(
     "--control-only",
     is_flag=True,
     help=(
-        "Control-only service: SPARK_PULSE_CONTROL_AGENT=off in the unit and its "
-        "env file, and no dependency on Docker. Once installed it is persisted as "
-        "control_plane.agent in the service user's settings.json, so a plain "
-        "reinstall keeps it"
+        "Same as --role control. It is persisted as control_plane.agent in the "
+        "service user's settings.json, so a plain reinstall keeps it"
     ),
 )
 @click.option(
     "--with-agent",
     is_flag=True,
-    help="Undo --control-only: run an agent for this machine again",
+    help="Same as --role both: run an agent for this machine again",
 )
-def install(host, port, service_user, use_user, no_start, control_only, with_agent):
-    """Install and enable the systemd service."""
+@click.option(
+    "--database-url",
+    default=None,
+    help="control: the shared database (SPARK_PULSE_DATABASE_URL)",
+)
+@click.option(
+    "--cluster-key-file",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="control: the cluster key every replica shares (SPARK_PULSE_CLUSTER_KEY_FILE)",
+)
+@click.option(
+    "--advertise-url",
+    default=None,
+    help="control: the https:// address replicas and agents reach this one at",
+)
+@click.option(
+    "--replica",
+    is_flag=True,
+    help="control: one of several control planes on one database (needs the three options above)",
+)
+@click.option(
+    "--join", "join_url", default=None, help="agent: the control plane's web URL"
+)
+@click.option(
+    "--control", "agent_control", default=None, help="agent: HOST:PORT the agent dials"
+)
+@click.option(
+    "--enroll-target", default=None, help="agent: HOST:PORT of the enrolment listener"
+)
+@click.option("--pin", default=None, help="agent: SPKI pin of the cluster CA")
+@click.option(
+    "--bundle-sha256",
+    default=None,
+    help="agent: TARGET=SHA256,... the bundles to trust",
+)
+@click.option(
+    "--token-file",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="agent: read the join token from this 0600 file",
+)
+@click.option(
+    "--token-stdin", is_flag=True, help="agent: ask for the join token (no echo)"
+)
+@click.option("--token", "token_arg", hidden=True, default=None)
+@click.option(
+    "--sudoers", default="", help="agent: sudoers drop-ins, e.g. nmcli,memory,tuning"
+)
+@click.option(
+    "--helper",
+    "with_helper",
+    is_flag=True,
+    help="agent: install the privileged helper too",
+)
+@click.option("--name", "node_name", default="", help="agent: this node's name")
+def install(
+    host,
+    port,
+    service_user,
+    use_user,
+    no_start,
+    role,
+    control_only,
+    with_agent,
+    database_url,
+    cluster_key_file,
+    advertise_url,
+    replica,
+    join_url,
+    agent_control,
+    enroll_target,
+    pin,
+    bundle_sha256,
+    token_file,
+    token_stdin,
+    token_arg,
+    sudoers,
+    with_helper,
+    node_name,
+):
+    """Install this machine by role: control plane, agent only, or both."""
+    if control_only and with_agent:
+        click.echo(
+            "Error: --control-only and --with-agent contradict each other.", err=True
+        )
+        sys.exit(2)
+    flag_role = "control" if control_only else "both" if with_agent else None
+    if role and flag_role and role != flag_role:
+        click.echo(f"Error: --role {role} contradicts the other flag.", err=True)
+        sys.exit(2)
+    role = role or flag_role
+    control_opts = {
+        "--database-url": database_url,
+        "--cluster-key-file": cluster_key_file,
+        "--advertise-url": advertise_url,
+        "--replica": replica or None,
+    }
+    agent_opts = {
+        "--join": join_url,
+        "--control": agent_control,
+        "--enroll-target": enroll_target,
+        "--pin": pin,
+        "--bundle-sha256": bundle_sha256,
+        "--token-file": token_file,
+        "--token-stdin": token_stdin or None,
+        "--sudoers": sudoers or None,
+        "--helper": with_helper or None,
+        "--name": node_name or None,
+    }
+    if role != "control":
+        stray = [flag for flag, value in control_opts.items() if value]
+        if stray:
+            click.echo(f"Error: {', '.join(stray)} need --role control.", err=True)
+            sys.exit(2)
+    if role != "agent":
+        stray = [flag for flag, value in agent_opts.items() if value]
+        if stray:
+            click.echo(f"Error: {', '.join(stray)} need --role agent.", err=True)
+            sys.exit(2)
+    if role == "agent":
+        _install_agent_role(
+            join_url=join_url,
+            control=agent_control,
+            enroll_target=enroll_target,
+            pin=pin,
+            bundle_sha256=bundle_sha256,
+            token_file=token_file,
+            token_stdin=token_stdin,
+            token_arg=token_arg,
+            sudoers=sudoers,
+            helper=with_helper,
+            name=node_name,
+        )
+        return
+    env_extra: dict[str, str] = {}
+    if role == "control":
+        if replica:
+            missing = [
+                flag
+                for flag, value in control_opts.items()
+                if flag != "--replica" and not value
+            ]
+            if missing:
+                click.echo(
+                    f"Error: --replica needs {', '.join(missing)}: replicas share "
+                    "one database and one cluster key and each says where it is "
+                    "reached.",
+                    err=True,
+                )
+                sys.exit(2)
+        if advertise_url and not advertise_url.lower().startswith("https://"):
+            click.echo(
+                f"Error: --advertise-url {advertise_url!r} must be https://.",
+                err=True,
+            )
+            sys.exit(2)
+        if cluster_key_file is not None and not cluster_key_file.is_absolute():
+            click.echo("Error: --cluster-key-file must be an absolute path.", err=True)
+            sys.exit(2)
+        env_extra["SPARK_PULSE_ROLE"] = "control"
+        if database_url:
+            env_extra["SPARK_PULSE_DATABASE_URL"] = database_url
+        if cluster_key_file:
+            env_extra["SPARK_PULSE_CLUSTER_KEY_FILE"] = str(cluster_key_file)
+        if advertise_url:
+            env_extra["SPARK_PULSE_ADVERTISE_URL"] = advertise_url
+        if replica:
+            env_extra["SPARK_PULSE_REPLICA"] = "1"
+    explicit = role is not None
+    control_only = role == "control"
     # A non-loopback bind with auth off will refuse to start at runtime; warn
     # at install time so the operator learns it now rather than from a service
     # that flaps on start.
@@ -193,12 +374,6 @@ def install(host, port, service_user, use_user, no_start, control_only, with_age
         )
     scope = "user" if use_user else "system"
     service_user = service_user or default_service_user()
-    if control_only and with_agent:
-        click.echo(
-            "Error: --control-only and --with-agent contradict each other.", err=True
-        )
-        sys.exit(2)
-    explicit = control_only or with_agent
     try:
         previous = read_control_only(service_user)
     except ControlAgentError as exc:
@@ -232,6 +407,7 @@ def install(host, port, service_user, use_user, no_start, control_only, with_age
                 start=not no_start,
                 scope=scope,
                 control_only=control_only,
+                **({"env_extra": env_extra} if env_extra else {}),
             )
         except Exception:
             click.echo(
@@ -271,6 +447,116 @@ def install(host, port, service_user, use_user, no_start, control_only, with_age
                 "Error: systemd installation requires root/sudo privileges.", err=True
             )
         sys.exit(1)
+
+
+def _install_agent_role(
+    *,
+    join_url,
+    control,
+    enroll_target,
+    pin,
+    bundle_sha256,
+    token_file,
+    token_stdin,
+    token_arg,
+    sudoers,
+    helper,
+    name,
+) -> None:
+    """``--role agent``: run the packaged agent's own ``install --join``.
+
+    No second install path: the agent binary this package ships lays itself out,
+    enrols and starts its unit (#359). This only picks the binary for this
+    machine and passes the operator's enrolment arguments through.
+    """
+    import platform
+    import shutil
+    import subprocess
+    import tempfile
+
+    from spark_pulse.agent import helper_agent
+    from spark_pulse.agent.bundle import (
+        MissingAgentBinary,
+        agent_binary,
+        target_for_machine,
+    )
+
+    if token_arg is not None:
+        click.echo(
+            "Error: a token on the command line is visible in ps. Use --token-file, "
+            "--token-stdin or SPARK_PULSE_JOIN_TOKEN.",
+            err=True,
+        )
+        sys.exit(2)
+    if not (token_file or token_stdin or os.environ.get("SPARK_PULSE_JOIN_TOKEN")):
+        click.echo(
+            "Error: --role agent needs a join token: --token-file, --token-stdin "
+            "or SPARK_PULSE_JOIN_TOKEN. Mint one with 'spark-pulse join-token'.",
+            err=True,
+        )
+        sys.exit(2)
+    required = {
+        "--join": join_url,
+        "--control": control,
+        "--enroll-target": enroll_target,
+        "--pin": pin,
+        "--bundle-sha256": bundle_sha256,
+    }
+    missing = [flag for flag, value in required.items() if not value]
+    if missing:
+        click.echo(
+            f"Error: --role agent needs {', '.join(missing)} (the join command "
+            "the control plane printed carries them).",
+            err=True,
+        )
+        sys.exit(2)
+    if os.geteuid() == 0:
+        click.echo(
+            "Error: run this as the user the agent should run as, not as root.",
+            err=True,
+        )
+        sys.exit(2)
+    target = target_for_machine(platform.machine())
+    if not target:
+        click.echo(
+            f"Error: this package ships no agent for {platform.machine()}.", err=True
+        )
+        sys.exit(1)
+    try:
+        binary = agent_binary(target)
+    except MissingAgentBinary as exc:
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(1)
+    base = Path.home() / ".cache" / "spark-pulse"
+    base.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="agent-install-", dir=base))
+    try:
+        installer = work / "spark-pulse-agent"
+        shutil.copyfile(binary, installer)
+        installer.chmod(0o700)
+        argv = helper_agent.join_argv(
+            str(installer),
+            join=join_url,
+            control=control,
+            enroll_target=enroll_target,
+            pin=pin,
+            bundle_sha256=bundle_sha256,
+            token_file=str(token_file) if token_file else None,
+            token_stdin=token_stdin,
+            sudoers=sudoers,
+            helper=helper,
+            name=name,
+        )
+        try:
+            code = subprocess.run(argv, timeout=1800).returncode
+        except (OSError, subprocess.SubprocessError) as exc:
+            click.echo(f"Error: the install stopped: {exc}", err=True)
+            sys.exit(1)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if code != 0:
+        sys.exit(code)
+    click.echo("Installed this machine as an agent-only node.")
 
 
 @main.command("install-helper")
@@ -487,6 +773,12 @@ def uninstall(use_user):
 def status(use_user):
     """Check systemd service status."""
     scope = "user" if use_user else "system"
+    role = read_role(scope)
+    if role != "both":
+        click.echo(f"role: {role}")
+    if role == "agent":
+        click.echo(f"{AGENT_UNIT_NAME}: {get_agent_status()}")
+        return
     status = get_status(scope=scope)
     if status == "active":
         click.echo(f"{SERVICE_NAME}: active (running)")
