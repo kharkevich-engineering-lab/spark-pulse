@@ -1,0 +1,7 @@
+[package]
+name = "spark-pulse-ebpf-common"
+version = "0.1.0"
+edition = "2021"
+description = "The ring buffer record shared by the helper's BPF programs and its userspace decoder (#255), so the two cannot disagree about a layout."
+license = "GPL-2.0-only OR MIT"
+publish = false

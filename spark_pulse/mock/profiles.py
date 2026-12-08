@@ -137,6 +137,10 @@ class NodeProfile:
     #: The ``update_mode`` a running helper reports (#356): ``unsigned`` is what
     #: every release does until signing lands, with root's switch on.
     helper_update_mode: str = "unsigned"
+    #: The eBPF probes the simulated ``serve`` unit attached (#255), reported as
+    #: capabilities beside its actions'. One that could not attach is a
+    #: ``helper_unavailable`` entry instead, with the kernel's reason.
+    helper_ebpf: tuple[str, ...] = ()
     #: Whether the sudoers drop-in for the memory writes is installed (#259):
     #: what `CompactMemory` falls back to when the helper's `actions` unit is
     #: not running. Every profile has it, as every installed agent does today.
@@ -309,6 +313,24 @@ SPARK_WITH_HELPER = replace(
     name="spark-with-helper",
     reports_facts=True,
     helper_units={"SERVE": "RUNNING", "ACTIONS": "RUNNING", "CACHES": "RUNNING"},
+    helper_ebpf=("ebpf.oom",),
+    # What the OOM probe saw (#255): the kernel killed a process of a run's
+    # container, and the allocation that triggered it was somebody else's.
+    host_events=(
+        {
+            "kind": "mem.oom_kill",
+            "pid": 4242,
+            "comm": "VLLM::EngineCore",
+            "severity": 3,
+            "container_id": "5f0c1d2e3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d",
+            "detail": {
+                "oom_score_adj": "-998",
+                "rss_bytes": "103079215104",
+                "total_vm_bytes": "125829120000",
+                "trigger_pid": "9150",
+            },
+        },
+    ),
 )
 
 PROFILES = {
