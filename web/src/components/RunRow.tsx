@@ -103,20 +103,27 @@ export const FUN_FACT_TOPICS = [
 ] as const;
 
 /** The kinds of run the copy button has a request for. A kind outside this
- *  list (video, speech, one this build has never heard of) gets no button
+ *  list (speech, one this build has never heard of) gets no button
  *  rather than a chat completion its endpoint would answer 404 to. */
-export type CurlKind = "chat" | "embedding" | "image";
+export type CurlKind = "chat" | "embedding" | "image" | "video";
 
 /** Which example a run's `serves` gets; absent is chat, as everywhere. */
 export function curlKind(serves?: string | null): CurlKind | null {
   if (servesChat(serves)) return "chat";
-  return serves === "embedding" || serves === "image" ? serves : null;
+  return serves === "embedding" || serves === "image" || serves === "video" ? serves : null;
 }
 
 /** A copy-and-run request against the endpoint, asked in the page's language:
- *  a chat completion, an embedding of the same question, or one picture
- *  written to `image.png`. Pure but for the topic, which `pick` chooses
- *  (random by default). */
+ *  a chat completion, an embedding of the same question, one picture written
+ *  to `image.png`, or one clip written to `video.mp4`. Pure but for the topic,
+ *  which `pick` chooses (random by default).
+ *
+ *  A clip is not one request. Both engines that serve video speak OpenAI's
+ *  asynchronous shape: a multipart form creates a job, the job is polled until
+ *  it is `completed`, and its content is the mp4. So the video example is
+ *  those three steps on one line, and it takes minutes to finish. The form
+ *  carries only fields both engines read the same way; 832x480 is the smaller
+ *  of the two sizes the models here were run at. */
 export function curlExample(
   url: string,
   model: string,
@@ -140,6 +147,19 @@ export function curlExample(
     // The answer is the picture as base64 inside JSON, which is no use on a
     // terminal, so the example ends by writing the file.
     return `${post("images/generations", body)} | jq -r '.data[0].b64_json' | base64 -d > image.png`;
+  }
+  if (kind === "video") {
+    // --form-string, not -F: a prompt that begins with @ or < is a prompt.
+    const form = [`model=${model}`, `prompt=${t("runs.videoPrompt", { topic })}`]
+      .map((field) => `--form-string ${shellQuote(field)}`)
+      .join(" ");
+    return [
+      `U=${url}/videos`,
+      `ID=$(curl -s "$U" ${form} -F size=832x480 -F seconds=3 | jq -r .id)`,
+      `while S=$(curl -s "$U/$ID" | jq -r .status); [ "$S" = queued ] || [ "$S" = in_progress ]; do sleep 10; done`,
+      `[ "$S" = completed ] && curl -s "$U/$ID/content" -o video.mp4`,
+      `echo "$S"`,
+    ].join("; ");
   }
   return post("chat/completions", {
     model,
@@ -175,6 +195,7 @@ const CURL_LABELS: Record<CurlKind, [label: string, title: string]> = {
   chat: ["runs.copyCurl", "runs.copyCurlTitle"],
   embedding: ["runs.copyCurlEmbedding", "runs.copyCurlEmbeddingTitle"],
   image: ["runs.copyCurlImage", "runs.copyCurlImageTitle"],
+  video: ["runs.copyCurlVideo", "runs.copyCurlVideoTitle"],
 };
 
 /** A curl that asks the run for what it serves, copied in one click. */
