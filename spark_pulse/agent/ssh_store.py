@@ -450,9 +450,10 @@ def render_known_hosts(path: Path) -> int:
 
 def sync_to_files(directory: Path, known_hosts: Path) -> None:
     """What a replica does at start and on acquiring the lease (HA only)."""
-    if not cluster.ha_mode():
+    key = cluster.ha_key()
+    if key is None:
         return
-    materialise_key(directory)
+    materialise_key(directory, key=key)
     render_known_hosts(known_hosts)
 
 

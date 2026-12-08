@@ -130,6 +130,7 @@ class _Config:
         self._stored_version: object = _UNREAD
         self._checked_at = 0.0
         self._loading = False
+        self._key_fault_logged = False
         self._lock = threading.RLock()
         # The files first, always: the database URL itself may be written in
         # settings.json, so the shared row can only be read after this.
@@ -162,20 +163,36 @@ class _Config:
         self._raw = getattr(self, "_previous", self._raw)
 
     def _refresh(self) -> None:
-        from spark_pulse import cluster
-
-        self._loading = True  # ha_mode() reads the database URL, i.e. us
+        self._loading = True  # the HA check reads the database URL, i.e. us
         try:
-            if not cluster.ha_mode():
-                return
             try:
-                version = config_store.store().version()
-            except _FATAL:
-                raise  # a wrong key or a bad import never serves stale settings
+                store = config_store.store()
+                if store is config_store.FILES:
+                    return
+                version = store.version()
+            except (cluster_mod.SealError, config_store.ConfigImportError):
+                # A wrong key or a bad import never serves stale settings.
+                raise
+            except cluster_mod.ClusterKeyError as exc:
+                # The key *file* is missing, unreadable or malformed. This runs
+                # on every config read, so raising here would take the whole
+                # control plane down for a fault that is not in the settings
+                # themselves. Keep serving what is loaded and say so once; the
+                # startup check (assert_ha_config) and every sealed write still
+                # refuse, which is where a vanished key has to stop a replica.
+                if not self._key_fault_logged:
+                    self._key_fault_logged = True
+                    logging.getLogger(__name__).error(
+                        "the cluster key is unusable; serving the settings "
+                        "already loaded: %s",
+                        exc,
+                    )
+                return
             except Exception:  # an unreachable database keeps what is loaded
                 return
         finally:
             self._loading = False
+        self._key_fault_logged = False
         if version != self._stored_version:
             self._load()
 

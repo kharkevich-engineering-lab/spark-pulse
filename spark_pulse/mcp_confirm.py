@@ -67,9 +67,15 @@ class UsedNonce(db.Base):
     expires_at: Mapped[float] = mapped_column(Float, index=True, default=0.0)
 
 
-def _key() -> bytes:
-    """The signing key: the cluster's subkey in HA mode, else this process's."""
-    return cluster.subkey("confirmation") if cluster.ha_mode() else _KEY
+def _signing_key(cluster_key: bytes | None) -> bytes:
+    """The signing key: the cluster's subkey in HA mode, else this process's.
+
+    ``cluster_key`` is what ``cluster.ha_key()`` answered, read once by the
+    caller, which uses the same answer for everything else it does in HA mode.
+    """
+    if cluster_key is None:
+        return _KEY
+    return cluster.subkey("confirmation", key=cluster_key)
 
 
 def _nonce_digest(nonce: Any) -> str:
@@ -114,7 +120,9 @@ def _unb64(text: str) -> bytes:
 
 def sign_state(payload: dict[str, Any]) -> str:
     body = _b64(json.dumps(payload, sort_keys=True).encode())
-    mac = _b64(hmac.new(_key(), body.encode(), hashlib.sha256).digest())
+    mac = _b64(
+        hmac.new(_signing_key(cluster.ha_key()), body.encode(), hashlib.sha256).digest()
+    )
     return f"{body}.{mac}"
 
 
@@ -125,7 +133,10 @@ def read_state(
     if not isinstance(state, str) or state.count(".") != 1:
         raise StateError("requestState is not one this server issued")
     body, mac = state.split(".")
-    expected = _b64(hmac.new(_key(), body.encode(), hashlib.sha256).digest())
+    ha_key = cluster.ha_key()
+    expected = _b64(
+        hmac.new(_signing_key(ha_key), body.encode(), hashlib.sha256).digest()
+    )
     if not hmac.compare_digest(mac, expected):
         raise StateError("requestState is not one this server issued")
     try:
@@ -138,7 +149,7 @@ def read_state(
         raise StateError("requestState was issued for a different call")
     if float(payload.get("exp", 0)) < time.time():
         raise StateError("requestState expired; call the tool again")
-    if _is_spent(_nonce_digest(payload.get("nonce"))):
+    if _is_spent(_nonce_digest(payload.get("nonce")), ha=ha_key is not None):
         raise StateError("requestState was already used; call the tool again")
     return payload
 
@@ -153,15 +164,21 @@ _spent: dict[str, float] = {}
 _spent_lock = threading.Lock()
 
 
-def _is_spent(digest: str) -> bool:
-    if not cluster.ha_mode():
+def _is_ha() -> bool:
+    return cluster.ha_key() is not None
+
+
+def _is_spent(digest: str, *, ha: bool | None = None) -> bool:
+    if not (_is_ha() if ha is None else ha):
         with _spent_lock:
             return digest in _spent
     with db.session_scope() as session:
         return session.get(UsedNonce, digest) is not None
 
 
-def _sweep(now: float | None = None, *, force: bool = False) -> None:
+def _sweep(
+    now: float | None = None, *, force: bool = False, ha: bool | None = None
+) -> None:
     global _last_sweep
     now = time.time() if now is None else now
     if not force and now - _last_sweep < SWEEP_SECONDS:
@@ -170,7 +187,7 @@ def _sweep(now: float | None = None, *, force: bool = False) -> None:
     with _spent_lock:
         for digest in [d for d, exp in _spent.items() if exp < now]:
             del _spent[digest]
-    if cluster.ha_mode():
+    if _is_ha() if ha is None else ha:
         with db.session_scope() as session:
             session.execute(delete(UsedNonce).where(UsedNonce.expires_at < now))
 
@@ -178,12 +195,13 @@ def _sweep(now: float | None = None, *, force: bool = False) -> None:
 def consume(payload: dict[str, Any]) -> None:
     """Spend the confirmation. The primary key makes it once across replicas:
     the insert that loses the race raises, and nothing runs."""
-    _sweep()
+    ha = _is_ha()  # decided once: the sweep and the spend must agree
+    _sweep(ha=ha)
     digest = _nonce_digest(payload["nonce"])
     # Kept past the state's own expiry by one more window, so clock skew
     # between replicas cannot make a spent nonce look new.
     expires = float(payload["exp"]) + STATE_SECONDS
-    if not cluster.ha_mode():
+    if not ha:
         with _spent_lock:
             if digest in _spent:
                 raise StateError("requestState was already used; call the tool again")
