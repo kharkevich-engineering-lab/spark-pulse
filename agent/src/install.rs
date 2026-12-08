@@ -1255,6 +1255,13 @@ async fn install_steps(
                 bail!("the agent bundle is missing bin/spark-pulse-agent");
             }
             info = read_bundle_info(&unpacked)?;
+            if args.helper {
+                // The bundle half of the helper install, read-only, while the
+                // token is still unspent: a bundle with no helper, a digest
+                // that does not match, or no units fails here and enrols
+                // nothing.
+                check_helper_bundle(&data, account)?;
+            }
             bundle = Some(data);
         }
         // The drop-ins are staged, checked and installed *now*, before the token
@@ -1786,6 +1793,20 @@ fn start_unit(doer: &mut Doer<'_>, account: &Account) -> Result<()> {
         &format!("could not start {}", render::UNIT_NAME),
     )?;
     Ok(())
+}
+
+/// What `install-helper` would refuse about the bundle itself, without writing
+/// anything: the helper present and matching the digest the manifest names, the
+/// templates and units there, and the account one a unit can carry.
+fn check_helper_bundle(data: &[u8], account: &Account) -> Result<()> {
+    let refuse =
+        |why: String| anyhow!("--helper: {why}; nothing was enrolled and the token is unspent");
+    let parts = crate::helper_install::read_parts(data).map_err(|e| refuse(format!("{e:#}")))?;
+    // Only the plan's content depends on the gid; this is a read-only check.
+    let gid = passwd_by_name(&account.user).map_or(account.uid, |(_, gid, _)| gid);
+    crate::helper_install::plan(&parts, account, gid)
+        .map(|_| ())
+        .map_err(|e| refuse(format!("{e:#}")))
 }
 
 /// The privileged helper, through the agent's own helper installer (#361): the
@@ -3000,6 +3021,68 @@ mod tests {
         assert!(after[helper..]
             .iter()
             .any(|c| c.contains("systemctl --user")));
+    }
+
+    #[tokio::test]
+    async fn a_helperless_bundle_fails_a_helper_join_before_the_token_is_spent() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let mut data = Vec::new();
+        {
+            let gz = flate2::write::GzEncoder::new(&mut data, flate2::Compression::fast());
+            let mut builder = tar::Builder::new(gz);
+            for (name, body) in [
+                ("BUNDLE.json", &b"{\"version\": \"1.0.0\"}"[..]),
+                ("bin/spark-pulse-agent", &b"agent"[..]),
+            ] {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(body.len() as u64);
+                header.set_mode(0o755);
+                header.set_cksum();
+                builder.append_data(&mut header, name, body).unwrap();
+            }
+            builder.into_inner().unwrap().finish().unwrap();
+        }
+        let home = tempfile::tempdir().unwrap();
+        let url = serve(vec![http("200 OK", "", &data)]);
+        let target = target_for_arch(std::env::consts::ARCH).expect("a supported test host");
+        let pinned = format!("{target}={}", hex(&Sha256::digest(&data)));
+        let mut a = args(&[
+            "--control",
+            "127.0.0.1:1",
+            "--enroll-target",
+            "127.0.0.1:2",
+            "--pin",
+            "cGlu",
+            "--join",
+            &url,
+            "--bundle-sha256",
+            &pinned,
+            "--helper",
+        ]);
+        quiet(&mut a);
+        let fake = Fake::new(&[]);
+        let binary = home.path().join("agent-bin");
+        std::fs::write(&binary, b"binary").unwrap();
+        let report = install(Install {
+            args: &a,
+            account: account(home.path()),
+            runner: &fake,
+            own_binary: binary,
+            token: Some("sp-join-v1.cGlu.s".into()),
+            sudo_password: None,
+            control: &Marks(&fake),
+        })
+        .await;
+        assert!(!report.ok);
+        let error = report.error.unwrap();
+        assert!(error.contains("token is unspent"), "{error}");
+        let calls = fake.calls();
+        assert!(!calls.iter().any(|c| c == "ENROL"), "{calls:#?}");
+        assert!(
+            !calls.iter().any(|c| c.contains("install-helper")),
+            "{calls:#?}"
+        );
+        assert!(!calls.iter().any(|c| c.contains("sudoers.d")), "{calls:#?}");
     }
 
     fn settle_args(pin: &str) -> InstallArgs {
