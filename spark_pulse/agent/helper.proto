@@ -70,6 +70,10 @@ message HelperRequest {
     ChownEngineCaches chown_engine_caches = 20;
     EnableLinger enable_linger = 21;
     AddAgentUserToGroup add_agent_user_to_group = 22;
+    // The disruptive service repairs (#307).
+    RestartDocker restart_docker = 23;
+    RestartUserManager restart_user_manager = 24;
+    MoveAsideBuildkitDb move_aside_buildkit_db = 25;
 
     ConfigureFabricPort configure_fabric_port = 7;
   }
@@ -88,6 +92,9 @@ message HelperReply {
     CachesChowned caches_chowned = 20;
     LingerEnabled linger_enabled = 21;
     GroupAdded group_added = 22;
+    DockerRestarted docker_restarted = 23;
+    UserManagerRestarting user_manager_restarting = 24;
+    BuildkitMoved buildkit_moved = 25;
 
     FabricPortConfigured fabric_port = 8;
   }
@@ -301,6 +308,64 @@ message AddAgentUserToGroup {
 message GroupAdded {
   // False when the user was already a member.
   bool changed = 1;
+}
+
+// Restart `docker.service`. Refused (`REFUSED`) while a container the agent
+// manages (`spark-pulse.managed=true`) is running, unless `force`: the helper
+// asks Docker's socket itself, and when it cannot ask it refuses, because
+// unknown is not "none running". The doctor reports that refusal as
+// `needs-a-decision`. Disruptive: whatever the daemon runs stops.
+message RestartDocker {
+  option (action) = {
+    capability: "action.restart_docker"
+    unit: ACTIONS
+    disruptive: true
+  };
+  bool force = 1;
+}
+
+message DockerRestarted {
+  // Managed containers that were running and the restart stopped (only ever
+  // non-zero with `force`).
+  uint32 managed_running = 1;
+}
+
+// Restart `user@<agent uid>.service`, so a group the agent was just given is
+// seen. The helper replies first and queues the restart on a timer a couple
+// of seconds out (a transient unit, run by systemd itself), because the agent
+// is a child of that manager and dies with it: the doctor re-verifies once the
+// agent reconnects. `uid` is the agent's own or 0 ("the agent's own"); any
+// other is refused. Disruptive: the agent's service manager stops.
+message RestartUserManager {
+  option (action) = {
+    capability: "action.restart_user_manager"
+    unit: ACTIONS
+    disruptive: true
+  };
+  uint32 uid = 1;
+}
+
+message UserManagerRestarting {
+  // The unit that was queued, e.g. `user@1000.service`.
+  string unit = 1;
+}
+
+// Move Docker's BuildKit database (`/var/lib/docker/buildkit`, a fixed path)
+// aside to `buildkit.bak-<unix time>` beside it, then restart `docker.service`
+// so it opens a fresh one. Only the build cache is lost. No argument: the
+// caller names no path. Disruptive: the daemon restarts.
+message MoveAsideBuildkitDb {
+  option (action) = {
+    capability: "action.move_aside_buildkit_db"
+    unit: ACTIONS
+    write_paths: ["/var/lib/docker"]
+    disruptive: true
+  };
+}
+
+message BuildkitMoved {
+  // Where the database went.
+  string moved_to = 1;
 }
 
 // Give one ConnectX port its fabric address through NetworkManager (#306): quiet

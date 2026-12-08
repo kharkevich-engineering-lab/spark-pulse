@@ -286,6 +286,11 @@ class SimulatedNode(FaultInjectors):
         #: How many times ``systemctl restart user@<uid>.service`` was run —
         #: the bootstrap applies the docker group by restarting the manager.
         self.user_manager_restarts = 0
+        #: Containers the agent manages that are running (what the helper's
+        #: ``RestartDocker`` asks Docker's socket), and how many times the
+        #: helper restarted the daemon (#307).
+        self.managed_running = 0
+        self.docker_restarts = 0
         #: path -> the account a root ``install -o`` handed it to, so ``test -w``
         #: can tell the agent's staging directory from the root-owned rest (#250).
         self.owners: dict[str, str] = {}

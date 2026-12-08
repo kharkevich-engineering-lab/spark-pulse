@@ -152,6 +152,13 @@ HELPER_IDS = tuple(HELPER_CHECK_IDS.values())
 #: before the finding is judged: a unit that was just started takes a moment.
 HELPER_RECHECKS = 4
 HELPER_RECHECK_SECONDS = 2.0
+#: After the helper restarts the agent's user manager (#307) the agent goes
+#: down with it: how long its drop is waited for (the helper queues the restart
+#: a couple of seconds out so its reply gets away first), and how long the
+#: reconnect is, before the re-check judges the repair.
+AGENT_DROP_WAIT_SECONDS = 8.0
+AGENT_RECONNECT_WAIT_SECONDS = 90.0
+AGENT_POLL_SECONDS = 1.0
 _sleep = asyncio.sleep
 
 #: How far the count is allowed to walk. A cache with 17,980 foreign entries
@@ -2019,6 +2026,8 @@ async def treat(
         await gate.close()
 
     if reverify:
+        if gate.agent_restarting:
+            await _await_agent_restart(server, node_id)
         try:
             fresh, _ = await _diagnose(
                 server,
@@ -2063,6 +2072,24 @@ async def treat(
     if skipped:
         _gate_helper(report, skipped)
     return report
+
+
+async def _await_agent_restart(server: ControlPlaneServer, node_id: str) -> None:
+    """Wait for the agent to drop and come back after its user manager was
+    restarted, so the re-check reads the node as it is now. A drop that is
+    never seen (the restart did not take) ends the first wait; an agent that
+    does not return ends the second, and the re-check says what it can read."""
+    waited = 0.0
+    while server.hub.is_connected(node_id) and waited < AGENT_DROP_WAIT_SECONDS:
+        await _sleep(AGENT_POLL_SECONDS)
+        waited += AGENT_POLL_SECONDS
+    waited = 0.0
+    while not server.hub.is_connected(node_id):
+        if waited >= AGENT_RECONNECT_WAIT_SECONDS:
+            logger.info("doctor: the agent of %s did not reconnect in time", node_id)
+            return
+        await _sleep(AGENT_POLL_SECONDS)
+        waited += AGENT_POLL_SECONDS
 
 
 def _transport_for(
@@ -2186,6 +2213,9 @@ class _SshGate:
         self._connector = connector
         self._prompt = prompt
         self.step: _SshStep | None = None
+        #: A helper repair restarted the agent's user manager: the agent is
+        #: about to drop, and the re-check waits for it to come back.
+        self.agent_restarting = False
         self._session: NodeSession | None = None
         self._asked = False
         #: Why no login could be made, once one has failed (tried once only).
@@ -2371,7 +2401,7 @@ async def _via_helper(
         )
         return None
     applied, detail = await _helper_detail(
-        row, reply, facts, arguments, gate, _asker(server, node_id), env
+        row, reply, facts, arguments, gate, _asker(server, node_id), env, ops
     )
     return Repair(check, shown, applied, detail, via=doctor_repairs.HELPER)
 
@@ -2432,6 +2462,7 @@ async def _helper_detail(
     gate: _SshGate,
     ask: Any,
     env: doctor_repairs.RepairEnv,
+    ops: Any = None,
 ) -> tuple[bool, str]:
     """Whether the helper's answer is a repair, and what is still owed. Built
     from the outcome: a repair is only said to be done when it was."""
@@ -2440,7 +2471,12 @@ async def _helper_detail(
             "lingering enabled" if reply.changed else "lingering was already enabled"
         )
     if row.id == "add-docker-group":
-        return await _group_outcome(reply, facts, gate, ask, env)
+        return await _group_outcome(reply, facts, gate, ask, env, ops)
+    if row.id == "move-buildkit-database":
+        return True, (
+            f"moved buildkit's database aside to {reply.moved_to} and restarted "
+            "docker; only the build cache was lost"
+        )
     if row.id == "chown-engine-caches":
         return await _caches_outcome(reply, facts, arguments, gate)
     return True, "done"
@@ -2452,6 +2488,7 @@ async def _group_outcome(
     gate: _SshGate,
     ask: Any,
     env: doctor_repairs.RepairEnv,
+    ops: Any = None,
 ) -> tuple[bool, str]:
     """The group file as the node reads it, not as the unit says it wrote it.
 
@@ -2484,14 +2521,39 @@ async def _group_outcome(
         if reply.changed
         else "already in the docker group"
     ) + confirmed
-    # The group is written; the manager must restart to see it. SSH does that
-    # when there is a login (opened now if it is not yet), else it is the line
-    # to run. A login that cannot be had is no step.
+    # The group is written; the manager must restart to see it. The helper does
+    # that when it offers it (#307); else SSH does when there is a login (opened
+    # now if it is not yet), else it is the line to run. A login that cannot be
+    # had is no step.
+    if ops is not None and env.helper_restarts_manager:
+        restarted = await _helper_restart_manager(ops, gate)
+        if restarted:
+            return True, added + "; " + restarted
     # Only where the plan said so: no login, a system unit or root is a line.
     step = None
     if env.manager_restart:
         step = gate.step or await gate.open(elevate=True)
     return True, added + "; " + await _apply_group(step, facts)
+
+
+async def _helper_restart_manager(ops: Any, gate: _SshGate) -> str:
+    """Restart the agent's user manager through the helper: what was queued, or
+    ``""`` when it could not be (the helper refused, or is not reachable), so the
+    caller falls to SSH or the line. The agent goes down with the manager; the
+    re-check waits for it."""
+    try:
+        reply = await tools.helper.ainvoke(ops, helper_pb2.RestartUserManager())
+    except (tools.helper.HelperUnavailable, tools.helper.HelperRefused) as exc:
+        logger.info("doctor: the helper did not restart the user manager: %s", exc)
+        return ""
+    except Exception as exc:  # noqa: BLE001 - the node or its agent went away
+        logger.info("doctor: the user manager restart was not sent: %s", exc)
+        return ""
+    gate.agent_restarting = True
+    return (
+        f"queued the restart of {reply.unit or 'the user manager'}, so the agent "
+        "can run containers once it reconnects"
+    )
 
 
 async def _caches_outcome(
@@ -2612,10 +2674,86 @@ async def _finish_caches(
     return ". ".join(parts), done
 
 
+async def restart_docker_repair(
+    server: ControlPlaneServer,
+    node_id: str,
+    *,
+    auth_enabled: bool,
+    force: bool = False,
+) -> Repair:
+    """Restart Docker through the node's helper, re-verified (#307).
+
+    The helper refuses while a managed container is running, or when it cannot
+    ask Docker, unless ``force``; that refusal is a decision for a person and is
+    reported as ``needs-a-decision`` (never retried, never sent forced on its
+    own). Nothing here is reachable without the helper: a node without it
+    answers with the line to run. It is disruptive, so with sign-in off nothing
+    is sent: the line stays a decision for a person.
+    """
+    ops = NodeOperations(server.hub, node_id)
+    action = f"helper RestartDocker(force={force!r})"
+    if not auth_enabled:
+        return Repair(
+            "docker-socket",
+            "none",
+            False,
+            f"not attempted ({NEEDS_HUMAN}): sign-in is off, so a disruptive "
+            "helper repair is a decision for a person: run "
+            "sudo systemctl restart docker on that machine",
+            via="human",
+        )
+    try:
+        reply = await tools.helper.ainvoke(ops, helper_pb2.RestartDocker(force=force))
+    except tools.helper.HelperRefused as exc:
+        if exc.kind == "REFUSED":
+            return Repair(
+                "docker-socket",
+                action,
+                False,
+                f"{NEEDS_DECISION}: {exc.detail}",
+                via=doctor_repairs.HELPER,
+            )
+        return Repair(
+            "docker-socket",
+            action,
+            False,
+            f"the helper refused ({exc.kind}): {exc.detail}",
+            via=doctor_repairs.HELPER,
+        )
+    except tools.helper.HelperUnavailable as exc:
+        return Repair(
+            "docker-socket",
+            action,
+            False,
+            f"the helper is not available ({exc}): run sudo systemctl restart docker",
+            via="human",
+        )
+    verified = (
+        await _asker(server, node_id)(
+            diagnosis.DiagnoseRequest(checks=["docker_socket"])
+        )
+    )["docker_socket"]
+    answers = verified.reachable and verified.status == "ok"
+    stopped = (
+        f"; {reply.managed_running} managed container(s) were stopped by it"
+        if reply.managed_running
+        else ""
+    )
+    return Repair(
+        "docker-socket",
+        action,
+        True,
+        "restarted docker"
+        + stopped
+        + ("" if answers else " (the daemon did not answer yet)"),
+        via=doctor_repairs.HELPER,
+    )
+
+
 async def _apply_group(step: _SshStep | None, facts: doctor_repairs.RepairFacts) -> str:
     """The step after a group is written: the user manager must restart to
-    pick it up. Until the helper does that (#307) it is an SSH step when there is
-    a login, else a line for a person."""
+    pick it up. Reached when the helper cannot restart it: an SSH step when there
+    is a login, else a line for a person."""
     if step is None or step.paths.scope != "user" or step.caps.uid <= 0:
         uid = step.caps.uid if step is not None and step.caps.uid > 0 else None
         unit = f"user@{uid}.service" if uid else "user@$(id -u).service"

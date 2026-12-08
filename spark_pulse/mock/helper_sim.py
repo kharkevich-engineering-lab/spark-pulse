@@ -416,6 +416,68 @@ def _add_agent_user_to_group(request: Any, node: Any) -> Any:
     return helper_pb2.GroupAdded(changed=True)
 
 
+@simulated_action("RestartDocker")
+def _restart_docker(request: Any, node: Any) -> Any:
+    """What the real helper does: ask Docker which managed containers run, and
+    refuse (unknown is not "none") unless forced; then restart the daemon."""
+    if node is None:
+        return helper_pb2.DockerRestarted()
+    running = node.managed_running if node.docker_running else None
+    if not request.force:
+        if running is None:
+            return _failure(
+                helper_pb2.REFUSED,
+                "not restarting Docker: it could not be asked whether a managed "
+                "container is running; decide, then send it forced",
+            )
+        if running:
+            return _failure(
+                helper_pb2.REFUSED,
+                f"not restarting Docker: {running} managed container(s) are "
+                "running and a restart stops them; decide, then send it forced",
+            )
+    stopped = running or 0
+    node.managed_running = 0
+    node.docker_running = True
+    node.docker_restarts += 1
+    return helper_pb2.DockerRestarted(managed_running=stopped)
+
+
+@simulated_action("RestartUserManager")
+def _restart_user_manager(request: Any, node: Any) -> Any:
+    user = agent_user(node)
+    if user is None:
+        return helper_pb2.UserManagerRestarting()
+    if request.uid not in (0, user.uid):
+        return _failure(
+            helper_pb2.INVALID_ARGUMENT,
+            f"only the agent's own user manager is restarted (uid {user.uid}), "
+            f"not uid {request.uid}",
+        )
+    node.user_manager_restarts += 1
+    # The restarted manager has the groups the account has now.
+    if "docker" in user.groups:
+        node.docker_socket_users.add(user.name)
+    return helper_pb2.UserManagerRestarting(unit=f"user@{user.uid}.service")
+
+
+@simulated_action("MoveAsideBuildkitDb")
+def _move_aside_buildkit_db(request: Any, node: Any) -> Any:
+    import time
+
+    if node is None:
+        return helper_pb2.BuildkitMoved()
+    source = node.root / "var/lib/docker/buildkit"
+    if not source.is_dir() or source.is_symlink():
+        return _failure(helper_pb2.FAILED, f"cannot read {source.name}")
+    target = source.with_name(f"buildkit.bak-{int(time.time())}")
+    source.rename(target)
+    node.managed_running = 0
+    node.docker_running = True
+    node.docker_restarts += 1
+    return helper_pb2.BuildkitMoved(moved_to="/var/lib/docker/" + target.name)
+
+
 @simulated_action("ConfigureFabricPort")
 def _configure_fabric_port(request: Any, node: Any) -> Any:
     """What the real helper does (#306): check every field against what it can

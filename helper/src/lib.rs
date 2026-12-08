@@ -13,6 +13,7 @@ pub mod ebpf;
 pub mod proto;
 pub mod repairs;
 pub mod server;
+pub mod services;
 pub mod trust;
 pub mod units;
 pub mod update;

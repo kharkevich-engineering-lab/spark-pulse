@@ -175,10 +175,16 @@ REPAIRS: tuple[RepairAction, ...] = (
     RepairAction(
         id="move-buildkit-database",
         checks=("docker-socket",),
-        transports=(SSH, HUMAN),
+        transports=(HELPER, SSH, HUMAN),
         # Restarts the daemon: whatever it runs stops.
         disruptive=True,
+        # The helper moves the fixed path aside and restarts Docker (#307); it
+        # takes no argument, so nothing is built.
+        helper_action="MoveAsideBuildkitDb",
+        helper_args=(),
+        build=lambda facts: {},
         ssh_privileged=True,
+        reversible="mv /var/lib/docker/buildkit.bak-<time> /var/lib/docker/buildkit",
         verify="docker-socket",
         when=_buildkit,
     ),
@@ -270,7 +276,11 @@ class RepairEnv:
 
     def offers(self, row: RepairAction) -> bool:
         """Whether the helper offers this row's action here."""
-        decl = _declaration(row.helper_action)
+        return self.offers_action(row.helper_action)
+
+    def offers_action(self, name: str) -> bool:
+        """Whether the helper offers the action ``name`` here."""
+        decl = _declaration(name)
         hosted = decl is not None and (
             self.helper_units_running is None or decl.unit in self.helper_units_running
         )
@@ -281,6 +291,13 @@ class RepairEnv:
             and decl.capability in self.helper_capabilities
             and decl.capability not in self.helper_unavailable
         )
+
+    @property
+    def helper_restarts_manager(self) -> bool:
+        """The user manager a new group needs restarted is restarted by the
+        helper (#307): it is offered, and the restart is disruptive, so sign-in
+        has to be on."""
+        return self.auth_enabled and self.offers_action("RestartUserManager")
 
 
 def _declaration(name: str) -> Any:
@@ -378,7 +395,10 @@ def plan_entry(finding: Finding, env: RepairEnv) -> dict[str, Any] | None:
     # is seen, which is an SSH step with sudo when there is a login: the plan
     # says so, so no password is asked that it did not announce.
     follow_up = (
-        row.id == "add-docker-group" and transport == HELPER and env.manager_restart
+        row.id == "add-docker-group"
+        and transport == HELPER
+        and env.manager_restart
+        and not env.helper_restarts_manager
     )
     entry: dict[str, Any] = {
         "check": finding.check,

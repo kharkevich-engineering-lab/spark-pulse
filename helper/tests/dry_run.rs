@@ -121,6 +121,18 @@ fn the_repair_actions_pass_the_dry_run_harness_over_a_scratch_host() {
 fn the_repair_declarations_match_what_the_doctor_relies_on() {
     let spec = |n: &str| catalogue::spec_named(n).unwrap();
     assert!(spec("AddAgentUserToGroup").disruptive);
+    for name in ["RestartDocker", "RestartUserManager", "MoveAsideBuildkitDb"] {
+        assert!(spec(name).disruptive, "{name}");
+        assert!(spec(name).capabilities.is_empty(), "{name}");
+        assert_eq!(
+            spec(name).unit,
+            spark_pulse_helper::proto::Unit::Actions as i32
+        );
+    }
+    assert_eq!(
+        spec("MoveAsideBuildkitDb").write_paths,
+        &["/var/lib/docker"]
+    );
     assert!(!spec("ChownEngineCaches").disruptive);
     assert!(!spec("EnableLinger").disruptive);
     assert_eq!(
