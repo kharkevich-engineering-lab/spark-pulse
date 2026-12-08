@@ -846,19 +846,33 @@ def test_ha_mode_needs_postgres_and_a_key(cluster_key, monkeypatch):
     assert not cluster.ha_mode()
 
 
-def test_the_key_is_cached_by_file_version(cluster_key, monkeypatch):
+def test_the_key_is_validated_once_per_content(cluster_key, monkeypatch):
     from spark_pulse import cluster
 
-    reads = []
-    real = type(cluster_key).read_text
+    decoded = []
+    real = cluster.base64.b64decode
     monkeypatch.setattr(
-        type(cluster_key),
-        "read_text",
-        lambda self, *a, **k: reads.append(self) or real(self, *a, **k),
+        cluster.base64, "b64decode", lambda *a, **k: decoded.append(1) or real(*a, **k)
     )
     first = cluster.cluster_key()
     assert cluster.cluster_key() == first
-    assert len(reads) == 1
+    assert len(decoded) == 1
+
+
+def test_an_in_place_rewrite_with_the_same_mtime_is_picked_up(cluster_key):
+    import os
+
+    from spark_pulse import cluster
+
+    first = cluster.cluster_key()
+    stamp = cluster_key.stat()
+    other = cluster.base64.b64encode(bytes(range(32))) + b"\n"
+    assert len(other) == stamp.st_size
+    with open(cluster_key, "r+b") as handle:  # same inode, same size
+        handle.write(other)
+    os.utime(cluster_key, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert cluster_key.stat().st_mtime_ns == stamp.st_mtime_ns
+    assert cluster.cluster_key() == bytes(range(32)) != first
 
 
 def test_a_replaced_key_file_is_picked_up(cluster_key):
@@ -900,7 +914,6 @@ def test_the_permission_warning_is_once_per_file_version(cluster_key, caplog):
 
     from spark_pulse import cluster
 
-    cluster._cache.clear()
     cluster_key.chmod(0o644)
     with caplog.at_level(logging.WARNING):
         cluster.cluster_key()
@@ -909,6 +922,20 @@ def test_the_permission_warning_is_once_per_file_version(cluster_key, caplog):
         cluster_key.chmod(0o644)
         cluster.cluster_key()
     assert sum("readable by" in r.message for r in caplog.records) == 2
+
+
+def test_a_chmod_after_caching_is_warned_about(cluster_key, caplog):
+    import logging
+
+    from spark_pulse import cluster
+
+    cluster.cluster_key()
+    assert not caplog.records
+    cluster_key.chmod(0o644)
+    with caplog.at_level(logging.WARNING):
+        cluster.cluster_key()
+        cluster.cluster_key()
+    assert sum("readable by" in r.message for r in caplog.records) == 1
 
 
 def test_the_colocated_default_keeps_its_files_and_creates_no_rows(tmp_path):

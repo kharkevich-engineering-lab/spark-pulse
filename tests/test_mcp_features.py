@@ -1473,12 +1473,15 @@ class TestConfirmationAcrossReplicas:
         payload = mcp_confirm.read_state(
             state, tool=tool, args=self.ARGS, subject="alice"
         )
-        assert payload["ha"] is True
+        assert payload.ha is True
         monkeypatch.delenv(cluster.CLUSTER_KEY_FILE_ENV)  # not HA any more
         mcp_confirm.consume(payload)
         with db.session_scope() as session:
             assert session.query(mcp_confirm.UsedNonce).count() == 1
-        assert mcp_confirm._nonce_digest(payload["nonce"]) not in mcp_confirm._spent
+        assert (
+            mcp_confirm._nonce_digest(payload.payload["nonce"])
+            not in mcp_confirm._spent
+        )
 
     def test_a_configured_key_file_that_is_gone_still_raises(self, ha):
         # The other half: a replica whose key vanished must stop, never write

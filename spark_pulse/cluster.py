@@ -139,8 +139,8 @@ def key_permission_warning(path: Path | None = None) -> str | None:
     return None
 
 
-#: path -> ((mtime_ns, size, inode), key): the last good read of each key file.
-_cache: dict[str, tuple[tuple[int, int, int], bytes]] = {}
+#: path -> (raw file bytes, mode bits, key): the last good read of each key file.
+_cache: dict[str, tuple[bytes, int, bytes]] = {}
 
 
 def ha_key() -> bytes | None:
@@ -172,39 +172,36 @@ def cluster_key() -> bytes:
 
 
 def _read_key(path: Path) -> bytes:
-    """The key in ``path``, cached by ``(mtime_ns, size, inode)`` (#416).
+    """The key in ``path``, validated once per distinct content (#416).
 
-    The file is stat'ed on every call, so a replaced or rotated key is picked
-    up at once and a file that vanished raises even when it was cached. Only a
-    good read is cached: a malformed key is re-read (and re-raised) each time.
-    The permission warning is logged once per file version, on the read.
+    The file (44 bytes) is read on every call and the cache is keyed by what it
+    holds, never by a timestamp: an in-place rewrite that leaves mtime and size
+    alone still yields the new key, a vanished file raises even when it was
+    cached, and a malformed one raises on every call (only good reads are
+    cached). The permission warning is logged when the content or the mode bits
+    change, so once per file version.
     """
     name = str(path)
     try:
-        info = path.stat()
+        raw = path.read_bytes()
+        mode = path.stat().st_mode & 0o777
     except OSError as exc:
         _cache.pop(name, None)
         raise ClusterKeyError(f"cannot read the cluster key {path}: {exc}") from exc
-    version = (info.st_mtime_ns, info.st_size, info.st_ino)
     cached = _cache.get(name)
-    if cached is not None and cached[0] == version:
-        return cached[1]
-    warning = key_permission_warning(path)
-    if warning:
-        logger.warning(warning)
+    if cached is not None and cached[0] == raw and cached[1] == mode:
+        return cached[2]
+    if mode & 0o077:
+        logger.warning(key_permission_warning(path))
     try:
-        text = path.read_text().strip()
-    except OSError as exc:
-        raise ClusterKeyError(f"cannot read the cluster key {path}: {exc}") from exc
-    try:
-        key = base64.b64decode(text, validate=True)
+        key = base64.b64decode(raw.decode().strip(), validate=True)
     except (binascii.Error, ValueError) as exc:
         raise ClusterKeyError(f"{path} is not base64 ({exc})") from exc
     if len(key) != KEY_BYTES:
         raise ClusterKeyError(
             f"{path} decodes to {len(key)} bytes; the cluster key is {KEY_BYTES}"
         )
-    _cache[name] = (version, key)
+    _cache[name] = (raw, mode, key)
     return key
 
 
