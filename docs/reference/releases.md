@@ -50,10 +50,12 @@ against the digest in the bundle's metadata but not against a signature. That
 is governed by one switch, `allow_unsigned_updates` in
 `/etc/spark-pulse/helper.toml`, which is root-owned, is written `true` by every
 install for now, and which a reinstall leaves at an explicit `false`. The
-trade-off is one line: with it on, anyone who controls the operator's account or
-the control plane that drives its agent can install a root binary, which on
-these nodes adds no reach the account's sudo does not already have; signing
-closes it. To turn it off, set `allow_unsigned_updates = false` in
+trade-off, in one line: the agent's sudo is narrow and passwordless only for
+fixed paths, so unsigned updates do add reach (whoever controls the agent
+process or the operator's account can install a root binary, which a
+password-less agent could not do before), and the `.meta` digest only guards
+against corruption, not tampering, since the agent writes both; signing closes
+it. To turn it off, set `allow_unsigned_updates = false` in
 `/etc/spark-pulse/helper.toml` and restart the helper units
 (`sudo systemctl restart spark-pulse-helper.service spark-pulse-actions.service`);
 updates then read `unavailable: unsigned release; allow_unsigned_updates is off

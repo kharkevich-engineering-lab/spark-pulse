@@ -317,6 +317,24 @@ if [ "$SUDOERS" -eq 1 ]; then
 fi
 
 if [ "$HELPER" -eq 1 ]; then
+    # keep_helper_switch CONF FILE: carry an explicit `allow_unsigned_updates =
+    # false` of the node's CONF into the freshly rendered FILE. A CONF that
+    # exists and cannot be read is a stop, not "no switch", and so is a value
+    # that is neither true nor false: never a silent `true`. (The binary is
+    # installed before the config, so a failed swap never leaves an old helper
+    # facing a config it was not written for.)
+    keep_helper_switch() {
+        [ -e "$1" ] || [ -L "$1" ] || return 0
+        existing=$(cat "$1") || die "cannot read $1 to keep its allow_unsigned_updates setting"
+        key_line=$(printf '%s\n' "$existing" | grep -E '^[[:space:]]*allow_unsigned_updates[[:space:]]*=' | tail -n 1 || true)
+        [ -n "$key_line" ] || return 0
+        if printf '%s\n' "$key_line" | grep -Eq '^[[:space:]]*allow_unsigned_updates[[:space:]]*=[[:space:]]*false[[:space:]]*(#.*)?$'; then
+            sed -E 's/^([[:space:]]*allow_unsigned_updates[[:space:]]*=[[:space:]]*)true[[:space:]]*(#.*)?$/\1false/' "$2" >"$2.kept"
+            mv "$2.kept" "$2"
+        elif ! printf '%s\n' "$key_line" | grep -Eq '^[[:space:]]*allow_unsigned_updates[[:space:]]*=[[:space:]]*true[[:space:]]*(#.*)?$'; then
+            die "$1 has an allow_unsigned_updates line that is neither true nor false: fix it, then run this again"
+        fi
+    }
     # The privileged helper's units, as the SSH installer writes them (the
     # bundle carries them rendered with stand-ins for the agent's uid, group
     # and home). Needs root: every step below goes through sudo.
@@ -355,10 +373,7 @@ if [ "$HELPER" -eq 1 ]; then
     done
     # Root's switch for unsigned updates is written `true` by every install for
     # now (#356), but a node whose root set it to `false` keeps it so.
-    if grep -Eq '^[[:space:]]*allow_unsigned_updates[[:space:]]*=[[:space:]]*false' /etc/spark-pulse/helper.toml 2>/dev/null; then
-        sed 's/^allow_unsigned_updates = true$/allow_unsigned_updates = false/' "$WORK/helper/helper.toml" >"$WORK/helper/helper.toml.kept"
-        mv "$WORK/helper/helper.toml.kept" "$WORK/helper/helper.toml"
-    fi
+    keep_helper_switch /etc/spark-pulse/helper.toml "$WORK/helper/helper.toml"
     if [ -n "$HELPER_VERSION" ]; then
         printf '%s\n' "$HELPER_VERSION" >"$WORK/helper/helper.version"
     fi

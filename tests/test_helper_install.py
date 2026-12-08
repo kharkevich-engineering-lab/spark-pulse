@@ -911,3 +911,26 @@ def test_a_venv_or_system_install_needs_no_pythonpath(monkeypatch):
     monkeypatch.setattr(sysconfig, "get_path", lambda _k: str(here))
     assert helper_install.root_python_path() == ""
     assert "PYTHONPATH" not in helper_install.apply_command("alex")
+
+
+def test_an_unparseable_switch_is_refused_never_rewritten_to_true():
+    plan = helper_install.plan_install(
+        b"bin", user="a", group="a", uid=1000, home="/h", version="1.0.0"
+    )
+    with pytest.raises(
+        helper_install.HelperSwitchInvalid, match="neither true nor false"
+    ):
+        helper_install.with_existing_switch(
+            plan,
+            helper_install.Facts(
+                config="agent_uid = 1\nallow_unsigned_updates = nope\n"
+            ),
+        )
+
+
+def test_the_binary_is_installed_before_the_config_that_names_a_new_key():
+    plan = helper_install.plan_install(
+        b"bin", user="a", group="a", uid=1000, home="/h", version="1.0.0"
+    )
+    whys = [step.why for step in plan.install_steps("/stage")]
+    assert whys.index("install the helper binary") < whys.index("write helper.toml")

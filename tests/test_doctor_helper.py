@@ -120,7 +120,7 @@ def test_unsigned_updates_read_ok_and_say_so():
             )
         )
     )
-    assert "unsigned" not in off["helper-actions"].detail
+    assert "updates unsigned" not in off["helper-actions"].detail
 
 
 def test_a_running_unit_reports_its_version():
@@ -722,3 +722,31 @@ def test_a_treat_names_the_helper_in_apply_beside_the_tunings():
         nodes._tuning_ids({"restore": ["helper"]}, "restore")
     with pytest.raises(HTTPException):
         nodes._tuning_ids({"apply": ["nonsense"]}, "apply", extra=("helper",))
+
+
+def test_a_helper_that_cannot_update_itself_warns():
+    found = findings(
+        read(
+            profiles.NodeProfile(
+                **{
+                    **profiles.SPARK_WITH_HELPER.__dict__,
+                    "helper_update_mode": "unavailable",
+                }
+            )
+        )
+    )
+    finding = found["helper-actions"]
+    assert finding.status == "warn"
+    assert "allow_unsigned_updates is off" in finding.detail
+
+
+def test_a_helper_that_does_not_report_its_mode_is_noted_not_a_fault():
+    found = findings(
+        read(
+            profiles.NodeProfile(
+                **{**profiles.SPARK_WITH_HELPER.__dict__, "helper_update_mode": ""}
+            )
+        )
+    )
+    assert found["helper-actions"].status == "ok"
+    assert "update mode is not reported" in found["helper-actions"].detail

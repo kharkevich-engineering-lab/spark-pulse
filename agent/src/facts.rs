@@ -713,6 +713,13 @@ pub fn stage_problem(stage: &Path, exe: &Path) -> Result<(), String> {
     }
 }
 
+/// Whether the stage holds a signature pair beside the helper (#356).
+pub fn stage_signed(stage: &Path) -> bool {
+    [".sig", ".cert"]
+        .iter()
+        .all(|ext| stage.join(format!("{HELPER_NAME}{ext}")).is_file())
+}
+
 /// What the stage directory holds: `(sha256, runs, reason)`, computed inline
 /// (the heartbeat path uses [`helper_staged`], which caches the expensive
 /// part). The digest is of the staged binary, reported only for a complete set.
@@ -997,6 +1004,7 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
         helper_staged_sha256,
         helper_staged_runs,
         helper_stage_reason,
+        helper_stage_signed: stage_signed(Path::new(HELPER_STAGE_DIR)),
         // Set by the executor, which owns the cached helper status (#249).
         helper_units: Vec::new(),
     }

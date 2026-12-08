@@ -710,6 +710,68 @@ class TestHelperUpdate:
         connection.facts.helper_units.extend(units(""))
         assert au.helper_state_now(self.node()) == "unavailable: unsigned release"
 
+    async def test_a_failure_reading_the_update_mode_is_named_not_called_unsigned(
+        self, running, helper, monkeypatch
+    ):
+        from spark_pulse import tools
+
+        au, calls, state = helper
+        state["signed"] = False
+
+        first = tools.helper.status  # the units read first answers (the fixture's)
+        asked = []
+
+        def boom(node, services=None):
+            asked.append(node)
+            if len(asked) == 1:
+                return first(node, services)
+            raise RuntimeError("socket gone")
+
+        monkeypatch.setattr(tools.helper, "status", boom)
+        self.attach(running, state, helper_staged_sha256=self.PACKAGED)
+        reported = au.update_helper(self.node())["state"]
+        assert (
+            "could not read the helper's update mode: RuntimeError: socket gone"
+            in reported
+        )
+        assert "unsigned release" not in reported
+        assert calls["invoked"] == []
+
+    async def test_a_signed_helper_is_not_pushed_a_stage_with_no_signature(
+        self, running, helper, monkeypatch
+    ):
+        from spark_pulse import tools
+
+        au, calls, state = helper
+
+        class Report:
+            def unit(self, name):
+                return type(
+                    "U",
+                    (),
+                    {
+                        "state": "RUNNING",
+                        "binary_sha256": "old",
+                        "detail": "",
+                        "update_mode": "signed",
+                    },
+                )()
+
+        monkeypatch.setattr(
+            tools.helper, "status", lambda node, services=None: Report()
+        )
+        connection = self.attach(
+            running,
+            state,
+            helper_staged_sha256=self.PACKAGED,
+            helper_stage_signed=False,
+        )
+        assert "carries no signature" in au.update_helper(self.node())["state"]
+        assert calls["invoked"] == []
+        connection.facts.helper_stage_signed = True
+        au.update_helper(self.node())
+        assert calls["invoked"] == [PEER_ID]
+
     async def test_a_version_the_bytes_do_not_print_is_final(self, running, helper):
         au, calls, state = helper
         self.attach(running, state, helper_staged_sha256=self.PACKAGED)

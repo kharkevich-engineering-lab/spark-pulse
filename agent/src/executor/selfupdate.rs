@@ -292,9 +292,22 @@ pub fn stage_own_bundle(exe: &Path, stage: &Path) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     };
+    // The `.meta` must be one this agent would write: an older format (no
+    // `sha256=`) is rewritten, since an unsigned helper needs the digest.
+    let digest = std::fs::read(bundle.join("BUNDLE.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|m| {
+            m.get("helper_sha256")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+        })
+        .unwrap_or_default();
+    let meta_current = std::fs::read_to_string(stage.join("spark-pulse-helper.meta"))
+        .is_ok_and(|text| digest.is_empty() || text.contains(&format!("sha256={digest}")));
     // A stale `.sig` beside an unsigned set is not current either.
     let sig_state = |name: &str| stage.join(name).exists();
-    let current = stage.join("spark-pulse-helper.meta").is_file()
+    let current = meta_current
         && files.iter().all(|(from, name)| same(from, name))
         && (files.len() == STAGE_FILES.len()
             || !(sig_state("spark-pulse-helper.sig") || sig_state("spark-pulse-helper.cert")));
@@ -756,6 +769,30 @@ mod tests {
         std::fs::remove_file(stage.join("spark-pulse-helper.meta")).unwrap();
         super::stage_own_bundle(&bundle.join("bin/spark-pulse-agent"), &stage);
         assert!(stage.join("spark-pulse-helper.meta").is_file());
+    }
+
+    #[test]
+    fn a_stage_with_an_old_format_meta_is_rewritten_and_reports_whether_it_is_signed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bundle, stage) = (dir.path().join("b"), dir.path().join("s"));
+        std::fs::create_dir(&stage).unwrap();
+        bundle_with_helper(&bundle, false);
+        let exe = bundle.join("bin/spark-pulse-agent");
+        super::stage_own_bundle(&exe, &stage);
+        assert!(!crate::facts::stage_signed(&stage));
+        // An older agent's meta: the same bytes, no `sha256=`.
+        std::fs::write(
+            stage.join("spark-pulse-helper.meta"),
+            "version=1.2.3\nprotocol=1\ntarget=aarch64-unknown-linux-gnu\n",
+        )
+        .unwrap();
+        super::stage_own_bundle(&exe, &stage);
+        let meta = std::fs::read_to_string(stage.join("spark-pulse-helper.meta")).unwrap();
+        assert!(meta.contains("sha256="), "{meta}");
+        let signed = dir.path().join("signed");
+        bundle_with_helper(&signed, true);
+        stage_helper(&signed, &stage).unwrap();
+        assert!(crate::facts::stage_signed(&stage));
     }
 
     #[test]

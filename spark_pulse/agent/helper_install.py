@@ -453,21 +453,42 @@ class HelperPlan:
         return list(found)
 
 
-def switch_of(config: str | None) -> bool | None:
-    """``allow_unsigned_updates`` as a ``helper.toml`` text sets it: ``True`` or
-    ``False`` when it says so, ``None`` when the key is absent or unreadable."""
+class HelperSwitchInvalid(BootstrapError):
+    """``helper.toml`` has an ``allow_unsigned_updates`` line that is neither
+    ``true`` nor ``false``: refused, never rewritten to ``true`` (#356)."""
+
+
+def _switch_value(config: str | None) -> str | None:
+    """The text after ``allow_unsigned_updates =`` (the last such line, as the
+    helper reads it), or ``None`` when the key is absent."""
+    found = None
     for raw in (config or "").splitlines():
         key, sep, value = raw.split("#", 1)[0].partition("=")
         if sep and key.strip() == "allow_unsigned_updates":
-            return {"true": True, "false": False}.get(value.strip())
-    return None
+            found = value.strip()
+    return found
+
+
+def switch_of(config: str | None) -> bool | None:
+    """``allow_unsigned_updates`` as a ``helper.toml`` text sets it: ``True`` or
+    ``False`` when it says so, ``None`` when the key is absent or is neither
+    (:func:`with_existing_switch` refuses the latter)."""
+    return {"true": True, "false": False}.get(_switch_value(config) or "")
 
 
 def with_existing_switch(plan: HelperPlan, facts: "Facts") -> HelperPlan:
     """``plan`` with root's switch kept as the node has it: a node whose
     ``helper.toml`` says ``allow_unsigned_updates = false`` keeps it ``false``
     through a reinstall, because only root turns it back on (#356). Any other
-    state (absent, ``true``, no file) installs the default."""
+    state (absent, ``true``, no file) installs the default. A line that is
+    neither ``true`` nor ``false`` is refused (:class:`HelperSwitchInvalid`),
+    never replaced."""
+    value = _switch_value(facts.config)
+    if value is not None and value not in ("true", "false"):
+        raise HelperSwitchInvalid(
+            f"{CONFIG_PATH} has allow_unsigned_updates = {value!r}, which is "
+            "neither true nor false: fix it on the node, then install again"
+        )
     if switch_of(facts.config) is not False:
         return plan
     config = bootstrap.render_helper_config(plan.uid, allow_unsigned_updates=False)

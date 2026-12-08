@@ -317,18 +317,24 @@ def _unsigned_reason(mode: str) -> str:
     return "unsigned release"
 
 
-def _update_mode(node: Any) -> str:
-    """The ``update_mode`` ``node``'s actions unit reports right now (``signed``,
-    ``unsigned``, ``unavailable``), or ``""`` when it does not say: a helper that
-    predates the field, a unit that is not running, a node that cannot be asked."""
+def _update_mode(node: Any) -> tuple[str, str]:
+    """``(mode, error)``: the ``update_mode`` ``node``'s actions unit reports
+    right now (``signed``, ``unsigned``, ``unavailable``), or ``""`` when it
+    does not say (a helper that predates the field, a unit that is not
+    running). ``error`` is set when reading it failed, which is not the same
+    as the helper saying nothing."""
     from spark_pulse import tools
 
     try:
-        return str(
-            getattr(tools.helper.status(node).unit("ACTIONS"), "update_mode", "") or ""
+        return (
+            str(
+                getattr(tools.helper.status(node).unit("ACTIONS"), "update_mode", "")
+                or ""
+            ),
+            "",
         )
-    except Exception:
-        return ""
+    except Exception as exc:
+        return "", f"{type(exc).__name__}: {exc}"
 
 
 def _forget(key: Key) -> None:
@@ -601,10 +607,17 @@ def _update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
     if agent_bundle.helper_signatures(agent_target) is None:
         # No signature for this release (#356): pushed only to a node whose
         # helper says it installs without one, never to one that verifies.
-        mode = _update_mode(node)
-        if mode != UNSIGNED:
+        mode, error = _update_mode(node)
+        if error:
             return _helper_unavailable(
-                node, _unsigned_reason(mode), log_once=f"unsigned:{packaged}"
+                node,
+                f"could not read the helper's update mode: {error}",
+                log_once=f"mode:{node.id}:{error}",
+            )
+        if mode != UNSIGNED:
+            reason = _unsigned_reason(mode)
+            return _helper_unavailable(
+                node, reason, log_once=f"unsigned:{node.id}:{reason}:{packaged}"
             )
     if key in _helper_final:
         return _helper_unavailable(node, _helper_final[key])
@@ -615,6 +628,14 @@ def _update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
             or "refused: untrusted state directory (retrying later)",
         )
 
+    if _staged_digest(node) == packaged and not _stage_signed(node):
+        # A stage with no signature is installable only by a helper that
+        # accepts one: not by one that verifies (#356).
+        mode, _ = _update_mode(node)
+        if mode == "signed":
+            return _helper_unavailable(
+                node, "could not stage: the staged helper carries no signature"
+            )
     if _staged_digest(node) != packaged:
         reason = _stage_reason(node)
         if "being checked" in reason:
@@ -816,6 +837,11 @@ def _agent_digest(node: Any) -> str:
 def _staged_digest(node: Any) -> str:
     facts = _facts(node)
     return str(getattr(facts, "helper_staged_sha256", "") or "") if facts else ""
+
+
+def _stage_signed(node: Any) -> bool:
+    facts = _facts(node)
+    return bool(getattr(facts, "helper_stage_signed", False)) if facts else False
 
 
 def _stage_reason(node: Any) -> str:

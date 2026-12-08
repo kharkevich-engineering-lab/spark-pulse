@@ -149,11 +149,14 @@ def evaluate_helper(
         install = False
         stood = currency(unit, current, shipped_version)
         # Reported, not a warning: root allowed it in helper.toml (#356).
-        updates = (
-            "; updates unsigned (allowed by helper.toml)"
-            if state == "RUNNING" and getattr(unit, "update_mode", "") == "unsigned"
-            else ""
-        )
+        mode = getattr(unit, "update_mode", "")
+        updates = ""
+        if state == "RUNNING":
+            if mode == "unsigned":
+                updates = "; updates unsigned (allowed by helper.toml)"
+            elif mode == "":
+                # Information, not a fault: an older helper does not say.
+                updates = "; its update mode is not reported (an older helper)"
         if state == "RUNNING":
             if stood == "unreported":
                 finding = Finding(
@@ -186,6 +189,18 @@ def evaluate_helper(
                     "plane ships",
                     verdict=verdict,
                     remedy=remedy,
+                )
+            elif mode == "unavailable":
+                finding = Finding(
+                    CHECK_IDS[name],
+                    "warn",
+                    f"the {label} helper unit is running{version}; helper cannot "
+                    "update itself: allow_unsigned_updates is off; reinstall to "
+                    "update",
+                    verdict=NEEDS_HUMAN,
+                    remedy="set allow_unsigned_updates = true in "
+                    "/etc/spark-pulse/helper.toml and restart the helper units, "
+                    "or reinstall the helper by hand to update it",
                 )
             else:
                 finding = Finding(

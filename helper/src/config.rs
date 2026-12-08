@@ -31,8 +31,9 @@ pub fn config_path() -> PathBuf {
     }
 }
 
-/// Parse `agent_uid = <n>`; comments and blank lines are skipped and any other
-/// key is an error, so a typo cannot silently leave the helper unconfigured.
+/// Parse `agent_uid = <n>` and `allow_unsigned_updates = true|false`; comments
+/// and blank lines are skipped. An unknown key is logged and ignored (a typo
+/// still leaves `agent_uid` unset, which is an error).
 pub fn parse(text: &str) -> Result<Config, String> {
     let mut agent_uid = None;
     let mut allow_unsigned_updates = false;
@@ -63,7 +64,10 @@ pub fn parse(text: &str) -> Result<Config, String> {
                     }
                 };
             }
-            other => return Err(format!("unknown key {other:?}")),
+            // Unknown, not an error: a newer installer's key must not stop an
+            // older helper from starting (#356 made `allow_unsigned_updates`
+            // one that did).
+            other => eprintln!("spark-pulse-helper: ignoring unknown key {other:?} in helper.toml"),
         }
     }
     agent_uid
@@ -182,7 +186,8 @@ mod tests {
         assert!(parse("").is_err());
         assert!(parse("agent_uid = -1").is_err());
         assert!(parse("agent_uid = root").is_err());
-        assert!(parse("agent_uid = 1\nagent_gid = 2").is_err());
+        // An unknown key is ignored (logged), not fatal.
+        assert_eq!(parse("agent_uid = 1\nagent_gid = 2").unwrap().agent_uid, 1);
         assert!(parse("garbage").is_err());
     }
 }

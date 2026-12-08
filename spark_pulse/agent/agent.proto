@@ -1026,6 +1026,9 @@ message NodeFacts {
   // bundle carries no signed helper, or the stage is incomplete. Empty when
   // the stage is complete.
   string helper_stage_reason = 28;
+  // Whether the stage holds a `.sig` and `.cert` beside the helper (#356): a
+  // helper that verifies signatures cannot install a stage that does not.
+  bool helper_stage_signed = 29;
 }
 
 // ── The privileged helper (#249) ────────────────────────────────────────────
