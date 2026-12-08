@@ -209,7 +209,7 @@ def test_the_committed_helper_catalogue_equals_a_fresh_export():
     )
 
 
-def test_the_export_script_checks_and_writes(tmp_path):
+def test_the_export_script_check_passes_on_the_committed_file():
     import subprocess
     import sys
     from pathlib import Path

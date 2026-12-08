@@ -344,6 +344,37 @@ def settle_tuning(finding: Finding, env: "RepairEnv") -> Finding:
     )
 
 
+def tuning_plan_entry(finding: Finding, env: "RepairEnv") -> dict[str, Any] | None:
+    """What would happen if a still-costing clean-up were named, when the helper
+    carries it: the helper first, and the SSH login (with a password unless the
+    node has none) it falls back to when the helper cannot. With no login to
+    fall back to, ``needs_ssh`` and ``fallback`` say a line is all that is left.
+    ``None`` for a clean-up the helper does not carry (the SSH path judged it
+    already, and it has never been in the plan)."""
+    info = finding.tuning
+    if not info or finding.status != "warn" or tuning_helper_blocked(finding, env):
+        return None
+    tuning = node_tuning.tuning_for(str(info.get("id", "")))
+    row = tuning_row(tuning) if tuning is not None else None
+    if row is None:
+        return None
+    can_fall_back = env.ssh and env.sudo
+    return {
+        "check": finding.check,
+        "repair": row.id,
+        "transport": HELPER,
+        "needs_ssh": False,
+        "needs_password": False,
+        "fallback": SSH if can_fall_back else HUMAN,
+        "fallback_needs_ssh": True,
+        "fallback_needs_password": bool(can_fall_back and not env.passwordless),
+        "disruptive": row.disruptive,
+        "reversible": row.reversible,
+        "needs_reboot": False,
+        "line": "",
+    }
+
+
 def row_for(finding: Finding) -> RepairAction | None:
     """The repair that answers a finding, if one is defined."""
     return next((row for row in REPAIRS if row.answers(finding)), None)

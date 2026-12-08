@@ -619,13 +619,6 @@ def _set_consequential_tuning(request: Any, node: Any) -> Any:
     return _change_tuning(request, node, consequential=True)
 
 
-@simulated_action("SetTimeSync")
-def _set_time_sync(request: Any, node: Any) -> Any:
-    if node is not None:
-        node.time_sync = request.enabled
-    return helper_pb2.TimeSyncSet(enabled=request.enabled)
-
-
 @simulated_action("ConfigureFabricPort")
 def _configure_fabric_port(request: Any, node: Any) -> Any:
     """What the real helper does (#306): check every field against what it can

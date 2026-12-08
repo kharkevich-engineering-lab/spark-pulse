@@ -13,7 +13,7 @@
 
 use crate::catalogue::{Action, Env};
 use crate::proto::{self, helper_reply::Outcome, helper_request, Failure};
-use crate::services::{failed, load_state, need_systemctl, systemctl, NO_SYSTEMCTL};
+use crate::services::{failed, load_state, need_systemctl, NO_SYSTEMCTL};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -44,7 +44,6 @@ pub fn tuning_named(id: &str) -> Option<&'static TuningSpec> {
 }
 
 const NO_SYSCTL: &str = "sysctl is missing: ";
-const NO_TIMEDATECTL: &str = "timedatectl is missing: ";
 
 /// The catalogue entry a request names, refused unless it is of the class asked.
 fn lookup(id: &str, direction: &str, consequential: bool) -> Result<&'static TuningSpec, String> {
@@ -73,83 +72,192 @@ fn lookup(id: &str, direction: &str, consequential: bool) -> Result<&'static Tun
 
 /// A `/etc/sysctl.d` file named by a step, mapped under the env's directory.
 /// Only a file directly in that directory is ever touched.
-fn sysctl_file(env: &Env, argv_path: &str) -> Result<PathBuf, Failure> {
+fn sysctl_file(env: &Env, argv_path: &str) -> Result<PathBuf, String> {
     let path = Path::new(argv_path);
     let name = path
         .file_name()
         .filter(|name| {
             path.parent() == Some(Path::new("/etc/sysctl.d")) && *name != ".." && *name != "."
         })
-        .ok_or_else(|| failed(format!("{argv_path} is not a file in /etc/sysctl.d")))?;
+        .ok_or_else(|| format!("{argv_path} is not a file in /etc/sysctl.d"))?;
     Ok(env.sysctl_dir.join(name))
 }
 
+/// How long one step may run, and the most a whole change may take. The
+/// action's own timeout (`TIMEOUT`) is above the budget, so a slow step is
+/// reported by name here rather than cut off by the server.
+const STEP_TIMEOUT: Duration = Duration::from_secs(30);
+const BUDGET_CAP: Duration = Duration::from_secs(80);
+
+/// The time a change of `steps` may take: the sum of its steps' own bounds,
+/// capped.
+fn budget(steps: usize) -> Duration {
+    (STEP_TIMEOUT * steps as u32).min(BUDGET_CAP)
+}
+
+/// Run `program` with `args` and an empty environment, for at most `limit`.
+fn run_bounded(program: &Path, args: &[&str], limit: Duration) -> Result<String, String> {
+    use std::io::Read;
+    let mut child = Command::new(program)
+        .args(args)
+        .env_clear()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run {}: {e}", program.display()))?;
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() >= limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "{} {} did not finish in {}s",
+                    program.display(),
+                    args.join(" "),
+                    limit.as_secs()
+                ));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => return Err(format!("cannot wait for {}: {e}", program.display())),
+        }
+    };
+    let (mut out, mut err) = (String::new(), String::new());
+    if let Some(mut pipe) = child.stdout.take() {
+        let _ = pipe.read_to_string(&mut out);
+    }
+    if let Some(mut pipe) = child.stderr.take() {
+        let _ = pipe.read_to_string(&mut err);
+    }
+    if status.success() {
+        Ok(out.trim().to_string())
+    } else {
+        Err(format!(
+            "{} {} failed: {}",
+            program.display(),
+            args.join(" "),
+            err.trim()
+        ))
+    }
+}
+
 /// Whether systemd has no such unit (`LoadState=not-found`).
-fn unit_missing(env: &Env, unit: &str) -> Result<bool, Failure> {
-    let state =
-        systemctl(env, &["show", "--property=LoadState", "--value", unit]).map_err(failed)?;
+fn unit_missing(env: &Env, unit: &str, limit: Duration) -> Result<bool, String> {
+    let state = run_bounded(
+        &env.systemctl,
+        &["show", "--property=LoadState", "--value", unit],
+        limit,
+    )?;
     Ok(state == "not-found")
 }
 
+/// What a step did to a file, so a later failure can put it back.
+struct Undo {
+    path: PathBuf,
+    before: Option<Vec<u8>>,
+}
+
 /// Run one step. `Ok(false)` is a step skipped for want of its unit.
-fn run_step(step: &Step, env: &Env) -> Result<bool, Failure> {
+fn run_step(step: &Step, env: &Env, undo: &mut Vec<Undo>) -> Result<bool, String> {
     if let Some(unit) = step.unit {
-        if unit_missing(env, unit)? {
+        if unit_missing(env, unit, STEP_TIMEOUT)? {
             return Ok(false);
         }
     }
     let (program, args) = step
         .argv
         .split_first()
-        .ok_or_else(|| failed("a catalogue step has no argv"))?;
+        .ok_or_else(|| "a catalogue step has no argv".to_string())?;
     match *program {
         "/usr/bin/systemctl" => {
-            need_systemctl(env).map_err(failed)?;
-            systemctl(env, args).map_err(failed)?;
+            need_systemctl(env)?;
+            run_bounded(&env.systemctl, args, STEP_TIMEOUT)?;
         }
         "/usr/sbin/sysctl" => {
             if !env.sysctl.exists() {
-                return Err(failed(format!("{NO_SYSCTL}{}", env.sysctl.display())));
+                return Err(format!("{NO_SYSCTL}{}", env.sysctl.display()));
             }
-            let output = Command::new(&env.sysctl)
-                .args(args)
-                .env_clear()
-                .output()
-                .map_err(|e| failed(format!("cannot run {}: {e}", env.sysctl.display())))?;
-            if !output.status.success() {
-                return Err(failed(format!(
-                    "sysctl {} failed: {}",
-                    args.join(" "),
-                    String::from_utf8_lossy(&output.stderr).trim()
-                )));
-            }
+            run_bounded(&env.sysctl, args, STEP_TIMEOUT)?;
         }
         "/usr/bin/tee" => {
             let [target] = args else {
-                return Err(failed("a tee step names one file"));
+                return Err("a tee step names one file".to_string());
             };
             let path = sysctl_file(env, target)?;
-            let text = step.stdin.unwrap_or("");
-            std::fs::write(&path, text)
-                .map_err(|e| failed(format!("cannot write {}: {e}", path.display())))?;
+            undo.push(Undo {
+                before: std::fs::read(&path).ok(),
+                path: path.clone(),
+            });
+            std::fs::write(&path, step.stdin.unwrap_or(""))
+                .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         }
         "/usr/bin/rm" => {
             let [flag, target] = args else {
-                return Err(failed("an rm step names one file"));
+                return Err("an rm step names one file".to_string());
             };
             if *flag != "-f" {
-                return Err(failed("an rm step is `rm -f <file>`"));
+                return Err("an rm step is `rm -f <file>`".to_string());
             }
             let path = sysctl_file(env, target)?;
+            undo.push(Undo {
+                before: std::fs::read(&path).ok(),
+                path: path.clone(),
+            });
             match std::fs::remove_file(&path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(failed(format!("cannot remove {}: {e}", path.display()))),
+                Err(e) => return Err(format!("cannot remove {}: {e}", path.display())),
             }
         }
-        other => return Err(failed(format!("{other} is not a program the helper runs"))),
+        other => return Err(format!("{other} is not a program the helper runs")),
     }
     Ok(true)
+}
+
+fn shown(step: &Step) -> String {
+    step.argv
+        .iter()
+        .map(|a| a.rsplit('/').next().unwrap_or(a))
+        .take(1)
+        .chain(step.argv.iter().skip(1).copied())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Put the files a failed change wrote or removed back as they were.
+fn roll_back(undo: Vec<Undo>) -> Vec<String> {
+    let mut said = Vec::new();
+    for item in undo.into_iter().rev() {
+        let done = match &item.before {
+            Some(bytes) => std::fs::write(&item.path, bytes),
+            None => match std::fs::remove_file(&item.path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            },
+        };
+        said.push(match done {
+            Ok(()) => format!("put {} back", item.path.display()),
+            Err(e) => format!("could not put {} back: {e}", item.path.display()),
+        });
+    }
+    said
+}
+
+/// The failure of a change that stopped part-way. A step that failed after
+/// another one ran says so in a `partial:` detail naming the steps that ran,
+/// the one that failed and what was undone, so the caller reports a node in an
+/// unknown half-state instead of running everything again; a failure of the
+/// very first step changed nothing and is an ordinary failure.
+fn stopped(ran: &[String], failed_step: &str, why: &str, undone: &[String]) -> Failure {
+    if ran.is_empty() && undone.is_empty() {
+        return failed(format!("{failed_step}: {why}"));
+    }
+    failed(format!(
+        "partial: {failed_step}: {why}; ran: [{}]; undone: [{}]",
+        ran.join("; "),
+        undone.join("; ")
+    ))
 }
 
 fn change(tuning: &TuningSpec, direction: &str, env: &Env) -> Result<proto::TuningSet, Failure> {
@@ -158,20 +266,35 @@ fn change(tuning: &TuningSpec, direction: &str, env: &Env) -> Result<proto::Tuni
     } else {
         tuning.restore
     };
-    let (mut run, mut skipped) = (0u32, 0u32);
-    // Stops at the first step that fails: a node is never left with the second
-    // half of a change reported as done.
+    let limit = budget(steps.len());
+    let started = std::time::Instant::now();
+    let (mut ran, mut skipped) = (Vec::<String>::new(), 0u32);
+    let mut undo = Vec::new();
     for step in steps {
-        if run_step(step, env)? {
-            run += 1;
-        } else {
-            skipped += 1;
+        if started.elapsed() >= limit {
+            let undone = roll_back(std::mem::take(&mut undo));
+            return Err(stopped(
+                &ran,
+                &shown(step),
+                &format!("the change ran out of its {}s budget", limit.as_secs()),
+                &undone,
+            ));
+        }
+        match run_step(step, env, &mut undo) {
+            Ok(true) => ran.push(shown(step)),
+            Ok(false) => skipped += 1,
+            Err(why) => {
+                // A drop-in written for a value that then could not be set is
+                // put back: the node keeps its old setting and its old file.
+                let undone = roll_back(std::mem::take(&mut undo));
+                return Err(stopped(&ran, &shown(step), &why, &undone));
+            }
         }
     }
     Ok(proto::TuningSet {
         id: tuning.id.to_string(),
         direction: direction.to_string(),
-        steps_run: run,
+        steps_run: ran.len() as u32,
         steps_skipped: skipped,
     })
 }
@@ -207,8 +330,17 @@ fn manager_answers(env: &Env, unit: &str) -> Result<(), String> {
 /// the drop-in directory is writable from this unit when the host has one.
 fn dry_run_tuning(tuning: &TuningSpec, env: &Env) -> Result<(), String> {
     needs_programs(tuning, env)?;
-    if let Some(unit) = tuning.apply.iter().find_map(|s| s.unit) {
-        manager_answers(env, unit)?;
+    let mut seen = Vec::new();
+    for unit in tuning
+        .apply
+        .iter()
+        .chain(tuning.restore)
+        .filter_map(|s| s.unit)
+    {
+        if !seen.contains(&unit) {
+            seen.push(unit);
+            manager_answers(env, unit)?;
+        }
     }
     if uses(tuning, "/usr/bin/tee") && env.sysctl_dir.is_dir() {
         let dir = std::ffi::CString::new(env.sysctl_dir.as_os_str().as_encoded_bytes())
@@ -236,7 +368,7 @@ impl Action for SetTuning {
     type Req = proto::SetTuning;
     type Rep = proto::TuningSet;
     const NAME: &'static str = "SetTuning";
-    const TIMEOUT: Duration = Duration::from_secs(60);
+    const TIMEOUT: Duration = Duration::from_secs(90);
 
     fn available(env: &Env) -> Result<(), String> {
         need_systemctl(env)
@@ -290,7 +422,7 @@ impl Action for SetConsequentialTuning {
     type Req = proto::SetConsequentialTuning;
     type Rep = proto::TuningSet;
     const NAME: &'static str = "SetConsequentialTuning";
-    const TIMEOUT: Duration = Duration::from_secs(60);
+    const TIMEOUT: Duration = Duration::from_secs(90);
 
     fn available(env: &Env) -> Result<(), String> {
         need_systemctl(env)
@@ -336,89 +468,6 @@ impl Action for SetConsequentialTuning {
     }
 }
 
-// ── SetTimeSync ─────────────────────────────────────────────────────────────
-
-pub struct SetTimeSync;
-
-fn need_timedatectl(env: &Env) -> Result<(), String> {
-    if env.timedatectl.exists() {
-        Ok(())
-    } else {
-        Err(format!("{NO_TIMEDATECTL}{}", env.timedatectl.display()))
-    }
-}
-
-impl Action for SetTimeSync {
-    type Req = proto::SetTimeSync;
-    type Rep = proto::TimeSyncSet;
-    const NAME: &'static str = "SetTimeSync";
-    const TIMEOUT: Duration = Duration::from_secs(30);
-
-    fn available(env: &Env) -> Result<(), String> {
-        need_timedatectl(env)
-    }
-
-    fn lacks_hardware(reason: &str) -> bool {
-        reason.starts_with(NO_TIMEDATECTL)
-    }
-
-    fn validate(_req: &Self::Req) -> Result<(), String> {
-        Ok(())
-    }
-
-    /// `timedatectl set-ntp true|false`, a fixed argv.
-    fn run(req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
-        let word = if req.enabled { "true" } else { "false" };
-        let output = Command::new(&env.timedatectl)
-            .args(["set-ntp", word])
-            .env_clear()
-            .output()
-            .map_err(|e| failed(format!("cannot run {}: {e}", env.timedatectl.display())))?;
-        if !output.status.success() {
-            return Err(failed(format!(
-                "timedatectl set-ntp {word} failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            )));
-        }
-        Ok(proto::TimeSyncSet {
-            enabled: req.enabled,
-        })
-    }
-
-    fn sample() -> Self::Req {
-        proto::SetTimeSync { enabled: true }
-    }
-
-    /// `timedatectl` answers (D-Bus reachable, polkit); nothing is set.
-    fn dry_run(_req: &Self::Req, env: &Env) -> Result<(), String> {
-        need_timedatectl(env)?;
-        let output = Command::new(&env.timedatectl)
-            .args(["show", "--property=NTP", "--value"])
-            .env_clear()
-            .output()
-            .map_err(|e| format!("cannot run {}: {e}", env.timedatectl.display()))?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(format!(
-                "timedatectl show failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ))
-        }
-    }
-
-    fn pick(action: &helper_request::Action) -> Option<&Self::Req> {
-        match action {
-            helper_request::Action::SetTimeSync(r) => Some(r),
-            _ => None,
-        }
-    }
-
-    fn outcome(rep: Self::Rep) -> Outcome {
-        Outcome::TimeSyncSet(rep)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,7 +501,6 @@ mod tests {
             systemctl: recorder(dir, "systemctl", "echo loaded"),
             sysctl: recorder(dir, "sysctl", "echo ok"),
             sysctl_dir,
-            timedatectl: recorder(dir, "timedatectl", "echo yes"),
             ..Env::default()
         }
     }
@@ -627,6 +675,81 @@ mod tests {
     }
 
     #[test]
+    fn a_step_that_fails_after_another_ran_is_a_partial_failure_naming_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = env_in(dir.path());
+        env.systemctl = recorder(
+            dir.path(),
+            "systemctl",
+            "case \"$*\" in *cups.path*) echo nope >&2; exit 1;; *) echo loaded;; esac",
+        );
+        let err = SetTuning::run(&set("printing", "apply"), &env).unwrap_err();
+        assert_eq!(err.kind, FailureKind::Failed as i32, "{err:?}");
+        assert!(err.detail.starts_with("partial: "), "{err:?}");
+        assert!(
+            err.detail.contains("systemctl disable --now cups.socket"),
+            "{err:?}"
+        );
+        assert!(
+            err.detail.contains("cups.path") && err.detail.contains("nope"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn the_watermark_drop_in_is_put_back_when_sysctl_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = env_in(dir.path());
+        env.sysctl = recorder(dir.path(), "sysctl", "echo denied >&2; exit 1");
+        let file = env.sysctl_dir.join("90-watermark-boost.conf");
+        let err = SetTuning::run(&set("watermark_boost", "apply"), &env).unwrap_err();
+        assert!(!file.exists(), "the drop-in was left behind");
+        assert!(err.detail.starts_with("partial: "), "{err:?}");
+        assert!(
+            err.detail.contains("put ") && err.detail.contains("back"),
+            "{err:?}"
+        );
+        // A drop-in that was there before comes back as it was.
+        fs::write(&file, "old\n").unwrap();
+        SetTuning::run(&set("watermark_boost", "apply"), &env).unwrap_err();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "old\n");
+    }
+
+    #[test]
+    fn a_step_that_hangs_is_killed_and_the_budget_is_the_steps_sum_capped() {
+        assert_eq!(budget(1), Duration::from_secs(30));
+        assert_eq!(budget(2), Duration::from_secs(60));
+        assert_eq!(budget(4), BUDGET_CAP);
+        assert!(BUDGET_CAP < SetTuning::TIMEOUT);
+        let dir = tempfile::tempdir().unwrap();
+        let script = recorder(dir.path(), "slow", "sleep 5");
+        let started = std::time::Instant::now();
+        let err = run_bounded(&script, &[], Duration::from_millis(200)).unwrap_err();
+        assert!(err.contains("did not finish"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn the_dry_run_asks_about_every_distinct_unit_of_both_directions() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env_in(dir.path());
+        SetTuning::dry_run(&set("printing", "apply"), &env).unwrap();
+        let shown = log(dir.path(), "systemctl");
+        for unit in [
+            "cups.socket",
+            "cups.path",
+            "cups-browsed.service",
+            "cups.service",
+        ] {
+            assert_eq!(shown.matches(unit).count(), 1, "{unit}: {shown}");
+        }
+        // A manager that cannot answer for a unit only the restore names fails it.
+        let mut env = env_in(dir.path());
+        env.systemctl = recorder(dir.path(), "systemctl", "echo broken >&2; exit 1");
+        assert!(SetTuning::dry_run(&set("printing", "apply"), &env).is_err());
+    }
+
+    #[test]
     fn a_file_outside_the_sysctl_directory_is_never_named() {
         let dir = tempfile::tempdir().unwrap();
         let env = env_in(dir.path());
@@ -666,36 +789,14 @@ mod tests {
     }
 
     #[test]
-    fn time_sync_is_one_fixed_argv_in_either_direction() {
-        let dir = tempfile::tempdir().unwrap();
-        let env = env_in(dir.path());
-        assert!(
-            SetTimeSync::run(&proto::SetTimeSync { enabled: true }, &env)
-                .unwrap()
-                .enabled
-        );
-        assert!(
-            !SetTimeSync::run(&proto::SetTimeSync { enabled: false }, &env)
-                .unwrap()
-                .enabled
-        );
-        assert_eq!(
-            log(dir.path(), "timedatectl"),
-            "set-ntp true\nset-ntp false\n"
-        );
-    }
-
-    #[test]
     fn each_dry_run_passes_over_a_scratch_host_and_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let env = env_in(dir.path());
         assert!(SetTuning::dry_run(&SetTuning::sample(), &env).is_ok());
         assert!(SetConsequentialTuning::dry_run(&SetConsequentialTuning::sample(), &env).is_ok());
-        assert!(SetTimeSync::dry_run(&SetTimeSync::sample(), &env).is_ok());
         let text = log(dir.path(), "systemctl");
         assert!(!text.contains("disable") && !text.contains("set-default"));
         assert_eq!(log(dir.path(), "sysctl"), "");
-        assert!(!log(dir.path(), "timedatectl").contains("set-ntp"));
         assert_eq!(fs::read_dir(&env.sysctl_dir).unwrap().count(), 0);
     }
 
@@ -705,11 +806,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut env = env_in(dir.path());
         env.systemctl = dir.path().join("no-systemctl");
-        env.timedatectl = dir.path().join("no-timedatectl");
         for skip in [
             (registered::<SetTuning>().dry_run_sample)(&env).unwrap_err(),
             (registered::<SetConsequentialTuning>().dry_run_sample)(&env).unwrap_err(),
-            (registered::<SetTimeSync>().dry_run_sample)(&env).unwrap_err(),
         ] {
             assert!(skip.starts_with(UNAVAILABLE_HERE), "{skip}");
         }

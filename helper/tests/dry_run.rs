@@ -136,8 +136,7 @@ fn the_repair_declarations_match_what_the_doctor_relies_on() {
     // The tunings (#308): the consequential class is the disruptive one.
     assert!(spec("SetConsequentialTuning").disruptive);
     assert!(!spec("SetTuning").disruptive);
-    assert!(!spec("SetTimeSync").disruptive);
-    for name in ["SetTuning", "SetConsequentialTuning", "SetTimeSync"] {
+    for name in ["SetTuning", "SetConsequentialTuning"] {
         assert!(spec(name).capabilities.is_empty(), "{name}");
         assert_eq!(
             spec(name).unit,

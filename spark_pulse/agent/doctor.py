@@ -313,6 +313,11 @@ async def _diagnose(
         if f.check not in HELPER_IDS
         if (plan := doctor_repairs.plan_entry(f, env)) is not None
     ]
+    report.repairs_plan += [
+        plan
+        for f in report.findings
+        if (plan := doctor_repairs.tuning_plan_entry(f, env)) is not None
+    ]
     report.findings = [
         doctor_repairs.settle_tuning(doctor_repairs.settle(f, env), env)
         for f in report.findings
@@ -1815,6 +1820,21 @@ async def _tuning_via_helper(
         )
         return True
     except tools.helper.HelperRefused as exc:
+        if exc.kind == "FAILED" and exc.detail.startswith("partial: "):
+            # A step ran and a later one did not: the node is half-changed.
+            # Running everything again over SSH would stack a second attempt
+            # on an unknown state, so say what ran and stop.
+            report.repairs.append(
+                Repair(
+                    check,
+                    shown,
+                    False,
+                    "the helper stopped part-way and the node may be half-changed "
+                    f"(not retried over SSH): {exc.detail.removeprefix('partial: ')}",
+                    via=doctor_repairs.HELPER,
+                )
+            )
+            return True
         if exc.kind not in ("REFUSED", "INVALID_ARGUMENT"):
             return False
         report.repairs.append(
@@ -1865,10 +1885,16 @@ async def _change_tuning(
         return declined(why_not)
     applied = bool(info.get("applied"))
     if finding.verdict == NEEDS_HUMAN or not info.get("can_treat"):
-        return declined(
-            f"not attempted ({NEEDS_HUMAN}): run these on that machine: "
-            + " && ".join(
-                info.get("restore_commands" if applied else "apply_commands", [])
+        return report.repairs.append(
+            Repair(
+                check,
+                "none",
+                False,
+                f"not attempted ({NEEDS_HUMAN}): run these on that machine: "
+                + " && ".join(
+                    info.get("restore_commands" if applied else "apply_commands", [])
+                ),
+                via="human",
             )
         )
     if runner is None:

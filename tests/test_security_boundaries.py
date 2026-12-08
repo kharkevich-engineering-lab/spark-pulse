@@ -506,7 +506,13 @@ helper_fleet = _doctor_repairs.helper_fleet
 
 @pytest.mark.asyncio
 async def test_a_consequential_tuning_never_rides_the_helper_with_sign_in_off(
-    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+    request,
+    agent_server,
+    agent_fleet,
+    agent_bundle,
+    tmp_path,
+    helper_fleet,
+    monkeypatch,
 ):
     """With ``auth_enabled`` false the API answers every caller, so a POST that
     names the desktop (or snapd) must not reach the helper's
@@ -529,6 +535,7 @@ async def test_a_consequential_tuning_never_rides_the_helper_with_sign_in_off(
     report = await install(agent_server, agent_fleet, node, agent_bundle)
     helper_fleet.node = node
     mock_registry.reset()
+    request.addfinalizer(mock_registry.reset)
     real = doctor.treat
 
     async def onto_the_enrolled_node(server, node_id, **kwargs):
@@ -558,4 +565,3 @@ async def test_a_consequential_tuning_never_rides_the_helper_with_sign_in_off(
     # The plain class is the helper's whenever it is running.
     assert repairs["tuning-bluetooth"]["applied"] is True
     assert repairs["tuning-bluetooth"]["via"] == "helper"
-    mock_registry.reset()

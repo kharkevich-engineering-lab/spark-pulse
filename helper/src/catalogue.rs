@@ -9,7 +9,7 @@
 use crate::proto::{self, helper_reply::Outcome, helper_request, Failure, FailureKind, Unit};
 use crate::repairs::{AddAgentUserToGroup, ChownEngineCaches, EnableLinger};
 use crate::services::{MoveAsideBuildkitDb, RestartDocker, RestartUserManager};
-use crate::tunings::{SetConsequentialTuning, SetTimeSync, SetTuning};
+use crate::tunings::{SetConsequentialTuning, SetTuning};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -96,8 +96,6 @@ pub struct Env {
     /// written to (#308).
     pub sysctl: PathBuf,
     pub sysctl_dir: PathBuf,
-    /// The `timedatectl` `SetTimeSync` runs, by fixed argv.
-    pub timedatectl: PathBuf,
     /// Where the kernel lists RDMA devices (`/sys/class/infiniband`).
     pub infiniband_dir: PathBuf,
     /// The `nmcli` the fabric action runs. A bare name is looked up on `PATH`.
@@ -132,7 +130,6 @@ impl Default for Env {
             docker_dir: PathBuf::from("/var/lib/docker"),
             sysctl: PathBuf::from("/usr/sbin/sysctl"),
             sysctl_dir: PathBuf::from("/etc/sysctl.d"),
-            timedatectl: PathBuf::from("/usr/bin/timedatectl"),
             infiniband_dir: PathBuf::from("/sys/class/infiniband"),
             nmcli: PathBuf::from("nmcli"),
             update: crate::update::UpdateEnv::default(),
@@ -309,8 +306,7 @@ registry![
     RestartUserManager,
     MoveAsideBuildkitDb,
     SetTuning,
-    SetConsequentialTuning,
-    SetTimeSync
+    SetConsequentialTuning
 ];
 
 /// Write `drop_caches`, then `compact_memory`. Writing `/proc/sys/vm/*` works
@@ -1004,7 +1000,6 @@ pub fn action_name(action: &helper_request::Action) -> &'static str {
         helper_request::Action::MoveAsideBuildkitDb(_) => "MoveAsideBuildkitDb",
         helper_request::Action::SetTuning(_) => "SetTuning",
         helper_request::Action::SetConsequentialTuning(_) => "SetConsequentialTuning",
-        helper_request::Action::SetTimeSync(_) => "SetTimeSync",
         helper_request::Action::ConfigureFabricPort(_) => "ConfigureFabricPort",
         helper_request::Action::UpdateHelper(_) => "UpdateHelper",
     }

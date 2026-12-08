@@ -86,12 +86,6 @@ def test_a_tuning_rows_disruptive_flag_is_its_tunings_and_its_requests():
     assert not {r.id for r in REPAIRS} & {r.id for r in doctor_repairs.TUNING_ROWS}
 
 
-def test_time_sync_is_a_reversible_action_that_is_not_disruptive():
-    decl = declaration("SetTimeSync")
-    assert decl.unit == "ACTIONS" and not decl.disruptive
-    assert decl.capabilities == ()
-
-
 # ── The simulated handlers ──────────────────────────────────────────────────
 
 
@@ -131,16 +125,6 @@ def test_the_simulated_helper_refuses_what_the_real_one_refuses(tmp_path):
         with pytest.raises(helper.HelperRefused) as raised:
             helper.invoke(object(), request, services=services)
         assert raised.value.kind == "INVALID_ARGUMENT", request
-
-
-def test_time_sync_is_set_either_way(tmp_path):
-    node, services, _ = sim(tmp_path)
-    off = helper.invoke(
-        object(), helper_pb2.SetTimeSync(enabled=False), services=services
-    )
-    assert off.enabled is False and node.time_sync is False
-    helper.invoke(object(), helper_pb2.SetTimeSync(enabled=True), services=services)
-    assert node.time_sync is True
 
 
 # ── The doctor ──────────────────────────────────────────────────────────────
@@ -359,3 +343,94 @@ async def test_a_helper_that_cannot_do_it_leaves_the_ssh_path(
     repair = next(r for r in treated.repairs if r.check == "tuning-bluetooth")
     assert repair.applied and repair.via != "helper", repair.detail
     assert not node.system_units["bluetooth.service"].active
+
+
+def failing_helper(monkeypatch, kind, detail):
+    async def failing(self, unit, request, timeout=None):
+        raise helper.HelperRefused(kind, detail)
+
+    monkeypatch.setattr(NodeOperations, "invoke_helper", failing)
+
+
+@pytest.mark.asyncio
+async def test_a_helper_failure_with_no_login_is_the_lines_to_run_not_an_error(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    node, node_id = await enrolled(
+        agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+    )
+    failing_helper(monkeypatch, "FAILED", "systemctl failed: boom")
+    opened = sabotage_ssh(monkeypatch)
+
+    treated = await treat(
+        agent_server,
+        node_id,
+        access=None,
+        tunings=ALL,
+        apply=["bluetooth"],
+        auth_enabled=True,
+    )
+
+    repair = next(r for r in treated.repairs if r.check == "tuning-bluetooth")
+    assert not repair.applied and repair.via == "human", repair
+    assert "sudo systemctl disable --now bluetooth.service" in repair.detail
+    assert "error" not in repair.detail.lower()
+    assert node.system_units["bluetooth.service"].active and opened == []
+
+
+@pytest.mark.asyncio
+async def test_a_partial_helper_change_is_reported_and_never_run_again_over_ssh(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    node, node_id = await enrolled(
+        agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+    )
+    failing_helper(
+        monkeypatch,
+        "FAILED",
+        "partial: systemctl disable --now cups.path: boom; ran: [systemctl "
+        "disable --now cups.socket]; undone: []",
+    )
+    mark = len(node.commands)
+    treated = await treat(
+        agent_server,
+        node_id,
+        access=access(),
+        connector=agent_fleet,
+        sudo_password_prompt=password_prompt(PASSWORD),
+        tunings=ALL,
+        apply=["printing"],
+        auth_enabled=True,
+    )
+    repair = next(r for r in treated.repairs if r.check == "tuning-printing")
+    assert not repair.applied and repair.via == "helper"
+    assert "half-changed" in repair.detail and "cups.socket" in repair.detail
+    assert not any("cups" in c["command"] for c in node.commands[mark:])
+
+
+@pytest.mark.asyncio
+async def test_the_plan_says_a_helper_clean_up_can_fall_back_to_a_login(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    _, node_id = await enrolled(
+        agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+    )
+    without = await doctor.diagnose(
+        agent_server, node_id, tunings=ALL, auth_enabled=False
+    )
+    plan = {p["check"]: p for p in without.repairs_plan}
+    assert plan["tuning-bluetooth"]["transport"] == "helper"
+    assert plan["tuning-bluetooth"]["fallback"] == "human"
+    assert "tuning-desktop" not in plan  # consequential, sign-in off
+    with_login = await doctor.diagnose(
+        agent_server,
+        node_id,
+        access=access(),
+        connector=agent_fleet,
+        tunings=ALL,
+        auth_enabled=True,
+    )
+    plan = {p["check"]: p for p in with_login.repairs_plan}
+    assert plan["tuning-desktop"]["disruptive"] is True
+    assert plan["tuning-bluetooth"]["fallback"] == "ssh"
+    assert plan["tuning-bluetooth"]["fallback_needs_password"] is True
