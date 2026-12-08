@@ -32,7 +32,7 @@ client id or client secret unset is likewise refused rather than served open.
 ## As a service
 
 ```bash
-spark-pulse install [--host …] [--port …] [--service-user …] [--user] [--no-start] [--control-only | --with-agent]
+spark-pulse install [--host …] [--port …] [--service-user …] [--user] [--no-start] [--role control|agent|both | --control-only | --with-agent]
 spark-pulse status  [--user]
 spark-pulse start-service [--user]
 spark-pulse stop-service  [--user]
@@ -40,6 +40,16 @@ spark-pulse uninstall [--user]
 ```
 
 `--user` installs a user-scoped systemd unit instead of a system-wide one.
+
+### Install roles
+
+`--role` says what this machine is. Without it, `both` is the install that has always been (a reinstall keeps a persisted control-only setting).
+
+- `both`: the control plane and this machine's own agent. The unit and env file are unchanged.
+- `control`: the control plane alone (`--control-only` is the same thing). The unit sets `SPARK_PULSE_CONTROL_AGENT=off` and has no `docker.service` dependency, so it starts on a machine with no Docker. The env file records `SPARK_PULSE_ROLE=control`. `--database-url`, `--cluster-key-file` and `--advertise-url` (https) are written to the env file (the env file is mode 0600 whenever `--database-url` is given, even over an older 0644 file; a system env file without one is 0644, and a user-scope one is always 0600), and a plain reinstall without `--role` keeps the role and these settings, an explicit `--role` replaces them. Values with spaces, quotes or backslashes are quoted for systemd. `--replica` requires all three: one of several control planes on one database (see [high availability](../architecture/communication.md)).
+- `agent`: an agent-only node. There is no second installer: the package's own agent binary runs `spark-pulse-agent install --join`, which enrols, lays out the release and starts the agent's user unit. Pass the values the printed join command carries (`--join`, `--control`, `--enroll-target`, `--pin`, `--bundle-sha256`, optionally `--sudoers`, `--helper`, `--name`) and the token by `--token-file`, `--token-stdin` or `SPARK_PULSE_JOIN_TOKEN`; a token argument is refused because `ps` shows it, and the command refuses without a token (mint one with `spark-pulse node join-token`). The service options (`--host`, `--port`, `--service-user`, `--user`, `--no-start`) are refused with this role. Run it as the agent's user, not as root. A node with the join command's one-liner needs no Python at all.
+
+`spark-pulse status` prints `role: control` or `role: agent` for those roles, and for `agent` reports the agent's unit.
 
 ## The privileged helper
 

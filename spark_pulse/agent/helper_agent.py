@@ -26,6 +26,7 @@ __all__ = [
     "LOCAL_TIMEOUT",
     "control_agent_user",
     "install_argv",
+    "join_argv",
     "outcome_of",
     "parse_report",
 ]
@@ -59,6 +60,53 @@ def install_argv(
         argv.append("--force")
     if dry_run:
         argv.append("--dry-run")
+    return argv
+
+
+def join_argv(
+    installer: str,
+    *,
+    join: str,
+    control: str,
+    enroll_target: str,
+    pin: str,
+    bundle_sha256: str,
+    token_file: str | None = None,
+    token_stdin: bool = False,
+    sudoers: str = "",
+    helper: bool = False,
+    name: str = "",
+) -> list[str]:
+    """``<installer> install --join …``: an agent-only machine's whole install.
+
+    The agent installs itself (#359); this is the arguments, nothing more. The
+    token is never among them: it is the file, stdin or the environment the
+    agent reads it from.
+    """
+    argv = [
+        installer,
+        "install",
+        "--join",
+        join,
+        "--control",
+        control,
+        "--enroll-target",
+        enroll_target,
+        "--pin",
+        pin,
+        "--bundle-sha256",
+        bundle_sha256,
+    ]
+    if token_file:
+        argv += ["--token-file", token_file]
+    if token_stdin:
+        argv.append("--token-stdin")
+    if sudoers:
+        argv += ["--sudoers", sudoers]
+    if helper:
+        argv.append("--helper")
+    if name:
+        argv += ["--name", name]
     return argv
 
 

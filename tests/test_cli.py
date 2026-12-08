@@ -1201,3 +1201,186 @@ class TestNodeJoinToken:
 
     def test_a_name_is_required(self, runner):
         assert runner.invoke(main, ["node", "join-token"]).exit_code == 2
+
+
+class TestInstallRoles:
+    def _control(self, *extra):
+        return ["install", "--role", "control", "--no-start", *extra]
+
+    def _run(self, runner, args):
+        with (
+            patch.object(cli, "install_systemd") as install,
+            patch.object(cli, "persist_control_only"),
+            patch.object(cli, "read_control_only", return_value=False),
+        ):
+            result = runner.invoke(main, args)
+        return result, install
+
+    def test_control_is_control_only_and_records_the_role(self, runner):
+        result, install = self._run(runner, self._control())
+        assert result.exit_code == 0, result.output
+        assert install.call_args.kwargs["control_only"] is True
+        assert install.call_args.kwargs["env_extra"] == {"SPARK_PULSE_ROLE": "control"}
+
+    def test_replica_options_reach_the_env_file(self, runner, tmp_path):
+        key = tmp_path / "cluster.key"
+        result, install = self._run(
+            runner,
+            self._control(
+                "--replica",
+                "--database-url",
+                "postgresql+psycopg://u:p@db/sp",
+                "--cluster-key-file",
+                str(key),
+                "--advertise-url",
+                "https://a.example",
+            ),
+        )
+        assert result.exit_code == 0, result.output
+        assert install.call_args.kwargs["env_extra"] == {
+            "SPARK_PULSE_ROLE": "control",
+            "SPARK_PULSE_DATABASE_URL": "postgresql+psycopg://u:p@db/sp",
+            "SPARK_PULSE_CLUSTER_KEY_FILE": str(key),
+            "SPARK_PULSE_ADVERTISE_URL": "https://a.example",
+            "SPARK_PULSE_REPLICA": "1",
+        }
+
+    def test_a_replica_needs_all_three_options(self, runner):
+        result, install = self._run(runner, self._control("--replica"))
+        assert result.exit_code == 2
+        assert "--database-url" in result.output
+        install.assert_not_called()
+
+    def test_advertise_url_must_be_https(self, runner):
+        result, _ = self._run(runner, self._control("--advertise-url", "http://a"))
+        assert result.exit_code == 2
+
+    def test_control_options_need_the_control_role(self, runner):
+        result, install = self._run(runner, ["install", "--database-url", "x"])
+        assert result.exit_code == 2
+        assert "need --role control" in result.output
+        install.assert_not_called()
+
+    def test_role_contradicting_a_flag_is_refused(self, runner):
+        result, _ = self._run(runner, ["install", "--role", "both", "--control-only"])
+        assert result.exit_code == 2
+
+    def test_agent_options_need_the_agent_role(self, runner):
+        result, _ = self._run(runner, ["install", "--join", "http://c:8100"])
+        assert result.exit_code == 2
+
+    def test_agent_role_refuses_without_a_token(self, runner, monkeypatch):
+        monkeypatch.delenv("SPARK_PULSE_JOIN_TOKEN", raising=False)
+        result, install = self._run(runner, ["install", "--role", "agent"])
+        assert result.exit_code == 2
+        assert "join token" in result.output
+        install.assert_not_called()
+
+    def test_agent_role_refuses_a_token_argument(self, runner):
+        result, _ = self._run(runner, ["install", "--role", "agent", "--token", "x"])
+        assert result.exit_code == 2
+        assert "visible in ps" in result.output
+
+    def test_agent_role_needs_the_enrolment_arguments(self, runner, monkeypatch):
+        monkeypatch.setenv("SPARK_PULSE_JOIN_TOKEN", "t")
+        result, _ = self._run(runner, ["install", "--role", "agent"])
+        assert result.exit_code == 2
+        assert "--pin" in result.output
+
+    def test_agent_role_runs_the_packaged_agents_own_install(
+        self, runner, monkeypatch, tmp_path
+    ):
+        import os
+        from types import SimpleNamespace
+
+        from spark_pulse.agent import bundle
+
+        binary = tmp_path / "agent"
+        binary.write_bytes(b"x")
+        monkeypatch.setenv("SPARK_PULSE_JOIN_TOKEN", "tok-secret")
+        monkeypatch.setattr(cli.Path, "home", lambda: tmp_path)
+        monkeypatch.setattr(os, "geteuid", lambda: 1000)
+        monkeypatch.setattr(bundle, "agent_binary", lambda _t: binary)
+        monkeypatch.setattr(bundle, "target_for_machine", lambda _m: "t-musl")
+        seen = []
+
+        def fake_run(argv, **_):
+            seen.append(argv)
+            return SimpleNamespace(returncode=0)
+
+        monkeypatch.setattr("subprocess.run", fake_run)
+        result, install = self._run(
+            runner,
+            [
+                "install", "--role", "agent", "--join", "http://c:8100",
+                "--control", "c:8101", "--enroll-target", "c:8102",
+                "--pin", "P", "--bundle-sha256", "t=h", "--helper",
+            ],
+        )  # fmt: skip
+        assert result.exit_code == 0, result.output
+        argv = seen[0]
+        assert argv[1:3] == ["install", "--join"] and "--helper" in argv
+        assert "tok-secret" not in argv  # the token is never an argument
+        install.assert_not_called()
+
+    def test_status_reports_the_role(self, runner):
+        with (
+            patch.object(cli, "read_role", return_value="control"),
+            patch.object(cli, "get_status", return_value="active"),
+        ):
+            result = runner.invoke(main, ["status"])
+        assert "role: control" in result.output
+
+
+class TestInstallRolesReinstall:
+    def test_a_plain_reinstall_keeps_a_replicas_role_and_database(
+        self, runner, monkeypatch, tmp_path
+    ):
+        from spark_pulse import service
+
+        env = tmp_path / "e.env"
+        env.write_text(
+            "WEBUI_PORT=8100\nSPARK_PULSE_ROLE=control\n"
+            'SPARK_PULSE_DATABASE_URL="postgresql+psycopg://u:p w@db/sp"\n'
+            "SPARK_PULSE_REPLICA=1\n"
+        )
+        monkeypatch.setattr(service, "_get_env_file", lambda scope="system": env)
+        with (
+            patch.object(cli, "install_systemd") as install,
+            patch.object(cli, "read_control_only", return_value=True),
+        ):
+            result = runner.invoke(main, ["install", "--no-start"])
+        assert result.exit_code == 0, result.output
+        kept = install.call_args.kwargs["env_extra"]
+        assert kept["SPARK_PULSE_ROLE"] == "control"
+        assert kept["SPARK_PULSE_DATABASE_URL"] == "postgresql+psycopg://u:p w@db/sp"
+        assert kept["SPARK_PULSE_REPLICA"] == "1"
+        assert install.call_args.kwargs["control_only"] is True
+
+    def test_an_explicit_role_replaces_them(self, runner, monkeypatch, tmp_path):
+        from spark_pulse import service
+
+        env = tmp_path / "e.env"
+        env.write_text("SPARK_PULSE_ROLE=control\nSPARK_PULSE_REPLICA=1\n")
+        monkeypatch.setattr(service, "_get_env_file", lambda scope="system": env)
+        with (
+            patch.object(cli, "install_systemd") as install,
+            patch.object(cli, "persist_control_only"),
+            patch.object(cli, "read_control_only", return_value=True),
+        ):
+            result = runner.invoke(main, ["install", "--role", "both", "--no-start"])
+        assert result.exit_code == 0, result.output
+        assert "env_extra" not in install.call_args.kwargs
+
+    def test_agent_role_refuses_the_service_options(self, runner, monkeypatch):
+        monkeypatch.setenv("SPARK_PULSE_JOIN_TOKEN", "t")
+        result = runner.invoke(
+            main, ["install", "--role", "agent", "--port", "9000", "--user"]
+        )
+        assert result.exit_code == 2
+        assert "--port" in result.output and "--user" in result.output
+
+    def test_the_hidden_token_is_stray_under_other_roles(self, runner):
+        result = runner.invoke(main, ["install", "--token", "x"])
+        assert result.exit_code == 2
+        assert "--token" in result.output and "need --role agent" in result.output
