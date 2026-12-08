@@ -142,6 +142,9 @@ CONNECT_TIMEOUT = 90.0
 #: allowance a join gives the answer to leave (``ControlPlaneServer.release_soon``).
 ENROL_ANSWER_GRACE = 1.5
 INSTALL_TIMEOUT = 300.0
+#: The helper install restarts three sockets and waits for their services.
+HELPER_TIMEOUT = 300.0
+HELPER_ROOT_DIR = "/var/lib/spark-pulse-installer"
 
 #: Stopping the unit and removing the tree.
 UNINSTALL_TIMEOUT = 120.0
@@ -685,7 +688,7 @@ def render_helper_config(uid: int, *, allow_unsigned_updates: bool = True) -> st
     units and the file the helper reads cannot name different agents.
     ``allow_unsigned_updates`` is ``true`` in every install until release
     signing lands (#356); a reinstall keeps an explicit ``false``
-    (:func:`spark_pulse.agent.helper_install.with_existing_switch`).
+    (``agent/src/helper_install.rs``, which keeps it through an install).
     """
     if not isinstance(uid, int) or isinstance(uid, bool) or uid < 0:
         raise HelperUnitError(f"{uid!r} is not a uid")
@@ -866,6 +869,8 @@ class AgentInstallation:
     paths: InstallPaths
     node_id: str
     bundle_name: str
+    #: The bundle that was installed, so the helper installs from the same one.
+    bundle: Any = None
 
 
 def trust_host_key_for(
@@ -1090,7 +1095,7 @@ async def _install_over(
         needs = needs + [
             (
                 "install the privileged helper's root services",
-                "install -m 0644 -o root -g root",
+                "spark-pulse-agent install-helper",
             )
         ]
     runner = PrivilegedRunner(session, caps, password=None, prompt=sudo_password_prompt)
@@ -1124,7 +1129,14 @@ async def _install_over(
         report.node_id = installation.node_id
         if install_helper:
             await _install_helper(
-                session, runner, caps, paths, report, bundle, target, force_helper
+                session,
+                runner,
+                caps,
+                paths,
+                report,
+                installation.bundle,
+                target,
+                force_helper,
             )
         report.connected = await _wait_connected(
             server, installation.node_id, connect_timeout
@@ -1148,16 +1160,21 @@ async def _install_over(
         )
 
 
-def _helper_build(
+def _agent_target(
     bundle: AgentBundle | None, target: str, caps: NodeCapabilities
-) -> Any:
-    """The helper binary this control plane ships for the node, or ``None``."""
-    agent_target = (
+) -> str:
+    return (
         (bundle.target if bundle is not None else "")
         or target
         or target_for_machine(caps.machine)
     )
-    return helper_binary(agent_target)
+
+
+def _helper_build(
+    bundle: AgentBundle | None, target: str, caps: NodeCapabilities
+) -> Any:
+    """The helper binary this control plane ships for the node, or ``None``."""
+    return helper_binary(_agent_target(bundle, target, caps))
 
 
 async def _install_helper(
@@ -1170,11 +1187,11 @@ async def _install_helper(
     target: str,
     force_helper: bool = False,
 ) -> None:
-    """Install the helper's root units after the agent (#250), recording the
-    outcome on ``report.helper``. Never raises: a node with no root, or an
-    architecture with no helper build, is ``skipped`` with the reason."""
-    from spark_pulse.agent import helper_install
-
+    """Install the helper's root units after the agent (#250, #361), recording
+    the outcome on ``report.helper``: the agent's own ``install-helper`` is
+    uploaded with the bundle and run as root. Never raises: a node with no
+    root, or an architecture with no helper build, is ``skipped`` with the
+    reason."""
     cost = "no eBPF telemetry or privileged repairs on this node"
     force_hint = (
         "; pass force_helper in the install request (or run `spark-pulse "
@@ -1188,40 +1205,23 @@ async def _install_helper(
     # Nothing in here may raise: the helper is a bonus on top of an agent that
     # is already installed.
     try:
-        binary_path = _helper_build(bundle, target, caps)
-        if binary_path is None:
+        if _helper_build(bundle, target, caps) is None:
             skipped(
                 "this control plane ships no helper build for "
                 f"{caps.machine or 'this architecture'}"
             )
             return
-        got = await session.run("id -gn", timeout=15)
-        group = got.stdout.strip() if got.ok else ""
-        if not group:
-            skipped("could not read the agent's group")
-            return
-
-        def build() -> Any:
-            # Read once, off the event loop; the plan keeps the bytes and the
-            # digest, nothing reads the file again.
-            return helper_install.plan_install(
-                binary_path.read_bytes(),
-                user=caps.user,
-                group=group,
-                uid=caps.uid,
-                home=caps.home or f"/home/{caps.user}",
-                version=helper_install.shipped_version(binary_path),
+        if bundle is None:
+            bundle = await asyncio.to_thread(
+                build_bundle, target=_agent_target(bundle, target, caps)
             )
-
-        plan = await asyncio.to_thread(build)
-        outcome = await helper_install.install_over_session(
-            session,
-            runner,
-            plan,
-            staging=paths.staging,
-            force=force_helper,
+        if bundle.helper_error:
+            skipped(f"the agent bundle ships without the helper: {bundle.helper_error}")
+            return
+        outcome = await _run_helper_installer(
+            session, runner, caps, paths, report, bundle, force_helper
         )
-    except Exception as exc:  # incl. HelperUnitError, OSError, a dead transport
+    except Exception as exc:  # incl. a dead transport
         skipped(str(exc) or type(exc).__name__, "failed")
         return
     report.helper = outcome
@@ -1232,13 +1232,131 @@ async def _install_helper(
             cost + (force_hint if outcome.get("refused") == "downgrade" else ""),
         )
     else:
-        report.note(f"helper: {outcome['status']} ({plan.sha12})")
+        report.note(f"helper: {outcome['status']} ({outcome['sha256'][:12]})")
+        for notice in outcome.get("notices") or ():
+            report.note(f"helper: {notice}")
         if outcome.get("note"):
             report.concede(
                 "helper",
                 f"helper: {outcome['note']}",
                 "an older helper would not be refused over a newer one here",
             )
+
+
+async def _run_helper_installer(
+    session: NodeSession,
+    runner: PrivilegedRunner,
+    caps: NodeCapabilities,
+    paths: InstallPaths,
+    report: InstallReport,
+    bundle: AgentBundle,
+    force: bool,
+) -> dict[str, Any]:
+    """Upload the agent and the bundle it will read, run ``install-helper`` as
+    root and read its report. The bundle is held to the digest computed here by
+    the installer, after it has read the file once, so a file swapped on the
+    node is refused rather than installed."""
+    from spark_pulse.agent import helper_agent
+    from spark_pulse.agent.bootstrap_probe import SudoDeclined
+
+    binary = bundle_binary(bundle)
+    installer = await _stage_installer(session, paths, binary, report)
+    bundle_path = f"{paths.staging}/helper-bundle-{uuid.uuid4().hex[:12]}.tar.gz"
+    root_dir = ""
+
+    def skipped(status: str, reason: str) -> dict[str, Any]:
+        return {
+            "status": status,
+            "reason": reason,
+            "steps": [],
+            "version": "",
+            "sha256": "",
+        }
+
+    try:
+        await session.upload(bundle.data, bundle_path, mode=0o600)
+        # Root runs a copy it owns, after checking the copy's digest: the file
+        # the login user uploaded stays theirs to replace until the moment it
+        # is executed, so root never execs it.
+        make = f"mktemp -d {HELPER_ROOT_DIR}.XXXXXX"
+        probe = helper_agent.install_argv(
+            f"{HELPER_ROOT_DIR}.XXXXXX/spark-pulse-agent",
+            agent_user=caps.user,
+            bundle=bundle_path,
+            bundle_sha256=hashlib.sha256(bundle.data).hexdigest(),
+            force=force,
+        )
+        for command in (make, shlex.join(probe)):
+            if not runner.can(command):
+                return skipped(
+                    "skipped",
+                    "no root through systemd for `install-helper`: "
+                    + runner.why_not(command),
+                )
+        try:
+            made = await runner.run(
+                make, why="make a root-owned directory for the installer", timeout=60
+            )
+            root_dir = made.stdout.strip()
+            if not made.ok or not root_dir.startswith("/"):
+                return skipped("failed", "could not make a root-owned directory")
+            copy = f"{root_dir}/spark-pulse-agent"
+            put = await runner.run(
+                shlex.join(
+                    ["install", "-m", "0755", "-o", "root", "-g", "root"]
+                    + [installer, copy]
+                ),
+                why="copy the installer where only root can change it",
+                timeout=120,
+            )
+            if not put.ok:
+                return skipped(
+                    "failed",
+                    f"could not copy the installer: {put.stderr.strip()[:200]}",
+                )
+            summed = await runner.run(
+                f"sha256sum {shlex.quote(copy)}",
+                why="check the copy of the installer",
+                timeout=120,
+            )
+            held = summed.stdout.split()[0] if summed.ok and summed.stdout else ""
+            if held != hashlib.sha256(binary).hexdigest():
+                return skipped(
+                    "failed",
+                    "the installer changed on the node between the upload and the "
+                    "root copy; nothing was installed",
+                )
+            done = await runner.run(
+                shlex.join(
+                    helper_agent.install_argv(
+                        copy,
+                        agent_user=caps.user,
+                        bundle=bundle_path,
+                        bundle_sha256=hashlib.sha256(bundle.data).hexdigest(),
+                        force=force,
+                    )
+                ),
+                why="install the privileged helper's root services",
+                timeout=HELPER_TIMEOUT,
+            )
+        except SudoDeclined as exc:
+            return skipped("failed", f"root was declined ({exc.reason})")
+        return helper_agent.outcome_of(
+            helper_agent.parse_report(done.stdout),
+            code=done.returncode,
+            stderr=done.stderr,
+        )
+    finally:
+        if root_dir.startswith("/var/lib/"):
+            try:
+                await runner.run(
+                    f"rm -rf {shlex.quote(root_dir)}",
+                    why="remove the root copy of the installer",
+                    timeout=60,
+                )
+            except Exception:  # noqa: BLE001 - cleanup must not hide the real error
+                logger.warning("could not remove %s", root_dir, exc_info=True)
+        await _remove_staged(session, installer, bundle_path)
 
 
 def _choose_scope(caps: NodeCapabilities, requested: str) -> tuple[str, str]:
@@ -1553,7 +1671,9 @@ async def _place_agent(
             report.note(f"enrolled as {node_id}")
     finally:
         await _remove_staged(session, installer)
-    return AgentInstallation(paths=paths, node_id=node_id, bundle_name=bundle.name)
+    return AgentInstallation(
+        paths=paths, node_id=node_id, bundle_name=bundle.name, bundle=bundle
+    )
 
 
 def _converge_or_refuse(

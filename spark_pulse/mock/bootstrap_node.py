@@ -2078,6 +2078,9 @@ class SimulatedAgentRunner:
             run = report.install if argv[0] == "install" else report.uninstall
             return await run()
 
+        if argv[:1] == ["install-helper"] and session is not None:
+            return await _SimulatedHelperInstaller(node, user, session, argv[1:]).run()
+
         args = _parse_agent_argv(_map_paths(node, user, argv))
         if args is None:
             return RunResult(2, "", "argument error")
@@ -2627,3 +2630,278 @@ def _parse_netplan_dir(node: "SimulatedNode") -> tuple[dict[str, str], dict[str,
             elif current and "mtu:" in line:
                 mtus[current] = int(line.split(":", 1)[1].strip())
     return cidrs, mtus
+
+
+class _SimulatedHelperInstaller:
+    """``spark-pulse-agent install-helper`` as a node would run it as root.
+
+    The real one is Rust (``agent/src/helper_install.rs``) and is tested there,
+    against a scratch root, with the safety check and the restore. What is
+    simulated is its contract with the node: the bundle it is given, held to
+    the digest it was sent with; the decision it makes (unchanged, install,
+    a downgrade refused unless forced); the files it leaves, root-owned; the
+    order it restarts the units in; and the JSON it prints.
+    """
+
+    SENTINEL_UID = "4294967294"
+    SENTINEL_GROUP = "SPARKPULSE_AGENT_GROUP"
+    SENTINEL_HOME = "/SPARKPULSE_AGENT_HOME"
+    BINARY = "/usr/local/lib/spark-pulse/spark-pulse-helper"
+    CONFIG = "/etc/spark-pulse/helper.toml"
+    VERSION = "/etc/spark-pulse/helper.version"
+    UNIT_DIR = "/etc/systemd/system"
+    STAGE = "/var/lib/spark-pulse/helper-stage"
+
+    version = ""
+    sha256 = ""
+
+    def __init__(self, node, user, session, argv):
+        self.node, self.user, self.session = node, user, session
+        self.values = {"--agent-user": "", "--bundle": "", "--bundle-sha256": ""}
+        self.force = "--force" in argv
+        self.dry_run = "--dry-run" in argv
+        for index, item in enumerate(argv):
+            if item in self.values and index + 1 < len(argv):
+                self.values[item] = argv[index + 1]
+        self.steps: list[str] = []
+
+    async def _root(self, why: str, *command: str) -> RunResult:
+        text = shlex.join(command)
+        self.node.commands.append({"user": "root", "command": text, "stdin": None})
+        done = await self.session._sequence(text, None, as_root=True)
+        if not done.ok:
+            raise RuntimeError(f"{why}: {done.stderr.strip()}")
+        self.steps.append(why)
+        return done
+
+    def _report(self, status: str, reason: str = "", **extra) -> RunResult:
+        report = {
+            "ok": status in ("installed", "unchanged", "dry_run"),
+            "status": status,
+            "reason": reason,
+            "dry_run": self.dry_run,
+            "steps": self.steps,
+            "version": self.version,
+            "sha256": self.sha256,
+            **extra,
+        }
+        return RunResult(0 if report["ok"] else 1, json.dumps(report), "")
+
+    async def run(self) -> RunResult:
+        import io
+
+        from spark_pulse.agent.helper_version import parse_version, refuses_downgrade
+
+        node = self.node
+        bundle = node.path(self.values["--bundle"], "root")
+        if not bundle.is_file():
+            return self._report("failed", f"opening {self.values['--bundle']}")
+        data = bundle.read_bytes()
+        if hashlib.sha256(data).hexdigest() != self.values["--bundle-sha256"]:
+            return self._report(
+                "failed",
+                "the bundle does not match the digest it was sent with; "
+                "nothing was installed",
+            )
+        parts: dict[str, bytes] = {}
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+            for member in archive.getmembers():
+                name = member.name.removeprefix("./")
+                if member.isfile() and (
+                    name in ("bin/spark-pulse-helper", "BUNDLE.json")
+                    or (name.startswith("helper/") and name.endswith(".in"))
+                ):
+                    parts[name] = archive.extractfile(member).read()
+        helper = parts.get("bin/spark-pulse-helper")
+        if helper is None or "BUNDLE.json" not in parts:
+            return self._report(
+                "failed", "the agent bundle carries no helper for this platform"
+            )
+        manifest = json.loads(parts["BUNDLE.json"])
+        if hashlib.sha256(helper).hexdigest() != manifest.get("helper_sha256"):
+            return self._report(
+                "failed", "the helper does not match the digest the bundle names"
+            )
+        self.sha256 = manifest["helper_sha256"]
+        self.version = str(manifest.get("helper_version") or "").strip()
+
+        name = self.values["--agent-user"]
+        if name not in node.users:
+            return self._report("failed", f"there is no account named {name!r}")
+        uid = node.users[name].uid
+        group = (
+            await self.session._sequence(f"id -gn {name}", None, as_root=True)
+        ).stdout.strip() or name
+        home = node.home(name)
+
+        def fill(raw: bytes) -> str:
+            return (
+                raw.decode()
+                .replace(self.SENTINEL_UID, str(uid))
+                .replace(self.SENTINEL_GROUP, group)
+                .replace(self.SENTINEL_HOME, home)
+            )
+
+        units = {
+            n[len("helper/") : -len(".in")]: fill(raw)
+            for n, raw in parts.items()
+            if n.endswith((".socket.in", ".service.in"))
+        }
+        sockets = sorted(n for n in units if n.endswith(".socket"))
+        services = sorted(n for n in units if n.endswith(".service"))
+        config = fill(parts["helper/helper.toml.in"])
+        versioned_name = f"spark-pulse-helper-{self.sha256[:12]}"
+
+        def read(path: str) -> str | None:
+            target = node.path(path, "root")
+            return target.read_text() if target.is_file() else None
+
+        link_path = node.path(self.BINARY, "root")
+        link = os.readlink(link_path) if link_path.is_symlink() else ""
+        held = read(self.CONFIG)
+        recorded = (read(self.VERSION) or "").strip()
+        # A reinstall keeps an explicit `false`: only root turns the switch on.
+        if held is not None:
+            switch = [
+                line.split("=", 1)[1].split("#")[0].strip()
+                for line in held.splitlines()
+                if "=" in line
+                and line.split("=", 1)[0].strip() == "allow_unsigned_updates"
+            ]
+            if switch and switch[-1] not in ("true", "false"):
+                return self._report(
+                    "skipped",
+                    f"{self.CONFIG} has allow_unsigned_updates = {switch[-1]!r}, "
+                    "which is neither true nor false: fix it on the node, then "
+                    "install again",
+                    refused="invalid_switch",
+                )
+            if switch and switch[-1] == "false":
+                config = config.replace(
+                    "allow_unsigned_updates = true", "allow_unsigned_updates = false"
+                )
+
+        if not self.force and link and refuses_downgrade(recorded, self.version):
+            return self._report(
+                "skipped",
+                f"the installed helper ({recorded}) is newer than {self.version}; "
+                "`--force` replaces it",
+                refused="downgrade",
+            )
+        extra: dict[str, Any] = {}
+        if not self.force and link:
+            if not recorded:
+                extra["note"] = (
+                    "downgrade check skipped: no recorded version on the node"
+                )
+            elif parse_version(recorded) is None:
+                extra["note"] = (
+                    "downgrade check skipped: the recorded version "
+                    f"{recorded!r} is not a version"
+                )
+
+        reasons: list[str] = []
+        if self.force:
+            reasons.append("--force: reinstalling with no checks of the old one")
+        elif not link:
+            reasons.append("the helper is not installed")
+        else:
+            if self.version and recorded != self.version:
+                reasons.append(f"{self.VERSION} does not record {self.version}")
+            if link != versioned_name:
+                reasons.append(f"the installed binary is not {self.sha256[:12]}")
+            if held != config:
+                reasons.append("helper.toml differs (a different agent uid?)")
+            reasons += [
+                f"{n} differs"
+                for n, text in units.items()
+                if read(f"{self.UNIT_DIR}/{n}") != text
+            ]
+            for n in sockets:
+                unit = node.units.get(n)
+                if not (unit and unit.enabled and unit.active):
+                    reasons.append(f"{n} is not enabled and active")
+        action = "install" if reasons else "unchanged"
+        if self.dry_run:
+            return self._report("dry_run", action=action, reasons=reasons, **extra)
+        if action == "unchanged":
+            return self._report("unchanged", "already installed and healthy", **extra)
+
+        stage = "/var/lib/spark-pulse-stage.SIMULATED"
+        try:
+            made = node.path(stage, "root")
+            made.mkdir(parents=True, exist_ok=True)
+            (made / "helper").write_bytes(helper)
+            (made / "helper.toml").write_text(config)
+            for unit_name, text in units.items():
+                (made / unit_name).write_text(text)
+            root = ("-o", "root", "-g", "root")
+            versioned = f"/usr/local/lib/spark-pulse/{versioned_name}"
+            await self._root(
+                "create the root-owned helper directories",
+                "install", "-d", "-m", "0755", *root,
+                "/usr/local/lib/spark-pulse", "/etc/spark-pulse",
+            )  # fmt: skip
+            await self._root(
+                "install the helper binary",
+                "install", "-m", "0755", *root, f"{stage}/helper", versioned,
+            )  # fmt: skip
+            await self._root(
+                "stage the helper link",
+                "ln", "-sfn", versioned_name, f"{self.BINARY}.new",
+            )  # fmt: skip
+            await self._root(
+                "point the helper path at it",
+                "mv", "-T", f"{self.BINARY}.new", self.BINARY,
+            )  # fmt: skip
+            await self._root(
+                "write helper.toml",
+                "install", "-m", "0644", *root, f"{stage}/helper.toml", self.CONFIG,
+            )  # fmt: skip
+            if self.version:
+                (made / "helper.version").write_text(f"{self.version}\n")
+                await self._root(
+                    "record the helper version",
+                    "install", "-m", "0644", *root,
+                    f"{stage}/helper.version", self.VERSION,
+                )  # fmt: skip
+            else:
+                await self._root("forget a recorded version", "rm", "-f", self.VERSION)
+            for unit_name in sorted(units):
+                await self._root(
+                    f"write {unit_name}",
+                    "install", "-m", "0644", *root,
+                    f"{stage}/{unit_name}", f"{self.UNIT_DIR}/{unit_name}",
+                )  # fmt: skip
+            await self._root(
+                "create the root-owned state directory",
+                "install", "-d", "-m", "0755", *root, "/var/lib/spark-pulse",
+            )  # fmt: skip
+            await self._root(
+                "create the agent's staging directory",
+                "install", "-d", "-m", "0700", "-o", name, "-g", group, self.STAGE,
+            )  # fmt: skip
+            await self._root("reload systemd", "systemctl", "daemon-reload")
+            await self._root(
+                "enable and start the helper sockets",
+                "systemctl", "enable", "--now", *sockets,
+            )  # fmt: skip
+            await self._root(
+                "stop the helper sockets and services so activation restarts them",
+                "systemctl", "stop", *sockets, *services,
+            )  # fmt: skip
+            await self._root(
+                "start the helper sockets onto what changed",
+                "systemctl", "start", *sockets,
+            )  # fmt: skip
+            directory = node.path("/usr/local/lib/spark-pulse", "root")
+            for entry in directory.iterdir():
+                if re.fullmatch(
+                    r"spark-pulse-helper-[0-9a-f]{12}", entry.name
+                ) and entry.name not in (versioned_name, link):
+                    entry.unlink()
+        except RuntimeError as exc:
+            return self._report("failed", str(exc), **extra)
+        finally:
+            await self.session._sequence(f"rm -rf {stage}", None, as_root=True)
+        return self._report("installed", **extra, reasons=reasons)

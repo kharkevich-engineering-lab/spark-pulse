@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, Callable, Iterable
 
-from spark_pulse.agent.helper_install import refuses_downgrade
+from spark_pulse.agent.helper_version import refuses_downgrade
 from spark_pulse.agent.doctor_checks.model import (
     FIXABLE,
     NEEDS_HUMAN,

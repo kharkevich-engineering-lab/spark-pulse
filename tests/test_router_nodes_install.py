@@ -931,6 +931,13 @@ async def test_the_browser_onboarding_installs_the_helper_when_one_is_shipped(
     built = tmp_path / "helper"
     built.write_bytes(b"fake helper")
     monkeypatch.setattr(bootstrap, "helper_binary", lambda _target: built)
+    # The bundle is what carries the helper to the node now (#361).
+    from spark_pulse.agent.bundle import build_bundle, host_target
+
+    stand_in = tmp_path / "agent"
+    stand_in.write_bytes(b"#!/bin/sh\nexit 0\n")
+    shipped = build_bundle(target=host_target(), binary=stand_in, helper=built)
+    monkeypatch.setattr(onboarding, "bundle_factory", lambda: shipped)
     node = fleet_hooks.add(peer_node(tmp_path, sudo_password=SUDO_PASSWORD))
 
     response = await client.post(
