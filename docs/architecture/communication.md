@@ -24,7 +24,7 @@ A node that joined without SSH needs port 22 open only for replication and for S
 |---|---|---|---|
 | 8110 | `NodeSession.Session`, a bidirectional stream. `Enrollment.Renew` is served here too. | mTLS. The client certificate must be signed by the cluster CA (`require_client_auth=True`). | Always. |
 | 8111 | `Enrollment.Enroll` and `GetTrustBundle` | Server TLS only. A joining node has no certificate yet. | Only for an install window, or while a join token lives. |
-| web port | The UI and API, plus `/agent/install.sh` and `/agent/bundle` for joining | HTTP(S) | Always. |
+| web port | The UI and API, plus `/agent/bin` and `/agent/bundle` for joining | HTTP(S) | Always. |
 
 There are two gRPC ports because one Python listener cannot both require a client certificate and accept a node that has none. The definitions are in `spark_pulse/agent/agent.proto`, the servers in `spark_pulse/agent/server.py`.
 
@@ -136,13 +136,13 @@ On a single control plane the epoch is a persisted term. In HA it is the lease t
 | Model replication | `rsync` over SSH, with the control plane's key. `transfer_route` picks the address: a node's verified fabric address if it answers on port 22, else the registered address. |
 | Images | An HTTP pull from the control node's registry. The agent opens `127.0.0.1:5000` as a relay for the length of the pull, because Docker trusts plain HTTP on loopback only. |
 | Privileged actions | The agent talks to a root helper over a local Unix socket, one per unit. The control plane never reaches the helper; it asks the agent with `InvokeHelper`. |
-| Joining without SSH | A public `install.sh` and agent bundle from the web port, then `GetTrustBundle` and `Enroll` on 8111. |
+| Joining without SSH | A public agent binary and bundle from the web port, then `GetTrustBundle` and `Enroll` on 8111. |
 
 ### Joining without SSH
 
 `POST /api/nodes/join-tokens` mints a token of the form `sp-join-v1.<ca_pin>.<secret>`. It is single use, and the pin travels inside it. The operator runs the printed command on the node.
 
-1. `install.sh` fetches the bundle from `/agent/bundle` and checks its SHA-256 against the command.
+1. The command fetches the agent binary from `/agent/bin`, checks its SHA-256 and runs `spark-pulse-agent install --join`, which fetches the bundle from `/agent/bundle` and checks its SHA-256 against the command.
 2. The agent fetches the CA bundle over 8111 and checks it against the pin.
 3. Only then does it send the token with `Enroll`. The token never touches the web port.
 4. The node's certificate is issued, but its session and `Renew` are refused until an operator admits it, unless the token was preapproved.
@@ -239,4 +239,4 @@ sequenceDiagram
 | Session and enrolment handlers | `spark_pulse/agent/servicer.py` |
 | The agent's dial loop and endpoint book | `agent/src/session.rs`, `agent/src/endpoints.rs` |
 | The lease and the write fence | `spark_pulse/tools/leadership.py` |
-| Joining without SSH | `spark_pulse/agent/join.py`, `spark_pulse/agent/install.sh`, `spark_pulse/routers/agent_public.py` |
+| Joining without SSH | `spark_pulse/agent/join.py`, `agent/src/install.rs`, `spark_pulse/routers/agent_public.py` |

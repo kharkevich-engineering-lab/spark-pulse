@@ -1152,7 +1152,7 @@ class TestNodeJoinToken:
 
     def test_it_posts_the_request_and_prints_the_command(self, runner):
         payload = {
-            "command": "curl -fsS http://h/agent/install.sh -o f && sh f",
+            "command": "curl -fsSL http://h/agent/bin?platform=$T -o spark-pulse-agent && ./spark-pulse-agent install",
             "expires_at": "2026-12-07T10:00:00+00:00",
             "preapproved": False,
             "warning": None,

@@ -1033,12 +1033,15 @@ def test_dev_and_pre_release_versions_order_as_pep_440():
     assert refuses("spark-pulse-helper 2.6.0-rc.2", "2.6.0rc1")
 
 
-def test_install_sh_stops_sockets_and_services_together_then_starts_the_sockets():
-    script = (Path(__file__).parent.parent / "spark_pulse/agent/install.sh").read_text()
+def test_the_agent_installer_stops_sockets_and_services_together_then_starts_the_sockets():
+    # The helper step the join runs moved from install.sh into the agent (#359);
+    # #361 replaces it with the agent's own helper installer.
+    script = (Path(__file__).parent.parent / "agent/src/install.rs").read_text()
     assert "try-restart" not in script
-    stop = script.index("systemctl stop $HELPER_SOCKETS $HELPER_SERVICES")
-    start = script.index("systemctl start $HELPER_SOCKETS")
+    stop = script.index('vec!["systemctl", "stop"]')
+    start = script.index('vec!["systemctl", "start"]')
     assert stop < start
+    assert "stop.extend(sockets" in script and "stop.extend(services" in script
 
 
 @pytest.mark.parametrize(

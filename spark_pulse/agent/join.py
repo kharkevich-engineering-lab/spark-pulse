@@ -40,8 +40,8 @@ __all__ = [
     "parse_token",
     "peer_address",
     "register_joined",
-    "script_bytes",
-    "script_sha256",
+    "binary_bytes",
+    "binary_hashes",
     "summary_of",
     "awaiting_payload",
 ]
@@ -53,8 +53,6 @@ JOIN_PREFIX = "sp-join-v1"
 #: The environment variable the command passes the token through: an argument
 #: is visible in ``ps`` to every user on the node, the environment is not.
 TOKEN_ENV = "SPARK_PULSE_JOIN_TOKEN"
-
-INSTALL_SCRIPT = Path(__file__).resolve().parent / "install.sh"
 
 
 def format_token(ca_pin: str, secret: str) -> str:
@@ -282,12 +280,21 @@ def forget_registered(node_id: str, created: "bool | Registration") -> None:
 # ── What the web port serves ─────────────────────────────────────────────────
 
 
-def script_bytes() -> bytes:
-    return INSTALL_SCRIPT.read_bytes()
+def binary_bytes(target: str) -> bytes:
+    """The agent binary for ``target``, as the join command fetches it.
+
+    Raises :class:`~spark_pulse.agent.bundle.MissingAgentBinary`.
+    """
+    return agent_bundle.agent_binary(target).read_bytes()
 
 
-def script_sha256() -> str:
-    return hashlib.sha256(script_bytes()).hexdigest()
+def binary_hashes() -> dict[str, str]:
+    """``{target: sha256 of the agent binary}`` for every packaged target: what
+    the join command checks the binary against before it runs it."""
+    return {
+        target: hashlib.sha256(binary_bytes(target)).hexdigest()
+        for target in bundle_targets()
+    }
 
 
 def bundle_targets() -> list[str]:
@@ -318,19 +325,14 @@ def _bundle_stamp(target: str) -> tuple:
     """Everything the bundle is built from: the agent binary, the helper and
     its signatures, the version and the text of every template it carries."""
     from spark_pulse.version import __version__
-    from spark_pulse.agent.bootstrap import (
-        render_helper_templates,
-        render_sudoers_templates,
-        render_unit_template,
-    )
+    from spark_pulse.agent.bootstrap import render_helper_templates
 
     helper = agent_bundle.helper_binary(target)
     templates = hashlib.sha256()
-    templates.update(render_unit_template().encode())
-    for table in (render_helper_templates(), render_sudoers_templates()):
-        for name in sorted(table):
-            templates.update(name.encode())
-            templates.update(table[name].encode())
+    table = render_helper_templates()
+    for name in sorted(table):
+        templates.update(name.encode())
+        templates.update(table[name].encode())
     return (
         _stat_of(agent_bundle.agent_binary(target)),
         _stat_of(helper),
@@ -377,35 +379,56 @@ def join_command(
     enroll_targets: str,
     ca_pin: str,
     bundles: dict[str, str],
+    binaries: dict[str, str],
     sudoers: bool = False,
     helper: bool = False,
 ) -> str:
     """The one line an operator pastes on the new node.
 
-    The token rides in the environment, never in an argument; the script and
-    the bundles are pinned by hashes written into the command itself, so
-    nothing the node fetches over plain HTTP is trusted by anything else.
+    It is the bootstrap and nothing more: pick the agent binary for this
+    machine's architecture, fetch it, check it against the SHA-256 the command
+    carries and run ``spark-pulse-agent install --join``. The token rides in the
+    environment, never in an argument; the binary and the bundle it then fetches
+    are pinned by hashes written into the command itself, so nothing the node
+    downloads over plain HTTP is trusted by anything else.
     """
     base = web_url.rstrip("/")
     parsed = urlsplit(base)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ValueError(f"not a usable control plane URL: {web_url!r}")
-    sha = script_sha256()
+    arms = " ".join(
+        f"{'|'.join(_MACHINES_OF[target])}) T={target} H={binaries[target]};;"
+        for target in sorted(binaries)
+        if target in _MACHINES_OF
+    )
+    pick = (
+        f'case "$(uname -m)" in {arms} '
+        '*) echo "no agent is shipped for $(uname -m)" >&2; exit 1;; esac'
+    )
     hashes = ",".join(
         f"{target}={digest}" for target, digest in sorted(bundles.items())
     )
     parts = [
-        f"curl -fsS {shlex.quote(base + '/agent/install.sh')} -o spark-pulse-join.sh",
-        f'echo "{sha}  spark-pulse-join.sh" | sha256sum -c',
+        pick,
+        f'curl -fsSL "{base}/agent/bin?platform=$T" -o spark-pulse-agent',
+        'echo "$H  spark-pulse-agent" | sha256sum -c -',
+        "chmod +x spark-pulse-agent",
         (
-            f"{TOKEN_ENV}={shlex.quote(token)} sh spark-pulse-join.sh"
+            f"{TOKEN_ENV}={shlex.quote(token)} ./spark-pulse-agent install"
+            f" --join {shlex.quote(base)}"
             f" --control {shlex.quote(control)}"
             f" --enroll-target {shlex.quote(enroll_targets)}"
             f" --pin {shlex.quote(ca_pin)}"
-            f" --web {shlex.quote(base)}"
             + (f" --bundle-sha256 {shlex.quote(hashes)}" if hashes else "")
-            + (" --sudoers" if sudoers else "")
+            + (" --sudoers nmcli,memory,tuning" if sudoers else "")
             + (" --helper" if helper else "")
         ),
     ]
     return " && ".join(parts)
+
+
+#: The ``uname -m`` values the command's platform choice recognises, by target.
+_MACHINES_OF = {
+    "aarch64-unknown-linux-musl": ("aarch64", "arm64"),
+    "x86_64-unknown-linux-musl": ("x86_64", "amd64"),
+}

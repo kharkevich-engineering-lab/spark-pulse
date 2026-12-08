@@ -8,10 +8,12 @@ so the unit and linger checks ask both and read the one that is active.
 
 from __future__ import annotations
 
+import functools
 import re
 from types import SimpleNamespace
 from typing import Sequence
 
+from spark_pulse.agent import agent_render
 from spark_pulse.agent.bootstrap import SUDOERS_DROPINS, UNIT_NAME, paths_for
 
 from spark_pulse.agent.doctor_checks.model import (
@@ -240,14 +242,21 @@ _SUDO_BLOCKED = ("no new privileges", "must be owned by uid 0")
 SUDO_LIST_COMMAND = "sudo -n -l"
 
 
+@functools.lru_cache(maxsize=1)
 def expected_sudoers_commands() -> dict[str, tuple[str, ...]]:
     """The literal commands each agent drop-in grants, by drop-in name, as the
-    renderers write them (``bootstrap.SUDOERS_DROPINS``). Read off the rendered
-    text rather than restated, so a command added to a renderer is checked."""
+    shipped agent renders them (``spark-pulse-agent render sudoers``, #359). Read
+    off the rendered text rather than restated, so a command added to the
+    agent's renderer is checked. A machine with no agent it can run falls back
+    to the SSH install's renderer, which the SSH install still writes through
+    (until #360), so the two cannot disagree."""
     expected: dict[str, tuple[str, ...]] = {}
     for dropin in SUDOERS_DROPINS:
         commands: list[str] = []
-        for line in dropin.render("agent").splitlines():
+        text = agent_render.sudoers(dropin.name, "agent")
+        if text is None:
+            text = dropin.render("agent")
+        for line in text.splitlines():
             if "NOPASSWD:" in line and not line.lstrip().startswith("#"):
                 spec = line.split("NOPASSWD:", 1)[1]
                 commands += [c.strip() for c in spec.split(", ") if c.strip()]

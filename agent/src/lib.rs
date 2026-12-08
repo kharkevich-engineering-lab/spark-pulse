@@ -8,5 +8,7 @@ pub mod enroll;
 pub mod executor;
 pub mod facts;
 pub mod identity;
+pub mod install;
 pub mod proto;
+pub mod render;
 pub mod session;

@@ -302,16 +302,17 @@ def test_mcp_requires_an_oauth_token_while_auth_is_on(monkeypatch):
 # ── Joining without SSH (#282) ───────────────────────────────────────────────
 
 
-def test_only_the_installer_and_the_bundle_are_public_under_agent(monkeypatch):
+def test_only_the_binary_and_the_bundle_are_public_under_agent(monkeypatch):
     """With auth on, two paths under ``/agent/`` answer without a session and
     nothing else does; the routes that mint, admit or deny need one."""
     app = create_app()
     monkeypatch.setenv("SPARK_PULSE_AUTH_ENABLED", "true")
     with TestClient(app) as guarded:
-        assert guarded.get("/agent/install.sh").status_code == 200
+        assert guarded.get("/agent/bin?platform=plan9").status_code == 400
+        assert guarded.get("/agent/install.sh").status_code == 401
         # Plain GET with no Accept header, as curl sends it.
         assert guarded.get("/agent/bundle?platform=plan9").status_code == 400
-        for path in ("/agent/", "/agent/token", "/agent/install.sh/x", "/agent/other"):
+        for path in ("/agent/", "/agent/token", "/agent/bin/x", "/agent/other"):
             assert guarded.get(path).status_code == 401, path
         for path in (
             "/api/nodes/join-tokens",
@@ -334,6 +335,9 @@ def test_a_minted_token_is_in_the_one_response_and_nowhere_else_on_the_web_port(
 
     monkeypatch.setattr(
         agent_join, "bundle_hashes", lambda: {"aarch64-unknown-linux-musl": "ab" * 32}
+    )
+    monkeypatch.setattr(
+        agent_join, "binary_hashes", lambda: {"aarch64-unknown-linux-musl": "cd" * 32}
     )
 
     import httpx
@@ -377,7 +381,7 @@ def test_a_minted_token_is_in_the_one_response_and_nowhere_else_on_the_web_port(
                     secret = token.rsplit(".", 1)[1]
                     seen = [
                         await web.get("/api/nodes"),
-                        await web.get("/agent/install.sh"),
+                        await web.get("/agent/bundle?platform=plan9"),
                         await web.get("/api/config"),
                     ]
                     for response in seen:
@@ -386,10 +390,12 @@ def test_a_minted_token_is_in_the_one_response_and_nowhere_else_on_the_web_port(
                         assert secret not in str(response.url)
                     command = minted.json()["command"]
                     # In the command once, as the environment word; the URL the
-                    # script is fetched from carries no query at all.
+                    # binary is fetched from carries no token.
                     assert command.count(secret) == 1
-                    fetched = command.split("curl -fsS ")[1].split(" ")[0]
-                    assert "?" not in fetched and secret not in fetched
+                    fetched = command.split("curl -fsSL ")[1].split(" ")[0]
+                    # The URL the binary is fetched from names the platform and
+                    # nothing else: no token in it.
+                    assert secret not in fetched and "token" not in fetched
         finally:
             await server.stop(grace=0)
             mock_registry.reset()

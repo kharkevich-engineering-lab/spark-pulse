@@ -46,6 +46,9 @@ async def running(agent_server, monkeypatch):
     monkeypatch.setattr(
         join, "bundle_hashes", lambda: {"aarch64-unknown-linux-musl": "ab" * 32}
     )
+    monkeypatch.setattr(
+        join, "binary_hashes", lambda: {"aarch64-unknown-linux-musl": "cd" * 32}
+    )
     real_names = ControlPlaneServer.names
     monkeypatch.setattr(
         ControlPlaneServer,
@@ -250,17 +253,26 @@ async def test_minting_returns_the_token_once_with_its_pin_and_command(client, r
     assert body["preapproved"] is False
     assert body["expires_at"]
     # The token is in the environment of the command, never in a URL or an
-    # argument; the script and its hash are in the command.
+    # argument; the binary and its hash are in the command, and there is no
+    # script: the binary installs itself.
     command = body["command"]
     assert f"SPARK_PULSE_JOIN_TOKEN={body['token']}" in command or (
         "SPARK_PULSE_JOIN_TOKEN='" in command
     )
     assert "--token" not in command
-    assert "/agent/install.sh" in command
-    assert join.script_sha256() in command
-    assert "sha256sum -c" in command
+    assert "install.sh" not in command and "sh spark-pulse-join" not in command
+    assert "/agent/bin?platform=$T" in command
+    assert "cd" * 32 in command  # the binary's hash, checked before it runs
+    assert "sha256sum -c -" in command
+    assert "aarch64-unknown-linux-musl=" + "ab" * 32 in command  # the bundle's
+    assert "./spark-pulse-agent install --join" in command
     assert command.count(body["token"]) == 1
-    assert "?" not in command.split("install.sh")[1].split(" ")[0]
+    # The hash check comes before the binary runs, and the token is in front
+    # of the run only as an environment word.
+    assert command.index("sha256sum -c -") < command.index("./spark-pulse-agent")
+    assert f"SPARK_PULSE_JOIN_TOKEN={body['token']} ./spark-pulse-agent" in command
+    # A machine the command carries no hash for is refused by the command.
+    assert "no agent is shipped for" in command
     # And the listener a join needs is open for it.
     assert running.server.enrollment_open
 
@@ -332,11 +344,27 @@ async def test_admit_and_deny_an_unknown_node_is_a_404(client, running):
     assert (await client.post("/api/nodes/nope/deny")).status_code == 404
 
 
-async def test_the_public_script_and_bundle_routes_need_no_token(client):
-    script = await client.get("/agent/install.sh")
-    assert script.status_code == 200
-    assert script.headers["x-script-sha256"] == join.script_sha256()
-    assert script.content.startswith(b"#!/bin/sh")
+async def test_the_public_binary_and_bundle_routes_need_no_token(
+    client, tmp_path, monkeypatch
+):
+    binary = tmp_path / "spark-pulse-agent-aarch64-unknown-linux-musl"
+    binary.write_bytes(b"\x7fELF-agent")
+    from spark_pulse.agent import bundle as agent_bundle
+
+    monkeypatch.setattr(agent_bundle, "agent_binary", lambda target="": binary)
+    served = await client.get(
+        "/agent/bin", params={"platform": "aarch64-unknown-linux-musl"}
+    )
+    assert served.status_code == 200
+    assert served.content == b"\x7fELF-agent"
+    import hashlib
+
+    assert (
+        served.headers["x-binary-sha256"] == hashlib.sha256(served.content).hexdigest()
+    )
+    assert (
+        await client.get("/agent/bin", params={"platform": "plan9"})
+    ).status_code == 400
     refused = await client.get("/agent/bundle", params={"platform": "plan9"})
     assert refused.status_code == 400
     assert (await client.get("/agent/bundle")).status_code == 422
@@ -776,7 +804,7 @@ async def test_the_command_carries_the_scheme_host_and_port_the_operator_used(
     ):
         async with httpx.AsyncClient(transport=transport, base_url=base) as probe:
             body = (await mint(probe)).json()
-        assert f"{expected}/agent/install.sh" in body["command"], base
+        assert f"{expected}/agent/bin" in body["command"], base
 
 
 async def test_another_name_in_the_browser_falls_back_to_the_configured_port(
@@ -785,7 +813,7 @@ async def test_another_name_in_the_browser_falls_back_to_the_configured_port(
     from spark_pulse.config import config
 
     body = (await mint(client)).json()  # reached as http://test
-    assert f"http://10.9.8.7:{config.webui_port}/agent/install.sh" in body["command"]
+    assert f"http://10.9.8.7:{config.webui_port}/agent/bin" in body["command"]
 
 
 async def test_a_refusal_carries_the_standing_only_where_the_ledger_decided(
@@ -1045,7 +1073,7 @@ async def test_the_bundle_is_rebuilt_when_a_template_changes(monkeypatch, tmp_pa
     monkeypatch.setattr(agent_bundle, "agent_binary", lambda target="": binary)
     first = join._bundle_stamp("t")
     assert join._bundle_stamp("t") == first
-    monkeypatch.setattr(bootstrap, "render_unit_template", lambda: "changed")
+    monkeypatch.setattr(bootstrap, "render_helper_templates", lambda: {"x": "changed"})
     assert join._bundle_stamp("t") != first
 
 
@@ -1079,7 +1107,7 @@ async def test_forwarding_headers_alone_do_not_choose_the_url(running):
         headers={"x-forwarded-proto": "https", "x-forwarded-port": "8443"},
     ) as client:
         body = (await mint(client)).json()
-    assert "http://10.9.8.7:9123/agent/install.sh" in body["command"]
+    assert "http://10.9.8.7:9123/agent/bin" in body["command"]
 
 
 async def test_only_served_bundles_count_against_the_rate_limit(client, monkeypatch):

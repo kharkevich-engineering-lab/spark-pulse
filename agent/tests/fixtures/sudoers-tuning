@@ -1,0 +1,36 @@
+# Installed by spark-pulse. Lets the doctor apply and undo the node
+# clean-ups an operator asks for: one literal command per line, with no
+# wildcard, so no other unit, no other file and no other sysctl.
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl set-default multi-user.target
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl disable --now gdm3.service
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl set-default graphical.target
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now gdm3.service
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl disable --now bluetooth.service
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now bluetooth.service
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl disable --now cups.socket
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl disable --now cups.path
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl disable --now cups-browsed.service
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl disable --now cups.service
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now cups.service
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now cups-browsed.service
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now cups.path
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now cups.socket
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl disable --now snapd.socket
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl disable --now snapd.seeded.service
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl disable --now snapd.snap-repair.timer
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl disable --now snapd.service
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now snapd.service
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now snapd.snap-repair.timer
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now snapd.seeded.service
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now snapd.socket
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl disable --now dgx-dashboard.service
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl disable --now dgx-dashboard-admin.service
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now dgx-dashboard-admin.service
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now dgx-dashboard.service
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl disable --now fwupd-refresh.timer
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl stop fwupd.service
+spark ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now fwupd-refresh.timer
+spark ALL=(root) NOPASSWD: /usr/bin/tee /etc/sysctl.d/90-watermark-boost.conf
+spark ALL=(root) NOPASSWD: /usr/sbin/sysctl -w vm.watermark_boost_factor=0
+spark ALL=(root) NOPASSWD: /usr/bin/rm -f /etc/sysctl.d/90-watermark-boost.conf
+spark ALL=(root) NOPASSWD: /usr/sbin/sysctl -w vm.watermark_boost_factor=15000

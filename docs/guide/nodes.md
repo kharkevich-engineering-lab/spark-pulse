@@ -49,16 +49,17 @@ The node dials the control plane by the control node's registry address (or the 
 A node can also be added by running one command on it, with no SSH login from the control plane. **Join a node** (Nodes, or `spark-pulse node join-token --name <name> [--ttl S] [--preapproved]`) mints a single-use **join token** and prints the command:
 
 ```sh
-curl -fsS http://<control>:8100/agent/install.sh -o spark-pulse-join.sh \
-  && echo "<script sha256>  spark-pulse-join.sh" | sha256sum -c \
-  && SPARK_PULSE_JOIN_TOKEN=<token> sh spark-pulse-join.sh --control … --enroll-target … \
-       --pin <ca pin> --web http://<control>:8100 --bundle-sha256 <target>=<sha256>,…
+case "$(uname -m)" in aarch64|arm64) T=aarch64-unknown-linux-musl H=<sha256>;; … esac \
+  && curl -fsSL "http://<control>:8100/agent/bin?platform=$T" -o spark-pulse-agent \
+  && echo "$H  spark-pulse-agent" | sha256sum -c - && chmod +x spark-pulse-agent \
+  && SPARK_PULSE_JOIN_TOKEN=<token> ./spark-pulse-agent install --join http://<control>:8100 \
+       --control … --enroll-target … --pin <ca pin> --bundle-sha256 <target>=<sha256>,…
 ```
 
 Run it as the user the agent should run as. What makes this safe over plain HTTP:
 
-- The script and the agent bundle are public (`GET /agent/install.sh`, `GET /agent/bundle?platform=<target>`) and trusted **only** by the SHA-256 the command carries. A tampered script fails `sha256sum -c`; a tampered bundle is refused before it is unpacked; a platform the command has no hash for is refused.
-- The **token** goes through the environment (never an argument, so not in `ps`) into a 0600 file, and is presented only on the enrolment listener, over TLS, after the agent has fetched the CA bundle from that listener (`Enrollment.GetTrustBundle`, which carries no token) and checked it against the pin. The token string itself is `sp-join-v1.<ca pin>.<secret>`, so it cannot be separated from its pin, and there is no flag to skip the check. A wrong pin aborts before the token is sent. The token is never on the web port, in a URL, a header or a body.
+- The agent binary and the agent bundle are public (`GET /agent/bin?platform=<target>`, `GET /agent/bundle?platform=<target>`) and trusted **only** by the SHA-256 the command carries. A tampered binary fails `sha256sum -c` and is never run; a tampered bundle is refused before it is unpacked; a platform the command has no hash for is refused. There is no script: the binary installs itself (`spark-pulse-agent install --dry-run --json` shows every file and command first).
+- The **token** goes through the environment (never an argument, so not in `ps`) (or a 0600 file), and is presented only on the enrolment listener, over TLS, after the agent has fetched the CA bundle from that listener (`Enrollment.GetTrustBundle`, which carries no token) and checked it against the pin. The token string itself is `sp-join-v1.<ca pin>.<secret>`, so it cannot be separated from its pin, and there is no flag to skip the check. A wrong pin aborts before the token is sent. The token is never on the web port, in a URL, a header or a body.
 - The control plane stores only the token's hash. It is single use, lasts 15 minutes by default (60 seconds to an hour), and is shown once.
 
 Redeeming a token issues the node its identity but does not admit it: it lands **awaiting approval** (`state: awaiting_approval`), with the address its enrolment came from, its short hardware fingerprint and its facts. Its session is refused with that reason (the agent retries on its normal backoff), `Renew` does not extend its certificate, and it is never schedulable or offered a run. **Admit** (`POST /api/nodes/{id}/admit`) lets it connect; **Deny** (`/deny`) marks its identity denied and removes its row. A token minted `--preapproved` skips the wait: the operator who minted it already decided. It is refused unless `auth_enabled` is on: with sign-in off, **anyone who can reach the API counts as the operator** (the browser is the only boundary), so a pre-approved token would let any host on the LAN enrol itself in one step; the dialog disables the option then. With sign-in off, approval is not a security control either: whoever can reach the API can mint a token *and* admit the node. That is the same boundary as everything else with sign-in off: such a caller can already deploy any image onto the nodes you have, which is more power than enrolling one more machine. Turn sign-in on before joining nodes you do not control. The fingerprint rules are unchanged, so a reimaged node is still denied. These routes are not MCP tools: a client must not mint a credential or approve its own join.

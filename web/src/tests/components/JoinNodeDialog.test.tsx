@@ -20,7 +20,7 @@ const TOKEN: JoinToken = {
   expires_at: "2030-01-01T00:00:00Z",
   preapproved: false,
   name: "spark-03",
-  command: "curl -fsS http://cp/agent/install.sh -o f && SPARK_PULSE_JOIN_TOKEN=sp-join-v1.PIN.SECRET sh f",
+  command: "curl -fsSL http://cp/agent/bin?platform=$T -o a && SPARK_PULSE_JOIN_TOKEN=sp-join-v1.PIN.SECRET ./a install",
   bundles: { "aarch64-unknown-linux-musl": "abc" },
   warning: null,
 };

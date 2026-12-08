@@ -44,10 +44,8 @@ def names(bundle) -> list[str]:
 
 
 def members(bundle) -> list[str]:
-    """The agent, the helper and the manifest: not the join templates."""
-    return [
-        n for n in names(bundle) if not n.startswith(("sudoers/", "units/", "helper/"))
-    ]
+    """The agent, the helper and the manifest: not the helper's templates."""
+    return [n for n in names(bundle) if not n.startswith("helper/")]
 
 
 def manifest(bundle) -> dict:
@@ -55,64 +53,18 @@ def manifest(bundle) -> dict:
         return json.loads(tar.extractfile("BUNDLE.json").read())
 
 
-def test_a_bundle_is_the_binary_a_manifest_and_the_join_templates(agent_bundle):
+def test_a_bundle_is_the_binary_and_a_manifest(agent_bundle):
     """Nothing to interpret, nothing to import, nothing to match.
 
-    The templates (#311) are text the join script fills in with a fixed
-    ``sed``: the user unit and the three sudoers drop-ins ``--sudoers`` installs.
+    The unit and the sudoers drop-ins are rendered by the agent itself (#359),
+    so the bundle carries no template for them.
     """
-    assert names(agent_bundle) == [
-        "BUNDLE.json",
-        "bin/spark-pulse-agent",
-        "sudoers/memory.in",
-        "sudoers/nmcli.in",
-        "sudoers/tuning.in",
-        "units/spark-pulse-agent.service.in",
-    ]
+    assert names(agent_bundle) == ["BUNDLE.json", "bin/spark-pulse-agent"]
 
 
 def read_member(bundle, name: str) -> str:
     with tarfile.open(fileobj=io.BytesIO(bundle.data), mode="r:gz") as tar:
         return tar.extractfile(name).read().decode()
-
-
-def test_the_unit_template_substituted_is_the_ssh_installers_unit(agent_bundle):
-    """One text, two installers: the script's unit equals ``render_unit``."""
-    from spark_pulse.agent import bootstrap
-    from spark_pulse.agent.bootstrap_probe import NodeCapabilities
-
-    template = read_member(agent_bundle, "units/spark-pulse-agent.service.in")
-    # The user-scope unit names the home directory and the control target; it
-    # carries no uid and no user name of its own.
-    assert "@AGENT_HOME@" in template and "@CONTROL@" in template
-    caps = NodeCapabilities(user="spark", uid=1001, home="/home/spark")
-    expected = bootstrap.render_unit(
-        bootstrap.paths_for("user", caps), "10.0.0.1:8110,10.0.0.2:8110"
-    )
-    assert (
-        bootstrap.substitute_unit_template(
-            template,
-            user="spark",
-            uid=1001,
-            home="/home/spark",
-            control="10.0.0.1:8110,10.0.0.2:8110",
-        )
-        == expected
-    )
-
-
-def test_the_sudoers_templates_are_the_renderers_output(agent_bundle):
-    from spark_pulse.agent import bootstrap
-
-    for kind, render in (
-        ("nmcli", bootstrap.render_network_sudoers),
-        ("tuning", bootstrap.render_tuning_sudoers),
-        ("memory", bootstrap.render_memory_sudoers),
-    ):
-        template = read_member(agent_bundle, f"sudoers/{kind}.in")
-        assert template.replace(bootstrap.SUDOERS_SENTINEL_USER, "spark") == render(
-            "spark"
-        )
 
 
 def test_the_binary_is_executable_where_it_lands(agent_bundle, tmp_path):
