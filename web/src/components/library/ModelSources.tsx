@@ -55,7 +55,7 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
     );
   }
 
-  const savedDownloadOn = settings?.models?.download_on ?? "auto";
+  const savedDownloadOn = settings?.models?.download_on ?? "control";
   const downloadOn = downloadDraft ?? savedDownloadOn;
   const sourcesDirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(saved);
   const dirty = sourcesDirty || (downloadDraft !== null && downloadDraft !== savedDownloadOn);

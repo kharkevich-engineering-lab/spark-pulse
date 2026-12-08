@@ -293,13 +293,15 @@ class TestDownloadsOnANode:
         assert "nowhere" in response.text
 
     def test_the_setting_is_validated_and_reported(self, client):
-        assert client.get("/api/settings").json()["models"] == {"download_on": "auto"}
+        assert client.get("/api/settings").json()["models"] == {
+            "download_on": "control"
+        }
         bad = client.put("/api/settings", json={"models": {"download_on": "elsewhere"}})
         assert bad.status_code == 400 and "control, auto or node" in bad.text
         ghost = client.put(
             "/api/settings", json={"models": {"download_on": "node:ghost"}}
         )
         assert ghost.status_code == 400
-        ok = client.put("/api/settings", json={"models": {"download_on": "control"}})
+        ok = client.put("/api/settings", json={"models": {"download_on": "auto"}})
         assert ok.status_code == 200
-        assert client.get("/api/settings").json()["models"]["download_on"] == "control"
+        assert client.get("/api/settings").json()["models"]["download_on"] == "auto"

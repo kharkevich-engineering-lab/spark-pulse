@@ -79,12 +79,13 @@ memory:
 
 # ── Models ───────────────────────────────────────────────────────────────────
 models:
-  # Where a download runs. "control": this machine, as it always did. "auto":
+  # Where a download runs. "control" (the default): this machine, as it always
+  # did; nothing then asks a node whether it reaches the Hub. "auto":
   # this machine when it has an agent and room; else the node the run will
   # start on; else the node with the most free disk that reaches the Hub.
   # "node:<id>" pins one registered node. A node downloads through its own
   # agent, and the Hub token goes to that node only.
-  download_on: auto
+  download_on: control
 
 # ── Image registry (control node) ────────────────────────────────────────────
 # Images are seeded into a registry on the control node and pulled from there

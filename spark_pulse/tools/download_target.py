@@ -65,7 +65,7 @@ def parse_mode(value: Any) -> tuple[str, str]:
 
     Raises ``ValueError`` naming the accepted values.
     """
-    text = str(value if value is not None else MODE_AUTO).strip()
+    text = str(value if value is not None else MODE_CONTROL).strip()
     if text in (MODE_CONTROL, MODE_AUTO):
         return text, ""
     if text.startswith(NODE_PREFIX) and text[len(NODE_PREFIX) :].strip():

@@ -655,7 +655,8 @@ class _Config:
     def models_download_on(self) -> str:
         """Where a model download runs: ``control``, ``auto`` or ``node:<id>``.
 
-        ``auto`` (the default) is the control node when it has an agent and
+        ``control`` is the default, so a control plane that never chose reads
+        no node's reachability (``outbound._in_use``). ``auto`` is the control node when it has an agent and
         room, else the deploy's rank-0 node, else the node with the most free
         disk that reaches the Hub (``tools/download_target.py``). A value that
         is none of the three reads as ``auto``, so a settings file written by
@@ -666,10 +667,10 @@ class _Config:
         block = self._data.get("models")
         raw = block.get("download_on") if isinstance(block, dict) else None
         try:
-            parse_mode(raw if raw is not None else "auto")
+            parse_mode(raw if raw is not None else "control")
         except ValueError:
-            return "auto"
-        return str(raw if raw is not None else "auto").strip()
+            return "control"
+        return str(raw if raw is not None else "control").strip()
 
     # ── Mod Settings ───────────────────────────────────────────────────────
 
