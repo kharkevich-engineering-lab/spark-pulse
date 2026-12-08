@@ -828,3 +828,46 @@ fn a_bare_phase_is_phase_zero_in_both_spellings_and_semver_tags_order_as_semver(
     assert!(!same_version("2.6.0-a.1", "2.6.0a1"));
     assert!(at_least("2.6.0-b.1", "2.6.0-a.9"));
 }
+
+#[test]
+fn an_idle_unit_has_nothing_to_restart_and_a_garbled_digest_does() {
+    use update::{read_published, Published};
+    let dir = tempfile::tempdir().unwrap();
+    let hex = "ab".repeat(32);
+    // Nothing published: an idle socket-activated unit.
+    assert_eq!(
+        read_published(dir.path(), "caches.digest"),
+        Published::NotRunning
+    );
+    // An older serve wrote the digest alone.
+    std::fs::write(dir.path().join("serve.digest"), format!("{hex}\n")).unwrap();
+    assert_eq!(
+        read_published(dir.path(), "serve.digest"),
+        Published::Running([0xab; 32])
+    );
+    // With this process's pid: running.
+    let own = format!("{hex} {}\n", std::process::id());
+    std::fs::write(dir.path().join("caches.digest"), own).unwrap();
+    assert_eq!(
+        read_published(dir.path(), "caches.digest"),
+        Published::Running([0xab; 32])
+    );
+    // A file a stopped unit left behind (its pid is gone): idle.
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::write(
+            dir.path().join("caches.digest"),
+            format!("{hex} 4294967294\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            read_published(dir.path(), "caches.digest"),
+            Published::NotRunning
+        );
+    }
+    std::fs::write(dir.path().join("caches.digest"), "not a digest\n").unwrap();
+    assert_eq!(
+        read_published(dir.path(), "caches.digest"),
+        Published::Unreadable
+    );
+}

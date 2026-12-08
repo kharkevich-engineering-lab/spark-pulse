@@ -4,6 +4,6 @@
 # file it then executes (that races any fork in a parallel test: ETXTBSY, #373).
 # What it does is the test's `body.sh` beside the symlink; what it was asked is
 # appended to `argv.log` there.
-d="${0%/*}"
+case "$0" in */*) d="${0%/*}" ;; *) d=. ;; esac
 echo "$@" >> "$d/argv.log"
 . "$d/body.sh"

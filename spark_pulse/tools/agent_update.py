@@ -379,6 +379,11 @@ def _units_verdict(
     return _verdict_of(tools.helper.status(node), packaged, after_update=after_update)
 
 
+#: Unit states that are not a verdict on a socket-activated unit: it is idle
+#: (or was not asked) and starts from the installed binary.
+IDLE_STATES = ("UNKNOWN", "STOPPED")
+
+
 def _verdict_of(
     report: Any, packaged: str, *, after_update: bool = False
 ) -> str | None:
@@ -401,6 +406,10 @@ def _verdict_of(
             continue
         unit = report.unit(name)
         label = name.lower()
+        if unit.state in IDLE_STATES:
+            # Socket-activated and not answering (or not asked): it starts from
+            # the installed binary, so it is neither behind nor unavailable.
+            continue
         if unit.state != "RUNNING":
             return (
                 f"unavailable: the {label} unit is {unit.state}: {unit.detail}".rstrip(
@@ -462,9 +471,12 @@ def helper_units_behind_now(node: Any) -> list[str]:
         return [
             name
             for name, unit in reported.items()
-            if unit.state == pb_running() and unit.binary_sha256 != plan[1]
+            if unit.state == pb_running()
+            and unit.binary_sha256
+            and unit.binary_sha256 != plan[1]
         ]
-    except Exception:
+    except Exception as exc:
+        logger.debug("helper units of %s could not be read: %s", node.id, exc)
         return []
 
 

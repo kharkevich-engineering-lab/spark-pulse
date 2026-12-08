@@ -1126,6 +1126,7 @@ mod tests {
         // script written and run in the same process fails with ETXTBSY
         // whenever a parallel test forks while its descriptor is open (#373).
         let script = dir.join("nmcli");
+        let _ = std::fs::remove_file(&script);
         std::os::unix::fs::symlink(
             concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-nmcli"),
             &script,

@@ -106,8 +106,8 @@ pub fn primary_gid(uid: u32) -> std::io::Result<u32> {
 /// binary it is running, for the update action to compare (that unit cannot
 /// read another process's `/proc/<pid>/exe`, and a socket answers only the
 /// agent's uid).
-pub fn digest_file(unit: Unit) -> String {
-    crate::units::digest_file(unit)
+pub fn digest_file(unit: Unit) -> &'static str {
+    crate::units::def(unit).digest_file
 }
 
 /// Write `unit`'s own digest into `dir`. Best effort: a failure is logged and
@@ -115,9 +115,14 @@ pub fn digest_file(unit: Unit) -> String {
 pub fn publish_digest(unit: Unit, dir: &Path) {
     let file = digest_file(unit);
     let tmp = dir.join(format!(".{file}.new"));
-    let written = std::fs::write(&tmp, format!("{}\n", executable_sha256()))
-        .and_then(|_| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)))
-        .and_then(|_| std::fs::rename(&tmp, dir.join(&file)));
+    // `<digest> <pid>`: the pid lets a reader tell a unit that is running from
+    // a file a stopped one left behind (the runtime directory is preserved).
+    let written = std::fs::write(
+        &tmp,
+        format!("{} {}\n", executable_sha256(), std::process::id()),
+    )
+    .and_then(|_| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)))
+    .and_then(|_| std::fs::rename(&tmp, dir.join(file)));
     if let Err(e) = written {
         eprintln!(
             "spark-pulse-helper: cannot publish the {} digest: {e}",

@@ -71,8 +71,15 @@ def test_one_unit_behind_is_pending_before_an_update_and_named_after(behind):
     assert f"{helper_registry.SERVICES[behind]}.service" in after
 
 
-def test_a_unit_that_is_not_running_is_not_current():
-    verdict = _verdict_of(Report({}, {"CACHES": "STOPPED"}), PACKAGED)
+@pytest.mark.parametrize("state", ["STOPPED", "UNKNOWN"])
+def test_an_idle_socket_activated_unit_is_not_behind_and_not_unavailable(state):
+    # It starts from the installed binary when something connects.
+    report = Report({"CACHES": ""}, {"CACHES": state})
+    assert _verdict_of(report, PACKAGED) == "current"
+
+
+def test_a_unit_that_answers_wrongly_is_not_current():
+    verdict = _verdict_of(Report({}, {"CACHES": "INCOMPATIBLE"}), PACKAGED)
     assert verdict is not None and verdict.startswith(
-        "unavailable: the caches unit is STOPPED"
+        "unavailable: the caches unit is INCOMPATIBLE"
     )

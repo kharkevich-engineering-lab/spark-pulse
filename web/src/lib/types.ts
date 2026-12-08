@@ -1376,6 +1376,10 @@ export interface ClusterNode {
    * all, and whether it is on the wire now. Absent when the transport is not
    * running. */
   agent?: NodeAgentState;
+  /** `current` | `pending` | `unavailable: <reason>`; absent until a look. */
+  helper_update?: string | null;
+  /** With `pending`: the helper units still on an older build. */
+  helper_units_behind?: string[];
   /** Present only on a node that enrolled with a join token and waits for an
    * operator to admit or deny it. */
   awaiting?: AwaitingNode;

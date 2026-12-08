@@ -18,6 +18,9 @@ pub struct UnitDef {
     pub service: &'static str,
     pub runtime_dir: &'static str,
     pub socket: &'static str,
+    /// The file the unit publishes its digest in (`serve.digest` is the name an
+    /// older serve process still writes during an upgrade, so it is spelled out).
+    pub digest_file: &'static str,
     /// Whether the unit publishes its own digest for the update action to read
     /// (the update runs in `actions`, which cannot read another process's
     /// `/proc/<pid>/exe`). `actions` reads its own.
@@ -31,6 +34,7 @@ pub const UNITS: [UnitDef; 3] = [
         service: "spark-pulse-helper",
         runtime_dir: "/run/spark-pulse-helper",
         socket: "helper.sock",
+        digest_file: "serve.digest",
         publishes_digest: true,
     },
     UnitDef {
@@ -38,6 +42,7 @@ pub const UNITS: [UnitDef; 3] = [
         service: "spark-pulse-actions",
         runtime_dir: "/run/spark-pulse-actions",
         socket: "actions.sock",
+        digest_file: "actions.digest",
         publishes_digest: false,
     },
     UnitDef {
@@ -45,6 +50,7 @@ pub const UNITS: [UnitDef; 3] = [
         service: "spark-pulse-caches",
         runtime_dir: "/run/spark-pulse-caches",
         socket: "caches.sock",
+        digest_file: "caches.digest",
         publishes_digest: true,
     },
 ];
@@ -60,11 +66,6 @@ pub fn def(unit: Unit) -> &'static UnitDef {
 
 pub fn runtime_dir(unit: Unit) -> PathBuf {
     PathBuf::from(def(unit).runtime_dir)
-}
-
-/// The file a unit's published digest is in, inside its runtime directory.
-pub fn digest_file(unit: Unit) -> String {
-    format!("{}.digest", def(unit).socket.trim_end_matches(".sock"))
 }
 
 /// The services to restart, in order: every one but the unit running the

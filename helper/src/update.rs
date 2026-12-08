@@ -125,26 +125,68 @@ impl Default for UpdateEnv {
     }
 }
 
-/// What every unit in [`crate::units::UNITS`] runs: this process's own
-/// executable for the unit running the update, and for the others the digest
-/// they published about themselves (this unit cannot read another process's
-/// `/proc/<pid>/exe`, and their sockets answer only the agent). A unit that
-/// cannot be read is `None`.
+/// What a unit's published digest says.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Published {
+    /// The unit runs this build.
+    Running([u8; 32]),
+    /// Nothing published, or the publisher is gone: the unit is idle (a
+    /// socket-activated unit with no connection) and starts from the installed
+    /// binary, so it has nothing to restart.
+    NotRunning,
+    /// A file that is there and cannot be read or understood.
+    Unreadable,
+}
+
+/// Read `file` in `dir`: `<digest-hex>` with an optional `<pid>` after it (an
+/// older serve wrote the digest alone, and is trusted).
+pub fn read_published(dir: &Path, file: &str) -> Published {
+    let text = match std::fs::read_to_string(dir.join(file)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Published::NotRunning,
+        Err(_) => return Published::Unreadable,
+    };
+    let mut words = text.split_whitespace();
+    let digest = words
+        .next()
+        .and_then(|hex| trust::from_hex(hex).ok())
+        .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok());
+    let Some(digest) = digest else {
+        return Published::Unreadable;
+    };
+    if let Some(pid) = words.next() {
+        // Only where /proc can say; elsewhere the file stands.
+        if Path::new("/proc/self").exists() && !Path::new("/proc").join(pid).exists() {
+            return Published::NotRunning;
+        }
+    }
+    Published::Running(digest)
+}
+
+/// What every unit in [`crate::units::UNITS`] that is running runs: this
+/// process's own executable for the unit running the update, and for the
+/// others the digest they published about themselves (this unit cannot read
+/// another process's `/proc/<pid>/exe`, and their sockets answer only the
+/// agent). An idle unit is left out; a unit that cannot be read is `None`.
 fn real_running_digests() -> Vec<Option<[u8; 32]>> {
     crate::units::UNITS
         .iter()
-        .map(|def| {
+        .filter_map(|def| {
             if !def.publishes_digest {
-                return std::fs::read("/proc/self/exe")
-                    .ok()
-                    .map(|bytes| trust::sha256(&bytes));
+                return Some(
+                    std::fs::read("/proc/self/exe")
+                        .ok()
+                        .map(|bytes| trust::sha256(&bytes)),
+                );
             }
-            let published = crate::server::default_runtime_dir(def.unit)
-                .join(crate::server::digest_file(def.unit));
-            std::fs::read_to_string(published)
-                .ok()
-                .and_then(|text| trust::from_hex(text.trim()).ok())
-                .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok())
+            match read_published(
+                &crate::server::default_runtime_dir(def.unit),
+                def.digest_file,
+            ) {
+                Published::Running(digest) => Some(Some(digest)),
+                Published::NotRunning => None,
+                Published::Unreadable => Some(None),
+            }
         })
         .collect()
 }
@@ -851,6 +893,8 @@ pub fn schedule_restart() {
         // starts it with none, and the sandbox then refuses its own bind.)
         // Logged, not fatal: the control plane reads every unit's digest to
         // see whether each followed.
+        let own = crate::units::def(crate::units::UPDATER).service;
+        let mut own_queued = false;
         for service in crate::units::restart_order(crate::units::UPDATER) {
             let unit = format!("{service}.service");
             match std::process::Command::new(systemctl)
@@ -858,6 +902,7 @@ pub fn schedule_restart() {
                 .status()
             {
                 Ok(status) if status.success() => {
+                    own_queued |= service == own;
                     eprintln!("spark-pulse-helper: restart of {unit} queued");
                 }
                 Ok(status) => {
@@ -867,7 +912,10 @@ pub fn schedule_restart() {
             }
         }
         std::thread::sleep(Duration::from_millis(300));
-        std::process::exit(0);
+        // A failed restart of this unit's own service is not a clean exit:
+        // the non-zero status is what makes it observable, and
+        // `Restart=on-failure` brings the unit back on the installed binary.
+        std::process::exit(if own_queued { 0 } else { 1 });
     });
 }
 
