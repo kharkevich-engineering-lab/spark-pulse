@@ -20,7 +20,12 @@ import pytest
 
 from spark_pulse import tools
 from spark_pulse.tools import backends
-from spark_pulse.tools.backends import DockerBackend, RunBackend, backend_for
+from spark_pulse.tools.backends import (
+    DockerBackend,
+    RunBackend,
+    backend_for,
+    runtime_report,
+)
 
 PACKAGE = Path(__file__).resolve().parent.parent / "spark_pulse"
 
@@ -234,51 +239,66 @@ def test_the_ratchet_sees_a_call_when_there_is_one(tmp_path):
     assert len(_lifecycle_calls(probe)) == 2
 
 
-#: The runtime check sets and how they are chosen and run (#168). Only the
-#: backend picks them; the doctor and the pre-flight go through ``diagnose``.
-RUNTIME_CHECK_SETS = frozenset(
-    {"DockerChecks", "PodmanChecks", "UnknownRuntimeChecks", "checks_for", "run_checks"}
-)
+#: How a node's runtime is judged and worded (#168, #365). The agent judges its
+#: own runtime and answers ``CheckNode`` with typed findings; the run backend
+#: words them. Nothing outside ``tools/backends`` (and the simulated agent,
+#: which stands where the Rust one would) reads those findings itself: the
+#: doctor and the pre-flight go through ``diagnose``.
+RUNTIME_REPORT_NAMES = frozenset({"report_from", "unasked", "RUNTIME_CHECKS"})
+RUNTIME_REASONS = frozenset(runtime_report._RENDERERS)
+#: The simulated agent speaks the wire's reason codes by construction.
+MAY_SPEAK_RUNTIME_REASONS = frozenset({"mock/node_checks.py"})
 
 
-def _runtime_check_uses(path: Path) -> list[str]:
-    """Names of a check set used or imported in one file."""
+def _runtime_report_uses(path: Path) -> list[str]:
+    """Names and reason codes of the runtime's findings used in one file."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     found = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and node.attr in RUNTIME_CHECK_SETS:
+        if isinstance(node, ast.Attribute) and node.attr in RUNTIME_REPORT_NAMES:
             found.append(f"{node.lineno}: .{node.attr}")
         if isinstance(node, ast.ImportFrom) and (node.module or "").endswith(
-            "runtime_checks"
+            "runtime_report"
         ):
             found.extend(
                 f"{node.lineno}: imports {a.name}"
                 for a in node.names
-                if a.name in RUNTIME_CHECK_SETS
+                if a.name in RUNTIME_REPORT_NAMES
             )
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and node.value in RUNTIME_REASONS
+        ):
+            found.append(f"{node.lineno}: reason {node.value!r}")
     return found
 
 
-def test_only_the_backends_choose_the_runtime_checks():
+def test_only_the_backends_read_the_runtime_findings():
     offenders = {}
     for path in sorted(PACKAGE.rglob("*.py")):
         rel = path.relative_to(PACKAGE).as_posix()
-        if rel.startswith("tools/backends/"):
+        if rel.startswith("tools/backends/") or rel in MAY_SPEAK_RUNTIME_REASONS:
             continue
-        uses = _runtime_check_uses(path)
+        uses = _runtime_report_uses(path)
         if uses:
             offenders[rel] = uses
     assert not offenders, (
-        "These pick or run a runtime check set directly. Ask the run backend "
+        "These read or word the runtime's findings directly. Ask the run backend "
         f"instead: backends.backend_for().diagnose(node_id, ...): {offenders}"
     )
+
+
+def test_the_shell_based_runtime_checks_are_gone():
+    assert not (PACKAGE / "tools/backends/runtime_checks.py").exists()
 
 
 def test_the_runtime_ratchet_sees_a_use_when_there_is_one(tmp_path):
     probe = tmp_path / "probe.py"
     probe.write_text(
-        "from spark_pulse.tools.backends.runtime_checks import checks_for\n"
-        "from spark_pulse.tools.backends import runtime_checks\n"
-        "runtime_checks.PodmanChecks()\n"
+        "from spark_pulse.tools.backends.runtime_report import report_from\n"
+        "from spark_pulse.tools.backends import runtime_report\n"
+        "runtime_report.unasked('n', 'why')\n"
+        "REASON = 'gpu_access.hook'\n"
     )
-    assert len(_runtime_check_uses(probe)) == 2
+    assert len(_runtime_report_uses(probe)) == 3

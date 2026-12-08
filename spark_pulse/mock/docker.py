@@ -1288,6 +1288,20 @@ class MockDockerService(DockerService):
         )
         return pb.HostProbeResult(exit_code=0, stdout=stdout, stderr="")
 
+    def check_node(self, request: Any) -> Any:
+        """The node-local checks of a simulated node, judged as its agent would.
+
+        The simulated host is the node's profile (a Spark unless a test chose
+        another): :mod:`spark_pulse.mock.node_checks` reads it and judges it
+        with the reasons and readings the agent's own checks use.
+        """
+        from spark_pulse.agent import checks as node_checks
+        from spark_pulse.mock import node_checks as simulated
+        from spark_pulse.mock import profiles
+
+        host = simulated.host_for(profiles.profile_for(self.address))
+        return simulated.answer(node_checks.CheckRequest.from_pb(request), host).to_pb()
+
     def list_snapshot(
         self, repo_path: str, revision: str = "", deep: bool = False
     ) -> Any:

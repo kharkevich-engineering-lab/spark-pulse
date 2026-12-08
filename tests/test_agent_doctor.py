@@ -931,12 +931,11 @@ async def test_a_silent_agent_costs_one_wait_not_one_per_command(
 
     monkeypatch.setattr(NodeOperations, "run_host_probe", silent)
     found = await diagnose(agent_server, report.node_id)
-    # The runtime check asked once and every catalogued command was spared;
-    # the cache check has its own transport (one more ask).
+    # The runtime check is a typed op of its own and never sends a command.
+    # The catalogue asked once and every other command was spared; the cache
+    # check has its own transport (one more ask).
     assert len(calls) <= 2, calls
-    assert not [
-        c for c in calls if c.startswith(("systemctl", "df", "date", "docker v"))
-    ]
+    assert len([c for c in calls if c.startswith(("systemctl", "df", "date"))]) == 1
     for check in ("unit", "linger", "docker-socket", "disk", "clock"):
         assert found.get(check).status == "unknown", check
 

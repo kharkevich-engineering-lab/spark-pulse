@@ -5,8 +5,9 @@ is what it should be, that the *node* is named, and that a *remedy* is given.
 A pre-flight that says "docker missing" without saying where or what to do is
 the mystery it exists to remove.
 
-No real host is touched. The host probe is the simulated one from
-``spark_pulse.mock.preflight`` with per-command overrides, the container
+No real host is touched. The node checker is the simulated one from
+``spark_pulse.mock.preflight`` over a host with per-field overrides (what the
+node's files, sockets and daemon say), the container
 service is a fake bound to a node, and the model verifier is a fake standing in
 for the hub-cache walk — which is what lets a two-node failure be exercised on
 a machine that is not a Spark and has no peer.
@@ -18,7 +19,9 @@ from typing import Any
 
 import pytest
 
-from spark_pulse.mock.preflight import SimulatedHostProbe
+from spark_pulse.agent import checks as nc
+from spark_pulse.mock import node_checks as simulated
+from spark_pulse.mock.preflight import SimulatedNodeChecker
 from spark_pulse.tools import preflight
 from spark_pulse.tools.preflight import (
     STATUS_FAIL,
@@ -29,7 +32,6 @@ from spark_pulse.tools.preflight import (
     VERDICT_SLOW,
     Check,
     NodeTarget,
-    ProbeResult,
 )
 
 DIGEST = "sha256:" + "a1" * 32
@@ -62,23 +64,19 @@ PEER = NodeTarget(
 # ── Fakes ────────────────────────────────────────────────────────────────────
 
 
-class Probe(SimulatedHostProbe):
-    """The simulated probe with a per-command-prefix override."""
+class Probe(SimulatedNodeChecker):
+    """The simulated node checker over a host with some fields overridden."""
 
-    def __init__(
-        self,
-        address: str,
-        unreachable: bool = False,
-        overrides: dict[str, ProbeResult] | None = None,
-    ):
+    def __init__(self, address: str, unreachable: bool = False, **host: Any):
         super().__init__(address, unreachable=unreachable)
-        self.overrides = overrides or {}
+        for name, value in host.items():
+            assert hasattr(self.host, name), name
+            setattr(self.host, name, value)
 
-    def _answer(self, command: str) -> ProbeResult:
-        for prefix, result in self.overrides.items():
-            if command.startswith(prefix):
-                return result
-        return super()._answer(command)
+
+def gpu(total: int | None, free: int | None, name: str = "NVIDIA H100 80GB HBM3"):
+    """One ``nvidia-smi`` row; ``None`` is the ``[N/A]`` a GB10 prints."""
+    return (nc.Gpu(0, name, total, free),)
 
 
 class FakeService:
@@ -183,7 +181,7 @@ def run(
     return preflight.run(
         plan=plan,
         targets=targets,
-        probe_factory=lambda target: probes[target.id],
+        checker_factory=lambda target: probes[target.id],
         services=lambda node: services[node.id],
         model_presence=presence or model_presence_factory(),
         model_config=lambda _model: config,
@@ -253,8 +251,8 @@ def test_a_peer_is_actually_asked_rather_than_the_control_node():
         plan=make_plan(nodes=[CONTROL.address, PEER.address], node_count=2),
         probes=probes,
     )
-    assert probes[PEER.id].commands, "the peer's probe was never used"
-    assert any("nvidia-smi" in c for c in probes[PEER.id].commands)
+    assert probes[PEER.id].requests, "the peer's checker was never used"
+    assert any(nc.GPU in r.checks for r in probes[PEER.id].requests)
 
 
 # ── Reachability ─────────────────────────────────────────────────────────────
@@ -270,7 +268,7 @@ def test_an_unreachable_node_fails_and_names_the_node_and_a_remedy():
         },
     )
     check = check_of(report, preflight.CHECK_REACHABILITY, "spark-02")
-    assert_named_failure(check, "spark-02", "ssh")
+    assert_named_failure(check, "spark-02", "agent")
     assert report["verdict"] == VERDICT_BLOCKED
     assert "spark-02" in report["summary"]
 
@@ -284,39 +282,40 @@ def test_an_unreachable_node_reports_one_failure_not_nine():
     assert [c["id"] for c in report["checks"]] == [preflight.CHECK_REACHABILITY]
 
 
-def test_a_failed_command_is_told_apart_from_an_unreachable_node():
-    """Phase A made this structural; the report has to keep it that way."""
-    broken = ProbeResult(reachable=True, returncode=1, stderr="stdin: is not a tty")
-    report = run(
-        probes={CONTROL.id: Probe(CONTROL.address, overrides={"echo": broken})},
-    )
+class OldAgent(Probe):
+    """An agent that predates the ``CheckNode`` op."""
+
+    def check(self, request: nc.CheckRequest) -> nc.NodeChecks:
+        self.requests.append(request)
+        raise nc.NodeChecksUnavailable("command carries no op", outdated=True)
+
+
+def test_an_agent_too_old_to_check_is_told_apart_from_an_unreachable_node():
+    """An old agent is not a missing docker, and not a node that is off."""
+    report = run(probes={CONTROL.id: OldAgent(CONTROL.address)})
     check = check_of(report, preflight.CHECK_REACHABILITY)
-    assert_named_failure(check, "spark-01", "shell")
-    assert "answered" in check["observed"]
+    assert check["status"] == STATUS_FAIL
+    assert check["node"] == "spark-01"
+    assert "too old" in check["observed"]
+    assert "update the agent" in check["remedy"].lower()
     assert check["detail"]["reachable"] is True
+    assert check["detail"]["state"] == "unknown"
+    assert report["verdict"] == VERDICT_BLOCKED
+    # Nothing else is claimed about a node that could not be asked.
+    assert [c["id"] for c in report["checks"]] == [preflight.CHECK_REACHABILITY]
 
 
 # ── Docker and the container toolkit ─────────────────────────────────────────
 
 
-def _stdout(text: str) -> ProbeResult:
-    return ProbeResult(reachable=True, returncode=0, stdout=text)
+#: The hook missing and no CDI spec: ``--gpus all`` would have no path.
+NO_HOOK = {"hook": False}
 
+#: No hook, but a runtime registered the old way.
+RUNTIME_NO_HOOK = {**NO_HOOK, "docker_runtimes": ("nvidia", "runc")}
 
-#: The toolkit probe finding nothing on PATH and no CDI spec.
-NO_HOOK = {"command -v nvidia-container-runtime-hook": _stdout("")}
-
-#: The other way round: no hook, but a runtime registered the old way.
-RUNTIME_NO_HOOK = {
-    **NO_HOOK,
-    "docker info": _stdout("27.5.1|/var/lib/docker|nvidia runc "),
-}
-
-#: …and docker info reporting no nvidia runtime either.
-NO_HOOK_NO_RUNTIME = {
-    **NO_HOOK,
-    "docker info": _stdout("27.5.1|/var/lib/docker|runc "),
-}
+#: …and Docker reporting no nvidia runtime either.
+NO_HOOK_NO_RUNTIME = {**NO_HOOK, "docker_runtimes": ("runc",)}
 
 
 def test_docker_present_and_responding_passes():
@@ -325,33 +324,27 @@ def test_docker_present_and_responding_passes():
     assert "27.5.1" in check["observed"]
 
 
-def test_docker_missing_fails_with_an_install_remedy():
-    missing = ProbeResult(
-        reachable=True, returncode=127, stderr="sh: 1: docker: not found"
-    )
-    report = run(
-        probes={CONTROL.id: Probe(CONTROL.address, overrides={"docker info": missing})}
-    )
+def test_a_node_with_no_container_runtime_fails_with_an_install_remedy():
+    report = run(probes={CONTROL.id: Probe(CONTROL.address, runtime="unknown")})
     assert_named_failure(
         check_of(report, preflight.CHECK_DOCKER), "spark-01", "install docker"
     )
     assert report["verdict"] == VERDICT_BLOCKED
 
 
-def test_a_docker_daemon_that_does_not_answer_fails_differently():
-    down = ProbeResult(
-        reachable=True,
-        returncode=1,
-        stdout="Cannot connect to the Docker daemon at unix:///var/run/docker.sock",
+def test_a_podman_socket_that_answers_nothing_names_the_socket():
+    report = run(
+        probes={
+            CONTROL.id: Probe(
+                CONTROL.address,
+                runtime="unknown",
+                sockets=("/run/user/1000/podman/podman.sock",),
+            )
+        }
     )
-    check = check_of(
-        run(
-            probes={CONTROL.id: Probe(CONTROL.address, overrides={"docker info": down})}
-        ),
-        preflight.CHECK_DOCKER,
-    )
-    assert_named_failure(check, "spark-01", "systemctl start docker")
-    assert "not installed" not in check["observed"]
+    check = check_of(report, preflight.CHECK_DOCKER)
+    assert_named_failure(check, "spark-01", "podman.socket")
+    assert "/run/user/1000/podman/podman.sock" in check["observed"]
 
 
 def test_the_toolkit_hook_passes_without_a_registered_nvidia_runtime():
@@ -368,7 +361,7 @@ def test_the_toolkit_hook_passes_without_a_registered_nvidia_runtime():
 
 def test_a_registered_nvidia_runtime_passes_when_the_hook_is_not_on_path():
     check = check_of(
-        run(probes={CONTROL.id: Probe(CONTROL.address, overrides=RUNTIME_NO_HOOK)}),
+        run(probes={CONTROL.id: Probe(CONTROL.address, **RUNTIME_NO_HOOK)}),
         preflight.CHECK_TOOLKIT,
     )
     assert check["status"] == STATUS_PASS
@@ -381,12 +374,8 @@ def test_cdi_device_specs_alone_pass():
             probes={
                 CONTROL.id: Probe(
                     CONTROL.address,
-                    overrides={
-                        **NO_HOOK_NO_RUNTIME,
-                        "command -v nvidia-container-runtime-hook": _stdout(
-                            "cdi /etc/cdi/nvidia.yaml"
-                        ),
-                    },
+                    **NO_HOOK_NO_RUNTIME,
+                    cdi_specs=("/etc/cdi/nvidia.yaml",),
                 )
             }
         ),
@@ -398,32 +387,29 @@ def test_cdi_device_specs_alone_pass():
 
 def test_no_gpu_path_at_all_fails_because_the_deploy_asks_for_every_gpu():
     check = check_of(
-        run(probes={CONTROL.id: Probe(CONTROL.address, overrides=NO_HOOK_NO_RUNTIME)}),
+        run(probes={CONTROL.id: Probe(CONTROL.address, **NO_HOOK_NO_RUNTIME)}),
         preflight.CHECK_TOOLKIT,
     )
     assert_named_failure(check, "spark-01", "nvidia-ctk runtime configure")
 
 
-def test_parse_toolkit_reads_the_probe_evidence():
-    assert preflight.parse_toolkit("hook\nctk\ncdi /etc/cdi/nvidia.yaml") == {
-        "hook": True,
-        "ctk": True,
-        "cdi": ["/etc/cdi/nvidia.yaml"],
-    }
-    assert preflight.parse_toolkit("") == {"hook": False, "ctk": False, "cdi": []}
+def test_a_daemon_that_would_not_list_its_runtimes_is_a_toolkit_failure():
+    check = check_of(
+        run(probes={CONTROL.id: Probe(CONTROL.address, docker_runtimes=None)}),
+        preflight.CHECK_TOOLKIT,
+    )
+    assert check["status"] == STATUS_FAIL
+    assert "could not read Docker's runtimes" in check["observed"]
 
 
 # ── GPU, and the unified-memory honesty ──────────────────────────────────────
 
 
 def test_a_gpu_with_reported_memory_passes_with_the_nvidia_smi_figure():
-    reported = ProbeResult(
-        reachable=True, returncode=0, stdout="0, NVIDIA H100 80GB HBM3, 81559, 79000"
-    )
     check = check_of(
         run(
             probes={
-                CONTROL.id: Probe(CONTROL.address, overrides={"nvidia-smi": reported})
+                CONTROL.id: Probe(CONTROL.address, gpus=gpu(81559, 79000)),
             }
         ),
         preflight.CHECK_GPU,
@@ -433,12 +419,15 @@ def test_a_gpu_with_reported_memory_passes_with_the_nvidia_smi_figure():
 
 
 def test_no_gpu_visible_fails_and_names_the_node():
-    none = ProbeResult(
-        reachable=True, returncode=127, stderr="nvidia-smi: command not found"
-    )
     check = check_of(
         run(
-            probes={CONTROL.id: Probe(CONTROL.address, overrides={"nvidia-smi": none})}
+            probes={
+                CONTROL.id: Probe(
+                    CONTROL.address,
+                    gpus=(),
+                    gpu_error="nvidia-smi: command not found",
+                )
+            }
         ),
         preflight.CHECK_GPU,
     )
@@ -460,12 +449,11 @@ def test_unreported_gpu_memory_does_not_fail_the_node():
 
 
 def test_gpu_memory_unavailable_everywhere_warns_rather_than_fails():
-    no_meminfo = ProbeResult(reachable=True, returncode=1, stderr="No such file")
     check = check_of(
         run(
             probes={
                 CONTROL.id: Probe(
-                    CONTROL.address, overrides={"cat /proc/meminfo": no_meminfo}
+                    CONTROL.address, mem_total_bytes=None, mem_available_bytes=None
                 )
             }
         ),
@@ -478,11 +466,10 @@ def test_gpu_memory_unavailable_everywhere_warns_rather_than_fails():
 
 
 def test_gpu_memory_unavailable_is_an_advisory_not_a_delay():
-    no_meminfo = ProbeResult(reachable=True, returncode=1, stderr="No such file")
     report = run(
         probes={
             CONTROL.id: Probe(
-                CONTROL.address, overrides={"cat /proc/meminfo": no_meminfo}
+                CONTROL.address, mem_total_bytes=None, mem_available_bytes=None
             )
         }
     )
@@ -680,9 +667,9 @@ def test_a_free_api_port_passes_on_every_node():
         assert check["status"] == STATUS_PASS
 
 
-def busy(*ports: int) -> ProbeResult:
-    body = "\n".join(f"LISTEN 0 4096 0.0.0.0:{p} 0.0.0.0:*" for p in ports)
-    return ProbeResult(reachable=True, returncode=0, stdout=body)
+def busy(*ports: int) -> dict[str, Any]:
+    """Host overrides: these ports are listening on top of what a Spark serves."""
+    return {"listening": (*simulated.SIM_LISTENING_PORTS, *ports)}
 
 
 def test_a_busy_api_port_fails_on_the_peer_not_only_on_the_control_plane():
@@ -691,7 +678,7 @@ def test_a_busy_api_port_fails_on_the_peer_not_only_on_the_control_plane():
         plan=make_plan(nodes=[CONTROL.address, PEER.address], node_count=2),
         probes={
             CONTROL.id: Probe(CONTROL.address),
-            PEER.id: Probe(PEER.address, overrides={"ss -H": busy(9000)}),
+            PEER.id: Probe(PEER.address, **busy(9000)),
         },
         services={
             CONTROL.id: FakeService(image_present()),
@@ -709,7 +696,7 @@ def test_a_busy_rendezvous_port_fails_above_one_node():
         targets=[CONTROL, PEER],
         plan=make_plan(nodes=[CONTROL.address, PEER.address], node_count=2),
         probes={
-            CONTROL.id: Probe(CONTROL.address, overrides={"ss -H": busy(29501)}),
+            CONTROL.id: Probe(CONTROL.address, **busy(29501)),
             PEER.id: Probe(PEER.address),
         },
         services={
@@ -729,9 +716,7 @@ def test_a_busy_rendezvous_port_fails_above_one_node():
 
 def test_a_busy_rendezvous_port_only_warns_at_one_node():
     """Below two nodes the engine derives a file-based store and never binds it."""
-    report = run(
-        probes={CONTROL.id: Probe(CONTROL.address, overrides={"ss -H": busy(29501)})}
-    )
+    report = run(probes={CONTROL.id: Probe(CONTROL.address, **busy(29501))})
     check = next(
         c
         for c in report["checks"]
@@ -775,7 +760,7 @@ def test_a_busy_rpc_port_fails_on_the_worker_that_would_bind_it():
         plan=rpc_plan(),
         probes={
             CONTROL.id: Probe(CONTROL.address),
-            PEER.id: Probe(PEER.address, overrides={"ss -H": busy(50052)}),
+            PEER.id: Probe(PEER.address, **busy(50052)),
         },
         services={
             CONTROL.id: FakeService(image_present()),
@@ -795,7 +780,7 @@ def test_the_rpc_port_is_not_checked_on_the_head_which_binds_nothing():
         targets=[CONTROL, PEER],
         plan=rpc_plan(),
         probes={
-            CONTROL.id: Probe(CONTROL.address, overrides={"ss -H": busy(50052)}),
+            CONTROL.id: Probe(CONTROL.address, **busy(50052)),
             PEER.id: Probe(PEER.address),
         },
         services={
@@ -826,9 +811,8 @@ def test_a_free_rpc_port_names_the_role_so_a_reader_knows_which_port_it_is():
 
 
 def test_ports_we_cannot_list_warn_rather_than_claim_they_are_free():
-    nothing = ProbeResult(reachable=True, returncode=1, stderr="ss: not found")
     check = check_of(
-        run(probes={CONTROL.id: Probe(CONTROL.address, overrides={"ss -H": nothing})}),
+        run(probes={CONTROL.id: Probe(CONTROL.address, listening=None)}),
         preflight.CHECK_PORTS,
     )
     assert check["status"] == STATUS_WARN
@@ -968,16 +952,10 @@ def test_a_plan_pinning_nothing_at_all_warns_about_autoselection():
 
 
 def fabric_probe(address: str, ibdev: str = "", addrs: str = "") -> Probe:
-    """A probe whose fabric answer is overridden and nothing else."""
-    from spark_pulse.mock.preflight import SIM_IBDEV2NETDEV, SIM_IP_ADDRESSES
-
-    body = (ibdev or SIM_IBDEV2NETDEV) + "\n== addr\n" + (addrs or SIM_IP_ADDRESSES)
-    return Probe(
-        address,
-        overrides={
-            "ibdev2netdev": ProbeResult(reachable=True, returncode=0, stdout=body)
-        },
-    )
+    """A node whose reported fabric is overridden and nothing else."""
+    body = (ibdev or simulated.SIM_IBDEV2NETDEV) + "\n== addr\n"
+    body += addrs or simulated.SIM_IP_ADDRESSES
+    return Probe(address, fabric_output=body)
 
 
 def fabric_plan(control_env: dict[str, str], peer_env: dict[str, str]):
@@ -1248,17 +1226,6 @@ def test_the_fabric_is_not_checked_at_one_node():
 # ── Disk ─────────────────────────────────────────────────────────────────────
 
 
-def df_free(kb: int) -> ProbeResult:
-    def _lines(command: str) -> str:
-        out = []
-        for path in ("/var/lib/docker", "hub"):
-            out.append(f"== {path}")
-            out.append(f"/dev/nvme0n1p2 {kb * 2} {kb} {kb} 50% /")
-        return "\n".join(out)
-
-    return ProbeResult(reachable=True, returncode=0, stdout=_lines(""))
-
-
 def test_enough_disk_passes_and_says_how_much_is_needed():
     report = run(services={CONTROL.id: FakeService(None)})
     check = check_of(report, preflight.CHECK_DISK)
@@ -1267,14 +1234,15 @@ def test_enough_disk_passes_and_says_how_much_is_needed():
 
 
 def test_too_little_disk_fails_and_names_the_node_and_a_remedy():
-    tight = ProbeResult(
-        reachable=True,
-        returncode=0,
-        stdout="== /var/lib/docker\n/dev/nvme0n1p2 100000000 99000000 1000000 99% /",
-    )
     report = run(
         services={CONTROL.id: FakeService(None)},
-        probes={CONTROL.id: Probe(CONTROL.address, overrides={"for p in": tight})},
+        probes={
+            CONTROL.id: Probe(
+                CONTROL.address,
+                disk_total_bytes=100_000_000 * 1024,
+                disk_free_bytes=1_000_000 * 1024,
+            )
+        },
     )
     check = check_of(report, preflight.CHECK_DISK)
     assert_named_failure(check, "spark-01", "prune")
@@ -1282,11 +1250,10 @@ def test_too_little_disk_fails_and_names_the_node_and_a_remedy():
 
 
 def test_disk_we_cannot_measure_warns_when_something_has_to_land():
-    blind = ProbeResult(reachable=True, returncode=1, stderr="df: not found")
     check = check_of(
         run(
             services={CONTROL.id: FakeService(None)},
-            probes={CONTROL.id: Probe(CONTROL.address, overrides={"for p in": blind})},
+            probes={CONTROL.id: Probe(CONTROL.address, disk_total_bytes=None)},
         ),
         preflight.CHECK_DISK,
     )
@@ -1379,11 +1346,6 @@ def test_it_warns_rather_than_blocks_the_deploy():
 def test_each_node_is_sized_against_its_own_free_memory():
     """Two machines, one plan: the one with a gigabyte free is the one that
     cannot take it, and the report has to say which."""
-    tight = ProbeResult(
-        reachable=True,
-        returncode=0,
-        stdout="MemTotal: 133000000 kB\nMemAvailable:   1000000 kB\n",
-    )
     report = run(
         targets=[CONTROL, PEER],
         plan=make_plan(
@@ -1393,7 +1355,11 @@ def test_each_node_is_sized_against_its_own_free_memory():
         ),
         probes={
             CONTROL.id: Probe(CONTROL.address),
-            PEER.id: Probe(PEER.address, overrides={"cat /proc/meminfo": tight}),
+            PEER.id: Probe(
+                PEER.address,
+                mem_total_bytes=133_000_000 * 1024,
+                mem_available_bytes=1_000_000 * 1024,
+            ),
         },
         services={
             CONTROL.id: FakeService(image_present()),
@@ -1426,12 +1392,11 @@ def test_an_unknown_fit_is_not_an_amber_light():
 def test_a_node_that_reported_no_free_memory_is_only_complained_about_once():
     """The GPU check already carries that complaint. Saying it twice is how a
     report becomes something nobody reads to the end."""
-    no_meminfo = ProbeResult(reachable=True, returncode=1, stderr="No such file")
     report = run(
         plan=make_plan(params={"max_model_len": 8192}),
         probes={
             CONTROL.id: Probe(
-                CONTROL.address, overrides={"cat /proc/meminfo": no_meminfo}
+                CONTROL.address, mem_total_bytes=None, mem_available_bytes=None
             )
         },
         config=CONFIG_8B,
@@ -1513,7 +1478,7 @@ def test_every_non_passing_check_names_its_node_and_a_remedy():
             ]
         ),
         probes={
-            CONTROL.id: Probe(CONTROL.address, overrides={"ss -H": busy(9000)}),
+            CONTROL.id: Probe(CONTROL.address, **busy(9000)),
             PEER.id: Probe(PEER.address),
         },
         services={CONTROL.id: FakeService(None), PEER.id: FakeService(None)},
@@ -1525,54 +1490,6 @@ def test_every_non_passing_check_names_its_node_and_a_remedy():
         assert check["node"] in {"spark-01", "spark-02"}, check
         assert check["node"] in check["observed"], check
         assert check["remedy"].strip(), check
-
-
-# ── Parsing ──────────────────────────────────────────────────────────────────
-
-
-@pytest.mark.parametrize(
-    "text,expected",
-    [
-        ("LISTEN 0 4096 0.0.0.0:8000 0.0.0.0:*", {8000}),
-        ("LISTEN 0 4096 [::]:8000 [::]:*", {8000}),
-        ("tcp4  0  0  *.8000   *.*   LISTEN", {8000}),
-        ("", set()),
-    ],
-)
-def test_listening_ports_are_parsed_from_both_tools(text, expected):
-    assert preflight.parse_listening_ports(text) >= expected
-
-
-def test_meminfo_is_parsed_into_bytes():
-    parsed = preflight.parse_meminfo("MemTotal:  1024 kB\nMemAvailable:  512 kB\n")
-    assert parsed["MemTotal"] == 1024 * 1024
-    assert parsed["MemAvailable"] == 512 * 1024
-
-
-def test_na_gpu_memory_stays_none_rather_than_becoming_zero():
-    """Zero would read as "no memory", which is a different and false claim."""
-    gpus = preflight.parse_gpu_query("0, NVIDIA GB10, [N/A], [N/A]")
-    assert gpus[0]["name"] == "NVIDIA GB10"
-    assert gpus[0]["memory_total_mib"] is None
-    assert gpus[0]["memory_free_mib"] is None
-
-
-def test_df_output_is_parsed_per_path():
-    parsed = preflight.parse_df(
-        "== /var/lib/docker\n/dev/nvme0n1p2 1000 400 600 40% /\n"
-    )
-    assert parsed["/var/lib/docker"]["available_bytes"] == 600 * 1024
-    assert parsed["/var/lib/docker"]["mount"] == "/"
-
-
-def test_docker_runtimes_are_parsed_from_the_json_blob():
-    assert "nvidia" in preflight.parse_runtimes(
-        '{"nvidia":{"path":"nvidia-container-runtime"},"runc":{"path":"runc"}}'
-    )
-
-
-def test_the_disk_command_quotes_its_paths():
-    assert "'/a b'" in preflight.disk_command(["/a b"])
 
 
 # ── The simulated twin ───────────────────────────────────────────────────────
@@ -1733,78 +1650,68 @@ def test_an_exclusion_list_is_not_reported_as_a_missing_device():
 import importlib as _importlib  # noqa: E402
 
 #: The real pre-flight submodule (the mock is what ``preflight`` binds to
-#: under simulation, and it neither exports ``AgentHostProbe`` nor takes the
+#: under simulation, and it neither exports ``AgentNodeChecker`` nor takes the
 #: ``services`` seam; these tests are about the real agent transport).
 _real_preflight = _importlib.import_module("spark_pulse.tools.preflight")
 
 
-# ── The agent-backed host probe (the production transport) ────────────────────
+# ── The agent-backed node checker (the production transport) ──────────────────
 
 
 class _FakeMachineService:
-    """Stands in for a node's agent, recording the probe it was asked to run."""
+    """Stands in for a node's agent, recording the request it was asked."""
 
-    def __init__(self, result: Any = None, raises: Exception | None = None):
-        self._result = result
+    def __init__(self, reply: Any = None, raises: Exception | None = None):
+        self._reply = reply if reply is not None else nc.NodeChecks()
         self._raises = raises
-        self.calls: list[tuple[str, int]] = []
+        self.requests: list[Any] = []
 
-    def run_host_probe(self, command_line: str, timeout_seconds: int = 0) -> Any:
-        self.calls.append((command_line, timeout_seconds))
+    def check_node(self, request: Any) -> Any:
+        self.requests.append(request)
         if self._raises is not None:
             raise self._raises
-        return self._result
+        return self._reply.to_pb()
 
 
-class _Probed:
-    """A HostProbeResult-shaped answer from the agent."""
+class TestAgentNodeChecker:
+    def _checker(self, service: Any):
+        return _real_preflight.AgentNodeChecker(lambda _n: service, node=object())
 
-    def __init__(self, exit_code: int, stdout: str = "", stderr: str = ""):
-        self.exit_code = exit_code
-        self.stdout = stdout
-        self.stderr = stderr
+    def test_a_reply_that_arrives_is_typed_findings(self):
+        reply = nc.NodeChecks(
+            findings=[
+                nc.Finding("gpu", "gpu", nc.STATUS_OK, "gpu.reported", "", {"n": 1})
+            ],
+            mem_total_bytes=1024,
+        )
+        service = _FakeMachineService(reply)
+        got = self._checker(service).check(nc.CheckRequest(checks=[nc.GPU]))
+        assert got.of_check("gpu")[0].reason == "gpu.reported"
+        assert got.mem_total_bytes == 1024
+        # The request reaches the agent as typed fields, never as a command.
+        assert service.requests[0].checks == [nc.GPU]
 
-
-class TestAgentHostProbe:
-    def test_a_result_that_arrives_is_reachable_with_the_commands_own_exit(self):
-        service = _FakeMachineService(_Probed(0, stdout="hello\n"))
-        probe = _real_preflight.AgentHostProbe(lambda _n: service, node=object())
-        result = probe.run("echo hello", timeout=15)
-        assert result.reachable is True
-        assert result.returncode == 0
-        assert result.stdout == "hello\n"
-        # The command and timeout reach the agent unchanged.
-        assert service.calls == [("echo hello", 15)]
-
-    def test_a_non_zero_exit_is_reachable_not_a_transport_failure(self):
-        service = _FakeMachineService(_Probed(1, stderr="ss: not found"))
-        probe = _real_preflight.AgentHostProbe(lambda _n: service, node=object())
-        result = probe.run("ss -ltn")
-        assert result.reachable is True
-        assert result.returncode == 1
-        assert result.stderr == "ss: not found"
-
-    def test_an_unreachable_node_is_unreachable(self):
+    def test_an_unreachable_node_says_so(self):
         from spark_pulse.agent.errors import NodeUnreachable
 
         service = _FakeMachineService(raises=NodeUnreachable("agent not connected"))
-        probe = _real_preflight.AgentHostProbe(lambda _n: service, node=object())
-        result = probe.run("echo hi")
-        assert result.reachable is False
-        assert "not connected" in result.error
+        with pytest.raises(nc.NodeChecksUnavailable) as caught:
+            self._checker(service).check(nc.CheckRequest())
+        assert "not connected" in caught.value.reason
+        assert caught.value.outdated is False
 
-    def test_an_agent_too_old_for_the_op_reads_unreachable_with_the_reason(self):
+    def test_an_agent_too_old_for_the_op_says_to_update_it(self):
         from spark_pulse.agent.errors import NodeOperationError
 
         service = _FakeMachineService(
             raises=NodeOperationError("n1", "ValueError", "command carries no op")
         )
-        probe = _real_preflight.AgentHostProbe(lambda _n: service, node=object())
-        result = probe.run("echo hi")
-        assert result.reachable is False
-        assert result.error == "command carries no op"
+        with pytest.raises(nc.NodeChecksUnavailable) as caught:
+            self._checker(service).check(nc.CheckRequest())
+        assert caught.value.outdated is True
+        assert "no op" in caught.value.reason
 
-    def test_a_resolver_that_raises_is_unreachable_not_an_exception(self):
+    def test_a_resolver_that_raises_is_unavailable_not_an_exception(self):
         # service_for raises NoAgent before the runtime is up; a whole node's
         # gather must not crash on it.
         from spark_pulse.tools.node_service import NoAgent
@@ -1812,21 +1719,21 @@ class TestAgentHostProbe:
         def resolve(_node):
             raise NoAgent("the agent transport is not running")
 
-        probe = _real_preflight.AgentHostProbe(resolve, node=object())
-        result = probe.run("echo hi")
-        assert result.reachable is False
-        assert "not running" in result.error
+        checker = _real_preflight.AgentNodeChecker(resolve, node=object())
+        with pytest.raises(nc.NodeChecksUnavailable) as caught:
+            checker.check(nc.CheckRequest())
+        assert "not running" in caught.value.reason
 
 
-class TestProbeFor:
+class TestCheckerFor:
     def test_the_control_node_is_resolved_over_loopback(self):
         seen: dict[str, Any] = {}
 
         def services(node: Any) -> Any:
             seen["node"] = node
-            return _FakeMachineService(_Probed(0))
+            return _FakeMachineService()
 
-        _real_preflight.probe_for(CONTROL, services=services).run("echo hi")
+        _real_preflight.checker_for(CONTROL, services=services).check(nc.CheckRequest())
         node = seen["node"]
         # Empty address + is_self is how node_service reaches this machine's
         # own agent, never a local branch.
@@ -1838,20 +1745,31 @@ class TestProbeFor:
 
         def services(node: Any) -> Any:
             seen["node"] = node
-            return _FakeMachineService(_Probed(0))
+            return _FakeMachineService()
 
-        _real_preflight.probe_for(PEER, services=services).run("echo hi")
+        _real_preflight.checker_for(PEER, services=services).check(nc.CheckRequest())
         node = seen["node"]
         assert node.address == "10.0.0.11"
         assert node.is_self is False
         assert node.ssh_user == "spark"
 
 
+class TestRequest:
+    """What the pre-flight asks, and that it sends policy rather than shell."""
+
+    def test_a_request_names_the_checks_and_the_policy(self):
+        probe = Probe(CONTROL.address)
+        run(probes={CONTROL.id: probe})
+        first = probe.requests[0]
+        assert nc.RUNTIME in first.checks and nc.GPU in first.checks
+        assert first.ports, "the ports the plan binds travel as numbers"
+        assert all(isinstance(port, int) for port, _role, _fatal in first.ports)
+        assert first.shape_huge_block_bytes == 2 * 1024 * 1024
+        disk = [r for r in probe.requests if nc.DISK in r.checks]
+        assert disk and disk[0].disk_headroom > 1, "the disk policy travels too"
+
+
 # ── Memory shape ─────────────────────────────────────────────────────────────
-
-
-def _shape(text: str) -> ProbeResult:
-    return ProbeResult(reachable=True, returncode=0, stdout=text)
 
 
 def test_the_spark_as_read_passes_and_says_how_much_is_contiguous():
@@ -1866,12 +1784,12 @@ def test_the_spark_as_read_passes_and_says_how_much_is_contiguous():
 
 
 def test_shredded_free_memory_warns_with_the_compaction_line():
-    shredded = _shape("4096\nNode 0, zone Normal 0 0 0 0 0 0 0 0 4096\n")
     report = run(
         probes={
             CONTROL.id: Probe(
                 CONTROL.address,
-                overrides={preflight.MEMORY_SHAPE_COMMAND: shredded},
+                page_size=4096,
+                buddyinfo="Node 0, zone Normal 0 0 0 0 0 0 0 0 4096\n",
             )
         }
     )
@@ -1884,30 +1802,10 @@ def test_shredded_free_memory_warns_with_the_compaction_line():
 
 
 def test_a_node_that_cannot_read_buddyinfo_gets_no_shape_line():
-    report = run(
-        probes={
-            CONTROL.id: Probe(
-                CONTROL.address,
-                overrides={
-                    preflight.MEMORY_SHAPE_COMMAND: ProbeResult(
-                        reachable=True, returncode=1
-                    )
-                },
-            )
-        }
-    )
+    report = run(probes={CONTROL.id: Probe(CONTROL.address, buddyinfo="")})
     assert preflight.CHECK_MEMORY_SHAPE not in {c["id"] for c in report["checks"]}
 
 
 def test_a_card_with_its_own_memory_gets_no_shape_line():
-    reported = _stdout("0, NVIDIA H100 80GB HBM3, 81559, 79000")
-    report = run(
-        probes={CONTROL.id: Probe(CONTROL.address, overrides={"nvidia-smi": reported})}
-    )
+    report = run(probes={CONTROL.id: Probe(CONTROL.address, gpus=gpu(81559, 79000))})
     assert preflight.CHECK_MEMORY_SHAPE not in {c["id"] for c in report["checks"]}
-
-
-def test_parse_memory_shape_needs_the_page_size_first():
-    assert preflight.parse_memory_shape("Node 0, zone Normal 1 2\n") is None
-    shape = preflight.parse_memory_shape("4096\nNode 0, zone Normal 1 2\n")
-    assert shape["free_bytes"] == 4096 + 2 * 8192

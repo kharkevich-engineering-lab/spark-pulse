@@ -1666,7 +1666,8 @@ def sudo_listing(node: "SimulatedNode", user: SimulatedUser) -> RunResult:
 def host_probe_handler(node: "SimulatedNode", user: str) -> Any:
     """Answer ``RunHostProbe`` the way this node's own agent would.
 
-    The stub a simulated unit starts answers ``get_facts`` and refuses
+    The stub a simulated unit starts answers ``get_facts`` and ``check_node``
+    (the runtime checks, judged over :func:`_check_host`) and refuses
     everything else, which is the right default — silence and refusal are
     different things and a stub should never be silent by accident. This is
     the one operation the doctor asks over the agent channel rather than over
@@ -1683,6 +1684,15 @@ def host_probe_handler(node: "SimulatedNode", user: str) -> Any:
             from spark_pulse.mock.agent_node import facts
 
             result.facts.CopyFrom(facts())
+            return result
+        if command.WhichOneof("op") == "check_node":
+            from spark_pulse.agent import checks as node_checks
+            from spark_pulse.mock import node_checks as simulated
+
+            request = node_checks.CheckRequest.from_pb(command.check_node)
+            result.node_checks.CopyFrom(
+                simulated.answer(request, _check_host(node)).to_pb()
+            )
             return result
         if command.WhichOneof("op") != "run_host_probe":
             result.failure.CopyFrom(
@@ -1711,27 +1721,14 @@ def _probe_answer(node: "SimulatedNode", user: str, command: str) -> tuple[int, 
     never an exception: a handler that raises leaves the stub silent, and a
     silent agent stalls every later command on the same stream.
     """
-    from spark_pulse.tools.backends import runtime_checks
-
     if command.strip() == "id -un":
         return 0, user + "\n"
-    if node.signals.container_runtime == "podman":
-        podman = _podman_probe_answer(node, command)
-        if podman is not None:
-            return podman
     if command.startswith("getent group "):
         # The group as the node reads it, not as a unit that may hold a stale
         # copy wrote it: the members are the accounts whose groups name it.
         group = command.split()[-1]
         members = ",".join(n for n, u in node.users.items() if group in u.groups)
         return 0, f"{group}:x:998:{members}\n"
-    if command == runtime_checks.DOCKER_COMMAND:
-        if not node.docker_running:
-            return 1, "Cannot connect to the Docker daemon\n"
-        root = node.signals.docker_root
-        return 0, f"{node.docker_version}|{root}|io.containerd.runc.v2 runc\n"
-    if command == runtime_checks.TOOLKIT_COMMAND:
-        return 0, "hook\nctk\n"
     scripted = node_signals.scripted(node, command)
     if scripted is not None:
         return scripted[0], scripted[1] or scripted[2]
@@ -1877,21 +1874,28 @@ def _agent_sudo_listing(node: "SimulatedNode", user: str) -> tuple[int, str]:
     )
 
 
-def _podman_probe_answer(node: "SimulatedNode", command: str) -> tuple[int, str] | None:
-    """What a rootless Podman node gives the runtime check: the podman-docker
-    shim cannot render Docker's template, the store is read from the files
-    containers-storage reads, and the socket and subuid ranges are present."""
-    from spark_pulse.tools.backends import runtime_checks
+def _check_host(node: "SimulatedNode") -> Any:
+    """What this simulated node's files and daemon say to a ``CheckNode``.
 
-    if command == runtime_checks.DOCKER_COMMAND:
-        return 125, "Error: template parsing error: unknown field .DockerRootDir\n"
-    if command == runtime_checks.PODMAN_STORE_COMMAND:
-        return 0, node.signals.docker_root + "\n"
-    if command == runtime_checks.PODMAN_SOCKET_COMMAND:
-        return 0, "enabled\n"
-    if command == runtime_checks.SUBUID_COMMAND:
-        return 0, "/etc/subuid yes\n/etc/subgid yes\n"
-    return None
+    The node's profile (a Spark when it has none) is the machine; its Docker
+    version, data root and whether the daemon is up are the node's own, so the
+    two channels cannot disagree about them.
+    """
+    from spark_pulse.mock import node_checks as simulated
+
+    host = (
+        simulated.host_for(node.profile)
+        if node.profile is not None
+        else simulated.SimHost()
+    )
+    host.docker_version = node.docker_version
+    if node.signals.container_runtime == "podman":
+        host.store_root = node.signals.docker_root
+    else:
+        host.docker_root = node.signals.docker_root
+    if not node.docker_running:
+        host.runtime = "unknown"
+    return host
 
 
 def _run_sync(coroutine: Any) -> Any:

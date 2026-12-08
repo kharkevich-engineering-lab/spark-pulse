@@ -528,7 +528,7 @@ def _report(budget: list[dict], **plan):
                 id="control", label="spark-01", address="", is_control_plane=True
             )
         ],
-        probe_factory=sim.probe_for,
+        checker_factory=sim.checker_for,
         model_config=lambda _m: None,
     )
 
@@ -653,7 +653,7 @@ class TestPreflightVerdict:
             targets=[
                 real_preflight.NodeTarget(id="p", label="spark-02", address="10.0.0.11")
             ],
-            probe_factory=sim.probe_for,
+            checker_factory=sim.checker_for,
             model_config=lambda _m: None,
         )
 

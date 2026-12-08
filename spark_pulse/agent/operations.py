@@ -618,6 +618,17 @@ class NodeOperations:
         )
         return await self._call(command, "host_probe")
 
+    async def check_node(self, request: pb.CheckNode) -> pb.NodeChecks:
+        """The node-local checks, read and judged by the agent (#364, #365).
+
+        The pre-flight and the runtime checks ask this instead of sending shell:
+        the agent reads ``/proc``, ``/sys``, ``statvfs`` and its own daemon and
+        answers with typed findings. An agent older than the operation answers
+        "command carries no op", which the caller reads as "update the agent".
+        """
+        command = self.hub.new_command(check_node=request)
+        return await self._call(command, "node_checks")
+
     async def terminate_process(
         self, pid: int, force: bool = False
     ) -> pb.ProcessTermination:

@@ -211,15 +211,19 @@ async def test_docker_info_over_ssh_obeys_the_socket_permission(tmp_path):
     assert (allowed.returncode, allowed.stdout) == (0, "overlayfs /var/lib/docker\n")
 
 
-async def test_one_docker_truth_across_both_channels_and_the_runtime_probe(tmp_path):
-    from spark_pulse.tools.backends import runtime_checks
+async def test_one_docker_truth_across_both_channels_and_the_runtime_check(tmp_path):
+    from spark_pulse.agent import checks as node_checks
+    from spark_pulse.mock import node_checks as simulated
+    from spark_pulse.mock.bootstrap_node import _check_host
 
     node = make(tmp_path).with_docker_storage("vfs", "/data/docker")
     ssh = await over_ssh(node, READS["docker"])
     assert (ssh.returncode, ssh.stdout) == _probe_answer(node, USER, READS["docker"])
     assert ssh.stdout == "vfs /data/docker\n"
-    runtime = _probe_answer(node, USER, runtime_checks.DOCKER_COMMAND)[1]
-    assert runtime.split("|")[1] == "/data/docker"
+    reply = simulated.answer(
+        node_checks.CheckRequest(checks=[node_checks.RUNTIME]), _check_host(node)
+    )
+    assert reply.storage_root == "/data/docker"
 
 
 def test_a_podman_profile_has_no_docker_info(tmp_path):
@@ -315,12 +319,31 @@ def test_one_flag_denies_both_journals(tmp_path):
 
 
 def test_a_podman_node_answers_the_podman_check_not_dockers(tmp_path):
-    from spark_pulse.tools.backends import runtime_checks
+    from spark_pulse.agent import checks as node_checks
+    from spark_pulse.mock import node_checks as simulated
+    from spark_pulse.mock.bootstrap_node import _check_host
 
     node = make(tmp_path, "ws", "10.1.0.9", profile=profiles.WORKSTATION)
-    code, text = _probe_answer(node, USER, runtime_checks.DOCKER_COMMAND)
-    assert code != 0 and node.docker_version not in text
-    store = _probe_answer(node, USER, runtime_checks.PODMAN_STORE_COMMAND)
-    assert store == (0, "/home/ark/.local/share/containers/storage\n")
-    subuid = _probe_answer(node, USER, runtime_checks.SUBUID_COMMAND)[1]
-    assert " no" not in subuid
+    reply = simulated.answer(
+        node_checks.CheckRequest(checks=[node_checks.RUNTIME]), _check_host(node)
+    )
+    assert reply.runtime == "podman"
+    assert reply.storage_root == "/home/ark/.local/share/containers/storage"
+    reasons = {f.check: f.reason for f in reply.findings}
+    assert reasons["podman-daemon"] == "podman.responding"
+    assert reasons["subuid"] == "subuid.ok"
+    assert "docker-daemon" not in reasons
+
+
+def test_a_node_whose_docker_is_down_reaches_no_runtime(tmp_path):
+    from spark_pulse.agent import checks as node_checks
+    from spark_pulse.mock import node_checks as simulated
+    from spark_pulse.mock.bootstrap_node import _check_host
+
+    node = make(tmp_path)
+    node.docker_running = False
+    reply = simulated.answer(
+        node_checks.CheckRequest(checks=[node_checks.RUNTIME]), _check_host(node)
+    )
+    assert reply.runtime == "unknown"
+    assert reply.findings[0].reason == "runtime.none"

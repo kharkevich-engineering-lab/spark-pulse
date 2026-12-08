@@ -1,254 +1,216 @@
-"""The container runtime's checks, per runtime, behind the run backend (#168).
+"""The container runtime's checks, per runtime, behind the run backend (#168, #365).
 
-The doctor and the pre-flight both read a node's runtime through
-``RunBackend.diagnose``; which checks apply is decided here from what the
-node's agent reports (``container_runtime``, #166). Each set is pure over the
-agent's facts and the output of the commands it declares, so it is tested
-with neither a node nor a transport.
+The agent judges its own runtime (``agent/src/executor/checks/runtime.rs``, with
+its own tests over fixture trees) and answers ``CheckNode`` with typed findings.
+What is held here is the control plane's half: the backend asks for them through
+``diagnose``, words each ``reason_code``, keeps *could not ask* apart from *no
+GPU path*, and the simulated agent judges a Docker, a Podman and an unknown
+host as the real one does.
 """
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 
-from spark_pulse.agent import agent_pb2 as pb
+from spark_pulse.agent import checks as nc
+from spark_pulse.mock import node_checks as simulated
+from spark_pulse.mock import profiles
 from spark_pulse.tools import preflight
-from spark_pulse.tools.backends import DockerBackend
-from spark_pulse.tools.backends import docker as docker_backend
-from spark_pulse.tools.backends import runtime_checks as rc
-from spark_pulse.tools.preflight import (
-    STATUS_FAIL,
-    STATUS_PASS,
-    STATUS_WARN,
-    ProbeResult,
-)
+from spark_pulse.tools.backends import DockerBackend, runtime_report
+from spark_pulse.tools.preflight import STATUS_FAIL, STATUS_PASS, STATUS_WARN
+
+from tests.test_tools_preflight import CONTROL, Probe, check_of, run
 
 
-def out(text: str = "", code: int = 0) -> ProbeResult:
-    return ProbeResult(reachable=True, returncode=code, stdout=text)
+def ask(host: simulated.SimHost):
+    """A ``check`` callable over a simulated host, as the doctor builds one."""
+    return lambda request: simulated.answer(request, host)
 
 
-UNREACHABLE = ProbeResult(reachable=False, error="no agent")
-
-PODMAN = rc.RuntimeFacts(
-    reported=True,
-    name="podman",
-    version="4.9.3",
-    rootless=True,
-    cdi_devices=("nvidia.com/gpu=0", "nvidia.com/gpu=all"),
-    docker_version="4.9.3",
-)
+def diagnose(host: simulated.SimHost, label: str = "spark-02"):
+    return DockerBackend().diagnose("n1", label, ask(host))
 
 
-def answers(table: dict[str, ProbeResult]):
-    """A runner answering each declared command by its key's command text."""
-    asked: list[str] = []
-
-    def run(command: str) -> ProbeResult:
-        asked.append(command)
-        return table.get(command, out("", 127))
-
-    run.asked = asked  # type: ignore[attr-defined]
-    return run
-
-
-def by_check(report: rc.RuntimeReport) -> dict[str, rc.RuntimeFinding]:
+def by_check(report: runtime_report.RuntimeReport) -> dict:
     return {f.check: f for f in report.findings}
 
 
-# ── Which checks a node gets ─────────────────────────────────────────────────
+PODMAN = simulated.host_for(profiles.WORKSTATION)
+
+
+# ── Which checks apply follows what the agent reports ───────────────────────
 
 
 @pytest.mark.parametrize(
-    "facts, expected",
+    "host,runtime,checks",
     [
-        (PODMAN, "podman"),
+        (simulated.SimHost(), "docker", {"docker-daemon", "gpu-access"}),
         (
-            rc.RuntimeFacts(reported=True, name="docker", docker_version="29.2.1"),
-            "docker",
+            PODMAN,
+            "podman",
+            {"podman-daemon", "gpu-access", "podman-socket", "subuid"},
         ),
-        # Nothing to ask, as in simulation: Docker from the probe, as always.
-        (rc.RuntimeFacts(), "docker"),
-        # An agent older than the field still reports its daemon's version.
-        (rc.RuntimeFacts(reported=True, docker_version="27.5.1"), "docker"),
-        # Connected, and its daemon answered nothing.
-        (rc.RuntimeFacts(reported=True), "unknown"),
+        (
+            simulated.SimHost(runtime="unknown"),
+            "unknown",
+            {"container-runtime", "gpu-access"},
+        ),
     ],
 )
-def test_the_checks_follow_what_the_agent_reports(facts, expected):
-    assert rc.checks_for(facts).name == expected
+def test_the_checks_follow_the_runtime_the_agent_reached(host, runtime, checks):
+    report = diagnose(host)
+    assert report.runtime == runtime
+    assert set(by_check(report)) == checks
+
+
+def test_a_node_nobody_could_ask_is_unknown_never_ok():
+    def silent(_request):
+        raise nc.NodeChecksUnavailable("its agent is not connected")
+
+    report = DockerBackend().diagnose("n1", "spark-02", silent)
+    found = by_check(report)
+    assert found["container-runtime"].status == "unknown"
+    assert "its agent is not connected" in found["container-runtime"].detail
+    # Could not ask is not "no GPU path".
+    assert found["gpu-access"].status == "unknown"
+
+
+def test_an_agent_too_old_for_the_op_is_told_to_update():
+    def old(_request):
+        raise nc.NodeChecksUnavailable("command carries no op", outdated=True)
+
+    found = by_check(DockerBackend().diagnose("n1", "spark-02", old))
+    assert "too old" in found["container-runtime"].detail
+    assert "Update the agent" in found["container-runtime"].remedy
+
+
+def test_with_no_connection_to_ask_the_report_is_unknown():
+    found = by_check(DockerBackend().diagnose("n1", "spark-02"))
+    assert found["container-runtime"].status == "unknown"
+
+
+def test_the_backend_asks_for_the_runtime_alone():
+    asked = []
+
+    def record(request):
+        asked.append(request)
+        return simulated.answer(request, simulated.SimHost())
+
+    DockerBackend().diagnose("n1", "spark-02", record)
+    assert [r.checks for r in asked] == [[nc.RUNTIME]]
 
 
 # ── Docker ───────────────────────────────────────────────────────────────────
 
 
-def test_the_agents_daemon_answer_wins_over_the_cli():
-    """The agent's connection is the one engines are created on."""
-    facts = rc.RuntimeFacts(reported=True, name="docker", docker_version="29.2.1")
-    run = answers({rc.DOCKER_COMMAND: out("", 127)})
-    found = by_check(rc.run_checks(rc.DockerChecks(), "spark-02", facts, run))
-    assert found[rc.DOCKER_DAEMON].status == "ok"
-    assert "29.2.1" in found[rc.DOCKER_DAEMON].detail
-
-
-def test_a_connected_agent_with_no_daemon_is_broken_and_left_to_a_human():
-    report = rc.run_checks(
-        rc.DockerChecks(),
-        "spark-02",
-        rc.RuntimeFacts(reported=True, name="docker"),
-        lambda _c: UNREACHABLE,
-    )
-    daemon = by_check(report)[rc.DOCKER_DAEMON]
-    assert daemon.status == "broken"
-    assert "answered nothing" in daemon.detail
-    # Could not ask is not "no GPU path".
-    assert by_check(report)[rc.GPU_ACCESS].status == "unknown"
-
-
-def test_docker_reports_where_it_keeps_images():
-    run = answers(
-        {
-            rc.DOCKER_COMMAND: out("29.2.1|/data/docker|runc"),
-            rc.TOOLKIT_COMMAND: out("hook\n"),
-        }
-    )
-    report = rc.run_checks(rc.DockerChecks(), "spark-02", rc.RuntimeFacts(), run)
+def test_docker_reports_its_version_and_where_it_keeps_images():
+    host = simulated.SimHost(docker_version="29.2.1", docker_root="/data/docker")
+    report = diagnose(host)
+    found = by_check(report)
+    assert found["docker-daemon"].status == "ok"
+    assert "29.2.1" in found["docker-daemon"].detail
     assert report.storage_root == "/data/docker"
-    assert by_check(report)[rc.GPU_ACCESS].status == "ok"
+    assert found["gpu-access"].status == "ok"
+
+
+def test_a_daemon_that_would_not_list_its_runtimes_is_broken():
+    found = by_check(diagnose(simulated.SimHost(docker_runtimes=None)))
+    assert found["gpu-access"].status == "broken"
+    assert "could not read Docker's runtimes" in found["gpu-access"].detail
+
+
+def test_no_gpu_path_is_broken_with_the_toolkit_remedy():
+    host = simulated.SimHost(hook=False, docker_runtimes=("runc",))
+    gpu = by_check(diagnose(host))["gpu-access"]
+    assert gpu.status == "broken"
+    assert "nvidia-ctk runtime configure" in gpu.remedy
 
 
 # ── Podman ───────────────────────────────────────────────────────────────────
 
 
-def podman_run(**overrides: ProbeResult):
-    table = {
-        rc.PODMAN_STORE_COMMAND: out("/home/ark/.local/share/containers/storage\n"),
-        rc.PODMAN_SOCKET_COMMAND: out("enabled\n"),
-        rc.SUBUID_COMMAND: out("/etc/subuid yes\n/etc/subgid yes\n"),
-    }
-    table.update({getattr(rc, k): v for k, v in overrides.items()})
-    return answers(table)
-
-
 def test_a_healthy_rootless_podman_node():
-    run = podman_run()
-    report = rc.run_checks(rc.PodmanChecks(), "desk", PODMAN, run)
+    report = diagnose(PODMAN, "desk")
     found = by_check(report)
     assert report.runtime == "podman"
-    assert found[rc.PODMAN_DAEMON].status == "ok"
-    assert "rootless" in found[rc.PODMAN_DAEMON].detail
-    assert found[rc.GPU_ACCESS].status == "ok"
-    assert "nvidia.com/gpu=all" in found[rc.GPU_ACCESS].detail
-    assert found[rc.PODMAN_SOCKET].status == "ok"
-    assert found[rc.SUBUID].status == "ok"
-    assert report.storage_root == "/home/ark/.local/share/containers/storage"
-    # Never Docker's CLI: through the shim it cannot render Docker's template.
-    assert rc.DOCKER_COMMAND not in run.asked
+    assert found["podman-daemon"].status == "ok"
+    assert "rootless" in found["podman-daemon"].detail
+    assert found["gpu-access"].status == "ok"
+    assert "nvidia.com/gpu=all" in found["gpu-access"].detail
+    assert found["podman-socket"].status == "ok"
+    assert found["subuid"].status == "ok"
+    assert report.storage_root == profiles.WORKSTATION.store_root
 
 
 def test_podman_without_a_cdi_gpu_is_broken_with_the_generate_command():
-    facts = rc.RuntimeFacts(
-        reported=True, name="podman", version="4.9.3", rootless=True
-    )
-    gpu = by_check(rc.run_checks(rc.PodmanChecks(), "desk", facts, podman_run()))[
-        rc.GPU_ACCESS
-    ]
+    host = simulated.host_for(profiles.WORKSTATION)
+    host.cdi_devices = ()
+    gpu = by_check(diagnose(host, "desk"))["gpu-access"]
     assert gpu.status == "broken"
     assert "nvidia-ctk cdi generate" in gpu.remedy
 
 
 def test_a_socket_that_was_only_started_is_a_warning():
-    socket = by_check(
-        rc.run_checks(
-            rc.PodmanChecks(),
-            "desk",
-            PODMAN,
-            podman_run(PODMAN_SOCKET_COMMAND=out("disabled\n")),
-        )
-    )[rc.PODMAN_SOCKET]
+    host = simulated.host_for(profiles.WORKSTATION)
+    host.socket_state = "disabled"
+    socket = by_check(diagnose(host, "desk"))["podman-socket"]
     assert socket.status == "warn"
-    assert "systemctl --user enable --now podman.socket" in socket.remedy
+    assert "after a reboot" in socket.detail
+    assert "enable --now podman.socket" in socket.remedy
 
 
 def test_missing_subordinate_ids_are_named():
-    subuid = by_check(
-        rc.run_checks(
-            rc.PodmanChecks(),
-            "desk",
-            PODMAN,
-            podman_run(SUBUID_COMMAND=out("/etc/subuid yes\n/etc/subgid no\n")),
-        )
-    )[rc.SUBUID]
+    host = simulated.host_for(profiles.WORKSTATION)
+    host.subuid_missing = ("/etc/subuid", "/etc/subgid")
+    subuid = by_check(diagnose(host, "desk"))["subuid"]
     assert subuid.status == "broken"
-    assert "/etc/subgid" in subuid.detail
+    assert "/etc/subuid, /etc/subgid" in subuid.detail
+    assert "usermod --add-subuids" in subuid.remedy
 
 
 def test_rootful_podman_skips_the_rootless_checks():
-    facts = rc.RuntimeFacts(
-        reported=True,
-        name="podman",
-        version="5.2.0",
-        cdi_devices=("nvidia.com/gpu=all",),
-    )
-    found = by_check(rc.run_checks(rc.PodmanChecks(), "box", facts, podman_run()))
-    assert rc.PODMAN_SOCKET not in found and rc.SUBUID not in found
+    host = simulated.host_for(profiles.WORKSTATION)
+    host.rootless = False
+    found = by_check(diagnose(host, "desk"))
+    assert "podman-socket" not in found and "subuid" not in found
 
 
-# ── Nothing answered ─────────────────────────────────────────────────────────
+# ── An agent that reached no daemon ──────────────────────────────────────────
 
 
 def test_no_daemon_names_the_podman_socket_that_exists():
-    """The desktop case: the default socket is rootful Podman's."""
-    run = answers(
-        {
-            rc.SOCKETS_COMMAND: out(
-                "/var/run/docker.sock\n/run/user/1000/podman/podman.sock\n"
-            )
-        }
+    host = simulated.SimHost(
+        runtime="unknown", sockets=("/run/user/1000/podman/podman.sock",)
     )
-    found = by_check(
-        rc.run_checks(
-            rc.UnknownRuntimeChecks(), "desk", rc.RuntimeFacts(reported=True), run
-        )
+    found = by_check(diagnose(host, "desk"))
+    daemon = found["container-runtime"]
+    assert daemon.status == "broken"
+    assert "/run/user/1000/podman/podman.sock" in daemon.detail
+    assert "podman.socket" in daemon.remedy
+    assert found["gpu-access"].status == "broken"
+
+
+def test_no_daemon_and_no_socket_says_to_install_one():
+    daemon = by_check(diagnose(simulated.SimHost(runtime="unknown")))
+    assert "Install Docker Engine" in daemon["container-runtime"].remedy
+
+
+def test_a_reason_the_control_plane_has_no_words_for_is_not_dropped():
+    reply = nc.NodeChecks(
+        runtime="docker",
+        findings=[nc.Finding("gpu-access", "gpu", nc.STATUS_WARN, "gpu_access.new")],
     )
-    assert found[rc.NO_RUNTIME].status == "broken"
-    assert "/run/user/1000/podman/podman.sock" in found[rc.NO_RUNTIME].detail
-    assert "podman.socket" in found[rc.NO_RUNTIME].remedy
+    found = runtime_report.report_from(reply, "spark-02").findings[0]
+    assert found.status == "warn"
+    assert "gpu_access.new" in found.detail
 
 
-# ── Through the backend ──────────────────────────────────────────────────────
+# ── The pre-flight renders the same findings ─────────────────────────────────
 
 
-def test_the_backend_reads_the_facts_it_is_handed():
-    facts = pb.NodeFacts(
-        container_runtime="podman",
-        runtime_version="4.9.3",
-        rootless=True,
-        cdi_devices=["nvidia.com/gpu=all"],
-    )
-    report = DockerBackend().diagnose("n1", "desk", podman_run(), facts)
-    assert report.runtime == "podman"
-
-
-def test_the_preflight_on_a_podman_node_does_not_ask_docker(monkeypatch):
+def test_the_preflight_on_a_podman_node_does_not_ask_docker():
     """What blocked every deploy on the desktop: ``docker info`` via the shim."""
-    from tests.test_tools_preflight import CONTROL, Probe, check_of, run
-
-    monkeypatch.setattr(docker_backend, "_reported_facts", lambda _node: PODMAN)
-    shim = ProbeResult(
-        reachable=True,
-        returncode=125,
-        stdout='Error: template: info:1:2: executing "info" at <.ServerVersion>',
-    )
-    overrides: dict[str, Any] = {
-        "docker info": shim,
-        "podman info": out("/home/ark/.local/share/containers/storage\n"),
-        "systemctl --user is-enabled podman.socket": out("enabled\n"),
-        "u=$(id -un)": out("/etc/subuid yes\n/etc/subgid yes\n"),
-    }
-    report = run(probes={CONTROL.id: Probe(CONTROL.address, overrides=overrides)})
+    report = run(probes={CONTROL.id: Probe(CONTROL.address, **_podman_fields())})
     daemon = check_of(report, preflight.CHECK_DOCKER)
     assert daemon["status"] == STATUS_PASS
     assert daemon["title"] == "Podman"
@@ -256,99 +218,23 @@ def test_the_preflight_on_a_podman_node_does_not_ask_docker(monkeypatch):
     assert check_of(report, "podman_socket")["status"] == STATUS_PASS
 
 
-def test_the_preflight_warns_about_a_socket_that_will_not_survive_a_reboot(
-    monkeypatch,
-):
-    from tests.test_tools_preflight import CONTROL, Probe, check_of, run
-
-    monkeypatch.setattr(docker_backend, "_reported_facts", lambda _node: PODMAN)
-    overrides = {
-        "podman info": out("/srv/containers\n"),
-        "systemctl --user is-enabled podman.socket": out("disabled\n"),
-        "u=$(id -un)": out("/etc/subuid no\n/etc/subgid no\n"),
-    }
-    report = run(probes={CONTROL.id: Probe(CONTROL.address, overrides=overrides)})
+def test_the_preflight_warns_about_a_socket_that_will_not_survive_a_reboot():
+    fields = _podman_fields(socket_state="disabled", subuid_missing=("/etc/subuid",))
+    report = run(probes={CONTROL.id: Probe(CONTROL.address, **fields)})
     assert check_of(report, "podman_socket")["status"] == STATUS_WARN
     assert check_of(report, "subuid")["status"] == STATUS_FAIL
 
 
-# ── Where Podman keeps images, without `podman info` (#211) ─────────────────
-
-
-class TestPodmanStoreCommand:
-    """The store command reads containers-storage's own config files.
-
-    Run for real under ``sh``, against config files in a temporary home, with
-    the system config pointed at a file this test owns so the machine running
-    it cannot change the answer.
-    """
-
-    @staticmethod
-    def store(home, *, system=None, xdg_config=None, xdg_data=None) -> str:
-        import os
-        import subprocess
-
-        env = {"PATH": os.environ["PATH"], "HOME": str(home)}
-        if xdg_config:
-            env["XDG_CONFIG_HOME"] = str(xdg_config)
-        if xdg_data:
-            env["XDG_DATA_HOME"] = str(xdg_data)
-        command = rc.PODMAN_STORE_COMMAND.replace(
-            "/usr/share/containers/storage.conf", str(home / "no-vendor.conf")
-        ).replace(
-            "/etc/containers/storage.conf", str(system or home / "no-system.conf")
+def _podman_fields(**over):
+    host = simulated.host_for(profiles.WORKSTATION)
+    fields = {
+        name: getattr(host, name)
+        for name in (
+            "runtime",
+            "podman_version",
+            "rootless",
+            "cdi_devices",
+            "store_root",
         )
-        done = subprocess.run(
-            ["sh", "-c", command], env=env, capture_output=True, text=True, timeout=10
-        )
-        assert done.returncode == 0, done.stderr
-        return done.stdout.strip()
-
-    @pytest.fixture(autouse=True)
-    def not_root(self):
-        import os
-
-        if os.geteuid() == 0:
-            pytest.skip("the rootless rules are measured as a user")
-
-    def test_it_never_asks_podman(self):
-        assert "podman" not in rc.PODMAN_STORE_COMMAND.split("containers")[0]
-        assert "podman info" not in rc.PODMAN_STORE_COMMAND
-
-    def test_with_no_config_it_is_the_rootless_default(self, tmp_path):
-        assert self.store(tmp_path) == f"{tmp_path}/.local/share/containers/storage"
-
-    def test_xdg_data_home_moves_the_default(self, tmp_path):
-        data = tmp_path / "data"
-        assert self.store(tmp_path, xdg_data=data) == f"{data}/containers/storage"
-
-    def test_the_system_rootless_path_is_expanded_as_podman_does(self, tmp_path):
-        import getpass
-        import os
-
-        system = tmp_path / "storage.conf"
-        system.write_text(
-            '[storage]\ndriver = "overlay"\n'
-            'graphroot = "/var/lib/containers/storage"\n'
-            'rootless_storage_path = "$HOME/pods/$USER/$UID"\n'
-        )
-        assert self.store(tmp_path, system=system) == (
-            f"{tmp_path}/pods/{getpass.getuser()}/{os.geteuid()}"
-        )
-
-    def test_the_users_graphroot_wins(self, tmp_path):
-        config = tmp_path / "cfg"
-        (config / "containers").mkdir(parents=True)
-        (config / "containers" / "storage.conf").write_text(
-            "[storage]\n  graphroot = '/data/pods'\n"
-        )
-        system = tmp_path / "storage.conf"
-        system.write_text('rootless_storage_path = "/elsewhere"\n')
-        assert self.store(tmp_path, system=system, xdg_config=config) == "/data/pods"
-
-    def test_a_commented_key_is_not_read(self, tmp_path):
-        system = tmp_path / "storage.conf"
-        system.write_text('# rootless_storage_path = "/nope"\n')
-        assert self.store(tmp_path, system=system) == (
-            f"{tmp_path}/.local/share/containers/storage"
-        )
+    }
+    return {**fields, **over}

@@ -481,5 +481,9 @@ class AgentNodeService:
         )
 
     def run_host_probe(self, command_line: str, timeout_seconds: int = 0) -> Any:
-        """Run one read-only host diagnostic on the node (for the pre-flight)."""
+        """Run one read-only host diagnostic on the node (for the doctor)."""
         return self._run(self.ops.run_host_probe(command_line, timeout_seconds))
+
+    def check_node(self, request: Any) -> Any:
+        """The node-local checks, judged by the node's own agent."""
+        return self._run(self.ops.check_node(request))
