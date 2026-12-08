@@ -42,6 +42,7 @@ from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
 from sqlalchemy import JSON, BigInteger, Float, String, Text, delete, select, update
+from sqlalchemy.exc import DataError, DBAPIError, StatementError
 from sqlalchemy.orm import Mapped, mapped_column
 from starlette.concurrency import run_in_threadpool
 
@@ -457,36 +458,62 @@ FINAL_ATTEMPTS = 4
 FINAL_RETRY_SECONDS = 0.5
 
 
-async def _write_final(record: TaskRecord) -> None:
-    """Make sure the task's terminal state reaches the database.
+def _is_data_error(exc: BaseException) -> bool:
+    """Whether the database refused the *value*, so a retry cannot help.
 
-    A failed write must not leave a task ``working`` for ever: retry briefly,
-    and if the state itself cannot be stored (a result the database refuses)
-    record the task as failed with that reason instead.
+    A result that will not serialise or a column that will not hold it. A
+    connection that dropped (``OperationalError``) says nothing about the
+    result, which is kept intact for the retry.
     """
-    for attempt in range(FINAL_ATTEMPTS):
-        try:
-            await _changed_async(record)
-            return
-        except Exception:
-            logger.exception(
-                "could not record MCP task %s as %s (try %d)",
-                record.task_id,
-                record.status,
-                attempt + 1,
-            )
-            if attempt == FINAL_ATTEMPTS // 2 and record.status == "completed":
-                record.status = "failed"
-                record.result = None
-                record.error = {
-                    "code": -32603,
-                    "message": "Internal error: the result could not be recorded",
-                }
-            await asyncio.sleep(FINAL_RETRY_SECONDS)
-    logger.error(
-        "MCP task %s was left unrecorded; the next leader will fail it",
-        record.task_id,
+    if isinstance(exc, (TypeError, ValueError, DataError)):
+        return True
+    if isinstance(exc, DBAPIError):
+        return False
+    # SQLAlchemy wraps a bind-time failure (JSON serialising) in StatementError.
+    return isinstance(exc, StatementError) and isinstance(
+        exc.orig, (TypeError, ValueError)
     )
+
+
+async def _write_final(record: TaskRecord) -> None:
+    """Make sure the task's terminal state reaches the database, and is heard.
+
+    A failed write must not leave a task ``working`` for ever: retry briefly
+    with the result intact, and if the *value* is what the database refuses
+    record the task as failed with that reason instead. Whatever happens,
+    watchers are told the state this process holds before it returns.
+    """
+    written = False
+    try:
+        for attempt in range(FINAL_ATTEMPTS):
+            try:
+                await _changed_async(record)
+                written = True
+                return
+            except Exception as exc:
+                logger.exception(
+                    "could not record MCP task %s as %s (try %d)",
+                    record.task_id,
+                    record.status,
+                    attempt + 1,
+                )
+                if _is_data_error(exc) and record.status == "completed":
+                    record.status = "failed"
+                    record.result = None
+                    record.error = {
+                        "code": -32603,
+                        "message": "Internal error: the result could not be recorded",
+                    }
+                else:
+                    await asyncio.sleep(FINAL_RETRY_SECONDS)
+        logger.error(
+            "MCP task %s was left unrecorded; the next leader will fail it",
+            record.task_id,
+        )
+    finally:
+        if not written:
+            _touch(record)
+            _notify(record)
 
 
 async def start(

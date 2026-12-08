@@ -1281,3 +1281,50 @@ class TestTaskWrites:
         mcp_tasks._insert(mcp_tasks.TaskRecord(task_id="foreign", subject="s", term=1))
         assert mcp_tasks.fail_stale(2) == 1
         assert mcp_tasks.load("foreign", "s").status == "failed"
+
+    async def test_a_dropped_connection_is_retried_with_the_result_intact(
+        self, monkeypatch
+    ):
+        from sqlalchemy.exc import OperationalError
+
+        monkeypatch.setattr(mcp_tasks, "FINAL_RETRY_SECONDS", 0)
+        real = mcp_tasks._save
+        calls = []
+
+        def drops_twice(record):
+            calls.append(record.status)
+            if len(calls) <= 2:
+                raise OperationalError("UPDATE", {}, Exception("server closed"))
+            return real(record)
+
+        monkeypatch.setattr(mcp_tasks, "_save", drops_twice)
+
+        async def work(report):
+            return {"big": "result"}
+
+        record = await mcp_tasks.start("s", work, message="m")
+        await record.worker
+        stored = mcp_tasks.load(record.task_id, "s")
+        assert stored.status == "completed" and stored.result == {"big": "result"}
+        assert set(calls) == {"completed"}
+
+    async def test_a_write_that_never_lands_is_still_heard_by_watchers(
+        self, monkeypatch
+    ):
+        from sqlalchemy.exc import OperationalError
+
+        monkeypatch.setattr(mcp_tasks, "FINAL_RETRY_SECONDS", 0)
+
+        def always_down(record):
+            raise OperationalError("UPDATE", {}, Exception("down"))
+
+        monkeypatch.setattr(mcp_tasks, "_save", always_down)
+
+        async def work(report):
+            return {"ok": True}
+
+        record = await mcp_tasks.start("s", work, message="m")
+        queue = mcp_tasks.watch(record.task_id)
+        await record.worker
+        heard = queue.get_nowait()
+        assert heard["status"] == "completed"

@@ -440,13 +440,18 @@ def forget_unused_clients(created_before: float) -> int:
 # ── Pending authorisations and logins (#286) ─────────────────────────────────
 
 
-#: Most pending rows a table keeps; past it the oldest are dropped, so
-#: somebody starting logins in a loop cannot grow the table without bound.
+#: Most live pending rows a table holds. A flood of logins must not push a
+#: legitimate one out, so a full table of live rows refuses the *new* one
+#: (:class:`PendingFull`) and only expired rows are ever dropped.
 MAX_PENDING = 1000
 #: Between two sweeps of expired rows. A take never waits on one: it refuses an
 #: expired row itself.
 SWEEP_SECONDS = 30.0
 _last_sweep: dict[str, float] = {}
+
+
+class PendingFull(Exception):
+    """Every slot of a pending table holds a live row."""
 
 
 def _supports_returning(db) -> bool:
@@ -459,20 +464,21 @@ def _supports_returning(db) -> bool:
     return sqlite3.sqlite_version_info >= (3, 35, 0)
 
 
-def _keep_bounded(db, model, key_column, *, now: float) -> None:
-    """The write-side upkeep of a pending table: sweep (throttled), then cap."""
+def _room(db, model, *, now: float) -> bool:
+    """Whether a pending table can take one more row.
+
+    Expired rows are swept (throttled), and past the cap they are swept at
+    once; a live row is never dropped. False when the table is full of them.
+    """
     name = model.__tablename__
     if now - _last_sweep.get(name, 0.0) >= SWEEP_SECONDS:
         _last_sweep[name] = now
         db.execute(delete(model).where(model.expires_at < now))
     count = db.execute(select(func.count()).select_from(model)).scalar() or 0
     if count >= MAX_PENDING:
-        # Room for the row about to be added: the oldest go.
-        oldest = (
-            select(key_column).order_by(model.expires_at).limit(count - MAX_PENDING + 1)
-        )
-        keys = list(db.execute(oldest).scalars())
-        db.execute(delete(model).where(key_column.in_(keys)))
+        db.execute(delete(model).where(model.expires_at < now))
+        count = db.execute(select(func.count()).select_from(model)).scalar() or 0
+    return count < MAX_PENDING
 
 
 def _take(db, model, key_column, key_value, columns: tuple, now: float):
@@ -499,15 +505,18 @@ def put_pending(
     """Remember a consent request until it is answered or ``ttl`` passes."""
     now = time.time()
     with session_scope() as db:
-        _keep_bounded(db, OAuthPending, OAuthPending.key_hash, now=now)
-        db.add(
-            OAuthPending(
-                key_hash=digest(key),
-                session_hash=digest(session_token),
-                payload=payload,
-                expires_at=now + ttl,
+        room = _room(db, OAuthPending, now=now)
+        if room:
+            db.add(
+                OAuthPending(
+                    key_hash=digest(key),
+                    session_hash=digest(session_token),
+                    payload=payload,
+                    expires_at=now + ttl,
+                )
             )
-        )
+    if not room:
+        raise PendingFull("too many authorisations are waiting")
 
 
 def take_pending(key: str) -> tuple[str, dict[str, Any]] | None:
@@ -527,15 +536,18 @@ def take_pending(key: str) -> tuple[str, dict[str, Any]] | None:
 def put_login(state: str, nonce: str, return_to: str, ttl: float) -> None:
     now = time.time()
     with session_scope() as db:
-        _keep_bounded(db, AuthPending, AuthPending.state_hash, now=now)
-        db.add(
-            AuthPending(
-                state_hash=digest(state),
-                nonce=nonce,
-                return_to=return_to,
-                expires_at=now + ttl,
+        room = _room(db, AuthPending, now=now)
+        if room:
+            db.add(
+                AuthPending(
+                    state_hash=digest(state),
+                    nonce=nonce,
+                    return_to=return_to,
+                    expires_at=now + ttl,
+                )
             )
-        )
+    if not room:
+        raise PendingFull("too many logins are waiting")
 
 
 def take_login(state: str) -> tuple[str, str] | None:
@@ -564,6 +576,7 @@ __all__ = [
     "AuthPending",
     "OAuthClient",
     "OAuthPending",
+    "PendingFull",
     "OAuthCode",
     "OAuthToken",
     "access_token",

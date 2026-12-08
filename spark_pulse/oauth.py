@@ -54,6 +54,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from starlette.concurrency import run_in_threadpool
 
 from spark_pulse import mcp_auth, oauth_store, sessions
+from spark_pulse.rate_limit import SlidingWindow
 from spark_pulse.config import config
 
 logger = logging.getLogger(__name__)
@@ -80,6 +81,9 @@ MAX_REDIRECT_URI_LENGTH = 2000
 MAX_METADATA_BYTES = 64 * 1024
 #: How long an authorization request waits on the consent page.
 PENDING_SECONDS = 600
+#: Consent requests one address may start a minute.
+AUTHORIZE_PER_MINUTE = 30
+authorize_limiter = SlidingWindow(AUTHORIZE_PER_MINUTE, 60.0)
 
 _AUTH_METHODS = ("none", "client_secret_post", "client_secret_basic")
 _FORBIDDEN_SCHEMES = {"javascript", "data", "file", "vbscript", "about", "blob"}
@@ -436,12 +440,17 @@ def _with_query(uri: str, params: dict[str, str]) -> str:
     return urlunsplit(parts._replace(query=urlencode(query)))
 
 
-def _error_page(message: str, status: int = 400) -> HTMLResponse:
-    return _page(
+def _error_page(
+    message: str, status: int = 400, retry_after: int | None = None
+) -> HTMLResponse:
+    page = _page(
         "Cannot connect this client",
         f"<p>{html.escape(message)}</p>",
         status=status,
     )
+    if retry_after is not None:
+        page.headers["Retry-After"] = str(retry_after)
+    return page
 
 
 def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
@@ -538,22 +547,36 @@ async def authorize(request: Request):
         return fail("invalid_target", f"the resource must be {resource_url(request)}")
 
     request_id = secrets.token_urlsafe(24)
-    await run_in_threadpool(
-        oauth_store.put_pending,
-        request_id,
-        session_token,
-        {
-            "client_id": client["client_id"],
-            "redirect_uri": redirect_uri,
-            "code_challenge": challenge_value,
-            "scope": scope,
-            "resource": resource_url(request),
-            "state": state,
-            "user": user,
-            "issuer": issuer,
-        },
-        PENDING_SECONDS,
-    )
+    wait = authorize_limiter.hit(request.client.host if request.client else "")
+    if wait is not None:
+        return _error_page(
+            "Too many requests. Wait a moment and try again.",
+            status=429,
+            retry_after=wait,
+        )
+    try:
+        await run_in_threadpool(
+            oauth_store.put_pending,
+            request_id,
+            session_token,
+            {
+                "client_id": client["client_id"],
+                "redirect_uri": redirect_uri,
+                "code_challenge": challenge_value,
+                "scope": scope,
+                "resource": resource_url(request),
+                "state": state,
+                "user": user,
+                "issuer": issuer,
+            },
+            PENDING_SECONDS,
+        )
+    except oauth_store.PendingFull:
+        return _error_page(
+            "Too many connections are waiting. Try again in a moment.",
+            status=429,
+            retry_after=5,
+        )
     name = client.get("client_name") or client["client_id"]
     who = user.get("email") or user.get("name") or user.get("sub") or "you"
     target = urlsplit(redirect_uri)

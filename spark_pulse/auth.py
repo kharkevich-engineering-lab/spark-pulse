@@ -24,6 +24,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from spark_pulse import mcp_auth, oauth, oauth_store, sessions
+from spark_pulse.rate_limit import SlidingWindow
 from spark_pulse.config import config
 from spark_pulse.routers import agent_public
 
@@ -381,11 +382,29 @@ class AuthMiddleware(BaseHTTPMiddleware):
 # ── Auth routes ──────────────────────────────────────────────────────────────
 
 
+#: Logins one address may start a minute. Each leaves a pending row until the
+#: callback, so this and the table's cap together keep a flood from filling it.
+LOGINS_PER_MINUTE = 20
+login_limiter = SlidingWindow(LOGINS_PER_MINUTE, 60.0)
+
+
+def _too_many(retry_after: int, detail: str) -> JSONResponse:
+    return JSONResponse(
+        {"detail": detail},
+        status_code=429,
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
 @router.get("/login")
 async def login(request: Request):
     """Redirect to OIDC provider login page."""
     if not _oidc_configured():
         return {"message": "Authentication is not configured"}
+
+    wait = login_limiter.hit(request.client.host if request.client else "")
+    if wait is not None:
+        return _too_many(wait, "too many sign-in attempts; wait and retry")
 
     document = await discover(config.oidc_provider_url)
     auth_url = document.get("authorization_endpoint", "")
@@ -395,9 +414,12 @@ async def login(request: Request):
         )
 
     target = safe_return_path(request.query_params.get("next"))
-    state, nonce = await run_in_threadpool(
-        _issue_state, "" if target == "/" else target
-    )
+    try:
+        state, nonce = await run_in_threadpool(
+            _issue_state, "" if target == "/" else target
+        )
+    except oauth_store.PendingFull:
+        return _too_many(5, "too many sign-ins are waiting; retry shortly")
     redirect_uri = callback_url(request)
 
     params = {

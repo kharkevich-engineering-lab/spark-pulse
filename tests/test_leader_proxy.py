@@ -650,7 +650,11 @@ class TestRecipient:
         elsewhere.holder = "someone-else"
         for lease in (newer, elsewhere):
             app = ProxySignature(echo, lease=lambda lease=lease: lease)
-            assert (await asgi(app, "GET", "/api/x", headers=headers))[0] == 403
+            status, response_headers, _ = await asgi(
+                app, "GET", "/api/x", headers=headers
+            )
+            # Genuine, for another leader: a retry, not a refusal.
+            assert status == 503 and dict(response_headers)[b"retry-after"] == b"3"
         app = ProxySignature(echo, lease=lambda: LEADER)
         assert (await asgi(app, "GET", "/api/x", headers=headers))[0] == 200
 
@@ -688,3 +692,82 @@ class TestBodies:
         )
         assert status == 403
         assert (await asgi(standby(), "POST", "/api/x", body=b"12345"))[0] == 413
+
+
+class TestAudienceClaim:
+    async def test_a_forged_audience_claim_is_a_403_not_a_retry(self):
+        """The claim is read only after the MAC holds, so it cannot be used to
+        provoke a 503 by anybody who cannot sign."""
+        header = sign("GET", "/api/x", b"", audience="x|1")
+        parts = header.split(".")
+        parts[3] = "other|7".encode().hex()
+        forged = ".".join(parts)
+        app = ProxySignature(echo, lease=lambda: LEADER)
+        status, _, _ = await asgi(
+            app, "GET", "/api/x", headers={leader_proxy.PROXY_HEADER: forged}
+        )
+        assert status == 403
+
+    def test_a_malformed_claim_is_refused(self):
+        with pytest.raises(ProxyRefused, match="malformed"):
+            verify("v1.1000.n.zz.00", "GET", "/", b"", key=KEY, now=1000)
+
+
+class TestUpstreamTimeouts:
+    async def test_a_leader_that_accepts_and_hangs_is_a_503(self, monkeypatch):
+        monkeypatch.setattr(leader_proxy, "UPSTREAM_HEADER_SECONDS", 0.2)
+        cancelled = asyncio.Event()
+
+        async def hang(request):
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        http = httpx.AsyncClient(transport=httpx.MockTransport(hang))
+        app = LeaderProxy(local, client=lambda: http, lease=lambda: Lease())
+        status, headers, _ = await asgi(app, "GET", "/api/x")
+        assert status == 503 and dict(headers)[b"retry-after"] == b"3"
+        assert cancelled.is_set()
+
+    async def test_a_client_that_leaves_while_the_leader_hangs_stops_the_wait(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(leader_proxy, "UPSTREAM_HEADER_SECONDS", 30)
+        cancelled = asyncio.Event()
+
+        async def hang(request):
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        http = httpx.AsyncClient(transport=httpx.MockTransport(hang))
+        app = LeaderProxy(local, client=lambda: http, lease=lambda: Lease())
+        inbox = [{"type": "http.request", "body": b"", "more_body": False}]
+
+        async def receive():
+            if inbox:
+                return inbox.pop(0)
+            await asyncio.sleep(0.05)
+            return {"type": "http.disconnect"}
+
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/api/x",
+            "raw_path": b"/api/x",
+            "query_string": b"",
+            "headers": [],
+            "scheme": "http",
+            "state": {},
+        }
+        await asyncio.wait_for(app(scope, receive, send), 5)
+        assert cancelled.is_set() and sent == []

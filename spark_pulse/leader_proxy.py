@@ -76,7 +76,9 @@ VERSION = "v1"
 #: How far a signature's timestamp may be from the verifier's clock.
 SKEW_SECONDS = 30.0
 #: The largest request body a standby will buffer to sign. The proxied surface
-#: carries JSON and forms; nothing on it uploads a model.
+#: carries JSON and forms. The biggest upload route is a recipe YAML or a mod
+#: stub (``/api/custom-files/...``), kilobytes, read whole into memory by its handler;
+#: no route can approach this, so it is a guard rather than a limit anyone meets.
 MAX_BODY_BYTES = 64 * 1024 * 1024
 #: Paths a standby proxies. Anything else it serves itself.
 PROXIED_PREFIXES = ("/api/", "/sse/", "/oauth/", "/auth/", "/agent/")
@@ -101,6 +103,10 @@ _HOP_BY_HOP = frozenset(
 
 class ProxyRefused(Exception):
     """A signed header that did not verify, and why."""
+
+
+class WrongRecipient(ProxyRefused):
+    """A genuine header signed for a different leader or term."""
 
 
 def is_proxied_path(path: str) -> bool:
@@ -153,7 +159,8 @@ def sign(
     timestamp = str(int(time.time() if now is None else now))
     nonce = nonce or secrets.token_hex(16)
     mac = _mac(key, method, target, forwarded, audience, timestamp, nonce, body)
-    return f"{VERSION}.{timestamp}.{nonce}.{mac}"
+    claimed = audience.encode("utf-8").hex()
+    return f"{VERSION}.{timestamp}.{nonce}.{claimed}.{mac}"
 
 
 class NonceCache:
@@ -205,18 +212,28 @@ def verify(
     """Raise :class:`ProxyRefused` unless ``header`` signs exactly this request."""
     now = time.time() if now is None else now
     parts = header.split(".")
-    if len(parts) != 4 or parts[0] != VERSION:
+    if len(parts) != 5 or parts[0] != VERSION:
         raise ProxyRefused("malformed proxy header")
-    _, timestamp, nonce, presented = parts
+    _, timestamp, nonce, claimed_hex, presented = parts
+    try:
+        claimed = bytes.fromhex(claimed_hex).decode("utf-8")
+    except ValueError:
+        raise ProxyRefused("malformed proxy audience") from None
     if not (timestamp.isascii() and timestamp.isdigit() and len(timestamp) <= 12):
         raise ProxyRefused("malformed proxy timestamp")
     stamped = int(timestamp)
     if abs(now - stamped) > SKEW_SECONDS:
         raise ProxyRefused("stale proxy signature")
     key = key if key is not None else cluster.subkey("proxy-mac")
-    expected = _mac(key, method, target, forwarded, audience, timestamp, nonce, body)
+    expected = _mac(key, method, target, forwarded, claimed, timestamp, nonce, body)
     if not hmac.compare_digest(expected, presented):
         raise ProxyRefused("bad proxy signature")
+    # Authentic, but for another leader (or another term): the sender's view
+    # of who leads is out of date. That is a retry, not a refusal. Checked
+    # only after the MAC, so nobody unauthenticated can provoke it, and it
+    # spends no nonce.
+    if claimed != audience:
+        raise WrongRecipient("the signature is for another leader or term")
     # Only a signature that verified may spend a nonce, or anybody could burn
     # the nonces of requests they have not seen.
     if not (nonces or _NONCES).first_use(nonce, now):
@@ -280,6 +297,10 @@ def _header(scope: Scope, name: str) -> str | None:
             return value.decode("latin-1")
     return None
 
+
+#: How long the leader may take to start answering. Once its headers are in a
+#: stream may run for hours (SSE), so the body read has no timeout.
+UPSTREAM_HEADER_SECONDS = 30.0
 
 FORWARDED_PROTO = "x-forwarded-proto"
 FORWARDED_HOST = "x-forwarded-host"
@@ -352,6 +373,10 @@ class ProxySignature:
                     forwarded=forwarded_of(scope),
                     audience=self._audience(),
                 )
+            except WrongRecipient as exc:
+                logger.info("a proxied request was signed for another leader: %s", exc)
+                await _unavailable(scope, receive, send, str(exc))
+                return
             except ProxyRefused as exc:
                 refusal = str(exc)
             except cluster.ClusterKeyError as exc:
@@ -384,7 +409,7 @@ def shared_client() -> httpx.AsyncClient:
     global _SHARED
     if _SHARED is None or _SHARED.is_closed:
         _SHARED = httpx.AsyncClient(
-            timeout=httpx.Timeout(10.0, read=None, write=60.0),
+            timeout=httpx.Timeout(10.0, read=None, write=60.0, pool=10.0),
             follow_redirects=False,
             limits=httpx.Limits(max_connections=200),
         )
@@ -487,21 +512,41 @@ class LeaderProxy:
                 scope, receive, send, f"cannot sign for the leader: {exc}"
             )
             return
+        watch = _ClientWatch(receive)
+        sending = asyncio.ensure_future(http.send(request, stream=True))
         try:
-            response = await http.send(request, stream=True)
-        except httpx.HTTPError as exc:
-            logger.warning("the leader at %s did not answer: %s", url, exc)
-            await JSONResponse(
-                {
-                    "detail": "the leader did not answer",
-                    "leader": url,
-                    "term": hint.get("term"),
-                },
-                status_code=502,
-                headers={"Retry-After": "3"},
-            )(scope, receive, send)
-            return
-        await _relay(response, receive, send)
+            await asyncio.wait(
+                {sending, watch.left},
+                timeout=UPSTREAM_HEADER_SECONDS,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if not sending.done():
+                sending.cancel()
+                await asyncio.gather(sending, return_exceptions=True)
+                if watch.gone.is_set():
+                    return  # nobody left to answer
+                logger.warning("the leader at %s did not start answering", url)
+                await _unavailable(
+                    scope, receive, send, "the leader did not answer in time"
+                )
+                return
+            try:
+                response = sending.result()
+            except httpx.HTTPError as exc:
+                logger.warning("the leader at %s did not answer: %s", url, exc)
+                await JSONResponse(
+                    {
+                        "detail": "the leader did not answer",
+                        "leader": url,
+                        "term": hint.get("term"),
+                    },
+                    status_code=502,
+                    headers={"Retry-After": "3"},
+                )(scope, receive, send)
+                return
+            await _relay(response, send, watch)
+        finally:
+            await watch.stop()
 
 
 class _Headers:
@@ -546,20 +591,32 @@ async def _unavailable(scope: Scope, receive: Receive, send: Send, detail: str) 
     )(scope, receive, send)
 
 
-async def _relay(response: httpx.Response, receive: Receive, send: Send) -> None:
-    """Stream ``response`` to the client until it ends or the client leaves."""
-    started = False
-    gone = asyncio.Event()
+class _ClientWatch:
+    """Notices the client leaving, from the moment it is created."""
 
-    async def watch_client() -> None:
+    def __init__(self, receive: Receive) -> None:
+        self.gone = asyncio.Event()
+        self._receive = receive
+        self._watcher = asyncio.ensure_future(self._watch())
+        self.left = asyncio.ensure_future(self.gone.wait())
+
+    async def _watch(self) -> None:
         while True:
-            message = await receive()
+            message = await self._receive()
             if message["type"] == "http.disconnect":
-                gone.set()
+                self.gone.set()
                 return
 
-    watcher = asyncio.ensure_future(watch_client())
-    left = asyncio.ensure_future(gone.wait())
+    async def stop(self) -> None:
+        for task in (self._watcher, self.left):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(self._watcher, self.left, return_exceptions=True)
+
+
+async def _relay(response: httpx.Response, send: Send, watch: _ClientWatch) -> None:
+    """Stream ``response`` to the client until it ends or the client leaves."""
+    started = False
     next_chunk: asyncio.Future | None = None
     try:
         headers = [
@@ -579,7 +636,7 @@ async def _relay(response: httpx.Response, receive: Receive, send: Send) -> None
         while True:
             next_chunk = asyncio.ensure_future(stream.__anext__())
             done, _ = await asyncio.wait(
-                {next_chunk, left},
+                {next_chunk, watch.left},
                 return_when=asyncio.FIRST_COMPLETED,
             )
             if next_chunk not in done:
@@ -597,14 +654,11 @@ async def _relay(response: httpx.Response, receive: Receive, send: Send) -> None
         if started:
             await send({"type": "http.response.body", "body": b"", "more_body": False})
     finally:
-        for pending in (next_chunk, watcher, left):
-            if pending is not None and not pending.done():
-                pending.cancel()
-        # Consume what ended so nothing is reported as never retrieved.
-        await asyncio.gather(
-            *(f for f in (next_chunk, watcher, left) if f is not None),
-            return_exceptions=True,
-        )
+        if next_chunk is not None:
+            if not next_chunk.done():
+                next_chunk.cancel()
+            # Consume what ended so nothing is reported as never retrieved.
+            await asyncio.gather(next_chunk, return_exceptions=True)
         await response.aclose()
 
 
@@ -617,6 +671,7 @@ __all__ = [
     "forwarded_of",
     "shared_client",
     "ProxyRefused",
+    "WrongRecipient",
     "ProxySignature",
     "SKEW_SECONDS",
     "is_proxied_path",

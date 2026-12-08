@@ -413,3 +413,32 @@ def test_login_and_callback_agree_on_the_redirect_uri(client, monkeypatch):
     done = client.get(_callback_path(callback_url), follow_redirects=False)
 
     assert done.status_code == 302, done.text[:400]
+
+
+def test_a_login_flood_is_limited_per_address(client):
+    first = client.get("/auth/login", follow_redirects=False)
+    assert first.status_code == 307
+    codes = [
+        client.get("/auth/login", follow_redirects=False)
+        for _ in range(auth.LOGINS_PER_MINUTE + 2)
+    ]
+    limited = [r for r in codes if r.status_code == 429]
+    assert limited and "retry-after" in limited[0].headers
+    # The one pending login from before the flood still completes.
+    callback_url = _authorize(first.headers["location"])
+    done = client.get(_callback_path(callback_url), follow_redirects=False)
+    assert done.status_code == 302
+
+
+def test_a_full_pending_table_refuses_the_new_login_and_spares_the_old(
+    client, monkeypatch
+):
+    monkeypatch.setattr(oauth_store, "MAX_PENDING", 3)
+    first = client.get("/auth/login", follow_redirects=False)
+    for _ in range(2):
+        assert client.get("/auth/login", follow_redirects=False).status_code == 307
+    full = client.get("/auth/login", follow_redirects=False)
+    assert full.status_code == 429 and full.headers["retry-after"] == "5"
+    callback_url = _authorize(first.headers["location"])
+    done = client.get(_callback_path(callback_url), follow_redirects=False)
+    assert done.status_code == 302

@@ -86,7 +86,7 @@ async def test_a_signed_request_is_good_once_on_the_leader(pair):
         assert (await leader.get("/api/config", headers=sent)).status_code == 200
         assert (await leader.get("/api/config", headers=sent)).status_code == 403
         wrong = {leader_proxy.PROXY_HEADER: other}
-        assert (await leader.get("/api/config", headers=wrong)).status_code == 403
+        assert (await leader.get("/api/config", headers=wrong)).status_code == 503
         forged = {leader_proxy.PROXY_HEADER: "v1.1.n.00"}
         assert (await leader.get("/api/config", headers=forged)).status_code == 403
 

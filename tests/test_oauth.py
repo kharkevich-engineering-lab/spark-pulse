@@ -1117,20 +1117,41 @@ class TestSingleUse:
         assert oauth_store.take_login("old") is None
         assert oauth_store.take_pending("old") is None
 
-    def test_pending_rows_are_capped_and_the_oldest_go(self, monkeypatch):
-        from sqlalchemy import select
-
-        from spark_pulse.db import session_scope
-
+    def test_a_full_table_refuses_the_new_row_and_keeps_every_live_one(
+        self, monkeypatch
+    ):
         monkeypatch.setattr(oauth_store, "MAX_PENDING", 5)
-        for i in range(8):
-            oauth_store.put_login(f"s{i}", "n", "", 600 + i)
-        with session_scope() as db:
-            kept = set(db.execute(select(oauth_store.AuthPending.state_hash)).scalars())
-        assert len(kept) == 5
-        assert oauth_store.digest("s7") in kept and oauth_store.digest("s0") not in kept
-        for i in range(8):
-            oauth_store.put_pending(f"p{i}", "s", {}, 600 + i)
-        with session_scope() as db:
-            rows = list(db.execute(select(oauth_store.OAuthPending.key_hash)).scalars())
-        assert len(rows) == 5
+        oauth_store.put_login("legit", "nonce", "/x", 600)
+        oauth_store.put_pending("legit", "session", {"n": 1}, 600)
+        for i in range(4):
+            oauth_store.put_login(f"flood{i}", "n", "", 600)
+            oauth_store.put_pending(f"flood{i}", "s", {}, 600)
+        for i in range(10):
+            with pytest.raises(oauth_store.PendingFull):
+                oauth_store.put_login(f"more{i}", "n", "", 600)
+            with pytest.raises(oauth_store.PendingFull):
+                oauth_store.put_pending(f"more{i}", "s", {}, 600)
+        # The legitimate ones were never evicted.
+        assert oauth_store.take_login("legit") == ("nonce", "/x")
+        assert oauth_store.take_pending("legit")[1] == {"n": 1}
+        # A taken row frees a slot.
+        oauth_store.put_login("after", "n", "", 600)
+
+    def test_only_expired_rows_are_dropped_to_make_room(self, monkeypatch):
+        monkeypatch.setattr(oauth_store, "MAX_PENDING", 3)
+        monkeypatch.setattr(oauth_store, "SWEEP_SECONDS", 3600)
+        oauth_store.put_login("a", "n", "", -1)
+        oauth_store.put_login("b", "n", "", -1)
+        oauth_store.put_login("live", "n", "", 600)
+        oauth_store.put_login("new", "n", "", 600)  # full: sweeps the expired
+        assert oauth_store.take_login("live") is not None
+        assert oauth_store.take_login("new") is not None
+
+    def test_the_window_limiter_counts_per_key(self):
+        from spark_pulse.rate_limit import SlidingWindow
+
+        window = SlidingWindow(2, 10)
+        assert window.hit("a", 0) is None and window.hit("a", 1) is None
+        assert window.hit("a", 2) >= 1
+        assert window.hit("b", 2) is None
+        assert window.hit("a", 11) is None
