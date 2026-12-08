@@ -1043,7 +1043,7 @@ def test_install_sh_stops_sockets_and_services_together_then_starts_the_sockets(
 
 @pytest.mark.parametrize(
     "text",
-    ["2.6.0.devx", "2.6.0-banana", "2.6.0 junk", "garbled", "2.6.0.dev3x", ""],
+    ["2.6.0.devx", "2.6.0-banana", "garbled", "2.6.0.dev3x", ""],
 )
 def test_unrecognised_text_after_the_numbers_is_not_a_version(text):
     assert helper_install.parse_version(text) is None
@@ -1056,3 +1056,10 @@ def test_an_unparsable_recorded_version_is_reported_by_the_decision():
     facts = helper_install.Facts(link="x", recorded_version="2.6.0.devx")
     decision = helper_install.assess(plan_for(), facts, force=False)
     assert any("is not a version" in n for n in decision.notes)
+
+
+def test_trailing_text_after_a_whole_version_is_ignored():
+    assert helper_install.parse_version("2.6.0 junk") == helper_install.parse_version(
+        "2.6.0"
+    )
+    assert helper_install.parse_version("spark-pulse-helper 2.6.0.dev3 (build 1)")

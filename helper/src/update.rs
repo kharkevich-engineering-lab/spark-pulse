@@ -347,28 +347,30 @@ enum Ident {
     Alpha(String),
 }
 
-/// The identifier a PEP 440 or semver phase name stands for, chosen so that
-/// semver's own rule (compared as ASCII text) gives PEP 440's order: dev, a,
-/// b, rc. `dev` becomes `0dev`, which sorts before every letter.
-fn phase_ident(name: &str) -> Option<&'static str> {
-    match name.to_ascii_lowercase().as_str() {
-        "dev" => Some("0dev"),
-        "a" | "alpha" => Some("alpha"),
-        "b" | "beta" => Some("beta"),
-        "c" | "rc" | "pre" | "preview" => Some("rc"),
+/// The identifier a phase name stands for, chosen so that semver's own rule
+/// (compared as ASCII text) gives PEP 440's order: dev, a, b, rc. `dev`
+/// becomes `0dev`, which sorts before every letter. The short and alternative
+/// spellings (`a`, `b`, `c`, `pre`, `preview`) are PEP 440's alone: in a
+/// semver tag they are ordinary identifiers.
+fn phase_ident(name: &str, pep: bool) -> Option<&'static str> {
+    match (pep, name.to_ascii_lowercase().as_str()) {
+        (_, "dev") => Some("0dev"),
+        (_, "alpha") | (true, "a") => Some("alpha"),
+        (_, "beta") | (true, "b") => Some("beta"),
+        (_, "rc") | (true, "c" | "pre" | "preview") => Some("rc"),
         _ => None,
     }
 }
 
-/// One dot-separated field as identifiers: a phase name with its number glued
-/// on (`rc1`, `dev3`) is the phase and the number, a phase name alone is the
-/// phase, a number is numeric and anything else is itself.
+/// One dot-separated field of a semver tag as identifiers: a phase name with
+/// its number glued on (`rc1`, `dev3`) is the phase and the number, a phase
+/// name alone is the phase, a number is numeric and anything else is itself.
 fn field_idents(field: &str) -> Vec<Ident> {
     let letters = field
         .find(|c: char| !c.is_ascii_alphabetic())
         .unwrap_or(field.len());
     let (word, digits) = field.split_at(letters);
-    if let Some(phase) = phase_ident(word) {
+    if let Some(phase) = phase_ident(word, false) {
         if digits.is_empty() {
             return vec![Ident::Alpha(phase.to_string())];
         }
@@ -395,6 +397,12 @@ fn pre_idents(rest: &str) -> Option<Vec<Ident>> {
         }
         let mut fields = text.split('.');
         let mut idents = field_idents(fields.next()?);
+        // A phase named alone is phase zero, as in PEP 440 (`2.6.0a` and
+        // `2.6.0-alpha` are the same release); one with fields after it
+        // (`rc.1`, `alpha.beta`) is left to them.
+        if text.split('.').count() == 1 && idents.len() == 1 && phase_ident_of(&idents[0]) {
+            idents.push(Ident::Num(0));
+        }
         // `rc.1`: a phase named alone, then its number as the next field.
         idents.extend(fields.flat_map(|f| match f.parse::<u64>() {
             Ok(n) => vec![Ident::Num(n)],
@@ -406,7 +414,7 @@ fn pre_idents(rest: &str) -> Option<Vec<Ident>> {
     let letters = text
         .find(|c: char| !c.is_ascii_alphabetic())
         .unwrap_or(text.len());
-    let phase = phase_ident(&text[..letters])?;
+    let phase = phase_ident(&text[..letters], true)?;
     let tail = text[letters..].trim_start_matches(['.', '-']);
     let n = if tail.is_empty() {
         0
@@ -416,6 +424,11 @@ fn pre_idents(rest: &str) -> Option<Vec<Ident>> {
         return None;
     };
     Some(vec![Ident::Alpha(phase.to_string()), Ident::Num(n)])
+}
+
+/// Whether `ident` is one a phase name was turned into.
+fn phase_ident_of(ident: &Ident) -> bool {
+    matches!(ident, Ident::Alpha(n) if ["0dev", "alpha", "beta", "rc"].contains(&n.as_str()))
 }
 
 /// `(numbers, pre-release identifiers)` of a version: semver (`1.2.3-rc.1`)
@@ -702,9 +715,16 @@ fn verify_and_install(
             }
         }
     };
+    // Nothing is executed for a version that is not above the running one.
+    if !version_at_least(&version, &env.running_version) {
+        return Err(refused(
+            "lower version",
+            format!("{version} is below the running {}", env.running_version),
+        ));
+    }
+
     // The verified bytes must run, and say what the signature (or, unsigned,
-    // the metadata) said: a disagreement is refused by name, before any
-    // comparison that would fail for the wrong reason.
+    // the metadata) said: a disagreement is refused by name.
     let said = run_version(binary, &version)?;
     let reported = said
         .trim()
@@ -715,12 +735,6 @@ fn verify_and_install(
         return Err(refused(
             "version mismatch",
             format!("the staged metadata says {version}, the binary reports {reported:?}"),
-        ));
-    }
-    if !version_at_least(&version, &env.running_version) {
-        return Err(refused(
-            "lower version",
-            format!("{version} is below the running {}", env.running_version),
         ));
     }
 

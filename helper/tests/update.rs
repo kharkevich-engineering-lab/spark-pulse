@@ -773,3 +773,15 @@ fn pre_releases_follow_semvers_identifier_rules() {
     assert!(at_least("1.0.0rc1", "1.0.0-beta.11"));
     assert!(!at_least("1.0.0-rc.1", "1.0.0"));
 }
+
+#[test]
+fn a_bare_phase_is_phase_zero_in_both_spellings_and_semver_tags_order_as_semver() {
+    use spark_pulse_helper::update::{same_version, version_at_least as at_least};
+    assert!(same_version("2.6.0a", "2.6.0-alpha"));
+    assert!(same_version("2.6.0rc", "2.6.0-rc"));
+    assert!(!same_version("2.6.0-rc", "2.6.0-rc.1"));
+    // `a`, `b`, `pre` are PEP 440 spellings; in a semver tag they are plain
+    // identifiers, ordered as text.
+    assert!(!same_version("2.6.0-a.1", "2.6.0a1"));
+    assert!(at_least("2.6.0-b.1", "2.6.0-a.9"));
+}

@@ -73,7 +73,7 @@ echo "build-helper: building $TARGET natively on $HOST_ARCH with $ENGINE"
     # keeps its suffix. The build fails on anything that is not a version.
     "$BUILT" --version | awk "NR == 1 { print \$2 }" \
       > /src/spark_pulse/agent/bin/spark-pulse-helper-'"$TARGET"'.version
-    grep -Eq "^[0-9]+(\.[0-9]+)*([.-]?[A-Za-z]+[.-]?[0-9]*|-[0-9A-Za-z.-]+)?$" \
+    grep -Eq "^[0-9]+(\.[0-9]+)*([.-]?[A-Za-z]+[.-]?[0-9]*|-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$" \
       /src/spark_pulse/agent/bin/spark-pulse-helper-'"$TARGET"'.version \
       || { echo "build-helper: --version did not print a version" >&2; exit 1; }
     # The glibc floor and NEEDED check runs here, where the matching objdump is.

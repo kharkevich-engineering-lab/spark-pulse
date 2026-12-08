@@ -566,15 +566,18 @@ _VERSIONED = re.compile(r"spark-pulse-helper-[0-9a-f]{12}")
 
 
 def parse_version(text: str) -> tuple[tuple[int, ...], tuple[int, int]] | None:
-    """``(numbers, phase)`` of the version ``text`` ends with
-    (``spark-pulse-helper 2.9.1``), semver or PEP 440, or ``None`` for anything
-    else: text after the numbers that is not a known pre-release is not read as
-    a release. ``2.6.0.dev3``, ``2.6.0rc1`` and ``2.6.0-rc.1`` are
-    pre-releases, phase ``(0, 3)``, ``(3, 1)`` and ``(3, 1)``; a release is
-    ``(4, 0)``, above every one of them."""
-    fields = (text or "").split()
-    found = _VERSION.fullmatch(fields[-1]) if fields else None
-    if not found:
+    """``(numbers, phase)`` of the first whitespace-separated field of ``text``
+    that is a whole version (``spark-pulse-helper 2.9.1`` reads ``2.9.1``;
+    text after it is ignored), semver or PEP 440, or ``None`` when no field
+    is: a field with something after the numbers that is not a known
+    pre-release is not read as a release. ``2.6.0.dev3``, ``2.6.0rc1`` and
+    ``2.6.0-rc.1`` are pre-releases, phase ``(0, 3)``, ``(3, 1)`` and
+    ``(3, 1)``; a release is ``(4, 0)``, above every one of them."""
+    for word in (text or "").split():
+        found = _VERSION.fullmatch(word)
+        if found:
+            break
+    else:
         return None
     numbers = tuple(int(p) for p in found.group(1).split("."))
     if not found.group(2):
