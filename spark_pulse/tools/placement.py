@@ -226,7 +226,10 @@ def _memory_budget(
         try:
             memory = tools.node_stats.node_memory(services(address))
         except Exception as exc:  # noqa: BLE001 — an unanswered node is unknown
-            reason = f"could not ask {label} for its memory: {str(exc)[:200]}"
+            reason = (
+                f"could not ask {label} for its memory: "
+                f"{str(exc)[:200] or type(exc).__name__}"
+            )
         total = memory.total_bytes if memory is not None else None
         holders = [
             (run_id, name, run_fraction, tools.footprints.lookup(run_hash, total))
@@ -280,7 +283,12 @@ def _node_listeners(
         targets = tools.preflight.targets_for({"nodes": node_list})
     except Exception as exc:  # noqa: BLE001 — an unreadable registry cannot be asked
         return [
-            (_node_key(a), str(a or "this machine"), None, str(exc))
+            (
+                _node_key(a),
+                str(a or "this machine"),
+                None,
+                str(exc) or type(exc).__name__,
+            )
             for a in (node_list or [""])
         ]
     answers: list[tuple[str, str, set[int] | None, str]] = []
@@ -299,7 +307,7 @@ def _node_listeners(
             answers.append((key, target.label, None, why))
             continue
         except Exception as exc:  # noqa: BLE001 — a check that raised went unanswered
-            answers.append((key, target.label, None, str(exc)))
+            answers.append((key, target.label, None, str(exc) or type(exc).__name__))
             continue
         if reply.listening_read:
             answers.append((key, target.label, set(reply.listening), ""))

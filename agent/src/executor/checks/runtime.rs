@@ -56,6 +56,59 @@ pub struct Observed {
     pub docker: Option<DockerInfo>,
 }
 
+/// How long the daemon gets to describe itself when somebody asked for the
+/// runtime check. A daemon that accepts the connection and never answers must
+/// not hold up a request that did not ask about it.
+pub const DAEMON_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The cheapest honest answer to "where does this node keep images", with no
+/// daemon call: the agent's own socket says which runtime it is configured for,
+/// and Docker's `daemon.json` names a moved data root. What it cannot know
+/// (registered runtimes, the version) is left empty; only the runtime check
+/// reads those, and it asks the daemon.
+pub fn cheap_observed(socket: Option<&str>, host: &Host) -> Observed {
+    let socket = socket.unwrap_or_default();
+    if socket.contains("podman") {
+        return Observed {
+            name: "podman".to_string(),
+            rootless: socket.starts_with("/run/user/"),
+            ..Observed::default()
+        };
+    }
+    let root_dir = host
+        .read("/etc/docker/daemon.json")
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|json| json.get("data-root")?.as_str().map(str::to_string))
+        .unwrap_or_default();
+    Observed {
+        name: "docker".to_string(),
+        docker: Some(DockerInfo {
+            root_dir,
+            ..DockerInfo::default()
+        }),
+        ..Observed::default()
+    }
+}
+
+/// What the checks should be judged against: the daemon's own answer, bounded,
+/// when the runtime check was asked for, and the cheap lookup otherwise.
+pub async fn observe<F>(wanted: bool, daemon: F, cheap: Observed, limit: Duration) -> Observed
+where
+    F: std::future::Future<Output = Observed>,
+{
+    if !wanted {
+        return cheap;
+    }
+    match tokio::time::timeout(limit, daemon).await {
+        Ok(observed) => observed,
+        // No answer in time reads as no daemon reached: the unknown set.
+        Err(_) => Observed {
+            cdi_devices: cheap.cdi_devices,
+            ..Observed::default()
+        },
+    }
+}
+
 /// The set's verdict.
 pub struct Judged {
     pub runtime: &'static str,
@@ -734,5 +787,52 @@ mod tests {
             found.findings[0].readings[0].value.as_ref(),
             Some(Value::List(l)) if l.values == ["/run/user/1000/podman/podman.sock"]
         ));
+    }
+
+    #[tokio::test]
+    async fn a_hung_daemon_does_not_hold_up_a_request_that_did_not_ask_for_it() {
+        let root = tempfile::tempdir().unwrap();
+        let host = Host::for_tests(root.path());
+        let cheap = cheap_observed(None, &host);
+        let started = std::time::Instant::now();
+        let observed = observe(
+            false,
+            std::future::pending::<Observed>(),
+            cheap,
+            Duration::from_secs(30),
+        )
+        .await;
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(observed.name, "docker");
+        assert_eq!(storage_root(&observed, &host), "/var/lib/docker");
+    }
+
+    #[tokio::test]
+    async fn a_hung_daemon_is_bounded_when_the_runtime_was_asked_for() {
+        let observed = observe(
+            true,
+            std::future::pending::<Observed>(),
+            Observed::default(),
+            Duration::from_millis(50),
+        )
+        .await;
+        assert_eq!(observed.name, "");
+    }
+
+    #[test]
+    fn the_cheap_lookup_reads_a_moved_docker_root_and_the_podman_socket() {
+        let root = tempfile::tempdir().unwrap();
+        let host = Host::for_tests(root.path());
+        std::fs::create_dir_all(root.path().join("etc/docker")).unwrap();
+        std::fs::write(
+            root.path().join("etc/docker/daemon.json"),
+            r#"{"data-root": "/data/docker"}"#,
+        )
+        .unwrap();
+        let docker = cheap_observed(Some("/var/run/docker.sock"), &host);
+        assert_eq!(storage_root(&docker, &host), "/data/docker");
+        let podman = cheap_observed(Some("/run/user/1000/podman/podman.sock"), &host);
+        assert_eq!(podman.name, "podman");
+        assert!(podman.rootless);
     }
 }

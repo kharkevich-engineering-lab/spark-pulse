@@ -291,18 +291,31 @@ class OldAgent(Probe):
 
 
 def test_an_agent_too_old_to_check_is_told_apart_from_an_unreachable_node():
-    """An old agent is not a missing docker, and not a node that is off."""
+    """An old agent is not a missing docker, and not a node that is off.
+
+    It is a node to update: a warning, never a block.
+    """
     report = run(probes={CONTROL.id: OldAgent(CONTROL.address)})
     check = check_of(report, preflight.CHECK_REACHABILITY)
-    assert check["status"] == STATUS_FAIL
+    assert check["status"] == STATUS_WARN
     assert check["node"] == "spark-01"
     assert "too old" in check["observed"]
     assert "update the agent" in check["remedy"].lower()
     assert check["detail"]["reachable"] is True
     assert check["detail"]["state"] == "unknown"
-    assert report["verdict"] == VERDICT_BLOCKED
-    # Nothing else is claimed about a node that could not be asked.
-    assert [c["id"] for c in report["checks"]] == [preflight.CHECK_REACHABILITY]
+    assert report["verdict"] != VERDICT_BLOCKED
+    assert report["can_proceed"] is True
+    # What only the agent could say is unknown, not passed and not failed.
+    for check_id in (
+        preflight.CHECK_DOCKER,
+        preflight.CHECK_GPU,
+        preflight.CHECK_PORTS,
+        preflight.CHECK_DISK,
+    ):
+        unknown = check_of(report, check_id)
+        assert unknown["status"] == STATUS_WARN, check_id
+        assert unknown["detail"]["state"] == "unknown"
+        assert "update the agent" in unknown["remedy"].lower()
 
 
 # ── Docker and the container toolkit ─────────────────────────────────────────
@@ -1809,3 +1822,31 @@ def test_a_node_that_cannot_read_buddyinfo_gets_no_shape_line():
 def test_a_card_with_its_own_memory_gets_no_shape_line():
     report = run(probes={CONTROL.id: Probe(CONTROL.address, gpus=gpu(81559, 79000))})
     assert preflight.CHECK_MEMORY_SHAPE not in {c["id"] for c in report["checks"]}
+
+
+def test_the_hub_path_goes_to_each_node_relative_to_its_own_home(monkeypatch):
+    """A peer's home is not this machine's: the agent expands ``~/``."""
+    from pathlib import Path
+
+    monkeypatch.setattr(
+        _real_preflight, "_hub_dir", lambda: str(Path.home() / ".cache/huggingface/hub")
+    )
+    probe = Probe(PEER.address)
+    run(
+        targets=[PEER],
+        plan=make_plan(nodes=[PEER.address], node_count=1),
+        probes={PEER.id: probe},
+        services={PEER.id: FakeService(None)},
+    )
+    disk = [r for r in probe.requests if nc.DISK in r.checks][0]
+    weights = [path for path, role, _need in disk.paths if role == "weights"]
+    assert weights == ["~/.cache/huggingface/hub"]
+    assert str(Path.home()) not in weights[0]
+
+
+def test_an_hf_home_outside_the_home_goes_as_it_is(monkeypatch):
+    monkeypatch.setattr(_real_preflight, "_hub_dir", lambda: "/data/hf/hub")
+    probe = Probe(CONTROL.address)
+    run(probes={CONTROL.id: probe}, services={CONTROL.id: FakeService(None)})
+    disk = [r for r in probe.requests if nc.DISK in r.checks][0]
+    assert [p for p, role, _n in disk.paths if role == "weights"] == ["/data/hf/hub"]

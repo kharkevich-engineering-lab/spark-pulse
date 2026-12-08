@@ -55,6 +55,7 @@ report. The coordinator wires it in once the parallel start-path work lands.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -259,14 +260,18 @@ class AgentNodeChecker:
             service = self._resolve(self._node)
             reply = service.check_node(request.to_pb())
         except NodeUnreachable as exc:
-            raise node_checks.NodeChecksUnavailable(str(exc)) from exc
+            raise node_checks.NodeChecksUnavailable(
+                str(exc) or type(exc).__name__
+            ) from exc
         except NodeOperationError as exc:
-            reason = exc.error_message or str(exc)
+            reason = exc.error_message or str(exc) or type(exc).__name__
             raise node_checks.NodeChecksUnavailable(
                 reason, outdated="carries no op" in reason
             ) from exc
         except Exception as exc:  # noqa: BLE001 — every transport failure alike
-            raise node_checks.NodeChecksUnavailable(str(exc)) from exc
+            raise node_checks.NodeChecksUnavailable(
+                str(exc) or type(exc).__name__
+            ) from exc
         return node_checks.NodeChecks.from_pb(reply)
 
     def fabric(self, node_count: int = 1) -> Any | None:
@@ -447,7 +452,7 @@ def _measure_disk(
         checks=[node_checks.DISK],
         paths=[
             ("", node_checks.IMAGE_STORE, image_needed),
-            (hub_dir, "weights", model_needed),
+            (_for_the_node(hub_dir), "weights", model_needed),
         ],
         disk_headroom=DISK_HEADROOM,
     )
@@ -455,6 +460,20 @@ def _measure_disk(
         facts.disk = checker.check(request).of_check("disk")
     except node_checks.NodeChecksUnavailable:
         facts.disk = None
+
+
+def _for_the_node(path: str) -> str:
+    """A path of this machine's home, as each node's own agent will expand it.
+
+    The control plane cannot know a peer's home, so a path under this
+    machine's own is sent as ``~/…`` and every agent resolves it against its
+    own (``HF_HOME`` outside the home is an explicit choice and goes as it is).
+    """
+    try:
+        relative = Path(path).relative_to(Path.home())
+    except ValueError:
+        return path
+    return f"~/{relative.as_posix()}"
 
 
 def _agent_node_id(target: NodeTarget) -> str:
@@ -535,7 +554,7 @@ def _check_reachability(target: NodeTarget, ctx: _Context) -> Check:
             CHECK_REACHABILITY,
             title,
             target,
-            STATUS_FAIL,
+            STATUS_WARN,
             f"the agent on {target.label} is too old to answer the "
             f"pre-flight's checks ({facts.unreachable_reason}); what it would "
             "say about the node is unknown",
@@ -2027,6 +2046,20 @@ _CHECKS: tuple[tuple[str, Callable[[NodeTarget, _Context], Any]], ...] = (
 )
 
 
+#: What only a node's agent can answer, as an agent too old for ``CheckNode``
+#: leaves it: unknown, in report order.
+_NODE_CHECK_TITLES = (
+    (CHECK_DOCKER, "Container runtime"),
+    (CHECK_GPU, "GPU"),
+    (CHECK_PORTS, "Ports"),
+    (CHECK_DISK, "Disk"),
+)
+
+#: The checks that ask the container service and the model catalogue, which an
+#: old agent still answers.
+_WITHOUT_THE_NODE = (CHECK_IMAGE, CHECK_MODEL)
+
+
 def checks_for_node(target: NodeTarget, ctx: _Context) -> list[Check]:
     """Every check for one node, in report order.
 
@@ -2037,6 +2070,29 @@ def checks_for_node(target: NodeTarget, ctx: _Context) -> list[Check]:
     if reach.failed:
         return [reach]
     results: list[Check] = [reach]
+    if ctx.facts[target.id].agent_outdated:
+        # An agent that predates ``CheckNode`` is a node to update, not a node
+        # that is broken: it does not block. What only the agent could say is
+        # reported unknown, and the checks that rest on it are left out.
+        for check_id, title in _NODE_CHECK_TITLES:
+            results.append(
+                _check(
+                    check_id,
+                    title,
+                    target,
+                    STATUS_WARN,
+                    f"not checked: the agent on {target.label} is too old to "
+                    "answer it",
+                    f"Update the agent on {target.label}, then run the "
+                    "pre-flight again.",
+                    state="unknown",
+                )
+            )
+        for check_id, fn in _CHECKS:
+            if check_id in _WITHOUT_THE_NODE:
+                produced = fn(target, ctx)
+                results.extend([produced] if isinstance(produced, Check) else produced)
+        return results
     for _check_id, fn in _CHECKS[1:]:
         produced = fn(target, ctx)
         if isinstance(produced, Check):
@@ -2203,7 +2259,7 @@ def _image_rows(
         try:
             info = resolve(node).image_info(ref)
         except Exception as exc:  # noqa: BLE001 — every transport failure alike
-            return {"present": False, "error": str(exc)[:300]}
+            return {"present": False, "error": str(exc)[:300] or type(exc).__name__}
         if info is None:
             return {"present": False, "error": None}
         digests = [
@@ -2304,7 +2360,8 @@ def _model_rows(
         report = ask(model, [t.address for t in peers])
     except Exception as exc:  # noqa: BLE001 — report it rather than raise
         logger.debug("model presence failed for %s: %s", model, exc)
-        return {t.id: {"error": str(exc)[:300]} for t in targets}, 0
+        error = str(exc)[:300] or type(exc).__name__
+        return {t.id: {"error": error} for t in targets}, 0
 
     local = report.get("local_report") or {}
     local_state = str(report.get("local_state") or local.get("state") or "absent")

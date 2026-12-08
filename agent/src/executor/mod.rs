@@ -563,28 +563,39 @@ impl Executor {
     /// What the node-local runtime checks need from the daemon client: which
     /// runtime answered, and for Docker what `info` says (the data root and
     /// the registered runtimes). Podman is never asked `/info` (#211).
-    async fn observe_runtime(&self) -> checks::runtime::Observed {
-        let runtime = self.container_runtime().await;
-        let docker = match (&self.docker, runtime.name.as_str()) {
-            (Some(docker), "docker") => docker.info().await.ok().map(|info| {
-                let mut runtimes: Vec<String> =
-                    info.runtimes.unwrap_or_default().into_keys().collect();
-                runtimes.sort();
-                checks::runtime::DockerInfo {
-                    server_version: info.server_version.unwrap_or_default(),
-                    root_dir: info.docker_root_dir.unwrap_or_default(),
-                    runtimes,
-                }
-            }),
-            _ => None,
+    async fn observe_runtime(&self, wanted: bool) -> checks::runtime::Observed {
+        let host = checks::host::Host::real();
+        let cdi_devices = facts::cdi_devices();
+        let socket = self
+            .socket
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned());
+        let mut cheap = checks::runtime::cheap_observed(socket.as_deref(), &host);
+        cheap.cdi_devices = cdi_devices.clone();
+        let daemon = async {
+            let runtime = self.container_runtime().await;
+            let docker = match (&self.docker, runtime.name.as_str()) {
+                (Some(docker), "docker") => docker.info().await.ok().map(|info| {
+                    let mut runtimes: Vec<String> =
+                        info.runtimes.unwrap_or_default().into_keys().collect();
+                    runtimes.sort();
+                    checks::runtime::DockerInfo {
+                        server_version: info.server_version.unwrap_or_default(),
+                        root_dir: info.docker_root_dir.unwrap_or_default(),
+                        runtimes,
+                    }
+                }),
+                _ => None,
+            };
+            checks::runtime::Observed {
+                name: runtime.name,
+                version: runtime.version,
+                rootless: runtime.rootless,
+                cdi_devices,
+                docker,
+            }
         };
-        checks::runtime::Observed {
-            name: runtime.name,
-            version: runtime.version,
-            rootless: runtime.rootless,
-            cdi_devices: facts::cdi_devices(),
-            docker,
-        }
+        checks::runtime::observe(wanted, daemon, cheap, checks::runtime::DAEMON_TIMEOUT).await
     }
 
     /// Describe this machine, including whatever its daemon says about itself.
@@ -753,7 +764,9 @@ impl Executor {
                     // them needs the daemon, and a node whose daemon is down is
                     // exactly when an operator asks what is wrong with it.
                     Op::CheckNode(req) => {
-                        let observed = self.observe_runtime().await;
+                        let observed = self
+                            .observe_runtime(req.checks.iter().any(|c| c == "runtime"))
+                            .await;
                         let checked =
                             blocking!(checks::run(&req, &observed, &checks::host::Host::real()));
                         return ok!(Outcome::NodeChecks(checked));
@@ -842,7 +855,9 @@ impl Executor {
                 ok!(Outcome::HostProbe(probe))
             }
             Op::CheckNode(req) => {
-                let observed = self.observe_runtime().await;
+                let observed = self
+                    .observe_runtime(req.checks.iter().any(|c| c == "runtime"))
+                    .await;
                 let checked = blocking!(checks::run(&req, &observed, &checks::host::Host::real()));
                 ok!(Outcome::NodeChecks(checked))
             }

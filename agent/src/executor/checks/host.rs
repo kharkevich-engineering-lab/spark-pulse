@@ -1057,6 +1057,26 @@ mod tests {
     }
 
     #[test]
+    fn a_tilde_path_is_measured_in_this_nodes_own_home() {
+        let root = fixture();
+        put(
+            root.path(),
+            "/proc/self/mountinfo",
+            "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 1 8:2 / /home/spark rw - ext4 /dev/sdb1 rw\n",
+        );
+        fs::create_dir_all(root.path().join("home/spark/.cache")).unwrap();
+        let host = Host::for_tests(root.path());
+        let paths = [WantedPath {
+            path: "~/.cache/huggingface/hub".into(),
+            role: "weights".into(),
+            need_bytes: 10,
+        }];
+        let findings = judge_disk(&host, &paths, "", 1.25);
+        // This node's home is its own mount, not the control plane's path.
+        assert_eq!(findings[0].subject, "/home/spark");
+    }
+
+    #[test]
     fn a_node_that_cannot_be_measured_says_so_only_when_bytes_must_land() {
         let host = Host::for_tests(Path::new("/definitely/not/here"));
         let need = [WantedPath {
