@@ -258,11 +258,11 @@ def probe_serve_process(
                 "the node's agent is too old to read a run's process table "
                 "(it does not know ProbeServeProcess): update the agent"
             )
-        return None, f"the node could not be asked: {exc}"
+        return None, "the node could not be asked"
     if not getattr(result, "answered", False):
         detail = str(getattr(result, "detail", "") or "no answer")
         logger.debug("the serve-process probe in %s could not answer: %s", name, detail)
-        return None, detail
+        return None, "its process table could not be read"
     return bool(result.alive), ""
 
 
@@ -373,20 +373,27 @@ def check_liveness(
         except NotLeader:
             raise
         except Exception as exc:  # noqa: BLE001 — a node that would not answer
-            unknown_reason = unknown_reason or f"{where} could not be asked: {exc}"
+            logger.debug("could not ask %s: %s", where, exc)
+            unknown_reason = unknown_reason or f"{where} could not be asked"
             continue
         status = str(container.get("status") or "")
         if status == "unknown":
             unknown_reason = unknown_reason or f"{where} could not be asked"
             continue
         if not container.get("running"):
-            return _liveness_dead(
-                deployment_id,
-                services,
-                entries,
-                entry,
-                f"{where} is {status or 'not running'}: its container is gone",
-            )
+            # Only an explicit terminal state is death. A container that is
+            # restarting, created or paused is on its way somewhere else, and
+            # nothing here knows where.
+            if status in ("exited", "dead") or _is_confirmed_gone(container):
+                return _liveness_dead(
+                    deployment_id,
+                    services,
+                    entries,
+                    entry,
+                    f"{where} is {status or 'gone'}: its container is gone",
+                )
+            unknown_reason = unknown_reason or f"{where} is {status or 'not running'}"
+            continue
         patterns = [str(p) for p in entry.get("serve_patterns") or [] if p]
         if not patterns:
             continue  # a pre-#354 record: only a gone container proves death
@@ -414,10 +421,11 @@ def check_liveness(
     count = _refusals.get(deployment_id, 0) + 1
     _refusals[deployment_id] = count
     if count < LIVENESS_REFUSALS:
-        return {"verdict": ALIVE, "reason": f"{url} refused {count} check(s)"}
+        return {"verdict": ALIVE, "reason": ""}
+    logger.debug("%s refused %d checks in a row", url, count)
     return _unknown(
-        f"{url} has refused {count} checks in a row although the serve process "
-        "is up (or answers for another model)"
+        f"{url} keeps refusing although the serve process is up "
+        "(or answers for another model)"
     )
 
 
@@ -455,6 +463,9 @@ def _liveness_dead(
         message = f"the engine exited after the run was ready: {headline}."
         if tail:
             message += f" Last log lines:\n{tail}"
+        current = state.get_deployment(deployment_id)
+        if current is None or not _judgeable(current):
+            return {"verdict": SKIP, "reason": ""}
         gang = [dict(e) for e in entries]
         orphans = _teardown_entries(services, gang)
         written = state._record_error(
@@ -471,6 +482,10 @@ def _liveness_dead(
     finally:
         lock.release()
     if written is None:
+        # A stop or delete won between the last check and the write. The
+        # containers are down either way; what was learned is kept as an event
+        # rather than lost with them.
+        state.publish_event(EventType.HEALTH_CHECK_FAILED, deployment_id, message)
         return {"verdict": SKIP, "reason": ""}
     return {"verdict": DEAD, "reason": message}
 

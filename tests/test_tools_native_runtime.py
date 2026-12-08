@@ -874,7 +874,8 @@ class TestServeProcessLiveness:
             )
 
         assert result["verdict"] == "unknown"
-        assert "node is silent" in result["reason"]
+        assert result["reason"].endswith("could not be asked")
+        assert "node is silent" not in result["reason"]
         assert native.get_deployment(plan.deployment_id)["status"] == "running"
 
     def test_a_table_that_cannot_be_read_is_not_a_death(self, native, docker):
@@ -911,7 +912,7 @@ class TestServeProcessLiveness:
             )
 
         assert result["verdict"] == "unknown"
-        assert "refused" in result["reason"]
+        assert "keeps refusing" in result["reason"]
         assert native.get_deployment(plan.deployment_id)["status"] == "running"
 
     def test_a_run_from_before_serve_patterns_is_never_ended_by_refusals(
@@ -940,6 +941,58 @@ class TestServeProcessLiveness:
         result = native.check_liveness(plan.deployment_id, services=services)
         assert result["verdict"] == "dead"
         assert native.get_deployment(plan.deployment_id)["status"] == "error"
+
+    def test_a_restarting_rank_is_not_a_dead_one(self, native, docker):
+        plan, container = self._running_run(native, docker)
+
+        with patch.object(
+            docker,
+            "get_container_status",
+            return_value={"status": "restarting", "running": False, "id": "x"},
+        ):
+            result = native.check_liveness(
+                plan.deployment_id, services=lambda _n: docker
+            )
+
+        assert result["verdict"] == "unknown"
+        assert "restarting" in result["reason"]
+        assert native.get_deployment(plan.deployment_id)["status"] == "running"
+
+    def test_the_reason_is_the_same_text_on_every_pass(self, native, docker):
+        plan, _ = self._running_run(native, docker)
+        reasons = set()
+
+        with patch.object(docker_lifecycle, "probe_ready", return_value=False):
+            for _ in range(docker_lifecycle.LIVENESS_REFUSALS + 3):
+                result = native.check_liveness(
+                    plan.deployment_id, services=lambda _n: docker
+                )
+                if result["verdict"] == "unknown":
+                    reasons.add(result["reason"])
+
+        assert len(reasons) == 1
+
+    def test_what_a_refused_write_learned_is_kept_as_an_event(self, native, docker):
+        plan, container = self._running_run(native, docker)
+        container.serve_process_running = False
+
+        with patch.object(docker_lifecycle.state, "_record_error", return_value=None):
+            with patch.object(docker_lifecycle.state, "publish_event") as published:
+                result = native.check_liveness(
+                    plan.deployment_id, services=lambda _n: docker
+                )
+
+        assert result["verdict"] == "skip"
+        assert published.called
+        assert "serve process is gone" in published.call_args.args[2]
+
+    def test_a_plan_names_a_node_whose_agent_is_too_old(self, native):
+        with patch.object(
+            tools.agent_update, "lacks_liveness_probe", return_value=True
+        ):
+            plan = native.plan("qwen3-8b-tp2", nodes=PAIR, solo=False)
+
+        assert any(f"update the agent on {PAIR[0]}" in w for w in plan.warnings)
 
     def test_a_dead_engine_reaps_every_rank(self, native, docker):
         plan, container = self._running_run(native, docker)

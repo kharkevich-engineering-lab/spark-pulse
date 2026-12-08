@@ -386,11 +386,11 @@ class TestLiveness:
         fields = tools.run_state.phase_fields(record)
         assert fields["phase"] == "running"
         assert fields["phase_verified"] is False
-        assert fields["phase_reason"] == "rank 1 could not be asked"
+        assert fields["phase_reason"] == "liveness: rank 1 could not be asked"
 
     def test_the_next_answer_settles_it_again(self, records):
         _record()
-        rc.mark("d1", rc.SYNC_UNKNOWN, "rank 1 could not be asked")
+        rc.mark("d1", rc.SYNC_UNKNOWN, "liveness: rank 1 could not be asked")
 
         with patch.object(
             tools.deploy_dispatch,
@@ -452,3 +452,44 @@ class TestLiveness:
         record = tools.deployment_records.get("d1")
         assert record["sync"] == rc.SYNC_IN_PROGRESS
         assert record["sync_intent"] == rc.INTENT_STOP
+
+    def test_a_silent_node_costs_one_write_not_one_per_pass(self, records):
+        _record()
+        reconciler = rc.Reconciler()
+
+        with patch.object(
+            tools.deploy_dispatch,
+            "check_liveness",
+            return_value={"verdict": "unknown", "reason": "rank 1 could not be asked"},
+        ):
+            with patch.object(rc, "mark", wraps=rc.mark) as marked:
+                for _ in range(10):
+                    reconciler.check_liveness()
+
+        assert marked.call_count == 1
+
+    def test_a_healthy_pass_does_not_clear_the_sweepers_unknown(self, records):
+        _record()
+        rc.mark("d1", rc.SYNC_UNKNOWN, "a node could not be asked: boom")
+
+        with patch.object(
+            tools.deploy_dispatch,
+            "check_liveness",
+            return_value={"verdict": "alive", "reason": ""},
+        ):
+            rc.Reconciler().check_liveness()
+
+        assert tools.deployment_records.get("d1")["sync"] == rc.SYNC_UNKNOWN
+
+    def test_a_restart_never_revives_a_loop_that_was_stopped(self, records):
+        reconciler = rc.Reconciler()
+        reconciler.start()
+        first = reconciler._stop
+        reconciler.stop()
+        reconciler.start()
+        try:
+            assert first.is_set()
+            assert reconciler._stop is not first
+            assert not reconciler._stop.is_set()
+        finally:
+            reconciler.stop()

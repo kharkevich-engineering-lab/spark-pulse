@@ -474,21 +474,23 @@ fn unanswered(detail: &str) -> ServeProcessProbe {
 }
 
 /// Pure half of [`probe_serve_process`]: look for `patterns` in the command
-/// column of a `top` answer (the whole row when no column is named so).
+/// column of a `top` answer. Without a command column there is nothing safe to
+/// match (a pid or a user name could be mistaken for the engine), so the
+/// answer is "could not tell" rather than a guess over the whole row.
 fn serve_probe_from(
     titles: &[String],
     processes: &[Vec<String>],
     patterns: &[&str],
 ) -> ServeProcessProbe {
-    let column = titles
+    let Some(column) = titles
         .iter()
-        .position(|t| matches!(t.to_ascii_uppercase().as_str(), "CMD" | "COMMAND" | "ARGS"));
+        .position(|t| matches!(t.to_ascii_uppercase().as_str(), "CMD" | "COMMAND" | "ARGS"))
+    else {
+        return unanswered("the process table has no command column");
+    };
     let alive = processes.iter().any(|row| {
-        let text = match column.and_then(|i| row.get(i)) {
-            Some(cell) => cell.clone(),
-            None => row.join(" "),
-        };
-        patterns.iter().any(|p| text.contains(p))
+        row.get(column)
+            .is_some_and(|cell| patterns.iter().any(|p| cell.contains(p)))
     });
     ServeProcessProbe {
         answered: true,
@@ -682,6 +684,14 @@ mod tests {
         let table = vec![row("4242", "sleep infinity")];
         let got = serve_probe_from(&titles(), &table, &["4242"]);
         assert!(got.answered && !got.alive);
+    }
+
+    #[test]
+    fn a_table_with_no_command_column_cannot_answer() {
+        let titles = ["UID", "PID"].map(String::from).to_vec();
+        let table = vec![vec!["1000".to_string(), "9".to_string()]];
+        let got = serve_probe_from(&titles, &table, &["vllm"]);
+        assert!(!got.answered && got.detail.contains("command column"));
     }
 
     #[test]

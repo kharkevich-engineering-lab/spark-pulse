@@ -83,6 +83,10 @@ SWEEP_INTERVAL_SECONDS = 5.0
 #: *running* for ever. Each pass is one process-table read per rank.
 LIVENESS_INTERVAL_SECONDS = 15.0
 
+#: Starts the ``sync_reason`` of an unknown the liveness pass set, so a later
+#: healthy pass clears only its own (#354).
+LIVENESS_REASON_PREFIX = "liveness: "
+
 
 def sync_state(record: dict[str, Any]) -> str:
     """The convergence state of one record, defaulting to settled.
@@ -150,17 +154,27 @@ class Reconciler:
 
     def start(self) -> None:
         with self._lock:
-            if self._thread is not None and self._thread.is_alive():
+            if (
+                self._thread is not None
+                and self._thread.is_alive()
+                and not self._stop.is_set()
+            ):
                 return
-            self._stop.clear()
+            # A fresh Event for these loops, so one that is still winding down
+            # after a stop that timed out can never be revived by this start.
+            stop = threading.Event()
+            self._stop = stop
             self._thread = threading.Thread(
-                target=self._loop, name="reconciler", daemon=True
+                target=self._loop, args=(stop,), name="reconciler", daemon=True
             )
             self._thread.start()
             # Probing nodes can be slow; it must never hold up a stop or a
             # delete, so it has a thread of its own (#354).
             self._liveness_thread = threading.Thread(
-                target=self._liveness_loop, name="liveness", daemon=True
+                target=self._liveness_loop,
+                args=(stop,),
+                name="liveness",
+                daemon=True,
             )
             self._liveness_thread.start()
         logger.info("Reconciler started (sweeping every %.0fs)", self._interval)
@@ -170,13 +184,17 @@ class Reconciler:
         self._wake.set()
         with self._lock:
             thread = self._thread
-            self._thread = None
             liveness = self._liveness_thread
-            self._liveness_thread = None
-        if thread is not None:
-            thread.join(timeout=5)
-        if liveness is not None:
-            liveness.join(timeout=5)
+        for running in (thread, liveness):
+            if running is not None:
+                running.join(timeout=5)
+        with self._lock:
+            # Keep the handle of one that is still winding down: `running`
+            # must not claim a stopped reconciler while a thread is alive.
+            if thread is not None and not thread.is_alive():
+                self._thread = None
+            if liveness is not None and not liveness.is_alive():
+                self._liveness_thread = None
 
     def nudge(self) -> None:
         """Sweep now rather than at the next tick.
@@ -188,8 +206,8 @@ class Reconciler:
         """
         self._wake.set()
 
-    def _loop(self) -> None:
-        while not self._stop.is_set():
+    def _loop(self, stop: threading.Event) -> None:
+        while not stop.is_set():
             try:
                 self.sweep()
             except leadership.LeadershipError as exc:
@@ -224,10 +242,10 @@ class Reconciler:
         self.sweeps += 1
         return touched
 
-    def _liveness_loop(self) -> None:
+    def _liveness_loop(self, stop: threading.Event) -> None:
         # Wait first: a control plane that has only just started has not yet
         # reconciled its records, and a pass over them says nothing useful.
-        while not self._stop.wait(LIVENESS_INTERVAL_SECONDS):
+        while not stop.wait(LIVENESS_INTERVAL_SECONDS):
             try:
                 self.check_liveness()
             except leadership.LeadershipError as exc:
@@ -283,20 +301,35 @@ class Reconciler:
                 logger.debug("liveness of %s failed: %s", deployment_id, exc)
                 continue
             verdict = result.get("verdict")
-            reason = str(result.get("reason") or "")
+            # Judged against the record as it is *now*: the probe may have
+            # been slow and a stop may have been recorded since the list was
+            # read.
+            current = tools.deployment_records.get(deployment_id) or {}
             if verdict == "dead":
                 touched.append({"id": deployment_id, "error": True})
             elif verdict == "unknown":
+                # The reason is stable text (counts and exception detail go to
+                # the log), and a write happens only when it changes, so a
+                # silent node costs one write rather than one per pass.
+                stored = LIVENESS_REASON_PREFIX + str(result.get("reason") or "")
                 if (
-                    record.get("sync") != SYNC_UNKNOWN
-                    or record.get("sync_reason") != reason
+                    current.get("sync") != SYNC_UNKNOWN
+                    or current.get("sync_reason") != stored
                 ):
                     updated = self._mark_if_unchanged(
-                        deployment_id, SYNC_UNKNOWN, reason
+                        deployment_id, SYNC_UNKNOWN, stored
                     )
                     if updated is not None:
                         touched.append(updated)
-            elif verdict == "alive" and record.get("sync") == SYNC_UNKNOWN:
+            elif (
+                verdict == "alive"
+                and current.get("sync") == SYNC_UNKNOWN
+                and str(current.get("sync_reason") or "").startswith(
+                    LIVENESS_REASON_PREFIX
+                )
+            ):
+                # Only an unknown this pass set: the sweeper's "a node could
+                # not be asked" is its own to clear.
                 updated = self._mark_if_unchanged(deployment_id, SYNC_OK)
                 if updated is not None:
                     touched.append(updated)

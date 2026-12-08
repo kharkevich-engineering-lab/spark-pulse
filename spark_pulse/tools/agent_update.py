@@ -906,6 +906,39 @@ def stale_peers() -> list[Any]:
     return stale
 
 
+def lacks_liveness_probe(node: str) -> bool:
+    """Whether a connected agent is too old to answer ``ProbeServeProcess``.
+
+    True only for an agent that has told us about itself and is not the build
+    this control plane ships: one with a digest that is not current, or one
+    that reports a version and no digest (older than the digest). No agent
+    connected, or none that reports anything, is not a claim. There is no
+    fallback for such a node — the control plane never sends it a shell — so
+    this is what lets a plan and a pre-flight say *update the agent* up front
+    (#354). ``node`` is a registry id or an address.
+    """
+    from spark_pulse import tools
+    from spark_pulse.agent import runtime as agent_runtime
+    from spark_pulse.agent.bundle import is_current
+
+    current = agent_runtime.current()
+    if current is None or not node:
+        return False
+    connection = current.hub.get(node)
+    if connection is None:
+        try:
+            connection = current.hub.get(tools.node_service.node_for(node).id)
+        except Exception:  # noqa: BLE001 — an address nothing here knows
+            connection = None
+    if connection is None:
+        return False
+    facts = connection.facts
+    digest = str(getattr(facts, "binary_sha256", "") or "")
+    if digest:
+        return not is_current(digest, str(getattr(facts, "platform", "") or ""))
+    return bool(connection.agent_version or getattr(facts, "agent_version", ""))
+
+
 def _connected_peers() -> list[Any]:
     from spark_pulse.agent import runtime as agent_runtime
     from spark_pulse.tools import node_registry

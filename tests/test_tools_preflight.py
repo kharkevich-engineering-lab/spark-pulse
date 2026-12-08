@@ -1911,3 +1911,21 @@ def test_parse_memory_shape_needs_the_page_size_first():
     assert preflight.parse_memory_shape("Node 0, zone Normal 1 2\n") is None
     shape = preflight.parse_memory_shape("4096\nNode 0, zone Normal 1 2\n")
     assert shape["free_bytes"] == 4096 + 2 * 8192
+
+
+def test_an_agent_too_old_to_watch_the_engine_is_a_warning_not_a_block():
+    from unittest.mock import patch
+
+    from spark_pulse import tools
+    import importlib
+
+    pf = importlib.import_module("spark_pulse.tools.preflight")
+    target = pf.NodeTarget(id="n1", label="spark-a", address="10.0.0.1")
+
+    with patch.object(tools.agent_update, "lacks_liveness_probe", return_value=True):
+        checks = pf._check_agent(target, None)
+    assert [c.status for c in checks] == [pf.STATUS_WARN]
+    assert "spark-a" in checks[0].observed
+
+    with patch.object(tools.agent_update, "lacks_liveness_probe", return_value=False):
+        assert pf._check_agent(target, None) == []
