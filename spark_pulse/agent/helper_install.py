@@ -310,22 +310,24 @@ class HelperPlan:
     def activate_steps(self) -> list[Step]:
         """Enable the sockets, then put the helper onto what changed.
 
-        The *services* are stopped and the *sockets* restarted. A service
-        restarted beside its socket starts with no inherited descriptor, tries
-        to bind the path itself and the sandbox refuses it; stopped, it is
-        started by the next connection with the socket systemd holds."""
+        Sockets *and* services are stopped, then only the sockets started. A
+        service restarted beside its socket starts with no inherited
+        descriptor, tries to bind the path itself and the sandbox refuses it;
+        stopped, it is started by the next connection with the socket systemd
+        holds. The sockets go down in the same command, so no connection can
+        re-activate a service on the old descriptor in between."""
         return [
             Step(
                 "enable and start the helper sockets",
                 ("systemctl", "enable", "--now", *self.sockets),
             ),
             Step(
-                "stop the helper services so activation restarts them",
-                ("systemctl", "stop", *self.services),
+                "stop the helper sockets and services so activation restarts them",
+                ("systemctl", "stop", *self.sockets, *self.services),
             ),
             Step(
-                "restart the helper sockets onto what changed",
-                ("systemctl", "restart", *self.sockets),
+                "start the helper sockets onto what changed",
+                ("systemctl", "start", *self.sockets),
             ),
         ]
 
@@ -543,8 +545,9 @@ def plan_install(
 
 
 _VERSION = re.compile(
-    r"(\d+(?:\.\d+)*)"
-    r"(?:[.\-]?(dev|alpha|a|beta|b|rc|c|preview|pre)[.\-]?(\d*)(?![A-Za-z]))?",
+    r"v?(\d+(?:\.\d+)*)"
+    r"(?:(?:\.|-)?(dev|alpha|a|beta|b|rc|c|preview|pre)(?:[.\-]?(\d+))?)?"
+    r"(?:\+[0-9A-Za-z.\-]+)?",
     re.IGNORECASE,
 )
 # PEP 440's order: dev < a < b < rc < the release itself.
@@ -563,11 +566,14 @@ _VERSIONED = re.compile(r"spark-pulse-helper-[0-9a-f]{12}")
 
 
 def parse_version(text: str) -> tuple[tuple[int, ...], tuple[int, int]] | None:
-    """``(numbers, phase)`` of the first version in ``text``
-    (``spark-pulse-helper 2.9.1``), semver or PEP 440. ``2.6.0.dev3``,
-    ``2.6.0rc1`` and ``2.6.0-rc.1`` are pre-releases, phase ``(0, 3)``, ``(3, 1)``
-    and ``(3, 1)``; a release is ``(4, 0)``, above every one of them."""
-    found = _VERSION.search(text or "")
+    """``(numbers, phase)`` of the version ``text`` ends with
+    (``spark-pulse-helper 2.9.1``), semver or PEP 440, or ``None`` for anything
+    else: text after the numbers that is not a known pre-release is not read as
+    a release. ``2.6.0.dev3``, ``2.6.0rc1`` and ``2.6.0-rc.1`` are
+    pre-releases, phase ``(0, 3)``, ``(3, 1)`` and ``(3, 1)``; a release is
+    ``(4, 0)``, above every one of them."""
+    fields = (text or "").split()
+    found = _VERSION.fullmatch(fields[-1]) if fields else None
     if not found:
         return None
     numbers = tuple(int(p) for p in found.group(1).split("."))
@@ -720,10 +726,19 @@ def assess(plan: HelperPlan, facts: Facts, *, force: bool = False) -> Decision:
         )
     notes: list[str] = []
     if not force and facts.link:
-        if not parse_version(facts.recorded_version):
+        recorded = facts.recorded_version.strip()
+        if not recorded:
             notes.append("downgrade check skipped: no recorded version on the node")
-        elif not parse_version(plan.version):
+        elif not parse_version(recorded):
+            notes.append(
+                f"downgrade check skipped: the recorded version {recorded!r} is not a version"
+            )
+        elif not plan.version:
             notes.append("downgrade check skipped: shipped version unknown")
+        elif not parse_version(plan.version):
+            notes.append(
+                f"downgrade check skipped: the shipped version {plan.version!r} is not a version"
+            )
     if force:
         return Decision(
             "install", ["--force: reinstalling with no checks of the old one"], notes

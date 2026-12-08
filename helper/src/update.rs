@@ -347,35 +347,66 @@ enum Ident {
     Alpha(String),
 }
 
-/// What follows the release numbers. Derived ordering puts a named phase
-/// below any other semver pre-release, and phases in PEP 440's order
-/// (`dev` < `a` < `b` < `rc`); a final release is no `Pre` at all and sorts
-/// above every one.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Pre {
-    /// `(rank, n)`: 0 dev, 1 alpha, 2 beta, 3 rc.
-    Phase(u8, u64),
-    Other(Vec<Ident>),
-}
-
-/// The phase a name stands for, in PEP 440 or semver spelling.
-fn phase_rank(name: &str) -> Option<u8> {
+/// The identifier a PEP 440 or semver phase name stands for, chosen so that
+/// semver's own rule (compared as ASCII text) gives PEP 440's order: dev, a,
+/// b, rc. `dev` becomes `0dev`, which sorts before every letter.
+fn phase_ident(name: &str) -> Option<&'static str> {
     match name.to_ascii_lowercase().as_str() {
-        "dev" => Some(0),
-        "a" | "alpha" => Some(1),
-        "b" | "beta" => Some(2),
-        "c" | "rc" | "pre" | "preview" => Some(3),
+        "dev" => Some("0dev"),
+        "a" | "alpha" => Some("alpha"),
+        "b" | "beta" => Some("beta"),
+        "c" | "rc" | "pre" | "preview" => Some("rc"),
         _ => None,
     }
 }
 
-/// `devN`, `aN`, `bN`, `rcN` (also `rc.N`, `rc-N`): a phase and its number,
-/// the number defaulting to 0 as PEP 440 has it. `None` for anything else.
-fn parse_phase(text: &str) -> Option<Pre> {
+/// One dot-separated field as identifiers: a phase name with its number glued
+/// on (`rc1`, `dev3`) is the phase and the number, a phase name alone is the
+/// phase, a number is numeric and anything else is itself.
+fn field_idents(field: &str) -> Vec<Ident> {
+    let letters = field
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .unwrap_or(field.len());
+    let (word, digits) = field.split_at(letters);
+    if let Some(phase) = phase_ident(word) {
+        if digits.is_empty() {
+            return vec![Ident::Alpha(phase.to_string())];
+        }
+        if digits.bytes().all(|b| b.is_ascii_digit()) {
+            if let Ok(n) = digits.parse() {
+                return vec![Ident::Alpha(phase.to_string()), Ident::Num(n)];
+            }
+        }
+    }
+    vec![match field.parse::<u64>() {
+        Ok(n) => Ident::Num(n),
+        Err(_) => Ident::Alpha(field.to_string()),
+    }]
+}
+
+/// The pre-release identifiers of the text after the release numbers: semver
+/// (`-rc.1`, `-alpha.beta`, `-0.3.7`) or PEP 440 (`rc1`, `.dev3`, `a1`), which
+/// is a phase and an optional number (zero when absent). `None` is text that
+/// is neither.
+fn pre_idents(rest: &str) -> Option<Vec<Ident>> {
+    if let Some(text) = rest.strip_prefix('-') {
+        if text.is_empty() || text.split('.').any(str::is_empty) {
+            return None;
+        }
+        let mut fields = text.split('.');
+        let mut idents = field_idents(fields.next()?);
+        // `rc.1`: a phase named alone, then its number as the next field.
+        idents.extend(fields.flat_map(|f| match f.parse::<u64>() {
+            Ok(n) => vec![Ident::Num(n)],
+            Err(_) => vec![Ident::Alpha(f.to_string())],
+        }));
+        return Some(idents);
+    }
+    let text = rest.strip_prefix('.').unwrap_or(rest);
     let letters = text
         .find(|c: char| !c.is_ascii_alphabetic())
         .unwrap_or(text.len());
-    let rank = phase_rank(&text[..letters])?;
+    let phase = phase_ident(&text[..letters])?;
     let tail = text[letters..].trim_start_matches(['.', '-']);
     let n = if tail.is_empty() {
         0
@@ -384,13 +415,13 @@ fn parse_phase(text: &str) -> Option<Pre> {
     } else {
         return None;
     };
-    Some(Pre::Phase(rank, n))
+    Some(vec![Ident::Alpha(phase.to_string()), Ident::Num(n)])
 }
 
-/// `(numbers, pre-release)` of a version: semver (`1.2.3-rc.1`) or PEP 440
-/// (`1.2.3rc1`, `1.2.3.dev4`, `1.2.3a1`, `1.2.3b2`), which name the same
-/// release in the same way. Build metadata after `+` is ignored.
-fn version_key(v: &str) -> Option<(Vec<u64>, Option<Pre>)> {
+/// `(numbers, pre-release identifiers)` of a version: semver (`1.2.3-rc.1`)
+/// or PEP 440 (`1.2.3rc1`, `1.2.3.dev4`, `1.2.3a1`, `1.2.3b2`), which name the
+/// same release the same way. Build metadata after `+` is ignored.
+fn version_key(v: &str) -> Option<(Vec<u64>, Option<Vec<Ident>>)> {
     let v = v.trim().trim_start_matches('v');
     let v = v.split('+').next().unwrap_or(v);
     let split = v
@@ -410,36 +441,19 @@ fn version_key(v: &str) -> Option<(Vec<u64>, Option<Pre>)> {
     if nums.is_empty() {
         return None;
     }
-    let pre = match rest {
-        "" => None,
-        _ => {
-            let text = rest.strip_prefix('-').unwrap_or(rest);
-            if text.is_empty() {
-                return None;
-            }
-            match parse_phase(text) {
-                Some(phase) => Some(phase),
-                None if rest.starts_with('-') && !text.split('.').any(str::is_empty) => {
-                    Some(Pre::Other(
-                        text.split('.')
-                            .map(|p| match p.parse::<u64>() {
-                                Ok(n) => Ident::Num(n),
-                                Err(_) => Ident::Alpha(p.to_string()),
-                            })
-                            .collect(),
-                    ))
-                }
-                None => return None,
-            }
-        }
+    let pre = if rest.is_empty() {
+        None
+    } else {
+        Some(pre_idents(rest)?)
     };
     Some((nums, pre))
 }
 
 /// Whether `candidate` is at least `installed`: a release is above its own
-/// pre-releases, and those order dev, a, b, rc (PEP 440), the same release
-/// written as semver or as PEP 440 comparing equal. Other semver
-/// pre-releases order by their identifiers. Unparsable versions are not.
+/// pre-releases, which order by semver's identifier rules (numeric below
+/// alphanumeric, field by field, a shorter prefix lower). PEP 440's phases are
+/// identifiers too, `dev`, `a`, `b`, `rc` in that order, so the same release
+/// written either way compares equal. Unparsable versions are not.
 pub fn version_at_least(candidate: &str, installed: &str) -> bool {
     use std::cmp::Ordering;
     let (Some((mut a, ap)), Some((mut b, bp))) = (version_key(candidate), version_key(installed))

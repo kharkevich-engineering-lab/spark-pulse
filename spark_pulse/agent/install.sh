@@ -398,12 +398,14 @@ if [ "$HELPER" -eq 1 ]; then
     sudo systemctl daemon-reload
     # shellcheck disable=SC2086 # the lists are unit names, split on purpose
     sudo systemctl enable --now $HELPER_SOCKETS
+    # Sockets and services stop together, then only the sockets start: a
+    # service restarted beside its socket starts without the inherited fd and
+    # cannot bind, and a socket left up lets a connection re-activate a service
+    # on the old fd in between.
     # shellcheck disable=SC2086
-    sudo systemctl stop $HELPER_SERVICES
-    # A service restarted beside its socket starts without the inherited fd and
-    # cannot bind; stopped, the next connection activates it with the fd.
+    sudo systemctl stop $HELPER_SOCKETS $HELPER_SERVICES
     # shellcheck disable=SC2086
-    sudo systemctl restart $HELPER_SOCKETS
+    sudo systemctl start $HELPER_SOCKETS
     say "installed the privileged helper"
 fi
 

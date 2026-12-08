@@ -120,17 +120,14 @@ fn serve(unit: Unit) -> i32 {
             }
         };
     }
-    // A unit systemd started (it sets INVOCATION_ID) with no socket handed to
-    // it was started past its `.socket` unit, and binding its own path is
-    // refused by the sandbox: say what to do instead of "cannot bind".
-    if std::env::var_os("INVOCATION_ID").is_some() {
-        eprintln!("{}", missing_socket_message(unit));
-        return 1;
-    }
     let dir = match std::env::var_os(server::RUNTIME_DIR_ENV) {
         Some(d) if !d.is_empty() && config::overrides_allowed() => std::path::PathBuf::from(d),
         _ => server::default_runtime_dir(unit),
     };
+    if started_without_socket(unit, &dir) {
+        eprintln!("{}", missing_socket_message(unit));
+        return 1;
+    }
     match server::Server::bind(
         unit,
         &dir,
@@ -156,6 +153,19 @@ fn serve(unit: Unit) -> i32 {
             1
         }
     }
+}
+
+/// Whether this is a systemd service about to bind the system socket path
+/// itself: it carries an invocation id (which every child of a unit inherits,
+/// so its parent being pid 1 is the part that says it is the unit's own
+/// process) and the runtime directory is the system one. Only reached with no
+/// `LISTEN_FDS`, so the `.socket` unit did not hand it a socket, and the
+/// sandbox refuses the bind. A run with an overridden runtime directory binds
+/// its own path and is not this.
+fn started_without_socket(unit: Unit, dir: &std::path::Path) -> bool {
+    std::env::var_os("INVOCATION_ID").is_some()
+        && unsafe { libc::getppid() } == 1
+        && dir == server::default_runtime_dir(unit)
 }
 
 /// What a unit says when systemd started it without its socket.

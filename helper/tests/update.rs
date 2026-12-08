@@ -743,3 +743,33 @@ fn pep_440_and_semver_forms_order_and_compare_equal() {
     assert!(!at_least("2.6.0.devx", "2.6.0"));
     assert!(!at_least("2.6.0.", "2.6.0"));
 }
+
+#[test]
+fn pre_releases_follow_semvers_identifier_rules() {
+    use spark_pulse_helper::update::version_at_least as at_least;
+    // semver.org's own chain, lowest first.
+    let chain = [
+        "1.0.0-0.3.7",
+        "1.0.0-alpha",
+        "1.0.0-alpha.1",
+        "1.0.0-alpha.beta",
+        "1.0.0-beta",
+        "1.0.0-beta.2",
+        "1.0.0-beta.11",
+        "1.0.0-rc.1",
+        "1.0.0",
+    ];
+    for (i, low) in chain.iter().enumerate() {
+        for high in &chain[i + 1..] {
+            assert!(at_least(high, low), "{high} should be above {low}");
+            assert!(!at_least(low, high), "{low} should be below {high}");
+        }
+    }
+    // A numeric identifier is below an alphanumeric one, and PEP 440 phases
+    // sit among the same identifiers.
+    assert!(at_least("1.0.0-alpha", "1.0.0-0.3.7"));
+    assert!(at_least("1.0.0a1", "1.0.0-0.3.7"));
+    assert!(at_least("1.0.0.dev1", "1.0.0-0.3.7"));
+    assert!(at_least("1.0.0rc1", "1.0.0-beta.11"));
+    assert!(!at_least("1.0.0-rc.1", "1.0.0"));
+}
