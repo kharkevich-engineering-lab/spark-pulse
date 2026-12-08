@@ -8,7 +8,7 @@
 # helper targets.
 #
 # Needs a nightly toolchain with rust-src (for -Z build-std=core) and
-# `bpf-linker` (cargo install bpf-linker). Without the object the helper still
+# `bpf-linker` (a prebuilt release binary; `cargo install` needs a matching LLVM). Without the object the helper still
 # builds, and its eBPF probes report "built without its BPF object".
 set -euo pipefail
 
@@ -16,7 +16,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT/helper/ebpf"
 
 command -v bpf-linker >/dev/null 2>&1 || {
-  echo "build-helper-ebpf: bpf-linker is not installed (cargo install bpf-linker --locked)." >&2
+  echo "build-helper-ebpf: bpf-linker is not installed (github.com/aya-rs/bpf-linker/releases)." >&2
   exit 1
 }
 

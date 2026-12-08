@@ -452,15 +452,15 @@ jobs:
         uses: dtolnay/rust-toolchain@nightly
         with:
           components: rust-src
-      - name: Cache bpf-linker
-        id: bpf-linker
-        uses: actions/cache@v4
-        with:
-          path: ~/.cargo/bin/bpf-linker
-          key: bpf-linker-${{ runner.os }}-v1
+      # A prebuilt, static binary: `cargo install bpf-linker` needs a matching
+      # LLVM on the runner, which the runners do not have.
       - name: Install bpf-linker
-        if: steps.bpf-linker.outputs.cache-hit != 'true'
-        run: cargo install bpf-linker --locked
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cargo/bin"
+          curl -fsSL "https://github.com/aya-rs/bpf-linker/releases/download/v0.13.0/bpf-linker-$(uname -m)-unknown-linux-musl.tar.zst" \
+            | tar --zstd -xf - -C "$HOME/.cargo/bin"
+          bpf-linker --version
       - name: Build the BPF object
         run: ./scripts/build-helper-ebpf.sh
       - name: Upload
