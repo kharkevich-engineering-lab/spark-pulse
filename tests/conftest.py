@@ -589,5 +589,12 @@ def _fresh_cluster_key_cache():
     from spark_pulse import cluster
 
     cluster._cache.clear()
+    cluster._warned.clear()
+    import sys
+
+    _real_registry = sys.modules.get("spark_pulse.tools.registry")
+    if _real_registry is not None and hasattr(_real_registry, "_forget_host_nodes"):
+        _real_registry._forget_host_nodes()
     yield
     cluster._cache.clear()
+    cluster._warned.clear()

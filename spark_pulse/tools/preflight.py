@@ -1552,6 +1552,16 @@ def _transfer(target: NodeTarget, ctx: _Context) -> str:
     return "a pull of unknown size is needed"
 
 
+#: Hosts that are Docker Hub: an image with no host (`vllm/vllm-openai`) is
+#: pulled from there, and the daemon talks to `registry-1.docker.io`.
+_DOCKER_HUB_ALIASES = ("", "docker.io", "index.docker.io", "registry-1.docker.io")
+
+
+def _canonical_registry(host: str) -> str:
+    host = (host or "").strip().lower()
+    return "docker.io" if host in _DOCKER_HUB_ALIASES else host
+
+
 def _upstream_unreachable(target: NodeTarget, ref: str) -> str:
     """The registry host this node reports it cannot reach, when none is kept.
 
@@ -1572,11 +1582,13 @@ def _upstream_unreachable(target: NodeTarget, ref: str) -> str:
         return ""
     # Only the registry this image comes from matters: a node that cannot
     # reach docker.io pulls from ghcr.io perfectly well.
-    wanted = tools.registry.registry_host(tools.registry.split_ref(ref)[0]).lower()
+    wanted = _canonical_registry(
+        tools.registry.registry_host(tools.registry.split_ref(ref)[0])
+    )
     for entry in payload.get("registries") or []:
         host = str(entry.get("host") or "")
         bare = host.split("//", 1)[-1].rstrip("/").lower()
-        if entry.get("state") == "unreachable" and bare == wanted:
+        if entry.get("state") == "unreachable" and _canonical_registry(bare) == wanted:
             return host
     return ""
 

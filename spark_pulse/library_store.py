@@ -188,6 +188,17 @@ def _scan_full(kind: str) -> tuple[dict[str, bytes], set[str]]:
     return found, skipped
 
 
+def row_paths(kind: str) -> set[str]:
+    """The paths the shared rows hold for ``kind``: a read, with no lock and no
+    pull, for a caller that only wants to know whether it has work to do."""
+    with db.session_scope() as session:
+        return set(
+            session.scalars(
+                select(LibraryFileRow.path).where(LibraryFileRow.kind == kind)
+            ).all()
+        )
+
+
 def _scan(kind: str) -> dict[str, bytes]:
     return _scan_full(kind)[0]
 
@@ -587,6 +598,11 @@ def syncing(*kinds: str):
                     logger.exception(
                         "could not push %s to the cluster store", sorted(mine)
                     )
+                    # The caller is told the change was not shared, so this
+                    # replica's files must not stay ahead of the rows: put them
+                    # back as they were (the next pull heals a kind that did
+                    # push before the failure).
+                    _restore(before)
                     raise
 
 

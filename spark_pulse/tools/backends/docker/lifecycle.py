@@ -1871,7 +1871,7 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
         logger.debug("Native reconciliation skipped: %s", exc)
         return native
 
-    by_name = {c.name: c for c in containers}
+    by_name = {c.name: c for c in containers if not is_infrastructure(c.labels)}
     known_ids = {r.get("id") for r in native}
     changed = False
     # Runs found stopped here, and why, told to the event log once the records

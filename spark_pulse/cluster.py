@@ -141,6 +141,10 @@ def key_permission_warning(path: Path | None = None) -> str | None:
 
 #: path -> (raw file bytes, mode bits, key): the last good read of each key file.
 _cache: dict[str, tuple[bytes, int, bytes]] = {}
+#: path -> (raw file bytes, mode bits) the permission warning was last logged
+#: for, kept apart from ``_cache`` because a key that fails validation is never
+#: cached and would otherwise log the same warning on every call.
+_warned: dict[str, tuple[bytes, int]] = {}
 
 
 def ha_key() -> bytes | None:
@@ -178,21 +182,27 @@ def _read_key(path: Path) -> bytes:
     holds, never by a timestamp: an in-place rewrite that leaves mtime and size
     alone still yields the new key, a vanished file raises even when it was
     cached, and a malformed one raises on every call (only good reads are
-    cached). The permission warning is logged when the content or the mode bits
-    change, so once per file version.
+    cached). The content and the mode come from one open handle, so they are
+    one version of the file. The permission warning is logged once per
+    (content, mode), whether or not the content then validates.
     """
     name = str(path)
     try:
-        raw = path.read_bytes()
-        mode = path.stat().st_mode & 0o777
+        with open(path, "rb") as handle:
+            raw = handle.read()
+            mode = os.fstat(handle.fileno()).st_mode & 0o777
     except OSError as exc:
         _cache.pop(name, None)
+        _warned.pop(name, None)
         raise ClusterKeyError(f"cannot read the cluster key {path}: {exc}") from exc
     cached = _cache.get(name)
     if cached is not None and cached[0] == raw and cached[1] == mode:
         return cached[2]
-    if mode & 0o077:
-        logger.warning(key_permission_warning(path))
+    if mode & 0o077 and _warned.get(name) != (raw, mode):
+        _warned[name] = (raw, mode)
+        warning = key_permission_warning(path)
+        if warning:
+            logger.warning(warning)
     try:
         key = base64.b64decode(raw.decode().strip(), validate=True)
     except (binascii.Error, ValueError) as exc:
