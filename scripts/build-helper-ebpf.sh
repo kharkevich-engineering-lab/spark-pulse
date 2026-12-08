@@ -7,7 +7,7 @@
 # the architecture of the machine that builds it, so one build serves both
 # helper targets.
 #
-# Needs a nightly toolchain with rust-src (for -Z build-std=core) and
+# Needs the pinned nightly (the same date the workflows install) with rust-src (for -Z build-std=core) and
 # `bpf-linker` (a prebuilt release binary; `cargo install` needs a matching LLVM). Without the object the helper still
 # builds, and its eBPF probes report "built without its BPF object".
 set -euo pipefail
@@ -20,7 +20,7 @@ command -v bpf-linker >/dev/null 2>&1 || {
   exit 1
 }
 
-cargo "+${EBPF_TOOLCHAIN:-nightly}" build --release --locked \
+cargo "+${EBPF_TOOLCHAIN:-nightly-2026-12-07}" build --release --locked \
   --target bpfel-unknown-none -Z build-std=core
 
 mkdir -p prebuilt

@@ -472,22 +472,23 @@ impl RingSource for OneKill {
 struct Scripted(Vec<Vec<u8>>);
 
 impl Loader for Scripted {
-    fn load_oom(&self) -> Result<Box<dyn RingSource>, String> {
+    fn load_oom(
+        &self,
+        _: Option<&spark_pulse_helper::ebpf::btf::VictimOffsets>,
+    ) -> Result<Box<dyn RingSource>, String> {
         Ok(Box::new(OneKill(self.0.clone())))
     }
 }
 
 fn kill_record(trigger: u32, victim: i32, comm: &str) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&1u64.to_le_bytes());
-    out.extend_from_slice(&trigger.to_le_bytes());
-    out.extend_from_slice(&trigger.to_le_bytes());
-    out.extend_from_slice(&0u64.to_le_bytes());
-    let mut data = vec![0u8; oom::DATA_LEN];
-    data[8..12].copy_from_slice(&victim.to_le_bytes());
-    data[12..12 + comm.len()].copy_from_slice(comm.as_bytes());
-    out.extend_from_slice(&data);
-    out
+    let mut record = spark_pulse_ebpf_common::OomRecord::zeroed();
+    record.kind = spark_pulse_ebpf_common::KIND_RECORD;
+    record.ktime_ns = 1;
+    record.tgid = trigger;
+    record.tid = trigger;
+    record.data[8..12].copy_from_slice(&victim.to_le_bytes());
+    record.data[12..12 + comm.len()].copy_from_slice(comm.as_bytes());
+    record.as_bytes().to_vec()
 }
 
 fn probes_for(btf: bool, records: Vec<Vec<u8>>) -> (tempfile::TempDir, Arc<ProbeSet>) {

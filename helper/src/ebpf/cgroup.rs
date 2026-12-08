@@ -24,22 +24,25 @@ pub const REFRESH_EVERY: Duration = Duration::from_secs(1);
 const MAX_DEPTH: usize = 16;
 const MAX_DIRS: usize = 50_000;
 
-/// A container's id from a cgroup path such as
-/// `/system.slice/docker-<64 hex>.scope` or `.../libpod-<64 hex>.scope`.
-/// `None` for any path that is not inside one.
+/// A container's id from a cgroup path. Recognised, whatever the cgroup driver:
+/// `docker-<id>.scope` and `libpod-<id>.scope` (systemd driver, also under
+/// `machine.slice` or a user slice), `libpod-<id>` with no `.scope`, and the
+/// cgroupfs driver's `/docker/<id>`. `None` for any path not inside one.
 pub fn container_id_of_path(path: &str) -> Option<String> {
+    let hex = |s: &str| s.len() >= 12 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let mut previous = "";
     for part in path.split('/') {
-        let Some(rest) = part.strip_suffix(".scope") else {
-            continue;
-        };
-        let id = rest
+        let named = part.strip_suffix(".scope").unwrap_or(part);
+        let id = named
             .strip_prefix("docker-")
-            .or_else(|| rest.strip_prefix("libpod-"));
-        if let Some(id) = id {
-            if id.len() >= 12 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Some(id.to_string());
-            }
+            .or_else(|| named.strip_prefix("libpod-"));
+        if let Some(id) = id.filter(|id| hex(id)) {
+            return Some(id.to_string());
         }
+        if previous == "docker" && hex(part) {
+            return Some(part.to_string());
+        }
+        previous = part;
     }
     None
 }
@@ -208,6 +211,32 @@ mod tests {
         assert_eq!(container_id_of_path("/x/docker-nothex!!!!!!!.scope"), None);
         assert_eq!(container_id_of_path("/x/docker-ab.scope"), None);
         assert_eq!(container_id_of_path("/x/libpod-conmon-1.scope"), None);
+        assert_eq!(container_id_of_path("/docker/not-an-id"), None);
+        assert_eq!(container_id_of_path("/docker"), None);
+    }
+
+    #[test]
+    fn the_cgroupfs_driver_and_machine_slice_layouts_name_a_container() {
+        assert_eq!(
+            container_id_of_path(&format!("/docker/{ID}")).as_deref(),
+            Some(ID)
+        );
+        assert_eq!(
+            container_id_of_path(&format!("/docker/{ID}/init")).as_deref(),
+            Some(ID)
+        );
+        assert_eq!(
+            container_id_of_path(&format!("/libpod-{ID}")).as_deref(),
+            Some(ID)
+        );
+        assert_eq!(
+            container_id_of_path(&format!("/machine.slice/libpod-{ID}.scope/container")).as_deref(),
+            Some(ID)
+        );
+        assert_eq!(
+            container_id_of_path(&format!("/libpod_parent/libpod-{ID}")).as_deref(),
+            Some(ID)
+        );
     }
 
     #[test]

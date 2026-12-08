@@ -17,6 +17,7 @@
 //! (reclaim and compaction stalls #256, RDMA registration failures #257) add a
 //! file and one line in [`ProbeSet::host`].
 
+pub mod btf;
 pub mod cgroup;
 pub mod guard;
 #[cfg(target_os = "linux")]
@@ -26,6 +27,7 @@ pub mod oom;
 use crate::proto::{HelperEvents, HostEvent};
 use cgroup::Resolver;
 use std::collections::VecDeque;
+use std::os::fd::RawFd;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -121,13 +123,27 @@ pub fn effective_capabilities(status: &str) -> Option<u64> {
 /// Loads a probe's BPF object and attaches it. The real one is aya's
 /// ([`loader::AyaLoader`]); a test hands in a scripted one.
 pub trait Loader {
-    /// Load, attach `oom:mark_victim` and return its ring buffer.
-    fn load_oom(&self) -> Result<Box<dyn RingSource>, String>;
+    /// Load, attach `oom:mark_victim` and return its ring buffer. `offsets` are
+    /// the kernel's member offsets for the victim cgroup walk; without them the
+    /// walk's program does nothing.
+    fn load_oom(&self, offsets: Option<&btf::VictimOffsets>)
+        -> Result<Box<dyn RingSource>, String>;
 }
 
 /// A BPF ring buffer, read a record at a time.
 pub trait RingSource: Send {
     fn next_record(&mut self) -> Option<Vec<u8>>;
+
+    /// The ring buffer's descriptor, readable when a record is committed.
+    fn raw_fd(&self) -> Option<RawFd> {
+        None
+    }
+
+    /// Whether the victim cgroup walk is attached (a victim record will follow
+    /// each formatted one).
+    fn victim_walk(&self) -> bool {
+        false
+    }
 }
 
 /// What a drain has at hand.
@@ -138,6 +154,11 @@ pub struct DrainCtx<'a> {
 
 /// An attached probe.
 pub trait Handle: Send {
+    /// The descriptor the drain thread waits on; `None` is polled on a timer.
+    fn raw_fd(&self) -> Option<RawFd> {
+        None
+    }
+
     /// Everything the probe's ring buffer holds now, as events (no `seq`).
     fn drain(&mut self, ctx: &mut DrainCtx) -> Vec<HostEvent>;
 }
@@ -208,22 +229,29 @@ impl EventRing {
     }
 }
 
-struct Slot {
+/// What `Hello` and `PollEvents` see: short locks, never held across a drain.
+struct Shared {
+    ring: Mutex<EventRing>,
+    /// One entry per probe, in order: the capability and whether it is live.
+    status: Mutex<Vec<(&'static str, Result<(), String>)>>,
+}
+
+/// What only the drain thread touches: the attached handles and their guards.
+struct Live {
     name: &'static str,
     capability: &'static str,
-    status: Result<(), String>,
     handle: Option<Box<dyn Handle>>,
     guard: guard::RateGuard,
 }
 
-struct Inner {
-    ring: EventRing,
-    slots: Vec<Slot>,
-}
-
 /// Every probe of one `serve` process, and the ring they feed.
+///
+/// Draining and decoding (which read `/proc`, walk the cgroup filesystem and
+/// may be slow) happen with **no** lock the request path takes: `PollEvents`
+/// and `Hello` wait only for the instants a batch is pushed or a status set.
 pub struct ProbeSet {
-    inner: Mutex<Inner>,
+    shared: Shared,
+    live: Mutex<Vec<Live>>,
 }
 
 impl ProbeSet {
@@ -233,7 +261,8 @@ impl ProbeSet {
         Self::attach(&[], &ProbeEnv::host(), &NoLoader, guard::DEFAULT_LIMIT)
     }
 
-    /// The real host: every probe, attached once, then drained on a thread.
+    /// The real host: every probe, attached once, then drained on a thread that
+    /// wakes when a ring buffer is readable.
     pub fn host() -> Arc<ProbeSet> {
         let env = ProbeEnv::host();
         let probes: Vec<Box<dyn Probe>> = vec![Box::new(oom::OomProbe)];
@@ -253,96 +282,198 @@ impl ProbeSet {
         loader: &dyn Loader,
         limit: u32,
     ) -> Arc<ProbeSet> {
-        let slots = probes
-            .iter()
-            .map(|p| {
-                let (status, handle) = match p.attach(env, loader) {
-                    Ok(handle) => (Ok(()), Some(handle)),
-                    Err(reason) => {
-                        eprintln!(
-                            "spark-pulse-helper: {} unavailable: {reason}",
-                            p.capability()
-                        );
-                        (Err(reason), None)
-                    }
-                };
-                Slot {
-                    name: p.name(),
-                    capability: p.capability(),
-                    status,
-                    handle,
-                    guard: guard::RateGuard::new(limit),
+        let mut status = Vec::new();
+        let mut live = Vec::new();
+        for p in probes {
+            let handle = match p.attach(env, loader) {
+                Ok(handle) => {
+                    status.push((p.capability(), Ok(())));
+                    Some(handle)
                 }
-            })
-            .collect();
+                Err(reason) => {
+                    eprintln!(
+                        "spark-pulse-helper: {} unavailable: {reason}",
+                        p.capability()
+                    );
+                    status.push((p.capability(), Err(reason)));
+                    None
+                }
+            };
+            live.push(Live {
+                name: p.name(),
+                capability: p.capability(),
+                handle,
+                guard: guard::RateGuard::new(limit),
+            });
+        }
         Arc::new(ProbeSet {
-            inner: Mutex::new(Inner {
-                ring: EventRing::new(RING_CAPACITY),
-                slots,
-            }),
+            shared: Shared {
+                ring: Mutex::new(EventRing::new(RING_CAPACITY)),
+                status: Mutex::new(status),
+            },
+            live: Mutex::new(live),
         })
     }
 
+    /// Wait on every attached ring buffer's descriptor and drain when one is
+    /// readable (or, at most [`IDLE_WAKE`] later, so a quiet probe's guard and
+    /// held records still move). Nothing is spawned with nothing attached.
     fn spawn_drain(self: &Arc<Self>, mut resolver: Resolver) {
+        let fds: Vec<RawFd> = self
+            .live
+            .lock()
+            .map(|l| {
+                l.iter()
+                    .filter_map(|p| p.handle.as_ref().and_then(|h| h.raw_fd()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if fds.is_empty() {
+            return;
+        }
         let set = Arc::clone(self);
-        std::thread::spawn(move || loop {
-            std::thread::sleep(DRAIN_EVERY);
-            set.drain_once(&mut resolver, wall_clock());
+        std::thread::spawn(move || {
+            let epoll = Epoll::new(&fds);
+            loop {
+                match &epoll {
+                    Some(e) => e.wait(IDLE_WAKE),
+                    None => std::thread::sleep(FALLBACK_POLL),
+                }
+                set.drain_once(&mut resolver, wall_clock());
+            }
         });
     }
 
-    /// One pass over every live probe. A probe over its rate is detached and
-    /// reported from then on; its events of this pass are dropped with it.
+    /// One pass over every live probe. A probe over its rate, or one that
+    /// panicked, is detached and reported from then on; its events of this pass
+    /// are dropped with it.
     pub fn drain_once(&self, resolver: &mut Resolver, clock: oom::Clock) {
-        let Ok(mut inner) = self.inner.lock() else {
+        let Ok(mut live) = self.live.lock() else {
             return;
         };
-        let Inner { ring, slots } = &mut *inner;
-        for slot in slots.iter_mut() {
+        for (i, slot) in live.iter_mut().enumerate() {
             let Some(handle) = slot.handle.as_mut() else {
                 continue;
             };
-            let mut ctx = DrainCtx { resolver, clock };
-            let events = handle.drain(&mut ctx);
-            match slot.guard.record(clock.now, events.len() as u32) {
-                Ok(()) => events.into_iter().for_each(|e| ring.push(e)),
-                Err(reason) => {
-                    eprintln!(
-                        "spark-pulse-helper: {} {reason}; the probe is detached",
-                        slot.capability
-                    );
-                    slot.status = Err(reason);
-                    slot.handle = None;
+            let drained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut ctx = DrainCtx { resolver, clock };
+                handle.drain(&mut ctx)
+            }));
+            let events = match drained {
+                Ok(events) => events,
+                Err(panic) => {
+                    let what = panic
+                        .downcast_ref::<&str>()
+                        .map(|s| s.to_string())
+                        .or_else(|| panic.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "unknown".to_string());
+                    self.detach(slot, i, format!("the probe panicked: {what}"));
+                    continue;
                 }
+            };
+            match slot.guard.record(clock.now, events.len() as u32) {
+                Ok(()) => {
+                    if !events.is_empty() {
+                        if let Ok(mut ring) = self.shared.ring.lock() {
+                            events.into_iter().for_each(|e| ring.push(e));
+                        }
+                    }
+                }
+                Err(reason) => self.detach(slot, i, reason),
+            }
+        }
+    }
+
+    fn detach(&self, slot: &mut Live, index: usize, reason: String) {
+        eprintln!(
+            "spark-pulse-helper: {} {reason}; the probe is detached",
+            slot.capability
+        );
+        slot.handle = None;
+        if let Ok(mut status) = self.shared.status.lock() {
+            if let Some(entry) = status.get_mut(index) {
+                entry.1 = Err(reason);
             }
         }
     }
 
     /// `(capability, ok or the reason)` for every probe, for `Hello`.
     pub fn report(&self) -> Vec<(&'static str, Result<(), String>)> {
-        self.inner
+        self.shared
+            .status
             .lock()
-            .map(|i| {
-                i.slots
-                    .iter()
-                    .map(|s| (s.capability, s.status.clone()))
-                    .collect()
-            })
+            .map(|s| s.clone())
             .unwrap_or_default()
     }
 
     /// The names of the probes, for tests and logs.
     pub fn names(&self) -> Vec<&'static str> {
-        self.inner
+        self.live
             .lock()
-            .map(|i| i.slots.iter().map(|s| s.name).collect())
+            .map(|l| l.iter().map(|s| s.name).collect())
             .unwrap_or_default()
     }
 
     pub fn poll(&self, after_cursor: u64, max: u32) -> HelperEvents {
-        match self.inner.lock() {
-            Ok(inner) => inner.ring.page(after_cursor, max),
+        match self.shared.ring.lock() {
+            Ok(ring) => ring.page(after_cursor, max),
             Err(_) => EventRing::new(RING_CAPACITY).page(after_cursor, max),
+        }
+    }
+}
+
+/// How long the drain thread waits with nothing readable.
+pub const IDLE_WAKE: Duration = Duration::from_secs(1);
+/// What it sleeps for when epoll could not be set up.
+const FALLBACK_POLL: Duration = Duration::from_millis(250);
+
+/// An epoll set over ring buffer descriptors. A BPF ring buffer's fd is
+/// pollable: it is readable when a record is committed.
+struct Epoll(RawFd);
+
+impl Epoll {
+    fn new(fds: &[RawFd]) -> Option<Epoll> {
+        #[cfg(target_os = "linux")]
+        {
+            let epfd = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
+            if epfd < 0 {
+                return None;
+            }
+            for fd in fds {
+                let mut event = libc::epoll_event {
+                    events: libc::EPOLLIN as u32,
+                    u64: *fd as u64,
+                };
+                if unsafe { libc::epoll_ctl(epfd, libc::EPOLL_CTL_ADD, *fd, &mut event) } != 0 {
+                    unsafe { libc::close(epfd) };
+                    return None;
+                }
+            }
+            Some(Epoll(epfd))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = fds;
+            None
+        }
+    }
+
+    fn wait(&self, timeout: Duration) {
+        #[cfg(target_os = "linux")]
+        {
+            let mut events = [libc::epoll_event { events: 0, u64: 0 }; 8];
+            unsafe {
+                libc::epoll_wait(
+                    self.0,
+                    events.as_mut_ptr(),
+                    events.len() as i32,
+                    timeout.as_millis() as i32,
+                );
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (self.0, timeout);
         }
     }
 }
@@ -368,7 +499,7 @@ pub fn wall_clock() -> oom::Clock {
 pub struct NoLoader;
 
 impl Loader for NoLoader {
-    fn load_oom(&self) -> Result<Box<dyn RingSource>, String> {
+    fn load_oom(&self, _: Option<&btf::VictimOffsets>) -> Result<Box<dyn RingSource>, String> {
         Err("eBPF is not supported on this platform".to_string())
     }
 }
@@ -428,7 +559,7 @@ mod tests {
     }
 
     impl Loader for FakeLoader {
-        fn load_oom(&self) -> Result<Box<dyn RingSource>, String> {
+        fn load_oom(&self, _: Option<&btf::VictimOffsets>) -> Result<Box<dyn RingSource>, String> {
             self.called.store(true, Ordering::SeqCst);
             match self.refuse {
                 Some(reason) => Err(reason.to_string()),
@@ -499,15 +630,13 @@ mod tests {
     /// 4242 died in a container; the ring buffer bytes are the ones the
     /// program writes, with the current task (777) being someone else.
     fn one_kill() -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(&4_000_000_000u64.to_le_bytes());
-        out.extend_from_slice(&777u32.to_le_bytes());
-        out.extend_from_slice(&777u32.to_le_bytes());
-        out.extend_from_slice(&0u64.to_le_bytes());
-        let mut data = vec![0u8; oom::DATA_LEN];
-        data[8..12].copy_from_slice(&4242i32.to_le_bytes());
-        out.extend_from_slice(&data);
-        out
+        let mut r = spark_pulse_ebpf_common::OomRecord::zeroed();
+        r.kind = spark_pulse_ebpf_common::KIND_RECORD;
+        r.ktime_ns = 4_000_000_000;
+        r.tgid = 777;
+        r.tid = 777;
+        r.data[8..12].copy_from_slice(&4242i32.to_le_bytes());
+        r.as_bytes().to_vec()
     }
 
     #[test]
@@ -607,5 +736,53 @@ mod tests {
             Some(0xc000000000)
         );
         assert_eq!(effective_capabilities("Name:\tx\n"), None);
+    }
+
+    struct Panics;
+
+    impl Handle for Panics {
+        fn drain(&mut self, _ctx: &mut DrainCtx) -> Vec<HostEvent> {
+            panic!("decoder blew up");
+        }
+    }
+
+    struct PanicProbe;
+
+    impl Probe for PanicProbe {
+        fn name(&self) -> &'static str {
+            "panics"
+        }
+        fn capability(&self) -> &'static str {
+            "ebpf.panics"
+        }
+        fn attach(&self, _: &ProbeEnv, _: &dyn Loader) -> Result<Box<dyn Handle>, String> {
+            Ok(Box::new(Panics))
+        }
+    }
+
+    #[test]
+    fn a_probe_that_panics_is_detached_and_hello_stops_claiming_it() {
+        let s = host(BOTH, true, true);
+        let set = ProbeSet::attach(
+            &[
+                Box::new(PanicProbe) as Box<dyn Probe>,
+                Box::new(FloodProbe) as Box<dyn Probe>,
+            ],
+            &s.env,
+            &NoLoader,
+            10_000,
+        );
+        assert!(set.report().iter().all(|(_, st)| st.is_ok()));
+        let mut resolver = Resolver::new(s.dir.path().join("cg"), s.dir.path().join("proc"));
+        set.drain_once(&mut resolver, wall_clock());
+        let report = set.report();
+        let reason = report[0].1.clone().unwrap_err();
+        assert!(reason.contains("panicked: decoder blew up"), "{reason}");
+        // The other probe is untouched and still delivers.
+        assert!(report[1].1.is_ok());
+        assert_eq!(set.poll(0, 1000).events.len(), 500);
+        // The panicked one is not drained again.
+        set.drain_once(&mut resolver, wall_clock());
+        assert_eq!(set.poll(0, 1000).events.len(), 1000);
     }
 }

@@ -437,7 +437,6 @@ jobs:
 
   # The helper's BPF programs (#255), compiled once here (the object is the
   # same for every architecture) and handed to the jobs that build the helper.
-  # The attach test needs root and a kernel with BTF: a runner VM has both.
   helper-ebpf:
     name: Build the helper's BPF object
     runs-on: ubuntu-latest
@@ -448,18 +447,26 @@ jobs:
         uses: actions/checkout@v6
       - name: Install protoc
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
-      - name: Install Rust (nightly, for build-std)
-        uses: dtolnay/rust-toolchain@nightly
+      - name: Install Rust (pinned nightly, for the BPF programs only)
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: nightly-2026-12-07
           components: rust-src
-      # A prebuilt, static binary: `cargo install bpf-linker` needs a matching
-      # LLVM on the runner, which the runners do not have.
+      # A prebuilt, static binary, pinned by digest: `cargo install bpf-linker`
+      # needs a matching LLVM on the runner, which the runners do not have.
       - name: Install bpf-linker
         run: |
           set -euo pipefail
+          case "$(uname -m)" in
+            x86_64) sha=0e9b2b30f68898177f1cb6f0ecbfa909a82479473a49a0ef66529fd088e3e410 ;;
+            aarch64) sha=248e25f5c6a7242b054bd8f705470abb7a5a79b2b7c07df347c5d7049b783452 ;;
+            *) echo "no bpf-linker for $(uname -m)" >&2; exit 1 ;;
+          esac
+          curl -fsSL -o "$RUNNER_TEMP/bpf-linker.tar.zst" \
+            "https://github.com/aya-rs/bpf-linker/releases/download/v0.13.0/bpf-linker-$(uname -m)-unknown-linux-musl.tar.zst"
+          echo "$sha  $RUNNER_TEMP/bpf-linker.tar.zst" | sha256sum -c -
           mkdir -p "$HOME/.cargo/bin"
-          curl -fsSL "https://github.com/aya-rs/bpf-linker/releases/download/v0.13.0/bpf-linker-$(uname -m)-unknown-linux-musl.tar.zst" \
-            | tar --zstd -xf - -C "$HOME/.cargo/bin"
+          tar --zstd -xf "$RUNNER_TEMP/bpf-linker.tar.zst" -C "$HOME/.cargo/bin"
           bpf-linker --version
       - name: Build the BPF object
         run: ./scripts/build-helper-ebpf.sh
@@ -469,11 +476,30 @@ jobs:
           name: helper-ebpf-object
           path: helper/ebpf/prebuilt/oom.bpf.o
           if-no-files-found: error
-      - name: Install the stable toolchain the helper builds with
+
+  # Loads and attaches the object on a real kernel, as root with the
+  # capabilities the unit holds. Its own job: the jobs that build the helper
+  # need the object, not this test.
+  helper-ebpf-attach:
+    name: Attach the helper's BPF object
+    needs: helper-ebpf
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Install protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
+      - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.100.1
-      # Load and attach it for real (as root, the capabilities the unit holds).
+      - name: Fetch the BPF object
+        uses: actions/download-artifact@v4
+        with:
+          name: helper-ebpf-object
+          path: helper/ebpf/prebuilt
       - name: Attach the object on this kernel
         working-directory: helper
         run: |

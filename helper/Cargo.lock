@@ -775,6 +775,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "spark-pulse-ebpf-common"
+version = "0.1.0"
+
+[[package]]
 name = "spark-pulse-helper"
 version = "0.1.0"
 dependencies = [
@@ -787,6 +791,7 @@ dependencies = [
  "prost-reflect",
  "serde_json",
  "sha2",
+ "spark-pulse-ebpf-common",
  "spark-pulse-helper",
  "tempfile",
 ]

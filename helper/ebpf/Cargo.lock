@@ -200,7 +200,12 @@ name = "spark-pulse-ebpf"
 version = "0.1.0"
 dependencies = [
  "aya-ebpf",
+ "spark-pulse-ebpf-common",
 ]
+
+[[package]]
+name = "spark-pulse-ebpf-common"
+version = "0.1.0"
 
 [[package]]
 name = "syn"

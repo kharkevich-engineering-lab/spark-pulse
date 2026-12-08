@@ -32,6 +32,8 @@ prost = "0.14"
 # name is refused instead of silently dropped by the typed decode.
 prost-reflect = "0.16"
 libc = "0.2"
+# The OOM ring buffer record, shared with the BPF programs (#255).
+spark-pulse-ebpf-common = { path = "ebpf-common" }
 sha2 = "0.10"
 # Signature checks for the update path (#299). `verify_strict` only.
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }

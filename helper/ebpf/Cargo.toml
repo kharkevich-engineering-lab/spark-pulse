@@ -12,6 +12,7 @@ publish = false
 
 [dependencies]
 aya-ebpf = "0.1"
+spark-pulse-ebpf-common = { path = "../ebpf-common" }
 
 # One binary per object the helper embeds; `build.rs` of the helper reads
 # `prebuilt/<name>.bpf.o`, which `scripts/build-helper-ebpf.sh` writes.

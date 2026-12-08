@@ -1,34 +1,43 @@
 //! The OOM-kill probe: `oom:mark_victim`.
 //!
-//! The kernel program (`helper/ebpf/`) does the least a program can: on the
-//! tracepoint it copies the first [`DATA_LEN`] bytes of the tracepoint record
-//! and the *current* task's tgid and cgroup id into the ring buffer. Everything
-//! else is here, in userspace, where it can be tested and where the running
-//! kernel's own `format` file says where each field is (so a kernel that
-//! extended the tracepoint with uid, comm and memory stats is read as far as it
-//! goes, and one that did not gives a pid and a comm).
+//! Two programs (`helper/ebpf/src/oom.rs`) write to one ring buffer, in the
+//! layout `spark_pulse_ebpf_common::OomRecord` defines for both sides:
 //!
-//! **The victim is not the current task.** At `mark_victim` the current task is
-//! whichever one's allocation triggered the OOM killer; the victim is the
-//! tracepoint's `pid`. The container reported is the victim's, resolved from
-//! `/proc/<pid>/cgroup`; the allocator's pid and container are kept as
-//! `trigger_pid` and `trigger_container_id` when they differ.
+//! * a **tracepoint** program copies the first `DATA_LEN` bytes of the
+//!   formatted tracepoint record and the *current* task's tgid and cgroup id.
+//!   Where each field of the record is, is read from the running kernel's own
+//!   `format` file here (so a kernel that extended the tracepoint with uid, comm
+//!   and memory stats is read as far as it goes).
+//! * a **raw tracepoint** program is handed the *victim's* `task_struct` and
+//!   reports the victim's pid and cgroup id (`task->cgroups->dfl_cgrp->kn->id`,
+//!   with member offsets read from the kernel's BTF, [`super::btf`]).
+//!
+//! **The victim is not the current task.** The current task is whichever one's
+//! allocation triggered the OOM killer. The container reported is the victim's:
+//! its cgroup id, resolved through the cgroup index, and `/proc/<pid>/cgroup`
+//! only as the fallback (no BTF offsets, or the victim's id never arrived). The
+//! allocator is kept as `trigger_pid` and `trigger_container_id` when it differs.
+//!
+//! The two records of one kill are paired by victim pid. Their order is not
+//! guaranteed, so a formatted record waits one pass for its victim record.
 
-use super::cgroup::Resolver;
+use super::cgroup::{container_id_of_path, Attribution, Resolver};
 use super::{DrainCtx, Handle, Loader, Probe, ProbeEnv, RingSource};
 use crate::proto::HostEvent;
-use std::collections::BTreeMap;
+use spark_pulse_ebpf_common as common;
+use std::collections::{BTreeMap, HashMap};
+use std::os::fd::RawFd;
+use std::time::{Duration, Instant};
 
 pub const NAME: &str = "ebpf.oom";
 pub const KIND: &str = "mem.oom_kill";
 /// Matches the `error` end of the severities the other sources use.
 pub const SEVERITY: u32 = 3;
-/// How much of the tracepoint record the program copies.
-pub const DATA_LEN: usize = 128;
-/// The ring buffer record (`helper/ebpf/src/main.rs`, `OomRecord`).
-pub const RECORD_LEN: usize = 24 + DATA_LEN;
-/// The ring buffer's size: a power-of-two multiple of the page size.
-pub const RING_BYTES: u32 = 256 * 1024;
+pub use common::{DATA_LEN, RECORD_LEN};
+/// Records one pass reads at most, so a flood cannot hold the drain thread.
+pub const MAX_PER_PASS: usize = 1024;
+/// A victim record nobody claimed is forgotten after this long.
+const VICTIM_TTL: Duration = Duration::from_secs(10);
 
 /// Where one field of the tracepoint record is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,19 +161,22 @@ fn text(data: &[u8], f: Field) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
-/// What the program wrote into the ring buffer for one kill.
+/// One ring buffer record, split.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record<'a> {
+    pub kind: u32,
+    /// `KIND_VICTIM`: the victim's pid.
+    pub pid: u32,
     /// `CLOCK_MONOTONIC`, nanoseconds, when the tracepoint fired.
     pub ktime_ns: u64,
     /// The current task's process id: the allocation that triggered the killer.
     pub trigger_pid: u32,
-    pub trigger_cgroup: u64,
+    /// `KIND_RECORD`: the current task's cgroup. `KIND_VICTIM`: the victim's.
+    pub cgroup: u64,
     pub data: &'a [u8],
 }
 
-/// The ring buffer record's bytes: `ktime u64, tgid u32, tid u32, cgroup u64,
-/// data [u8; DATA_LEN]`, little-endian.
+/// A ring buffer record's bytes, at the offsets `spark_pulse_ebpf_common` gives.
 pub fn parse_record(bytes: &[u8]) -> Result<Record<'_>, String> {
     if bytes.len() < RECORD_LEN {
         return Err(format!(
@@ -173,10 +185,12 @@ pub fn parse_record(bytes: &[u8]) -> Result<Record<'_>, String> {
         ));
     }
     Ok(Record {
-        ktime_ns: le(&bytes[0..8]),
-        trigger_pid: le(&bytes[8..12]) as u32,
-        trigger_cgroup: le(&bytes[16..24]),
-        data: &bytes[24..RECORD_LEN],
+        kind: le(&bytes[common::OFF_KIND..common::OFF_KIND + 4]) as u32,
+        pid: le(&bytes[common::OFF_PID..common::OFF_PID + 4]) as u32,
+        ktime_ns: le(&bytes[common::OFF_KTIME..common::OFF_KTIME + 8]),
+        trigger_pid: le(&bytes[common::OFF_TGID..common::OFF_TGID + 4]) as u32,
+        cgroup: le(&bytes[common::OFF_CGROUP..common::OFF_CGROUP + 8]),
+        data: &bytes[common::OFF_DATA..common::OFF_DATA + DATA_LEN],
     })
 }
 
@@ -186,28 +200,57 @@ pub fn parse_record(bytes: &[u8]) -> Result<Record<'_>, String> {
 pub struct Clock {
     pub wall_ms: i64,
     pub mono_ns: u64,
-    pub now: std::time::Instant,
+    pub now: Instant,
 }
 
-/// One kill as a host event.
+/// The victim pid a formatted record names.
+fn victim_pid(record: &Record, layout: &Layout) -> Option<u32> {
+    unsigned(record.data, layout.pid).map(|p| p as u32)
+}
+
+/// One kill as a host event. `victim_cgroup` is the victim's cgroup id from the
+/// BPF walk, when it arrived; without it (or when the id no longer resolves)
+/// the victim's `/proc/<pid>/cgroup` answers.
 pub fn decode(
-    bytes: &[u8],
+    record: &Record,
+    victim_cgroup: Option<u64>,
     layout: &Layout,
     resolver: &mut Resolver,
     clock: Clock,
     page_size: u64,
 ) -> Result<HostEvent, String> {
-    let record = parse_record(bytes)?;
     let data = record.data;
-    let victim =
-        unsigned(data, layout.pid).ok_or("the record is shorter than the pid field")? as u32;
+    let victim = victim_pid(record, layout).ok_or("the record is shorter than the pid field")?;
     let mut comm = layout.comm.and_then(|f| text(data, f)).unwrap_or_default();
     if comm.is_empty() {
         comm = std::fs::read_to_string(format!("/proc/{victim}/comm"))
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
     }
-    let attribution = resolver.of_pid(victim);
+    let from_bpf = victim_cgroup.and_then(|id| {
+        resolver
+            .path_of_id(id, clock.now)
+            .map(|path| (id, container_id_of_path(path), path.to_string()))
+    });
+    let (attribution, source) = match from_bpf {
+        Some((id, Some(container), _)) => (
+            Attribution {
+                cgroup_id: Some(id),
+                container_id: Some(container),
+                reason: None,
+            },
+            "bpf",
+        ),
+        Some((id, None, path)) => (
+            Attribution {
+                cgroup_id: Some(id),
+                container_id: None,
+                reason: Some(format!("not in a container scope ({path})")),
+            },
+            "bpf",
+        ),
+        None => (resolver.of_pid(victim), "proc"),
+    };
     let mut detail = BTreeMap::new();
     let scale = if layout.kilobytes { 1024 } else { page_size };
     let bytes_of = |f: Option<Field>| {
@@ -234,7 +277,8 @@ pub fn decode(
     if record.trigger_pid != victim {
         detail.insert("trigger_pid".to_string(), record.trigger_pid.to_string());
     }
-    let trigger = resolver.of_cgroup_id(record.trigger_cgroup, clock.now);
+    // The allocator's container, when it is not the victim's.
+    let trigger = resolver.of_cgroup_id(record.cgroup, clock.now);
     if let Some(id) = &trigger {
         if attribution.container_id.as_ref() != Some(id) {
             detail.insert("trigger_container_id".to_string(), id.clone());
@@ -243,6 +287,7 @@ pub fn decode(
     if let Some(reason) = &attribution.reason {
         detail.insert("attribution".to_string(), reason.clone());
     }
+    detail.insert("attribution_source".to_string(), source.to_string());
     let age_ms = clock.mono_ns.saturating_sub(record.ktime_ns) / 1_000_000;
     Ok(HostEvent {
         time_unix_ms: clock.wall_ms - age_ms as i64,
@@ -274,11 +319,26 @@ impl Probe for OomProbe {
         env.require_ebpf()?;
         let format = env.tracepoint_format("oom", "mark_victim")?;
         let layout = parse_format(&format)?;
-        let source = loader.load_oom()?;
+        // The victim walk is an addition: a kernel whose BTF lacks a member
+        // still gets the probe, attributed through /proc.
+        let offsets = std::fs::read(&env.btf)
+            .map_err(|e| e.to_string())
+            .and_then(|btf| super::btf::victim_offsets(&btf));
+        let offsets = match offsets {
+            Ok(o) => Some(o),
+            Err(e) => {
+                eprintln!("spark-pulse-helper: ebpf.oom: no victim cgroup walk ({e}); using /proc");
+                None
+            }
+        };
+        let source = loader.load_oom(offsets.as_ref())?;
         Ok(Box::new(OomHandle {
             layout,
+            expects_victim: source.victim_walk(),
             source,
             page_size: env.page_size,
+            victims: HashMap::new(),
+            held: Vec::new(),
         }))
     }
 }
@@ -287,14 +347,51 @@ struct OomHandle {
     layout: Layout,
     source: Box<dyn RingSource>,
     page_size: u64,
+    /// The victim walk is attached, so a victim record is coming.
+    expects_victim: bool,
+    /// Victim pid to its cgroup id, from `KIND_VICTIM` records.
+    victims: HashMap<u32, (u64, Instant)>,
+    /// Formatted records that waited a pass for their victim record.
+    held: Vec<Vec<u8>>,
 }
 
 impl Handle for OomHandle {
+    fn raw_fd(&self) -> Option<RawFd> {
+        self.source.raw_fd()
+    }
+
     fn drain(&mut self, ctx: &mut DrainCtx) -> Vec<HostEvent> {
+        let now = ctx.clock.now;
+        let waited = self.held.len();
+        let mut candidates = std::mem::take(&mut self.held);
+        for _ in 0..MAX_PER_PASS {
+            let Some(bytes) = self.source.next_record() else {
+                break;
+            };
+            match parse_record(&bytes) {
+                Ok(r) if r.kind == common::KIND_VICTIM => {
+                    self.victims.insert(r.pid, (r.cgroup, now));
+                }
+                Ok(r) if r.kind == common::KIND_RECORD => candidates.push(bytes),
+                Ok(r) => eprintln!("spark-pulse-helper: ebpf.oom: record kind {}", r.kind),
+                Err(e) => eprintln!("spark-pulse-helper: ebpf.oom: {e}"),
+            }
+        }
         let mut events = Vec::new();
-        while let Some(bytes) = self.source.next_record() {
+        for (i, bytes) in candidates.into_iter().enumerate() {
+            let Ok(record) = parse_record(&bytes) else {
+                continue;
+            };
+            let cgroup = victim_pid(&record, &self.layout)
+                .and_then(|pid| self.victims.remove(&pid))
+                .map(|(id, _)| id);
+            if cgroup.is_none() && self.expects_victim && i >= waited {
+                self.held.push(bytes);
+                continue;
+            }
             match decode(
-                &bytes,
+                &record,
+                cgroup,
                 &self.layout,
                 ctx.resolver,
                 ctx.clock,
@@ -304,6 +401,8 @@ impl Handle for OomHandle {
                 Err(e) => eprintln!("spark-pulse-helper: ebpf.oom: {e}"),
             }
         }
+        self.victims
+            .retain(|_, (_, at)| now.saturating_duration_since(*at) < VICTIM_TTL);
         events
     }
 }
@@ -311,7 +410,8 @@ impl Handle for OomHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+    use crate::ebpf::btf::VictimOffsets;
+    use std::os::unix::fs::MetadataExt;
 
     /// `oom/mark_victim/format` from a 7.0 kernel, as read on a Spark.
     pub(crate) const FORMAT: &str = "name: mark_victim
@@ -357,18 +457,25 @@ print fmt: \"pid=%d\", REC->pid
         }
     }
 
-    /// The ring buffer bytes for one kill, the way the program writes them.
+    /// The ring buffer bytes of a formatted record, as the program writes them.
     pub(crate) fn record(trigger_pid: u32, trigger_cgroup: u64, data: &[u8]) -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(&4_000_000_000u64.to_le_bytes()); // 1 s before `clock`
-        out.extend_from_slice(&trigger_pid.to_le_bytes());
-        out.extend_from_slice(&trigger_pid.to_le_bytes());
-        out.extend_from_slice(&trigger_cgroup.to_le_bytes());
-        let mut padded = data.to_vec();
-        padded.resize(DATA_LEN, 0);
-        out.extend_from_slice(&padded);
-        assert_eq!(out.len(), RECORD_LEN);
-        out
+        let mut r = common::OomRecord::zeroed();
+        r.kind = common::KIND_RECORD;
+        r.ktime_ns = 4_000_000_000; // 1 s before `clock`
+        r.tgid = trigger_pid;
+        r.tid = trigger_pid;
+        r.cgroup_id = trigger_cgroup;
+        r.data[..data.len()].copy_from_slice(data);
+        r.as_bytes().to_vec()
+    }
+
+    /// The victim record the raw tracepoint writes.
+    pub(crate) fn victim_record(pid: u32, cgroup: u64) -> Vec<u8> {
+        let mut r = common::OomRecord::zeroed();
+        r.kind = common::KIND_VICTIM;
+        r.pid = pid;
+        r.cgroup_id = cgroup;
+        r.as_bytes().to_vec()
     }
 
     /// A `mark_victim` record for `victim` as 7.0 lays it out.
@@ -390,6 +497,8 @@ print fmt: \"pid=%d\", REC->pid
         d
     }
 
+    /// Two containers in a scratch cgroupfs and procfs: the victim's (pid 4242)
+    /// and the allocator's (pid 777). Returns their cgroup ids.
     fn resolver(dir: &std::path::Path) -> (Resolver, u64, u64) {
         let cg = dir.join("cgroup");
         let proc = dir.join("proc");
@@ -406,7 +515,6 @@ print fmt: \"pid=%d\", REC->pid
             )
             .unwrap();
         }
-        use std::os::unix::fs::MetadataExt;
         let victim_cg = std::fs::metadata(&victim_dir).unwrap().ino();
         let alloc_cg = std::fs::metadata(&alloc_dir).unwrap().ino();
         (Resolver::new(&cg, &proc), victim_cg, alloc_cg)
@@ -430,20 +538,59 @@ print fmt: \"pid=%d\", REC->pid
         assert!(parse_format("name: x\nformat:\n").is_err());
     }
 
+    /// The record the BPF programs write and the one the helper reads are one
+    /// struct (`spark_pulse_ebpf_common`); this holds the reader to its offsets
+    /// and size, and a record built through the struct to what it parses.
     #[test]
-    fn the_victim_is_attributed_not_the_task_that_triggered_the_kill() {
+    fn the_userspace_and_bpf_layouts_agree() {
+        assert_eq!(RECORD_LEN, std::mem::size_of::<common::OomRecord>());
+        assert_eq!(RECORD_LEN, 160);
+        assert_eq!(
+            [
+                common::OFF_KIND,
+                common::OFF_PID,
+                common::OFF_KTIME,
+                common::OFF_TGID,
+                common::OFF_CGROUP,
+                common::OFF_DATA
+            ],
+            [0, 4, 8, 16, 24, 32]
+        );
+        let mut r = common::OomRecord::zeroed();
+        r.kind = common::KIND_VICTIM;
+        r.pid = 0x1122_3344;
+        r.ktime_ns = 0x0102_0304_0506_0708;
+        r.tgid = 0x5566_7788;
+        r.cgroup_id = 0x1111_2222_3333_4444;
+        r.data[0] = 9;
+        r.data[DATA_LEN - 1] = 7;
+        let bytes = r.as_bytes();
+        assert_eq!(bytes.len(), RECORD_LEN);
+        let parsed = parse_record(bytes).unwrap();
+        assert_eq!(parsed.kind, common::KIND_VICTIM);
+        assert_eq!(parsed.pid, 0x1122_3344);
+        assert_eq!(parsed.ktime_ns, 0x0102_0304_0506_0708);
+        assert_eq!(parsed.trigger_pid, 0x5566_7788);
+        assert_eq!(parsed.cgroup, 0x1111_2222_3333_4444);
+        assert_eq!((parsed.data[0], parsed.data[DATA_LEN - 1]), (9, 7));
+    }
+
+    #[test]
+    fn the_victims_cgroup_id_attributes_the_kill_not_the_task_that_triggered_it() {
         let dir = tempfile::tempdir().unwrap();
         let (mut r, victim_cg, alloc_cg) = resolver(dir.path());
         let layout = parse_format(FORMAT).unwrap();
         // Task 777 (container OTHER) allocates; 4242 (container DOCKER) dies.
         let bytes = record(777, alloc_cg, &victim_data(4242, "python3"));
-        let event = decode(&bytes, &layout, &mut r, clock(), 4096).unwrap();
+        let rec = parse_record(&bytes).unwrap();
+        let event = decode(&rec, Some(victim_cg), &layout, &mut r, clock(), 4096).unwrap();
         assert_eq!(event.kind, "mem.oom_kill");
         assert_eq!(event.pid, 4242);
         assert_eq!(event.comm, "python3");
         assert_eq!(event.container_id, DOCKER);
         assert_eq!(event.cgroup_id, victim_cg);
         let d = &event.detail;
+        assert_eq!(d["attribution_source"], "bpf");
         assert_eq!(d["oom_score_adj"], "-998");
         assert_eq!(
             d["rss_bytes"],
@@ -458,12 +605,28 @@ print fmt: \"pid=%d\", REC->pid
     }
 
     #[test]
+    fn a_victim_cgroup_that_does_not_resolve_falls_back_to_proc() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut r, _, alloc_cg) = resolver(dir.path());
+        let layout = parse_format(FORMAT).unwrap();
+        let bytes = record(777, alloc_cg, &victim_data(4242, "python3"));
+        let rec = parse_record(&bytes).unwrap();
+        // An id no cgroup has, and no id at all: both read /proc/<pid>/cgroup.
+        for id in [Some(u64::MAX), None] {
+            let event = decode(&rec, id, &layout, &mut r, clock(), 4096).unwrap();
+            assert_eq!(event.container_id, DOCKER);
+            assert_eq!(event.detail["attribution_source"], "proc");
+        }
+    }
+
+    #[test]
     fn a_self_inflicted_kill_names_no_trigger() {
         let dir = tempfile::tempdir().unwrap();
         let (mut r, victim_cg, _) = resolver(dir.path());
         let layout = parse_format(FORMAT).unwrap();
         let bytes = record(4242, victim_cg, &victim_data(4242, "python3"));
-        let event = decode(&bytes, &layout, &mut r, clock(), 4096).unwrap();
+        let rec = parse_record(&bytes).unwrap();
+        let event = decode(&rec, Some(victim_cg), &layout, &mut r, clock(), 4096).unwrap();
         assert_eq!(event.container_id, DOCKER);
         assert!(!event.detail.contains_key("trigger_pid"));
         assert!(!event.detail.contains_key("trigger_container_id"));
@@ -475,7 +638,8 @@ print fmt: \"pid=%d\", REC->pid
         let (mut r, _, alloc_cg) = resolver(dir.path());
         let layout = parse_format(FORMAT).unwrap();
         let bytes = record(777, alloc_cg, &victim_data(31337, "worker"));
-        let event = decode(&bytes, &layout, &mut r, clock(), 4096).unwrap();
+        let rec = parse_record(&bytes).unwrap();
+        let event = decode(&rec, None, &layout, &mut r, clock(), 4096).unwrap();
         assert_eq!((event.pid, event.comm.as_str()), (31337, "worker"));
         assert_eq!(event.container_id, "");
         assert!(event.detail["attribution"].contains("/proc/31337/cgroup"));
@@ -488,7 +652,8 @@ print fmt: \"pid=%d\", REC->pid
         let mut layout = parse_format(FORMAT).unwrap();
         layout.kilobytes = false;
         let bytes = record(4242, 0, &victim_data(4242, "python3"));
-        let event = decode(&bytes, &layout, &mut r, clock(), 16384).unwrap();
+        let rec = parse_record(&bytes).unwrap();
+        let event = decode(&rec, None, &layout, &mut r, clock(), 16384).unwrap();
         assert_eq!(
             event.detail["total_vm_bytes"],
             (4_000_000u64 * 16384).to_string()
@@ -500,11 +665,132 @@ print fmt: \"pid=%d\", REC->pid
         let dir = tempfile::tempdir().unwrap();
         let (mut r, _, _) = resolver(dir.path());
         let layout = parse_format(FORMAT).unwrap();
-        assert!(decode(&[1, 2, 3], &layout, &mut r, clock(), 4096).is_err());
+        assert!(parse_record(&[1, 2, 3]).is_err());
         // A layout whose pid lies past what was copied.
         let mut far = layout.clone();
         far.pid.offset = DATA_LEN + 10;
         let bytes = record(1, 0, &victim_data(4242, "x"));
-        assert!(decode(&bytes, &far, &mut r, clock(), 4096).is_err());
+        let rec = parse_record(&bytes).unwrap();
+        assert!(decode(&rec, None, &far, &mut r, clock(), 4096).is_err());
+    }
+
+    /// A ring buffer that hands out scripted batches, one per pass: `None`
+    /// ends a pass, and the next call loads the next batch.
+    struct Batches {
+        queue: std::collections::VecDeque<Vec<Vec<u8>>>,
+        current: Vec<Vec<u8>>,
+        need_load: bool,
+    }
+
+    impl RingSource for Batches {
+        fn next_record(&mut self) -> Option<Vec<u8>> {
+            if self.need_load {
+                self.current = self.queue.pop_front().unwrap_or_default();
+                self.current.reverse();
+                self.need_load = false;
+            }
+            let next = self.current.pop();
+            if next.is_none() {
+                self.need_load = true;
+            }
+            next
+        }
+        fn victim_walk(&self) -> bool {
+            true
+        }
+    }
+
+    fn handle(batches: Vec<Vec<Vec<u8>>>) -> OomHandle {
+        OomHandle {
+            layout: parse_format(FORMAT).unwrap(),
+            source: Box::new(Batches {
+                queue: batches.into(),
+                current: Vec::new(),
+                need_load: true,
+            }),
+            page_size: 4096,
+            expects_victim: true,
+            victims: HashMap::new(),
+            held: Vec::new(),
+        }
+    }
+
+    fn pass(h: &mut OomHandle, r: &mut Resolver) -> Vec<HostEvent> {
+        let mut ctx = DrainCtx {
+            resolver: r,
+            clock: clock(),
+        };
+        h.drain(&mut ctx)
+    }
+
+    #[test]
+    fn the_victim_record_pairs_with_its_formatted_record_in_either_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut r, victim_cg, alloc_cg) = resolver(dir.path());
+        let formatted = record(777, alloc_cg, &victim_data(4242, "python3"));
+        let victim = victim_record(4242, victim_cg);
+        for batch in [
+            vec![victim.clone(), formatted.clone()],
+            vec![formatted.clone(), victim.clone()],
+        ] {
+            let mut h = handle(vec![batch]);
+            let events = pass(&mut h, &mut r);
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].container_id, DOCKER);
+            assert_eq!(events[0].detail["attribution_source"], "bpf");
+        }
+    }
+
+    #[test]
+    fn a_formatted_record_waits_one_pass_for_a_victim_record_that_straddles_the_drain() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut r, victim_cg, alloc_cg) = resolver(dir.path());
+        let formatted = record(777, alloc_cg, &victim_data(4242, "python3"));
+        let mut h = handle(vec![vec![formatted], vec![victim_record(4242, victim_cg)]]);
+        assert!(
+            pass(&mut h, &mut r).is_empty(),
+            "held for its victim record"
+        );
+        let events = pass(&mut h, &mut r);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].detail["attribution_source"], "bpf");
+    }
+
+    #[test]
+    fn a_formatted_record_whose_victim_never_arrives_is_emitted_through_proc() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut r, _, alloc_cg) = resolver(dir.path());
+        let formatted = record(777, alloc_cg, &victim_data(4242, "python3"));
+        let mut h = handle(vec![vec![formatted], vec![]]);
+        assert!(pass(&mut h, &mut r).is_empty());
+        let events = pass(&mut h, &mut r);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].container_id, DOCKER);
+        assert_eq!(events[0].detail["attribution_source"], "proc");
+    }
+
+    #[test]
+    fn one_pass_reads_at_most_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut r, _, alloc_cg) = resolver(dir.path());
+        let formatted = record(777, alloc_cg, &victim_data(4242, "python3"));
+        let mut h = handle(vec![vec![formatted; MAX_PER_PASS + 50]]);
+        h.expects_victim = false;
+        let events = pass(&mut h, &mut r);
+        assert_eq!(events.len(), MAX_PER_PASS);
+        // The rest are still in the buffer for the next pass.
+        assert_eq!(pass(&mut h, &mut r).len(), 50);
+    }
+
+    #[test]
+    fn offsets_are_plain_numbers_the_loader_can_pass_as_globals() {
+        let o = VictimOffsets {
+            task_pid: 1,
+            task_cgroups: 2,
+            css_set_dfl_cgrp: 3,
+            cgroup_kn: 4,
+            kn_id: 5,
+        };
+        assert_eq!(o.kn_id, 5);
     }
 }
