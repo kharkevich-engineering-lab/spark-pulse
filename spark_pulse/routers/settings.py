@@ -207,6 +207,7 @@ def _leader_block() -> dict:
             "url": "",
             "term": 0,
             "this_replica": "",
+            "error": "",
         }
     return lease.holder_summary()
 

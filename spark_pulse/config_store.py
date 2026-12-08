@@ -12,11 +12,15 @@ Two stores behind one interface, chosen per call by ``cluster.ha_mode()``:
   version fails.
 
 **One catalogue of secret-bearing settings** (:func:`split_settings`): the
-top-level keys in :data:`SECRET_SETTING_KEYS` (``oidc_client_secret``,
-``database_url``, whose URL may carry a password) and the credential fields of
-each ``model_sources`` entry (:data:`SECRET_SOURCE_FIELDS`) are moved into the
-sealed row on every write and merged back on read. The clear settings row never
-holds one.
+top-level keys in :data:`SECRET_SETTING_KEYS` (``oidc_client_secret``) and the credential fields of each ``model_sources``
+entry (:data:`SECRET_SOURCE_FIELDS`) are moved into the sealed row on every
+write and merged back on read. The clear settings row never holds one.
+
+**Per replica, not shared** (:data:`LOCAL_KEYS`): ``database_url`` is how a
+replica finds the database at all, and may carry a password, so it never enters
+either row. It stays in this replica's own 0600 ``settings.json``; ``split``
+drops it, ``join`` never restores it, and ``config`` layers the local value
+back on top of what the store returns.
 
 **The import** (:meth:`DbConfigStore.import_files`) happens once, on the first
 HA start, recorded in ``meta`` in the same transaction as the rows. It reads
@@ -24,10 +28,12 @@ the files *strictly*: a file that is unreadable or not a JSON object aborts the
 import without the marker and says why (:class:`ConfigImportError`), because an
 empty import marked done would discard the settings for good. After a
 successful import the secrets are scrubbed from the files (rewritten 0600 with
-a note that they live in the cluster store); ``database_url`` is kept in
-``settings.json`` since it can be what finds the database at all.
-``spark-pulse cluster adopt-settings`` imports another replica's files
-explicitly.
+a note that they live in the cluster store), on the importing replica and on
+every other replica the first time it sees the import is done;
+``database_url`` stays in ``settings.json``. ``spark-pulse cluster
+adopt-settings`` imports another replica's files explicitly; with ``--force``
+the imported secrets are merged over the sealed ones (an empty or scrubbed file
+never replaces them) and both files must be named.
 
 **Reads are cached** per store with the settings version as the invalidation
 token. A version check runs at most once a second; from a running event loop it
@@ -154,6 +160,20 @@ def split_settings(settings: dict) -> tuple[dict, dict]:
     return clean, secret
 
 
+def _merge_secret_part(held: dict, new: dict) -> dict:
+    """``new`` over ``held``, per ``model_sources`` entry rather than wholesale."""
+    merged = copy.deepcopy(held)
+    for name, value in new.items():
+        if name == "model_sources" and isinstance(value, dict):
+            sources = dict(merged.get("model_sources") or {})
+            for index, found in value.items():
+                sources[index] = {**(sources.get(index) or {}), **found}
+            merged["model_sources"] = sources
+        else:
+            merged[name] = value
+    return merged
+
+
 def join_settings(clean: dict, secret: dict) -> dict:
     """The inverse of :func:`split_settings`."""
     joined = copy.deepcopy(clean)
@@ -179,6 +199,10 @@ class ConfigStore(Protocol):
 
     def version(self) -> object:
         """A token that differs whenever the shared state changed."""
+        ...
+
+    def load_versioned(self) -> tuple[object, dict]:
+        """``(version, settings)`` from one read, never two."""
         ...
 
 
@@ -211,6 +235,9 @@ class FileConfigStore:
 
     def version(self) -> object:
         return None
+
+    def load_versioned(self) -> tuple[object, dict]:
+        return None, self.load_settings()
 
 
 FILES = FileConfigStore()
@@ -246,6 +273,8 @@ class DbConfigStore:
         self._checked = 0.0
         self._refreshing = False
         self._imported = False
+        #: A fatal error the background refresh met, raised on the next read.
+        self._error: BaseException | None = None
 
     @property
     def key(self) -> bytes:
@@ -259,6 +288,11 @@ class DbConfigStore:
         if not db.is_done(IMPORTED_KEY):
             self.import_files()
         self._imported = True  # a marker is never removed, so it stays true
+        # The import is done, by us or by another replica: this machine's own
+        # files must not keep a second copy of what is sealed in the database.
+        from spark_pulse import config as cfg
+
+        scrub_files(cfg._SETTINGS_PATH, cfg._SECRETS_PATH)
 
     def import_files(
         self,
@@ -286,6 +320,12 @@ class DbConfigStore:
         except ConfigImportError as exc:
             logger.error("settings were NOT imported into the database: %s", exc)
             raise
+        if force and secrets and set(secrets) <= {"_note"}:
+            raise ConfigImportError(
+                f"{secrets_path} holds only its scrub note: it was already "
+                "imported, and forcing it would replace the sealed secrets with "
+                "nothing"
+            )
         secrets.pop("_note", None)
         settings.pop(NOTE_KEY, None)
         clean, secret_part = split_settings(settings)
@@ -299,6 +339,12 @@ class DbConfigStore:
                 srow = session.get(SecretRow, _SECRETS_ROW)
                 version = (crow.version + 1) if crow is not None else 1
                 body = json.dumps(clean)
+                if srow is not None and srow.sealed:
+                    # Merge over what is sealed: a forced import adds and
+                    # updates, it never empties.
+                    held = self._open(srow.sealed, srow.version)
+                    secrets = {**held["secrets"], **secrets}
+                    secret_part = _merge_secret_part(held["settings"], secret_part)
                 sealed = self._seal(
                     {"secrets": secrets, "settings": secret_part}, version
                 )
@@ -327,7 +373,9 @@ class DbConfigStore:
         except IntegrityError:
             return False  # another replica imported at the same moment
         with self._lock:
-            self._snap = None
+            self._snap = (version, join_settings(clean, secret_part), dict(secrets))
+            self._checked = time.monotonic()
+            self._error = None
         logger.info("imported the settings and secrets files into the database")
         if not explicit:
             scrub_files(settings_path, secrets_path)
@@ -389,10 +437,13 @@ class DbConfigStore:
             with self._lock:
                 self._snap = snap
                 self._checked = time.monotonic()
+                self._error = None
             return snap
-        except cluster.ClusterKeyError:
-            raise  # a wrong key must refuse, never serve a stale value
-        except ConfigImportError:
+        except (cluster.ClusterKeyError, ConfigImportError):
+            # A wrong key must refuse, never serve a stale value; and the
+            # next refresh waits its turn rather than hammering the database.
+            with self._lock:
+                self._checked = time.monotonic()
             raise
         except Exception:
             with self._lock:
@@ -406,15 +457,19 @@ class DbConfigStore:
     def _snapshot(self) -> tuple[int, dict, dict]:
         with self._lock:
             snap = self._snap
-            fresh = snap is not None and (
-                time.monotonic() - self._checked < REFRESH_SECONDS
-            )
+            recent = time.monotonic() - self._checked < REFRESH_SECONDS
+            error = self._error  # the background refresh met a fatal one
+            if error is not None and recent:
+                raise error
+            fresh = snap is not None and recent
             if fresh:
                 return snap  # type: ignore[return-value]
             if snap is not None and _on_event_loop():
                 if not self._refreshing:
                     self._refreshing = True
                     threading.Thread(target=self._refresh_quietly, daemon=True).start()
+                if error is not None:
+                    raise error  # never the stale value, until a refresh clears it
                 return snap
         result = self._refresh()
         assert result is not None
@@ -424,6 +479,10 @@ class DbConfigStore:
         """The background refresh. It alone owns ``_refreshing``."""
         try:
             self._refresh()
+        except (cluster.ClusterKeyError, ConfigImportError) as exc:
+            logger.error("the shared settings cannot be read: %s", exc)
+            with self._lock:
+                self._error = exc
         except Exception:
             logger.warning("could not refresh the shared settings", exc_info=True)
         finally:
@@ -437,6 +496,10 @@ class DbConfigStore:
 
     def version(self) -> object:
         return self._snapshot()[0]
+
+    def load_versioned(self) -> tuple[object, dict]:
+        snap = self._snapshot()
+        return snap[0], copy.deepcopy(snap[1])
 
     # -- writes: both rows, one transaction -----------------------------------
 
@@ -478,6 +541,11 @@ class DbConfigStore:
                 if secrets_change is not None:
                     secrets_change(secrets)
                 clean, secret_part = split_settings(settings)
+                installed = (
+                    seen + 1,
+                    join_settings(clean, secret_part),
+                    copy.deepcopy(secrets),
+                )
                 now = time.time()
                 moved = session.execute(
                     update(ConfigRow)
@@ -498,7 +566,9 @@ class DbConfigStore:
                     )
                 )
             with self._lock:
-                self._snap = None
+                self._snap = installed
+                self._checked = time.monotonic()
+                self._error = None
             return
         raise RuntimeError("could not write the shared settings: lost the race")
 

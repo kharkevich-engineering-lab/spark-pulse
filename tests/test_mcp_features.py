@@ -520,8 +520,10 @@ class TestConfirmation:
         with pytest.raises(mcp_confirm.StateError):
             mcp_confirm.read_state(forged, tool=tool, args=self.ARGS, subject="alice")
 
-    def test_used_nonces_are_swept_when_they_expire(self):
-        from spark_pulse import db
+    def test_used_nonces_are_swept_when_they_expire(self, monkeypatch):
+        from spark_pulse import cluster, db
+
+        monkeypatch.setattr(cluster, "ha_mode", lambda: True)
 
         with db.session_scope() as session:
             session.add(mcp_confirm.UsedNonce(digest="old", expires_at=time.time() - 1))
@@ -533,7 +535,25 @@ class TestConfirmation:
             assert session.get(mcp_confirm.UsedNonce, "old") is None
             assert session.get(mcp_confirm.UsedNonce, "new") is not None
 
-    def test_a_confirmation_is_spent_once_in_the_table(self):
+    def test_outside_ha_a_confirmation_is_spent_in_memory_not_the_table(self):
+        from spark_pulse import db
+
+        tool = TOOLS_BY_NAME["delete_benchmark"]
+        state = mcp_confirm.ask(tool, self.ARGS, subject="alice")["requestState"]
+        payload = mcp_confirm.read_state(
+            state, tool=tool, args=self.ARGS, subject="alice"
+        )
+        mcp_confirm.consume(payload)
+        with pytest.raises(mcp_confirm.StateError, match="already used"):
+            mcp_confirm.consume(payload)
+        with db.session_scope() as session:
+            assert session.query(mcp_confirm.UsedNonce).count() == 0
+
+    def test_a_confirmation_is_spent_once_in_the_table(self, monkeypatch):
+        from spark_pulse import cluster
+
+        monkeypatch.setattr(cluster, "ha_mode", lambda: True)
+        monkeypatch.setattr(cluster, "subkey", lambda purpose: b"k" * 32)
         tool = TOOLS_BY_NAME["delete_benchmark"]
         state = mcp_confirm.ask(tool, self.ARGS, subject="alice")["requestState"]
         payload = mcp_confirm.read_state(

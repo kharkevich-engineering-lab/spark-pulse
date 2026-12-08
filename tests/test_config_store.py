@@ -303,3 +303,90 @@ def test_database_url_updates_go_to_this_replicas_file(ha, files):
     assert json.loads((files / "settings.json").read_text())["database_url"]
     assert cfg._data["database_url"] == "postgresql://u@h/db"
     assert "database_url" not in config_store.store().load_settings()
+
+
+# -- the third review ------------------------------------------------------------
+
+
+def test_a_forced_import_merges_secrets_and_refuses_a_scrubbed_file(
+    files, key, tmp_path
+):
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "s.json").write_text(json.dumps({"webui_port": 7}))
+    (other / "k.json").write_text(json.dumps({"hf_token": "hf_a", "keep": "me"}))
+    store = config_store.DbConfigStore(key=key)
+    assert store.import_files(other / "s.json", other / "k.json")
+    (other / "k.json").write_text(json.dumps({"_note": config_store.NOTE}))
+    with pytest.raises(config_store.ConfigImportError, match="scrub note"):
+        store.import_files(other / "s.json", other / "k.json", force=True)
+    (other / "k.json").write_text(json.dumps({"hf_token": "hf_b"}))
+    assert store.import_files(other / "s.json", other / "k.json", force=True)
+    assert store.load_secrets() == {"hf_token": "hf_b", "keep": "me"}
+
+
+def test_adopt_settings_force_needs_both_files(files):
+    from click.testing import CliRunner
+
+    from spark_pulse.cli import main
+
+    result = CliRunner().invoke(
+        main, ["cluster", "adopt-settings", "--force", "--settings", "x.json"]
+    )
+    assert result.exit_code != 0
+
+
+def test_the_version_and_settings_come_from_one_snapshot(ha):
+    store = config_store.store()
+    store.modify_settings(lambda d: d.update(thread_pool_size=3))
+    version, settings = store.load_versioned()
+    assert version == store.version()
+    assert settings["thread_pool_size"] == 3
+
+
+def test_a_write_installs_the_new_snapshot(ha):
+    store = config_store.store()
+    store.modify_settings(lambda d: d.update(thread_pool_size=4))
+    assert store._snap is not None
+    assert store._snap[1]["thread_pool_size"] == 4
+
+
+def test_a_fatal_error_met_off_the_loop_is_raised_on_the_next_read(ha, monkeypatch):
+    store = config_store.store()
+    store.load_settings()
+    real_snap = store._snap
+
+    def boom():
+        raise cluster.ClusterKeyError("wrong key")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "_read", boom)
+        store._snap = (0, {}, {})
+        store._refresh_quietly()
+        assert store._error is not None
+        with pytest.raises(cluster.ClusterKeyError):
+            store.load_settings()
+    store._error, store._snap, store._checked = None, real_snap, 0.0
+
+
+def test_a_fatal_refresh_failure_throttles_the_next_refresh(ha, monkeypatch):
+    monkeypatch.setattr(config_store, "REFRESH_SECONDS", 60.0)
+    store = config_store.store()
+    store.load_settings()
+
+    def boom():
+        raise cluster.ClusterKeyError("wrong key")
+
+    monkeypatch.setattr(store, "_read", boom)
+    monkeypatch.setattr(store, "_snap", (0, {}, {}))
+    store._checked = 0.0
+    with pytest.raises(cluster.ClusterKeyError):
+        store._refresh()
+    assert store._checked > 0.0
+
+
+def test_a_replica_that_did_not_import_scrubs_its_files_once_it_sees_it_done(ha, files):
+    config_store.store().modify_secrets(lambda d: d.update(hf_token="x"))
+    (files / "secrets.json").write_text(json.dumps({"hf_token": "stale"}))
+    config_store.DbConfigStore(key=cluster.cluster_key())._ensure()
+    assert "stale" not in (files / "secrets.json").read_text()

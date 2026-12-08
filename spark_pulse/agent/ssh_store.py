@@ -61,6 +61,10 @@ ADOPTED_KEY = "cluster.ssh_adopted"
 HOSTS_IMPORTED_KEY = "cluster.known_hosts_imported"
 _PURPOSE = "ssh-seal"
 _KEY_ROW = "bootstrap"
+_DIFFERENT_KEY = (
+    "the database already holds a different bootstrap key; "
+    "importing this one would orphan the nodes that trust it"
+)
 
 
 class SshKeyRow(db.Base):
@@ -216,6 +220,15 @@ def trust_row(pattern: str, entry: str) -> bool:
     False when that exact key is recorded already. A different key for the same
     algorithm replaces it with a warning, as the file path does.
     """
+    try:
+        return _trust_row_once(pattern, entry)
+    except IntegrityError:
+        # Another replica recorded the same pattern at the same moment: read
+        # what is there now and treat an identical key as the duplicate it is.
+        return _trust_row_once(pattern, entry)
+
+
+def _trust_row_once(pattern: str, entry: str) -> bool:
     algorithm = entry.split(" ", 1)[0]
     with db.session_scope() as session:
         row = session.get(KnownHostRow, (pattern, algorithm))
@@ -269,17 +282,26 @@ def _file_lines(path: Path) -> list[tuple[str, str]]:
 
 
 def _add_missing(session, lines: list[tuple[str, str]], now: float) -> int:
+    """Insert the rows ``lines`` lack. A row another replica inserted a moment
+    ago loses its savepoint, is re-read and counts as the duplicate it is."""
     added = 0
     for pattern, entry in lines:
         algorithm = entry.split(" ", 1)[0]
-        if session.get(KnownHostRow, (pattern, algorithm)) is None:
-            session.add(
-                KnownHostRow(
-                    pattern=pattern, algorithm=algorithm, entry=entry, updated_at=now
+        if session.get(KnownHostRow, (pattern, algorithm)) is not None:
+            continue
+        try:
+            with session.begin_nested():
+                session.add(
+                    KnownHostRow(
+                        pattern=pattern,
+                        algorithm=algorithm,
+                        entry=entry,
+                        updated_at=now,
+                    )
                 )
-            )
-            session.flush()
             added += 1
+        except IntegrityError:
+            session.expire_all()  # it is there now: not ours to add
     return added
 
 
@@ -357,6 +379,12 @@ def check_adoptable(
     lines = _file_lines(known_hosts)
     private = private_path.read_bytes() if private_path.exists() else None
     public = _derive_public(private, pub_path) if private is not None else ""
+    if private is not None:
+        with db.session_scope() as session:
+            existing = session.get(SshKeyRow, _KEY_ROW)
+            held = existing.public if existing is not None else None
+        if held is not None and held != public:
+            raise cluster.ClusterKeyError(_DIFFERENT_KEY)
     return private, public, lines
 
 
@@ -378,10 +406,7 @@ def adopt_files(
         if private is not None:
             existing = session.get(SshKeyRow, _KEY_ROW)
             if existing is not None and existing.public != public:
-                raise cluster.ClusterKeyError(
-                    "the database already holds a different bootstrap key; "
-                    "importing this one would orphan the nodes that trust it"
-                )
+                raise cluster.ClusterKeyError(_DIFFERENT_KEY)
             if existing is None:
                 session.add(
                     SshKeyRow(

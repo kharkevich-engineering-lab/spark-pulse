@@ -1051,7 +1051,10 @@ def cluster_adopt_ca(directory):
 @click.option(
     "--force",
     is_flag=True,
-    help="Replace settings and secrets already in the database.",
+    help=(
+        "Replace the settings already in the database and merge these secrets "
+        "over the sealed ones. Needs --settings and --secrets."
+    ),
 )
 def cluster_adopt_settings(settings_file, secrets_file, force):
     """Import settings.json and secrets.json into the shared database.
@@ -1070,6 +1073,13 @@ def cluster_adopt_settings(settings_file, secrets_file, force):
             click.echo(
                 "Refusing to adopt: the database is not PostgreSQL. Point "
                 "SPARK_PULSE_DATABASE_URL at the shared PostgreSQL first.",
+                err=True,
+            )
+            sys.exit(1)
+        if force and not (settings_file and secrets_file):
+            click.echo(
+                "--force needs both --settings and --secrets: it replaces what "
+                "is in the database, so say which files it comes from.",
                 err=True,
             )
             sys.exit(1)

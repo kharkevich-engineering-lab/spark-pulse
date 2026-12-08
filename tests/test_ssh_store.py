@@ -233,3 +233,32 @@ def test_adoption_with_nothing_to_import_sets_no_marker(tmp_path, key):
         ssh_store.adopt_files(tmp_path / "agent", tmp_path / "none", key=key) is False
     )
     assert not db.is_done(ssh_store.ADOPTED_KEY)
+
+
+def test_adoption_checks_the_database_key_before_anything_moves(tmp_path, key):
+    ssh_store.materialise_key(tmp_path / "first", key=key)
+    other = generate_keypair("x")
+    bootstrap = tmp_path / "agent" / "bootstrap"
+    bootstrap.mkdir(parents=True)
+    (bootstrap / "id_ed25519").write_bytes(other.private_openssh)
+    (bootstrap / "id_ed25519.pub").write_text(other.public_openssh + "\n")
+    with pytest.raises(cluster.ClusterKeyError, match="different bootstrap key"):
+        ssh_store.check_adoptable(tmp_path / "agent", tmp_path / "none")
+
+
+def test_a_row_another_replica_inserted_is_a_duplicate(tmp_path, monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+
+    real = ssh_store._trust_row_once
+    calls = []
+
+    def racing(pattern, entry):
+        if not calls:
+            calls.append(1)
+            real(pattern, entry)  # the other replica wins
+            raise IntegrityError("x", {}, Exception("dup"))
+        return real(pattern, entry)
+
+    monkeypatch.setattr(ssh_store, "_trust_row_once", racing)
+    assert ssh_store.trust_row("10.0.0.9", "ssh-ed25519 AAAA") is False
+    assert ssh_store.known_host_lines() == ["10.0.0.9 ssh-ed25519 AAAA"]

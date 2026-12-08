@@ -21,7 +21,9 @@ binds:
 * **once** — a nonce consumed on use, because deleting is the kind of thing
   the spec says must be enforced single-use server-side. The spent nonces are
   rows (``mcp_confirm_used``), inserted under a primary key, so two replicas
-  cannot both spend one confirmation (#316).
+  cannot both spend one confirmation (#316). Outside HA mode there is one
+  process, so the spent nonces are a dict in memory and the table is never
+  touched.
 
 A client that declares no elicitation (and every 2025 client, whose
 elicitation was a server-initiated request this server does not make) gets the
@@ -36,6 +38,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import threading
 import time
 from typing import Any
 
@@ -135,9 +138,7 @@ def read_state(
         raise StateError("requestState was issued for a different call")
     if float(payload.get("exp", 0)) < time.time():
         raise StateError("requestState expired; call the tool again")
-    with db.session_scope() as session:
-        spent = session.get(UsedNonce, _nonce_digest(payload.get("nonce")))
-    if spent is not None:
+    if _is_spent(_nonce_digest(payload.get("nonce"))):
         raise StateError("requestState was already used; call the tool again")
     return payload
 
@@ -147,30 +148,50 @@ SWEEP_SECONDS = 60.0
 _last_sweep = 0.0
 
 
+#: Spent nonces outside HA mode: digest -> expiry. One process, so no table.
+_spent: dict[str, float] = {}
+_spent_lock = threading.Lock()
+
+
+def _is_spent(digest: str) -> bool:
+    if not cluster.ha_mode():
+        with _spent_lock:
+            return digest in _spent
+    with db.session_scope() as session:
+        return session.get(UsedNonce, digest) is not None
+
+
 def _sweep(now: float | None = None, *, force: bool = False) -> None:
     global _last_sweep
     now = time.time() if now is None else now
     if not force and now - _last_sweep < SWEEP_SECONDS:
         return
     _last_sweep = now
-    with db.session_scope() as session:
-        session.execute(delete(UsedNonce).where(UsedNonce.expires_at < now))
+    with _spent_lock:
+        for digest in [d for d, exp in _spent.items() if exp < now]:
+            del _spent[digest]
+    if cluster.ha_mode():
+        with db.session_scope() as session:
+            session.execute(delete(UsedNonce).where(UsedNonce.expires_at < now))
 
 
 def consume(payload: dict[str, Any]) -> None:
     """Spend the confirmation. The primary key makes it once across replicas:
     the insert that loses the race raises, and nothing runs."""
     _sweep()
+    digest = _nonce_digest(payload["nonce"])
+    # Kept past the state's own expiry by one more window, so clock skew
+    # between replicas cannot make a spent nonce look new.
+    expires = float(payload["exp"]) + STATE_SECONDS
+    if not cluster.ha_mode():
+        with _spent_lock:
+            if digest in _spent:
+                raise StateError("requestState was already used; call the tool again")
+            _spent[digest] = expires
+        return
     try:
         with db.session_scope() as session:
-            session.add(
-                UsedNonce(
-                    digest=_nonce_digest(payload["nonce"]),
-                    # Kept past the state's own expiry by one more window, so clock
-                    # skew between replicas cannot make a spent nonce look new.
-                    expires_at=float(payload["exp"]) + STATE_SECONDS,
-                )
-            )
+            session.add(UsedNonce(digest=digest, expires_at=expires))
     except IntegrityError:
         raise StateError("requestState was already used; call the tool again") from None
 

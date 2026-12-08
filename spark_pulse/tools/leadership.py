@@ -413,6 +413,7 @@ class Leadership:
             "url": self.url if mine else seen.url,
             "term": self._term if mine else seen.term,
             "this_replica": self.holder,
+            "error": self._prepare_error,
         }
 
     def raise_floor(self, floor: int) -> int:

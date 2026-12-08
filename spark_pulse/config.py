@@ -177,14 +177,16 @@ class _Config:
         try:
             store = config_store.store() if shared else config_store.FILES
             try:
-                data.update(store.load_settings())
+                # One snapshot gives both, so the version can never be newer
+                # than the settings it is recorded beside.
+                version, loaded = store.load_versioned()
+                data.update(loaded)
                 if _is_db_store(store):
                     # What is per replica stays in this replica's own file.
                     local = config_store.FILES.load_settings()
                     data.update(
                         {k: local[k] for k in config_store.LOCAL_KEYS if k in local}
                     )
-                version = store.version()
             except _FATAL:
                 raise
             except Exception:
