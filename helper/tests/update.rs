@@ -579,15 +579,21 @@ fn unknown_stage_metadata_keys_are_ignored() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_different_pre_release_printed_is_refused_as_not_running() {
+fn a_different_version_printed_is_refused_by_name() {
     let f = fixture(Offer {
         version: "9.9.9-rc.1",
         prints: "9.9.9",
         ..Offer::default()
     });
     let err = update::apply(&f.env).err().unwrap();
+    assert!(err.detail.starts_with("version mismatch"), "{}", err.detail);
     assert!(
-        err.detail.starts_with("staged helper does not run"),
+        err.detail.contains("metadata says 9.9.9-rc.1"),
+        "{}",
+        err.detail
+    );
+    assert!(
+        err.detail.contains("binary reports \"9.9.9\""),
         "{}",
         err.detail
     );
@@ -706,4 +712,34 @@ fn update_helper_is_available_unsigned_only_with_the_switch() {
     env.update.allow_unsigned = true;
     assert!((action.available)(&env).is_ok());
     assert_eq!(env.update.mode().name(), "unsigned");
+}
+
+#[test]
+fn pep_440_and_semver_forms_order_and_compare_equal() {
+    use spark_pulse_helper::update::{same_version, version_at_least as at_least};
+    // The failure seen on the cluster.
+    assert!(at_least("2.6.0.dev3", "2.6.0.dev2"));
+    assert!(!at_least("2.6.0.dev2", "2.6.0.dev3"));
+    assert!(at_least("2.6.0.dev10", "2.6.0.dev9"));
+    // dev < a < b < rc < release
+    assert!(at_least("2.6.0a1", "2.6.0.dev9"));
+    assert!(at_least("2.6.0b1", "2.6.0a9"));
+    assert!(at_least("2.6.0rc1", "2.6.0b9"));
+    assert!(at_least("2.6.0", "2.6.0rc9"));
+    assert!(!at_least("2.6.0rc1", "2.6.0"));
+    assert!(!at_least("2.6.0.dev3", "2.6.0"));
+    assert!(at_least("2.6.1.dev1", "2.6.0"));
+    // The same release in either spelling.
+    assert!(same_version("2.6.0rc1", "2.6.0-rc.1"));
+    assert!(same_version("2.6.0.dev3", "2.6.0-dev.3"));
+    assert!(same_version("2.6.0a1", "2.6.0-alpha.1"));
+    assert!(same_version("2.6.0b2", "2.6.0-beta.2"));
+    assert!(!same_version("2.6.0rc1", "2.6.0-rc.2"));
+    // Mixed pairs.
+    assert!(at_least("2.6.0-rc.1", "2.6.0.dev9"));
+    assert!(at_least("2.6.0rc2", "2.6.0-rc.1"));
+    assert!(at_least("2.6.0", "2.6.0-rc.1"));
+    // Junk is still never at least.
+    assert!(!at_least("2.6.0.devx", "2.6.0"));
+    assert!(!at_least("2.6.0.", "2.6.0"));
 }

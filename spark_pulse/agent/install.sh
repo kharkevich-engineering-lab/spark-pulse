@@ -399,7 +399,14 @@ if [ "$HELPER" -eq 1 ]; then
     # shellcheck disable=SC2086 # the lists are unit names, split on purpose
     sudo systemctl enable --now $HELPER_SOCKETS
     # shellcheck disable=SC2086
-    sudo systemctl try-restart $HELPER_SOCKETS $HELPER_SERVICES
+    sudo systemctl stop $HELPER_SERVICES
+    # A service restarted beside its socket starts without the inherited fd and
+    # cannot bind; stopped, the next connection activates it with the fd.
+    # shellcheck disable=SC2086
+    sudo systemctl restart $HELPER_SOCKETS
+    for sock in /run/spark-pulse-helper/helper.sock /run/spark-pulse-actions/actions.sock /run/spark-pulse-caches/caches.sock; do
+        sudo "$HELPER_DIR/spark-pulse-helper" hello "$sock" >/dev/null || die "the helper did not answer on $sock"
+    done
     say "installed the privileged helper"
 fi
 

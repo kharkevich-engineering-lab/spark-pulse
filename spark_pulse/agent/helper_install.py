@@ -307,17 +307,40 @@ class HelperPlan:
         steps += self.link_steps(previous_link)
         return steps
 
+    def socket_paths(self) -> list[str]:
+        """The path each socket unit listens on, read from the units written."""
+        found: list[str] = []
+        for name in self.sockets:
+            for line in self.units[name].splitlines():
+                if line.startswith("ListenStream="):
+                    found.append(line.split("=", 1)[1].strip())
+        return found
+
     def activate_steps(self) -> list[Step]:
-        """Enable the sockets, then restart whatever is already running onto
-        the new binary, config and units (``try-restart`` starts nothing)."""
+        """Enable the sockets, then put the helper onto what changed.
+
+        The *services* are stopped and the *sockets* restarted. A service
+        restarted beside its socket starts with no inherited descriptor, tries
+        to bind the path itself and the sandbox refuses it; stopped, it is
+        started by the next connection with the socket systemd holds. Each
+        unit is then asked a ``hello``, which is that connection."""
+        helper = bootstrap.HELPER_BINARY
         return [
             Step(
                 "enable and start the helper sockets",
                 ("systemctl", "enable", "--now", *self.sockets),
             ),
             Step(
-                "restart the helper onto what changed",
-                ("systemctl", "try-restart", *self.sockets, *self.services),
+                "stop the helper services so activation restarts them",
+                ("systemctl", "stop", *self.services),
+            ),
+            Step(
+                "restart the helper sockets onto what changed",
+                ("systemctl", "restart", *self.sockets),
+            ),
+            *(
+                Step(f"check the helper answers on {path}", (helper, "hello", path))
+                for path in self.socket_paths()
             ),
         ]
 
@@ -534,26 +557,54 @@ def plan_install(
     )
 
 
-_VERSION = re.compile(r"(\d+(?:\.\d+)*)")
+_VERSION = re.compile(
+    r"(\d+(?:\.\d+)*)"
+    r"(?:[.\-]?(dev|alpha|a|beta|b|rc|c|preview|pre)[.\-]?(\d*)(?![A-Za-z]))?",
+    re.IGNORECASE,
+)
+# PEP 440's order: dev < a < b < rc < the release itself.
+_PHASES = {
+    "dev": 0,
+    "a": 1,
+    "alpha": 1,
+    "b": 2,
+    "beta": 2,
+    "c": 3,
+    "rc": 3,
+    "pre": 3,
+    "preview": 3,
+}
 _VERSIONED = re.compile(r"spark-pulse-helper-[0-9a-f]{12}")
 
 
-def parse_version(text: str) -> tuple[int, ...] | None:
-    """The first dotted number in ``text`` (``spark-pulse-helper 2.9.1``)."""
+def parse_version(text: str) -> tuple[tuple[int, ...], tuple[int, int]] | None:
+    """``(numbers, phase)`` of the first version in ``text``
+    (``spark-pulse-helper 2.9.1``), semver or PEP 440. ``2.6.0.dev3``,
+    ``2.6.0rc1`` and ``2.6.0-rc.1`` are pre-releases, phase ``(0, 3)``, ``(3, 1)``
+    and ``(3, 1)``; a release is ``(4, 0)``, above every one of them."""
     found = _VERSION.search(text or "")
-    return tuple(int(p) for p in found.group(1).split(".")) if found else None
+    if not found:
+        return None
+    numbers = tuple(int(p) for p in found.group(1).split("."))
+    if not found.group(2):
+        return numbers, (4, 0)
+    return numbers, (_PHASES[found.group(2).lower()], int(found.group(3) or 0))
 
 
 def refuses_downgrade(installed_line: str, shipped: str) -> bool:
     """Whether replacing ``installed_line`` (its ``--version`` output) with
-    ``shipped`` would go backwards. Tuples are padded to one length, so ``2.9``
-    and ``2.9.0`` are the same version. Unknown either side is never a refusal."""
+    ``shipped`` would go backwards. Numbers are padded to one length, so
+    ``2.9`` and ``2.9.0`` are the same version, and a pre-release is below its
+    release in PEP 440's order. Unknown either side is never a refusal."""
     have, want = parse_version(installed_line), parse_version(shipped)
     if not (have and want):
         return False
-    width = max(len(have), len(want))
-    pad = lambda v: v + (0,) * (width - len(v))  # noqa: E731
-    return pad(have) > pad(want)
+    width = max(len(have[0]), len(want[0]))
+
+    def padded(v: tuple[tuple[int, ...], tuple[int, int]]):
+        return v[0] + (0,) * (width - len(v[0])), v[1]
+
+    return padded(have) > padded(want)
 
 
 def shipped_version(binary: Any) -> str:

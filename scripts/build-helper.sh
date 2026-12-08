@@ -68,7 +68,9 @@ echo "build-helper: building $TARGET natively on $HOST_ARCH with $ENGINE"
     # The version is then written *beside* the binary, so nothing ever has to
     # execute a helper again (not as root, not on another architecture) to
     # learn what it is: the bundle carries this file and the install records it.
-    "$BUILT" --version | grep -oE "[0-9]+(\.[0-9]+)*" | head -1 \
+    # The whole token `--version` prints (`spark-pulse-helper <version>`): a
+    # dev or pre-release build (2.6.0.dev3, 2.6.0-rc.1) keeps its suffix.
+    "$BUILT" --version | awk "{ print \$NF }" \
       > /src/spark_pulse/agent/bin/spark-pulse-helper-'"$TARGET"'.version
     test -s /src/spark_pulse/agent/bin/spark-pulse-helper-'"$TARGET"'.version
     # The glibc floor and NEEDED check runs here, where the matching objdump is.

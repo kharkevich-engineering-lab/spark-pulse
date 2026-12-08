@@ -120,6 +120,13 @@ fn serve(unit: Unit) -> i32 {
             }
         };
     }
+    // A unit systemd started (it sets INVOCATION_ID) with no socket handed to
+    // it was started past its `.socket` unit, and binding its own path is
+    // refused by the sandbox: say what to do instead of "cannot bind".
+    if std::env::var_os("INVOCATION_ID").is_some() {
+        eprintln!("{}", missing_socket_message(unit));
+        return 1;
+    }
     let dir = match std::env::var_os(server::RUNTIME_DIR_ENV) {
         Some(d) if !d.is_empty() && config::overrides_allowed() => std::path::PathBuf::from(d),
         _ => server::default_runtime_dir(unit),
@@ -149,6 +156,20 @@ fn serve(unit: Unit) -> i32 {
             1
         }
     }
+}
+
+/// What a unit says when systemd started it without its socket.
+pub fn missing_socket_message(unit: Unit) -> String {
+    let name = match unit {
+        Unit::Actions => "spark-pulse-actions",
+        Unit::Caches => "spark-pulse-caches",
+        _ => "spark-pulse-helper",
+    };
+    format!(
+        "spark-pulse-helper: {name}.service started without its socket; \
+         stop it and start it through {name}.socket (systemctl stop {name}.service; \
+         systemctl restart {name}.socket)"
+    )
 }
 
 /// `s` as a JSON string literal: `"`, `\\` and control characters escaped, and

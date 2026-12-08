@@ -338,7 +338,8 @@ def helper_signatures(target: str) -> tuple[bytes, bytes] | None:
 
 
 def helper_version_of(binary: Path | str) -> str:
-    """The version recorded beside a helper build, as a dotted number, or ``""``.
+    """The version recorded beside a helper build, whole (``2.6.0.dev3``,
+    ``2.6.0-rc.1``), or ``""``.
 
     ``build-helper.sh`` writes ``spark-pulse-helper-<triple>.version`` (the
     baked ``SPARK_PULSE_VERSION``) next to the binary. Read as a file: a helper
@@ -350,8 +351,9 @@ def helper_version_of(binary: Path | str) -> str:
         text = path.read_text()
     except OSError:
         return ""
-    found = re.search(r"\d+(?:\.\d+)*", text)
-    return found.group(0) if found else ""
+    fields = text.split()
+    token = fields[-1] if fields else ""
+    return token if re.match(r"\d", token) else ""
 
 
 def helper_digests() -> dict[str, str]:

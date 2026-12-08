@@ -894,7 +894,7 @@ class TestInstallHelper:
         )
         assert sudo[-1][:3] == ["rm", "-rf", "/var/lib/spark-pulse-stage.t00001"]
         assert enable < len(sudo) - 1
-        assert any(c[:2] == ["systemctl", "try-restart"] for c in sudo)
+        assert any(c[:2] == ["systemctl", "restart"] for c in sudo)
         assert "Installed the helper" in result.output
 
     def test_a_swapped_staged_file_is_refused_and_nothing_is_enabled(self, runner, env):
@@ -950,7 +950,7 @@ class TestInstallHelper:
         assert result.exit_code == 0, result.output
         calls = env.state["calls"]
         assert any(c[:3] == ["sudo", "ln", "-sfn"] for c in calls)
-        assert any("try-restart" in c for c in calls)
+        assert any("restart" in c for c in calls)
 
     def test_root_is_not_the_agent_unless_named(self, runner, env, monkeypatch):
         from spark_pulse.agent import helper_install

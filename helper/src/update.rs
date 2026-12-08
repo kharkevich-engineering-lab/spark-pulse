@@ -339,7 +339,7 @@ fn replace_file(path: &Path, bytes: &[u8], mode: u32) -> Result<(), Failure> {
         .map_err(|e| failed(format!("cannot replace {}: {e}", path.display())))
 }
 
-/// A pre-release identifier. Derived ordering is semver's: numeric
+/// A semver pre-release identifier. Derived ordering is semver's: numeric
 /// identifiers rank below alphanumeric ones, and compare as numbers.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Ident {
@@ -347,14 +347,61 @@ enum Ident {
     Alpha(String),
 }
 
-/// `(numbers, pre-release identifiers)` of a dotted version with an optional
-/// `-pre.release` suffix (build metadata after `+` is ignored).
-fn version_key(v: &str) -> Option<(Vec<u64>, Option<Vec<Ident>>)> {
+/// What follows the release numbers. Derived ordering puts a named phase
+/// below any other semver pre-release, and phases in PEP 440's order
+/// (`dev` < `a` < `b` < `rc`); a final release is no `Pre` at all and sorts
+/// above every one.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Pre {
+    /// `(rank, n)`: 0 dev, 1 alpha, 2 beta, 3 rc.
+    Phase(u8, u64),
+    Other(Vec<Ident>),
+}
+
+/// The phase a name stands for, in PEP 440 or semver spelling.
+fn phase_rank(name: &str) -> Option<u8> {
+    match name.to_ascii_lowercase().as_str() {
+        "dev" => Some(0),
+        "a" | "alpha" => Some(1),
+        "b" | "beta" => Some(2),
+        "c" | "rc" | "pre" | "preview" => Some(3),
+        _ => None,
+    }
+}
+
+/// `devN`, `aN`, `bN`, `rcN` (also `rc.N`, `rc-N`): a phase and its number,
+/// the number defaulting to 0 as PEP 440 has it. `None` for anything else.
+fn parse_phase(text: &str) -> Option<Pre> {
+    let letters = text
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .unwrap_or(text.len());
+    let rank = phase_rank(&text[..letters])?;
+    let tail = text[letters..].trim_start_matches(['.', '-']);
+    let n = if tail.is_empty() {
+        0
+    } else if tail.bytes().all(|b| b.is_ascii_digit()) {
+        tail.parse().ok()?
+    } else {
+        return None;
+    };
+    Some(Pre::Phase(rank, n))
+}
+
+/// `(numbers, pre-release)` of a version: semver (`1.2.3-rc.1`) or PEP 440
+/// (`1.2.3rc1`, `1.2.3.dev4`, `1.2.3a1`, `1.2.3b2`), which name the same
+/// release in the same way. Build metadata after `+` is ignored.
+fn version_key(v: &str) -> Option<(Vec<u64>, Option<Pre>)> {
     let v = v.trim().trim_start_matches('v');
     let v = v.split('+').next().unwrap_or(v);
-    let (core, pre) = match v.split_once('-') {
-        Some((core, pre)) => (core, Some(pre)),
-        None => (v, None),
+    let split = v
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(v.len());
+    let (core, rest) = v.split_at(split);
+    // `2.6.0.dev3`: the dot belongs to the suffix.
+    let core = if rest.is_empty() {
+        core
+    } else {
+        core.strip_suffix('.').unwrap_or(core)
     };
     let nums: Vec<u64> = core
         .split('.')
@@ -363,29 +410,36 @@ fn version_key(v: &str) -> Option<(Vec<u64>, Option<Vec<Ident>>)> {
     if nums.is_empty() {
         return None;
     }
-    let pre = match pre {
-        None => None,
-        Some(text) => {
-            let idents: Vec<Ident> = text
-                .split('.')
-                .map(|p| match p.parse::<u64>() {
-                    Ok(n) => Ident::Num(n),
-                    Err(_) => Ident::Alpha(p.to_string()),
-                })
-                .collect();
-            if text.is_empty() || text.split('.').any(str::is_empty) {
+    let pre = match rest {
+        "" => None,
+        _ => {
+            let text = rest.strip_prefix('-').unwrap_or(rest);
+            if text.is_empty() {
                 return None;
             }
-            Some(idents)
+            match parse_phase(text) {
+                Some(phase) => Some(phase),
+                None if rest.starts_with('-') && !text.split('.').any(str::is_empty) => {
+                    Some(Pre::Other(
+                        text.split('.')
+                            .map(|p| match p.parse::<u64>() {
+                                Ok(n) => Ident::Num(n),
+                                Err(_) => Ident::Alpha(p.to_string()),
+                            })
+                            .collect(),
+                    ))
+                }
+                None => return None,
+            }
         }
     };
     Some((nums, pre))
 }
 
-/// Whether `candidate` is at least `installed`, in semver order: a release is
-/// above its own pre-releases, and pre-releases of one version order by their
-/// identifiers (`rc.2` is above `rc.1`, `rc.10` above `rc.2`). Unparsable
-/// versions are not.
+/// Whether `candidate` is at least `installed`: a release is above its own
+/// pre-releases, and those order dev, a, b, rc (PEP 440), the same release
+/// written as semver or as PEP 440 comparing equal. Other semver
+/// pre-releases order by their identifiers. Unparsable versions are not.
 pub fn version_at_least(candidate: &str, installed: &str) -> bool {
     use std::cmp::Ordering;
     let (Some((mut a, ap)), Some((mut b, bp))) = (version_key(candidate), version_key(installed))
@@ -634,15 +688,9 @@ fn verify_and_install(
             }
         }
     };
-    if !version_at_least(&version, &env.running_version) {
-        return Err(refused(
-            "lower version",
-            format!("{version} is below the running {}", env.running_version),
-        ));
-    }
-
     // The verified bytes must run, and say what the signature (or, unsigned,
-    // the metadata) said.
+    // the metadata) said: a disagreement is refused by name, before any
+    // comparison that would fail for the wrong reason.
     let said = run_version(binary, &version)?;
     let reported = said
         .trim()
@@ -651,8 +699,14 @@ fn verify_and_install(
         .unwrap_or("");
     if !same_version(reported, &version) {
         return Err(refused(
-            "staged helper does not run",
-            format!("`--version` answered {:?}", said.trim()),
+            "version mismatch",
+            format!("the staged metadata says {version}, the binary reports {reported:?}"),
+        ));
+    }
+    if !version_at_least(&version, &env.running_version) {
+        return Err(refused(
+            "lower version",
+            format!("{version} is below the running {}", env.running_version),
         ));
     }
 
@@ -756,6 +810,10 @@ pub fn schedule_restart() {
         } else {
             "systemctl"
         };
+        // Only the service is restarted, never its socket: with the socket
+        // unit left active systemd hands the new process the descriptor it
+        // holds. (Restarting the service together with its socket is what
+        // starts it with none, and the sandbox then refuses its own bind.)
         // Logged, not fatal: whatever `serve` does, exiting is what brings
         // `actions` back on the new binary, and the control plane reads both
         // units' digests to see whether `serve` followed.

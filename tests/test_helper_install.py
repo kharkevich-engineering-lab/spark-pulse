@@ -128,7 +128,10 @@ async def test_a_new_binary_replaces_the_old_and_restarts_the_services(
     assert (
         node.path(bootstrap.HELPER_BINARY, USER).resolve().read_bytes().endswith(b"v2")
     )
-    assert any("try-restart" in e["command"] for e in node.commands[mark:])
+    assert any(
+        "systemctl restart" in e["command"] and ".socket" in e["command"]
+        for e in node.commands[mark:]
+    )
 
 
 async def test_a_newer_installed_helper_is_not_downgraded(
@@ -417,13 +420,13 @@ async def test_a_changed_agent_uid_restarts_the_units(
         node.read("/etc/spark-pulse/helper.toml").decode()
         == "agent_uid = 1234\nallow_unsigned_updates = true\n"
     )
-    restarts = [
-        e["command"] for e in node.commands[mark:] if "try-restart" in e["command"]
+    stops = [
+        e["command"]
+        for e in node.commands[mark:]
+        if "systemctl stop" in e["command"] and ".service" in e["command"]
     ]
-    assert restarts and all(
-        "spark-pulse-helper.service" in c and "spark-pulse-actions.socket" in c
-        for c in restarts
-    )
+    assert stops and all("spark-pulse-helper.service" in c for c in stops)
+    assert not any("try-restart" in e["command"] for e in node.commands[mark:])
 
 
 async def test_a_staged_file_swapped_after_upload_is_refused(
@@ -521,9 +524,10 @@ def test_the_plan_names_every_file_and_no_secret():
     commands = [s.command for s in plan.install_steps("/stage")]
     assert any("-o alex -g alex" in c and "0700" in c for c in commands)
     assert not any("enable" in c for c in commands), "enabling comes after the check"
-    assert [s.command.split()[1] for s in plan.activate_steps()] == [
+    assert [s.command.split()[1] for s in plan.activate_steps()][:3] == [
         "enable",
-        "try-restart",
+        "stop",
+        "restart",
     ]
     assert set(plan.units) == set(UNITS)
     assert set(plan.digests) == set(plan.staged)
@@ -681,7 +685,7 @@ def test_every_distinct_command_shape_is_checked_up_front():
     assert any(c.startswith(("mktemp", "sha256sum", "ln", "rm")) for c in shapes)
     assert len(shapes) == len(set(shapes))
     verbs = {c.split()[1] for c in shapes if c.startswith("systemctl")}
-    assert {"daemon-reload", "enable", "try-restart", "disable"} <= verbs
+    assert {"daemon-reload", "enable", "stop", "restart", "disable"} <= verbs
 
 
 def test_after_check_enables_when_safe_and_deactivates_when_not():
@@ -955,3 +959,60 @@ async def test_an_unparseable_switch_on_a_peer_is_a_structured_refusal(
     assert report.helper.get("refused") == "invalid_switch", report.helper
     assert "neither true nor false" in report.helper["reason"]
     assert b"nope" in node.read("/etc/spark-pulse/helper.toml")  # untouched
+
+
+def test_a_reinstall_stops_the_services_and_restarts_only_the_sockets():
+    plan = plan_for()
+    steps = plan.activate_steps()
+    commands = [s.argv for s in steps]
+    stop = next(c for c in commands if c[:2] == ("systemctl", "stop"))
+    restart = next(c for c in commands if c[:2] == ("systemctl", "restart"))
+    assert set(stop[2:]) == set(plan.services)
+    assert set(restart[2:]) == set(plan.sockets)
+    assert commands.index(stop) < commands.index(restart)
+    assert not any("try-restart" in s.command for s in steps)
+    # each unit is then asked a hello on its own socket
+    hellos = [c for c in commands if len(c) > 1 and c[1] == "hello"]
+    assert [c[2] for c in hellos] == plan.socket_paths()
+    assert len(hellos) == len(plan.sockets) > 0
+
+
+@pytest.mark.parametrize("printed", ["2.6.0.dev3", "2.6.0-rc.1", "2.6.0rc1", "2.6.0"])
+def test_build_helper_keeps_the_whole_version_token(tmp_path, printed):
+    import subprocess
+
+    script = (Path(__file__).parent.parent / "scripts" / "build-helper.sh").read_text()
+    line = next(
+        row
+        for row in script.splitlines()
+        if row.strip().startswith('"$BUILT" --version')
+    )
+    fake = tmp_path / "helper"
+    fake.write_text(f"#!/bin/sh\necho 'spark-pulse-helper {printed}'\n")
+    fake.chmod(0o755)
+    out = tmp_path / "out.version"
+    # The script's own pipeline (it sits inside a single-quoted bash -c, so a
+    # backslash-dollar there is a literal dollar), with the output path swapped.
+    pipeline = line.strip().rstrip("\\").strip() + f" > {out}"
+    subprocess.run(
+        ["bash", "-c", pipeline],
+        check=True,
+        env={"BUILT": str(fake), "PATH": "/usr/bin:/bin"},
+    )
+    assert out.read_text().strip() == printed
+    binary = tmp_path / "bin"
+    Path(f"{binary}.version").write_text(out.read_text())
+    assert helper_install.shipped_version(binary) == printed
+
+
+def test_dev_and_pre_release_versions_order_as_pep_440():
+    refuses = helper_install.refuses_downgrade
+    assert refuses("2.6.0.dev3", "2.6.0.dev2")
+    assert not refuses("2.6.0.dev2", "2.6.0.dev3")
+    assert not refuses("2.6.0.dev9", "2.6.0a1")
+    assert refuses("2.6.0rc1", "2.6.0b9")
+    assert refuses("2.6.0", "2.6.0rc9")
+    assert not refuses("2.6.0rc1", "2.6.0")
+    assert not refuses("2.6.0-rc.1", "2.6.0rc1")  # the same release, two spellings
+    assert not refuses("2.6.0rc1", "2.6.0-rc.1")
+    assert refuses("spark-pulse-helper 2.6.0-rc.2", "2.6.0rc1")
