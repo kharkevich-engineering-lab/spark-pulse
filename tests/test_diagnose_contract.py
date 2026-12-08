@@ -220,3 +220,81 @@ def test_an_empty_home_reads_as_unknown_with_its_reason():
     found = _caches([], status="unknown", reason="no_home")
     assert found.status == "unknown"
     assert dc.REASON_WORDS["no_home"] in found.detail
+
+
+def test_an_absolute_engine_cache_is_sent_unless_it_is_a_system_path():
+    for good in ("/mnt/nvme/hf", "/data", "/var/lib/spark-pulse/x"):
+        assert diagnosis.engine_dir(good), good
+    for bad in ("/", "/etc", "/usr/lib", "/lib64", "/var/log", "/proc", "relative/hf"):
+        assert not diagnosis.engine_dir(bad), bad
+
+
+@pytest.mark.asyncio
+async def test_a_refused_entry_makes_its_own_read_unknown_and_never_loses_the_call(
+    monkeypatch,
+):
+    from spark_pulse.agent.operations import NodeOperations
+    from spark_pulse.agent import agent_pb2 as pb
+
+    sent = []
+
+    async def answer(self, request, timeout=None):
+        sent.append(request)
+        return pb.Diagnosis(
+            findings=[
+                pb.CheckFinding(
+                    check="clock", kind="doctor", status="ok", reason_code="read"
+                )
+            ]
+        )
+
+    monkeypatch.setattr(NodeOperations, "diagnose", answer)
+    lost: list[str] = []
+    ask = doctor._asker(SimpleNamespace(hub=None), "n", lost)
+    reads = await ask(
+        diagnosis.DiagnoseRequest(
+            checks=["clock", "engine_caches"], cache_dirs=["hf/relative"]
+        )
+    )
+    assert not lost
+    assert reads["clock"].reachable and reads["clock"].status == "ok"
+    refused = reads["engine_caches"]
+    assert refused.status == "unknown" and "hf/relative" in refused.error
+    assert sent and list(sent[0].checks) == ["clock"]
+    found = _caches([], status="unknown", reason="refused_path", error=refused.error)
+    assert found.status == "unknown" and "hf/relative" in found.detail
+
+
+def test_a_docker_socket_that_cannot_say_the_groups_is_unknown_not_fixable():
+    from spark_pulse.agent.doctor_checks.node import evaluate_docker_socket
+
+    reads = Reads(
+        values={
+            "version_ok": False,
+            "problem": "permission denied on the docker socket",
+            "user": "spark",
+            "groups": ["spark"],
+            "account_groups": [],
+            "account_groups_read": False,
+        }
+    )
+    found = evaluate_docker_socket(reads, CheckContext())
+    assert found.status == "unknown" and "could not be read" in found.detail
+
+
+@pytest.mark.asyncio
+async def test_the_group_repair_is_not_confirmed_nor_failed_when_unread():
+    facts = SimpleNamespace(user="spark")
+
+    async def ask(request):
+        return {
+            "docker_socket": Reads(
+                values={"account_groups": [], "account_groups_read": False}
+            )
+        }
+
+    env = SimpleNamespace(manager_restart=False)
+    ok, detail = await doctor._group_outcome(
+        SimpleNamespace(changed=True), facts, SimpleNamespace(step=None), ask, env
+    )
+    assert ok and "not confirmed" in detail

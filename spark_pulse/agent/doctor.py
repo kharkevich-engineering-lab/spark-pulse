@@ -526,6 +526,17 @@ def _asker(
     async def ask(request: diagnosis.DiagnoseRequest) -> dict[str, Reads]:
         if lost:
             return diagnosis.unreachable(request.checks, lost[0])
+        # An entry the agent would refuse spoils the read it belongs to, not
+        # the call: say which, send the rest.
+        refused = diagnosis.refusals(request)
+        if refused:
+            sent = diagnosis.without(request, refused)
+            answered = await ask(sent) if sent.checks else {}
+            request.sent_at, request.received_at = sent.sent_at, sent.received_at
+            return {
+                **diagnosis.refused_reads(refused),
+                **answered,
+            }
         request.sent_at = time.time()
         try:
             message = await ops.diagnose(request.to_pb())
@@ -712,7 +723,10 @@ async def _check_catalogue(
         finding = evaluate_reads(check, found, ctx, channel="agent")
         if finding is None:
             continue
-        if check.privilege != "helper-read" and not found.reachable:
+        silent = not found.reachable or (
+            check.id in AGENT_SERVICE_CHECKS and finding.status == "unknown"
+        )
+        if check.privilege != "helper-read" and silent:
             unanswered[check.id] = finding
         else:
             report.add(finding)
@@ -1448,7 +1462,7 @@ def _report_engine_caches(
                 ENGINE_CACHE_CHECK,
                 "unknown",
                 "the agent could not count the engine caches: "
-                + reason_words(read.reason or "unreadable"),
+                + (read.error or reason_words(read.reason or "unreadable")),
                 channel="agent",
             )
         )
@@ -2260,7 +2274,7 @@ async def _carry_out(
             if step is not None:
                 if row.id == "chown-engine-caches":
                     step.agent_user = (
-                        await _repair_facts(server, node_id, row, None)
+                        await _repair_facts(server, node_id, row, None, walk=False)
                     ).user
                 report.repairs.append(await _via_ssh(finding, row, step))
                 return
@@ -2367,10 +2381,13 @@ async def _repair_facts(
     node_id: str,
     row: doctor_repairs.RepairAction,
     step: _SshStep | None,
+    *,
+    walk: bool = True,
 ) -> doctor_repairs.RepairFacts:
-    """What the node says now, for the arguments: its agent's user, and the
-    engine caches still holding files that user does not own."""
-    chown = row.id == "chown-engine-caches"
+    """What the node says now, for the arguments: its agent's user, and (when
+    ``walk``) the engine caches still holding files that user does not own. A
+    caller that only needs the user asks for no walk."""
+    chown = row.id == "chown-engine-caches" and walk
     reads = await _asker(server, node_id)(
         diagnosis.DiagnoseRequest(
             checks=["agent_identity", *(["engine_caches"] if chown else [])],
@@ -2442,7 +2459,11 @@ async def _group_outcome(
     read = (await ask(diagnosis.DiagnoseRequest(checks=["docker_socket"])))[
         "docker_socket"
     ]
-    answered = read.reachable and read.status == "ok"
+    # An answer that did not read the account's groups confirms nothing, and
+    # refutes nothing either.
+    answered = (
+        read.reachable and read.status == "ok" and read.flag("account_groups_read")
+    )
     listed = read.listing("account_groups")
     if answered and facts.user and "docker" not in listed:
         return False, (

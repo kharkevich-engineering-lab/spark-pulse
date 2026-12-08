@@ -60,9 +60,12 @@ HUB_MARGIN_SECONDS = 15
 
 HUB_TIMEOUT = DEADLINE_SECONDS + HUB_MARGIN_SECONDS
 
+#: The five unit types the doctor reads (``UNIT_SUFFIXES`` in ``diagnose.rs``).
+UNIT_SUFFIXES = ("service", "socket", "timer", "target", "path")
+
 #: A unit name the doctor may hand a node: the characters of one, one of the
-#: four suffixes it reads, and no leading ``-``. The agent checks the same rule.
-UNIT_NAME = re.compile(r"^(?!-)[A-Za-z0-9@._:-]+\.(service|socket|timer|target|path)$")
+#: five suffixes, and no leading ``-``. The agent checks the same rule.
+UNIT_NAME = re.compile(r"^(?!-)[A-Za-z0-9@._:-]+\.(" + "|".join(UNIT_SUFFIXES) + r")$")
 
 
 def confined(path: str) -> bool:
@@ -79,11 +82,27 @@ SYSTEM_IDENTITY = "/var/lib/spark-pulse/agent"
 
 
 def clean_absolute(path: str) -> bool:
-    """An absolute path at least two deep with no ``.``, ``..`` or empty part."""
+    """An absolute path, not ``/``, with no ``.``, ``..`` or empty part."""
     if not path.startswith("/"):
         return False
-    parts = path[1:].split("/")
-    return len(parts) >= 2 and all(p not in ("", ".", "..") for p in parts)
+    return all(p not in ("", ".", "..") for p in path[1:].split("/"))
+
+
+def system_path(path: str) -> bool:
+    """A place the operating system owns, which no engine cache is (the same
+    list as ``system_path`` in ``diagnose.rs``): ``/``, ``/etc``, ``/usr``,
+    ``/bin``, ``/sbin``, ``/lib*``, ``/boot``, ``/proc``, ``/sys``, ``/dev``,
+    ``/run`` and ``/var`` except the agent's own ``/var/lib/spark-pulse``."""
+    first = path.lstrip("/").split("/")[0]
+    if not first:
+        return True
+    if first in ("etc", "usr", "bin", "sbin", "boot", "proc", "sys", "dev", "run"):
+        return True
+    if first.startswith("lib"):
+        return True
+    return first == "var" and not (
+        path == "/var/lib/spark-pulse" or path.startswith("/var/lib/spark-pulse/")
+    )
 
 
 def identity_dir(path: str) -> bool:
@@ -92,9 +111,43 @@ def identity_dir(path: str) -> bool:
 
 def engine_dir(path: str) -> bool:
     """A cache the engine binds: under the home, or an absolute path such as an
-    ``HF_HOME`` on another disk. The agent narrows the absolute ones further, to
-    the one its own environment names."""
-    return confined(path) or clean_absolute(path)
+    ``HF_HOME`` on another disk that is no system path. The agent further wants
+    the directory to be one it owns."""
+    return confined(path) or (clean_absolute(path) and not system_path(path))
+
+
+def refusals(request: "DiagnoseRequest") -> dict[str, str]:
+    """The reads this request could not send as asked, each with the entry that
+    was refused. One bad entry costs only the read it belongs to."""
+    found: dict[str, str] = {}
+    if request.unit and not valid_unit(request.unit):
+        for check in ("unit", "linger"):
+            found[check] = f"not a unit name: {request.unit!r}"
+    for path in request.identity_dirs:
+        if not identity_dir(path):
+            found["agent_disk"] = f"not an identity directory: {path!r}"
+    for path in request.cache_dirs:
+        if not engine_dir(path):
+            found["engine_caches"] = f"not an engine cache directory: {path!r}"
+    for tuning_id, units, _ in request.tunings:
+        for name in units:
+            if not valid_unit(name):
+                found["tunings"] = f"not a unit name: {name!r} (in {tuning_id})"
+    return found
+
+
+def without(request: "DiagnoseRequest", refused: dict[str, str]) -> "DiagnoseRequest":
+    """``request`` minus the reads in ``refused`` and the entries only they use."""
+    from dataclasses import replace
+
+    return replace(
+        request,
+        checks=[c for c in request.checks if c not in refused],
+        identity_dirs=[] if "agent_disk" in refused else request.identity_dirs,
+        cache_dirs=[] if "engine_caches" in refused else request.cache_dirs,
+        tunings=[] if "tunings" in refused else request.tunings,
+        unit="" if "unit" in refused else request.unit,
+    )
 
 
 def valid_unit(name: str) -> bool:
@@ -210,6 +263,14 @@ def reads_of(message: pb.Diagnosis, asked: Iterable[str]) -> dict[str, Reads]:
     unreachable, never a pass."""
     findings = [node_checks.Finding.from_pb(f) for f in message.findings]
     return {check: reads_from(findings, check) for check in asked}
+
+
+def refused_reads(refused: dict[str, str]) -> dict[str, Reads]:
+    """The reads a request could not send as asked: unknown, naming the entry."""
+    return {
+        check: Reads(status="unknown", reason="refused_path", error=why)
+        for check, why in refused.items()
+    }
 
 
 def unreachable(asked: Iterable[str], error: str) -> dict[str, Reads]:

@@ -149,14 +149,14 @@ def evaluate_docker_socket(reads: Reads, ctx: CheckContext) -> Finding:
             "kill whatever it is still running",
         )
     in_group = "docker" in reads.listing("groups")
-    unread = (
-        ""
-        if reads.flag("account_groups_read")
-        else (
-            "; the account's groups could not be read, so whether it is in the "
-            "docker group is unknown"
+    if not in_group and not reads.flag("account_groups_read"):
+        return Finding(
+            "docker-socket",
+            "unknown",
+            f"{user} cannot reach the Docker socket: {problem[:160]}; the "
+            "account's groups could not be read, so whether it is in the docker "
+            "group is unknown",
         )
-    )
     if not in_group and "docker" in reads.listing("account_groups"):
         # Added to the group since the agent started: the account has it, the
         # running manager (and so the agent) does not.
@@ -175,11 +175,7 @@ def evaluate_docker_socket(reads: Reads, ctx: CheckContext) -> Finding:
         "docker-socket",
         "broken",
         f"{user} cannot reach the Docker socket: {problem[:160]}"
-        + (
-            unread
-            if unread
-            else ("" if in_group else f"; {user} is not in the docker group")
-        ),
+        + ("" if in_group else f"; {user} is not in the docker group"),
         verdict=FIXABLE,
         remedy=f"usermod -aG docker {user}, then restart this user's "
         "systemd manager — a group added now is not in the current login",

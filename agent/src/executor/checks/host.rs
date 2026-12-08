@@ -37,9 +37,6 @@ pub struct Host {
     pub xdg_data_home: Option<PathBuf>,
     pub xdg_runtime_dir: Option<PathBuf>,
     pub page_size: u64,
-    /// `HF_HOME` as the agent's environment names it, when absolute: the one
-    /// engine cache a deploy binds from outside the home.
-    pub hf_home: Option<PathBuf>,
 }
 
 impl Host {
@@ -60,7 +57,6 @@ impl Host {
             xdg_data_home: env_path("XDG_DATA_HOME"),
             xdg_runtime_dir: env_path("XDG_RUNTIME_DIR"),
             page_size: crate::executor::stats::page_size(),
-            hf_home: env_path("HF_HOME").filter(|p| p.is_absolute()),
         }
     }
 
@@ -76,7 +72,6 @@ impl Host {
             xdg_data_home: None,
             xdg_runtime_dir: None,
             page_size: 4096,
-            hf_home: None,
         }
     }
 
