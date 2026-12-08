@@ -20,6 +20,7 @@ from spark_pulse.service import (
     persist_control_only,
     read_control_only,
     read_role,
+    read_env_values,
     get_agent_status,
     AGENT_UNIT_NAME,
 )
@@ -298,6 +299,7 @@ def install(
         "--sudoers": sudoers or None,
         "--helper": with_helper or None,
         "--name": node_name or None,
+        "--token": token_arg,
     }
     if role != "control":
         stray = [flag for flag, value in control_opts.items() if value]
@@ -310,6 +312,27 @@ def install(
             click.echo(f"Error: {', '.join(stray)} need --role agent.", err=True)
             sys.exit(2)
     if role == "agent":
+        ctx = click.get_current_context()
+        service_opts = {
+            "--host": "host",
+            "--port": "port",
+            "--service-user": "service_user",
+            "--user": "use_user",
+            "--no-start": "no_start",
+        }
+        given = [
+            flag
+            for flag, param in service_opts.items()
+            if ctx.get_parameter_source(param) != click.core.ParameterSource.DEFAULT
+        ]
+        if given:
+            click.echo(
+                f"Error: {', '.join(given)} configure the control plane's service "
+                "and mean nothing to --role agent (the agent installs its own "
+                "user unit).",
+                err=True,
+            )
+            sys.exit(2)
         _install_agent_role(
             join_url=join_url,
             control=agent_control,
@@ -390,6 +413,14 @@ def install(
     if not explicit and previous:
         control_only = True
         click.echo("Keeping the control-only setting (control_plane.agent: off).")
+    if not explicit:
+        # A reinstall without --role keeps what the last one wrote: the role,
+        # the database, the cluster key, the address and the replica marker.
+        kept = read_env_values(scope)
+        if kept.get("SPARK_PULSE_ROLE") == "control":
+            env_extra = kept
+            control_only = True
+            click.echo("Keeping the control role and its replica settings.")
     if explicit:
         # Before anything starts: the unit reads this on its first boot, and a
         # setting that cannot be written must stop the install, not follow it.
@@ -491,7 +522,7 @@ def _install_agent_role(
     if not (token_file or token_stdin or os.environ.get("SPARK_PULSE_JOIN_TOKEN")):
         click.echo(
             "Error: --role agent needs a join token: --token-file, --token-stdin "
-            "or SPARK_PULSE_JOIN_TOKEN. Mint one with 'spark-pulse join-token'.",
+            "or SPARK_PULSE_JOIN_TOKEN. Mint one with 'spark-pulse node join-token'.",
             err=True,
         )
         sys.exit(2)

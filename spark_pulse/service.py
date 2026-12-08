@@ -288,28 +288,92 @@ ROLES = ("both", "control", "agent")
 AGENT_UNIT_NAME = "spark-pulse-agent.service"
 
 
+#: The env keys a control-plane role owns; a reinstall without ``--role`` keeps them.
+ROLE_ENV_KEYS = (
+    ROLE_ENV,
+    "SPARK_PULSE_DATABASE_URL",
+    "SPARK_PULSE_CLUSTER_KEY_FILE",
+    "SPARK_PULSE_ADVERTISE_URL",
+    "SPARK_PULSE_REPLICA",
+)
+#: What systemd's ``EnvironmentFile=`` would split, expand or strip.
+_NEEDS_QUOTES = set(" \t\"'\\#;$")
+
+
 def render_env_line(key: str, value: str) -> str:
-    """``KEY=value`` for the env file; systemd reads a value to the line's end."""
+    """``KEY=value`` for ``EnvironmentFile=``.
+
+    A value with whitespace, a quote, a backslash or a comment character is
+    written in double quotes with ``\\`` and ``\"`` escaped, which is how
+    systemd reads it back; a newline is refused (it would start another line).
+    """
     if "\n" in value or "\r" in value or "\0" in value:
         raise ValueError(f"{key} may not contain a newline")
-    return f"{key}={value}\n"
+    if value and not (_NEEDS_QUOTES & set(value)):
+        return f"{key}={value}\n"
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'{key}="{escaped}"\n'
+
+
+def parse_env_value(raw: str) -> str:
+    """The inverse of :func:`render_env_line`'s value."""
+    raw = raw.strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] == '"':
+        out, i, body = [], 0, raw[1:-1]
+        while i < len(body):
+            if body[i] == "\\" and i + 1 < len(body):
+                i += 1
+            out.append(body[i])
+            i += 1
+        return "".join(out)
+    return raw
+
+
+def read_env_values(scope: ServiceScope = "system") -> dict[str, str]:
+    """The role's own keys from this scope's env file; ``{}`` when it has none."""
+    try:
+        text = _get_env_file(scope).read_text()
+    except OSError:
+        return {}
+    found: dict[str, str] = {}
+    for line in text.splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() in ROLE_ENV_KEYS:
+            found[key.strip()] = parse_env_value(value)
+    return found
+
+
+def _write_env_file(path: Path, content: str, *, world_readable: bool) -> None:
+    """Write the env file 0600 from the first byte; widen to 0644 only when the
+    caller says it holds nothing private."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(content)
+    if world_readable:
+        path.chmod(0o644)
 
 
 def read_role(scope: ServiceScope = "system") -> str:
     """The role this machine was installed as, read from the env file.
 
     ``both`` writes no role line (its env file is the one it always was), so an
-    env file without one is ``both``. With no env file at all, an agent unit
-    in the user's systemd directory is ``agent``; otherwise ``both``.
+    env file without one is ``both``. Both scopes' env files are read (the
+    given one first); with neither, an agent unit in the user's systemd
+    directory is ``agent``; otherwise ``both``.
     """
-    try:
-        for line in _get_env_file(scope).read_text().splitlines():
+    found = False
+    for candidate in dict.fromkeys((scope, "system", "user")):
+        try:
+            text = _get_env_file(candidate).read_text()
+        except OSError:
+            continue
+        found = True
+        for line in text.splitlines():
             key, _, value = line.partition("=")
-            if key.strip() == ROLE_ENV and value.strip() in ROLES:
-                return value.strip()
+            if key.strip() == ROLE_ENV and parse_env_value(value) in ROLES:
+                return parse_env_value(value)
+    if found:
         return "both"
-    except OSError:
-        pass
     agent_unit = Path.home() / ".config" / "systemd" / "user" / AGENT_UNIT_NAME
     return "agent" if agent_unit.exists() else "both"
 
@@ -361,12 +425,12 @@ def install_systemd(
         env_content += "SPARK_PULSE_CONTROL_AGENT=off\n"
     for key, value in (env_extra or {}).items():
         env_content += render_env_line(key, value)
-    env_file.write_text(env_content)
-    if scope == "system":
-        secret = bool(env_extra and "SPARK_PULSE_DATABASE_URL" in env_extra)
-        env_file.chmod(0o600 if secret else 0o644)
-    elif env_extra:
-        env_file.chmod(0o600)
+    private = bool(env_extra) or (
+        env_file.exists() and (env_file.stat().st_mode & 0o077) == 0
+    )
+    _write_env_file(
+        env_file, env_content, world_readable=scope == "system" and not private
+    )
 
     # Create service unit
     service_content = _render_service_content(

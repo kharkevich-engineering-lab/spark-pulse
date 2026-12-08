@@ -163,3 +163,52 @@ def test_the_role_is_agent_when_only_the_agents_unit_exists(monkeypatch, tmp_pat
     unit.parent.mkdir(parents=True)
     unit.write_text("")
     assert service.read_role("user") == "agent"
+
+
+def test_the_both_unit_pins_its_docker_dependency_lines(monkeypatch, tmp_path):
+    unit, _ = _install_into(monkeypatch, tmp_path)
+    assert "After=network.target docker.service\n" in unit
+    system = service._render_service_content(
+        scope="system",
+        user="a",
+        work_dir=tmp_path,
+        env_file=tmp_path / "e",
+        host="127.0.0.1",
+        port=8100,
+        data_dir=tmp_path,
+    )
+    assert "After=network.target docker.service\nRequires=docker.service\n" in system
+
+
+def test_env_values_are_quoted_for_systemd_and_read_back():
+    for value in ('p"a ss', "back\\slash", "trail ", "it's", "a#b", "plain"):
+        line = service.render_env_line("K", value)
+        assert service.parse_env_value(line.split("=", 1)[1]) == value
+    assert service.render_env_line("K", "plain") == "K=plain\n"
+    assert service.render_env_line("K", 'a"b') == 'K="a\\"b"\n'
+
+
+def test_the_env_file_is_private_from_the_start_and_never_widened(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(service.Path, "home", lambda: tmp_path)
+    path = tmp_path / "e.env"
+    service._write_env_file(path, "A=1\n", world_readable=False)
+    assert path.stat().st_mode & 0o777 == 0o600
+    service._write_env_file(path, "A=2\n", world_readable=False)
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_read_role_checks_both_scopes_before_the_agent_unit(monkeypatch, tmp_path):
+    monkeypatch.setattr(service.Path, "home", lambda: tmp_path)
+    system_env = tmp_path / "system.env"
+    system_env.write_text("SPARK_PULSE_ROLE=control\n")
+    monkeypatch.setattr(
+        service,
+        "_get_env_file",
+        lambda scope="system": system_env if scope == "system" else tmp_path / "no",
+    )
+    unit = tmp_path / ".config/systemd/user" / service.AGENT_UNIT_NAME
+    unit.parent.mkdir(parents=True)
+    unit.write_text("")
+    assert service.read_role("user") == "control"
