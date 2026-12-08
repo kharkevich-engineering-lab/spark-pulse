@@ -329,10 +329,14 @@ def _host_node(host: str) -> Any:
     from spark_pulse import tools
 
     try:
-        return tools.node_registry.get_node(host)
+        record = tools.node_registry.get_node(host)
     except Exception as exc:  # pragma: no cover - the registry is best effort
         logger.debug("could not read node %s: %s", host, exc)
         return None
+    if record is None:
+        return None
+    # A node awaiting approval, or an inert control row, hosts nothing.
+    return record if tools.node_registry.admitted_of([record]) else None
 
 
 def resolve_host(raw: Any = None) -> str:
@@ -396,8 +400,22 @@ def load_settings(overrides: dict[str, Any] | None = None) -> RegistrySettings:
     host_address = ""
     if on_node:
         host_address = str(getattr(_host_node(host), "address", "") or "")
-    address = str(data.get("address") or "").strip() or host_address
-    address = address or cluster_address()
+    configured = str(data.get("address") or "").strip()
+    if on_node:
+        # The container binds the hosting node's own address, so an address
+        # worked out on the control side (the override, or the control node's
+        # own) could only disagree with it.
+        if configured and configured != host_address:
+            logger.warning(
+                "image_registry.address %s is ignored: the registry runs on node "
+                "%s and binds %s",
+                configured,
+                host,
+                host_address,
+            )
+        address = host_address or cluster_address()
+    else:
+        address = configured or cluster_address()
     data_dir = str(data.get("data_dir") or "").strip()
     if not data_dir:
         data_dir = NODE_DATA_VOLUME if on_node else str(_default_data_dir())
@@ -672,14 +690,15 @@ class AgentRunner:
 
         from spark_pulse.tools.docker import ContainerMetadata
 
-        if "--src-creds" in argv:
-            return CommandResult(
-                1,
-                "",
-                "the upstream credential stays on the control plane, so a "
-                "registry on a node can only be seeded from a public upstream",
-            )
         tail = argv[argv.index(SKOPEO_IMAGE) + 1 :]
+        # The stored upstream credential stays on the control plane: it would
+        # sit in a command line on another machine. Public images need none,
+        # so the copy is tried without it and a failure says why it may be
+        # one a private image causes.
+        withheld = "--src-creds" in tail
+        if withheld:
+            at = tail.index("--src-creds")
+            tail = tail[:at] + tail[at + 2 :]
         name = f"spark-pulse-skopeo-{uuid.uuid4().hex[:8]}"
         self.service.run_container(
             SKOPEO_IMAGE,
@@ -695,20 +714,48 @@ class AgentRunner:
         )
         deadline = time.monotonic() + timeout
         state: dict[str, Any] = {}
+        phase = ""
+
+        def _logs() -> str:
+            try:
+                return self.service.get_logs(name, tail=40) or ""
+            except (OSError, RuntimeError):
+                return ""
+
         try:
             while time.monotonic() < deadline:
                 status = self.service.get_container_status(name)
                 state = status.get("state") or {}
-                if status.get("status") in ("exited", "dead", "missing"):
+                phase = str(status.get("status") or "")
+                if phase in ("exited", "dead", "missing"):
                     break
                 time.sleep(2)
             else:
-                return CommandResult(124, "", f"skopeo did not finish in {timeout}s")
-            logs = self.service.get_logs(name, tail=40) or ""
+                return CommandResult(
+                    124, "", f"skopeo did not finish in {timeout}s\n{_logs()}".strip()
+                )
+            logs = _logs()
         finally:
             self.service.stop_container(name)
-        code = int(state.get("ExitCode") or 0)
-        return CommandResult(code, logs if code == 0 else "", "" if code == 0 else logs)
+        code = state.get("ExitCode")
+        if phase == "missing" or code is None:
+            # No exit code is not success: the container vanished or the node
+            # did not say how it ended.
+            return CommandResult(
+                1,
+                "",
+                f"skopeo's container {phase or 'ended'} without an exit code\n{logs}".strip(),
+            )
+        code = int(code)
+        if code == 0:
+            return CommandResult(0, logs, "")
+        note = (
+            "\n(tried without the stored upstream credential, which stays on the "
+            "control plane; an image that needs one cannot be seeded onto a node)"
+            if withheld
+            else ""
+        )
+        return CommandResult(code, "", logs + note)
 
 
 def _runner(
@@ -1222,6 +1269,10 @@ def seed(
             tool = "skopeo-container"
             _copy_with_skopeo(ref, destination, runner, timeout, SKOPEO_CONTAINER)
         except SeedError as exc:
+            if settings.on_node:
+                # A node offers no docker push; its skopeo's own reason is
+                # the one worth reading.
+                raise
             logger.warning(
                 "skopeo in a container could not copy %s (%s); trying docker push",
                 ref,
@@ -1372,6 +1423,44 @@ def describe(
     }
 
 
+def converge(previous: str) -> None:
+    """Move the registry after ``image_registry.host`` changed from ``previous``.
+
+    Stops the old host's registry (the control node's frees ``127.0.0.1:<port>``
+    that its relay needs; ``off`` stops whatever was there) and starts the new
+    one, if there is one. Goes through the package so simulation's twin is the
+    one used. Never raises: a failure is logged and the next
+    :func:`keep_running` pass tries again.
+    """
+    from spark_pulse import tools
+
+    current = resolve_host()
+    if previous and previous != current and previous != HOST_OFF:
+        try:
+            tools.registry.stop(load_settings({"host": previous}))
+        except Exception as exc:  # noqa: BLE001 - the old host may be gone
+            logger.warning("could not stop the registry on %s: %s", previous, exc)
+    keep_running()
+
+
+def keep_running() -> None:
+    """Start the registry if it is the configured host's and is not serving.
+
+    A registry on a node has no restart policy (the agent's ``RunContainer``
+    sets none), so after a reboot nothing would bring it back; the reconciler
+    calls this on a slow beat. Nothing happens for ``off`` or an unavailable
+    host, and a registry that is serving costs one status read.
+    """
+    from spark_pulse import tools
+
+    if tools.registry.unavailable_reason():
+        return
+    try:
+        tools.registry.ensure_running()
+    except Exception as exc:  # noqa: BLE001 - reported on the next pass
+        logger.warning("could not keep the image registry running: %s", exc)
+
+
 __all__ = [
     "ACCEPT_MANIFESTS",
     "CONTAINER_NAME",
@@ -1406,6 +1495,8 @@ __all__ = [
     "SKOPEO_CONTAINER",
     "SKOPEO_IMAGE",
     "cluster_address",
+    "converge",
+    "keep_running",
     "describe",
     "ensure_running",
     "httpx_head",

@@ -802,7 +802,7 @@ def _check_image(target: NodeTarget, ctx: _Context) -> Check:
             pull_required=True,
             digest=row.get("digest", ""),
         )
-    unreachable = _upstream_unreachable(target)
+    unreachable = _upstream_unreachable(target, ref)
     if unreachable:
         # No registry keeps a copy and the node cannot reach the one upstream
         # is on: the pull is not slow, it cannot happen (#288).
@@ -1552,7 +1552,7 @@ def _transfer(target: NodeTarget, ctx: _Context) -> str:
     return "a pull of unknown size is needed"
 
 
-def _upstream_unreachable(target: NodeTarget) -> str:
+def _upstream_unreachable(target: NodeTarget, ref: str) -> str:
     """The registry host this node reports it cannot reach, when none is kept.
 
     Only with no registry (``image_registry.host: off``, or a control-only
@@ -1570,12 +1570,15 @@ def _upstream_unreachable(target: NodeTarget) -> str:
     except Exception as exc:  # noqa: BLE001 - a node's facts are best effort
         logger.debug("no outbound facts for %s: %s", target.id, exc)
         return ""
-    hosts = [
-        str(r.get("host") or "")
-        for r in payload.get("registries") or []
-        if r.get("state") == "unreachable"
-    ]
-    return ", ".join(h for h in hosts if h)
+    # Only the registry this image comes from matters: a node that cannot
+    # reach docker.io pulls from ghcr.io perfectly well.
+    wanted = tools.registry.registry_host(tools.registry.split_ref(ref)[0]).lower()
+    for entry in payload.get("registries") or []:
+        host = str(entry.get("host") or "")
+        bare = host.split("//", 1)[-1].rstrip("/").lower()
+        if entry.get("state") == "unreachable" and bare == wanted:
+            return host
+    return ""
 
 
 def _no_registry() -> bool:

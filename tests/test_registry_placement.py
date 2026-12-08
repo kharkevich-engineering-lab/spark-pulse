@@ -23,6 +23,7 @@ from spark_pulse.mock.registry import SimulatedRegistry  # noqa: E402
 
 REF = "ghcr.io/kharkevich-engineering-lab/spark-pulse-engine/vllm:0.1.0"
 DIGEST = "sha256:" + "a1" * 32
+IMAGE = "ghcr.io/org/vllm@" + DIGEST
 NODE = SimpleNamespace(id="node-b", address="10.0.0.2", is_control_plane=False)
 CONTROL = SimpleNamespace(id="ctl", address="10.0.0.1", is_control_plane=True)
 
@@ -57,21 +58,27 @@ class FakeService:
         self.runs: list[dict] = []
         self.removed: list[str] = []
         self.containers: dict[str, str] = {}
+        #: What a finished container reports; None leaves ExitCode out.
+        self.exit_code: int | None = 0
+        #: Overrides the status a container reports (e.g. "missing", "running").
+        self.force_status: str | None = None
 
     def run_container(self, image, name, env, metadata, **kwargs):
         self.runs.append({"image": image, "name": name, "env": env, **kwargs})
         self.containers[name] = "running"
         if image == registry.SKOPEO_IMAGE:
-            self.sim._skopeo(["skopeo", *kwargs["command"]])
+            if not self.exit_code:
+                self.sim._skopeo(["skopeo", *kwargs["command"]])
             self.containers[name] = "exited"
         return SimpleNamespace(id="x", name=name)
 
     def get_container_status(self, name):
-        state = self.containers.get(name, "missing")
+        state = self.force_status or self.containers.get(name, "missing")
+        exit_state = {} if self.exit_code is None else {"ExitCode": self.exit_code}
         return {
             "status": state,
             "running": state == "running",
-            "state": {"ExitCode": 0},
+            "state": exit_state,
             "error": None,
         }
 
@@ -80,7 +87,9 @@ class FakeService:
         return self.containers.pop(name, None) is not None
 
     def get_logs(self, name, tail=200):
-        return "Copying image\n"
+        return (
+            "Copying image\nfatal: it broke\n" if self.exit_code else "Copying image\n"
+        )
 
 
 # ── Which host ───────────────────────────────────────────────────────────────
@@ -224,7 +233,7 @@ class TestOnANode:
         # The copy's own container is cleaned up.
         assert copy["name"] in service.removed
 
-    def test_the_upstream_credential_is_never_sent_to_a_node(
+    def test_a_stored_credential_never_reaches_a_node_and_public_images_still_seed(
         self, settings, monkeypatch
     ):
         monkeypatch.setattr(registry, "upstream_credentials", lambda: ("u", "p"))
@@ -232,10 +241,84 @@ class TestOnANode:
         service = FakeService(sim)
         runner = registry.AgentRunner(settings, service, lambda a, p: True)
 
-        with pytest.raises(registry.SeedError):
-            registry.seed(REF, DIGEST, settings=settings, runner=runner, http=sim.head)
+        seeded = registry.seed(
+            REF, DIGEST, settings=settings, runner=runner, http=sim.head
+        )
 
-        assert not [r for r in service.runs if r["image"] == registry.SKOPEO_IMAGE]
+        assert seeded["verified"] is True
+        copy = next(r for r in service.runs if r["image"] == registry.SKOPEO_IMAGE)
+        assert "--src-creds" not in copy["command"] and "u:p" not in copy["command"]
+
+    def test_a_private_image_fails_with_the_reason_the_credential_was_withheld(
+        self, settings, monkeypatch
+    ):
+        monkeypatch.setattr(registry, "upstream_credentials", lambda: ("u", "p"))
+        service = FakeService()
+        service.exit_code = 1
+        runner = registry.AgentRunner(settings, service, lambda a, p: True)
+
+        with pytest.raises(registry.SeedError) as raised:
+            registry.seed(REF, DIGEST, settings=settings, runner=runner)
+
+        assert "stays on the control plane" in str(raised.value) or "fatal" in str(
+            raised.value
+        )
+        result = runner(
+            [
+                "docker",
+                "run",
+                "--rm",
+                registry.SKOPEO_IMAGE,
+                "copy",
+                "--src-creds",
+                "u:p",
+            ],
+            5,
+        )
+        assert result.returncode == 1 and "stays on the control plane" in result.message
+
+    def test_a_skopeo_container_with_no_exit_code_is_an_error(self, settings):
+        service = FakeService()
+        service.exit_code = None
+        runner = registry.AgentRunner(settings, service, lambda a, p: True)
+
+        result = runner(["docker", "run", registry.SKOPEO_IMAGE, "copy"], 5)
+
+        assert result.returncode == 1 and "without an exit code" in result.message
+
+    def test_a_skopeo_container_that_vanished_is_an_error(self, settings):
+        service = FakeService()
+        service.force_status = "missing"
+        runner = registry.AgentRunner(settings, service, lambda a, p: True)
+
+        result = runner(["docker", "run", registry.SKOPEO_IMAGE, "copy"], 5)
+
+        assert result.returncode == 1 and "missing" in result.message
+
+    def test_a_timeout_carries_the_log_tail(self, settings, monkeypatch):
+        import time as time_module
+
+        service = FakeService()
+        service.force_status = "running"
+        runner = registry.AgentRunner(settings, service, lambda a, p: True)
+        monkeypatch.setattr(time_module, "sleep", lambda s: None)
+        ticks = iter([0, 0, 100, 100, 100])
+        monkeypatch.setattr(time_module, "monotonic", lambda: next(ticks, 1000))
+
+        result = runner(["docker", "run", registry.SKOPEO_IMAGE, "copy"], 10)
+
+        assert result.returncode == 124
+        assert "did not finish" in result.message and "Copying image" in result.message
+
+    def test_the_address_override_is_ignored_for_a_node_host(self, nodes):
+        _host("node-b")
+        config._data["image_registry"] = {"host": "node-b", "address": "192.168.9.9"}
+
+        settings = registry.load_settings()
+
+        assert settings.address == "10.0.0.2"
+        assert settings.publish_binds == ["10.0.0.2:5000:5000"]
+        assert registry.relay_target(settings) == "10.0.0.2:5000"
 
 
 class TestTheColocatedDefaultIsUnchanged:
@@ -342,7 +425,8 @@ class TestThePreflight:
         monkeypatch.setattr(tools.node_facts, "facts_age", lambda node_id: 0.0)
 
         assert (
-            preflight._upstream_unreachable(SimpleNamespace(id="node-b")) == "ghcr.io"
+            preflight._upstream_unreachable(SimpleNamespace(id="node-b"), IMAGE)
+            == "ghcr.io"
         )
 
     def test_with_a_registry_kept_nothing_is_said_about_upstream(
@@ -351,4 +435,133 @@ class TestThePreflight:
         preflight = importlib.import_module("spark_pulse.tools.preflight")
 
         _host("control")
-        assert preflight._upstream_unreachable(SimpleNamespace(id="node-b")) == ""
+        assert (
+            preflight._upstream_unreachable(SimpleNamespace(id="node-b"), IMAGE) == ""
+        )
+
+    def test_another_registry_being_unreachable_does_not_block_this_image(
+        self, nodes, monkeypatch
+    ):
+        preflight = importlib.import_module("spark_pulse.tools.preflight")
+        _host("off")
+        reach = {"registries": [{"host": "docker.io", "state": "unreachable"}]}
+        monkeypatch.setattr(tools.outbound, "reach_payload", lambda *a, **k: reach)
+        monkeypatch.setattr(tools.node_facts, "facts_for", lambda node_id: None)
+        monkeypatch.setattr(tools.node_facts, "facts_age", lambda node_id: 0.0)
+
+        assert (
+            preflight._upstream_unreachable(SimpleNamespace(id="node-b"), IMAGE) == ""
+        )
+
+
+class TestMovingTheHost:
+    """Changing `image_registry.host` stops the old registry and starts the new."""
+
+    @pytest.fixture
+    def calls(self, nodes, monkeypatch):
+        calls: list[tuple] = []
+        monkeypatch.setattr(
+            tools.registry,
+            "stop",
+            lambda settings=None, runner=None: calls.append(("stop", settings.host)),
+        )
+        monkeypatch.setattr(
+            tools.registry,
+            "ensure_running",
+            lambda settings=None, runner=None: calls.append(("start", "now")),
+        )
+        return calls
+
+    def test_control_to_a_node_stops_the_control_registry_and_starts_the_node_one(
+        self, calls
+    ):
+        _host("node-b")
+        registry.converge("control")
+        assert calls == [("stop", "control"), ("start", "now")]
+
+    def test_a_node_to_off_stops_it_and_starts_nothing(self, calls):
+        _host("off")
+        registry.converge("node-b")
+        assert calls == [("stop", "node-b")]
+
+    def test_a_node_to_control_stops_the_node_one_and_starts_the_control_one(
+        self, calls
+    ):
+        _host("control")
+        registry.converge("node-b")
+        assert calls == [("stop", "node-b"), ("start", "now")]
+
+    def test_nothing_is_stopped_when_the_host_did_not_move(self, calls):
+        _host("control")
+        registry.converge("control")
+        assert calls == [("start", "now")]
+
+    def test_a_failure_stopping_the_old_host_does_not_stop_the_new_one(
+        self, nodes, monkeypatch
+    ):
+        started = []
+
+        def boom(settings=None, runner=None):
+            raise registry.RegistryError("node gone")
+
+        monkeypatch.setattr(tools.registry, "stop", boom)
+        monkeypatch.setattr(
+            tools.registry, "ensure_running", lambda *a, **k: started.append(1)
+        )
+        _host("control")
+        registry.converge("node-b")
+        assert started == [1]
+
+    def test_keeping_it_running_starts_a_configured_registry_that_is_down(self, calls):
+        _host("node-b")
+        registry.keep_running()
+        assert calls == [("start", "now")]
+
+    def test_keeping_it_running_leaves_off_alone(self, calls):
+        _host("off")
+        registry.keep_running()
+        assert calls == []
+
+    def test_the_reconciler_asks_on_a_slow_beat(self, monkeypatch):
+        from spark_pulse.tools.reconciler import Reconciler
+
+        asked = []
+        monkeypatch.setattr(tools.registry, "keep_running", lambda: asked.append(1))
+        reconciler = Reconciler()
+        reconciler._keep_registry()
+        reconciler._keep_registry()
+        assert asked == [1]
+
+    def test_saving_a_new_host_converges_in_the_background(
+        self, client, nodes, monkeypatch
+    ):
+        import threading
+
+        done = threading.Event()
+        moved: list[str] = []
+
+        def converge(previous):
+            moved.append(previous)
+            done.set()
+
+        monkeypatch.setattr(tools.registry, "converge", converge)
+        response = client.put("/api/settings", json={"image_registry": {"host": "off"}})
+        assert response.status_code == 200
+        assert done.wait(5) and moved == ["control"]
+
+    def test_saving_the_same_host_moves_nothing(self, client, nodes, monkeypatch):
+        monkeypatch.setattr(
+            tools.registry,
+            "converge",
+            lambda previous: pytest.fail("the host did not change"),
+        )
+        client.put("/api/settings", json={"image_registry": {"host": "control"}})
+
+    def test_a_node_awaiting_approval_cannot_host(self, client):
+        node = tools.node_registry.add_node(
+            name="c", address="10.9.9.3", state="awaiting_approval"
+        )
+        response = client.put(
+            "/api/settings", json={"image_registry": {"host": node.id}}
+        )
+        assert response.status_code == 400

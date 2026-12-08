@@ -305,10 +305,14 @@ export default function SettingsPage() {
 
   const modCfg = (form.mod ?? {}) as { network_policy?: string };
   const registryHost = ((form.image_registry ?? {}) as { host?: string }).host ?? "";
-  const registryPeers = (nodes ?? []).filter((n) => !n.is_control_plane);
+  // Admitted nodes only, as the server accepts: one awaiting approval hosts nothing.
+  const registryPeers = (nodes ?? []).filter((n) => !n.is_control_plane && n.state !== "awaiting_approval");
   // A saved node that has since been removed stays selectable, as what it is,
   // rather than the select silently showing another value.
+  // Not judged until the nodes have loaded: before that every saved node would
+  // read as unregistered.
   const registryHostUnknown =
+    nodes &&
     registryHost &&
     registryHost !== "control" &&
     registryHost !== "off" &&

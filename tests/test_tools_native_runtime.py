@@ -2197,6 +2197,41 @@ class TestLifecycle:
         assert listed[0]["reconciled"] is True
         assert listed[0]["container_name"] == plan.container.name
 
+    @pytest.mark.parametrize("mode", ["registry", "registry-seed"])
+    def test_list_does_not_adopt_the_registry_or_its_copies(
+        self, native, docker, records, mode
+    ):
+        """`spark-pulse-registry` shares the run-container prefix; a node-hosted
+        registry is labelled managed, and must not turn into a run (#288)."""
+        from spark_pulse.tools.docker import ContainerMetadata
+
+        docker.run_container(
+            "registry:3",
+            "spark-pulse-registry",
+            {},
+            ContainerMetadata(mode=mode, privileged=False),
+        )
+
+        assert native.list_deployments(docker=docker) == []
+
+    def test_a_registry_container_owns_no_gpu_process(self):
+        from spark_pulse.tools import node_stats
+        from spark_pulse.tools.docker import ContainerInfo, ContainerMetadata
+
+        class Service:
+            def list_managed_containers(self):
+                return [
+                    ContainerInfo(
+                        id="abc123abc123abc",
+                        name="spark-pulse-registry",
+                        status="running",
+                        image="registry:3",
+                        labels=ContainerMetadata(mode="registry").to_labels(),
+                    )
+                ]
+
+        assert node_stats._owners(Service()) == {}
+
 
 # ── Port allocation ─────────────────────────────────────────────────────────
 

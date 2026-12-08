@@ -35,6 +35,19 @@ IMAGE_LABEL = label("image")
 DEPLOYMENT_LABEL = label("deployment")
 RECIPE_LABEL = label("recipe")
 MODE_LABEL = label("mode")
+
+#: Modes of containers this control plane starts for itself and no run owns:
+#: the node-hosted image registry and its one-shot skopeo copies (#288). They
+#: carry the managed label so they can be found, which is exactly why every
+#: lookup that means *runs* has to skip them.
+INFRASTRUCTURE_MODES = ("registry", "registry-seed")
+
+
+def is_infrastructure(labels: dict[str, str] | None) -> bool:
+    """Whether these labels are a registry container, not a run's."""
+    return (labels or {}).get(MODE_LABEL, "") in INFRASTRUCTURE_MODES
+
+
 MEMORY_LIMIT_LABEL = label("memory_limit_gb")
 SHM_SIZE_LABEL = label("shm_size_gb")
 PRIVILEGED_LABEL = label("privileged")

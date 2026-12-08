@@ -522,6 +522,7 @@ describe("SettingsPage containers tab", () => {
     vi.mocked(fetchNodes).mockResolvedValue([
       { id: "ctl", name: "spark-01", address: "10.0.0.1", is_control_plane: true },
       { id: "n2", name: "spark-02", address: "10.0.0.2", is_control_plane: false },
+      { id: "n3", name: "spark-03", address: "10.0.0.3", is_control_plane: false, state: "awaiting_approval" },
     ] as Awaited<ReturnType<typeof fetchNodes>>);
     renderPage();
     await openTab(/containers/i);

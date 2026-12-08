@@ -20,6 +20,7 @@ as letting the browser change it, and the ones that would be dangerous — or, i
 masked; the raw value leaves this process only in a deployment's environment.
 """
 
+import threading
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -546,8 +547,18 @@ def update_settings(req: dict):
                 merged.pop("host", None)
         incoming["image_registry"] = merged
 
+    host_before = tools.registry.resolve_host() if "image_registry" in incoming else ""
     before = tools.outbound.current_probe()
     config.update(**incoming)
+    if host_before and tools.registry.resolve_host() != host_before:
+        # The registry moves in the background: stopping one and starting
+        # another pulls an image and can take a while, and the PUT is a form save.
+        threading.Thread(
+            target=tools.registry.converge,
+            args=(host_before,),
+            name="registry-converge",
+            daemon=True,
+        ).start()
     # A setting that newly reads (or stops reading) a node's reachability
     # starts or stops the checks on connected agents, with no reconnect.
     tools.outbound.apply_in_background(before, tools.outbound.current_probe())

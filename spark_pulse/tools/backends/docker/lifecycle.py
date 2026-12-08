@@ -80,6 +80,7 @@ from spark_pulse.tools.events import EventType
 # What a run is, apart from how Docker runs it (#161). The helpers are
 # re-exported so callers and tests that reach them here keep working.
 from spark_pulse.tools.labels import (
+    is_infrastructure,
     DEPLOYMENT_LABEL,
     GENERATION_LABEL,
     RANK_LABEL,
@@ -1942,6 +1943,9 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
 
     for container in containers:
         if not container.name.startswith(state.CONTAINER_PREFIX):
+            continue
+        if is_infrastructure(container.labels):
+            # `spark-pulse-registry` shares the prefix; it is not a run to adopt.
             continue
         dep_id = container.labels.get(DEPLOYMENT_LABEL) or container.name.removeprefix(
             state.CONTAINER_PREFIX
