@@ -42,6 +42,7 @@ from spark_pulse.tools.placement import (
 )
 from spark_pulse.tools.readiness import (
     _served_model_name,
+    api_host,
 )
 
 logger = logging.getLogger(__name__)
@@ -568,7 +569,10 @@ def realise(
         rendezvous_port=rendezvous_port,
         rpc_port=rpc_port,
         readiness_path=readiness,
-        readiness_url=f"http://127.0.0.1:{port}{readiness}",
+        # Asked of the node rank zero is on, which is not always this one.
+        readiness_url=(
+            f"http://{api_host(node_list[0] if node_list else '')}:{port}{readiness}"
+        ),
         metrics_path=engine_obj.metrics_path(),
         workdir=engine_obj.spec.runtime.workdir or "/workspace",
         mods=intent.mods,

@@ -576,10 +576,12 @@ def _engine_metrics_path(record: dict[str, Any]) -> str | None:
 def metrics_url(record: dict[str, Any]) -> str | None:
     """Where to scrape a deployment, or ``None`` if it has no endpoint.
 
-    The head rank runs with the host's network, so its API port is a host port
-    and the readiness probe already reaches it at ``127.0.0.1``. The scrape is
-    the same address with the metrics path on it — no SSH, no credentials, no
-    new state.
+    The head rank runs with the host's network, so its API port is a port of
+    its node, and the readiness probe already reaches it there: ``127.0.0.1``
+    when that node is this machine, the node's address when it is a peer
+    (:func:`~spark_pulse.tools.readiness.api_host`). The scrape is the same
+    address with the metrics path on it — no SSH, no credentials, no new
+    state.
     """
     path = _engine_metrics_path(record)
     if not path:

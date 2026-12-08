@@ -449,6 +449,12 @@ def _benchy_command(base_url: str, out_path: str, params: dict) -> list[str]:
     model = str(params.get("model") or "").strip()
     if model and model != "unknown":
         cmd += ["--model", model]
+        # The repository id loads the tokenizer; the server answers to the name
+        # the run was started under (`--served-model-name`), and vLLM refuses
+        # any other with a 404.
+        served = str(params.get("served_model") or "").strip()
+        if served and served != model:
+            cmd += ["--served-model-name", served]
     return cmd
 
 
@@ -549,8 +555,9 @@ def _run_llama_benchy(record: dict, params: dict) -> dict:
     """Run llama-benchy against the deployment the record names, and summarise.
 
     The endpoint is the deployment's own: its port from the record (a request
-    may override it), on this machine — rank zero of a native deployment runs
-    here, which is also what the readiness probe assumes.
+    may override it), on the node rank zero runs on — this machine over
+    loopback when that is here, the node's address when it is a peer, which
+    is the same answer the readiness probe is given.
     """
     # A plain import is the availability check: nothing is called on the
     # module (the tool runs as a subprocess), and an import failure is the one
@@ -567,9 +574,10 @@ def _run_llama_benchy(record: dict, params: dict) -> dict:
     deployment = tools.deploy_dispatch.get_deployment(record.get("deployment_id", ""))
     deployment = deployment or {}
     port = int(params.get("port") or deployment.get("port") or 8000)
-    base_url = f"http://127.0.0.1:{port}/v1"
+    base_url = f"http://{tools.readiness.api_host_of(deployment)}:{port}/v1"
     run_params = dict(params)
     run_params.setdefault("model", deployment.get("model") or "")
+    run_params.setdefault("served_model", deployment.get("served_model") or "")
 
     fd, out_path = tempfile.mkstemp(prefix="spark-pulse-benchy-", suffix=".json")
     os.close(fd)
@@ -589,7 +597,13 @@ def _run_llama_benchy(record: dict, params: dict) -> dict:
                 f"llama-benchy did not finish within {exc.timeout:.0f}s"
             ) from exc
         if done.returncode != 0:
-            tail = (done.stderr or done.stdout or "").strip().splitlines()[-6:]
+            # The tool reports a refused request on stdout and its libraries
+            # warn on stderr, so the reason is the end of both, not of one.
+            tail = [
+                line
+                for stream in (done.stdout, done.stderr)
+                for line in (stream or "").strip().splitlines()[-4:]
+            ]
             raise RuntimeError(
                 f"llama-benchy exited {done.returncode}: " + " | ".join(tail)
             )

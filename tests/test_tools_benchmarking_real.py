@@ -388,6 +388,96 @@ class TestExecuteBenchmark:
         assert _argv_value(cmd, "--runs") == "3"
         assert _argv_list(cmd, "--concurrency") == ["1", "4"]
 
+    def test_a_run_on_a_peer_is_driven_at_the_peers_address(
+        self, store, benchy_run, monkeypatch
+    ):
+        """Rank zero serves the API on its own node. Driven on loopback, a run
+        on a peer measured whatever held the same port on the control node."""
+        fake = benchy_run()
+        monkeypatch.setattr(
+            tools_pkg.deploy_dispatch,
+            "get_deployment",
+            lambda _id: {
+                "id": "dep-1",
+                "port": 8001,
+                "model": "Qwen/Qwen3-30B",
+                "nodes": ["10.0.0.11"],
+                "ranks": [{"rank": 0, "node": "10.0.0.11", "is_head": True}],
+            },
+        )
+        record = benchmarking.create_benchmark("dep-1")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        (cmd,) = fake.calls
+        assert _argv_value(cmd, "--base-url") == "http://10.0.0.11:8001/v1"
+
+    def test_the_request_names_the_run_as_its_server_answers_to_it(
+        self, store, benchy_run, monkeypatch
+    ):
+        """A recipe that sets `--served-model-name` is served under that name
+        only: asked for the repository id, vLLM answers 404 and nothing runs."""
+        fake = benchy_run()
+        monkeypatch.setattr(
+            tools_pkg.deploy_dispatch,
+            "get_deployment",
+            lambda _id: {
+                "id": "dep-1",
+                "port": 8001,
+                "model": "Qwen/Qwen3-30B",
+                "served_model": "qwen3-30b-fast",
+            },
+        )
+        record = benchmarking.create_benchmark("dep-1")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        (cmd,) = fake.calls
+        assert _argv_value(cmd, "--model") == "Qwen/Qwen3-30B"
+        assert _argv_value(cmd, "--served-model-name") == "qwen3-30b-fast"
+
+    def test_a_run_served_under_its_repository_id_names_it_once(
+        self, store, benchy_run, monkeypatch
+    ):
+        fake = benchy_run()
+        monkeypatch.setattr(
+            tools_pkg.deploy_dispatch,
+            "get_deployment",
+            lambda _id: {
+                "id": "dep-1",
+                "port": 8001,
+                "model": "Qwen/Qwen3-30B",
+                "served_model": "Qwen/Qwen3-30B",
+            },
+        )
+        record = benchmarking.create_benchmark("dep-1")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        (cmd,) = fake.calls
+        assert "--served-model-name" not in cmd
+
+    def test_a_run_on_this_machine_is_still_driven_on_loopback(
+        self, store, benchy_run, monkeypatch
+    ):
+        fake = benchy_run()
+        monkeypatch.setattr(
+            tools_pkg.deploy_dispatch,
+            "get_deployment",
+            lambda _id: {
+                "id": "dep-1",
+                "port": 8001,
+                "nodes": None,
+                "ranks": [{"rank": 0, "node": "", "is_head": True}],
+            },
+        )
+        record = benchmarking.create_benchmark("dep-1")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        (cmd,) = fake.calls
+        assert _argv_value(cmd, "--base-url") == "http://127.0.0.1:8001/v1"
+
     def test_the_summary_excludes_context_prefill_phases(self, store, benchy_run):
         prefill = {
             "concurrency": 1,

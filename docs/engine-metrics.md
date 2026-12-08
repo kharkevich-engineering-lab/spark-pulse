@@ -13,8 +13,9 @@ Evidence for every claim below is in `docs/health-history.md` on the
 A background sampler (`spark_pulse/tools/engine_metrics.py`), started by the
 app's `lifespan` and stopped on shutdown, sweeps every **running** deployment
 every **5 seconds**. For each one it derives the metrics URL from the record —
-the head rank runs on the host's network, so it is the same `127.0.0.1:{port}`
-the readiness probe already uses — fetches the Prometheus text body, and
+the head rank runs on its node's host network, so it is the same address the
+readiness probe already uses: `127.0.0.1:{port}` when rank zero is on the
+control node, `<node address>:{port}` when it is on a peer — fetches the Prometheus text body, and
 appends one reading to a `collections.deque` holding **720 readings**: one hour
 per deployment, tens of kilobytes.
 
