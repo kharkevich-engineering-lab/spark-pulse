@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import os
+import time
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+from spark_pulse import config_store
 
 _CONFIG_PATH = Path(__file__).resolve().parent / "config.yaml"
 _SECRETS_PATH = Path.home() / ".config" / "spark-pulse" / "secrets.json"
@@ -63,6 +67,16 @@ def _save_user_settings(data: dict) -> None:
     write_json_atomic(_SETTINGS_PATH, data, mode=0o600, indent=2)
 
 
+_UNREAD = object()
+
+#: How often a replica looks at the shared settings version (HA mode only).
+_REFRESH_SECONDS = 1.0
+
+
+def _is_db_store(store: Any) -> bool:
+    return isinstance(store, config_store.DbConfigStore)
+
+
 class ControlAgentError(ValueError):
     """``control_plane.agent`` holds a spelling that is neither auto nor off."""
 
@@ -99,27 +113,83 @@ class _Config:
     """Loads settings from config.yaml with .env overrides."""
 
     def __init__(self):
-        self._data: dict = {}
+        self._raw: dict = {}
         self._env_managed: set[str] = set()
-        self._load()
+        self._stored_version: object = _UNREAD
+        self._checked_at = 0.0
+        self._loading = False
+        # The files first, always: the database URL itself may be written in
+        # settings.json, so the shared row can only be read after this.
+        self._load(shared=False)
 
-    def _load(self):
+    @property
+    def _data(self) -> dict:
+        """The merged settings, refreshed when another replica changed them.
+
+        Outside HA mode this is the dict loaded at start, as ever. In HA mode
+        the shared settings row carries a version (#292); it is looked at most
+        once a second, and a change reloads the layers, so a replica sees what
+        the leader (or any replica) wrote on its next read.
+        """
+        now = time.monotonic()
+        if not self._loading and now - self._checked_at >= _REFRESH_SECONDS:
+            self._checked_at = now
+            self._refresh()
+        return self._raw
+
+    @_data.setter
+    def _data(self, value: dict) -> None:
+        self._raw = value
+
+    def _refresh(self) -> None:
+        from spark_pulse import cluster
+
+        self._loading = True  # ha_mode() reads the database URL, i.e. us
+        try:
+            if not cluster.ha_mode():
+                return
+            try:
+                version = config_store.store().version()
+            except Exception:  # an unreachable database keeps what is loaded
+                return
+        finally:
+            self._loading = False
+        if version != self._stored_version:
+            self._load()
+
+    def _load(self, shared: bool = True):
         # 1. Package defaults (config.yaml — overwritten on each deploy)
         if _CONFIG_PATH.exists():
             with open(_CONFIG_PATH) as f:
-                self._data = yaml.safe_load(f) or {}
+                data = yaml.safe_load(f) or {}
         else:
-            self._data = {}
+            data = {}
 
-        # 2. User overrides (persistent across deploys)
-        self._data.update(_load_user_settings())
+        # 2. User overrides (persistent across deploys): the files, or the
+        # shared database row in HA mode.
+        self._loading = True
+        try:
+            store = config_store.store() if shared else config_store.FILES
+            try:
+                data.update(store.load_settings())
+                self._stored_version = store.version()
+            except Exception:
+                if not _is_db_store(store):
+                    raise
+                # The database is unreachable at this read: keep what we had.
+                logging.getLogger(__name__).exception("could not read shared settings")
+                if self._raw:
+                    return
+        finally:
+            self._loading = False
+        self._raw = data
 
         # 3. Env var overrides (highest priority — mark as externally managed)
         self._env_managed = set()
         for field, env_var in _ENV_MAP.items():
             val = os.getenv(env_var)
             if val is not None:
-                self._data[field] = int(val) if field == "webui_port" else val
+                self._raw[field] = int(val) if field == "webui_port" else val
                 self._env_managed.add(field)
 
     @property
@@ -363,7 +433,7 @@ class _Config:
         """OIDC client secret — checks settings.json first, then secrets.json."""
         if self._data.get("oidc_client_secret"):
             return str(self._data["oidc_client_secret"])
-        secrets = _load_secrets()
+        secrets = config_store.store().load_secrets()
         return str(secrets.get("oidc_client_secret", ""))
 
     @property
@@ -512,38 +582,49 @@ class _Config:
         return True
 
     def update(self, **kwargs):
-        user = _load_user_settings()
-        for k, v in kwargs.items():
-            if v is None:  # skip None values
-                continue
-            if k not in self._env_managed:  # env vars take priority; don't overwrite
-                user[k] = v
-                self._data[k] = v
-        _save_user_settings(user)
+        changes = {
+            k: v
+            for k, v in kwargs.items()
+            # None values are skipped; env vars take priority and are not
+            # overwritten.
+            if v is not None and k not in self._env_managed
+        }
+        store = config_store.store()
+        if _is_db_store(store):
+            # A secret setting is sealed, never written into the clear row.
+            sealed = {
+                k: changes.pop(k)
+                for k in config_store.SECRET_SETTING_KEYS
+                if k in changes
+            }
+            if sealed:
+                store.modify_secrets(lambda data: data.update(sealed))
+        store.modify_settings(lambda user: user.update(changes))
+        self._raw.update(changes)
 
     # ── Secrets ──────────────────────────────────────────────────────────────
 
     @property
     def hf_token(self) -> str:
         """HuggingFace token — env var takes priority over secrets file."""
-        return os.environ.get("HF_TOKEN", "") or _load_secrets().get("hf_token", "")
+        return os.environ.get(
+            "HF_TOKEN", ""
+        ) or config_store.store().load_secrets().get("hf_token", "")
 
     def save_secret(self, key: str, value: str) -> None:
         """Persist a secret to the secrets file with restricted permissions."""
-        secrets = _load_secrets()
-        secrets[key] = value
-        _save_secrets(secrets)
+        config_store.store().modify_secrets(lambda data: data.__setitem__(key, value))
 
     def delete_secret(self, key: str) -> None:
         """Remove a secret from the secrets file."""
-        secrets = _load_secrets()
-        secrets.pop(key, None)
-        _save_secrets(secrets)
+        config_store.store().modify_secrets(lambda data: data.pop(key, None))
 
     def get_secret(self, key: str) -> str:
         """Return an arbitrary stored secret (env var takes priority)."""
         env_name = key.upper()
-        return os.environ.get(env_name, "") or str(_load_secrets().get(key, ""))
+        return os.environ.get(env_name, "") or str(
+            config_store.store().load_secrets().get(key, "")
+        )
 
     def hf_token_masked(self) -> str:
         """Return a masked representation safe to send to the UI."""

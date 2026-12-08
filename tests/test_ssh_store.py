@@ -1,0 +1,149 @@
+"""The SSH identity and known hosts shared across replicas (#310)."""
+
+from __future__ import annotations
+
+import secrets as _secrets
+
+import pytest
+
+from spark_pulse import cluster, db
+from spark_pulse.agent import ssh_store
+from spark_pulse.agent.bootstrap_transport import generate_keypair
+
+
+@pytest.fixture
+def key():
+    return _secrets.token_bytes(32)
+
+
+@pytest.fixture
+def ha(tmp_path, monkeypatch):
+    path = cluster.generate_key_file(tmp_path / "cluster.key")
+    monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(path))
+    monkeypatch.setattr(cluster, "postgres_configured", lambda: True)
+    assert cluster.ha_mode()
+
+
+def test_a_key_is_made_once_and_both_replicas_get_it(tmp_path, key):
+    one, two = tmp_path / "a", tmp_path / "b"
+    private, public = ssh_store.materialise_key(one, key=key)
+    again = ssh_store.materialise_key(two, key=key)
+    assert again == (private, public)
+    for directory in (one, two):
+        file = directory / "bootstrap" / "id_ed25519"
+        assert file.read_bytes() == private
+        assert file.stat().st_mode & 0o777 == 0o600
+        assert (
+            directory / "bootstrap" / "id_ed25519.pub"
+        ).read_text().strip() == public
+
+
+def test_the_private_half_is_sealed_and_the_wrong_key_refuses(tmp_path, key):
+    private, _ = ssh_store.materialise_key(tmp_path / "a", key=key)
+    with db.session_scope() as session:
+        row = session.get(ssh_store.SshKeyRow, "bootstrap")
+        assert private.decode().splitlines()[1] not in row.private_sealed
+    with pytest.raises(cluster.SealError):
+        ssh_store.materialise_key(tmp_path / "b", key=b"\x02" * 32)
+
+
+def test_a_replica_with_its_own_key_file_imports_that_one(tmp_path, key):
+    pair = generate_keypair("spark-pulse-control-plane")
+    bootstrap = tmp_path / "a" / "bootstrap"
+    bootstrap.mkdir(parents=True)
+    (bootstrap / "id_ed25519").write_bytes(pair.private_openssh)
+    (bootstrap / "id_ed25519.pub").write_text(pair.public_openssh + "\n")
+    private, public = ssh_store.materialise_key(tmp_path / "a", key=key)
+    assert (private, public) == (pair.private_openssh, pair.public_openssh)
+    # The other replica now holds the one the nodes trust.
+    other = ssh_store.materialise_key(tmp_path / "b", key=key)
+    assert other == (pair.private_openssh, pair.public_openssh)
+
+
+def test_a_different_local_file_is_replaced_by_the_shared_key(tmp_path, key):
+    private, _ = ssh_store.materialise_key(tmp_path / "a", key=key)
+    stale = tmp_path / "b" / "bootstrap"
+    stale.mkdir(parents=True)
+    (stale / "id_ed25519").write_bytes(b"not the shared key")
+    assert ssh_store.materialise_key(tmp_path / "b", key=key)[0] == private
+    assert (stale / "id_ed25519").read_bytes() == private
+
+
+def test_host_keys_are_rows_rendered_to_a_0600_file(tmp_path):
+    assert ssh_store.trust_row("10.0.0.5", "ssh-ed25519 AAAA") is True
+    assert ssh_store.trust_row("10.0.0.5", "ssh-ed25519 AAAA") is False
+    assert ssh_store.trust_row("[10.0.0.6]:2222", "ssh-rsa BBBB") is True
+    path = tmp_path / "ssh" / "known_hosts"
+    assert ssh_store.render_known_hosts(path) == 2
+    assert path.read_text().splitlines() == [
+        "10.0.0.5 ssh-ed25519 AAAA",
+        "[10.0.0.6]:2222 ssh-rsa BBBB",
+    ]
+    assert path.stat().st_mode & 0o777 == 0o600
+    # A changed key for the same algorithm replaces the old one.
+    assert ssh_store.trust_row("10.0.0.5", "ssh-ed25519 CCCC") is True
+    ssh_store.render_known_hosts(path)
+    assert "10.0.0.5 ssh-ed25519 CCCC" in path.read_text().splitlines()
+
+
+def test_trust_host_key_writes_rows_in_ha_mode(ha, tmp_path, monkeypatch):
+    from spark_pulse.tools.ssh import trust_host_key  # noqa: F401  (the real one)
+    import sys
+
+    ssh = sys.modules["spark_pulse.tools.ssh"]
+
+    monkeypatch.setattr(ssh, "known_hosts_path", lambda: tmp_path / "kh")
+    assert ssh.trust_host_key("10.0.0.9", "ssh-ed25519 ZZZZ") is True
+    assert ssh.trust_host_key("10.0.0.9", "ssh-ed25519 ZZZZ") is False
+    assert ssh_store.known_host_lines() == ["10.0.0.9 ssh-ed25519 ZZZZ"]
+    assert (tmp_path / "kh").read_text() == "10.0.0.9 ssh-ed25519 ZZZZ\n"
+
+
+def test_trust_host_key_stays_a_file_outside_ha(tmp_path, monkeypatch):
+    from spark_pulse.tools.ssh import trust_host_key  # noqa: F401  (the real one)
+    import sys
+
+    ssh = sys.modules["spark_pulse.tools.ssh"]
+
+    monkeypatch.setattr(ssh, "known_hosts_path", lambda: tmp_path / "kh")
+    ssh.trust_host_key("10.0.0.9", "ssh-ed25519 ZZZZ")
+    assert (tmp_path / "kh").read_text() == "10.0.0.9 ssh-ed25519 ZZZZ\n"
+    assert ssh_store.known_host_lines() == []
+
+
+def test_the_control_plane_keypair_follows_the_database_in_ha(ha, tmp_path):
+    from types import SimpleNamespace
+
+    from spark_pulse.agent.bootstrap import control_plane_keypair
+
+    a = control_plane_keypair(SimpleNamespace(directory=tmp_path / "a"))
+    b = control_plane_keypair(SimpleNamespace(directory=tmp_path / "b"))
+    assert a.public_openssh == b.public_openssh
+    assert a.private_openssh == b.private_openssh
+
+
+def test_adoption_imports_the_key_and_known_hosts_once(tmp_path, key):
+    pair = generate_keypair("spark-pulse-control-plane")
+    bootstrap = tmp_path / "agent" / "bootstrap"
+    bootstrap.mkdir(parents=True)
+    (bootstrap / "id_ed25519").write_bytes(pair.private_openssh)
+    (bootstrap / "id_ed25519.pub").write_text(pair.public_openssh + "\n")
+    known = tmp_path / "known_hosts"
+    known.write_text("# note\n10.0.0.5 ssh-ed25519 AAAA\n")
+    assert ssh_store.adopt_files(tmp_path / "agent", known, key=key) is True
+    assert ssh_store.adopt_files(tmp_path / "agent", known, key=key) is False
+    assert ssh_store.known_host_lines() == ["10.0.0.5 ssh-ed25519 AAAA"]
+    assert ssh_store.materialise_key(tmp_path / "other", key=key)[1] == (
+        pair.public_openssh
+    )
+
+
+def test_adoption_refuses_a_different_key(tmp_path, key):
+    ssh_store.materialise_key(tmp_path / "first", key=key)
+    other = generate_keypair("x")
+    bootstrap = tmp_path / "agent" / "bootstrap"
+    bootstrap.mkdir(parents=True)
+    (bootstrap / "id_ed25519").write_bytes(other.private_openssh)
+    (bootstrap / "id_ed25519.pub").write_text(other.public_openssh + "\n")
+    with pytest.raises(cluster.ClusterKeyError, match="different bootstrap key"):
+        ssh_store.adopt_files(tmp_path / "agent", tmp_path / "none", key=key)

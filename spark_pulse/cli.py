@@ -1013,6 +1013,12 @@ def cluster_adopt_ca(directory):
             )
             sys.exit(1)
         adopted = ca_store.adopt_file_ca(base / "ca")
+        from spark_pulse.agent import ssh_store
+        from spark_pulse.tools.ssh import known_hosts_path
+
+        # The key every node trusts and the host keys confirmed at bootstrap
+        # travel with the CA (#310).
+        ssh_adopted = ssh_store.adopt_files(base, known_hosts_path())
     except (cluster_mod.ClusterKeyError, ca_store.AdoptRefused) as exc:
         click.echo(str(exc), err=True)
         sys.exit(1)
@@ -1020,6 +1026,8 @@ def cluster_adopt_ca(directory):
         click.echo("Adopted the CA into the database; its nodes stay enrolled.")
     else:
         click.echo("The CA was already adopted; nothing changed.")
+    if ssh_adopted:
+        click.echo("Adopted the SSH bootstrap key and known hosts as well.")
 
 
 if __name__ == "__main__":

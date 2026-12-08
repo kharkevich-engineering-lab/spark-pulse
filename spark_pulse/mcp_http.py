@@ -373,7 +373,10 @@ async def call_tool(
                 raise McpError(INVALID_PARAMS, f"Invalid requestState: {exc}")
             if verdict is None:
                 return mcp_confirm.ask(tool, args, subject=call.subject)
-            mcp_confirm.consume(state)
+            try:
+                mcp_confirm.consume(state)
+            except mcp_confirm.StateError as exc:
+                raise McpError(INVALID_PARAMS, f"Invalid requestState: {exc}")
             if verdict != "yes":
                 reason = verdict.split(": ", 1)[1]
                 return result(

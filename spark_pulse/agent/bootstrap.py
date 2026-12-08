@@ -285,6 +285,15 @@ def control_plane_keypair(server: ControlPlaneServer) -> KeyPair:
     One key, held here, never sent. Not one key *copied everywhere*, which is
     the arrangement §3.1 exists to avoid.
     """
+    from spark_pulse import cluster
+
+    if cluster.ha_mode():
+        # Replicas share the one key nodes trust (#310): the database holds it
+        # sealed and this replica's file is a rendering of it.
+        from spark_pulse.agent import ssh_store
+
+        private_pem, public = ssh_store.materialise_key(server.directory)
+        return KeyPair(private_pem, public)
     directory = server.directory / "bootstrap"
     private = directory / "id_ed25519"
     if private.exists():

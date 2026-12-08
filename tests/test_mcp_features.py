@@ -521,9 +521,29 @@ class TestConfirmation:
             mcp_confirm.read_state(forged, tool=tool, args=self.ARGS, subject="alice")
 
     def test_used_nonces_are_swept_when_they_expire(self):
-        mcp_confirm._used["old"] = time.time() - 1
+        from spark_pulse import db
+
+        with db.session_scope() as session:
+            session.add(mcp_confirm.UsedNonce(digest="old", expires_at=time.time() - 1))
+            session.add(
+                mcp_confirm.UsedNonce(digest="new", expires_at=time.time() + 60)
+            )
         mcp_confirm._sweep()
-        assert "old" not in mcp_confirm._used
+        with db.session_scope() as session:
+            assert session.get(mcp_confirm.UsedNonce, "old") is None
+            assert session.get(mcp_confirm.UsedNonce, "new") is not None
+
+    def test_a_confirmation_is_spent_once_in_the_table(self):
+        tool = TOOLS_BY_NAME["delete_benchmark"]
+        state = mcp_confirm.ask(tool, self.ARGS, subject="alice")["requestState"]
+        payload = mcp_confirm.read_state(
+            state, tool=tool, args=self.ARGS, subject="alice"
+        )
+        mcp_confirm.consume(payload)
+        with pytest.raises(mcp_confirm.StateError, match="already used"):
+            mcp_confirm.consume(payload)
+        with pytest.raises(mcp_confirm.StateError, match="already used"):
+            mcp_confirm.read_state(state, tool=tool, args=self.ARGS, subject="alice")
 
     @pytest.mark.parametrize(
         "caps,expected",
@@ -1328,3 +1348,39 @@ class TestTaskWrites:
         await record.worker
         heard = queue.get_nowait()
         assert heard["status"] == "completed"
+
+
+class TestConfirmationAcrossReplicas:
+    """In HA mode the key is the cluster's, so any replica verifies (#316)."""
+
+    ARGS = {"id": "b-1"}
+
+    @pytest.fixture
+    def ha(self, tmp_path, monkeypatch):
+        from spark_pulse import cluster
+
+        path = cluster.generate_key_file(tmp_path / "cluster.key")
+        monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(path))
+        monkeypatch.setattr(cluster, "postgres_configured", lambda: True)
+        return path
+
+    def test_a_state_minted_under_one_process_key_is_read_under_the_cluster_key(
+        self, ha, monkeypatch
+    ):
+        tool = TOOLS_BY_NAME["delete_benchmark"]
+        state = mcp_confirm.ask(tool, self.ARGS, subject="alice")["requestState"]
+        # Another process: a different per-process random key changes nothing.
+        monkeypatch.setattr(mcp_confirm, "_KEY", b"\x09" * 32)
+        payload = mcp_confirm.read_state(
+            state, tool=tool, args=self.ARGS, subject="alice"
+        )
+        mcp_confirm.consume(payload)
+        with pytest.raises(mcp_confirm.StateError, match="already used"):
+            mcp_confirm.read_state(state, tool=tool, args=self.ARGS, subject="alice")
+
+    def test_without_ha_each_process_has_its_own_key(self, monkeypatch):
+        tool = TOOLS_BY_NAME["delete_benchmark"]
+        state = mcp_confirm.ask(tool, self.ARGS, subject="alice")["requestState"]
+        monkeypatch.setattr(mcp_confirm, "_KEY", b"\x09" * 32)
+        with pytest.raises(mcp_confirm.StateError, match="not one this server"):
+            mcp_confirm.read_state(state, tool=tool, args=self.ARGS, subject="alice")

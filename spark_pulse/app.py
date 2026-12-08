@@ -325,6 +325,17 @@ def _build_leadership(app: FastAPI) -> leadership.Leadership:
         except Exception as e:
             print(f"Warning: could not settle MCP tasks: {e}")
 
+    def sync_ssh() -> None:
+        # HA: this replica's bootstrap key and known_hosts are renderings of the
+        # shared rows, refreshed on acquiring the lease (#310).
+        if lease.ha:
+            try:
+                from spark_pulse.agent import ssh_store
+
+                ssh_store.sync_to_files(agent_state_dir(), tools.ssh.known_hosts_path())
+            except Exception as e:
+                print(f"Warning: could not sync the SSH identity: {e}")
+
     def announce() -> None:
         # HA, control-only: the leader announces itself, a standby never does.
         if lease.ha and not config.control_agent_enabled:
@@ -337,7 +348,7 @@ def _build_leadership(app: FastAPI) -> leadership.Leadership:
         url=config.advertise_url,
         prepare=prepare,
         before_ready=reload_ledger,
-        settle=[announce, fail_stale_tasks, recover, reconcile_scheduled],
+        settle=[sync_ssh, announce, fail_stale_tasks, recover, reconcile_scheduled],
         on_term=on_term,
         on_lose=on_lose,
     )
