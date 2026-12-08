@@ -849,8 +849,8 @@ class TestTasks:
     def test_another_callers_task_does_not_exist_for_you(self, client, monkeypatch):
         monkeypatch.setattr(mcp_http, "_rest", fake_rest({"list_cache": {}}))
         task_id = self.start(client, "list_cache", {})["taskId"]
-        assert mcp_tasks.get(task_id, "anonymous") is not None
-        assert mcp_tasks.get(task_id, "someone-else") is None
+        assert mcp_tasks.load(task_id, "anonymous") is not None
+        assert mcp_tasks.load(task_id, "someone-else") is None
 
     def test_tasks_need_the_extension(self, client):
         response = self.get(client, "x", caps={})
@@ -876,10 +876,9 @@ class TestTasks:
     def test_a_finished_task_is_forgotten_after_its_ttl(self):
         record = mcp_tasks.TaskRecord(task_id="t", subject="s", status="completed")
         record.finished = time.time() - mcp_tasks.TTL_MS / 1000 - 1
-        mcp_tasks._tasks["t"] = record
-        mcp_tasks._sweep()
-        assert "t" not in mcp_tasks._tasks
-        assert mcp_tasks.get(5, "s") is None
+        mcp_tasks._insert(record)
+        assert mcp_tasks.load("t", "s") is None
+        assert mcp_tasks.load(5, "s") is None
 
     @pytest.mark.parametrize(
         "name,reading,expected",
@@ -1112,3 +1111,220 @@ class TestListen:
         call = mcp_http.Call(app=None, version=MODERN, modern=True)
         contents = await mcp_http._contents(call, "spark-pulse://nope")
         assert contents["error"] == "Resource not found"
+
+
+class TestTasksInTheDatabase:
+    """Task state outlives the process that started it (#286)."""
+
+    @staticmethod
+    def stored(task_id):
+        from spark_pulse.db import session_scope
+
+        with session_scope() as db:
+            return db.get(mcp_tasks.McpTask, task_id)
+
+    def test_a_task_is_a_row_with_the_term_that_owns_it(self, client, monkeypatch):
+        monkeypatch.setattr(mcp_tasks, "_term", lambda: 5)
+        monkeypatch.setattr(mcp_http, "_rest", fake_rest({"list_cache": {}}))
+        handle = TestTasks().start(client, "list_cache", {})
+        row = self.stored(handle["taskId"])
+        assert row is not None and row.term == 5 and row.subject == "anonymous"
+
+    def test_a_task_is_found_with_no_memory_of_it(self):
+        record = mcp_tasks.TaskRecord(task_id="t1", subject="s", status="completed")
+        record.result = {"ok": True}
+        mcp_tasks._insert(record)
+        found = mcp_tasks.load("t1", "s")
+        assert found is not None and found.result == {"ok": True}
+        assert found.worker is None
+        assert mcp_tasks.load("t1", "other") is None
+
+    def test_a_new_term_ends_what_an_older_one_left_working(self):
+        for task_id, term, status in (
+            ("old", 1, "working"),
+            ("older-done", 1, "completed"),
+            ("same", 2, "working"),
+            ("newer", 3, "working"),
+        ):
+            mcp_tasks._insert(
+                mcp_tasks.TaskRecord(
+                    task_id=task_id, subject="s", status=status, term=term
+                )
+            )
+        assert mcp_tasks.fail_stale(2) == 1
+        old = mcp_tasks.load("old", "s")
+        assert old.status == "failed" and old.finished is not None
+        assert mcp_tasks.RESTARTED in old.error["message"]
+        assert old.wire()["error"]["code"] == -32603
+        assert mcp_tasks.load("older-done", "s").status == "completed"
+        assert mcp_tasks.load("same", "s").status == "working"
+        assert mcp_tasks.load("newer", "s").status == "working"
+
+    def test_a_deposed_followers_late_answer_does_not_undo_the_failure(self):
+        record = mcp_tasks.TaskRecord(task_id="late", subject="s", term=1)
+        mcp_tasks._insert(record)
+        mcp_tasks.fail_stale(2)
+        record.status, record.result = "completed", {"ok": True}
+        assert mcp_tasks._save(record) is False
+        assert mcp_tasks.load("late", "s").status == "failed"
+
+    def test_a_cancel_from_another_process_is_recorded(self):
+        record = mcp_tasks.TaskRecord(task_id="c", subject="s")
+        mcp_tasks._insert(record)
+        asyncio.run(mcp_tasks.cancel(mcp_tasks.load("c", "s")))
+        assert mcp_tasks.load("c", "s").status == "cancelled"
+
+    def test_the_sweep_runs_on_write(self):
+        old = mcp_tasks.TaskRecord(task_id="gone", subject="s", status="completed")
+        old.finished = time.time() - mcp_tasks.TTL_MS / 1000 - 1
+        mcp_tasks._insert(old)
+        mcp_tasks._sweep(force=True)
+        assert self.stored("gone") is None
+
+
+class TestTaskWrites:
+    """The last write of a task, and who hears of it (#286 review)."""
+
+    async def test_a_write_that_loses_to_a_failure_notifies_the_stored_state(self):
+        record = mcp_tasks.TaskRecord(task_id="n", subject="s", term=1)
+        mcp_tasks._insert(record)
+        queue = mcp_tasks.watch("n")
+        mcp_tasks.fail_stale(2)
+        record.status, record.result = "completed", {"ok": True}
+        await mcp_tasks._changed_async(record)
+        heard = queue.get_nowait()
+        assert heard["status"] == "failed"
+        assert record.status == "failed" and record.result is None
+
+    async def test_a_final_write_that_raises_once_is_retried(self, monkeypatch):
+        monkeypatch.setattr(mcp_tasks, "FINAL_RETRY_SECONDS", 0)
+        real = mcp_tasks._save
+        calls = []
+
+        def flaky(record):
+            calls.append(record.status)
+            if len(calls) == 1:
+                raise RuntimeError("database went away")
+            return real(record)
+
+        monkeypatch.setattr(mcp_tasks, "_save", flaky)
+
+        async def work(report):
+            return {"ok": True}
+
+        record = await mcp_tasks.start("s", work, message="m")
+        await record.worker
+        stored = mcp_tasks.load(record.task_id, "s")
+        assert stored.status == "completed" and stored.result == {"ok": True}
+        assert len(calls) == 2
+
+    async def test_a_result_that_cannot_be_stored_ends_as_a_failure(self, monkeypatch):
+        monkeypatch.setattr(mcp_tasks, "FINAL_RETRY_SECONDS", 0)
+
+        class Poison(dict):
+            pass
+
+        real = mcp_tasks._save
+
+        def refuse_the_result(record):
+            if record.status == "completed":
+                raise ValueError("not serialisable")
+            return real(record)
+
+        monkeypatch.setattr(mcp_tasks, "_save", refuse_the_result)
+
+        async def work(report):
+            return Poison(x=1)
+
+        record = await mcp_tasks.start("s", work, message="m")
+        await record.worker
+        stored = mcp_tasks.load(record.task_id, "s")
+        assert stored.status == "failed"
+        assert "could not be recorded" in stored.error["message"]
+
+    async def test_the_sweep_is_throttled_but_a_read_never_shows_an_expired_task(
+        self, monkeypatch
+    ):
+        old = mcp_tasks.TaskRecord(task_id="e", subject="s", status="completed")
+        old.finished = time.time() - mcp_tasks.TTL_MS / 1000 - 1
+        mcp_tasks._insert(old)
+        mcp_tasks._sweep(force=True)
+        mcp_tasks._insert(
+            old.__class__(
+                task_id="e2", subject="s", status="completed", finished=old.finished
+            )
+        )
+        mcp_tasks._sweep()  # throttled: this is inside the minute
+        assert TestTasksInTheDatabase.stored("e2") is not None
+        assert mcp_tasks.load("e2", "s") is None
+        assert await mcp_tasks.get("e2", "s") is None
+
+    async def test_a_task_followed_on_this_process_survives_its_own_new_term(self):
+        """The same replica losing and regaining the lease: its follower is
+        alive, so the task is re-stamped and finishes, not failed."""
+        release = asyncio.Event()
+
+        async def work(report):
+            await release.wait()
+            return {"ok": True}
+
+        record = await mcp_tasks.start("s", work, message="m")
+        assert mcp_tasks.fail_stale(record.term + 1) == 0
+        assert mcp_tasks.load(record.task_id, "s").term == record.term + 1
+        assert mcp_tasks.load(record.task_id, "s").status == "working"
+        release.set()
+        await record.worker
+        done = mcp_tasks.load(record.task_id, "s")
+        assert done.status == "completed" and done.result == {"ok": True}
+
+    async def test_a_task_whose_follower_is_elsewhere_still_fails(self):
+        mcp_tasks._insert(mcp_tasks.TaskRecord(task_id="foreign", subject="s", term=1))
+        assert mcp_tasks.fail_stale(2) == 1
+        assert mcp_tasks.load("foreign", "s").status == "failed"
+
+    async def test_a_dropped_connection_is_retried_with_the_result_intact(
+        self, monkeypatch
+    ):
+        from sqlalchemy.exc import OperationalError
+
+        monkeypatch.setattr(mcp_tasks, "FINAL_RETRY_SECONDS", 0)
+        real = mcp_tasks._save
+        calls = []
+
+        def drops_twice(record):
+            calls.append(record.status)
+            if len(calls) <= 2:
+                raise OperationalError("UPDATE", {}, Exception("server closed"))
+            return real(record)
+
+        monkeypatch.setattr(mcp_tasks, "_save", drops_twice)
+
+        async def work(report):
+            return {"big": "result"}
+
+        record = await mcp_tasks.start("s", work, message="m")
+        await record.worker
+        stored = mcp_tasks.load(record.task_id, "s")
+        assert stored.status == "completed" and stored.result == {"big": "result"}
+        assert set(calls) == {"completed"}
+
+    async def test_a_write_that_never_lands_is_still_heard_by_watchers(
+        self, monkeypatch
+    ):
+        from sqlalchemy.exc import OperationalError
+
+        monkeypatch.setattr(mcp_tasks, "FINAL_RETRY_SECONDS", 0)
+
+        def always_down(record):
+            raise OperationalError("UPDATE", {}, Exception("down"))
+
+        monkeypatch.setattr(mcp_tasks, "_save", always_down)
+
+        async def work(report):
+            return {"ok": True}
+
+        record = await mcp_tasks.start("s", work, message="m")
+        queue = mcp_tasks.watch(record.task_id)
+        await record.worker
+        heard = queue.get_nowait()
+        assert heard["status"] == "completed"

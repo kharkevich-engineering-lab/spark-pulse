@@ -401,3 +401,96 @@ def test_a_minted_token_is_in_the_one_response_and_nowhere_else_on_the_web_port(
             mock_registry.reset()
 
     asyncio.run(scenario())
+
+
+# ── Replicas (#285) ─────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def replicas(tmp_path, monkeypatch):
+    """A leader and a standby of the real app, joined in process."""
+    from standby_fixtures import standby_of
+
+    from spark_pulse import cluster
+
+    # Only the key, not HA mode: these apps are real but run without a lease.
+    monkeypatch.setattr(cluster, "cluster_key", lambda: b"k" * 32)
+    leader_app = create_app()
+    standby_app, http = standby_of(leader_app)
+    reached = []
+    inner = http._transport
+
+    original = inner.handle_async_request
+
+    async def counted(request):
+        reached.append(request)
+        return await original(request)
+
+    inner.handle_async_request = counted
+    with TestClient(leader_app) as leader, TestClient(standby_app) as standby:
+        yield leader, standby, reached
+
+
+def test_a_foreign_origin_is_refused_through_a_standby(replicas):
+    """The standby refuses it itself: the leader is never asked."""
+    _leader, standby, reached = replicas
+    response = standby.post(
+        "/api/settings", json={}, headers={"Origin": "https://evil.example"}
+    )
+    assert response.status_code == 403
+    assert reached == []
+
+
+def test_a_same_origin_write_is_proxied_and_the_leader_accepts_it(replicas):
+    """The client's own Host and Origin reach the leader, whose CSRF check
+    therefore sees what it would have seen had the request come to it."""
+    _leader, standby, reached = replicas
+    response = standby.post(
+        "/api/mcp/tools",
+        json={},
+        headers={"Origin": "http://testserver"},
+    )
+    assert len(reached) == 1
+    assert response.status_code != 403
+    assert reached[0].headers["origin"] == "http://testserver"
+    assert reached[0].headers["host"] == "testserver"
+
+
+def test_a_standby_answers_like_the_leader(replicas):
+    leader, standby, _reached = replicas
+    for path in ("/api/config", "/api/mcp/tools", "/api/nope"):
+        a, b = leader.get(path), standby.get(path)
+        assert (a.status_code, a.json()) == (b.status_code, b.json()), path
+
+
+def test_a_proxy_header_from_outside_is_refused(replicas):
+    """Nobody but a replica can claim to be one, on either kind of replica."""
+    leader, standby, _reached = replicas
+    for client in (leader, standby):
+        forged = client.get(
+            "/api/config", headers={"X-Spark-Pulse-Proxy": "v1.1.abc.deadbeef"}
+        )
+        assert forged.status_code == 403
+    from spark_pulse import leader_proxy
+
+    header = leader_proxy.sign(
+        "GET",
+        "/api/config",
+        b"",
+        audience=leader_proxy.audience_of("leader:2:bb", 3),
+    )
+    assert (
+        leader.get("/api/config", headers={"X-Spark-Pulse-Proxy": header}).status_code
+        == 200
+    )
+    # The same header again is a replay.
+    assert (
+        leader.get("/api/config", headers={"X-Spark-Pulse-Proxy": header}).status_code
+        == 403
+    )
+
+
+def test_a_standby_serves_health_itself(replicas):
+    _leader, standby, reached = replicas
+    assert standby.get("/health").status_code == 200
+    assert reached == []

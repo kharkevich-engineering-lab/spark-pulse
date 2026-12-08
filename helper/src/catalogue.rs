@@ -32,8 +32,9 @@ include!(concat!(env!("OUT_DIR"), "/registry_gen.rs"));
 pub fn plumbing_status(name: &str) -> Option<Result<(), String>> {
     match name {
         "Hello" | "Ping" => Some(Ok(())),
-        // Answered, but nothing feeds it until a probe registers (#255-#257).
-        "PollEvents" => Some(Err("no probes registered".to_string())),
+        // Always answered: the ring may be empty. Each probe that feeds it is a
+        // capability of its own (`ebpf.oom`), reported by the server (#255).
+        "PollEvents" => Some(Ok(())),
         _ => None,
     }
 }

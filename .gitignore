@@ -61,3 +61,7 @@ helper/target/
 
 # the fake nmcli's log if a test ever runs it outside its scratch directory
 helper/argv.log
+
+# eBPF objects built by CI for the helper (#255)
+helper/ebpf/prebuilt/
+helper/ebpf/target/

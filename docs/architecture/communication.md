@@ -176,6 +176,27 @@ flowchart TB
 - A plain load balancer in front of 8110 is enough.
 - HA replicas run no local agent. A GPU machine on a replica's host runs a normal agent.
 
+### The web port on a standby
+
+The same load balancer may send a browser, an MCP client or `curl` to any replica. A standby serves what needs no hub (`/health`, `/version`, `/assets/*`, `/.well-known/*` and the single-page app) and reverse-proxies the rest to the leader's URL from the lease row: `/api/*`, `/sse/*`, `/mcp`, `/oauth/*`, `/auth/*` and the join script and bundle under `/agent/`. The agent session is gRPC and is never proxied: a standby answers `NotLeader`.
+
+```mermaid
+sequenceDiagram
+  participant B as Browser or MCP client
+  participant S as Standby
+  participant L as Leader
+  B->>S: GET /api/nodes (Host, Origin, Cookie)
+  S->>S: CSRF check, then sign
+  S->>L: same request + X-Spark-Pulse-Proxy
+  L->>L: verify, CSRF and auth again
+  L-->>S: response, streamed
+  S-->>B: same status, headers, body
+```
+
+The hop carries `X-Spark-Pulse-Proxy: v1.<timestamp>.<nonce>.<audience>.<mac>`. The MAC is HMAC-SHA256 under the cluster key's `proxy-mac` subkey over the method, the path and query exactly as sent to the leader (the standby builds the request first and signs what the client library will put on the wire), the forwarded scheme, host and client, the leader it is for (its holder id and term, so a header replayed to a later leader fails), the timestamp (whole seconds), the nonce and the SHA-256 of the body. A replica accepts it within 30 seconds of its clock, once per nonce (the nonce cache is per process and drops entries as they lapse), and recomputes the body digest from what it received. A request that carries the header without a valid proof is refused `403` on every replica, and a signed request is never proxied a second time. The client's `Host`, `Origin`, `Cookie` and `Authorization` pass through, so the leader's CSRF and sign-in checks decide as they would have had the request arrived there (and it takes the scheme, host and client from the signed forwarded values); the standby also refuses a foreign `Origin` itself. Streams (SSE, Streamable HTTP) are forwarded as they arrive and closed when the client leaves; when the leader goes, the stream ends and the client reconnects to whoever leads next.
+
+With no leader known, or when the only candidate is this process, the answer is `503` with `Retry-After`; a leader that does not answer is `502`. Standbys give availability, not read scale: every request lands on the leader.
+
 ### A standby names the leader
 
 ```mermaid

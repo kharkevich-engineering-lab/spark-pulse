@@ -168,6 +168,37 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+      # The helper's BPF object (#255): compiled here, embedded by build.rs.
+      - name: Install Rust (pinned nightly, for the BPF programs only)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-07
+          components: rust-src
+      # A prebuilt, static binary, pinned by digest: `cargo install bpf-linker`
+      # needs a matching LLVM on the runner, which the runners do not have.
+      - name: Install bpf-linker
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64) sha=0e9b2b30f68898177f1cb6f0ecbfa909a82479473a49a0ef66529fd088e3e410 ;;
+            aarch64) sha=248e25f5c6a7242b054bd8f705470abb7a5a79b2b7c07df347c5d7049b783452 ;;
+            *) echo "no bpf-linker for $(uname -m)" >&2; exit 1 ;;
+          esac
+          curl -fsSL -o "$RUNNER_TEMP/bpf-linker.tar.zst" \
+            "https://github.com/aya-rs/bpf-linker/releases/download/v0.13.0/bpf-linker-$(uname -m)-unknown-linux-musl.tar.zst"
+          echo "$sha  $RUNNER_TEMP/bpf-linker.tar.zst" | sha256sum -c -
+          mkdir -p "$HOME/.cargo/bin"
+          tar --zstd -xf "$RUNNER_TEMP/bpf-linker.tar.zst" -C "$HOME/.cargo/bin"
+          bpf-linker --version
+      - name: Build the BPF object
+        run: ./scripts/build-helper-ebpf.sh
+      # The helper itself is built by scripts/build-helper.sh inside a container
+      # under the pinned stable toolchain (RUST_TOOLCHAIN, 1.100.1), never the
+      # nightly above; the host default is pinned stable too.
+      - name: Install Rust (the pinned stable the helper builds with)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
       - name: Cache the helper build
         uses: actions/cache@v4
         with:

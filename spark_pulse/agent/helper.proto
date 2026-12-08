@@ -170,14 +170,18 @@ message HostEvent {
 // Pages the helper's own event ring. The agent's ring (#254) assigns the one
 // `seq` and `boot_epoch` the control plane sees for every source.
 //
-// Declares no capability: nothing in `serve` needs one until the probes
-// (#255-#257) register their actions, and each of those declares its own
-// (`CAP_BPF CAP_PERFMON CAP_DAC_READ_SEARCH` were measured on both Sparks for
-// eBPF under Secure Boot's integrity lockdown, #246).
+// The `serve` unit's probes (#255-#257) feed the ring, and this action's
+// declaration is where the unit's capability set comes from: `CAP_BPF` and
+// `CAP_PERFMON` load and attach the programs, `CAP_DAC_READ_SEARCH` reads
+// tracefs and other users' `/proc` (measured on both Sparks under Secure
+// Boot's integrity lockdown, #246). A kernel or a unit that cannot use them
+// reports the probe unavailable in `HelloReply.unavailable`; the action itself
+// always answers.
 message PollEvents {
   option (action) = {
     capability: "events.poll"
     unit: SERVE
+    capabilities: ["CAP_BPF", "CAP_PERFMON", "CAP_DAC_READ_SEARCH"]
     disruptive: false
   };
   uint64 after_cursor = 1;
