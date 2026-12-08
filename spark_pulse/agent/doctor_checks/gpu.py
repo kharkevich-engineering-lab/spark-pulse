@@ -139,6 +139,10 @@ def evaluate_toolkit(reads: Reads, ctx: CheckContext) -> Finding:
 # -- persistence -----------------------------------------------------------
 
 
+#: The ``Finding.reading`` of a driver that says persistence mode is off.
+PERSISTENCE_DISABLED = "persistence_disabled"
+
+
 def evaluate_persistence(reads: Reads, ctx: CheckContext) -> Finding:
     mode = reads.text("persistence")
     if mode == "enabled":
@@ -150,8 +154,10 @@ def evaluate_persistence(reads: Reads, ctx: CheckContext) -> Finding:
             "persistence mode is disabled; the first use after idle may be "
             "slower while the driver loads again",
             verdict=NEEDS_HUMAN,
-            remedy="advisory only: sudo nvidia-smi -pm 1 on that machine, if "
-            "the first request after idle matters",
+            reading=PERSISTENCE_DISABLED,
+            remedy="on that machine: sudo systemctl enable --now "
+            "nvidia-persistenced.service (it survives a reboot), or, on a node "
+            "without that unit, sudo nvidia-smi -pm 1",
         )
     if mode == "not_reported":
         return Finding(

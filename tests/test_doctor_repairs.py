@@ -41,6 +41,7 @@ EXPECTED_UNIT = {
     "AddAgentUserToGroup": "ACTIONS",
     "MoveAsideBuildkitDb": "ACTIONS",
     "RestartDocker": "ACTIONS",
+    "SetGpuPersistence": "ACTIONS",
 }
 
 ADDRESS = "10.0.0.7"

@@ -2698,9 +2698,41 @@ async def _helper_detail(
         )
     if row.id == "restart-docker":
         return True, "restarted docker" + _stopped(reply)
+    if row.id == "enable-gpu-persistence":
+        return _persistence_outcome(reply)
     if row.id == "chown-engine-caches":
         return await _caches_outcome(reply, facts, arguments, gate)
     return True, "done"
+
+
+def _persistence_outcome(reply: Any) -> tuple[bool, str]:
+    """What the helper observed, not what it promised: the mode is only said to
+    be on when it was read back as on, and a reboot is only said to be survived
+    when the daemon is what set it."""
+    unit = reply.method == "nvidia-persistenced"
+    if reply.observed == "enabled":
+        if unit and reply.flag_run:
+            return True, (
+                "enabled nvidia-persistenced.service, but the daemon left "
+                "persistence mode off, so nvidia-smi -pm 1 set it as well: it "
+                "lasts until the next boot unless the daemon is allowed to "
+                "set it"
+            )
+        if unit:
+            return True, (
+                "enabled nvidia-persistenced.service and read persistence mode "
+                "back as enabled: it survives a reboot"
+            )
+        return True, (
+            "ran nvidia-smi -pm 1 and read persistence mode back as enabled: it "
+            "lasts until the next boot, as this node has no "
+            "nvidia-persistenced unit"
+        )
+    return False, (
+        f"{'enabled the unit' if unit else 'ran nvidia-smi -pm 1'}"
+        f"{' and nvidia-smi -pm 1' if unit and reply.flag_run else ''}, but "
+        f"persistence mode reads back as {reply.observed or 'unknown'}, not enabled"
+    )
 
 
 async def _group_outcome(
@@ -2969,6 +3001,96 @@ async def _ssh_enable_linger(step: _SshStep, finding: Finding) -> Repair:
     )
 
 
+#: How long the SSH step waits for the persistence daemon to set the mode, as
+#: the helper's own wait does.
+PERSISTENCE_SETTLE_SECONDS = 8.0
+_PERSISTENCE_QUERY = "nvidia-smi --query-gpu=persistence_mode --format=csv,noheader"
+
+
+async def _persistence_mode(step: _SshStep) -> str:
+    """``enabled``, ``disabled`` or ``other`` (N/A, or a read that failed)."""
+    read = await step.session.run(_PERSISTENCE_QUERY, timeout=30)
+    words = [w.strip().lower() for w in read.stdout.splitlines() if w.strip()]
+    if not read.ok or not words:
+        return "other"
+    if "disabled" in words:
+        return "disabled"
+    return "enabled" if all(w == "enabled" for w in words) else "other"
+
+
+async def _ssh_enable_gpu_persistence(step: _SshStep, finding: Finding) -> Repair:
+    """The helper's choice, by login (#406): the persistence daemon's unit only
+    when systemd reports it ``loaded`` (no systemctl, or no unit, is the flag; a
+    masked one is reported, never worked around), then the mode read back and
+    the flag run as well when the daemon left it off."""
+    check = finding.check
+    unit = "nvidia-persistenced.service"
+    state = await step.session.run(f"systemctl show -p LoadState {unit}", timeout=30)
+    if state.returncode == 127:
+        load = "not-found"  # no systemd here: no unit either
+    elif not state.ok:
+        # Unknown is not absent: a manager that did not answer is not a reason
+        # to run the weaker one-shot.
+        return Repair(
+            check,
+            f"systemctl show -p LoadState {unit}",
+            False,
+            state.stderr.strip()[:200] or "the unit's state could not be read",
+        )
+    else:
+        load = state.stdout.strip().partition("=")[2] or state.stdout.strip()
+    if load == "masked":
+        return Repair(
+            check,
+            f"systemctl show -p LoadState {unit}",
+            False,
+            f"{unit} is masked on this node, so it was not enabled; unmask it "
+            "(systemctl unmask) or run nvidia-smi -pm 1 on that machine",
+        )
+    flag = "nvidia-smi -pm 1"
+    if load != "loaded":
+        result = await step.runner.run(flag, why="turn on GPU persistence mode")
+        mode = await _persistence_mode(step) if result.ok else "other"
+        return Repair(
+            check,
+            flag,
+            result.ok and mode == "enabled",
+            (
+                f"ran {flag} and read persistence mode back as {mode}: it lasts "
+                "until the next boot"
+                if result.ok
+                else result.stderr.strip()[:200]
+            ),
+        )
+    action = f"systemctl enable --now {unit}"
+    result = await step.runner.run(action, why=f"enable {unit}")
+    if not result.ok:
+        return Repair(check, action, False, result.stderr.strip()[:200])
+    mode = await _persistence_mode(step)
+    waited = 0.0
+    while mode == "disabled" and waited < PERSISTENCE_SETTLE_SECONDS:
+        await asyncio.sleep(1.0)
+        waited += 1.0
+        mode = await _persistence_mode(step)
+    if mode == "disabled":
+        ran = await step.runner.run(flag, why="the daemon left persistence mode off")
+        action = f"{action} && {flag}"
+        mode = await _persistence_mode(step) if ran.ok else "disabled"
+        return Repair(
+            check,
+            action,
+            ran.ok and mode == "enabled",
+            "enabled the unit, but the daemon left persistence mode off, so "
+            f"{flag} set it as well (it reads back as {mode})",
+        )
+    return Repair(
+        check,
+        action,
+        mode == "enabled",
+        f"enabled the unit; persistence mode reads back as {mode}",
+    )
+
+
 async def _ssh_move_buildkit(step: _SshStep, finding: Finding) -> Repair:
     # Guarded to exactly this signature (the row's ``when``): a corrupt buildkit
     # database is the one docker-daemon failure whose fix is safe to automate —
@@ -3138,6 +3260,7 @@ async def _ssh_repush_bundle(step: _SshStep, finding: Finding) -> Repair:
 _SSH_STEPS: dict[str, Any] = {
     "restart-agent": _ssh_restart_agent,
     "enable-linger": _ssh_enable_linger,
+    "enable-gpu-persistence": _ssh_enable_gpu_persistence,
     "add-docker-group": _ssh_add_docker_group,
     "move-buildkit-database": _ssh_move_buildkit,
     "chown-engine-caches": _ssh_chown_caches,

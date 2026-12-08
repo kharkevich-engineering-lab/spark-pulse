@@ -151,6 +151,17 @@ fn the_repair_declarations_match_what_the_doctor_relies_on() {
         spec("SetTuning").write_paths,
         spec("SetConsequentialTuning").write_paths
     );
+    // GPU persistence (#406): a one-way switch that interrupts nothing.
+    assert!(!spec("SetGpuPersistence").disruptive);
+    assert!(spec("SetGpuPersistence").capabilities.is_empty());
+    assert_eq!(
+        spec("SetGpuPersistence").unit,
+        spark_pulse_helper::proto::Unit::Actions as i32
+    );
+    assert_eq!(
+        spec("SetGpuPersistence").write_paths,
+        &["/etc/systemd/system"]
+    );
     assert!(!spec("ChownEngineCaches").disruptive);
     assert!(!spec("EnableLinger").disruptive);
     assert_eq!(

@@ -10,6 +10,7 @@ pub mod catalogue;
 pub mod client;
 pub mod config;
 pub mod ebpf;
+pub mod gpu;
 pub mod proto;
 pub mod repairs;
 pub mod server;

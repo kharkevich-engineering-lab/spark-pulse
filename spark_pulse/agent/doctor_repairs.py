@@ -227,6 +227,23 @@ REPAIRS: tuple[RepairAction, ...] = (
         verify="engine-cache-ownership",
     ),
     RepairAction(
+        id="enable-gpu-persistence",
+        checks=("gpu-persistence",),
+        transports=(HELPER, SSH, HUMAN),
+        # No argument: the helper prefers nvidia-persistenced.service where the
+        # node has the unit (it survives a reboot) and runs `nvidia-smi -pm 1`
+        # where it does not (#406). Nothing running is interrupted.
+        helper_action="SetGpuPersistence",
+        build=lambda facts: {},
+        ssh_privileged=True,
+        reversible="sudo nvidia-smi -pm 0, or systemctl disable --now "
+        "nvidia-persistenced.service",
+        verify="gpu-persistence",
+        # Only a reading of "disabled": a driver that does not report
+        # persistence mode (a GB10's N/A) is unknown, and offered nothing.
+        when=lambda finding: finding.reading == "persistence_disabled",
+    ),
+    RepairAction(
         id="write-agent-sudoers",
         checks=("agent-privilege",),
         transports=(SSH, HUMAN),
