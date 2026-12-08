@@ -315,6 +315,12 @@ def _spawn_deploy(entry: dict[str, Any]) -> None:
     ).start()
 
 
+#: Serialises the read-modify-write of an entry's job states inside this
+#: process; the row lock below does it across processes on a database that
+#: honours one (SQLite does not, and does not need to).
+_states_lock = threading.Lock()
+
+
 def record_job_state(entry_id: str, job_id: str, status: str) -> dict[str, Any] | None:
     """Keep a job's terminal state on the entry that waits for it.
 
@@ -322,7 +328,7 @@ def record_job_state(entry_id: str, job_id: str, status: str) -> dict[str, Any] 
     what the entry decided on has to outlive it. The row is locked for the
     read-modify-write so two jobs finishing together each keep their own.
     """
-    with session_scope() as db:
+    with _states_lock, session_scope() as db:
         row = db.get(ScheduledDeploy, entry_id, with_for_update=True)
         if row is None:
             return None
@@ -366,7 +372,11 @@ def on_download_finished(job: dict[str, Any]) -> None:
     for entry in listing(active_only=True):
         if job_id not in jobs_of(entry):
             continue
-        updated = record_job_state(entry["id"], job_id, status) or entry
+        record_job_state(entry["id"], job_id, status)
+        # Readiness is decided from the states as they stand *after* the
+        # write, re-read, never from what this thread happened to see before
+        # another job's write landed; ``_claim`` lets exactly one deploy.
+        updated = get(entry["id"]) or entry
         if status == "completed":
             states = states_of(updated)
             if all(states.get(j) == "completed" for j in jobs_of(updated)):

@@ -276,14 +276,15 @@ def resolve_intent(
     if version_reason:
         warnings.append(version_reason)
 
+    landing = _landing_nodes(node_list)
     resolved_model, model_present, lacking = _resolve_model(
-        recipe, model, allow_missing_model, warnings, node_list
+        recipe, model, allow_missing_model, warnings, landing
     )
     if not model_present and not allow_missing_model:
         # The refusal is the caller's, not the resolver's: a preview and a
         # schedule plan with ``allow_missing_model`` and read the finding.
         raise MissingModelError(
-            resolved_model, _partial_message(resolved_model, lacking, node_list)
+            resolved_model, _partial_message(resolved_model, lacking, landing)
         )
 
     mods = engine_obj.block_mods(recipe)
@@ -456,6 +457,25 @@ def _resolve_model(
         _note_pin(warnings, list(nodes or []))
         return resolved, False, list(nodes or [])
     return resolved, True, []
+
+
+def _landing_nodes(node_list: list[str]) -> list[str]:
+    """The nodes the run actually lands on: its own, or the control node.
+
+    A solo run names no node and runs on the machine this process runs on, so
+    that is the node whose copy of the model decides whether it is here — a
+    download made on it through its own agent (``download_on: node:<it>``)
+    must satisfy the deploy scheduled behind that download.
+    """
+    if node_list:
+        return node_list
+    try:
+        # registry-all: the control node is found whatever its admission state
+        records = tools.node_registry.list_nodes()
+        control = next((r for r in records if r.is_control_plane), None)
+    except Exception:  # noqa: BLE001 — no registry: the catalogue answers alone
+        return []
+    return [control.address] if control is not None and control.address else []
 
 
 def _note_pin(warnings: list[str], lacking: list[str]) -> None:

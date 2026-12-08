@@ -174,8 +174,9 @@ def test_a_full_download_removes_the_marker_a_filtered_one_stored(hub, monkeypat
 
 
 def test_two_nodes_keep_their_own_filter_for_one_revision(hub, monkeypatch):
+    trees = models_tool._hub_manifest("acme/m", SOURCE, None, None)["trees"]
     for node, patterns in (("n1", ["*.gguf"]), ("n2", None)):
-        models_tool._store_manifest("acme/m", COMMIT, "main", {}, node)
+        models_tool._store_manifest("acme/m", COMMIT, "main", trees, node)
         if patterns:
             models_tool.hub_cache.write_marker(
                 str(models_tool.store_marker_repo("acme/m", node, COMMIT)),
@@ -188,11 +189,70 @@ def test_two_nodes_keep_their_own_filter_for_one_revision(hub, monkeypatch):
     assert one[2] == ["*.gguf"] and two[2] is None
 
 
-def test_an_empty_store_refetches_the_manifest_before_giving_up(hub, monkeypatch):
+def _listing(files):
+    return SimpleNamespace(
+        present=bool(files),
+        revision=COMMIT,
+        files=[
+            SimpleNamespace(
+                path=name,
+                size_bytes=size,
+                sha256="",
+                is_symlink=False,
+                resolved=True,
+            )
+            for name, size in files
+        ],
+    )
+
+
+def _presence_with(listing, monkeypatch):
+    service = SimpleNamespace(list_snapshot=lambda *a, **k: listing)
+    monkeypatch.setattr(models_tool, "_scope_of", lambda node: "n9")
+    return models_tool.presence(
+        "acme/standby", ["10.0.0.9"], services=lambda node: service
+    )
+
+
+def test_presence_never_asks_the_hub_for_a_node_with_nothing(hub, monkeypatch):
+    models_tool._manifest_fetches.clear()
+
+    def boom(*a, **k):
+        raise AssertionError("a read path reached the hub")
+
+    monkeypatch.setattr(models_tool, "_hub_manifest", boom)
+    result = _presence_with(_listing([]), monkeypatch)
+    assert result["nodes"][0]["present"] is False
+
+
+def test_a_node_with_files_fetches_the_manifest_once_per_revision(hub, monkeypatch):
+    models_tool._manifest_fetches.clear()
     monkeypatch.setattr(
         models_tool, "get_source", lambda name=None: dict(SOURCE, type="hf_hub")
     )
-    found = models_tool._stored_copy("acme/standby", "n9", None)
-    assert found is not None and found[0] == COMMIT
+    calls = []
+    real = models_tool._hub_manifest
+
+    def counted(*a, **k):
+        calls.append(a)
+        return real(*a, **k)
+
+    monkeypatch.setattr(models_tool, "_hub_manifest", counted)
+    listing = _listing([("config.json", 10)])
+    _presence_with(listing, monkeypatch)
+    _presence_with(listing, monkeypatch)
+    assert len(calls) == 1
+    assert models_tool._stored_copy("acme/standby", "n9", None) is not None
+
+
+def test_a_failed_fetch_leaves_the_copy_unverifiable_and_is_not_retried(
+    hub, monkeypatch
+):
+    models_tool._manifest_fetches.clear()
     hub["info"] = RuntimeError("hub is down")
-    assert models_tool._stored_copy("acme/none", "n9", None) is None
+    monkeypatch.setattr(
+        models_tool, "get_source", lambda name=None: dict(SOURCE, type="hf_hub")
+    )
+    result = _presence_with(_listing([("config.json", 10)]), monkeypatch)
+    assert result["nodes"][0]["present"] is False
+    assert models_tool._fetch_manifest_once("acme/standby", "n9", None) is None

@@ -2308,39 +2308,57 @@ def _node_services(services: Any | None = None) -> Callable[[Any], Any]:
     return tools.node_service.NodeServices()
 
 
+_manifest_fetches: set[tuple[str, str]] = set()
+_manifest_fetches_lock = threading.Lock()
+
+
 def _stored_copy(
     model: str, scope: str, revision: str | None
 ) -> tuple[str, dict[str, Any], list[str] | None] | None:
     """``(commit, manifest, patterns)`` kept for one node's copy, or ``None``.
 
-    When the store holds nothing (a standby that never ran the download: the
-    store is on the leader's disk) the manifest is fetched from the hub for the
-    revision and kept, rather than calling the node's copy unverifiable. The
-    filter a filtered download used lives only with the store, so a refetched
-    manifest judges against the whole revision.
+    Read from the store only: a read path never reaches the Hub. With nothing
+    stored the copy is unverifiable (see :func:`_fetch_manifest_once`).
     """
     repo = str(store_repo(model, scope))
     commit = hub_cache.resolve_commit(repo, revision)
     manifest = hub_cache.read_manifest(repo, commit) if commit else None
     if commit is None or manifest is None:
-        try:
-            fetched = _hub_manifest(model, get_source(None), revision, None)
-            ref = (
-                ""
-                if not revision or hub_cache.is_commit_hash(str(revision))
-                else str(revision)
-            )
-            _store_manifest(model, fetched["commit"], ref, fetched["trees"], scope)
-        except Exception:  # noqa: BLE001 — the hub cannot be asked: unverifiable
-            return None
-        commit = fetched["commit"]
-        manifest = hub_cache.read_manifest(repo, commit)
-        if manifest is None:
-            return None
+        return None
     patterns = hub_cache.marker_patterns(
         hub_cache.read_marker(str(store_marker_repo(model, scope, commit))), commit
     )
     return commit, manifest, patterns
+
+
+def _fetch_manifest_once(
+    model: str, scope: str, revision: str | None
+) -> tuple[str, dict[str, Any], list[str] | None] | None:
+    """Fetch the hub's manifest for a node's copy and keep it, once.
+
+    Only for a node that reported a non-empty listing and has nothing stored
+    (a standby that never ran the download: the store is on the leader's
+    disk), and at most once per (repo, revision) for the life of the process,
+    so a page that polls presence cannot become a hub client. The filter a
+    filtered download used lives only with the store, so a fetched manifest
+    judges against the whole revision.
+    """
+    key = (repo_dir_name(model), str(revision or ""))
+    with _manifest_fetches_lock:
+        if key in _manifest_fetches:
+            return _stored_copy(model, scope, revision)
+        _manifest_fetches.add(key)
+    try:
+        fetched = _hub_manifest(model, get_source(None), revision, None)
+        ref = (
+            ""
+            if revision and hub_cache.is_commit_hash(str(revision))
+            else str(revision or "main")
+        )
+        _store_manifest(model, fetched["commit"], ref, fetched["trees"], scope)
+    except Exception:  # noqa: BLE001 — the hub cannot be asked: unverifiable
+        return None
+    return _stored_copy(model, scope, revision or fetched["commit"])
 
 
 def presence(
@@ -2391,10 +2409,13 @@ def presence(
         if commit is None or manifest is None:
             # No copy on this machine: a model downloaded onto this node (#287)
             # left its manifest and marker in the store, keyed by the node.
-            found = _stored_copy(model_id, _scope_of(node), revision)
+            scope = _scope_of(node)
+            found = _stored_copy(model_id, scope, revision)
             if found is not None:
                 commit, manifest, allow_patterns = found
-                require_manifest = True
+            # Nothing stored: the copy is unverifiable, never judged against
+            # nothing, and the hub is not asked until a node shows it has files.
+            require_manifest = True
         if commit:
             seen[node] = str(commit)
         remote_dir = node_repo_dir(model_id, node)
@@ -2405,6 +2426,11 @@ def presence(
             listing = service.list_snapshot(remote_dir, str(commit or ""), deep)
         except Exception as exc:  # noqa: BLE001 — a node that cannot be asked
             return _presence_entry(node, None, error=str(exc)[:500])
+        if (commit is None or manifest is None) and _listed_files(listing):
+            found = _fetch_manifest_once(model_id, _scope_of(node), revision)
+            if found is not None:
+                commit, manifest, allow_patterns = found
+                seen[node] = str(commit)
         report = hub_cache.verify_listing(
             _listed_files(listing),
             commit=listing.revision or str(commit or ""),
