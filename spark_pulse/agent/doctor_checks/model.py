@@ -132,6 +132,10 @@ class CheckContext:
     previous: Mapping[str, float] | None = None
     #: The registry's fabric record for this node, or ``None``.
     fabric: FabricRecord | None = None
+    #: The capabilities a running, current helper actions unit serves
+    #: (``action.configure_fabric_port``...); empty with no helper or one that
+    #: is not current, so a check that subtracts them changes nothing then.
+    helper_capabilities: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)

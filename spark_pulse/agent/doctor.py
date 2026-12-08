@@ -86,6 +86,7 @@ from spark_pulse.agent.doctor_checks import (
     Finding,
     Outcome,
     evaluate_helper,
+    served_capabilities,
     helper_cannot_install,
     unknown_helper_findings,
 )
@@ -381,21 +382,25 @@ async def _diagnose_core(
         await _check_runtime(server, node_id, entry, report, probe)
         connection = server.hub.get(node_id)
         fabric, fabric_error = await _fabric_record(node_id, entry)
-        unanswered = await _check_catalogue(
-            entry,
-            report,
-            probe,
-            facts=connection.facts if connection is not None else None,
-            fabric=fabric,
-            skip_fabric=bool(fabric_error),
-        )
+        facts = connection.facts if connection is not None else None
+        # The helper is read first: what it serves is an input to the privilege
+        # check, which stops calling a drop-in it covers a gap.
         inventory["helper"] = await _check_helper(
             server,
             node_id,
             entry,
             report,
-            facts=connection.facts if connection is not None else None,
+            facts=facts,
             ssh=access is not None,
+        )
+        unanswered = await _check_catalogue(
+            entry,
+            report,
+            probe,
+            facts=facts,
+            fabric=fabric,
+            skip_fabric=bool(fabric_error),
+            helper_capabilities=_helper_capabilities(inventory["helper"], facts),
         )
     else:
         # Not connected: nothing but the agent can read these, SSH included.
@@ -667,6 +672,7 @@ async def _check_catalogue(
     facts: Any = None,
     fabric: Any = None,
     skip_fabric: bool = False,
+    helper_capabilities: frozenset[str] = frozenset(),
 ) -> dict[str, Finding]:
     """Every catalogued check that needs only the agent, read through it.
 
@@ -682,6 +688,7 @@ async def _check_catalogue(
         control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME,
         facts=facts,
         fabric=fabric,
+        helper_capabilities=helper_capabilities,
     )
     unanswered: dict[str, Finding] = {}
     #: A probe several checks share is run once.
@@ -764,6 +771,15 @@ async def _check_helper(
     for finding in found:
         report.add(finding)
     return helper
+
+
+def _helper_capabilities(helper: Any, facts: Any) -> frozenset[str]:
+    """What the node's running, current helper serves (empty when it could not
+    be read)."""
+    if helper is None:
+        return frozenset()
+    current, shipped = helper_standing(str(getattr(facts, "platform", "") or ""))
+    return served_capabilities(helper.units, current, shipped)
 
 
 def helper_standing(platform: str) -> tuple[Any, str]:
