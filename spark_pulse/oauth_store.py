@@ -214,24 +214,40 @@ def issue_code(
 
 
 def redeem_code(code: str) -> dict[str, Any] | None:
-    """The code's grant, once: a code is deleted as it is read."""
+    """The code's grant, once: a code is deleted as it is read.
+
+    One atomic delete-and-return (:func:`_take`): of two replicas redeeming the
+    same code at once exactly one gets the grant, which a read followed by a
+    delete does not promise on PostgreSQL.
+    """
     with session_scope() as db:
-        row = db.get(OAuthCode, digest(code))
-        if row is None:
-            return None
-        grant = {
-            "client_id": row.client_id,
-            "redirect_uri": row.redirect_uri,
-            "code_challenge": row.code_challenge,
-            "scope": row.scope,
-            "resource": row.resource,
-            "user": row.user or {},
-            "expires_at": row.expires_at,
-        }
-        db.delete(row)
-    if grant["expires_at"] < time.time():
+        row = _take(
+            db,
+            OAuthCode,
+            OAuthCode.code_hash,
+            digest(code),
+            (
+                OAuthCode.client_id,
+                OAuthCode.redirect_uri,
+                OAuthCode.code_challenge,
+                OAuthCode.scope,
+                OAuthCode.resource,
+                OAuthCode.user,
+                OAuthCode.expires_at,
+            ),
+            time.time(),
+        )
+    if row is None:
         return None
-    return grant
+    return {
+        "client_id": row[0],
+        "redirect_uri": row[1],
+        "code_challenge": row[2],
+        "scope": row[3],
+        "resource": row[4],
+        "user": row[5] or {},
+        "expires_at": row[6],
+    }
 
 
 # ── Tokens ───────────────────────────────────────────────────────────────────
