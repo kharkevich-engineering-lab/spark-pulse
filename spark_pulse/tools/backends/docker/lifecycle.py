@@ -390,7 +390,12 @@ def check_liveness(
                     services,
                     entries,
                     entry,
-                    f"{where} is {status or 'gone'}: its container is gone",
+                    f"{where}: its container "
+                    + (
+                        "no longer exists"
+                        if _is_confirmed_gone(container)
+                        else "has exited"
+                    ),
                 )
             unknown_reason = unknown_reason or f"{where} is {status or 'not running'}"
             continue
@@ -412,6 +417,7 @@ def check_liveness(
             unknown_reason = unknown_reason or f"{where}: {why}"
 
     if unknown_reason:
+        _refusals.pop(deployment_id, None)  # no refusal was added this pass
         return _unknown(unknown_reason)
 
     url = str(record.get("readiness_url") or "")
@@ -436,7 +442,7 @@ def _liveness_dead(
     entry: dict[str, Any],
     headline: str,
 ) -> dict[str, Any]:
-    """End a run whose engine is gone: reap every rank, then record why.
+    """End a run whose engine is gone: record why, then reap every rank.
 
     The same settlement a launch failure gets (:func:`_fail_launched_gang`):
     the other ranks' keepalives would otherwise stay up holding memory the
@@ -466,12 +472,18 @@ def _liveness_dead(
         current = state.get_deployment(deployment_id)
         if current is None or not _judgeable(current):
             return {"verdict": SKIP, "reason": ""}
+        # The compare-and-set comes first: a stop or delete that won owns the
+        # teardown, and nothing is torn down on the strength of a verdict the
+        # record no longer agrees with.
+        written = state._record_error(deployment_id, message, only_if=_judgeable)
+        if written is None:
+            # What was learned is kept as an event rather than lost.
+            state.publish_event(EventType.HEALTH_CHECK_FAILED, deployment_id, message)
+            return {"verdict": SKIP, "reason": ""}
         gang = [dict(e) for e in entries]
         orphans = _teardown_entries(services, gang)
-        written = state._record_error(
+        state._update_record(
             deployment_id,
-            message,
-            only_if=_judgeable,
             orphans=orphans,
             final_logs={
                 str(e.get("rank", 0)): e["final_logs"]
@@ -481,12 +493,6 @@ def _liveness_dead(
         )
     finally:
         lock.release()
-    if written is None:
-        # A stop or delete won between the last check and the write. The
-        # containers are down either way; what was learned is kept as an event
-        # rather than lost with them.
-        state.publish_event(EventType.HEALTH_CHECK_FAILED, deployment_id, message)
-        return {"verdict": SKIP, "reason": ""}
     return {"verdict": DEAD, "reason": message}
 
 

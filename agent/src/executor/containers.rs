@@ -490,13 +490,29 @@ fn serve_probe_from(
     };
     let alive = processes.iter().any(|row| {
         row.get(column)
-            .is_some_and(|cell| patterns.iter().any(|p| cell.contains(p)))
+            .is_some_and(|cell| patterns.iter().any(|p| contains_word(cell, p)))
     });
     ServeProcessProbe {
         answered: true,
         alive,
         detail: String::new(),
     }
+}
+
+/// Whether `pattern` is in `cell` as a whole word: the character before is
+/// the start, whitespace or `/`, and the one after is the end or whitespace.
+/// So `vllm` is in `/usr/local/bin/vllm serve m` and not in `vllm-bench` or
+/// `a-vllm`; a full path pattern is matched the same way.
+fn contains_word(cell: &str, pattern: &str) -> bool {
+    if pattern.is_empty() {
+        return false;
+    }
+    cell.match_indices(pattern).any(|(at, _)| {
+        let before = cell[..at].chars().next_back();
+        let after = cell[at + pattern.len()..].chars().next();
+        before.is_none_or(|c| c.is_whitespace() || c == '/')
+            && after.is_none_or(|c| c.is_whitespace())
+    })
 }
 
 /// The tail of a container's stdout and stderr, interleaved as Docker sends it.
@@ -666,10 +682,20 @@ mod tests {
     fn the_serve_process_is_found_by_its_program() {
         let table = vec![
             row("1", "sleep infinity"),
-            row("9", "python3 -m vllm.entrypoints serve m"),
+            row("9", "/usr/local/bin/vllm serve m"),
         ];
         let got = serve_probe_from(&titles(), &table, &["/tmp/launch.sh", "vllm"]);
         assert!(got.answered && got.alive);
+    }
+
+    #[test]
+    fn a_program_is_matched_at_a_word_boundary() {
+        assert!(contains_word("/usr/bin/python3 /opt/vllm serve", "vllm"));
+        assert!(contains_word("vllm serve m", "vllm"));
+        assert!(!contains_word("vllm-bench run", "vllm"));
+        assert!(!contains_word("sleep vllm.log", "vllm"));
+        assert!(!contains_word("run my-vllm serve", "vllm"));
+        assert!(!contains_word("anything", ""));
     }
 
     #[test]

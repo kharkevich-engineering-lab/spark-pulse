@@ -759,18 +759,56 @@ def serve_program(command: str) -> str:
     return ""
 
 
+#: First tokens that are not the engine: a shell, a builtin, a wrapper. A
+#: command that starts with one has no program we can find in a process table
+#: by name, so its ranks are judged by their container alone.
+_NOT_AN_ENGINE = frozenset(
+    {"cd", "bash", "sh", "zsh", "dash", "exec", "env", "source", ".", "eval"}
+)
+_PYTHONS = ("python", "python3")
+
+
 def serve_patterns(command: str) -> list[str]:
     """What identifies a run's serve process in a container's process table.
 
     Two, because bash may or may not have replaced itself with the engine by
     the time anyone looks: the launch script's own path, and the program the
-    script runs. Plain substrings of a command line, matched by the agent.
+    script runs, by its *basename* — matched by the agent at a word boundary,
+    so ``vllm`` finds ``/usr/local/bin/vllm serve`` and not ``vllm-bench``.
+
+    Empty when the program cannot be named: a shell, a builtin or a wrapper
+    first, or ``python`` with no script. With only the script path to look
+    for, a healthy engine that has exec'd away from it would read as gone.
     """
-    patterns = [SCRIPT_PATH]
     program = serve_program(command)
-    if program:
-        patterns.append(program)
-    return patterns
+    if not program or os.path.basename(program) in _NOT_AN_ENGINE:
+        return []
+    name = os.path.basename(program)
+    if name in _PYTHONS or name.startswith("python3."):
+        script = _python_script(command)
+        if not script:
+            return []
+        name = os.path.basename(script)
+    return [SCRIPT_PATH, name]
+
+
+def _python_script(command: str) -> str:
+    """The script a ``python`` command runs, or ``""`` (``-m``, ``-c``, none)."""
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        tokens = command.split()
+    seen = False
+    for token in tokens:
+        if not seen:
+            seen = os.path.basename(token).startswith("python") and "=" not in token
+            continue
+        if token in ("-m", "-c"):
+            return ""
+        if token.startswith("-"):
+            continue
+        return token
+    return ""
 
 
 def _rank_record(rank_plan: RankPlan) -> dict[str, Any]:

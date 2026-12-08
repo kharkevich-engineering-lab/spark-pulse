@@ -1033,6 +1033,10 @@ message NodeFacts {
   // helper that verifies signatures cannot install a stage that does not.
   // `optional`: an agent that does not send it is unknown, not "unsigned".
   optional bool helper_stage_signed = 29;
+  // The agent's own list of the operations it answers, by their `Command`
+  // field names (`probe_serve_process`, ...). Empty means the agent predates
+  // the list, which is unknown, never "answers none". Added with #354.
+  repeated string capabilities = 30;
 }
 
 // ── The privileged helper (#249) ────────────────────────────────────────────

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from typing import Any, Callable
 
 from spark_pulse import tools
@@ -82,6 +83,10 @@ SWEEP_INTERVAL_SECONDS = 5.0
 #: keepalive container, so without this a run whose engine died stays
 #: *running* for ever. Each pass is one process-table read per rank.
 LIVENESS_INTERVAL_SECONDS = 15.0
+
+#: How many runs are asked at once, and the longest one pass waits for them.
+LIVENESS_WORKERS = 4
+LIVENESS_PASS_SECONDS = 20.0
 
 #: Starts the ``sync_reason`` of an unknown the liveness pass set, so a later
 #: healthy pass clears only its own (#354).
@@ -145,6 +150,8 @@ class Reconciler:
         #: Set for tests and diagnostics: how many sweeps have completed.
         self.sweeps = 0
         self._liveness_thread: threading.Thread | None = None
+        self._probing: set[str] = set()
+        self._probing_lock = threading.Lock()
 
     # -- lifecycle ------------------------------------------------------------
 
@@ -282,58 +289,94 @@ class Reconciler:
         ``unknown`` with the reason, which is what ``phase_verified: false``
         reads; the next pass that gets an answer settles it again. Unknown is
         not dead.
+
+        Runs are asked a few at a time, each on its own thread, and the pass
+        waits at most :data:`LIVENESS_PASS_SECONDS` for them: one slow node
+        delays its own run, not the rest. A run still being asked when the
+        pass gives up is left to finish and skipped by the next pass.
         """
+        ids = [
+            str(r.get("id"))
+            for r in tools.deployment_records.load() or []
+            if r.get("id")
+            and r.get("status") == "running"
+            and r.get("sync") not in (SYNC_IN_PROGRESS, SYNC_DELETING)
+        ]
         touched: list[dict[str, Any]] = []
-        for record in tools.deployment_records.load() or []:
-            deployment_id = str(record.get("id") or "")
-            if not deployment_id or record.get("status") != "running":
-                continue
-            if record.get("sync") in (SYNC_IN_PROGRESS, SYNC_DELETING):
-                continue
+        done: list[threading.Event] = []
+        slots = threading.Semaphore(LIVENESS_WORKERS)
+        results_lock = threading.Lock()
+
+        def _ask(deployment_id: str, finished: threading.Event) -> None:
             try:
-                result = tools.deploy_dispatch.check_liveness(deployment_id)
-            except leadership.WriteContended as exc:
-                logger.debug("liveness of %s deferred: %s", deployment_id, exc)
-                continue
-            except leadership.LeadershipError:
-                raise
-            except Exception as exc:  # noqa: BLE001 — a backend that would not answer
-                logger.debug("liveness of %s failed: %s", deployment_id, exc)
-                continue
-            verdict = result.get("verdict")
-            # Judged against the record as it is *now*: the probe may have
-            # been slow and a stop may have been recorded since the list was
-            # read.
-            current = tools.deployment_records.get(deployment_id) or {}
-            if verdict == "dead":
-                touched.append({"id": deployment_id, "error": True})
-            elif verdict == "unknown":
-                # The reason is stable text (counts and exception detail go to
-                # the log), and a write happens only when it changes, so a
-                # silent node costs one write rather than one per pass.
-                stored = LIVENESS_REASON_PREFIX + str(result.get("reason") or "")
-                if (
-                    current.get("sync") != SYNC_UNKNOWN
-                    or current.get("sync_reason") != stored
-                ):
-                    updated = self._mark_if_unchanged(
-                        deployment_id, SYNC_UNKNOWN, stored
-                    )
-                    if updated is not None:
-                        touched.append(updated)
-            elif (
-                verdict == "alive"
-                and current.get("sync") == SYNC_UNKNOWN
-                and str(current.get("sync_reason") or "").startswith(
-                    LIVENESS_REASON_PREFIX
-                )
+                found = self._check_one(deployment_id)
+                if found is not None:
+                    with results_lock:
+                        touched.append(found)
+            finally:
+                with self._probing_lock:
+                    self._probing.discard(deployment_id)
+                slots.release()
+                finished.set()
+
+        deadline = time.monotonic() + LIVENESS_PASS_SECONDS
+        for deployment_id in ids:
+            with self._probing_lock:
+                if deployment_id in self._probing:
+                    continue  # an earlier pass is still waiting on its node
+                self._probing.add(deployment_id)
+            if not slots.acquire(timeout=max(0.0, deadline - time.monotonic())):
+                with self._probing_lock:
+                    self._probing.discard(deployment_id)
+                break
+            finished = threading.Event()
+            done.append(finished)
+            threading.Thread(
+                target=_ask, args=(deployment_id, finished), daemon=True
+            ).start()
+        for finished in done:
+            finished.wait(max(0.0, deadline - time.monotonic()))
+        with results_lock:
+            return list(touched)
+
+    def _check_one(self, deployment_id: str) -> dict[str, Any] | None:
+        """One run's liveness, and the record change it led to, if any."""
+        try:
+            result = tools.deploy_dispatch.check_liveness(deployment_id)
+        except leadership.WriteContended as exc:
+            logger.debug("liveness of %s deferred: %s", deployment_id, exc)
+            return None
+        except leadership.LeadershipError as exc:
+            logger.debug("liveness of %s refused by the lease: %s", deployment_id, exc)
+            return None
+        except Exception as exc:  # noqa: BLE001 — a backend that would not answer
+            logger.debug("liveness of %s failed: %s", deployment_id, exc)
+            return None
+        verdict = result.get("verdict")
+        # Judged against the record as it is *now*: the probe may have been
+        # slow and a stop may have been recorded since the list was read.
+        current = tools.deployment_records.get(deployment_id) or {}
+        if verdict == "dead":
+            return {"id": deployment_id, "error": True}
+        if verdict == "unknown":
+            # The reason is stable text (counts and exception detail go to the
+            # log), and a write happens only when it changes, so a silent node
+            # costs one write rather than one per pass.
+            stored = LIVENESS_REASON_PREFIX + str(result.get("reason") or "")
+            if (
+                current.get("sync") != SYNC_UNKNOWN
+                or current.get("sync_reason") != stored
             ):
-                # Only an unknown this pass set: the sweeper's "a node could
-                # not be asked" is its own to clear.
-                updated = self._mark_if_unchanged(deployment_id, SYNC_OK)
-                if updated is not None:
-                    touched.append(updated)
-        return touched
+                return self._mark_if_unchanged(deployment_id, SYNC_UNKNOWN, stored)
+        elif (
+            verdict == "alive"
+            and current.get("sync") == SYNC_UNKNOWN
+            and str(current.get("sync_reason") or "").startswith(LIVENESS_REASON_PREFIX)
+        ):
+            # Only an unknown this pass set: the sweeper's "a node could not
+            # be asked" is its own to clear.
+            return self._mark_if_unchanged(deployment_id, SYNC_OK)
+        return None
 
     def _converge(self, record: dict[str, Any], state: str) -> dict[str, Any] | None:
         deployment_id = str(record.get("id") or "")

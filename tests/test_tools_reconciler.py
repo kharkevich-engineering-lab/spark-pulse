@@ -493,3 +493,53 @@ class TestLiveness:
             assert not reconciler._stop.is_set()
         finally:
             reconciler.stop()
+
+    def test_one_slow_run_does_not_delay_the_rest(self, records):
+        import time
+
+        _record()
+        _record(id="d2")
+        release = threading.Event()
+        seen = []
+
+        def _ask(deployment_id):
+            seen.append(deployment_id)
+            if deployment_id == "d1":
+                release.wait(10)
+            return {"verdict": "alive", "reason": ""}
+
+        try:
+            with patch.object(rc, "LIVENESS_PASS_SECONDS", 0.5):
+                with patch.object(tools.deploy_dispatch, "check_liveness", _ask):
+                    started = time.monotonic()
+                    rc.Reconciler().check_liveness()
+                    elapsed = time.monotonic() - started
+        finally:
+            release.set()
+
+        assert "d2" in seen
+        assert elapsed < 3
+
+
+def test_only_an_agent_that_says_it_lacks_the_op_is_called_old():
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from spark_pulse.agent import runtime as agent_runtime
+
+    def _hub(capabilities):
+        connection = SimpleNamespace(
+            facts=SimpleNamespace(capabilities=capabilities, binary_sha256="stale")
+        )
+        hub = SimpleNamespace(get=lambda _n: connection)
+        return SimpleNamespace(hub=hub)
+
+    ask = tools.agent_update.lacks_liveness_probe
+    with patch.object(agent_runtime, "current", return_value=_hub([])):
+        assert ask("n1") is False  # no list: can't tell, whatever the digest
+    with patch.object(agent_runtime, "current", return_value=_hub(["other"])):
+        assert ask("n1") is True
+    with patch.object(
+        agent_runtime, "current", return_value=_hub(["probe_serve_process"])
+    ):
+        assert ask("n1") is False

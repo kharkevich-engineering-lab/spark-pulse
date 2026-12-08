@@ -907,19 +907,18 @@ def stale_peers() -> list[Any]:
 
 
 def lacks_liveness_probe(node: str) -> bool:
-    """Whether a connected agent is too old to answer ``ProbeServeProcess``.
+    """Whether a connected agent says it cannot answer ``ProbeServeProcess``.
 
-    True only for an agent that has told us about itself and is not the build
-    this control plane ships: one with a digest that is not current, or one
-    that reports a version and no digest (older than the digest). No agent
-    connected, or none that reports anything, is not a claim. There is no
-    fallback for such a node — the control plane never sends it a shell — so
-    this is what lets a plan and a pre-flight say *update the agent* up front
-    (#354). ``node`` is a registry id or an address.
+    Decided only from what the agent reports: its ``capabilities`` list (#354).
+    An agent that sends none predates the list, which is *can't tell*, not
+    "lacks it" — and a digest that differs from the shipped one says nothing
+    about which operations a build answers. There is no fallback for a node
+    that cannot answer (the control plane never sends it a shell), so this is
+    what lets a plan and a pre-flight say *update the agent* up front.
+    ``node`` is a registry id or an address.
     """
     from spark_pulse import tools
     from spark_pulse.agent import runtime as agent_runtime
-    from spark_pulse.agent.bundle import is_current
 
     current = agent_runtime.current()
     if current is None or not node:
@@ -932,11 +931,8 @@ def lacks_liveness_probe(node: str) -> bool:
             connection = None
     if connection is None:
         return False
-    facts = connection.facts
-    digest = str(getattr(facts, "binary_sha256", "") or "")
-    if digest:
-        return not is_current(digest, str(getattr(facts, "platform", "") or ""))
-    return bool(connection.agent_version or getattr(facts, "agent_version", ""))
+    capabilities = list(getattr(connection.facts, "capabilities", None) or [])
+    return bool(capabilities) and "probe_serve_process" not in capabilities
 
 
 def _connected_peers() -> list[Any]:

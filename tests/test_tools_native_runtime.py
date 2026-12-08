@@ -751,6 +751,26 @@ class TestServeProcessLiveness:
     readiness deadline, minutes later, with no reason attached.
     """
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cd /workspace && vllm serve m",
+            "bash -lc 'vllm serve m'",
+            "env FOO=1 sh run.sh",
+            "python3 -m vllm.entrypoints.openai.api_server",
+            "python3",
+            "",
+        ],
+    )
+    def test_a_command_with_no_nameable_program_gives_no_patterns(self, command):
+        assert nr.serve_patterns(command) == []
+
+    def test_a_python_script_is_named_by_its_basename(self):
+        assert nr.serve_patterns("python3 /opt/app/serve.py --port 1") == [
+            nr.SCRIPT_PATH,
+            "serve.py",
+        ]
+
     def test_the_patterns_are_the_script_and_the_program(self):
         """Plain substrings of a command line: the agent matches them."""
         assert nr.serve_patterns("llama-server --port 8000") == [
@@ -993,6 +1013,55 @@ class TestServeProcessLiveness:
             plan = native.plan("qwen3-8b-tp2", nodes=PAIR, solo=False)
 
         assert any(f"update the agent on {PAIR[0]}" in w for w in plan.warnings)
+
+    def test_nothing_is_torn_down_when_the_write_is_refused(self, native, docker):
+        plan, container = self._running_run(native, docker)
+        container.serve_process_running = False
+
+        with patch.object(docker_lifecycle.state, "_record_error", return_value=None):
+            native.check_liveness(plan.deployment_id, services=lambda _n: docker)
+
+        docker.client.containers.get(plan.container.name)  # still there
+
+    def test_the_two_ways_a_container_is_gone_are_worded_apart(self, native, docker):
+        plan, container = self._running_run(native, docker)
+
+        with patch.object(
+            docker,
+            "get_container_status",
+            return_value={"status": "missing", "running": False, "id": None},
+        ):
+            result = native.check_liveness(
+                plan.deployment_id, services=lambda _n: docker
+            )
+        assert "no longer exists" in result["reason"]
+
+    def test_an_exited_container_says_it_exited(self, native, docker):
+        plan, container = self._running_run(native, docker)
+
+        with patch.object(
+            docker,
+            "get_container_status",
+            return_value={"status": "exited", "running": False, "id": "x"},
+        ):
+            result = native.check_liveness(
+                plan.deployment_id, services=lambda _n: docker
+            )
+        assert "has exited" in result["reason"]
+
+    def test_a_pass_that_adds_no_refusal_resets_the_count(self, native, docker):
+        plan, _ = self._running_run(native, docker)
+        services = lambda _n: docker  # noqa: E731
+
+        with patch.object(docker_lifecycle, "probe_ready", return_value=False):
+            native.check_liveness(plan.deployment_id, services=services)
+            assert docker_lifecycle._refusals[plan.deployment_id] == 1
+            with patch.object(
+                docker, "get_container_status", side_effect=RuntimeError("silent")
+            ):
+                result = native.check_liveness(plan.deployment_id, services=services)
+            assert result["verdict"] == "unknown"
+            assert plan.deployment_id not in docker_lifecycle._refusals
 
     def test_a_dead_engine_reaps_every_rank(self, native, docker):
         plan, container = self._running_run(native, docker)
