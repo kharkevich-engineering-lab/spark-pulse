@@ -1544,7 +1544,7 @@ export interface InstallAgentRequest {
   passphrase?: string;
   sudo_password?: string;
   port?: number;
-  scope?: "auto" | "user" | "system";
+  scope?: "auto" | "user";
   control_host?: string;
 }
 

@@ -188,7 +188,8 @@ async def test_no_helper_binary_is_ever_executed_to_learn_a_version(
     helper_build.write_bytes(BINARY + b" v2")
     await install(agent_server, agent_fleet, node, agent_bundle)
 
-    assert ran == []
+    # Rendering the unit runs the *agent*; no helper is ever run.
+    assert [a for a in ran if "helper" in str(a[0])] == []
     assert node.helper_executions == 0
     assert not any(
         "--version" in e["command"] and "spark-pulse-helper" in e["command"]
@@ -517,14 +518,12 @@ async def test_no_sudo_is_needed_when_there_is_no_helper_to_install(
     assert sudo_elevations(node) == [] and node.sudo_prompts == 0
 
 
-async def test_an_agent_running_as_root_gets_no_helper(
+async def test_a_root_login_is_refused_so_no_helper_is_ever_handed_to_root(
     agent_server, agent_fleet, agent_bundle, tmp_path, helper_build
 ):
     node = sudoer(tmp_path, uid=0)
-    report = await install(agent_server, agent_fleet, node, agent_bundle)
-
-    assert report.helper["status"] == "skipped"
-    assert "root" in report.helper["reason"]
+    with pytest.raises(BootstrapError, match="login user is root"):
+        await install(agent_server, agent_fleet, node, agent_bundle)
     assert not node.exists("/etc/spark-pulse/helper.toml")
 
 
@@ -553,20 +552,6 @@ def test_the_plan_names_every_file_and_no_secret():
 
 
 # ── The second review (#250) ─────────────────────────────────────────────────
-
-
-async def test_a_system_unit_agent_runs_as_root_so_it_gets_no_helper(
-    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build
-):
-    node = sudoer(tmp_path)
-    report = await install(
-        agent_server, agent_fleet, node, agent_bundle, scope="system"
-    )
-
-    assert report.scope == "system"
-    assert report.helper["status"] == "skipped"
-    assert report.helper["reason"] == "the agent runs as root (system unit)"
-    assert not node.exists("/etc/spark-pulse/helper.toml")
 
 
 async def test_an_installed_but_unhealthy_helper_is_repaired_not_left_alone(

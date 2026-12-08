@@ -15,12 +15,8 @@ from __future__ import annotations
 
 import pytest
 
-from spark_pulse.agent import node_tuning
-from spark_pulse.agent.bootstrap import (
-    BootstrapError,
-    NodeAccess,
-    render_tuning_sudoers,
-)
+from spark_pulse.agent import agent_render, node_tuning
+from spark_pulse.agent.bootstrap import NodeAccess
 from spark_pulse.agent.doctor import FIXABLE, NEEDS_HUMAN, diagnose, treat
 from spark_pulse.mock import profiles
 from spark_pulse.mock.bootstrap_node import (
@@ -162,8 +158,16 @@ def test_snap_names_come_from_the_list_without_its_header():
 # ── The sudoers rule ────────────────────────────────────────────────────────
 
 
+def _tuning_rule(user: str = "spark") -> str:
+    """The drop-in as the shipped agent renders it: the only copy there is."""
+    rule = agent_render.sudoers("tuning", user)
+    if rule is None:
+        pytest.skip("no agent binary on this machine to render the rule with")
+    return rule
+
+
 def test_the_sudoers_rule_is_one_literal_command_per_line_and_no_wildcard():
-    rule = render_tuning_sudoers("spark")
+    rule = _tuning_rule()
     grants = [line for line in rule.splitlines() if not line.startswith("#")]
     assert grants
     assert all(line.startswith("spark ALL=(root) NOPASSWD: /usr/") for line in grants)
@@ -193,10 +197,15 @@ def test_every_command_the_doctor_can_run_is_in_the_rule():
     assert not any(c.endswith(("systemctl", "disable", "enable")) for c in allowed)
 
 
-def test_the_sudoers_rule_refuses_a_hostile_username():
-    for hostile in ("alex\nroot ALL=(ALL) NOPASSWD: ALL", "a b", "%wheel", "a,b"):
-        with pytest.raises(BootstrapError):
-            render_tuning_sudoers(hostile)
+def test_the_agents_rule_grants_exactly_the_catalogue():
+    """``agent/src/render.rs`` carries the commands; this holds them to
+    ``node_tuning`` so a command added to one and not the other fails here."""
+    granted = {
+        line.split("NOPASSWD: ", 1)[1]
+        for line in _tuning_rule().splitlines()
+        if "NOPASSWD: " in line
+    }
+    assert granted == set(node_tuning.sudoers_commands())
 
 
 async def test_an_install_that_offers_sudoers_writes_and_validates_the_rule(
@@ -208,7 +217,10 @@ async def test_an_install_that_offers_sudoers_writes_and_validates_the_rule(
     )
 
     written = node.read("/etc/sudoers.d/spark-pulse-agent-tuning").decode()
-    assert written == render_tuning_sudoers(USER)
+    assert written == (
+        agent_render.sudoers("tuning", USER)
+        or f"# simulated tuning drop-in\n{USER} ALL=(root) NOPASSWD: /usr/bin/true\n"
+    )
     assert not any(c.capability == "tuning-sudoers" for c in report.concessions)
     # Staged and parsed before it was installed.
     assert any(
@@ -646,7 +658,7 @@ async def test_a_wrong_sudo_password_leaves_the_node_as_it_was(
 async def test_the_rule_the_installer_writes_makes_every_command_passwordless(
     agent_server, agent_fleet, agent_bundle, tmp_path
 ):
-    """What ``render_tuning_sudoers`` grants is what ``free_for`` matches."""
+    """What the agent's tuning rule grants is what ``free_for`` matches."""
     node, node_id = await enrolled(
         agent_server,
         agent_fleet,

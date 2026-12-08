@@ -124,8 +124,8 @@ def parse_request(body: dict[str, Any]) -> OnboardRequest:
     if not 0 < port < 65536:
         raise ValueError("port must be between 1 and 65535")
     scope = str(body.get("scope") or "auto")
-    if scope not in ("auto", "user", "system"):
-        raise ValueError("scope must be auto, user or system")
+    if scope not in ("auto", "user"):
+        raise ValueError("scope must be auto or user")
     return OnboardRequest(
         username=username,
         auth=auth,
