@@ -1,0 +1,146 @@
+"""The doctor's findings, pinned (#366).
+
+The node-local checks moved from shell text sent to the agent to typed reads
+the agent takes itself. The findings an operator reads must not change with
+the transport, so this pins what the doctor says about simulated nodes — a
+Spark, the lab workstation and a few ways of being broken — against
+``tests/golden/doctor_findings.json``, captured from the shell-probe
+implementation before it was removed.
+
+Regenerate deliberately with ``UPDATE_DOCTOR_SNAPSHOT=1 pytest
+tests/test_doctor_snapshot.py`` and read the diff: a changed finding is a
+changed product, not a changed fixture.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+
+import pytest
+
+from spark_pulse.agent.bootstrap import NodeAccess
+from spark_pulse.agent.doctor import diagnose
+from spark_pulse.agent.node_tuning import TUNING_IDS
+from spark_pulse.mock import profiles
+from tests.agent_bootstrap_fixtures import USER, make_node
+from tests.test_agent_doctor import _simulated_helper, install  # noqa: F401
+
+pytestmark = pytest.mark.asyncio
+
+GOLDEN = Path(__file__).parent / "golden" / "doctor_findings.json"
+
+
+def _spark(tmp_path):
+    return make_node(tmp_path, profile=profiles.SPARK)
+
+
+def _workstation(tmp_path):
+    return make_node(tmp_path, profile=profiles.WORKSTATION, machine="x86_64")
+
+
+def _bare_spark(tmp_path):
+    return make_node(tmp_path)
+
+
+def _docker_down(tmp_path):
+    return make_node(tmp_path, docker_running=False)
+
+
+def _foreign_caches(tmp_path):
+    node = make_node(tmp_path)
+    node.foreign_owned = {"~/.cache/vllm": 12, "~/.triton": 20000}
+    return node
+
+
+def _clock_and_privilege(tmp_path):
+    node = make_node(tmp_path)
+    node.clock_skew = 600.0
+    node.agent_dropins = {"nmcli"}
+    return node
+
+
+def _sudo_blocked(tmp_path):
+    node = make_node(tmp_path)
+    node.no_new_privileges = True
+    return node
+
+
+def _fabric_faults(tmp_path):
+    node = make_node(tmp_path)
+    node.with_port_down().with_link_errors("symbol_error", 5)
+    return node
+
+
+def _low_disk(tmp_path):
+    node = make_node(tmp_path)
+    node.free_bytes = 2 * 1024**3
+    return node
+
+
+SCENARIOS = {
+    "spark": _spark,
+    "workstation": _workstation,
+    "bare": _bare_spark,
+    "docker-down": _docker_down,
+    "foreign-caches": _foreign_caches,
+    "clock-and-privilege": _clock_and_privilege,
+    "sudo-blocked": _sudo_blocked,
+    "fabric-faults": _fabric_faults,
+    "low-disk": _low_disk,
+}
+
+KEYS = (
+    "check",
+    "status",
+    "detail",
+    "verdict",
+    "remedy",
+    "channel",
+    "category",
+    "tier",
+    "install",
+)
+
+
+def _dump(report) -> list[dict]:
+    rows = []
+    for f in report.findings:
+        row = {k: getattr(f, k) for k in KEYS}
+        # The node's id is minted per enrolment.
+        row["detail"] = re.sub(r"\b[0-9a-f]{32}\b", "<node-id>", row["detail"])
+        row["tuning"] = f.tuning
+        rows.append(row)
+    return sorted(rows, key=lambda r: r["check"])
+
+
+async def _findings(agent_server, agent_fleet, agent_bundle, node, *, ssh: bool):
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    return _dump(
+        await diagnose(
+            agent_server,
+            report.node_id,
+            access=NodeAccess(host=node.host, username=USER) if ssh else None,
+            connector=agent_fleet,
+            tunings=list(TUNING_IDS),
+        )
+    )
+
+
+@pytest.mark.parametrize("name", sorted(SCENARIOS))
+@pytest.mark.parametrize("ssh", [True, False], ids=["ssh", "agent-only"])
+async def test_the_doctor_says_what_it_said_before(
+    name, ssh, agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    profiles.reset()
+    node = SCENARIOS[name](tmp_path)
+    found = await _findings(agent_server, agent_fleet, agent_bundle, node, ssh=ssh)
+    profiles.reset()
+    key = f"{name}/{'ssh' if ssh else 'agent-only'}"
+    golden = json.loads(GOLDEN.read_text()) if GOLDEN.exists() else {}
+    if os.environ.get("UPDATE_DOCTOR_SNAPSHOT"):
+        golden[key] = found
+        GOLDEN.write_text(json.dumps(golden, indent=1, sort_keys=True) + "\n")
+    assert json.loads(json.dumps(found, default=str)) == golden[key]
