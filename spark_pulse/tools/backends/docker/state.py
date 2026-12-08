@@ -542,13 +542,23 @@ def _save_records(records: list[dict[str, Any]]) -> None:
     tools.deployment_records.save(records)
 
 
-def _update_record(deployment_id: str, **fields: Any) -> dict[str, Any] | None:
+def _update_record(
+    deployment_id: str,
+    only_if: Callable[[dict[str, Any]], bool] | None = None,
+    **fields: Any,
+) -> dict[str, Any] | None:
     """Change one record's fields, or answer None if it is no longer there.
 
     The whole load-modify-save runs under the record store's mutex. Without
     it, a background pull thread that had already loaded the list would write
     back a deployment the API thread deleted in the meantime — and the caller
     saw a successful delete followed by the record reappearing.
+
+    ``only_if`` makes it a compare-and-set: it is judged on the stored record
+    inside the same mutex, and a record it refuses is left untouched (``None``
+    comes back, as for a record that is gone). A liveness verdict reached over
+    a slow probe uses it so it cannot write over a stop or delete that landed
+    while it was waiting (#354).
     """
     for attempt in range(WRITE_ATTEMPTS):
         try:
@@ -556,6 +566,8 @@ def _update_record(deployment_id: str, **fields: Any) -> dict[str, Any] | None:
                 records = _load_records()
                 for record in records:
                     if record.get("id") == deployment_id:
+                        if only_if is not None and not only_if(record):
+                            return None
                         record.update(fields)
                         if record.get("status") in ("pulling", "starting"):
                             # Every write of an in-flight run is progress: a
@@ -614,7 +626,10 @@ def _error_text(message: Any) -> str:
 
 
 def _record_error(
-    deployment_id: str, message: Any, **fields: Any
+    deployment_id: str,
+    message: Any,
+    only_if: Callable[[dict[str, Any]], bool] | None = None,
+    **fields: Any,
 ) -> dict[str, Any] | None:
     """Move a record to ``error`` — the one state that has to say why.
 
@@ -625,14 +640,20 @@ def _record_error(
     ``docker logs``; an empty message is refused here rather than written.
     """
     text = _error_text(message)
-    publish_event(EventType.DEPLOYMENT_ERROR, deployment_id, text)
-    return _update_record(
+    if only_if is None:
+        publish_event(EventType.DEPLOYMENT_ERROR, deployment_id, text)
+    updated = _update_record(
         deployment_id,
+        only_if=only_if,
         status="error",
         error_message=text,
         stopped_at=_now(),
         **fields,
     )
+    if only_if is not None and updated is not None:
+        # A guarded write that was refused is not an error to announce.
+        publish_event(EventType.DEPLOYMENT_ERROR, deployment_id, text)
+    return updated
 
 
 def get_deployment(deployment_id: str) -> dict[str, Any] | None:
@@ -717,7 +738,7 @@ _COMMAND_WRAPPERS = frozenset({"env", "exec", "nohup", "setsid", "stdbuf", "time
 def serve_program(command: str) -> str:
     """The program a rendered launch command actually runs.
 
-    ``pgrep -f`` matches a command line, and an engine's command line starts
+    A process table lists command lines, and an engine's command line starts
     with its program: ``llama-server``, ``ggml-rpc-server``, ``vllm``. Leading
     environment assignments are skipped because they are not *in* a command
     line at all — they are the environment — and a probe looking for

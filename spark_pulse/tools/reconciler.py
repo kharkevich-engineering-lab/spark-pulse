@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from typing import Any, Callable
 
 from spark_pulse import tools
@@ -141,7 +140,7 @@ class Reconciler:
         self._lock = threading.Lock()
         #: Set for tests and diagnostics: how many sweeps have completed.
         self.sweeps = 0
-        self._last_liveness = time.monotonic()
+        self._liveness_thread: threading.Thread | None = None
 
     # -- lifecycle ------------------------------------------------------------
 
@@ -158,6 +157,12 @@ class Reconciler:
                 target=self._loop, name="reconciler", daemon=True
             )
             self._thread.start()
+            # Probing nodes can be slow; it must never hold up a stop or a
+            # delete, so it has a thread of its own (#354).
+            self._liveness_thread = threading.Thread(
+                target=self._liveness_loop, name="liveness", daemon=True
+            )
+            self._liveness_thread.start()
         logger.info("Reconciler started (sweeping every %.0fs)", self._interval)
 
     def stop(self) -> None:
@@ -166,8 +171,12 @@ class Reconciler:
         with self._lock:
             thread = self._thread
             self._thread = None
+            liveness = self._liveness_thread
+            self._liveness_thread = None
         if thread is not None:
             thread.join(timeout=5)
+        if liveness is not None:
+            liveness.join(timeout=5)
 
     def nudge(self) -> None:
         """Sweep now rather than at the next tick.
@@ -212,10 +221,40 @@ class Reconciler:
                 continue
             if result is not None:
                 touched.append(result)
-        if time.monotonic() - self._last_liveness >= LIVENESS_INTERVAL_SECONDS:
-            touched.extend(self.check_liveness())
         self.sweeps += 1
         return touched
+
+    def _liveness_loop(self) -> None:
+        # Wait first: a control plane that has only just started has not yet
+        # reconciled its records, and a pass over them says nothing useful.
+        while not self._stop.wait(LIVENESS_INTERVAL_SECONDS):
+            try:
+                self.check_liveness()
+            except leadership.LeadershipError as exc:
+                logger.debug("a liveness pass was refused by the lease: %s", exc)
+            except Exception as exc:  # pragma: no cover — the loop must not die
+                logger.warning("Liveness pass failed: %s", exc)
+
+    @staticmethod
+    def _mark_if_unchanged(
+        deployment_id: str, state: str, reason: str = ""
+    ) -> dict[str, Any] | None:
+        """:func:`mark`, unless a stop or delete has been recorded meanwhile.
+
+        Checked inside the record store's mutex, the same one the stop's own
+        write takes, so a probe that returns after a slow node cannot write
+        over an intent that landed while it waited.
+        """
+        with tools.deployment_records.transaction():
+            current = tools.deployment_records.get(deployment_id)
+            if (
+                current is None
+                or current.get("status") != "running"
+                or current.get("sync_intent")
+                or current.get("sync") in (SYNC_IN_PROGRESS, SYNC_DELETING)
+            ):
+                return None
+            return mark(deployment_id, state, reason)
 
     def check_liveness(self) -> list[dict[str, Any]]:
         """Ask every ``running`` run whether its engine is still there (#354).
@@ -226,7 +265,6 @@ class Reconciler:
         reads; the next pass that gets an answer settles it again. Unknown is
         not dead.
         """
-        self._last_liveness = time.monotonic()
         touched: list[dict[str, Any]] = []
         for record in tools.deployment_records.load() or []:
             deployment_id = str(record.get("id") or "")
@@ -253,11 +291,13 @@ class Reconciler:
                     record.get("sync") != SYNC_UNKNOWN
                     or record.get("sync_reason") != reason
                 ):
-                    updated = mark(deployment_id, SYNC_UNKNOWN, reason)
+                    updated = self._mark_if_unchanged(
+                        deployment_id, SYNC_UNKNOWN, reason
+                    )
                     if updated is not None:
                         touched.append(updated)
             elif verdict == "alive" and record.get("sync") == SYNC_UNKNOWN:
-                updated = mark(deployment_id, SYNC_OK)
+                updated = self._mark_if_unchanged(deployment_id, SYNC_OK)
                 if updated is not None:
                     touched.append(updated)
         return touched

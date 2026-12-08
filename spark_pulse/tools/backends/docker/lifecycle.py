@@ -243,6 +243,29 @@ serve_program = state.serve_program
 serve_patterns = state.serve_patterns
 
 
+def probe_serve_process(
+    docker: Any, name: str, patterns: list[str]
+) -> tuple[bool | None, str]:
+    """:func:`serve_process_alive` with the reason when it could not answer."""
+    try:
+        result = docker.probe_serve_process(name, patterns)
+    except NotLeader:
+        raise  # a deposed leader stops here; nothing below is its to settle
+    except Exception as exc:
+        logger.debug("could not probe the serve process in %s: %s", name, exc)
+        if "carries no op" in str(exc):
+            return None, (
+                "the node's agent is too old to read a run's process table "
+                "(it does not know ProbeServeProcess): update the agent"
+            )
+        return None, f"the node could not be asked: {exc}"
+    if not getattr(result, "answered", False):
+        detail = str(getattr(result, "detail", "") or "no answer")
+        logger.debug("the serve-process probe in %s could not answer: %s", name, detail)
+        return None, detail
+    return bool(result.alive), ""
+
+
 def serve_process_alive(
     docker: Any, name: str, command: str, patterns: list[str] | None = None
 ) -> bool | None:
@@ -257,8 +280,7 @@ def serve_process_alive(
 
     The question goes to the node's agent as ``ProbeServeProcess``: it reads
     the daemon's process table for the container and looks for the patterns.
-    Nothing is executed on the node, so the image needs no ``pgrep`` and no
-    shell.
+    Nothing is executed on the node, so the image needs no shell tools.
 
     Three answers, and the third is the point. ``True`` is alive, ``False`` is
     *no such process* — evidence, not inference — and ``None`` is a probe that
@@ -267,40 +289,40 @@ def serve_process_alive(
     run.
     """
     wanted = patterns if patterns is not None else serve_patterns(command)
-    try:
-        result = docker.probe_serve_process(name, wanted)
-    except NotLeader:
-        raise  # a deposed leader stops here; nothing below is its to settle
-    except Exception as exc:
-        logger.debug("could not probe the serve process in %s: %s", name, exc)
-        return None
-    if not getattr(result, "answered", False):
-        logger.debug(
-            "the serve-process probe in %s could not answer: %s",
-            name,
-            getattr(result, "detail", ""),
-        )
-        return None
-    return bool(result.alive)
+    return probe_serve_process(docker, name, wanted)[0]
 
 
 #: How many consecutive checks may find rank zero's readiness URL refusing
-#: before the engine is called gone. The serve process can be up and the port
-#: dead (a wedged server); one refusal is a busy engine, several in a row are
-#: not. At the reconciler's cadence this is about a minute.
+#: before it is said so (#354). A busy engine can fail one; several in a row
+#: with the serve process up is a wedged server, which is *reported* (the run
+#: stays, unverified) rather than ended: only the process being gone is proof.
 LIVENESS_REFUSALS = 4
 
 #: Consecutive refusals so far, per run. In memory: a restart starts the count
-#: again, which can only delay a verdict.
+#: again, which can only delay a report.
 _refusals: dict[str, int] = {}
 
 ALIVE = "alive"
 DEAD = "dead"
 UNKNOWN = "unknown"
+SKIP = "skip"
 
 
 def _unknown(reason: str) -> dict[str, Any]:
     return {"verdict": UNKNOWN, "reason": reason}
+
+
+def _judgeable(record: dict[str, Any]) -> bool:
+    """Whether a record is a ready run nothing is changing under.
+
+    Used before the probes *and* inside the write that follows them: a stop or
+    delete that lands while a slow node is being asked must win.
+    """
+    return (
+        record.get("status") == "running"
+        and not record.get("sync_intent")
+        and record.get("sync") not in ("in_progress", "deleting")
+    )
 
 
 def check_liveness(
@@ -314,27 +336,33 @@ def check_liveness(
     once; this asks again, for a record that says ``running``: each rank's
     process table through its node's agent, and rank zero's readiness URL.
 
-    ``{"verdict": "dead"}`` is evidence and has already moved the run to
-    ``error`` through :func:`state._record_error`, naming the rank and carrying
-    its log excerpt. ``{"verdict": "unknown", "reason": …}`` is a node that
-    could not be asked (or a record too old to say what to look for): the
-    caller keeps the phase and says it is unverified. ``alive`` means every
-    rank answered and rank zero is serving. ``skip`` is a run this does not
-    judge (not running, or being stopped).
+    ``{"verdict": "dead"}`` is evidence (no such process on a rank, or its
+    container gone): the run's containers on every rank have been torn down
+    and it has been moved to ``error`` through :func:`state._record_error`,
+    naming the rank with its log excerpt. ``{"verdict": "unknown", "reason"}``
+    is a node that could not be asked, or an engine that is up but whose port
+    keeps refusing: the phase stays and is reported unverified. ``alive``
+    means every rank answered and rank zero is serving. ``skip`` is a run this
+    does not judge — not running, or a stop or delete is in flight.
+
+    A rank recorded before ``serve_patterns`` existed has nothing to look for
+    in a process table, so for such a run the readiness URL is the only
+    signal, and it alone can end it.
     """
-    record = state.get_deployment(deployment_id)
-    if (
-        record is None
-        or record.get("status") != "running"
-        or record.get("sync_intent")
-        or record.get("sync") in ("deleting",)
-    ):
+    records = state._load_records()
+    live = {str(r.get("id")) for r in records}
+    for stale in [k for k in _refusals if k not in live]:
+        _refusals.pop(stale, None)
+    record = next((r for r in records if r.get("id") == deployment_id), None)
+    if record is None or not _judgeable(record):
         _refusals.pop(deployment_id, None)
-        return {"verdict": "skip", "reason": ""}
+        return {"verdict": SKIP, "reason": ""}
 
     services = services or state.rank_services()
     unknown_reason = ""
-    for entry in sorted(state.rank_entries(record), key=lambda e: e.get("rank", 0)):
+    legacy = False
+    entries = sorted(state.rank_entries(record), key=lambda e: e.get("rank", 0))
+    for entry in entries:
         rank = entry.get("rank", 0)
         name = str(entry.get("container_name") or "")
         node = str(entry.get("node") or "") or "this machine"
@@ -354,68 +382,107 @@ def check_liveness(
         if not container.get("running"):
             return _liveness_dead(
                 deployment_id,
-                docker,
-                name,
+                services,
+                entries,
+                entry,
                 f"{where} is {status or 'not running'}: its container is gone",
             )
         patterns = [str(p) for p in entry.get("serve_patterns") or [] if p]
         if not patterns:
-            unknown_reason = unknown_reason or (
-                f"{where} predates the record of what to look for"
-            )
+            legacy = True
             continue
-        alive = serve_process_alive(docker, name, "", patterns)
+        alive, why = probe_serve_process(docker, name, patterns)
         if alive is False:
             return _liveness_dead(
                 deployment_id,
-                docker,
-                name,
+                services,
+                entries,
+                entry,
                 f"{where}: the serve process is gone while the container is "
                 "still up, because what it runs is a keepalive and the "
                 "engine is an exec inside it",
             )
         if alive is None:
-            unknown_reason = unknown_reason or f"{where} could not be asked"
+            unknown_reason = unknown_reason or f"{where}: {why}"
 
     if unknown_reason:
         return _unknown(unknown_reason)
 
     url = str(record.get("readiness_url") or "")
-    if url and not probe_ready(url, model=str(record.get("served_model") or "")):
-        count = _refusals.get(deployment_id, 0) + 1
-        _refusals[deployment_id] = count
-        if count >= LIVENESS_REFUSALS:
-            head = next(
-                (e for e in state.rank_entries(record) if e.get("is_head")),
-                state.rank_entries(record)[0],
-            )
-            return _liveness_dead(
-                deployment_id,
-                services(str(head.get("node") or "")),
-                str(head.get("container_name") or ""),
-                f"rank {head.get('rank', 0)}: {url} refused {count} checks in a "
-                "row although its serve process is still there",
-            )
+    if not url or probe_ready(url, model=str(record.get("served_model") or "")):
+        _refusals.pop(deployment_id, None)
+        return {"verdict": ALIVE, "reason": ""}
+    count = _refusals.get(deployment_id, 0) + 1
+    _refusals[deployment_id] = count
+    if count < LIVENESS_REFUSALS:
         return {"verdict": ALIVE, "reason": f"{url} refused {count} check(s)"}
-    _refusals.pop(deployment_id, None)
-    return {"verdict": ALIVE, "reason": ""}
+    if legacy:
+        head = next((e for e in entries if e.get("is_head")), entries[0])
+        return _liveness_dead(
+            deployment_id,
+            services,
+            entries,
+            head,
+            f"rank {head.get('rank', 0)}: {url} refused {count} checks in a row "
+            "and this run's record cannot say what process to look for",
+        )
+    return _unknown(
+        f"{url} has refused {count} checks in a row although the serve process "
+        "is up (or answers for another model)"
+    )
 
 
 def _liveness_dead(
-    deployment_id: str, docker: Any, name: str, headline: str
+    deployment_id: str,
+    services: Callable[[str], Any],
+    entries: list[dict[str, Any]],
+    entry: dict[str, Any],
+    headline: str,
 ) -> dict[str, Any]:
+    """End a run whose engine is gone: reap every rank, then record why.
+
+    The same settlement a launch failure gets (:func:`_fail_launched_gang`):
+    the other ranks' keepalives would otherwise stay up holding memory the
+    next run is budgeted against. A stop, delete or create holding the
+    lifecycle lock wins, and so does one that marked the record while the
+    probes were out — the write below is a compare-and-set.
+    """
     _refusals.pop(deployment_id, None)
+    lock = _lifecycle_lock(deployment_id)
+    if not lock.acquire(blocking=False):
+        return {"verdict": SKIP, "reason": ""}
     try:
-        tail = _log_tail(docker, name)
-    except NotLeader:
-        raise
-    except Exception as exc:  # noqa: BLE001 — the reason stands without the log
-        logger.debug("could not read the logs of %s: %s", name, exc)
-        tail = ""
-    message = f"the engine exited after the run was ready: {headline}."
-    if tail:
-        message += f" Last log lines:\n{tail}"
-    state._record_error(deployment_id, message)
+        current = state.get_deployment(deployment_id)
+        if current is None or not _judgeable(current):
+            return {"verdict": SKIP, "reason": ""}
+        name = str(entry.get("container_name") or "")
+        try:
+            tail = _log_tail(services(str(entry.get("node") or "")), name)
+        except NotLeader:
+            raise
+        except Exception as exc:  # noqa: BLE001 — the reason stands without the log
+            logger.debug("could not read the logs of %s: %s", name, exc)
+            tail = ""
+        message = f"the engine exited after the run was ready: {headline}."
+        if tail:
+            message += f" Last log lines:\n{tail}"
+        gang = [dict(e) for e in entries]
+        orphans = _teardown_entries(services, gang)
+        written = state._record_error(
+            deployment_id,
+            message,
+            only_if=_judgeable,
+            orphans=orphans,
+            final_logs={
+                str(e.get("rank", 0)): e["final_logs"]
+                for e in gang
+                if e.get("final_logs")
+            },
+        )
+    finally:
+        lock.release()
+    if written is None:
+        return {"verdict": SKIP, "reason": ""}
     return {"verdict": DEAD, "reason": message}
 
 

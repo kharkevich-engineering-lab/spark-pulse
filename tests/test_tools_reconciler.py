@@ -409,14 +409,46 @@ class TestLiveness:
 
         asked.assert_not_called()
 
-    def test_the_sweep_runs_the_pass_on_its_own_interval(self, records):
-        _record()
-        reconciler = rc.Reconciler()
+    def test_a_slow_node_does_not_hold_up_a_stop(self, records):
+        """The pass has a thread of its own: a delete is converged while a
+        probe is still waiting on a node."""
+        import time
 
-        with patch.object(tools.deploy_dispatch, "check_liveness") as asked:
-            reconciler.sweep()
-            asked.assert_not_called()
-            reconciler._last_liveness -= rc.LIVENESS_INTERVAL_SECONDS + 1
-            asked.return_value = {"verdict": "alive", "reason": ""}
-            reconciler.sweep()
-            asked.assert_called_once_with("d1")
+        _record()
+        _record(id="d2", status="running")
+        rc.mark("d2", rc.SYNC_DELETING)
+        entered = threading.Event()
+        release = threading.Event()
+
+        def _slow(_id):
+            entered.set()
+            release.wait(10)
+            return {"verdict": "alive", "reason": ""}
+
+        reconciler = rc.Reconciler()
+        with patch.object(rc, "LIVENESS_INTERVAL_SECONDS", 0.05):
+            with patch.object(tools.deploy_dispatch, "check_liveness", _slow):
+                reconciler.start()
+                try:
+                    assert entered.wait(5), "the liveness pass never started"
+                    started = time.monotonic()
+                    reconciler.sweep()
+                    assert time.monotonic() - started < 2
+                    assert tools.deployment_records.get("d2") is None
+                finally:
+                    release.set()
+                    reconciler.stop()
+
+    def test_a_stop_recorded_during_the_pass_is_not_written_over(self, records):
+        _record()
+
+        def _meanwhile(_id):
+            rc.mark("d1", rc.SYNC_IN_PROGRESS, "stopping", rc.INTENT_STOP)
+            return {"verdict": "unknown", "reason": "rank 1 could not be asked"}
+
+        with patch.object(tools.deploy_dispatch, "check_liveness", _meanwhile):
+            rc.Reconciler().check_liveness()
+
+        record = tools.deployment_records.get("d1")
+        assert record["sync"] == rc.SYNC_IN_PROGRESS
+        assert record["sync_intent"] == rc.INTENT_STOP

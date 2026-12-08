@@ -894,9 +894,10 @@ class TestServeProcessLiveness:
         assert result["verdict"] == "unknown"
         assert native.get_deployment(plan.deployment_id)["status"] == "running"
 
-    def test_consecutive_refusals_of_the_readiness_url_end_in_error(
+    def test_refusals_with_the_process_up_leave_the_run_unverified(
         self, native, docker
     ):
+        """Process-dead is the hard signal; a busy engine is not killed."""
         plan, _ = self._running_run(native, docker)
 
         with patch.object(docker_lifecycle, "probe_ready", return_value=False):
@@ -909,10 +910,87 @@ class TestServeProcessLiveness:
                 plan.deployment_id, services=lambda _n: docker
             )
 
+        assert result["verdict"] == "unknown"
+        assert "refused" in result["reason"]
+        assert native.get_deployment(plan.deployment_id)["status"] == "running"
+
+    def test_a_run_from_before_serve_patterns_is_judged_by_its_url_alone(
+        self, native, docker
+    ):
+        plan, _ = self._running_run(native, docker)
+        records = tools.deployment_records.load()
+        for rank in records[0]["ranks"]:
+            rank.pop("serve_patterns")
+        tools.deployment_records.save(records)
+
+        # The process check is skipped, so a healthy URL is alive, not unknown.
+        result = native.check_liveness(plan.deployment_id, services=lambda _n: docker)
+        assert result["verdict"] == "alive"
+
+        with patch.object(docker_lifecycle, "probe_ready", return_value=False):
+            for _ in range(docker_lifecycle.LIVENESS_REFUSALS):
+                result = native.check_liveness(
+                    plan.deployment_id, services=lambda _n: docker
+                )
+
         assert result["verdict"] == "dead"
+        assert native.get_deployment(plan.deployment_id)["status"] == "error"
+
+    def test_a_dead_engine_reaps_every_rank(self, native, docker):
+        plan, container = self._running_run(native, docker)
+        container.serve_process_running = False
+
+        native.check_liveness(plan.deployment_id, services=lambda _n: docker)
+
+        with pytest.raises(Exception):
+            docker.client.containers.get(plan.container.name)
+
+    def test_a_stop_that_lands_during_the_probe_wins(self, native, docker):
+        plan, container = self._running_run(native, docker)
+        container.serve_process_running = False
+        real = docker.probe_serve_process
+
+        def _probe_while_a_stop_is_recorded(name, patterns):
+            tools.deployment_records.update(
+                plan.deployment_id, sync="in_progress", sync_intent="stop"
+            )
+            return real(name, patterns)
+
+        with patch.object(
+            docker, "probe_serve_process", side_effect=_probe_while_a_stop_is_recorded
+        ):
+            result = native.check_liveness(
+                plan.deployment_id, services=lambda _n: docker
+            )
+
+        assert result["verdict"] == "skip"
         record = native.get_deployment(plan.deployment_id)
-        assert record["status"] == "error"
-        assert "refused" in record["error_message"]
+        assert record["status"] == "running"
+        assert record["sync_intent"] == "stop"
+        docker.client.containers.get(plan.container.name)  # the stop still has them
+
+    def test_an_agent_without_the_op_says_it_needs_an_update(self, native, docker):
+        plan, _ = self._running_run(native, docker)
+
+        with patch.object(
+            docker,
+            "probe_serve_process",
+            side_effect=RuntimeError("command carries no op"),
+        ):
+            result = native.check_liveness(
+                plan.deployment_id, services=lambda _n: docker
+            )
+
+        assert result["verdict"] == "unknown"
+        assert "update the agent" in result["reason"]
+
+    def test_refusal_counts_of_runs_that_are_gone_are_dropped(self, native, docker):
+        plan, _ = self._running_run(native, docker)
+        docker_lifecycle._refusals["ghost"] = 3
+
+        native.check_liveness(plan.deployment_id, services=lambda _n: docker)
+
+        assert "ghost" not in docker_lifecycle._refusals
 
     def test_an_answer_in_between_resets_the_refusals(self, native, docker):
         plan, _ = self._running_run(native, docker)
