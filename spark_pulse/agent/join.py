@@ -41,7 +41,7 @@ __all__ = [
     "parse_token",
     "peer_address",
     "register_joined",
-    "binary_bytes",
+    "binary_info",
     "binary_hashes",
     "summary_of",
     "awaiting_payload",
@@ -281,21 +281,26 @@ def forget_registered(node_id: str, created: "bool | Registration") -> None:
 # ── What the web port serves ─────────────────────────────────────────────────
 
 
-def binary_bytes(target: str) -> bytes:
-    """The agent binary for ``target``, as the join command fetches it.
+@functools.lru_cache(maxsize=8)
+def _binary_digest(path: str, stamp: tuple) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def binary_info(target: str) -> tuple[Path, str]:
+    """``(path, sha256)`` of the agent binary for ``target``, as the join command
+    fetches it. Hashed once per file on disk (keyed on its size and mtime, as the
+    bundle is), so a replaced binary is a new digest.
 
     Raises :class:`~spark_pulse.agent.bundle.MissingAgentBinary`.
     """
-    return agent_bundle.agent_binary(target).read_bytes()
+    path = agent_bundle.agent_binary(target)
+    return path, _binary_digest(str(path), _stat_of(path))
 
 
 def binary_hashes() -> dict[str, str]:
     """``{target: sha256 of the agent binary}`` for every packaged target: what
     the join command checks the binary against before it runs it."""
-    return {
-        target: hashlib.sha256(binary_bytes(target)).hexdigest()
-        for target in bundle_targets()
-    }
+    return {target: binary_info(target)[1] for target in bundle_targets()}
 
 
 def bundle_targets() -> list[str]:
@@ -413,7 +418,7 @@ def join_command(
     )
     parts = [
         pick,
-        f'curl -fsSL --retry 5 --retry-all-errors "{base}/agent/bin?platform=$T"'
+        f'curl -fsSL --retry 5 --retry-delay 2 "{base}/agent/bin?platform=$T"'
         " -o spark-pulse-agent",
         'echo "$H  spark-pulse-agent" | sha256sum -c -',
         "chmod +x spark-pulse-agent",
@@ -428,7 +433,9 @@ def join_command(
             + (" --helper" if helper else "")
         ),
     ]
-    return " && ".join(parts)
+    # One ``sh -c``: pasted into fish or csh, the operator's shell only has to
+    # run ``sh`` and quote one word; everything inside is POSIX.
+    return f"sh -c {shlex.quote(' && '.join(parts))}"
 
 
 #: The ``uname -m`` values the command's platform choice recognises, by target.

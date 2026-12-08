@@ -317,7 +317,6 @@ struct Doer<'a> {
     dry_run: bool,
     json: bool,
     runner: &'a dyn Runner,
-    root: bool,
     steps: Vec<Step>,
 }
 
@@ -399,13 +398,10 @@ impl Doer<'_> {
         Ok(())
     }
 
-    /// `argv` as root: directly when this process is root, else `sudo -n`.
+    /// `argv` as root: always `sudo -n`. The installer refuses to run as root, so
+    /// there is no second path to keep right.
     fn privileged(&self, parts: &[&str]) -> Vec<String> {
-        let mut command = if self.root {
-            Vec::new()
-        } else {
-            argv(&["sudo", "-n"])
-        };
+        let mut command = argv(&["sudo", "-n"]);
         command.extend(argv(parts));
         command
     }
@@ -765,7 +761,6 @@ pub async fn install(request: Install<'_>) -> Report {
         dry_run: args.dry_run,
         json: args.json,
         runner: request.runner,
-        root: request.account.uid == 0,
         steps: Vec::new(),
     };
     let mut node_id = None;
@@ -840,7 +835,7 @@ async fn install_steps(
     // --sudoers and --helper write under /etc through sudo: find out it works
     // before the token is spent, not after.
     let mut sudoers = args.sudoers.clone();
-    if (!sudoers.is_empty() || args.helper) && !args.dry_run && !doer.root {
+    if (!sudoers.is_empty() || args.helper) && !args.dry_run {
         if let Err(why) = check_sudo(request.runner) {
             if args.helper {
                 bail!(
@@ -855,6 +850,9 @@ async fn install_steps(
     }
 
     let work = Work::create(args.dry_run)?;
+    for kind in &sudoers {
+        stage_dropin(doer, &work, kind, &account.user)?;
+    }
     let unpacked = work.path.join("unpacked");
     let mut bundle: Option<Vec<u8>> = None;
     let mut info = BundleInfo::default();
@@ -904,20 +902,24 @@ async fn install_steps(
         )
     };
     let release_dir = root.join(&release);
-    doer.mkdir(&release_dir, 0o755, true)?;
     doer.mkdir(&PathBuf::from(layout.unit_dir()), 0o755, false)?;
     match &bundle {
         Some(data) => {
+            doer.mkdir(&root, 0o755, false)?;
             doer.record("extract", &release_dir.display().to_string());
-            extract_bundle(data, &release_dir)?;
+            if !place_release(data, &unpacked, &root, &release)? {
+                doer.say("this release is already in place; not unpacking it again");
+            }
         }
         None if !args.dry_run => {
+            doer.mkdir(&release_dir, 0o755, true)?;
             let bin = release_dir.join("bin");
             doer.mkdir(&bin, 0o755, true)?;
             let own = std::fs::read(&request.own_binary)?;
             doer.write(&bin.join("spark-pulse-agent"), &own, 0o755)?;
         }
         None => {
+            doer.mkdir(&release_dir, 0o755, true)?;
             doer.record("extract", &release_dir.display().to_string());
         }
     }
@@ -927,7 +929,7 @@ async fn install_steps(
     doer.write(Path::new(&layout.unit_path()), unit.as_bytes(), 0o644)?;
 
     for kind in &sudoers {
-        install_dropin(doer, &work, kind, &account.user)?;
+        install_dropin(doer, &work, kind)?;
     }
 
     if args.helper {
@@ -951,6 +953,47 @@ async fn install_steps(
         doer.say(&format!("installed and started {}", render::UNIT_NAME));
     }
     Ok(())
+}
+
+/// Whether `release_dir` already holds exactly the bundle unpacked at
+/// `unpacked`: the same manifest and the same agent bytes.
+fn same_release(unpacked: &Path, release_dir: &Path) -> bool {
+    let same = |relative: &str| match (
+        std::fs::read(unpacked.join(relative)),
+        std::fs::read(release_dir.join(relative)),
+    ) {
+        (Ok(new), Ok(held)) => new == held,
+        _ => false,
+    };
+    same("BUNDLE.json") && same("bin/spark-pulse-agent")
+}
+
+/// Put the bundle at `<root>/<release>`. A release that is already there with
+/// the same content is left alone, so running the same join again never writes
+/// into an agent that is running (ETXTBSY); otherwise the bundle is unpacked
+/// into a fresh directory beside it and renamed into place, the old one going
+/// aside first. Returns whether anything was put down.
+pub fn place_release(data: &[u8], unpacked: &Path, root: &Path, release: &str) -> Result<bool> {
+    let release_dir = root.join(release);
+    if same_release(unpacked, &release_dir) {
+        return Ok(false);
+    }
+    let pid = std::process::id();
+    let staging = root.join(format!(".{release}.{pid}.new"));
+    let _ = std::fs::remove_dir_all(&staging);
+    extract_bundle(data, &staging)?;
+    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755))?;
+    if release_dir.exists() {
+        let old = root.join(format!(".{release}.{pid}.old"));
+        let _ = std::fs::remove_dir_all(&old);
+        std::fs::rename(&release_dir, &old)
+            .with_context(|| format!("moving {} aside", release_dir.display()))?;
+        std::fs::rename(&staging, &release_dir)?;
+        let _ = std::fs::remove_dir_all(&old);
+    } else {
+        std::fs::rename(&staging, &release_dir)?;
+    }
+    Ok(true)
 }
 
 /// `sudo -n true`, falling back to one `sudo -v` when there is a terminal.
@@ -1002,13 +1045,12 @@ impl Drop for Work {
     }
 }
 
-/// One sudoers drop-in: staged 0600, checked with `visudo -cf`, then moved in
-/// root-owned 0440. A drop-in that does not parse is never installed.
-fn install_dropin(doer: &mut Doer<'_>, work: &Work, kind: &str, user: &str) -> Result<()> {
+/// Render one sudoers drop-in, stage it 0600 and check it with `visudo -cf`.
+/// Run for every drop-in before the token is spent, so one that does not parse
+/// costs nothing.
+fn stage_dropin(doer: &mut Doer<'_>, work: &Work, kind: &str, user: &str) -> Result<()> {
     let text = render::sudoers(kind, user)?;
-    let file = render::dropin_file(kind).ok_or_else(|| anyhow!("no drop-in {kind}"))?;
     let staged = work.path.join(format!("sudoers-{kind}"));
-    let destination = format!("{SUDOERS_DIR}/{file}");
     if doer.dry_run {
         doer.record("write", &staged.display().to_string()).sha256 =
             Some(hex(&Sha256::digest(&text)));
@@ -1025,6 +1067,15 @@ fn install_dropin(doer: &mut Doer<'_>, work: &Work, kind: &str, user: &str) -> R
             checked.stderr.trim()
         );
     }
+    Ok(())
+}
+
+/// Move a staged, checked drop-in in, root-owned 0440.
+fn install_dropin(doer: &mut Doer<'_>, work: &Work, kind: &str) -> Result<()> {
+    let file = render::dropin_file(kind).ok_or_else(|| anyhow!("no drop-in {kind}"))?;
+    let staged = work.path.join(format!("sudoers-{kind}"));
+    let destination = format!("{SUDOERS_DIR}/{file}");
+    let staged_text = staged.display().to_string();
     let place = doer.privileged(&[
         "install",
         "-m",
@@ -1294,6 +1345,10 @@ fn install_helper(
         ]),
         "could not create the helper's directories",
     )?;
+    // The bytes were hashed in a directory the operator's account owns, so they
+    // are copied to a root-owned name first and hashed again *there*: only a
+    // file nobody but root can write is moved into place.
+    let staged_helper = format!("{HELPER_DIR}/{versioned}.stage");
     doer.run_ok(
         doer.privileged(&[
             "install",
@@ -1304,9 +1359,26 @@ fn install_helper(
             "-g",
             "root",
             &helper_bin_text,
-            &format!("{HELPER_DIR}/{versioned}"),
+            &staged_helper,
         ]),
         "could not install the helper",
+    )?;
+    let hashed = doer.run_ok(
+        doer.privileged(&["sha256sum", &staged_helper]),
+        "could not hash the installed helper",
+    )?;
+    if hashed.stdout.split_whitespace().next() != Some(info.helper_sha256.as_str()) {
+        let _ = doer.run(doer.privileged(&["rm", "-f", &staged_helper]));
+        bail!("the helper changed between the check and the install; nothing was put in place");
+    }
+    doer.run_ok(
+        doer.privileged(&[
+            "mv",
+            "-T",
+            &staged_helper,
+            &format!("{HELPER_DIR}/{versioned}"),
+        ]),
+        "could not place the helper",
     )?;
     let new_link = format!("{HELPER_DIR}/spark-pulse-helper.new");
     doer.run_ok(
@@ -1504,13 +1576,23 @@ mod tests {
     struct Fake {
         calls: Mutex<Vec<String>>,
         failing: Vec<&'static str>,
+        says: Mutex<Vec<(String, String)>>,
     }
 
     impl Fake {
+        /// What a command containing `key` prints.
+        fn saying(self, key: &str, output: &str) -> Self {
+            self.says
+                .lock()
+                .unwrap()
+                .push((key.to_string(), output.to_string()));
+            self
+        }
         fn new(failing: &[&'static str]) -> Self {
             Self {
                 calls: Mutex::new(Vec::new()),
                 failing: failing.to_vec(),
+                says: Mutex::new(Vec::new()),
             }
         }
         fn calls(&self) -> Vec<String> {
@@ -1527,9 +1609,17 @@ mod tests {
             } else {
                 0
             };
+            let stdout = self
+                .says
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(key, _)| text.contains(key.as_str()))
+                .map(|(_, out)| out.clone())
+                .unwrap_or_default();
             Ok(Outcome {
                 code,
-                stdout: String::new(),
+                stdout,
                 stderr: if code == 0 {
                     String::new()
                 } else {
@@ -1857,21 +1947,12 @@ mod tests {
     }
 
     #[test]
-    fn a_root_process_calls_the_commands_directly() {
+    fn privileged_commands_always_go_through_sudo() {
         let fake = Fake::new(&[]);
         let doer = Doer {
             dry_run: false,
             json: true,
             runner: &fake,
-            root: true,
-            steps: vec![],
-        };
-        assert_eq!(doer.privileged(&["visudo", "-c"]), argv(&["visudo", "-c"]));
-        let doer = Doer {
-            dry_run: false,
-            json: true,
-            runner: &fake,
-            root: false,
             steps: vec![],
         };
         assert_eq!(
@@ -1956,7 +2037,6 @@ mod tests {
             dry_run: false,
             json: true,
             runner: &fake,
-            root: false,
             steps: vec![],
         };
         let result = settle_identity(&mut doer, &a, "c:1", "tok", directory, ctl).await;
@@ -2038,7 +2118,6 @@ mod tests {
             dry_run: false,
             json: true,
             runner: &fake,
-            root: false,
             steps: vec![],
         };
         doer.mkdir(&existing, 0o755, false).unwrap();
@@ -2069,5 +2148,172 @@ mod tests {
         assert_eq!(parse_passwd_line(":x:1:1::/h:/bin/sh"), None);
         assert_eq!(parse_group_line("spark:x:1000:a,b"), Some("spark".into()));
         assert_eq!(parse_group_line("spark"), None);
+    }
+
+    /// A bundle with a manifest and an agent, as a `.tar.gz`.
+    fn bundle_of(agent: &[u8]) -> Vec<u8> {
+        let mut data = Vec::new();
+        {
+            let gz = flate2::write::GzEncoder::new(&mut data, flate2::Compression::fast());
+            let mut builder = tar::Builder::new(gz);
+            for (name, body, mode) in [
+                ("BUNDLE.json", &b"{\"version\": \"1.0.0\"}"[..], 0o644),
+                ("bin/spark-pulse-agent", agent, 0o755),
+            ] {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(body.len() as u64);
+                header.set_mode(mode);
+                header.set_cksum();
+                builder.append_data(&mut header, name, body).unwrap();
+            }
+            builder.into_inner().unwrap().finish().unwrap();
+        }
+        data
+    }
+
+    #[test]
+    fn the_same_join_again_never_writes_into_a_release_that_is_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("agent");
+        let unpacked = dir.path().join("unpacked");
+        let data = bundle_of(b"agent-bytes");
+        extract_bundle(&data, &unpacked).unwrap();
+        assert!(place_release(&data, &unpacked, &root, "1.0.0-abc").unwrap());
+        let release = root.join("1.0.0-abc");
+        // A marker only this directory has: it survives when nothing is replaced.
+        std::fs::write(release.join("marker"), b"here").unwrap();
+        assert!(!place_release(&data, &unpacked, &root, "1.0.0-abc").unwrap());
+        assert!(release.join("marker").is_file(), "left untouched");
+        // No staging directory is left beside it.
+        let names: Vec<String> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["1.0.0-abc".to_string()]);
+    }
+
+    #[test]
+    fn a_different_bundle_replaces_the_release_by_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("agent");
+        let old = bundle_of(b"old-agent");
+        let new = bundle_of(b"new-agent");
+        let unpacked_old = dir.path().join("u-old");
+        let unpacked_new = dir.path().join("u-new");
+        extract_bundle(&old, &unpacked_old).unwrap();
+        extract_bundle(&new, &unpacked_new).unwrap();
+        place_release(&old, &unpacked_old, &root, "r").unwrap();
+        std::fs::write(root.join("r/marker"), b"old").unwrap();
+        assert!(place_release(&new, &unpacked_new, &root, "r").unwrap());
+        assert_eq!(
+            std::fs::read(root.join("r/bin/spark-pulse-agent")).unwrap(),
+            b"new-agent"
+        );
+        assert!(!root.join("r/marker").exists(), "the old tree is gone");
+        assert_eq!(
+            std::fs::metadata(root.join("r/bin/spark-pulse-agent"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1, "no leftovers");
+    }
+
+    #[tokio::test]
+    async fn every_drop_in_is_checked_before_anything_is_fetched_or_spent() {
+        let home = tempfile::tempdir().unwrap();
+        // Nothing listens here: reaching the fetch would be a different error.
+        let target = target_for_arch(std::env::consts::ARCH).expect("a supported test host");
+        let pinned = format!("{target}={}", "a".repeat(64));
+        let mut a = args(&[
+            "--control",
+            "127.0.0.1:1",
+            "--enroll-target",
+            "127.0.0.1:2",
+            "--pin",
+            "cGlu",
+            "--join",
+            "http://127.0.0.1:9",
+            "--bundle-sha256",
+            &pinned,
+            "--sudoers",
+            "nmcli,tuning",
+        ]);
+        quiet(&mut a);
+        let fake = Fake::new(&["sudoers-tuning"]);
+        let report = run(&a, home.path(), &fake, Some("sp-join-v1.cGlu.s")).await;
+        assert!(!report.ok);
+        let error = report.error.unwrap();
+        assert!(
+            error.contains("tuning sudoers drop-in did not parse"),
+            "{error}"
+        );
+        assert!(
+            !report.steps.iter().any(|s| s.action == "fetch"),
+            "nothing fetched"
+        );
+        assert!(!fake.calls().iter().any(|c| c.contains("install -m 0440")));
+    }
+
+    #[test]
+    fn the_helper_is_hashed_again_where_only_root_can_write_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let unpacked = dir.path().join("unpacked");
+        std::fs::create_dir_all(unpacked.join("bin")).unwrap();
+        std::fs::create_dir_all(unpacked.join("helper")).unwrap();
+        std::fs::write(unpacked.join("bin/spark-pulse-helper"), b"helper").unwrap();
+        std::fs::write(
+            unpacked.join("helper/helper.toml.in"),
+            "allow_unsigned_updates = true\n",
+        )
+        .unwrap();
+        std::fs::write(unpacked.join("helper/h.socket.in"), "[Socket]\n").unwrap();
+        std::fs::write(unpacked.join("helper/h.service.in"), "[Service]\n").unwrap();
+        let digest = hex(&Sha256::digest(b"helper"));
+        let info = BundleInfo {
+            version: "1".into(),
+            helper_sha256: digest.clone(),
+            helper_version: String::new(),
+        };
+        let who = account(dir.path());
+        // The root-owned copy hashes to something else: swapped in between.
+        let fake = Fake::new(&[]).saying("sha256sum", &format!("{} /x\n", "b".repeat(64)));
+        let mut doer = Doer {
+            dry_run: false,
+            json: true,
+            runner: &fake,
+            steps: vec![],
+        };
+        let error = install_helper(&mut doer, &unpacked, &info, &who).unwrap_err();
+        assert!(error.to_string().contains("changed between"), "{error}");
+        let calls = fake.calls();
+        assert!(calls
+            .iter()
+            .any(|c| c.contains("sudo -n rm -f") && c.ends_with(".stage")));
+        assert!(!calls
+            .iter()
+            .any(|c| c.contains("mv -T") && c.contains("spark-pulse-helper-")));
+        // The right bytes are moved in, from the root-owned copy.
+        let fake = Fake::new(&[]).saying("sha256sum", &format!("{digest} /x\n"));
+        let mut doer = Doer {
+            dry_run: false,
+            json: true,
+            runner: &fake,
+            steps: vec![],
+        };
+        install_helper(&mut doer, &unpacked, &info, &who).unwrap();
+        let calls = fake.calls();
+        let stage = calls
+            .iter()
+            .position(|c| c.contains("install -m 0755") && c.ends_with(".stage"))
+            .unwrap();
+        let hash = calls.iter().position(|c| c.contains("sha256sum")).unwrap();
+        let place = calls
+            .iter()
+            .position(|c| c.contains("mv -T") && c.contains(".stage"))
+            .unwrap();
+        assert!(stage < hash && hash < place);
     }
 }

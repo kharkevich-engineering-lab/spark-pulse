@@ -1157,7 +1157,8 @@ def test_the_pasted_command_never_exits_the_operators_shell():
     command = _command()
     assert "exit" not in command
     assert "false;; esac" in command  # the chain stops, the shell stays
-    assert "--retry 5 --retry-all-errors" in command
+    assert "--retry 5 --retry-delay 2" in command
+    assert "--retry-all-errors" not in command  # curl 7.68 lacks it
 
 
 def test_a_control_plane_url_with_shell_characters_is_refused():
@@ -1178,3 +1179,30 @@ async def test_the_binary_has_its_own_rate_budget(client, monkeypatch, tmp_path)
     target = sorted(agent_bundle.TARGETS.values())[0]
     for _ in range(3):
         assert (await client.get(f"/agent/bin?platform={target}")).status_code == 200
+
+
+def test_the_pasted_command_is_one_sh_c_that_parses():
+    """Pasted into fish or csh it is one ``sh`` and one quoted word."""
+    import shlex
+    import subprocess
+
+    command = _command()
+    words = shlex.split(command)
+    assert words[:2] == ["sh", "-c"] and len(words) == 3
+    assert words[2].startswith("case ")
+    # The whole line is valid POSIX sh, and so is what is inside the quotes.
+    for source in (command, words[2]):
+        checked = subprocess.run(["sh", "-n", "-c", source], capture_output=True)
+        assert checked.returncode == 0, checked.stderr
+    # A value that needs quoting survives both layers.
+    odd = join.join_command(
+        web_url="http://10.0.0.1:8100",
+        token="a'b c",
+        control="10.0.0.1:8110",
+        enroll_targets="10.0.0.1:8111",
+        ca_pin="cGlu",
+        bundles={},
+        binaries={},
+    )
+    assert subprocess.run(["sh", "-n", "-c", odd], capture_output=True).returncode == 0
+    assert "SPARK_PULSE_JOIN_TOKEN='a'\"'\"'b c'" in shlex.split(odd)[2]

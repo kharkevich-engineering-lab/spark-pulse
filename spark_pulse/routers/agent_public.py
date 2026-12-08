@@ -11,11 +11,11 @@ its pin.
 
 from __future__ import annotations
 
-import hashlib
 import threading
 import time
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse
 
 from spark_pulse.agent import bundle as agent_bundle
 from spark_pulse.agent import join
@@ -124,19 +124,15 @@ def agent_binary_for(
             detail=f"unknown platform {platform!r}; one of {', '.join(targets)}",
         )
     try:
-        data = join.binary_bytes(platform)
+        path, digest = join.binary_info(platform)
     except agent_bundle.MissingAgentBinary as exc:
         raise HTTPException(
             status_code=404,
             detail=f"this control plane packages no agent for {platform}",
         ) from exc
     _served(client)
-    return Response(
-        content=data,
+    return FileResponse(
+        path,
         media_type="application/octet-stream",
-        headers={
-            "X-Binary-Sha256": hashlib.sha256(data).hexdigest(),
-            "Cache-Control": "no-store",
-            "Content-Length": str(len(data)),
-        },
+        headers={"X-Binary-Sha256": digest, "Cache-Control": "no-store"},
     )
