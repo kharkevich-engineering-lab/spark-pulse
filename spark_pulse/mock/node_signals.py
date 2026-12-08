@@ -9,7 +9,7 @@ and each check's pull request names an injector instead of building a fixture.
 :class:`NodeSignals` is the state, defaulting to a healthy DGX Spark;
 :func:`answer` turns one command (already split into argv) into what the node
 would print. :class:`~spark_pulse.mock.bootstrap_node.SimulatedNode` calls it
-on both channels, so the SSH shell and ``RunHostProbe`` cannot disagree.
+on both channels, so the SSH shell and the agent's ``Diagnose`` cannot disagree.
 Simulation swaps the transport, never the logic: nothing here knows what a
 check concludes.
 
@@ -29,9 +29,7 @@ adding a branch to :func:`answer`):
   in the order asked); ``nvidia-ctk --version``; ``nvidia-ctk cdi list``
 * ``ethtool -i <dev>``, ``ethtool -S <dev>``; ``cat /sys/class/net/<dev>/mtu`` (the node's own sysfs file,
   written by ``netplan apply``; an unconfigured port is 1500)
-* the doctor's batched fabric probes (``scripted``: one shell loop over every
-  device and port, matched whole against ``doctor_checks.fabric``'s constants);
-  ``ping -c 3 -W 2 -w 6 -M do -s N <addr>`` (refused when a port's MTU is below N+28)
+* ``ping -c 3 -W 2 -w 6 -M do -s N <addr>`` (refused when a port's MTU is below N+28)
 * ``ls /sys/class/infiniband``; ``cat /sys/class/infiniband/<dev>/ports/1/state``
   (also ``phys_state``, ``rate``, ``counters/<name>``, ``hw_counters/<name>``)
 * ``timedatectl show [-p NTPSynchronized] [--value]``
@@ -418,63 +416,6 @@ def net_mtu(node: "SimulatedNode", netdev: str) -> int:
     if sysfs.exists():
         return int(sysfs.read_text().strip())
     return node.mtus.get(netdev, 1500)
-
-
-def scripted(node: "SimulatedNode", command: str) -> Answer | None:
-    """The doctor's batched fabric probes, answered whole.
-
-    A check that reads every RDMA device in one shell loop sends the loop as
-    one command; it is matched here by equality against the check's own
-    constant (as the runtime checks' commands are) and answered from the same
-    :class:`NodeSignals` the single reads use, so the two cannot disagree.
-    """
-    from spark_pulse.agent.doctor_checks import fabric as fc
-
-    signals = node.signals
-    if command == fc.PORTS_COMMAND:
-        lines = []
-        for dev, netdev in sorted(signals.ports.items()):
-            state = signals.port_state.get(dev, "4: ACTIVE")
-            down = state.startswith(("1", "2"))
-            rate = signals.port_rate.get(dev, "200 Gb/sec (2X NDR)")
-            cidr = node.addresses.get(netdev, "")
-            lines.append(
-                f"{dev}|{state}|{rate}|{netdev}|{'down' if down else 'up'}|"
-                f"{net_mtu(node, netdev)}|{cidr}\n"
-            )
-        return _OK, "".join(lines), ""
-    if command == fc.COUNTERS_COMMAND:
-        lines = []
-        for dev in sorted(signals.ports):
-            for leaf in fc.JUDGED_COUNTERS + fc.REPORTED_COUNTERS:
-                folder, _, name = leaf.partition("/")
-                table = (
-                    signals.ib_counters
-                    if folder == "counters"
-                    else signals.ib_hw_counters
-                )
-                value = table.get(dev, {}).get(name, 0)
-                lines.append(f"{fc.IB_ROOT}/{dev}/ports/1/{leaf}={value}\n")
-        # The shell's exit status is the last command's: with nothing to read
-        # the final `cat` failed, unless the loop ends in `; true`.
-        return _shell_status(command, lines=len(lines)), "".join(lines), ""
-    if command == fc.FIRMWARE_COMMAND:
-        for _dev, netdev in sorted(signals.ports.items()):
-            info = _ethtool(signals, "-i", netdev)[1]
-            firmware = [
-                line.split(": ", 1)[1]
-                for line in info.splitlines()
-                if line.startswith("firmware-version: ")
-            ]
-            return _OK, "".join(f"{f}\n" for f in firmware), ""
-        return _OK, "", ""
-    return None
-
-
-def _shell_status(command: str, *, lines: int) -> int:
-    """A ``for`` loop's status is its last command's: a final ``cat`` that read
-    nothing fails the whole loop unless it ends in ``; true``."""
-    return 1 if not lines and not command.endswith("; true") else _OK
 
 
 def _egress_mtu(node: "SimulatedNode", target: str) -> int | None:

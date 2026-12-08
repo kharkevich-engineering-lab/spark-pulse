@@ -2,10 +2,11 @@
 
 Every read is unprivileged: the RDMA ports and their counters under
 ``/sys/class/infiniband`` and the netdev's ``mtu`` and ``operstate`` are
-world-readable (measured on both Sparks, 2026-12-07). Each check asks its node
-one batched probe through the node's own agent and reads the answer here, pure;
-none of them logs in over SSH. A node whose probe finds no RDMA device (the
-workstation) is not a fabric node and produces nothing.
+world-readable (measured on both Sparks, 2026-12-07). The node's own agent takes
+them (``Diagnose``'s ``fabric``, ``fabric_counters``, ``fabric_peers`` and
+``versions``) and answers typed readings; this reads them, pure, and none of it
+logs in over SSH. A node whose agent finds no RDMA device (the workstation) is
+not a fabric node and produces nothing.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from ipaddress import AddressValueError, IPv4Address, IPv4Interface
-from typing import Mapping, Sequence
+from typing import Mapping
 
 from spark_pulse.agent.doctor_checks.model import (
     NEEDS_DECISION,
@@ -22,7 +23,7 @@ from spark_pulse.agent.doctor_checks.model import (
     Finding,
     FleetCheck,
     FleetFinding,
-    Outcome,
+    Reads,
 )
 
 #: ``fabric_plan.FABRIC_MTU``, restated because this package is pure and the
@@ -80,62 +81,17 @@ REPORTED_COUNTERS = tuple(f"counters/{n}" for n in PORT_REPORTED_COUNTERS) + tup
     f"hw_counters/{n}" for n in HW_ERROR_COUNTERS + HW_ECN_COUNTERS
 )
 
-#: One line per RDMA device: ``device|state|rate|netdev|operstate|mtu|cidrs``.
-#: ``cidrs`` is every IPv4 address the netdev holds, comma-joined (a
-#: link-local one may come first). Fields the node cannot read are empty.
-PORTS_COMMAND = (
-    f'for d in {IB_ROOT}/*; do [ -e "$d" ] || continue; '
-    'n=$(ls "$d/device/net" 2>/dev/null | head -n 1); '
-    'printf \'%s|%s|%s|%s|%s|%s|%s\\n\' "$(basename "$d")" '
-    '"$(cat "$d/ports/1/state" 2>/dev/null)" '
-    '"$(cat "$d/ports/1/rate" 2>/dev/null)" "$n" '
-    '"$(cat "/sys/class/net/$n/operstate" 2>/dev/null)" '
-    '"$(cat "/sys/class/net/$n/mtu" 2>/dev/null)" '
-    '"$(ip -o -f inet addr show dev "$n" 2>/dev/null '
-    '| awk \'{printf "%s%s", s, $4; s=","}\')"; done'
-)
-
-#: One ``<path>=<value>`` line per allowlisted counter of every device and
-#: port, from both directories. The names come from the lists above.
-COUNTERS_COMMAND = (
-    f"for p in {IB_ROOT}/*/ports/*; do for f in "
-    + " ".join(JUDGED_COUNTERS + REPORTED_COUNTERS)
-    + '; do v=$(cat "$p/$f" 2>/dev/null) && echo "$p/$f=$v"; done; done; true'
-)
-
-#: The ConnectX firmware, through ``ethtool -i`` of the first RDMA netdev.
-FIRMWARE_COMMAND = (
-    f'for d in {IB_ROOT}/*/device/net/*; do [ -e "$d" ] || continue; '
-    'ethtool -i "$(basename "$d")" 2>/dev/null '
-    "| sed -n 's/^firmware-version: //p'; break; done"
-)
-
-KERNEL_COMMAND = "uname -r"
-DRIVER_COMMAND = "nvidia-smi --query-gpu=driver_version --format=csv,noheader"
-RUNTIME_COMMAND = "docker version --format '{{.Server.Version}}'"
-
-
-#: The most peer addresses one run of ``fabric-peer`` asks.
+#: The most peer addresses one run of ``fabric-peer`` asks. The agent holds the
+#: same bound; this is what the request carries.
 MAX_PEERS = 4
 
-
-_PING = "ping -c 3 -W 2 -w 6 -M do -s 8972 {}"
-
-
-def peer_ping_command(address: str) -> str:
-    """Three MTU-clean pings: 8972 payload bytes plus headers is a 9000 frame,
-    and ``-M do`` forbids fragmenting it, so a path that cannot carry it fails.
-    ``ping`` exits zero when any reply came back, and 1 when every one was
-    lost, so one dropped packet is not a finding. Any other exit is the tool
-    failing (no route, a local ``message too long``), which is not the peer's
-    fault and reads as unknown. ``-w 6`` is the whole command's deadline, and
-    at most :data:`MAX_PEERS` addresses are asked, so the check costs at most
-    ``MAX_PEERS * 6`` seconds however many peers the registry lists."""
-    IPv4Address(address)  # raises ValueError: nothing else reaches a shell line
-    return _PING.format(address)
+#: Every counter the agent is asked to read, as ``counters/<name>`` or
+#: ``hw_counters/<name>``: the control plane owns which are judged and which
+#: are only reported, so it names them and the agent reads exactly these.
+COUNTER_NAMES = JUDGED_COUNTERS + REPORTED_COUNTERS
 
 
-# -- Parsing ---------------------------------------------------------------
+# -- Reading ---------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -157,23 +113,21 @@ class PortRow:
         return tuple(c.partition("/")[0] for c in self.cidrs)
 
 
-def parse_ports(text: str) -> list[PortRow]:
+def ports_of(reads: Reads) -> list[PortRow]:
+    """One row per RDMA device the agent found, from its typed ``fabric`` read."""
     rows: list[PortRow] = []
-    for line in text.splitlines():
-        fields = line.rstrip("\n").split("|")
-        if len(fields) != 7 or not fields[0].strip():
-            continue
-        dev, state, rate, netdev, oper, mtu, cidr = (f.strip() for f in fields)
-        cidrs = tuple(c.strip() for c in cidr.split(",") if c.strip())
+    for row in reads.rows_of("port"):
+        values = row.values
+        mtu = values.get("mtu")
         rows.append(
             PortRow(
-                dev,
-                state,
-                rate,
-                netdev,
-                oper,
-                int(mtu) if mtu.isdigit() else None,
-                cidrs,
+                row.subject,
+                str(values.get("state", "")),
+                str(values.get("rate", "")),
+                str(values.get("netdev", "")),
+                str(values.get("operstate", "")),
+                int(mtu) if isinstance(mtu, (int, float)) else None,
+                tuple(values.get("cidrs", ())),
             )
         )
     return rows
@@ -188,21 +142,13 @@ def parse_rate_gbps(text: str) -> float | None:
     return float(match.group(1)) if match else None
 
 
-_COUNTER = re.compile(
-    r"^" + re.escape(IB_ROOT) + r"/([^/]+)/ports/(\d+)/((?:hw_)?counters/\w+)=(\d+)\s*$"
-)
-
-
-def parse_counters(text: str) -> dict[str, float]:
-    """``{"<device>/<port>/<dir>/<name>": value}``, allowlisted names only."""
-    allowed = set(JUDGED_COUNTERS) | set(REPORTED_COUNTERS)
-    found: dict[str, float] = {}
-    for line in text.splitlines():
-        match = _COUNTER.match(line)
-        if match and match.group(3) in allowed:
-            dev, port, leaf, value = match.groups()
-            found[f"{dev}/{port}/{leaf}"] = float(value)
-    return found
+def counters_of(reads: Reads) -> dict[str, float]:
+    """``{"<device>/<port>/<dir>/<name>": value}``: the readings, as named."""
+    return {
+        name: float(value)
+        for name, value in reads.values.items()
+        if isinstance(value, (int, float)) and not isinstance(value, bool)
+    }
 
 
 def _by_netdev(rows) -> list[PortRow]:
@@ -232,11 +178,8 @@ def _same_net(a: str, b: str) -> bool:
 # -- fabric-ports ----------------------------------------------------------
 
 
-def evaluate_ports(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | None:
-    out = outputs[0]
-    if not out.ok:
-        return Finding("fabric-ports", "unknown", out.message or "the probe failed")
-    rows = parse_ports(out.stdout)
+def evaluate_ports(reads: Reads, ctx: CheckContext) -> Finding | None:
+    rows = ports_of(reads)
     if not rows:
         return None
     record = ctx.fabric
@@ -296,13 +239,10 @@ def evaluate_ports(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | N
 # -- fabric-mtu ------------------------------------------------------------
 
 
-def evaluate_mtu(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | None:
+def evaluate_mtu(reads: Reads, ctx: CheckContext) -> Finding | None:
     if ctx.fabric is None or not ctx.fabric.configured:
         return None  # nothing has been applied, so there is nothing to expect
-    out = outputs[0]
-    if not out.ok:
-        return Finding("fabric-mtu", "unknown", out.message or "the probe failed")
-    rows = parse_ports(out.stdout)
+    rows = ports_of(reads)
     if not rows:
         return None
     mine = _by_netdev(r for r in rows if set(r.addresses) & set(ctx.fabric.addresses))
@@ -336,16 +276,13 @@ def evaluate_mtu(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | Non
 # -- fabric-registry -------------------------------------------------------
 
 
-def evaluate_registry(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | None:
+def evaluate_registry(reads: Reads, ctx: CheckContext) -> Finding | None:
     record = ctx.fabric
     if record is None or not (
         record.ethernet_interface or record.infiniband_interfaces or record.addresses
     ):
         return None
-    out = outputs[0]
-    if not out.ok:
-        return Finding("fabric-registry", "unknown", out.message or "the probe failed")
-    rows = parse_ports(out.stdout)
+    rows = ports_of(reads)
     if not rows:
         return Finding(
             "fabric-registry",
@@ -388,11 +325,8 @@ def evaluate_registry(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding 
 # -- fabric-errors ---------------------------------------------------------
 
 
-def evaluate_errors(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | None:
-    out = outputs[0]
-    if not out.ok:
-        return Finding("fabric-errors", "unknown", out.message or "the probe failed")
-    now = parse_counters(out.stdout)
+def evaluate_errors(reads: Reads, ctx: CheckContext) -> Finding | None:
+    now = counters_of(reads)
     if not now:
         return None
     judged = {k: v for k, v in now.items() if k.split("/", 2)[2] in JUDGED_COUNTERS}
@@ -455,7 +389,7 @@ def evaluate_errors(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | 
 # -- fabric-peer -----------------------------------------------------------
 
 
-def _peers_of(ctx: CheckContext) -> tuple[str, ...]:
+def peers_of(ctx: CheckContext) -> tuple[str, ...]:
     if not ctx.fabric:
         return ()
     valid = []
@@ -468,22 +402,31 @@ def _peers_of(ctx: CheckContext) -> tuple[str, ...]:
     return tuple(valid[:MAX_PEERS])
 
 
-def _peer_commands(ctx: CheckContext) -> tuple[str, ...]:
-    return tuple(peer_ping_command(a) for a in _peers_of(ctx))
-
-
-def evaluate_peer(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | None:
-    peers = _peers_of(ctx)
+def evaluate_peer(reads: Reads, ctx: CheckContext) -> Finding | None:
+    peers = peers_of(ctx)
     if not peers:
         return None
-    lost = [(a, o) for a, o in zip(peers, outputs) if o.returncode == 1]
-    failed = [(a, o) for a, o in zip(peers, outputs) if o.returncode not in (0, 1)]
+    answered = {r.subject: r.values for r in reads.rows_of("peer")}
+
+    def code(address: str) -> int:
+        value = answered.get(address, {}).get("code")
+        return int(value) if isinstance(value, (int, float)) else -1
+
+    def message(address: str) -> str:
+        return str(answered.get(address, {}).get("message") or "ping failed")
+
+    # ``ping`` exits zero when any reply came back, and 1 when every one was
+    # lost, so one dropped packet is not a finding. Any other exit is the tool
+    # failing (no route, a local ``message too long``), which is not the peer's
+    # fault and reads as unknown.
+    lost = [a for a in peers if a in answered and code(a) == 1]
+    failed = [a for a in peers if a not in answered or code(a) not in (0, 1)]
     if lost:
         return Finding(
             "fabric-peer",
             "warn",
-            "; ".join(f"{a} answers none of three 9000-byte pings" for a, _ in lost)
-            + "".join(f"; {a}: {o.message or 'ping failed'}" for a, o in failed),
+            "; ".join(f"{a} answers none of three 9000-byte pings" for a in lost)
+            + "".join(f"; {a}: {message(a)}" for a in failed),
             verdict=NEEDS_DECISION,
             remedy="a path that drops 8972-byte packets is a cable, an MTU "
             "mismatch on either end, or a peer that is down",
@@ -492,7 +435,7 @@ def evaluate_peer(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | No
         return Finding(
             "fabric-peer",
             "unknown",
-            "; ".join(f"{a}: {o.message or 'ping failed'}" for a, o in failed),
+            "; ".join(f"{a}: {message(a)}" for a in failed),
         )
     return Finding(
         "fabric-peer",
@@ -506,21 +449,14 @@ def evaluate_peer(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding | No
 VERSION_FIELDS = ("kernel", "driver", "firmware", "runtime")
 
 
-def parse_versions(outputs: Sequence[Outcome]) -> dict[str, str]:
-    def first(o: Outcome) -> str:
-        return (
-            o.stdout.strip().splitlines()[0].strip()
-            if o.ok and o.stdout.strip()
-            else ""
-        )
-
-    return dict(zip(VERSION_FIELDS, (first(o) for o in outputs)))
+def parse_versions(reads: Reads) -> dict[str, str]:
+    return {name: reads.text(name).strip() for name in VERSION_FIELDS}
 
 
-def evaluate_versions(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
-    found = parse_versions(outputs)
+def evaluate_versions(reads: Reads, ctx: CheckContext) -> Finding:
+    found = parse_versions(reads)
     if not found["kernel"]:
-        return Finding("versions", "unknown", "uname did not answer")
+        return Finding("versions", "unknown", "the node did not report its kernel")
     return Finding(
         "versions",
         "ok",
@@ -529,12 +465,12 @@ def evaluate_versions(outputs: Sequence[Outcome], ctx: CheckContext) -> Finding:
 
 
 def evaluate_skew(
-    readings: Mapping[str, Mapping[str, Sequence[Outcome]]],
+    readings: Mapping[str, Mapping[str, Reads]],
 ) -> list[FleetFinding]:
     parsed = {
         node: parse_versions(checks["versions"])
         for node, checks in readings.items()
-        if "versions" in checks
+        if "versions" in checks and checks["versions"].reachable
     }
     # A node that could not be read has nothing to differ from: it is dropped
     # before anything is counted or attached.
@@ -584,59 +520,34 @@ def has_fabric(ctx: CheckContext) -> bool:
 
 FABRIC_CHECKS: tuple[Check, ...] = (
     Check(
-        "fabric-ports",
-        "fabric",
-        "light",
-        (PORTS_COMMAND,),
-        evaluate_ports,
-        applies=has_fabric,
-        agent_only=True,
+        "fabric-ports", "fabric", "light", "fabric", evaluate_ports, applies=has_fabric
     ),
-    Check(
-        "fabric-mtu",
-        "fabric",
-        "light",
-        (PORTS_COMMAND,),
-        evaluate_mtu,
-        applies=has_fabric,
-        agent_only=True,
-    ),
+    Check("fabric-mtu", "fabric", "light", "fabric", evaluate_mtu, applies=has_fabric),
     Check(
         "fabric-errors",
         "fabric",
         "light",
-        (COUNTERS_COMMAND,),
+        "fabric_counters",
         evaluate_errors,
         applies=has_fabric,
-        agent_only=True,
     ),
     Check(
         "fabric-registry",
         "fabric",
         "light",
-        (PORTS_COMMAND,),
+        "fabric",
         evaluate_registry,
         applies=has_fabric,
-        agent_only=True,
     ),
     Check(
         "fabric-peer",
         "fabric",
         "full",
-        (_PING.format("PEER_ADDRESS"),),
+        "fabric_peers",
         evaluate_peer,
         applies=lambda ctx: bool(ctx.fabric and ctx.fabric.peer_addresses),
-        expand=_peer_commands,
-        agent_only=True,
     ),
-    Check(
-        "versions",
-        "host",
-        "light",
-        (KERNEL_COMMAND, DRIVER_COMMAND, FIRMWARE_COMMAND, RUNTIME_COMMAND),
-        evaluate_versions,
-        agent_only=True,
-    ),
+    Check("versions", "host", "light", "versions", evaluate_versions),
 )
 
 FLEET_CHECKS: tuple[FleetCheck, ...] = (

@@ -1,9 +1,9 @@
 """The shapes the doctor's catalogue is made of. Pure: no I/O, no transport.
 
-A :class:`Check` says *what to ask a node* (``commands``, read-only shell lines
-the agent runs as ``RunHostProbe``) and *how to read the answer* (``evaluate``),
-and nothing about how the question travels. The doctor, and later the
-continuous sweep, run the same check over whichever channel they have.
+A :class:`Check` says *what to ask a node* (``read``, the name of one of the
+agent's own typed reads, :mod:`spark_pulse.agent.diagnosis`) and *how to word the
+answer* (``evaluate``). Nothing here is a command line: the agent holds the
+catalogue of reads, takes them itself, and sends back typed readings.
 """
 
 from __future__ import annotations
@@ -26,8 +26,6 @@ TIERS = ("light", "full")
 #: ``none`` runs as the agent's own user. ``helper-read`` needs root and names a
 #: read action of the privileged helper; with no dispatcher it is unknown.
 PRIVILEGES = ("none", "helper-read")
-
-NEEDS = ("agent", "ssh")
 
 #: Below this on the identity filesystem, an image pull will fail.
 LOW_DISK_BYTES = 5 * 1024 * 1024 * 1024
@@ -73,28 +71,50 @@ class Finding:
 
 
 @dataclass(frozen=True)
-class Outcome:
-    """One command's result in the shape the checks read.
+class Row:
+    """One row of a typed read: a device, a peer, a unit."""
 
-    ``reachable`` false means the command never ran (no agent, a dropped
-    stream, an agent too old for the op): that is *unknown*, kept apart from a
-    command that ran and failed, which is a fact to read.
+    subject: str
+    kind: str = ""
+    values: Mapping[str, Any] = field(default_factory=dict)
+    status: str = "ok"
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class Reads:
+    """What the agent read for one check, as typed values.
+
+    ``reachable`` false means the agent never answered (no stream, a dropped
+    call, an agent too old for the operation): that is *unknown*, kept apart
+    from a read that ran and found something, which is a fact to judge.
+    ``status``/``reason`` are the agent's own word for a read it could not take
+    (``timeout``, ``unmeasured``): also unknown, never a pass.
     """
 
-    reachable: bool
-    returncode: int = 1
-    stdout: str = ""
-    stderr: str = ""
+    reachable: bool = True
     error: str = ""
+    status: str = "ok"
+    reason: str = ""
+    values: Mapping[str, Any] = field(default_factory=dict)
+    rows: tuple[Row, ...] = ()
 
-    @property
-    def ok(self) -> bool:
-        return self.reachable and self.returncode == 0
+    def get(self, name: str, default: Any = None) -> Any:
+        return self.values.get(name, default)
 
-    @property
-    def message(self) -> str:
-        text = (self.stderr or self.stdout or self.error or "").strip()
-        return text.splitlines()[0][:200] if text else ""
+    def text(self, name: str) -> str:
+        value = self.values.get(name, "")
+        return value if isinstance(value, str) else str(value)
+
+    def flag(self, name: str) -> bool:
+        return bool(self.values.get(name, False))
+
+    def listing(self, name: str) -> tuple[str, ...]:
+        value = self.values.get(name, ())
+        return tuple(value) if isinstance(value, (list, tuple)) else ()
+
+    def rows_of(self, kind: str) -> tuple[Row, ...]:
+        return tuple(r for r in self.rows if r.kind == kind)
 
 
 @dataclass(frozen=True)
@@ -143,27 +163,18 @@ class Check:
     id: str
     category: str
     tier: str
-    commands: tuple[str, ...]
+    #: The agent read that answers it (``Diagnose.checks``). Several checks may
+    #: share one: the fabric's ports, MTU and registry all read ``fabric``.
+    read: str
     #: ``None`` says the check is not meaningful on this node after all (the
-    #: probe found no RoCE hardware): nothing is reported, not even an ``ok``.
-    evaluate: Callable[[Sequence[Outcome], CheckContext], Finding | None]
+    #: read found no RoCE hardware): nothing is reported, not even an ``ok``.
+    evaluate: Callable[[Reads, CheckContext], Finding | None]
     privilege: str = "none"
-    needs: tuple[str, ...] = ("agent",)
     #: For ``helper-read``: the read action that serves it.
     helper_action: str = ""
     #: Whether the check is meaningful on this node (the docker socket says
     #: nothing about a Podman node). Default: always.
     applies: Callable[[CheckContext], bool] = field(default=lambda ctx: True)
-    #: Commands that depend on the context (one ping per peer). ``commands``
-    #: then holds the template, which is what the read-only ratchet reads.
-    expand: Callable[[CheckContext], tuple[str, ...]] | None = None
-    #: Only the node's agent can answer it. A check that is not agent-only has
-    #: a reader over SSH for when the agent did not answer; one that is stays
-    #: ``unknown`` rather than logging a node in to read a fabric counter.
-    agent_only: bool = False
-
-    def commands_for(self, ctx: CheckContext) -> tuple[str, ...]:
-        return self.expand(ctx) if self.expand else self.commands
 
 
 @dataclass(frozen=True)
@@ -178,11 +189,9 @@ class FleetFinding:
 class FleetCheck:
     """A check over every node at once (a skew between nodes is a fact about
     the pair). ``evaluate`` takes each node's light-tier readings, keyed by
-    node id, then check id, then the outcomes of that check's commands."""
+    node id, then the agent read's name."""
 
     id: str
     category: str
-    evaluate: Callable[
-        [Mapping[str, Mapping[str, Sequence[Outcome]]]], Sequence[FleetFinding]
-    ]
+    evaluate: Callable[[Mapping[str, Mapping[str, Reads]]], Sequence[FleetFinding]]
     tier: str = "light"

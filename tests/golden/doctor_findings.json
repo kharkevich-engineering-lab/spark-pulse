@@ -629,7 +629,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "engine-cache-ownership",
    "detail": "alex owns everything in the 9 directories the engine binds",
    "install": false,
@@ -773,7 +773,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-bluetooth",
    "detail": "not present on this node",
    "install": false,
@@ -803,7 +803,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-desktop",
    "detail": "not present on this node",
    "install": false,
@@ -838,7 +838,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-dgx-dashboard",
    "detail": "not present on this node",
    "install": false,
@@ -875,7 +875,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-fwupd-refresh",
    "detail": "not present on this node",
    "install": false,
@@ -912,7 +912,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-printing",
    "detail": "not present on this node",
    "install": false,
@@ -963,7 +963,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-snapd",
    "detail": "not present on this node",
    "install": false,
@@ -1015,7 +1015,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-splash",
    "detail": "not present on this node",
    "install": false,
@@ -1046,7 +1046,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -1727,7 +1727,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "engine-cache-ownership",
    "detail": "alex owns everything in the 9 directories the engine binds",
    "install": false,
@@ -1871,7 +1871,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-bluetooth",
    "detail": "not present on this node",
    "install": false,
@@ -1901,7 +1901,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-desktop",
    "detail": "not present on this node",
    "install": false,
@@ -1936,7 +1936,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-dgx-dashboard",
    "detail": "not present on this node",
    "install": false,
@@ -1973,7 +1973,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-fwupd-refresh",
    "detail": "not present on this node",
    "install": false,
@@ -2010,7 +2010,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-printing",
    "detail": "not present on this node",
    "install": false,
@@ -2061,7 +2061,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-snapd",
    "detail": "not present on this node",
    "install": false,
@@ -2113,7 +2113,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-splash",
    "detail": "not present on this node",
    "install": false,
@@ -2144,7 +2144,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -2825,7 +2825,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "engine-cache-ownership",
    "detail": "alex owns everything in the 9 directories the engine binds",
    "install": false,
@@ -2969,7 +2969,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-bluetooth",
    "detail": "not present on this node",
    "install": false,
@@ -2999,7 +2999,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-desktop",
    "detail": "not present on this node",
    "install": false,
@@ -3034,7 +3034,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-dgx-dashboard",
    "detail": "not present on this node",
    "install": false,
@@ -3071,7 +3071,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-fwupd-refresh",
    "detail": "not present on this node",
    "install": false,
@@ -3108,7 +3108,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-printing",
    "detail": "not present on this node",
    "install": false,
@@ -3159,7 +3159,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-snapd",
    "detail": "not present on this node",
    "install": false,
@@ -3211,7 +3211,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-splash",
    "detail": "not present on this node",
    "install": false,
@@ -3242,7 +3242,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -3983,7 +3983,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "engine-cache-ownership",
    "detail": "alex owns everything in the 9 directories the engine binds",
    "install": false,
@@ -4187,7 +4187,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-bluetooth",
    "detail": "not present on this node",
    "install": false,
@@ -4217,7 +4217,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-desktop",
    "detail": "not present on this node",
    "install": false,
@@ -4252,7 +4252,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-dgx-dashboard",
    "detail": "not present on this node",
    "install": false,
@@ -4289,7 +4289,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-fwupd-refresh",
    "detail": "not present on this node",
    "install": false,
@@ -4326,7 +4326,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-printing",
    "detail": "not present on this node",
    "install": false,
@@ -4377,7 +4377,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-snapd",
    "detail": "not present on this node",
    "install": false,
@@ -4429,7 +4429,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-splash",
    "detail": "not present on this node",
    "install": false,
@@ -4460,7 +4460,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -5141,7 +5141,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "engine-cache-ownership",
    "detail": "alex owns everything in the 9 directories the engine binds",
    "install": false,
@@ -5285,7 +5285,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-bluetooth",
    "detail": "not present on this node",
    "install": false,
@@ -5315,7 +5315,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-desktop",
    "detail": "not present on this node",
    "install": false,
@@ -5350,7 +5350,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-dgx-dashboard",
    "detail": "not present on this node",
    "install": false,
@@ -5387,7 +5387,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-fwupd-refresh",
    "detail": "not present on this node",
    "install": false,
@@ -5424,7 +5424,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-printing",
    "detail": "not present on this node",
    "install": false,
@@ -5475,7 +5475,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-snapd",
    "detail": "not present on this node",
    "install": false,
@@ -5527,7 +5527,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-splash",
    "detail": "not present on this node",
    "install": false,
@@ -5558,7 +5558,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -6299,7 +6299,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "engine-cache-ownership",
    "detail": "alex owns everything in the 9 directories the engine binds",
    "install": false,
@@ -6503,7 +6503,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-bluetooth",
    "detail": "not present on this node",
    "install": false,
@@ -6533,7 +6533,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-desktop",
    "detail": "not present on this node",
    "install": false,
@@ -6568,7 +6568,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-dgx-dashboard",
    "detail": "not present on this node",
    "install": false,
@@ -6605,7 +6605,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-fwupd-refresh",
    "detail": "not present on this node",
    "install": false,
@@ -6642,7 +6642,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-printing",
    "detail": "not present on this node",
    "install": false,
@@ -6693,7 +6693,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-snapd",
    "detail": "not present on this node",
    "install": false,
@@ -6745,7 +6745,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-splash",
    "detail": "not present on this node",
    "install": false,
@@ -6776,7 +6776,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -7457,7 +7457,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "engine-cache-ownership",
    "detail": "alex owns everything in the 9 directories the engine binds",
    "install": false,
@@ -7601,7 +7601,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-bluetooth",
    "detail": "not present on this node",
    "install": false,
@@ -7631,7 +7631,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-desktop",
    "detail": "not present on this node",
    "install": false,
@@ -7666,7 +7666,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-dgx-dashboard",
    "detail": "not present on this node",
    "install": false,
@@ -7703,7 +7703,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-fwupd-refresh",
    "detail": "not present on this node",
    "install": false,
@@ -7740,7 +7740,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-printing",
    "detail": "not present on this node",
    "install": false,
@@ -7791,7 +7791,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-snapd",
    "detail": "not present on this node",
    "install": false,
@@ -7843,7 +7843,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-splash",
    "detail": "not present on this node",
    "install": false,
@@ -7874,7 +7874,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -8555,7 +8555,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "engine-cache-ownership",
    "detail": "alex owns everything in the 9 directories the engine binds",
    "install": false,
@@ -8699,7 +8699,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-bluetooth",
    "detail": "not present on this node",
    "install": false,
@@ -8729,7 +8729,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-desktop",
    "detail": "not present on this node",
    "install": false,
@@ -8764,7 +8764,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-dgx-dashboard",
    "detail": "not present on this node",
    "install": false,
@@ -8801,7 +8801,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-fwupd-refresh",
    "detail": "not present on this node",
    "install": false,
@@ -8838,7 +8838,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-printing",
    "detail": "not present on this node",
    "install": false,
@@ -8889,7 +8889,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-snapd",
    "detail": "not present on this node",
    "install": false,
@@ -8941,7 +8941,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-splash",
    "detail": "not present on this node",
    "install": false,
@@ -8972,7 +8972,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -9697,7 +9697,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "engine-cache-ownership",
    "detail": "alex owns everything in the 9 directories the engine binds",
    "install": false,
@@ -9841,7 +9841,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-bluetooth",
    "detail": "the Bluetooth daemon (holds 3 MiB now). It costs: Bluetooth keyboards and audio.",
    "install": false,
@@ -9875,7 +9875,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-desktop",
    "detail": "the GNOME session, about 1 GiB with a user logged in (holds 640 MiB now). It costs: a monitor on the node shows a text console, not a desktop.",
    "install": false,
@@ -9912,7 +9912,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-dgx-dashboard",
    "detail": "the dashboard, whose update check peaks near 850 MiB and wakes fwupd and PackageKit (holds 254 MiB now). It costs: the DGX dashboard web page.",
    "install": false,
@@ -9955,7 +9955,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-fwupd-refresh",
    "detail": "the daily firmware metadata refresh; fwupd stays installed (holds 21 MiB now). It costs: automatic firmware update checks; run fwupdmgr by hand.",
    "install": false,
@@ -9997,7 +9997,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-printing",
    "detail": "the print server and its network printer discovery (holds 15 MiB now). It costs: printing from this node.",
    "install": false,
@@ -10058,7 +10058,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-snapd",
    "detail": "the snap daemon and its refresh timers (holds 38 MiB now). It costs: every installed snap stops updating, and any snap-run service stops. Snaps installed: firefox, snapd-desktop-integration, gnome-42-2204, bare, core22.",
    "install": false,
@@ -10126,7 +10126,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-splash",
    "detail": "the boot splash, a little memory held until the desktop starts. It costs: the graphical boot screen.",
    "install": false,
@@ -10157,7 +10157,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "up to 0.87 GiB of MemAvailable the kernel holds back after fragmentation. It costs: nothing measurable on a node that serves models.",
    "install": false,
@@ -10839,7 +10839,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "engine-cache-ownership",
    "detail": "alex owns everything in the 9 directories the engine binds",
    "install": false,
@@ -10983,7 +10983,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-bluetooth",
    "detail": "not present on this node",
    "install": false,
@@ -11013,7 +11013,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-desktop",
    "detail": "not present on this node",
    "install": false,
@@ -11048,7 +11048,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-dgx-dashboard",
    "detail": "not present on this node",
    "install": false,
@@ -11085,7 +11085,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-fwupd-refresh",
    "detail": "not present on this node",
    "install": false,
@@ -11122,7 +11122,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-printing",
    "detail": "not present on this node",
    "install": false,
@@ -11173,7 +11173,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-snapd",
    "detail": "not present on this node",
    "install": false,
@@ -11225,7 +11225,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-splash",
    "detail": "not present on this node",
    "install": false,
@@ -11256,7 +11256,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "not present on this node",
    "install": false,
@@ -11962,7 +11962,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "engine-cache-ownership",
    "detail": "alex owns everything in the 9 directories the engine binds",
    "install": false,
@@ -12142,7 +12142,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-bluetooth",
    "detail": "the Bluetooth daemon (holds 4 MiB now). It costs: Bluetooth keyboards and audio.",
    "install": false,
@@ -12176,7 +12176,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-desktop",
    "detail": "the GNOME session, about 1 GiB with a user logged in (holds 780 MiB now). It costs: a monitor on the node shows a text console, not a desktop.",
    "install": false,
@@ -12213,7 +12213,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-dgx-dashboard",
    "detail": "not present on this node",
    "install": false,
@@ -12250,7 +12250,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-fwupd-refresh",
    "detail": "the daily firmware metadata refresh; fwupd stays installed (holds 18 MiB now). It costs: automatic firmware update checks; run fwupdmgr by hand.",
    "install": false,
@@ -12292,7 +12292,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-printing",
    "detail": "the print server and its network printer discovery (holds 18 MiB now). It costs: printing from this node.",
    "install": false,
@@ -12353,7 +12353,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-snapd",
    "detail": "the snap daemon and its refresh timers (holds 41 MiB now). It costs: every installed snap stops updating, and any snap-run service stops. Snaps installed: firefox, snapd-desktop-integration, bare, core22.",
    "install": false,
@@ -12420,7 +12420,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-splash",
    "detail": "the boot splash, a little memory held until the desktop starts. It costs: the graphical boot screen.",
    "install": false,
@@ -12451,7 +12451,7 @@
   },
   {
    "category": "",
-   "channel": "ssh",
+   "channel": "agent",
    "check": "tuning-watermark-boost",
    "detail": "up to 0.87 GiB of MemAvailable the kernel holds back after fragmentation. It costs: nothing measurable on a node that serves models.",
    "install": false,

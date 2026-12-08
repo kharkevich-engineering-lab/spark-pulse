@@ -26,7 +26,7 @@ from spark_pulse.mock import profiles
 from spark_pulse.mock.bootstrap_node import (
     SudoPolicy,
     _split_operators,
-    host_probe_handler,
+    agent_stub_handler,
     spark_like_node,
 )
 from tests.agent_bootstrap_fixtures import (
@@ -699,7 +699,7 @@ async def test_the_control_node_is_read_over_its_own_agent_and_given_the_command
 ):
     node, node_id = await enrolled(agent_server, agent_fleet, agent_bundle, tmp_path)
     stub = node.agent_runner.agent_for(node.host)
-    stub.handler = host_probe_handler(node, USER)
+    stub.handler = agent_stub_handler(node, USER)
 
     found = await diagnose(agent_server, node_id, tunings=ALL)
 

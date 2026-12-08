@@ -230,9 +230,11 @@ fn unit(env: &Env, unit: &str) -> CheckFinding {
         "unit",
         vec![
             text("user_active", first(&user_active.stdout)),
-            flag("user_enabled", user_enabled.ok()),
+            text("user_enabled", first(&user_enabled.stdout)),
+            flag("user_enabled_ok", user_enabled.ok()),
             text("system_active", first(&system_active.stdout)),
-            flag("system_enabled", system_enabled.ok()),
+            text("system_enabled", first(&system_enabled.stdout)),
+            flag("system_enabled_ok", system_enabled.ok()),
         ],
     )
 }
@@ -926,8 +928,8 @@ fn tunings(env: &Env, requested: &[TuningRead]) -> Vec<CheckFinding> {
 mod tests {
     use super::*;
     use crate::proto::reading;
-    use std::path::Path;
     use std::collections::BTreeMap;
+    use std::path::Path;
 
     struct Table(BTreeMap<String, Ran>);
 
@@ -1084,9 +1086,11 @@ mod tests {
         let found = ask(&scratch("unit"), &exec, "unit", |_| {});
         assert_eq!(found.len(), 1);
         assert_eq!(text_of(&found[0], "user_active"), "active");
-        assert!(flag_of(&found[0], "user_enabled"));
+        assert!(flag_of(&found[0], "user_enabled_ok"));
+        assert_eq!(text_of(&found[0], "user_enabled"), "enabled");
         assert_eq!(text_of(&found[0], "system_active"), "inactive");
-        assert!(!flag_of(&found[0], "system_enabled"));
+        assert!(!flag_of(&found[0], "system_enabled_ok"));
+        assert_eq!(text_of(&found[0], "system_enabled"), "disabled");
     }
 
     #[test]

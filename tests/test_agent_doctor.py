@@ -34,7 +34,7 @@ from spark_pulse.agent.local import start_local_agent
 from spark_pulse.mock.bootstrap_node import (
     SudoPolicy,
     _split_operators,
-    host_probe_handler,
+    agent_stub_handler,
 )
 from spark_pulse.mock.docker import MockDockerClient, MockDockerService
 from tests.agent_bootstrap_fixtures import (
@@ -151,7 +151,7 @@ async def install(
 ):
     """Install the agent; by default one that answers ``RunHostProbe``, the way
     a real agent does. ``probes=False`` is an agent that refuses it."""
-    node.answers_probes = probes
+    node.answers_diagnose = probes
     return await do_install(agent_server, agent_fleet, node, agent_bundle, **kwargs)
 
 
@@ -782,7 +782,7 @@ async def test_the_control_nodes_caches_are_read_over_its_own_agent(
     make_caches(node)
     node.foreign_owned.update({"~/.cache/huggingface": 12})
     stub = node.agent_runner.agent_for(node.host)
-    stub.handler = host_probe_handler(node, USER)
+    stub.handler = agent_stub_handler(node, USER)
 
     found = await diagnose(agent_server, report.node_id)
     caches = found.get(ENGINE_CACHE_CHECK)
@@ -892,7 +892,7 @@ async def test_one_hung_command_marks_only_its_own_check_unknown(
 
     node = make_node(tmp_path)
     report = await install(agent_server, agent_fleet, node, agent_bundle)
-    answer = host_probe_handler(node, USER)
+    answer = agent_stub_handler(node, USER)
 
     def handler(command):
         if (
