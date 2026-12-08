@@ -451,6 +451,10 @@ def test_early_cuts_are_bounded(world):
     assert len(calls) == models_tool.MAX_EARLY_CUT_RETRIES + 1
 
 
+def test_the_early_cut_bound_sits_below_the_attempt_cap():
+    assert models_tool.MAX_EARLY_CUT_RETRIES < models_tool.MAX_PULL_ATTEMPTS
+
+
 @pytest.mark.parametrize(
     "kind", ["DiskFull", "PermissionError", "ReadOnlyFilesystem", "StagedCheckFailed"]
 )

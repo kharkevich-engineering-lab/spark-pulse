@@ -184,6 +184,32 @@ def test_a_second_run_on_other_nodes_reuses_matching_jobs_and_starts_the_rest(
     assert started == ["b"]
 
 
+def test_a_job_on_the_same_node_for_other_files_is_refused_not_reused(
+    monkeypatch, one_source, fleet
+):
+    """A job at revision A, then revision B on the same node (#392)."""
+    models._jobs["r4"] = {
+        "id": "r4",
+        "model": "m",
+        "source": "hf",
+        "status": "running",
+        "target": "node",
+        "node": "a",
+        "allow_patterns": None,
+        "revision": "A",
+    }
+    monkeypatch.setattr(dt, "nodes_lacking", lambda model, nodes: ["a"])
+    monkeypatch.setattr(models, "_plan_files", lambda *a, **k: [])
+    monkeypatch.setattr(
+        dt, "resolve_run", lambda **k: [dt.Target(dt.KIND_NODE, "a", "a")]
+    )
+    try:
+        with pytest.raises(models.DownloadInProgress):
+            models.start_downloads("m", revision="B", node="a", run_nodes=["a"])
+    finally:
+        models._jobs.pop("r4", None)
+
+
 def test_a_different_explicit_node_is_a_409(fleet, one_source):
     _running("r2")
     try:

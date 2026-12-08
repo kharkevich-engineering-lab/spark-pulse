@@ -228,6 +228,10 @@ struct Serve {
     node_id: String,
     repo_path: String,
     repo: PathBuf,
+    /// The hub the repository is named in, as it is on disk. A linked
+    /// repository resolves elsewhere, but its snapshot entries still point at
+    /// this hub's shared `blobs/`.
+    hub: PathBuf,
     revision: String,
     now: fn() -> i64,
     /// When this serve ends. No ticket outlives it, whatever it claims.
@@ -344,8 +348,7 @@ impl Serve {
                 .and_then(|t| t.file_name().map(|n| n.to_os_string()));
             let in_blobs = real.parent().is_some_and(|dir| {
                 dir.file_name().is_some_and(|n| n == "blobs")
-                    && (dir == repo.join("blobs")
-                        || repo.parent().map(|hub| hub.join("blobs")).as_deref() == Some(dir))
+                    && (dir == repo.join("blobs") || dir == self.hub.join("blobs"))
             });
             let is_that_blob = named.is_some() && named.as_deref() == real.file_name();
             let finished = real
@@ -464,7 +467,7 @@ impl Serves {
         }
         let repo = cache::expand(&request.repo_path, cache::home_dir().as_deref())
             .map_err(|m| refused(&m))?;
-        let repo = confined_repo(&repo)?;
+        let (repo, hub) = confined_repo(&repo)?;
         if !repo.join("snapshots").join(&request.revision).is_dir() {
             return Err(OpError::new(
                 "FileNotFoundError",
@@ -491,6 +494,7 @@ impl Serves {
             node_id: identity.node_id.clone(),
             repo_path: request.repo_path.clone(),
             repo,
+            hub,
             revision: request.revision.clone(),
             now,
             expires: now() + i64::from(ttl),
@@ -579,15 +583,22 @@ pub(super) fn revision_ok(revision: &str) -> bool {
 
 /// The repository must be a `models--*` directory directly inside its hub: a
 /// link sitting in the hub is allowed (see `snapshots::confine`), nothing that
-/// escapes through deeper links. Answers the resolved directory.
-fn confined_repo(repo: &std::path::Path) -> Result<PathBuf, OpError> {
+/// escapes through deeper links. Answers the resolved directory and, beside
+/// it, the hub as it is on disk, which a linked repository's blob links name.
+fn confined_repo(repo: &std::path::Path) -> Result<(PathBuf, PathBuf), OpError> {
     super::snapshots::confine(repo, &repo.to_string_lossy())?;
-    std::fs::canonicalize(repo).map_err(|_| {
+    let not_here = || {
         OpError::new(
             "FileNotFoundError",
             "that snapshot is not on this node, so there is nothing to serve",
         )
-    })
+    };
+    let real = std::fs::canonicalize(repo).map_err(|_| not_here())?;
+    let hub = repo
+        .parent()
+        .and_then(|p| std::fs::canonicalize(p).ok())
+        .ok_or_else(not_here)?;
+    Ok((real, hub))
 }
 
 /// The addresses to bind: at least one, none unspecified, no duplicates.
@@ -1287,6 +1298,7 @@ mod tests {
             node_id: "src".into(),
             repo_path: "~/.cache/huggingface/hub/models--o--n".into(),
             repo: dir.to_path_buf(),
+            hub: std::fs::canonicalize(dir.parent().unwrap()).unwrap(),
             revision: "rev".into(),
             now: || 1_000,
             expires: i64::MAX,
@@ -1382,8 +1394,9 @@ mod tests {
         let moved = tmp.path().join("disk2/models--o--n");
         std::fs::create_dir_all(moved.join("snapshots")).unwrap();
         symlink(&moved, hub.join("models--o--n")).unwrap();
-        let resolved = confined_repo(&hub.join("models--o--n")).unwrap();
+        let (resolved, named_hub) = confined_repo(&hub.join("models--o--n")).unwrap();
         assert_eq!(resolved, std::fs::canonicalize(&moved).unwrap());
+        assert_eq!(named_hub, std::fs::canonicalize(&hub).unwrap());
         symlink(hub.join("models--o--n"), hub.join("models--o--hop")).unwrap();
         assert!(confined_repo(&hub.join("models--o--hop")).is_err());
         // Outside any hub, a repository is refused whatever it is.
@@ -1426,6 +1439,34 @@ mod tests {
         assert_eq!(serve.resolve("sub/up.bin").unwrap_err().0, 403);
         assert_eq!(serve.resolve("../x").unwrap_err().0, 403);
         assert_eq!(serve.resolve("missing").unwrap_err().0, 404);
+    }
+
+    #[test]
+    fn a_linked_repository_still_reads_the_blobs_of_the_hub_it_is_named_in() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let hub = dir.path().join("hub");
+        std::fs::create_dir_all(hub.join("blobs")).unwrap();
+        std::fs::write(hub.join("blobs/shared"), b"shared").unwrap();
+        // The repository lives on "another disk" and is linked into the hub.
+        let moved = dir.path().join("disk2/models--o--n");
+        let snapshot = moved.join("snapshots/rev");
+        std::fs::create_dir_all(&snapshot).unwrap();
+        std::fs::create_dir_all(moved.join("blobs")).unwrap();
+        std::fs::write(moved.join("blobs/own"), b"own").unwrap();
+        symlink(&moved, hub.join("models--o--n")).unwrap();
+        symlink(hub.join("blobs/shared"), snapshot.join("shared.bin")).unwrap();
+        symlink("../../blobs/own", snapshot.join("own.bin")).unwrap();
+        let secret = dir.path().join("secret");
+        std::fs::write(&secret, b"nope").unwrap();
+        symlink(&secret, snapshot.join("escape.bin")).unwrap();
+
+        let (repo, named_hub) = confined_repo(&hub.join("models--o--n")).unwrap();
+        let mut serve = serve_for(&repo);
+        serve.hub = named_hub;
+        assert!(serve.resolve("shared.bin").is_ok());
+        assert!(serve.resolve("own.bin").is_ok());
+        assert_eq!(serve.resolve("escape.bin").unwrap_err().0, 403);
     }
 
     #[test]

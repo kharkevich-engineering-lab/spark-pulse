@@ -957,6 +957,7 @@
     "notThere": "absent",
     "deleteConfirm": "Supprimer partout où c'est coché",
     "removedFrom": "Supprimé de {count} nœud(s), libérant {size}",
+    "linkRemoved": "{node} : seul le lien a été supprimé. Les fichiers du modèle restent dans {target}.",
     "replicateTitle": "Répliquer vers des nœuds",
     "replicateBody": "Copier l'instantané en cache de « {model} » vers les nœuds sélectionnés.",
     "replicateTo": "Répliquer vers",

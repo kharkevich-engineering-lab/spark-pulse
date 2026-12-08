@@ -1230,6 +1230,10 @@ message SnapshotRemoval {
   uint64 freed_bytes = 2;
   // What was removed, for a log the operator can read afterwards.
   repeated string paths = 3;
+  // When the repository removed was a link in the hub: the directory it
+  // named, which was left where it is (only the link was removed, so
+  // `freed_bytes` is 0). Empty otherwise.
+  string left_behind = 4;
 }
 
 message NodeFacts {

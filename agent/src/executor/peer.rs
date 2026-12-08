@@ -106,8 +106,9 @@ impl PeerVerifier {
 }
 
 /// Whether `ca` issued `leaf`: a CA certificate, in date, named as the
-/// leaf's issuer (by name: an identifier alone never stands in for it), and the key that signed the leaf. The signature alone says
-/// only that some key signed it.
+/// leaf's issuer (by name: an identifier alone never stands in for it), and
+/// the key that signed the leaf. The signature alone says only that some key
+/// signed it.
 fn issued_by(
     leaf: &x509_parser::certificate::X509Certificate<'_>,
     ca: &x509_parser::certificate::X509Certificate<'_>,
@@ -115,8 +116,31 @@ fn issued_by(
     if !ca.is_ca() || !ca.validity().is_valid() {
         return false;
     }
-    let named = leaf.issuer() == ca.subject() && key_identifiers_agree(leaf, ca);
+    let named = same_name(leaf.issuer(), ca.subject()) && key_identifiers_agree(leaf, ca);
     named && leaf.verify_signature(Some(ca.public_key())).is_ok()
+}
+
+/// Two distinguished names are the same when their attributes are, by type
+/// and by decoded value, in order: the string type a CA's subject was
+/// encoded with (`PrintableString`, `UTF8String`) is not part of who it is.
+fn same_name(a: &x509_parser::x509::X509Name<'_>, b: &x509_parser::x509::X509Name<'_>) -> bool {
+    let flatten = |name: &x509_parser::x509::X509Name<'_>| -> Option<Vec<(String, String)>> {
+        let mut out = Vec::new();
+        for rdn in name.iter() {
+            for attribute in rdn.iter() {
+                out.push((
+                    attribute.attr_type().to_id_string(),
+                    attribute.as_str().ok()?.to_string(),
+                ));
+            }
+        }
+        Some(out)
+    };
+    match (flatten(a), flatten(b)) {
+        (Some(left), Some(right)) => left == right,
+        // A value that is not text is compared as it was encoded.
+        _ => a == b,
+    }
 }
 
 /// The leaf's authority key identifier is the CA's subject key identifier,
@@ -334,6 +358,42 @@ mod tests {
     fn a_ca_out_of_its_validity_window_is_refused() {
         let ca = ca("cluster", true);
         assert!(verifier(&ca.2).check(&leaf(&ca)).is_err());
+    }
+
+    #[test]
+    fn an_issuer_name_is_compared_by_value_not_by_string_type() {
+        // The CA's subject is a UTF8String; the leaf names the same issuer as
+        // a PrintableString (another tool, another encoding). Same name.
+        let trusted = ca("cluster", false);
+        let reencoded = {
+            let mut p = trusted.0.clone();
+            p.distinguished_name = rcgen::DistinguishedName::new();
+            p.distinguished_name.push(
+                DnType::CommonName,
+                rcgen::DnValue::PrintableString("cluster".try_into().unwrap()),
+            );
+            p
+        };
+        let issuer = (
+            reencoded,
+            KeyPair::from_pem(&trusted.1.serialize_pem()).unwrap(),
+            String::new(),
+        );
+        let der = leaf(&issuer);
+        let (_, parsed) = x509_parser::parse_x509_certificate(&der).unwrap();
+        let root_der = trusted_der(&trusted);
+        let (_, root) = x509_parser::parse_x509_certificate(&root_der).unwrap();
+        assert_ne!(parsed.issuer().as_raw(), root.subject().as_raw());
+        verifier(&trusted.2).check(&der).unwrap();
+    }
+
+    fn trusted_der(ca: &(CertificateParams, KeyPair, String)) -> Vec<u8> {
+        rustls_pemfile::certs(&mut ca.2.as_bytes())
+            .next()
+            .unwrap()
+            .unwrap()
+            .as_ref()
+            .to_vec()
     }
 
     #[test]

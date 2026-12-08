@@ -176,7 +176,7 @@ impl Host {
 
 /// The user's passwd entry (`name`, `home`), read with `getpwuid_r` into a
 /// buffer this function owns, so nothing points into libc's static storage.
-fn passwd_entry(uid: u32) -> Option<(String, String)> {
+pub(crate) fn passwd_entry(uid: u32) -> Option<(String, String)> {
     let mut size = match unsafe { libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) } {
         n if n > 0 => n as usize,
         _ => 1024,

@@ -592,6 +592,15 @@ impl Plan {
         // What this writes under, and may replace, is held to what delete and
         // serve hold theirs to: a `models--*` entry directly inside a hub.
         let repo = super::snapshots::confine(&repo, &request.repo_path)?;
+        // Staging and the swap would work on the link, not the disk it leads
+        // to; a download into a linked model is refused rather than half done.
+        if std::fs::symlink_metadata(&repo).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(value_error(&format!(
+                "{} is a link to another directory: downloads into a linked model \
+                are not supported; remove the link or download elsewhere",
+                repo.display()
+            )));
+        }
         let mut entries = Vec::with_capacity(request.files.len());
         for file in &request.files {
             entries.push(Entry::from_proto(file)?);
@@ -1716,6 +1725,15 @@ mod tests {
             assert_eq!(error.kind, "ValueError", "{bad:?}");
         }
         Plan::from_request(&base(&dir.path().join("hub/models--o--n"))).unwrap();
+        // A link in the hub is a model on another disk: not downloaded into.
+        let moved = dir.path().join("disk2/models--o--m");
+        std::fs::create_dir_all(&moved).unwrap();
+        std::fs::create_dir_all(dir.path().join("hub")).unwrap();
+        std::os::unix::fs::symlink(&moved, dir.path().join("hub/models--o--m")).unwrap();
+        let error = Plan::from_request(&base(&dir.path().join("hub/models--o--m")))
+            .err()
+            .expect("refused");
+        assert!(error.message.contains("is a link"), "{}", error.message);
     }
 
     #[tokio::test]

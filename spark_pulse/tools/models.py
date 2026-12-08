@@ -233,6 +233,9 @@ def node_repo_dir(model_id: str, node: str | None = None) -> str:
     ``tilde_paths`` capability is given the absolute path.
     """
     repo = hub_dir() / repo_dir_name(model_id)
+    # The agent refuses anything but `hub/models--*`; build nothing else.
+    if repo.parent.name != "hub" or not repo.name.startswith("models--"):
+        raise ValueError(f"{repo} is not a models--* entry directly inside a hub")
     if _agent_lacks_tilde(node):
         return str(repo)
     try:
@@ -1033,6 +1036,10 @@ def start_downloads(
     jobs: list[dict[str, Any]] = []
     for target in targets:
         reused = next((j for j in running if _same_target(j, target)), None)
+        if reused is not None and not _same_request(
+            reused, src.get("name"), revision, allow_patterns
+        ):
+            raise DownloadInProgress(reused)
         jobs.append(
             reused
             if reused is not None
@@ -1684,17 +1691,26 @@ def _remote_helper_path(hub: str | None = None) -> str:
     return f"{_staging_root(hub)}/{REMOTE_HELPER_NAME}"
 
 
-def _node_hub(ssh: SSHClient, host: str, node: str) -> str:
+class _NodeHomeUnknown(RuntimeError):
+    """The node's agent does not report its home, so its hub cannot be placed."""
+
+
+#: Nodes already named once as needing an agent update, so a replication loop
+#: says it once per node and not on every call.
+_HOME_REFUSAL_LOGGED: set[str] = set()
+
+
+def _node_hub(node: str) -> str:
     """The hub directory under *the node's own* home, for replication.
 
     Replication used to write to the control plane's absolute hub path on the
     node, the wrong place on a node whose home differs. The same ``~``-relative
     form the agent ops use is applied here, resolved against the home the
     node's agent reports in its facts (``NodeFacts.home``). An agent without
-    ``tilde_paths`` and a hub that is not under this machine's home keep the
-    absolute path. An agent older than the field is asked the old way, over
-    SSH, and that is logged; a node that will not say its home keeps the
-    absolute path.
+    ``tilde_paths``, a hub that is not under this machine's home and a node
+    nothing is known about keep the absolute path. An agent that reports facts
+    but no home is too old for this and is refused, naming the node (logged
+    once per node): the agent is updated, never asked over a shell.
     """
     hub = hub_dir()
     if _agent_lacks_tilde(node):
@@ -1704,22 +1720,18 @@ def _node_hub(ssh: SSHClient, host: str, node: str) -> str:
     except ValueError:
         return str(hub)
     facts = _facts_of(node)
+    if facts is None:
+        return str(hub)
     home = str(getattr(facts, "home", "") or "").strip()
     if not home.startswith("/"):
-        logger.warning(
-            "node %s's agent reports no home directory (an older agent): "
-            "asking over SSH instead",
-            node,
+        message = (
+            f"node {node}'s agent does not report its home directory: "
+            f"update the agent on {node}"
         )
-        try:
-            answer = ssh.exec(
-                host, 'printf %s "$HOME"', timeout=CONTROL_COMMAND_TIMEOUT
-            )
-        except Exception:  # noqa: BLE001 — keep the absolute path
-            return str(hub)
-        home = str(getattr(answer, "stdout", "") or "").strip()
-        if not getattr(answer, "ok", False) or not home.startswith("/"):
-            return str(hub)
+        if node not in _HOME_REFUSAL_LOGGED:
+            _HOME_REFUSAL_LOGGED.add(node)
+            logger.warning(message)
+        raise _NodeHomeUnknown(message)
     return f"{home.rstrip('/')}/{relative}"
 
 
@@ -2286,7 +2298,8 @@ _PULL_STREAM_CUT = "TransferInterrupted"
 #: new serve (#405). The destination resumes from what it staged, so a network
 #: blip costs a reconnect; a link that keeps cutting is still a failure, and
 #: falls back to rsync, after this many.
-MAX_EARLY_CUT_RETRIES = 3
+MAX_EARLY_CUT_RETRIES = MAX_PULL_ATTEMPTS // 4
+assert MAX_EARLY_CUT_RETRIES < MAX_PULL_ATTEMPTS
 
 
 class _PullUnavailable(Exception):
@@ -2302,6 +2315,26 @@ _SECRET_SHAPES = re.compile(
 )
 
 
+_HUB_REFUSAL = "must sit directly inside a hub directory"
+
+
+def _repo_refusal(text: str) -> str:
+    """Put the agent's refusal of a repository path in the operator's terms.
+
+    The agent holds every repository path it writes, serves or removes to a
+    ``models--*`` entry directly inside a ``hub`` directory; the control plane
+    only ever builds such a path, so seeing this means a cache layout it does
+    not know (a ``HF_HOME`` whose hub is not named ``hub`` on that node).
+    """
+    if _HUB_REFUSAL in text or "must name a models--* directory" in text:
+        return (
+            "the node refused the model's location: models are kept in a "
+            "`models--*` folder directly inside a `hub` folder of the Hugging Face "
+            f"cache ({text})"
+        )
+    return text
+
+
 def _scrub_error(exc: BaseException) -> str:
     """An error's text without a ticket or a bearer credential, then truncated.
 
@@ -2309,7 +2342,7 @@ def _scrub_error(exc: BaseException) -> str:
     that no pattern recognises.
     """
     text = _SECRET_SHAPES.sub("[REDACTED]", str(exc) or type(exc).__name__)
-    return text[:500]
+    return _repo_refusal(text)[:500]
 
 
 def _record_for(node: str) -> Any | None:
@@ -2669,12 +2702,6 @@ def _replicate_one(
     host = route.address
     # The node's own hub: the same ``~``-relative place the agent ops use,
     # resolved against its home (absolute for an agent without ``tilde_paths``).
-    node_hub = _node_hub(ssh, host, node)
-    local_hub = str(hub_dir())
-    if node_hub != local_hub:
-        final_dir = node_hub + final_dir[len(local_hub) :]
-        staging_dir = _staging_root(node_hub) + staging_dir[len(_staging_root()) :]
-    helper = _remote_helper_path(node_hub)
     result = _node_result(
         node,
         revision=commit,
@@ -2683,6 +2710,17 @@ def _replicate_one(
         transfer_via_fabric=route.via_fabric,
         transfer_reason=route.reason,
     )
+    try:
+        node_hub = _node_hub(node)
+    except _NodeHomeUnknown as exc:
+        result["error"] = str(exc)
+        result["reason"] = "the node's agent is too old to place the copy"
+        return result
+    local_hub = str(hub_dir())
+    if node_hub != local_hub:
+        final_dir = node_hub + final_dir[len(local_hub) :]
+        staging_dir = _staging_root(node_hub) + staging_dir[len(_staging_root()) :]
+    helper = _remote_helper_path(node_hub)
     try:
         prepared = ssh.exec(
             host,
@@ -3225,12 +3263,14 @@ def delete_model(
                 "node": address,
                 "removed": False,
                 "freed_bytes": 0,
-                "error": str(exc)[:500],
+                "left_behind": "",
+                "error": _repo_refusal(str(exc))[:500],
             }
         return {
             "node": address,
             "removed": bool(removal.removed),
             "freed_bytes": int(removal.freed_bytes),
+            "left_behind": str(getattr(removal, "left_behind", "") or ""),
             "error": None,
         }
 

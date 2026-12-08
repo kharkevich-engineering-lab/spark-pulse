@@ -1349,14 +1349,16 @@ class SnapshotListing(_message.Message):
     def __init__(self, revision: _Optional[str] = ..., present: _Optional[bool] = ..., files: _Optional[_Iterable[_Union[SnapshotFile, _Mapping]]] = ..., bytes_present: _Optional[int] = ..., marker_json: _Optional[str] = ...) -> None: ...
 
 class SnapshotRemoval(_message.Message):
-    __slots__ = ("removed", "freed_bytes", "paths")
+    __slots__ = ("removed", "freed_bytes", "paths", "left_behind")
     REMOVED_FIELD_NUMBER: _ClassVar[int]
     FREED_BYTES_FIELD_NUMBER: _ClassVar[int]
     PATHS_FIELD_NUMBER: _ClassVar[int]
+    LEFT_BEHIND_FIELD_NUMBER: _ClassVar[int]
     removed: bool
     freed_bytes: int
     paths: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, removed: _Optional[bool] = ..., freed_bytes: _Optional[int] = ..., paths: _Optional[_Iterable[str]] = ...) -> None: ...
+    left_behind: str
+    def __init__(self, removed: _Optional[bool] = ..., freed_bytes: _Optional[int] = ..., paths: _Optional[_Iterable[str]] = ..., left_behind: _Optional[str] = ...) -> None: ...
 
 class NodeFacts(_message.Message):
     __slots__ = ("hostname", "boot_id", "machine_id", "os_release", "kernel", "agent_version", "docker_version", "cpu_count", "memory_bytes", "gpu_count", "interfaces", "infiniband_interfaces", "hardware_fingerprint", "roce_links", "binary_sha256", "stable_fingerprint", "container_runtime", "runtime_version", "rootless", "cdi_devices", "platform", "fingerprint_version", "fingerprint_v2", "outbound", "helper_staged_sha256", "helper_staged_runs", "helper_units", "helper_stage_reason", "helper_stage_signed", "capabilities", "home")

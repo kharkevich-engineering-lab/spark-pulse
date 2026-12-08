@@ -273,16 +273,22 @@ pub fn remove(request: &RemoveSnapshot) -> Result<SnapshotRemoval, OpError> {
             removed: false,
             freed_bytes: 0,
             paths: Vec::new(),
+            left_behind: String::new(),
         });
     }
 
-    let freed = size_on_disk(&target);
-    // A link in the hub is removed itself: the data it names may be another
-    // disk's, and is the operator's to keep.
-    let is_link = fs::symlink_metadata(&target)
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false);
-    let removal = if is_link {
+    // A link in the hub is only unlinked: the data it names may be another
+    // disk's, and is the operator's to keep, so nothing is freed and the
+    // reply names what was left.
+    let link = fs::symlink_metadata(&target)
+        .ok()
+        .filter(|m| m.file_type().is_symlink())
+        .and_then(|_| fs::read_link(&target).ok());
+    let (freed, left_behind) = match &link {
+        Some(to) => (0, to.to_string_lossy().to_string()),
+        None => (size_on_disk(&target), String::new()),
+    };
+    let removal = if link.is_some() {
         fs::remove_file(&target)
     } else {
         fs::remove_dir_all(&target)
@@ -298,6 +304,7 @@ pub fn remove(request: &RemoveSnapshot) -> Result<SnapshotRemoval, OpError> {
         removed: true,
         freed_bytes: freed,
         paths: vec![target.to_string_lossy().to_string()],
+        left_behind,
     })
 }
 
