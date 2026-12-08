@@ -51,7 +51,7 @@ class ActionSpec(_message.Message):
     def __init__(self, capability: _Optional[str] = ..., unit: _Optional[_Union[Unit, str]] = ..., capabilities: _Optional[_Iterable[str]] = ..., write_paths: _Optional[_Iterable[str]] = ..., disruptive: _Optional[bool] = ...) -> None: ...
 
 class HelperRequest(_message.Message):
-    __slots__ = ("id", "hello", "ping", "poll_events", "write_kernel_knobs", "update_helper", "chown_engine_caches", "enable_linger", "add_agent_user_to_group", "restart_docker", "restart_user_manager", "move_aside_buildkit_db", "configure_fabric_port", "read_stall_summaries")
+    __slots__ = ("id", "hello", "ping", "poll_events", "write_kernel_knobs", "update_helper", "chown_engine_caches", "enable_linger", "add_agent_user_to_group", "restart_docker", "restart_user_manager", "move_aside_buildkit_db", "set_tuning", "set_consequential_tuning", "set_time_sync", "configure_fabric_port", "read_stall_summaries")
     ID_FIELD_NUMBER: _ClassVar[int]
     HELLO_FIELD_NUMBER: _ClassVar[int]
     PING_FIELD_NUMBER: _ClassVar[int]
@@ -64,6 +64,9 @@ class HelperRequest(_message.Message):
     RESTART_DOCKER_FIELD_NUMBER: _ClassVar[int]
     RESTART_USER_MANAGER_FIELD_NUMBER: _ClassVar[int]
     MOVE_ASIDE_BUILDKIT_DB_FIELD_NUMBER: _ClassVar[int]
+    SET_TUNING_FIELD_NUMBER: _ClassVar[int]
+    SET_CONSEQUENTIAL_TUNING_FIELD_NUMBER: _ClassVar[int]
+    SET_TIME_SYNC_FIELD_NUMBER: _ClassVar[int]
     CONFIGURE_FABRIC_PORT_FIELD_NUMBER: _ClassVar[int]
     READ_STALL_SUMMARIES_FIELD_NUMBER: _ClassVar[int]
     id: int
@@ -78,12 +81,15 @@ class HelperRequest(_message.Message):
     restart_docker: RestartDocker
     restart_user_manager: RestartUserManager
     move_aside_buildkit_db: MoveAsideBuildkitDb
+    set_tuning: SetTuning
+    set_consequential_tuning: SetConsequentialTuning
+    set_time_sync: SetTimeSync
     configure_fabric_port: ConfigureFabricPort
     read_stall_summaries: ReadStallSummaries
-    def __init__(self, id: _Optional[int] = ..., hello: _Optional[_Union[Hello, _Mapping]] = ..., ping: _Optional[_Union[Ping, _Mapping]] = ..., poll_events: _Optional[_Union[PollEvents, _Mapping]] = ..., write_kernel_knobs: _Optional[_Union[WriteKernelKnobs, _Mapping]] = ..., update_helper: _Optional[_Union[UpdateHelper, _Mapping]] = ..., chown_engine_caches: _Optional[_Union[ChownEngineCaches, _Mapping]] = ..., enable_linger: _Optional[_Union[EnableLinger, _Mapping]] = ..., add_agent_user_to_group: _Optional[_Union[AddAgentUserToGroup, _Mapping]] = ..., restart_docker: _Optional[_Union[RestartDocker, _Mapping]] = ..., restart_user_manager: _Optional[_Union[RestartUserManager, _Mapping]] = ..., move_aside_buildkit_db: _Optional[_Union[MoveAsideBuildkitDb, _Mapping]] = ..., configure_fabric_port: _Optional[_Union[ConfigureFabricPort, _Mapping]] = ..., read_stall_summaries: _Optional[_Union[ReadStallSummaries, _Mapping]] = ...) -> None: ...
+    def __init__(self, id: _Optional[int] = ..., hello: _Optional[_Union[Hello, _Mapping]] = ..., ping: _Optional[_Union[Ping, _Mapping]] = ..., poll_events: _Optional[_Union[PollEvents, _Mapping]] = ..., write_kernel_knobs: _Optional[_Union[WriteKernelKnobs, _Mapping]] = ..., update_helper: _Optional[_Union[UpdateHelper, _Mapping]] = ..., chown_engine_caches: _Optional[_Union[ChownEngineCaches, _Mapping]] = ..., enable_linger: _Optional[_Union[EnableLinger, _Mapping]] = ..., add_agent_user_to_group: _Optional[_Union[AddAgentUserToGroup, _Mapping]] = ..., restart_docker: _Optional[_Union[RestartDocker, _Mapping]] = ..., restart_user_manager: _Optional[_Union[RestartUserManager, _Mapping]] = ..., move_aside_buildkit_db: _Optional[_Union[MoveAsideBuildkitDb, _Mapping]] = ..., set_tuning: _Optional[_Union[SetTuning, _Mapping]] = ..., set_consequential_tuning: _Optional[_Union[SetConsequentialTuning, _Mapping]] = ..., set_time_sync: _Optional[_Union[SetTimeSync, _Mapping]] = ..., configure_fabric_port: _Optional[_Union[ConfigureFabricPort, _Mapping]] = ..., read_stall_summaries: _Optional[_Union[ReadStallSummaries, _Mapping]] = ...) -> None: ...
 
 class HelperReply(_message.Message):
-    __slots__ = ("id", "failure", "hello", "pong", "events", "knobs", "updated", "caches_chowned", "linger_enabled", "group_added", "docker_restarted", "user_manager_restarting", "buildkit_moved", "fabric_port", "stalls")
+    __slots__ = ("id", "failure", "hello", "pong", "events", "knobs", "updated", "caches_chowned", "linger_enabled", "group_added", "docker_restarted", "user_manager_restarting", "buildkit_moved", "tuning_set", "time_sync_set", "fabric_port", "stalls")
     ID_FIELD_NUMBER: _ClassVar[int]
     FAILURE_FIELD_NUMBER: _ClassVar[int]
     HELLO_FIELD_NUMBER: _ClassVar[int]
@@ -97,6 +103,8 @@ class HelperReply(_message.Message):
     DOCKER_RESTARTED_FIELD_NUMBER: _ClassVar[int]
     USER_MANAGER_RESTARTING_FIELD_NUMBER: _ClassVar[int]
     BUILDKIT_MOVED_FIELD_NUMBER: _ClassVar[int]
+    TUNING_SET_FIELD_NUMBER: _ClassVar[int]
+    TIME_SYNC_SET_FIELD_NUMBER: _ClassVar[int]
     FABRIC_PORT_FIELD_NUMBER: _ClassVar[int]
     STALLS_FIELD_NUMBER: _ClassVar[int]
     id: int
@@ -112,9 +120,11 @@ class HelperReply(_message.Message):
     docker_restarted: DockerRestarted
     user_manager_restarting: UserManagerRestarting
     buildkit_moved: BuildkitMoved
+    tuning_set: TuningSet
+    time_sync_set: TimeSyncSet
     fabric_port: FabricPortConfigured
     stalls: StallSummaries
-    def __init__(self, id: _Optional[int] = ..., failure: _Optional[_Union[Failure, _Mapping]] = ..., hello: _Optional[_Union[HelloReply, _Mapping]] = ..., pong: _Optional[_Union[Pong, _Mapping]] = ..., events: _Optional[_Union[HelperEvents, _Mapping]] = ..., knobs: _Optional[_Union[KnobsWritten, _Mapping]] = ..., updated: _Optional[_Union[HelperUpdated, _Mapping]] = ..., caches_chowned: _Optional[_Union[CachesChowned, _Mapping]] = ..., linger_enabled: _Optional[_Union[LingerEnabled, _Mapping]] = ..., group_added: _Optional[_Union[GroupAdded, _Mapping]] = ..., docker_restarted: _Optional[_Union[DockerRestarted, _Mapping]] = ..., user_manager_restarting: _Optional[_Union[UserManagerRestarting, _Mapping]] = ..., buildkit_moved: _Optional[_Union[BuildkitMoved, _Mapping]] = ..., fabric_port: _Optional[_Union[FabricPortConfigured, _Mapping]] = ..., stalls: _Optional[_Union[StallSummaries, _Mapping]] = ...) -> None: ...
+    def __init__(self, id: _Optional[int] = ..., failure: _Optional[_Union[Failure, _Mapping]] = ..., hello: _Optional[_Union[HelloReply, _Mapping]] = ..., pong: _Optional[_Union[Pong, _Mapping]] = ..., events: _Optional[_Union[HelperEvents, _Mapping]] = ..., knobs: _Optional[_Union[KnobsWritten, _Mapping]] = ..., updated: _Optional[_Union[HelperUpdated, _Mapping]] = ..., caches_chowned: _Optional[_Union[CachesChowned, _Mapping]] = ..., linger_enabled: _Optional[_Union[LingerEnabled, _Mapping]] = ..., group_added: _Optional[_Union[GroupAdded, _Mapping]] = ..., docker_restarted: _Optional[_Union[DockerRestarted, _Mapping]] = ..., user_manager_restarting: _Optional[_Union[UserManagerRestarting, _Mapping]] = ..., buildkit_moved: _Optional[_Union[BuildkitMoved, _Mapping]] = ..., tuning_set: _Optional[_Union[TuningSet, _Mapping]] = ..., time_sync_set: _Optional[_Union[TimeSyncSet, _Mapping]] = ..., fabric_port: _Optional[_Union[FabricPortConfigured, _Mapping]] = ..., stalls: _Optional[_Union[StallSummaries, _Mapping]] = ...) -> None: ...
 
 class Hello(_message.Message):
     __slots__ = ()
@@ -364,6 +374,46 @@ class BuildkitMoved(_message.Message):
     restart_failed: bool
     restart_error: str
     def __init__(self, moved_to: _Optional[str] = ..., managed_running: _Optional[int] = ..., managed_running_known: _Optional[bool] = ..., restart_failed: _Optional[bool] = ..., restart_error: _Optional[str] = ...) -> None: ...
+
+class SetTuning(_message.Message):
+    __slots__ = ("id", "direction")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    DIRECTION_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    direction: str
+    def __init__(self, id: _Optional[str] = ..., direction: _Optional[str] = ...) -> None: ...
+
+class SetConsequentialTuning(_message.Message):
+    __slots__ = ("id", "direction")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    DIRECTION_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    direction: str
+    def __init__(self, id: _Optional[str] = ..., direction: _Optional[str] = ...) -> None: ...
+
+class TuningSet(_message.Message):
+    __slots__ = ("id", "direction", "steps_run", "steps_skipped")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    DIRECTION_FIELD_NUMBER: _ClassVar[int]
+    STEPS_RUN_FIELD_NUMBER: _ClassVar[int]
+    STEPS_SKIPPED_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    direction: str
+    steps_run: int
+    steps_skipped: int
+    def __init__(self, id: _Optional[str] = ..., direction: _Optional[str] = ..., steps_run: _Optional[int] = ..., steps_skipped: _Optional[int] = ...) -> None: ...
+
+class SetTimeSync(_message.Message):
+    __slots__ = ("enabled",)
+    ENABLED_FIELD_NUMBER: _ClassVar[int]
+    enabled: bool
+    def __init__(self, enabled: _Optional[bool] = ...) -> None: ...
+
+class TimeSyncSet(_message.Message):
+    __slots__ = ("enabled",)
+    ENABLED_FIELD_NUMBER: _ClassVar[int]
+    enabled: bool
+    def __init__(self, enabled: _Optional[bool] = ...) -> None: ...
 
 class ConfigureFabricPort(_message.Message):
     __slots__ = ("netdev", "cidr", "mtu", "validate_only")

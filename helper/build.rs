@@ -19,7 +19,85 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     trust_roots()?;
     bpf_objects()?;
+    tunings()?;
     protocol()
+}
+
+/// Embed the node-tuning catalogue (#308). `catalogue/tunings.json` is exported
+/// from the control plane's `node_tuning.py` by
+/// `scripts/export-tuning-catalogue.py`; a pytest fails when it is stale. The
+/// helper holds no second copy of the commands: this turns each step into a
+/// static the `SetTuning` actions run. Anything that is not a plain
+/// systemctl, sysctl, tee or rm step fails the build.
+fn tunings() -> Result<(), Box<dyn std::error::Error>> {
+    use std::fmt::Write as _;
+    let path = "catalogue/tunings.json";
+    println!("cargo:rerun-if-changed={path}");
+    let document: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    let list = document["tunings"]
+        .as_array()
+        .ok_or("tunings.json has no `tunings` list")?;
+    let text = |v: &serde_json::Value| -> Result<String, Box<dyn std::error::Error>> {
+        Ok(v.as_str().ok_or("expected a string")?.to_string())
+    };
+    let steps = |v: &serde_json::Value| -> Result<String, Box<dyn std::error::Error>> {
+        let mut out = String::from("&[");
+        for step in v.as_array().ok_or("expected a list of steps")? {
+            let argv: Vec<String> = step["argv"]
+                .as_array()
+                .ok_or("a step has no argv")?
+                .iter()
+                .map(text)
+                .collect::<Result<_, _>>()?;
+            let program = argv.first().ok_or("an empty argv")?;
+            if ![
+                "/usr/bin/systemctl",
+                "/usr/sbin/sysctl",
+                "/usr/bin/tee",
+                "/usr/bin/rm",
+            ]
+            .contains(&program.as_str())
+            {
+                return Err(
+                    format!("tunings.json runs {program}: not a program the helper runs").into(),
+                );
+            }
+            let option = |v: &serde_json::Value| -> Result<String, Box<dyn std::error::Error>> {
+                Ok(match v {
+                    serde_json::Value::Null => "None".to_string(),
+                    other => format!("Some({:?})", text(other)?),
+                })
+            };
+            write!(
+                out,
+                "crate::tunings::Step {{ argv: &[{}], unit: {}, stdin: {} }}, ",
+                argv.iter()
+                    .map(|a| format!("{a:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                option(&step["unit"])?,
+                option(&step["stdin"])?,
+            )?;
+        }
+        out.push(']');
+        Ok(out)
+    };
+    let mut generated = String::from("pub const TUNINGS: &[crate::tunings::TuningSpec] = &[\n");
+    for tuning in list {
+        writeln!(
+            generated,
+            "    crate::tunings::TuningSpec {{ id: {:?}, consequential: {}, advisory: {}, apply: {}, restore: {} }},",
+            text(&tuning["id"])?,
+            tuning["consequential"].as_bool().ok_or("no `consequential`")?,
+            tuning["advisory"].as_bool().ok_or("no `advisory`")?,
+            steps(&tuning["apply"])?,
+            steps(&tuning["restore"])?,
+        )?;
+    }
+    generated.push_str("];\n");
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR")?);
+    std::fs::write(out.join("tunings_gen.rs"), generated)?;
+    Ok(())
 }
 
 /// Hand the real trust roots (`trust/roots.pub`, created by the key ceremony,

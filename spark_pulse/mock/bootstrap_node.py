@@ -293,6 +293,9 @@ class SimulatedNode(FaultInjectors):
         #: helper restarted the daemon (#307).
         self.managed_running = 0
         self.docker_restarts = 0
+        #: Whether NTP time sync is on (what the helper's ``SetTimeSync``
+        #: writes, #308).
+        self.time_sync = True
         #: path -> the account a root ``install -o`` handed it to, so ``test -w``
         #: can tell the agent's staging directory from the root-owned rest (#250).
         self.owners: dict[str, str] = {}

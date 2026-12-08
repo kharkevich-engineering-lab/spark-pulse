@@ -516,6 +516,116 @@ def _move_aside_buildkit_db(request: Any, node: Any) -> Any:
     )
 
 
+def _tuning_refusal(request: Any, consequential: bool) -> tuple[Any, Any]:
+    """The real helper's checks, from the same catalogue it embeds:
+    ``(failure, tuning)``. An id outside the catalogue, an advisory one, one
+    of the other class and a direction that is not apply or restore are all
+    ``INVALID_ARGUMENT``."""
+    from spark_pulse.agent import node_tuning
+
+    invalid = helper_pb2.INVALID_ARGUMENT
+    if request.direction not in ("apply", "restore"):
+        return (
+            _failure(
+                invalid, f"direction is apply or restore, not {request.direction!r}"
+            ),
+            None,
+        )
+    tuning = node_tuning.tuning_for(request.id)
+    if tuning is None:
+        return _failure(invalid, f"{request.id!r} is not a node tuning"), None
+    if tuning.advisory:
+        return _failure(invalid, f"{tuning.id} is advisory only"), None
+    if tuning.consequential != consequential:
+        return (
+            _failure(
+                invalid,
+                f"{tuning.id} is "
+                + (
+                    "a SetConsequentialTuning, not a SetTuning"
+                    if tuning.consequential
+                    else "not a consequential tuning: it is a SetTuning"
+                ),
+            ),
+            None,
+        )
+    return None, tuning
+
+
+def _change_tuning(request: Any, node: Any, consequential: bool) -> Any:
+    """Carry the catalogue's steps out on the simulated node: units that are
+    not on it are skipped, as the real helper skips them."""
+    import shlex
+
+    from spark_pulse.agent import node_tuning
+
+    refusal, tuning = _tuning_refusal(request, consequential)
+    if refusal is not None:
+        return refusal
+    if node is None:
+        return helper_pb2.TuningSet(id=request.id, direction=request.direction)
+    build = (
+        node_tuning.apply_commands
+        if request.direction == "apply"
+        else node_tuning.restore_commands
+    )
+    ran = skipped = 0
+    for command in build(tuning):
+        argv = shlex.split(command)
+        name = argv[-1]
+        if argv[0] == node_tuning.SYSTEMCTL:
+            verb = argv[1]
+            if verb == "set-default":
+                node.default_target = name
+            else:
+                unit = node.system_units.get(name)
+                if unit is None:
+                    skipped += 1
+                    continue
+                if verb == "disable":
+                    unit.enabled = False
+                    unit.active = False
+                elif verb == "enable":
+                    unit.enabled = True
+                    unit.active = True
+                elif verb == "stop":
+                    unit.active = False
+        elif argv[0] == node_tuning.SYSCTL:
+            knob = node.path("/proc/sys/vm/watermark_boost_factor", "root")
+            knob.parent.mkdir(parents=True, exist_ok=True)
+            knob.write_text(argv[-1].partition("=")[2] + "\n")
+        elif argv[0] == node_tuning.TEE:
+            target = node.path(argv[1], "root")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(node_tuning.WATERMARK_BOOST_CONF)
+        elif argv[0] == node_tuning.RM:
+            node.path(argv[-1], "root").unlink(missing_ok=True)
+        ran += 1
+    return helper_pb2.TuningSet(
+        id=request.id,
+        direction=request.direction,
+        steps_run=ran,
+        steps_skipped=skipped,
+    )
+
+
+@simulated_action("SetTuning")
+def _set_tuning(request: Any, node: Any) -> Any:
+    return _change_tuning(request, node, consequential=False)
+
+
+@simulated_action("SetConsequentialTuning")
+def _set_consequential_tuning(request: Any, node: Any) -> Any:
+    return _change_tuning(request, node, consequential=True)
+
+
+@simulated_action("SetTimeSync")
+def _set_time_sync(request: Any, node: Any) -> Any:
+    if node is not None:
+        node.time_sync = request.enabled
+    return helper_pb2.TimeSyncSet(enabled=request.enabled)
+
+
 @simulated_action("ConfigureFabricPort")
 def _configure_fabric_port(request: Any, node: Any) -> Any:
     """What the real helper does (#306): check every field against what it can

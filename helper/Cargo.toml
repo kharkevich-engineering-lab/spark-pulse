@@ -52,6 +52,8 @@ aya = "0.13"
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 prost-build = "0.14"
 prost-reflect = "0.16"
+# Reads `catalogue/tunings.json`, the node-tuning export, at build time (#308).
+serde_json = "1"
 
 [dev-dependencies]
 # The helper's own `dev-overrides` feature, on for its tests only: the

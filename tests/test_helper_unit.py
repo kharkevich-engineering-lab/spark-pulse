@@ -163,6 +163,11 @@ def test_read_write_paths_are_exactly_the_union_the_actions_declare():
         "/etc/.pwd.lock",
         # MoveAsideBuildkitDb (#307).
         "/var/lib/docker",
+        # SetTuning and SetConsequentialTuning (#308): unit symlinks and the
+        # default target, the sysctl drop-in, and the live knob.
+        "/etc/systemd/system",
+        "/etc/sysctl.d",
+        "/proc/sys/vm",
         # UpdateHelper (#302): the installed binaries, the version file and
         # the min_serial state.
         "/usr/local/lib/spark-pulse",
