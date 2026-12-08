@@ -314,10 +314,10 @@ async fn transfer(
     let (repo_path, snapshot_path) = match &plan.publish_to {
         Some(published) => {
             check_staged(&plan)?;
-            // A failed swap is reported as such, whatever io kind it was: the
-            // staging is then the only whole copy and must survive it.
-            publish(&plan.repo, published, &plan.revision)
-                .map_err(|e| OpError::new("SwapFailed", e.message))?;
+            // A rename that fails is `SwapFailed` (the staging then holds the
+            // new copy and is kept); any other failure keeps its own kind, so a
+            // full disk stays final.
+            publish(&plan.repo, published, &plan.revision)?;
             (
                 published.clone(),
                 published.join("snapshots").join(&plan.revision),
@@ -370,10 +370,10 @@ fn publish(staging: &Path, published: &Path, revision: &str) -> Result<(), OpErr
     let _ = std::fs::remove_dir_all(&aside);
     let had_previous = std::fs::symlink_metadata(&current).is_ok();
     if had_previous {
-        std::fs::rename(&current, &aside).map_err(|e| io_error(&current, published, &e))?;
+        std::fs::rename(&current, &aside).map_err(|e| swap_failed(&current, published, &e))?;
     }
     if let Err(error) = std::fs::rename(&fresh, &current) {
-        let mut failure = io_error(&current, published, &error);
+        let mut failure = swap_failed(&current, published, &error);
         if had_previous {
             if let Err(rollback) = std::fs::rename(&aside, &current) {
                 failure.message = format!(
@@ -393,6 +393,20 @@ fn publish(staging: &Path, published: &Path, revision: &str) -> Result<(), OpErr
     }
     let _ = std::fs::remove_dir_all(&aside);
 
+    // The swap is done: the staging no longer holds anything a retry needs, so
+    // whatever fails from here on removes it.
+    let finished = finish_publish(staging, published);
+    remove_staging(staging);
+    finished
+}
+
+/// The `SwapFailed` of a rename, with the io error's own words.
+fn swap_failed(path: &Path, published: &Path, error: &std::io::Error) -> OpError {
+    OpError::new("SwapFailed", io_error(path, published, error).message)
+}
+
+/// What follows the swap: the manifest, the refs and the marker.
+fn finish_publish(staging: &Path, published: &Path) -> Result<(), OpError> {
     move_tree(&staging.join("trees"), &published.join("trees"))?;
     move_tree(&staging.join("refs"), &published.join("refs"))?;
 
@@ -411,7 +425,6 @@ fn publish(staging: &Path, published: &Path, revision: &str) -> Result<(), OpErr
             Err(error) => return Err(io_error(&marker, published, &error)),
         }
     }
-    remove_staging(staging);
     Ok(())
 }
 
@@ -555,7 +568,15 @@ impl Plan {
             return Err(value_error("model_id is required and must be org/name"));
         }
         let revision = request.revision.trim().to_string();
-        if !safe_revision(&revision) {
+        // A pull's revision becomes a directory name in the staging tree, so
+        // it gets the strict charset; a Hub download writes in place and keeps
+        // the rule it always had (a revision with `+` or `@` still works).
+        let revision_ok = if request.peer.is_some() {
+            safe_revision(&revision)
+        } else {
+            safe_component(&revision)
+        };
+        if !revision_ok {
             return Err(value_error(
                 "revision must name a commit (letters, digits, '-', '_', '.')",
             ));
@@ -1963,5 +1984,72 @@ mod tests {
         assert!(!per_repo.join("blobs").exists());
         assert!(!per_repo.join("snapshots").exists());
         assert!(per_repo.join(REV).join("blobs").is_dir());
+    }
+
+    #[test]
+    fn a_publish_that_fails_for_want_of_a_writable_hub_keeps_its_own_kind() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = std::fs::create_dir(locked.join("probe")).is_ok();
+        let outcome = publish(&dir.path().join("stage"), &locked.join("repo"), REV);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if probe {
+            return; // running as a user the mode does not bind
+        }
+        let error = outcome.unwrap_err();
+        assert_eq!(error.kind, "PermissionError", "{}", error.message);
+        assert!(is_final(&error.kind));
+    }
+
+    #[test]
+    fn a_full_disk_during_publish_is_final_and_a_rename_failure_is_not() {
+        let repo = Path::new("/hub/models--o--n");
+        let full = io_error(repo, repo, &std::io::Error::from_raw_os_error(28));
+        assert_eq!(full.kind, "DiskFull");
+        assert!(is_final(&full.kind));
+        let swap = swap_failed(repo, repo, &std::io::Error::from_raw_os_error(28));
+        assert_eq!(swap.kind, "SwapFailed");
+        assert!(!is_final(&swap.kind));
+    }
+
+    #[test]
+    fn a_failure_after_the_swap_removes_the_staging() {
+        let dir = tempfile::tempdir().unwrap();
+        let (staging, published) = (dir.path().join("stage/rev"), dir.path().join("repo"));
+        std::fs::create_dir_all(staging.join("snapshots").join(REV)).unwrap();
+        // A file where the marker's directory must go: the marker step fails.
+        std::fs::create_dir_all(staging.join(".spark-pulse")).unwrap();
+        std::fs::write(staging.join(".spark-pulse/replica.json"), b"{}").unwrap();
+        std::fs::create_dir_all(&published).unwrap();
+        std::fs::write(published.join(".spark-pulse"), b"in the way").unwrap();
+        let error = publish(&staging, &published, REV).unwrap_err();
+        assert_ne!(error.kind, "SwapFailed");
+        assert!(!staging.exists());
+    }
+
+    #[test]
+    fn a_hub_download_keeps_the_looser_revision_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut request = DownloadSnapshot {
+            repo_path: dir.path().join("hub/models--o--n").to_string_lossy().into(),
+            model_id: "o/n".into(),
+            revision: "refs+pr@7".into(),
+            files: vec![SnapshotEntry {
+                path: "a.json".into(),
+                size_bytes: 3,
+                git_sha1: git_hex(b"abc"),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(Plan::from_request(&request).is_ok());
+        request.peer = Some(Default::default());
+        assert_eq!(
+            Plan::from_request(&request).err().unwrap().kind,
+            "ValueError"
+        );
     }
 }
