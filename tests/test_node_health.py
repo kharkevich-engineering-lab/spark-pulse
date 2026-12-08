@@ -85,7 +85,7 @@ def fleet(tmp_path, monkeypatch):
     monkeypatch.setattr(tools.node_stats, "_node_for", lambda rec: rec)
     monkeypatch.setattr(tools.node_facts, "facts_for", lambda node_id: None)
     monkeypatch.setattr(doctor, "fabric_record_for", lambda *a, **k: None)
-    monkeypatch.setattr(node_health, "_starting_keys", lambda: set())
+    monkeypatch.setattr(node_health, "_starting_keys", lambda *a: set())
     monkeypatch.setattr(node_health, "_publish", lambda *a, **k: None)
 
     def resolve(rec):
@@ -286,7 +286,7 @@ def test_judge_light_hands_each_check_its_own_previous():
 
 
 def test_a_node_a_run_is_starting_on_is_not_asked(fleet, monkeypatch):
-    monkeypatch.setattr(node_health, "_starting_keys", lambda: {"10.0.0.1"})
+    monkeypatch.setattr(node_health, "_starting_keys", lambda *a: {"10.0.0.1"})
     monkeypatch.setattr(node_health, "_node_key_of", lambda rec: rec.address)
     out = sweep(fleet)
     assert out == {"a": "skipped:starting", "b": "ok"}
@@ -519,3 +519,179 @@ def test_the_loop_is_registered_for_the_leader(client):
     from spark_pulse.tools import leadership
 
     assert "node-health" in leadership.registered_loop_names()
+
+
+# -- the review's round (frames, scope, baselines, the mock) ---------------------
+
+
+def test_recovering_from_stale_publishes_one_frame_even_with_the_same_findings(
+    fleet, monkeypatch
+):
+    sweep(fleet)
+    sweep(fleet)  # a baseline, so the findings stop changing
+    frames: list[tuple] = []
+    monkeypatch.setattr(
+        node_health,
+        "_publish",
+        lambda node_id, rows, stale: frames.append((node_id, stale)),
+    )
+    fleet.services["a"].fail = "gone"
+    sweep(fleet)
+    assert frames == [("a", True)]
+    frames.clear()
+    fleet.services["a"].fail = ""
+    sweep(fleet)
+    assert frames == [("a", False)]
+    frames.clear()
+    sweep(fleet)
+    assert frames == []
+
+
+def test_a_node_marked_dead_publishes_when_the_stale_flag_changes_only(
+    fleet, monkeypatch
+):
+    sweep(fleet)
+    sweep(fleet)
+    frames: list[tuple] = []
+    monkeypatch.setattr(
+        node_health,
+        "_publish",
+        lambda node_id, rows, stale: frames.append((node_id, stale)),
+    )
+    fleet.records[0].state = "dead"
+    sweep(fleet)
+    sweep(fleet)
+    assert frames == [("a", True)]
+
+
+def test_only_a_node_the_ledger_accepted_is_swept(fleet, monkeypatch):
+    from spark_pulse.agent import runtime as agent_runtime
+
+    states = {"a": "accepted", "b": "denied"}
+    ledger = SimpleNamespace(get=lambda node_id: SimpleNamespace(state=states[node_id]))
+    monkeypatch.setattr(
+        agent_runtime,
+        "current",
+        lambda: SimpleNamespace(
+            server=SimpleNamespace(ledger=ledger), control_node_id=""
+        ),
+    )
+    assert sweep(fleet) == {"a": "ok"}
+    assert node_health.health_of("b")["swept"] is False
+    # A node awaiting approval in the registry is left out too.
+    fleet.records[0].state = "awaiting_approval"
+    assert sweep(fleet) == {}
+    assert node_health.health_of("a")["swept"] is False
+
+
+def test_a_baseline_older_than_three_intervals_is_not_handed_to_a_check(fleet):
+    node = fleet.nodes["a"]
+    node.with_swap(8 * 1024 * 1024, 300_000).with_swap_activity(1000, 2000)
+    sweep(fleet, clock=lambda: 1000.0, interval=600)
+    node.with_swap_activity(900_000, 900_000)
+    # Inside three intervals the jump is swapping; beyond them it has no baseline.
+    sweep(fleet, clock=lambda: 1000.0 + 3 * 600, interval=600)
+    found = {f["check"]: f for f in node_health.health_of("a")["findings"]}
+    assert found["swap"]["status"] == "warn"
+    node.with_swap_activity(1_800_000, 1_800_000)
+    sweep(fleet, clock=lambda: 1000.0 + 6 * 600 + 1, interval=600)
+    found = {f["check"]: f for f in node_health.health_of("a")["findings"]}
+    assert found["swap"]["status"] == "ok"
+    assert "no earlier reading" in found["swap"]["detail"]
+
+
+def test_a_run_stuck_queued_or_pulling_for_hours_does_not_hold_a_node_back(
+    monkeypatch,
+):
+    import time
+    from datetime import datetime, timezone
+
+    from spark_pulse.tools import placement
+
+    def at(seconds_ago):
+        return datetime.fromtimestamp(
+            time.time() - seconds_ago, timezone.utc
+        ).isoformat()
+
+    records = [
+        {"id": "r1", "status": "queued", "nodes": ["10.0.0.1"], "created_at": at(5)},
+        {
+            "id": "r2",
+            "status": "pulling",
+            "nodes": ["10.0.0.2"],
+            "started_at": at(7200),
+        },
+        {
+            "id": "r3",
+            "status": "pulling",
+            "nodes": ["10.0.0.3"],
+            "started_at": at(60),
+        },
+        {"id": "r4", "status": "starting", "nodes": ["10.0.0.4"]},
+    ]
+    monkeypatch.setattr(placement, "_load_records", lambda: records)
+    assert node_health._starting_keys() == {"10.0.0.3", "10.0.0.4"}
+
+
+def test_unknown_is_neither_warn_nor_ok(fleet):
+    node_health._write(
+        "a",
+        findings=[{"check": "x", "status": "unknown", "detail": "?"}],
+        readings={},
+        checked_at=1.0,
+        stale=False,
+        reason="",
+        now=1.0,
+    )
+    assert node_health.worst_status("a") == "unknown"
+
+
+def test_a_shorter_interval_applies_at_the_next_tick():
+    sweeper, clock, box, ran = make_sweeper(interval=86_400)
+    sweeper.tick()
+    clock.now += 8
+    assert sweeper.tick() is True  # the jittered first sweep; due is now a day out
+    box["every"] = 60
+    clock.now += 61
+    assert sweeper.tick() is True and len(ran) == 2
+
+
+def test_the_listing_reads_health_once_and_survives_a_failed_read(client, monkeypatch):
+    calls = []
+    real = node_health.all_health
+
+    def counted():
+        calls.append(1)
+        return real()
+
+    monkeypatch.setattr(node_health, "all_health", counted)
+    nodes = client.get("/api/nodes").json()
+    assert len(calls) == 1 and all("health" in n for n in nodes)
+
+    def boom():
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(node_health, "all_health", boom)
+    response = client.get("/api/nodes")
+    assert response.status_code == 200
+    assert all("health" not in n for n in response.json())
+
+
+def test_a_simulated_node_answers_the_light_read_from_its_profile(monkeypatch):
+    from spark_pulse.mock.docker import MockDockerService
+
+    service = MockDockerService()
+    service.address = "10.9.9.9"
+    monkeypatch.setattr(
+        tools.node_stats, "_registry_nodes", lambda: [record("sim", address="10.9.9.9")]
+    )
+    monkeypatch.setattr(tools.node_stats, "_node_for", lambda rec: rec)
+    monkeypatch.setattr(tools.node_facts, "facts_for", lambda node_id: None)
+    monkeypatch.setattr(doctor, "fabric_record_for", lambda *a, **k: None)
+    monkeypatch.setattr(node_health, "_starting_keys", lambda *a: set())
+    monkeypatch.setattr(node_health, "_publish", lambda *a, **k: None)
+    out = node_health.sweep_once(lambda rec: service, interval=600)
+    assert out == {"sim": "ok"}
+    assert service.diagnoses
+    health = node_health.health_of("sim")
+    assert not health["stale"] and health["findings"]

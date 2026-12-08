@@ -91,6 +91,9 @@ class NodeHealthRow(Base):
     readings: Mapped[dict] = mapped_column(JSON, default=dict)
     #: When the node last answered; ``None`` for a node that never has.
     checked_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    #: When ``readings`` were taken: a baseline older than a few intervals is
+    #: not handed to a check, because a delta over a long gap says nothing.
+    readings_at: Mapped[float | None] = mapped_column(Float, nullable=True)
     stale: Mapped[bool] = mapped_column(Boolean, default=False)
     stale_reason: Mapped[str] = mapped_column(Text, default="")
     updated_at: Mapped[float] = mapped_column(Float, default=0.0)
@@ -141,8 +144,9 @@ def all_health() -> dict[str, dict[str, Any]]:
 
 
 def worst_status(node_id: str, rows: dict[str, dict[str, Any]] | None = None) -> str:
-    """``broken``, ``warn`` or ``ok`` for the Nodes list's dot; ``""`` when the
-    node has never been swept. A ``broken`` light finding is a ``warn`` for the
+    """``broken``, ``warn``, ``unknown`` or ``ok`` for the Nodes list; ``""`` when
+    the node has never been swept. The list draws a dot for ``warn`` and
+    ``broken`` only. A ``broken`` light finding is a ``warn`` for the
     node, never offline, so the list asks this and maps it."""
     row = (rows if rows is not None else all_health()).get(node_id)
     if row is None:
@@ -152,6 +156,10 @@ def worst_status(node_id: str, rows: dict[str, dict[str, Any]] | None = None) ->
         return "broken"
     if "warn" in statuses or row["stale"]:
         return "warn"
+    # Unknown is neither a warning nor a pass: a node whose reads all came back
+    # unknown has not been shown to be fine.
+    if statuses and statuses <= {"unknown"}:
+        return "unknown"
     return "ok"
 
 
@@ -177,13 +185,40 @@ def _signature(findings: list[dict[str, Any]], stale: bool) -> tuple:
     )
 
 
-def _starting_keys() -> set[str]:
-    """The nodes (by :func:`placement._node_key`) a run is starting on."""
+#: A run counts as starting only while it has moved this recently: one stuck
+#: ``pulling`` for hours must not switch a node's health off for good.
+STARTING_FRESH_SECONDS = 1800.0
+
+
+def _recent(record: dict[str, Any], now: float) -> bool:
+    """Whether a starting run has a start or creation time inside the window;
+    one with no readable time is taken as recent (the cautious answer)."""
+    from datetime import datetime
+
+    for key in ("started_at", "created_at"):
+        text = str(record.get(key) or "")
+        if not text:
+            continue
+        try:
+            moment = datetime.fromisoformat(text).timestamp()
+        except ValueError:
+            continue
+        return now - moment <= STARTING_FRESH_SECONDS
+    return True
+
+
+def _starting_keys(now: float | None = None) -> set[str]:
+    """The nodes (by :func:`placement._node_key`) a run is starting on: status
+    ``starting`` or ``pulling`` and started recently. A run queued or pending
+    for hours does not hold a node back."""
     from spark_pulse.tools import placement
 
+    now = time.time() if now is None else now
     held: set[str] = set()
     for record in placement._load_records():
-        if record.get("status") not in ("starting", "pulling", "pending", "queued"):
+        if record.get("status") not in ("starting", "pulling"):
+            continue
+        if not _recent(record, now):
             continue
         held |= placement._occupied_nodes(record) or set()
     return held
@@ -197,12 +232,36 @@ def _node_key_of(record: Any) -> str:
     return placement._node_key(getattr(record, "address", ""))
 
 
-def _stored(node_id: str) -> tuple[list[dict[str, Any]], dict[str, Any], bool]:
+class _Before:
+    """What the table held for a node before this sweep wrote to it."""
+
+    def __init__(
+        self,
+        findings: list[dict[str, Any]],
+        readings: dict[str, Any],
+        readings_at: float | None,
+        stale: bool,
+        existed: bool,
+    ) -> None:
+        self.findings, self.readings, self.readings_at = findings, readings, readings_at
+        self.stale, self.existed = stale, existed
+
+    def signature(self) -> tuple | None:
+        return _signature(self.findings, self.stale) if self.existed else None
+
+
+def _stored(node_id: str) -> _Before:
     with session_scope() as db:
         row = db.get(NodeHealthRow, node_id)
         if row is None:
-            return [], {}, False
-        return list(row.findings or []), dict(row.readings or {}), True
+            return _Before([], {}, None, False, False)
+        return _Before(
+            list(row.findings or []),
+            dict(row.readings or {}),
+            row.readings_at,
+            bool(row.stale),
+            True,
+        )
 
 
 def _write(
@@ -214,6 +273,7 @@ def _write(
     stale: bool,
     reason: str,
     now: float,
+    readings_at: float | None = None,
 ) -> None:
     """Store one node's result. ``findings=None`` keeps what was there: the
     node could not be asked, and its last answer stands, marked stale."""
@@ -226,6 +286,7 @@ def _write(
                     findings=findings or [],
                     readings=readings or {},
                     checked_at=checked_at,
+                    readings_at=readings_at,
                     stale=stale,
                     stale_reason=reason,
                     updated_at=now,
@@ -236,6 +297,7 @@ def _write(
             row.findings = findings
             row.readings = readings or {}
             row.checked_at = checked_at
+            row.readings_at = readings_at
         row.stale = stale
         row.stale_reason = reason
         row.updated_at = now
@@ -308,6 +370,7 @@ def sweep_once(
     deadline: float = NODE_DEADLINE_SECONDS,
     inflight: set[str] | None = None,
     pool: ThreadPoolExecutor | None = None,
+    interval: int | None = None,
 ) -> dict[str, str]:
     """Ask every node once and keep the answers; return ``{node id: outcome}``.
 
@@ -319,15 +382,12 @@ def sweep_once(
     from spark_pulse.agent import doctor
     from spark_pulse.agent.doctor_checks import FLEET_CHECKS, evaluate_fleet
 
+    every = interval if interval is not None else _interval()
     resolve = tools.node_stats._services(services)
     inflight = inflight if inflight is not None else set()
     outcomes: dict[str, str] = {}
     now = clock()
-    records = [
-        r
-        for r in tools.node_stats._registry_nodes()
-        if not tools.node_registry.is_inert_control(r)
-    ]
+    records = [r for r in tools.node_stats._registry_nodes() if _sweepable(r)]
     known = {r.id for r in records}
     try:
         with session_scope() as db:
@@ -337,20 +397,13 @@ def sweep_once(
     except Exception:  # noqa: BLE001 — pruning is housekeeping
         logger.debug("could not prune node health", exc_info=True)
 
-    starting = _starting_keys()
+    starting = _starting_keys(now)
     asked: list[Any] = []
     for record in records:
         if getattr(record, "state", "") == "dead":
-            _write(
-                record.id,
-                findings=None,
-                readings=None,
-                checked_at=None,
-                stale=True,
-                reason="the node is marked dead",
-                now=now,
+            _mark_stale(
+                record.id, "the node is marked dead", now, outcomes, "skipped:dead"
             )
-            outcomes[record.id] = "skipped:dead"
         elif _node_key_of(record) in starting:
             outcomes[record.id] = "skipped:starting"
         elif record.id in inflight:
@@ -397,7 +450,14 @@ def sweep_once(
         {node: parts[3] for node, parts in answered.items()}, FLEET_CHECKS
     )
     for node_id, (checks, request, base, reads) in answered.items():
-        old_findings, old_readings, existed = _stored(node_id)
+        before = _stored(node_id)
+        # A baseline from long ago is no baseline: three intervals at most.
+        fresh = (
+            before.readings_at is not None
+            and every > 0
+            and now - before.readings_at <= 3 * every
+        )
+        old_readings = before.readings if fresh else {}
         found = doctor.judge_light(checks, reads, base, request, previous=old_readings)
         for item in fleet:
             if node_id in item.node_ids:
@@ -418,21 +478,23 @@ def sweep_once(
             stale=False,
             reason="",
             now=now,
+            readings_at=now,
         )
         outcomes[node_id] = "ok"
-        was = _signature(old_findings, False) if existed else None
-        if was != _signature(rows, False):
+        if before.signature() != _signature(rows, False):
             _publish(node_id, rows, stale=False)
     return outcomes
 
 
 def _mark_stale(
-    node_id: str, reason: str, now: float, outcomes: dict[str, str]
+    node_id: str,
+    reason: str,
+    now: float,
+    outcomes: dict[str, str],
+    outcome: str = "stale",
 ) -> None:
-    old_findings, _, existed = _stored(node_id)
-    row_was_stale = False
-    if existed:
-        row_was_stale = bool(health_of(node_id)["stale"])
+    """Keep the last result, mark it stale, and say so if that is news."""
+    before = _stored(node_id)
     _write(
         node_id,
         findings=None,
@@ -442,9 +504,35 @@ def _mark_stale(
         reason=reason,
         now=now,
     )
-    outcomes[node_id] = "stale"
-    if not row_was_stale:
-        _publish(node_id, old_findings, stale=True)
+    outcomes[node_id] = outcome
+    if not (before.existed and before.stale):
+        _publish(node_id, before.findings, stale=True)
+
+
+def _sweepable(record: Any) -> bool:
+    """A node that is admitted, real and not waiting at the door.
+
+    One awaiting approval, pending or denied has nothing to ask and gets no
+    health at all, rather than a stale row that reads as a fault. A registered
+    node the ledger has no entry for is still asked: it may simply have no
+    agent yet, which is stale with its reason.
+    """
+    from spark_pulse.agent import runtime as agent_runtime
+
+    if tools.node_registry.is_inert_control(record):
+        return False
+    if getattr(record, "state", "") == "awaiting_approval":
+        return False
+    current = agent_runtime.current()
+    if current is None:
+        return True
+    agent_id = (
+        current.control_node_id
+        if getattr(record, "is_control_plane", False)
+        else record.id
+    )
+    entry = current.server.ledger.get(agent_id) if agent_id else None
+    return entry is None or getattr(entry, "state", "") == "accepted"
 
 
 def _publish(node_id: str, findings: list[dict[str, Any]], *, stale: bool) -> None:
@@ -515,6 +603,8 @@ class HealthSweeper:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._due: float | None = None
+        #: When the last sweep began, so a shorter interval counts from it.
+        self._last: float | None = None
         self.sweeps = 0
 
     def _default_sweep(self) -> Any:
@@ -551,9 +641,13 @@ class HealthSweeper:
         if self._due is None:
             self._due = now + self._jitter()
             return False
+        # A shorter interval applies from the next tick, not after the old wait.
+        if self._last is not None:
+            self._due = min(self._due, self._last + every)
         if now < self._due:
             return False
         self._due = now + every
+        self._last = now
         try:
             self._sweep()
         except Exception:  # noqa: BLE001 — one bad sweep is not the last

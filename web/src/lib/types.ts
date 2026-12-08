@@ -1645,7 +1645,7 @@ export interface NodeHealth {
 }
 
 /** The sweep's one word for a node: empty before the first sweep. */
-export type NodeHealthStatus = "" | "ok" | "warn" | "broken";
+export type NodeHealthStatus = "" | "ok" | "warn" | "broken" | "unknown";
 
 /** One diagnostic: what was seen, and what to do about it — never an error. */
 export interface NodeFinding {

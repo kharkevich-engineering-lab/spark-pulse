@@ -339,6 +339,13 @@ describe("NodeRegistry", () => {
     expect(within(screen.getByRole("row", { name: /spark-02/ })).getByTestId("node-state-ok")).toBeInTheDocument();
   });
 
+  it("leaves the dot alone for a node whose checks were all unknown", async () => {
+    mockApi({ nodes: [CONTROL, { ...PEER, state: "healthy", health: "unknown" }] });
+    render(<NodeRegistry />);
+    await screen.findByRole("row", { name: /spark-02/ });
+    expect(screen.queryByTestId("node-health-dot-peer")).toBeNull();
+  });
+
   it("puts a finding about one machine on that machine's row", async () => {
     mockApi({
       findings: [

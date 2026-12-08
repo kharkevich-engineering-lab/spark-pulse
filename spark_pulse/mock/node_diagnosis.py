@@ -66,6 +66,60 @@ def answer(request: pb.Diagnose, node: "SimulatedNode", user: str) -> pb.Diagnos
     return pb.Diagnosis(findings=[f.to_pb() for f in findings])
 
 
+_SIMULATED: dict[str, "SimulatedNode"] = {}
+_SIMULATED_USER = "spark"
+
+
+def simulated_node(address: str) -> "SimulatedNode":
+    """The machine a simulated node's agent answers from: a healthy node built
+    from the address's hardware profile, kept for the process so what a test or
+    a dev server changes on it (``signals``) is what the next read says.
+
+    The root directory is temporary and removed at exit; nothing here touches
+    the real filesystem outside it.
+    """
+    import atexit
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    from spark_pulse.agent.doctor_checks.node import UNIT
+    from spark_pulse.mock import profiles
+    from spark_pulse.mock.bootstrap_node import (
+        SimulatedNode,
+        SimulatedUser,
+        SudoPolicy,
+        UnitState,
+    )
+
+    node = _SIMULATED.get(address)
+    if node is None:
+        root = Path(tempfile.mkdtemp(prefix="spark-sim-node-"))
+        atexit.register(shutil.rmtree, root, True)
+        node = SimulatedNode(
+            address or "localhost",
+            root,
+            users={
+                _SIMULATED_USER: SimulatedUser(
+                    _SIMULATED_USER,
+                    groups=("adm", "sudo", "docker"),
+                    sudo=SudoPolicy(mode="password", password=None),
+                )
+            },
+            docker_socket_users={_SIMULATED_USER},
+            linger={_SIMULATED_USER: True},
+            profile=profiles.profile_for(address),
+        )
+        node.units[UNIT] = UnitState(UNIT, enabled=True, active=True)
+        _SIMULATED[address] = node
+    return node
+
+
+def answer_for_address(request: pb.Diagnose, address: str) -> pb.Diagnosis:
+    """What the simulated agent at ``address`` answers to ``request``."""
+    return answer(request, simulated_node(address), _SIMULATED_USER)
+
+
 class _Reads:
     def __init__(self, node: "SimulatedNode", user: str, request: DiagnoseRequest):
         self.node = node

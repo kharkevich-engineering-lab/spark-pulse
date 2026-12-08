@@ -176,6 +176,22 @@ describe("NodeDetailPage", () => {
     await waitFor(() => expect(fetchNodeDoctor).toHaveBeenCalledWith("peer"));
   });
 
+  it("lists what a check could not say, without counting it as a problem", async () => {
+    vi.mocked(fetchNodeHealth).mockResolvedValue({
+      node_id: "peer", checked_at: 1_700_000_000, stale: false, reason: "", swept: true,
+      findings: [
+        { check: "nvme-health", status: "unknown", detail: "the drive's state could not be read", channel: "agent", verdict: "nothing-to-do", remedy: "" },
+      ],
+    });
+    renderAt("/cluster/peer");
+    const sweep = await screen.findByTestId("node-sweep-peer");
+    expect(sweep).toHaveTextContent("the drive's state could not be read");
+    expect(screen.queryByText("No findings.")).toBeNull();
+    // Not a problem: the section carries no count.
+    const section = sweep.closest("section") ?? sweep.parentElement!;
+    expect(within(section as HTMLElement).queryByText("1")).toBeNull();
+  });
+
   it("says a node the sweep could not ask is stale, with the reason, never fine", async () => {
     vi.mocked(fetchNodeHealth).mockResolvedValue({
       node_id: "peer", checked_at: 1_700_000_000, stale: true, reason: "no answer within 20s", swept: true,
