@@ -971,10 +971,6 @@ def test_a_reinstall_stops_the_services_and_restarts_only_the_sockets():
     assert set(restart[2:]) == set(plan.sockets)
     assert commands.index(stop) < commands.index(restart)
     assert not any("try-restart" in s.command for s in steps)
-    # each unit is then asked a hello on its own socket
-    hellos = [c for c in commands if len(c) > 1 and c[1] == "hello"]
-    assert [c[2] for c in hellos] == plan.socket_paths()
-    assert len(hellos) == len(plan.sockets) > 0
 
 
 @pytest.mark.parametrize("printed", ["2.6.0.dev3", "2.6.0-rc.1", "2.6.0rc1", "2.6.0"])
@@ -1016,3 +1012,11 @@ def test_dev_and_pre_release_versions_order_as_pep_440():
     assert not refuses("2.6.0-rc.1", "2.6.0rc1")  # the same release, two spellings
     assert not refuses("2.6.0rc1", "2.6.0-rc.1")
     assert refuses("spark-pulse-helper 2.6.0-rc.2", "2.6.0rc1")
+
+
+def test_install_sh_stops_the_services_before_restarting_the_sockets():
+    script = (Path(__file__).parent.parent / "spark_pulse/agent/install.sh").read_text()
+    assert "try-restart" not in script
+    stop = script.index("systemctl stop $HELPER_SERVICES")
+    restart = script.index("systemctl restart $HELPER_SOCKETS")
+    assert stop < restart

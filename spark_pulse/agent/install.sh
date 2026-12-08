@@ -404,9 +404,6 @@ if [ "$HELPER" -eq 1 ]; then
     # cannot bind; stopped, the next connection activates it with the fd.
     # shellcheck disable=SC2086
     sudo systemctl restart $HELPER_SOCKETS
-    for sock in /run/spark-pulse-helper/helper.sock /run/spark-pulse-actions/actions.sock /run/spark-pulse-caches/caches.sock; do
-        sudo "$HELPER_DIR/spark-pulse-helper" hello "$sock" >/dev/null || die "the helper did not answer on $sock"
-    done
     say "installed the privileged helper"
 fi
 

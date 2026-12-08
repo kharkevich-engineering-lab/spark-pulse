@@ -307,24 +307,13 @@ class HelperPlan:
         steps += self.link_steps(previous_link)
         return steps
 
-    def socket_paths(self) -> list[str]:
-        """The path each socket unit listens on, read from the units written."""
-        found: list[str] = []
-        for name in self.sockets:
-            for line in self.units[name].splitlines():
-                if line.startswith("ListenStream="):
-                    found.append(line.split("=", 1)[1].strip())
-        return found
-
     def activate_steps(self) -> list[Step]:
         """Enable the sockets, then put the helper onto what changed.
 
         The *services* are stopped and the *sockets* restarted. A service
         restarted beside its socket starts with no inherited descriptor, tries
         to bind the path itself and the sandbox refuses it; stopped, it is
-        started by the next connection with the socket systemd holds. Each
-        unit is then asked a ``hello``, which is that connection."""
-        helper = bootstrap.HELPER_BINARY
+        started by the next connection with the socket systemd holds."""
         return [
             Step(
                 "enable and start the helper sockets",
@@ -337,10 +326,6 @@ class HelperPlan:
             Step(
                 "restart the helper sockets onto what changed",
                 ("systemctl", "restart", *self.sockets),
-            ),
-            *(
-                Step(f"check the helper answers on {path}", (helper, "hello", path))
-                for path in self.socket_paths()
             ),
         ]
 

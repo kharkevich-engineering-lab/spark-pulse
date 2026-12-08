@@ -840,10 +840,7 @@ class SimulatedSession:
         return RunResult(0, os.readlink(path) + "\n", "")
 
     async def _cmd_spark_pulse_helper(self, parts, stdin, as_root) -> RunResult:
-        """Running the helper to learn its version is what the install must
-        never do; only the ``hello`` that checks a restarted unit answers."""
-        if len(parts) == 3 and parts[1] == "hello":
-            return RunResult(0, "unit=SERVE version=0 protocol=1\n", "")
+        """Running the helper at all is what the install must never do."""
         self.node.helper_executions += 1
         return RunResult(2, "", "spark-pulse-helper: not runnable here")
 
