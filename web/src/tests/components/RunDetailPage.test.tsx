@@ -533,6 +533,30 @@ describe("RunDetailPage events", () => {
     expect(within(hosts).getByText(/RDMA memory registration failed/)).toHaveClass("text-warn");
   });
 
+  it("names a host event from the type alone when a stored row carries no kind", async () => {
+    vi.mocked(fetchDeploymentEvents).mockResolvedValue({
+      resource: "d1",
+      events: [
+        {
+          event_id: "s1",
+          timestamp: "2026-01-01T00:30:00Z",
+          type: "host_stall",
+          message: "python3 stalled in direct reclaim 3 times (longest 900 ms)",
+          resource: "d1",
+          resource_type: "deployment",
+          node: "spark-a",
+          severity: "warning",
+        },
+      ],
+      total: 1,
+      limit: 200,
+    });
+    show();
+    await expand("first job");
+    const hosts = await screen.findByTestId("run-host-events");
+    expect(await within(hosts).findByText("Reclaim stall")).toBeInTheDocument();
+  });
+
   it("says the kernel did nothing when a run has no host events", async () => {
     vi.mocked(fetchDeploymentEvents).mockResolvedValue({ resource: "d1", events: [], total: 0, limit: 200 });
     show();

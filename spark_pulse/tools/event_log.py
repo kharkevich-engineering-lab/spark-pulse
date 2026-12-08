@@ -49,7 +49,7 @@ from sqlalchemy import Float, Index, Integer, String, Text, delete, func, select
 from sqlalchemy.orm import Mapped, mapped_column
 
 from spark_pulse.db import Base, session_scope
-from spark_pulse.tools.events import DeploymentEvent
+from spark_pulse.tools.events import HOST_KIND_OF_TYPE, DeploymentEvent
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +145,13 @@ def frame_of(row: DeploymentEventRow) -> dict[str, Any]:
         "resource_type": row.resource_type,
         "node": row.node,
         "severity": row.severity,
+        # What the live frame carries for a host event, from the type the row
+        # stores (each kind has its own), so a reload names it as the stream did.
+        **(
+            {"metadata": {"kind": HOST_KIND_OF_TYPE[row.event_type]}}
+            if row.event_type in HOST_KIND_OF_TYPE
+            else {}
+        ),
     }
 
 

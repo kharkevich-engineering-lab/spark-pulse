@@ -240,9 +240,9 @@ function EnvBadge() {
   );
 }
 
-/** A single stall long enough to be recorded: 10 ms to a minute. */
+/** A single stall long enough to be recorded: 100 ms to a minute. */
 function clampStallMs(n: number): number {
-  return Math.min(60000, Math.max(10, n));
+  return Math.min(60000, Math.max(100, n));
 }
 
 export default function SettingsPage() {
@@ -789,14 +789,16 @@ export default function SettingsPage() {
                       {...control}
                       mono
                       type="number"
-                      min="10"
+                      min="100"
                       max="60000"
                       value={stallText ?? String(memoryCfg.stall_event_ms ?? 500)}
                       onChange={(e) => {
                         setStallText(e.target.value);
-                        const n = parseInt(e.target.value, 10);
-                        // Empty or not a number yet: keep the last good value in the form.
-                        if (!Number.isNaN(n)) setMemory({ stall_event_ms: clampStallMs(n) });
+                        // The form takes only a complete, in-range value; anything else
+                        // (empty, "5" on the way to "500") waits for the field to be left.
+                        const text = e.target.value.trim();
+                        const n = parseInt(text, 10);
+                        if (String(n) === text && n >= 100 && n <= 60000) setMemory({ stall_event_ms: n });
                       }}
                       onBlur={() => {
                         const n = parseInt(stallText ?? "", 10);

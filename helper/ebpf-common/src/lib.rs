@@ -155,6 +155,21 @@ pub const fn compaction_counts(direct_entry: bool, flags: u32) -> bool {
     direct_entry && !is_kernel_thread(flags)
 }
 
+/// How long a direct-compaction entry stays valid after it was made or after
+/// the last zone's end refreshed it. One direct compaction is a run of per-zone
+/// begin/end pairs with no gap to speak of; a second of silence means that
+/// compaction is over (there is no exit probe on `try_to_compact_pages` to say
+/// so), and a later compaction on the thread that did not come in directly must
+/// not count.
+pub const DIRECT_ENTRY_FRESH_NS: u64 = 1_000_000_000;
+
+/// Is a direct entry last touched at `touched_ns` still this compaction's, at
+/// `now_ns`? A clock step back is not fresh.
+#[inline(always)]
+pub const fn direct_entry_fresh(touched_ns: u64, now_ns: u64) -> bool {
+    now_ns >= touched_ns && now_ns - touched_ns <= DIRECT_ENTRY_FRESH_NS
+}
+
 /// A single stall above the threshold: the only per-event record. Little-endian,
 /// no padding.
 #[repr(C)]

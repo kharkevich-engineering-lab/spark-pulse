@@ -429,6 +429,7 @@ impl Probe for ReclaimProbe {
             last_read: None,
             failures: 0,
             last_logged: None,
+            muted_until: None,
         }))
     }
 }
@@ -441,6 +442,9 @@ struct ReclaimHandle {
     /// Threshold writes that failed in a row.
     failures: u32,
     last_logged: Option<Instant>,
+    /// While set and in the future, ring records are read and dropped: the
+    /// flood guard shed the event path, the histogram carries on.
+    muted_until: Option<Instant>,
 }
 
 /// Failed threshold writes in a row after which the probe is reported degraded.
@@ -451,6 +455,14 @@ pub const LOG_EVERY: Duration = Duration::from_secs(60);
 impl Handle for ReclaimHandle {
     fn raw_fd(&self) -> Option<RawFd> {
         self.source.raw_fd()
+    }
+
+    fn guards_events_only(&self) -> bool {
+        true
+    }
+
+    fn mute_events(&mut self, until: Instant) {
+        self.muted_until = Some(until);
     }
 
     fn drain(&mut self, ctx: &mut DrainCtx) -> Vec<HostEvent> {
@@ -494,11 +506,18 @@ impl Handle for ReclaimHandle {
             let summaries = fold_cells(&cells, &mut |id| resolver.of_cgroup_id(id, now));
             self.shared.push(now, summaries);
         }
+        let muted = self.muted_until.is_some_and(|until| now < until);
+        if !muted {
+            self.muted_until = None;
+        }
         let mut events = Vec::new();
         for _ in 0..MAX_PER_PASS {
             let Some(bytes) = self.source.next_record() else {
                 break;
             };
+            if muted {
+                continue; // read and dropped: the ring must not back up
+            }
             match parse_record(&bytes) {
                 Ok(stall) => events.push(to_event(&stall, ctx.resolver, ctx.clock)),
                 Err(e) => eprintln!("spark-pulse-helper: {NAME}: {e}"),
@@ -569,6 +588,60 @@ format:
     }
 
     #[test]
+    fn a_direct_entry_goes_stale_once_the_compaction_has_been_quiet() {
+        use common::{direct_entry_fresh, DIRECT_ENTRY_FRESH_NS};
+        let made = 5_000_000_000u64;
+        // Zones follow each other: each end refreshes the entry.
+        assert!(direct_entry_fresh(made, made + 10_000_000));
+        let refreshed = made + 400_000_000;
+        assert!(direct_entry_fresh(refreshed, refreshed + 900_000_000));
+        // A compaction a second later, by another path, is not that one.
+        assert!(!direct_entry_fresh(
+            refreshed,
+            refreshed + DIRECT_ENTRY_FRESH_NS + 1
+        ));
+        // A clock step back is never fresh.
+        assert!(!direct_entry_fresh(made, made - 1));
+    }
+
+    #[test]
+    fn a_muted_event_path_drops_the_ring_and_keeps_the_histogram() {
+        let shared = StallShared::new();
+        let cells = vec![cell(1, common::STALL_RECLAIM, 3, 2)];
+        let source = Flood {
+            cells,
+            records: (0..10)
+                .map(|_| record(common::STALL_RECLAIM, 0, 900_000_000))
+                .collect(),
+        };
+        let mut handle = ReclaimHandle {
+            source: Box::new(source),
+            shared: shared.clone(),
+            applied_ms: DEFAULT_THRESHOLD_MS,
+            last_read: None,
+            failures: 0,
+            last_logged: None,
+            muted_until: None,
+        };
+        assert!(handle.guards_events_only());
+        let mut resolver = Resolver::new(
+            std::path::PathBuf::from("/nonexistent"),
+            std::path::PathBuf::from("/nonexistent"),
+        );
+        let c = clock();
+        handle.mute_events(c.now + Duration::from_secs(30));
+        let events = handle.drain(&mut DrainCtx {
+            resolver: &mut resolver,
+            clock: c,
+        });
+        assert!(events.is_empty(), "a muted path emits nothing");
+        // The histogram was still read.
+        assert_eq!(shared.summaries(c.now).len(), 1);
+        // And the ring was emptied, not left to back up.
+        assert!(handle.source.next_record().is_none());
+    }
+
+    #[test]
     fn compaction_needs_all_three_tracepoints_and_says_which_is_missing() {
         let s = crate::ebpf::tests::host((1 << 39) | (1 << 38), true, true);
         let tracefs = &s.env.tracefs[0];
@@ -593,6 +666,26 @@ format:
         assert!(all.compaction.is_ok());
         // Its format has no `order` field here: still attached, order read as 0.
         assert_eq!(all.compact_order_offset, 8);
+    }
+
+    struct Flood {
+        cells: Vec<HistCell>,
+        records: Vec<Vec<u8>>,
+    }
+
+    impl RingSource for Flood {
+        fn next_record(&mut self) -> Option<Vec<u8>> {
+            self.records.pop()
+        }
+    }
+
+    impl StallSource for Flood {
+        fn set_threshold_ns(&mut self, _: u64) -> Result<(), String> {
+            Ok(())
+        }
+        fn take_histograms(&mut self) -> Vec<HistCell> {
+            std::mem::take(&mut self.cells)
+        }
     }
 
     struct FailingThreshold {
@@ -632,6 +725,7 @@ format:
             last_read: None,
             failures: 0,
             last_logged: None,
+            muted_until: None,
         };
         let mut resolver = crate::ebpf::Resolver::new(
             std::path::PathBuf::from("/nonexistent"),
@@ -956,6 +1050,7 @@ format:
             last_read: None,
             failures: 0,
             last_logged: None,
+            muted_until: None,
         };
         let mut resolver = Resolver::new(dir.path().join("cgroup"), dir.path().join("proc"));
         let c = clock();

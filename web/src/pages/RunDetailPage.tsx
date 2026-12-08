@@ -82,6 +82,30 @@ function clockOf(iso: string): string {
 /** How many log lines are kept in the browser. */
 const LOG_LINES = 500;
 
+const HOST_EVENT_TYPES = new Set<string>([
+  EventType.HOST_EVENT,
+  EventType.HOST_STALL,
+  EventType.HOST_OOM_KILL,
+  EventType.HOST_RDMA_FAILURE,
+]);
+
+/** What a host event is: the kind it carries, else the one its type stands for
+ *  (a stored timeline from before the kind was sent still reads right). */
+function hostKindOf(e: DeploymentEvent): string {
+  const kind = e.metadata?.kind;
+  if (typeof kind === "string" && kind) return kind;
+  switch (e.event_type) {
+    case EventType.HOST_STALL:
+      return "mem.reclaim_stall";
+    case EventType.HOST_OOM_KILL:
+      return "mem.oom_kill";
+    case EventType.HOST_RDMA_FAILURE:
+      return "net.rdma_reg_mr_failed";
+    default:
+      return "other";
+  }
+}
+
 const TABS = ["overview", "logs", "events"] as const;
 type DetailTab = (typeof TABS)[number];
 
@@ -236,7 +260,7 @@ export default function RunDetailPage() {
     );
     return { events: merged, total: Math.max(history?.total ?? 0, merged.length) };
   }, [events, history, id]);
-  const hostEvents = useMemo(() => timeline.events.filter((e) => e.event_type === EventType.HOST_EVENT || e.event_type === EventType.HOST_STALL), [timeline]);
+  const hostEvents = useMemo(() => timeline.events.filter((e) => HOST_EVENT_TYPES.has(e.event_type)), [timeline]);
 
   // ── The log stream, for as long as the page is open ──────────────────────
   const [logs, setLogs] = useState<string[]>([]);
@@ -521,7 +545,7 @@ export default function RunDetailPage() {
                 <li key={e.event_id} className="flex flex-wrap gap-x-3 px-3 py-1.5 text-[12.5px]">
                   <span className="w-11 shrink-0 font-mono tabular-nums text-muted">{clockOf(e.timestamp)}</span>
                   <span className="shrink-0 rounded bg-surface px-1.5 font-mono text-[11.5px] text-muted">
-                    {t(`runs.hostKind.${String(e.metadata?.kind ?? "other").replace(/[^a-z_]/g, "_")}`)}
+                    {t(`runs.hostKind.${hostKindOf(e).replace(/[^a-z_]/g, "_")}`)}
                   </span>
                   {e.node ? <span className="shrink-0 font-mono text-muted">{e.node}</span> : null}
                   <span

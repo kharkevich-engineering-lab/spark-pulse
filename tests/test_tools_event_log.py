@@ -330,7 +330,7 @@ def test_stall_summaries_are_evicted_before_kills_and_lifecycle_events(monkeypat
 
     for i in range(2):
         add(EventType.DEPLOYMENT_STARTED, f"life {i}")
-    add(EventType.HOST_EVENT, "oom kill")
+    add(EventType.HOST_OOM_KILL, "oom kill")
     for i in range(6):
         add(EventType.HOST_STALL, f"stall {i}")
     kept = [e["message"] for e in event_log.history("r1", limit=50)["events"]]
@@ -338,3 +338,34 @@ def test_stall_summaries_are_evicted_before_kills_and_lifecycle_events(monkeypat
     assert len(kept) == 6
     # The oldest stalls went; the newest three stayed.
     assert {"stall 3", "stall 4", "stall 5"} <= set(kept)
+
+
+def test_a_host_events_kind_survives_a_reload():
+    """The stored-history path: what the page reads after the live frame is gone."""
+    for event_type, kind in (
+        (EventType.HOST_OOM_KILL, "mem.oom_kill"),
+        (EventType.HOST_RDMA_FAILURE, "net.rdma_reg_mr_failed"),
+        (EventType.HOST_STALL, "mem.reclaim_stall"),
+    ):
+        event_log.record(
+            DeploymentEvent(
+                event_type=event_type,
+                resource="r2",
+                resource_type="deployment",
+                message=kind,
+                metadata={"kind": kind, "severity": 3},
+            )
+        )
+    event_log.record(
+        DeploymentEvent(
+            event_type=EventType.DEPLOYMENT_STARTED,
+            resource="r2",
+            resource_type="deployment",
+            message="started",
+        )
+    )
+    frames = {f["message"]: f for f in event_log.history("r2", limit=50)["events"]}
+    for kind in ("mem.oom_kill", "net.rdma_reg_mr_failed", "mem.reclaim_stall"):
+        assert frames[kind]["metadata"] == {"kind": kind}
+    assert frames[kind]["severity"] == "error"
+    assert "metadata" not in frames["started"]

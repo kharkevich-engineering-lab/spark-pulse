@@ -27,7 +27,7 @@ RUNTIME_NATIVE = "native"
 #: ``memory.stall_event_ms`` (#256): the default and the range the settings
 #: page and the validation share.
 STALL_EVENT_MS_DEFAULT = 500
-STALL_EVENT_MS_MIN = 10
+STALL_EVENT_MS_MIN = 100
 STALL_EVENT_MS_MAX = 60_000
 
 # Fields that can be overridden by environment variables.

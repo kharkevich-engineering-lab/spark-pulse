@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -463,41 +464,105 @@ def flush_stalls(now: float | None = None) -> int:
     return len(done)
 
 
-def annotate_failed_run(run_id: str, cause: str, now: float | None = None) -> bool:
+def _engine_names(record: dict[str, Any] | None) -> set[str]:
+    """Lower-case program names of a run's engine, from its ranks' serve
+    patterns (``vllm``, ``sglang``, ``llama-server``…)."""
+    from spark_pulse.tools.backends.docker import state
+
+    names: set[str] = set()
+    for entry in state.rank_entries(record or {}):
+        for pattern in entry.get("serve_patterns") or []:
+            name = os.path.splitext(os.path.basename(str(pattern)))[0].lower()
+            if name and name != "launch":
+                names.add(name)
+    return names
+
+
+def victim_is_engine(
+    run_id: str, comm: str, detail: dict[str, str], record: dict[str, Any] | None = None
+) -> bool:
+    """Whether the process a host event is about is the run's engine, or is the
+    container's PID 1 (its keepalive), and not something else in the container
+    (an exec'd probe, a shell). Only those end a run.
+
+    PID 1 is read from the namespace pid the helper saw (``ns_pid``). The engine
+    is a process whose name carries one of the run's serve program names; a
+    record with none to compare (a shell-launched command) cannot be told apart
+    and is allowed.
+    """
+    if detail.get("ns_pid") == "1":
+        return True
+    from spark_pulse.tools.backends.docker import state
+
+    record = record if record is not None else state.get_deployment(run_id)
+    names = _engine_names(record)
+    if not names:
+        return True
+    lowered = (comm or "").lower()
+    return bool(lowered) and any(n in lowered or lowered in n for n in names)
+
+
+def cause_applies(event_s: float, failed_at: float) -> bool:
+    """A host event explains a failure only if it came at or before it and not
+    more than :data:`FAILURE_WINDOW_SECONDS` earlier."""
+    return failed_at - FAILURE_WINDOW_SECONDS <= event_s <= failed_at
+
+
+def annotate_failed_run(
+    run_id: str,
+    cause: str,
+    event_s: float,
+    comm: str = "",
+    detail: dict[str, str] | None = None,
+    kind: str = "mem.oom_kill",
+) -> bool:
     """Add the ``Host event:`` line to a run that already failed (#258).
 
     The kill is often read from the node after the record has gone to ``error``
     (the engine exited, the reconciler said so, and the helper's ring came a poll
-    later). When that happens within :data:`FAILURE_WINDOW_SECONDS` of the
-    failure, the cause goes onto the record's ``error_message`` then: one update
-    of that field, no state change, and only once.
+    later). When the event came at or before the failure, within
+    :data:`FAILURE_WINDOW_SECONDS` of it, and was the engine's or the container's
+    PID 1, the cause goes onto the record's ``error_message``: one update of that
+    field, no state change, once. A follow-up ``deployment_error`` event carries
+    the same text so the stream and the record agree.
     """
+    from spark_pulse import tools
     from spark_pulse.tools.backends.docker import state
+    from spark_pulse.tools.events import EventType
 
-    stamp = now if now is not None else time.time()
+    current = state.get_deployment(run_id)
+    if current is None:
+        return False
+    # A registration failure names no victim to compare; a kill does.
+    if kind == "mem.oom_kill" and not victim_is_engine(
+        run_id, comm, detail or {}, current
+    ):
+        return False
 
     def _fits(record: dict[str, Any]) -> bool:
         if record.get("status") != "error":
             return False
         if "Host event:" in str(record.get("error_message") or ""):
             return False
-        stopped = str(record.get("stopped_at") or "")
         try:
-            failed_at = datetime.fromisoformat(stopped).timestamp()
+            failed_at = datetime.fromisoformat(
+                str(record.get("stopped_at") or "")
+            ).timestamp()
         except ValueError:
             return False
-        return abs(stamp - failed_at) <= FAILURE_WINDOW_SECONDS
+        return cause_applies(event_s, failed_at)
 
-    current = state.get_deployment(run_id)
-    if current is None or not _fits(current):
+    if not _fits(current):
         return False
-    text = str(current.get("error_message") or "")
-    updated = state._update_record(
-        run_id,
-        only_if=_fits,
-        error_message=f"Host event: {cause}\n{text}".rstrip(),
-    )
-    return updated is not None
+    text = f"Host event: {cause}\n{str(current.get('error_message') or '')}".rstrip()
+    updated = state._update_record(run_id, only_if=_fits, error_message=text)
+    if updated is None:
+        return False
+    try:
+        tools.native_runtime.publish_event(EventType.DEPLOYMENT_ERROR, run_id, text)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("could not publish the host cause for %s: %s", run_id, exc)
+    return True
 
 
 def _publish_for_runs(node_id: str, attributed: list[NodeEventRow]) -> None:
@@ -508,7 +573,7 @@ def _publish_for_runs(node_id: str, attributed: list[NodeEventRow]) -> None:
     logged and dropped: the node's record is the truth, the timeline a view.
     """
     from spark_pulse import tools
-    from spark_pulse.tools.events import EventType
+    from spark_pulse.tools.events import HOST_TYPE_OF_KIND, EventType
 
     for row in attributed:
         try:
@@ -518,9 +583,16 @@ def _publish_for_runs(node_id: str, attributed: list[NodeEventRow]) -> None:
                 continue
             message = run_event_message(row.kind, row.comm, int(row.pid), detail)
             if row.kind in CAUSE_KINDS:
-                annotate_failed_run(row.run_id, f"{message} on {node_id}")
+                annotate_failed_run(
+                    row.run_id,
+                    f"{message} on {node_id}",
+                    int(row.time_unix_ms) / 1000.0,
+                    row.comm,
+                    detail,
+                    row.kind,
+                )
             tools.native_runtime.publish_event(
-                EventType.HOST_EVENT,
+                HOST_TYPE_OF_KIND.get(row.kind, EventType.HOST_EVENT),
                 row.run_id,
                 message,
                 {
@@ -538,10 +610,9 @@ def _publish_for_runs(node_id: str, attributed: list[NodeEventRow]) -> None:
             logger.debug("could not publish host event %s: %s", row.kind, exc)
 
 
-#: How far back a failing run's host events are looked for (#258). An OOM kill
-#: or a failed registration that long before the failure is its cause as far as
-#: an operator reading the error is concerned.
-FAILURE_WINDOW_SECONDS = 300.0
+#: How far before a failure a host event may be and still be its cause (#258):
+#: one minute, and never after it.
+FAILURE_WINDOW_SECONDS = 60.0
 #: The kinds that explain a failure, as opposed to a stall that merely slowed it.
 CAUSE_KINDS = ("mem.oom_kill", "net.rdma_reg_mr_failed")
 
@@ -549,33 +620,45 @@ CAUSE_KINDS = ("mem.oom_kill", "net.rdma_reg_mr_failed")
 def failure_cause(run_id: str, now: float | None = None) -> str:
     """One line naming the host event that killed ``run_id``, or ``""``.
 
-    Read from the node events already stored and attributed to the run within
-    :data:`FAILURE_WINDOW_SECONDS`: the newest OOM kill or RDMA registration
-    failure. Never raises, and says nothing when there is nothing to say.
+    Read from the node events already stored and attributed to the run: the
+    newest OOM kill (of its engine or its PID 1) or RDMA registration failure
+    that happened at or before ``now`` and within :data:`FAILURE_WINDOW_SECONDS`
+    of it. Never raises, and says nothing when there is nothing to say.
     """
     if not run_id:
         return ""
-    since = (now if now is not None else time.time()) - FAILURE_WINDOW_SECONDS
+    failed_at = now if now is not None else time.time()
     try:
+        from spark_pulse.tools.backends.docker import state
+
+        record = state.get_deployment(run_id)
         with session_scope() as db:
-            row = db.execute(
-                select(NodeEventRow)
-                .where(
-                    NodeEventRow.run_id == run_id,
-                    NodeEventRow.kind.in_(CAUSE_KINDS),
-                    NodeEventRow.recorded_at >= since,
+            rows = (
+                db.execute(
+                    select(NodeEventRow)
+                    .where(
+                        NodeEventRow.run_id == run_id,
+                        NodeEventRow.kind.in_(CAUSE_KINDS),
+                    )
+                    .order_by(NodeEventRow.id.desc())
+                    .limit(20)
                 )
-                .order_by(NodeEventRow.id.desc())
-                .limit(1)
-            ).scalar_one_or_none()
-            if row is None:
-                return ""
-            detail = json.loads(row.detail or "{}")
-            message = run_event_message(row.kind, row.comm, int(row.pid), detail)
-            return f"{message} on {row.node_id}"
+                .scalars()
+                .all()
+            )
+            for row in rows:
+                if not cause_applies(int(row.time_unix_ms) / 1000.0, failed_at):
+                    continue
+                detail = json.loads(row.detail or "{}")
+                if row.kind == "mem.oom_kill" and not victim_is_engine(
+                    run_id, row.comm, detail, record
+                ):
+                    continue
+                message = run_event_message(row.kind, row.comm, int(row.pid), detail)
+                return f"{message} on {row.node_id}"
     except Exception as exc:  # noqa: BLE001
         logger.debug("could not read the host cause for %s: %s", run_id, exc)
-        return ""
+    return ""
 
 
 def _store(node_id: str, answer: Any, owners: dict[str, str], now: float) -> int:

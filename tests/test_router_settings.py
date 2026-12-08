@@ -353,7 +353,7 @@ class TestTheMemoryBlock:
         assert ok.status_code == 200
         assert client.get("/api/settings").json()["memory"]["stall_event_ms"] == 250
         assert config.memory_stall_event_ms == 250
-        for bad in (0, -5, 9, 60_001, "500", True, 1.5):
+        for bad in (0, -5, 9, 99, 60_001, "500", True, 1.5):
             response = client.put(
                 "/api/settings", json={"memory": {"stall_event_ms": bad}}
             )

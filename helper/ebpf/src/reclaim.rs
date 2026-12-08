@@ -18,7 +18,7 @@
 //! remembers it, and **a compaction counts only when that entry exists**: it is
 //! what separates a task stalled in direct compaction from kcompactd,
 //! khugepaged or a `compact_memory` write, which compact without it. The entry
-//! stays for the whole direct compaction (one begin/end pair per zone) and is overwritten by the thread's next `try_to_compact_pages`. Kernel threads (`PF_KTHREAD`, through the
+//! stays for the whole direct compaction (one begin/end pair per zone, each end refreshing its timestamp), is overwritten by the thread's next `try_to_compact_pages` and is dropped once it has been quiet for `DIRECT_ENTRY_FRESH_NS`: there is no exit probe on `try_to_compact_pages` to clear it. Kernel threads (`PF_KTHREAD`, through the
 //! `task_struct.flags` offset the helper reads from BTF) are left out of both
 //! kinds.
 //!
@@ -39,8 +39,8 @@ use aya_ebpf::{
 };
 use core::ptr::read_volatile;
 use spark_pulse_ebpf_common::{
-    is_kernel_thread as flags_are_kernel_thread, stall_bucket, stall_duration, StallKey, StallRecord, StallStart, BUCKET_TOTAL_NS,
-    STALL_COMPACTION, STALL_RECLAIM,
+    direct_entry_fresh, is_kernel_thread as flags_are_kernel_thread, stall_bucket, stall_duration,
+    StallKey, StallRecord, StallStart, BUCKET_TOTAL_NS, STALL_COMPACTION, STALL_RECLAIM,
 };
 
 /// Where `order` sits in `mm_vmscan_direct_reclaim_begin`'s record, and in
@@ -53,15 +53,15 @@ static ORDER_OFFSET_COMPACT: u32 = 0;
 #[no_mangle]
 static TASK_FLAGS_OFFSET: u32 = 0;
 
-
-
 /// Thread (with the kind in the top bit) to when its stall began.
 #[map]
 static START: LruHashMap<u64, StallStart> = LruHashMap::with_max_entries(8192, 0);
 
-/// Thread to the order its last `try_to_compact_pages` asked for.
+/// Thread to the order its last `try_to_compact_pages` asked for and when that
+/// entry was made or last refreshed (a zone's end). Stale after
+/// `DIRECT_ENTRY_FRESH_NS`: the direct compaction is over.
 #[map]
-static ORDERS: LruHashMap<u64, u32> = LruHashMap::with_max_entries(8192, 0);
+static ORDERS: LruHashMap<u64, StallStart> = LruHashMap::with_max_entries(8192, 0);
 
 /// `(cgroup, kind, bucket)` to a count; `BUCKET_TOTAL_NS` holds nanoseconds.
 /// An LRU map: a flood of short-lived cgroups evicts the oldest, it never
@@ -104,7 +104,12 @@ pub fn compaction_order(ctx: TracePointContext) -> u32 {
     }
     let order = read_order(&ctx, &ORDER_OFFSET_COMPACT);
     let key = unsafe { bpf_get_current_pid_tgid() };
-    let _ = ORDERS.insert(&key, &order, 0);
+    let entry = StallStart {
+        ts_ns: unsafe { bpf_ktime_get_ns() },
+        order,
+        _pad: 0,
+    };
+    let _ = ORDERS.insert(&key, &entry, 0);
     0
 }
 
@@ -114,8 +119,14 @@ pub fn compaction_begin(_ctx: TracePointContext) -> u32 {
     // No entry: this thread did not come through `try_to_compact_pages`. The
     // entry stays across every zone of one direct compaction (a begin and an
     // end each), and the thread's next `try_to_compact_pages` overwrites it.
+    let now = unsafe { bpf_ktime_get_ns() };
     let order = match unsafe { ORDERS.get(&thread) } {
-        Some(o) => *o,
+        Some(e) if direct_entry_fresh(e.ts_ns, now) => e.order,
+        Some(_) => {
+            // That direct compaction finished a while ago.
+            let _ = ORDERS.remove(&thread);
+            return 0;
+        }
         None => return 0,
     };
     begin(STALL_COMPACTION, order);
@@ -125,6 +136,19 @@ pub fn compaction_begin(_ctx: TracePointContext) -> u32 {
 #[tracepoint(category = "compaction", name = "mm_compaction_end")]
 pub fn compaction_end(_ctx: TracePointContext) -> u32 {
     end(STALL_COMPACTION);
+    // Keep the entry for the next zone, and note that this compaction is still
+    // going.
+    let thread = unsafe { bpf_get_current_pid_tgid() };
+    let order = match unsafe { ORDERS.get(&thread) } {
+        Some(e) => e.order,
+        None => return 0,
+    };
+    let entry = StallStart {
+        ts_ns: unsafe { bpf_ktime_get_ns() },
+        order,
+        _pad: 0,
+    };
+    let _ = ORDERS.insert(&thread, &entry, 0);
     0
 }
 

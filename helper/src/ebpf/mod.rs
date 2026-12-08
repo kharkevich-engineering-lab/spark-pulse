@@ -182,6 +182,16 @@ pub trait Handle: Send {
 
     /// Everything the probe's ring buffer holds now, as events (no `seq`).
     fn drain(&mut self, ctx: &mut DrainCtx) -> Vec<HostEvent>;
+
+    /// Whether the rate guard may shed only this probe's event path (its
+    /// aggregates are kept in the kernel and cost nothing per event), rather
+    /// than detach it.
+    fn guards_events_only(&self) -> bool {
+        false
+    }
+
+    /// Drop this probe's events until `until`.
+    fn mute_events(&mut self, _until: Instant) {}
 }
 
 /// One kind of probe.
@@ -503,6 +513,20 @@ impl ProbeSet {
                             events.into_iter().for_each(|e| ring.push(e));
                         }
                     }
+                }
+                Err(reason) if slot.handle.as_ref().is_some_and(|h| h.guards_events_only()) => {
+                    // Over its rate on the event path only: the events are shed
+                    // for the cool-down and the histogram, which is kept in the
+                    // kernel, carries on.
+                    eprintln!(
+                        "spark-pulse-helper: {} {reason}; its events are dropped for {} s, its histograms continue",
+                        slot.capability,
+                        COOLDOWN.as_secs()
+                    );
+                    if let Some(h) = slot.handle.as_mut() {
+                        h.mute_events(clock.now + COOLDOWN);
+                    }
+                    slot.guard = guard::RateGuard::new(slot.limit);
                 }
                 Err(reason) => {
                     // Over its rate: off for the cool-down, then attached again.

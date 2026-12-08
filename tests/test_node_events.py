@@ -1167,6 +1167,8 @@ def _attributed(kinds):
     for stamped in answer.events:
         stamped.event.container_id = "abcdef123456789"
         stamped.event.detail["duration_ms"] = "1840"
+        # A second ago: at or before a failure that happens now, inside its window.
+        stamped.event.time_unix_ms = int(time.time() * 1000) - 1000 + stamped.seq
     return answer
 
 
@@ -1177,7 +1179,11 @@ def test_kills_and_registration_failures_are_per_event_on_the_runs_timeline_once
     owners = {"abcdef123456": "run-9"}
     answer = _attributed(["mem.oom_kill", "net.rdma_reg_mr_failed"])
     node_events.record("n1", answer, owners)
-    assert [(e[0].value, e[1]) for e in seen] == [("host_event", "run-9")] * 2
+    # One type per kind, so the stored timeline still says which it was.
+    assert [(e[0].value, e[1]) for e in seen] == [
+        ("host_oom_kill", "run-9"),
+        ("host_rdma_failure", "run-9"),
+    ]
     assert "OOM killer" in seen[0][2]
     assert seen[1][3]["kind"] == "net.rdma_reg_mr_failed" and seen[1][3]["node"] == "n1"
     # Read again from the same source: stored once, published once.
@@ -1261,6 +1267,8 @@ def test_a_failed_run_names_the_host_event_that_killed_it(monkeypatch):
     assert node_events.failure_cause("run-other") == ""
     assert node_events.failure_cause("") == ""
     assert node_events.failure_cause("run-9", now=time.time() + 3600) == ""
+    # Nor is one that came after the failure.
+    assert node_events.failure_cause("run-9", now=time.time() - 3600) == ""
     node_events.record(
         "n2", _attributed(["mem.reclaim_stall"]), {"abcdef123456": "run-8"}
     )
@@ -1358,3 +1366,58 @@ def test_a_running_or_long_failed_run_is_left_alone(monkeypatch):
     )
     node_events.record("n2", _attributed(["mem.oom_kill"]), {"abcdef123456": "run-9"})
     assert old["error_message"] == "engine exited"
+
+
+def test_a_cause_must_be_at_or_before_the_failure_and_within_a_minute():
+    ok = node_events.cause_applies
+    assert ok(1000.0, 1000.0) and ok(940.0, 1000.0)
+    assert not ok(1000.1, 1000.0)  # after
+    assert not ok(939.9, 1000.0)  # more than a minute before
+
+
+def _record_with_engine(patterns):
+    return {
+        "id": "run-9",
+        "ranks": [{"rank": 0, "node": "n1", "serve_patterns": patterns}],
+    }
+
+
+def test_only_the_engine_or_the_containers_pid_one_counts_as_the_victim():
+    rec = _record_with_engine(["/workspace/launch.sh", "vllm"])
+    victim = node_events.victim_is_engine
+    assert victim("run-9", "VLLM::EngineCore", {}, rec)
+    assert victim("run-9", "sleep", {"ns_pid": "1"}, rec)  # the keepalive
+    assert not victim("run-9", "pgrep", {"ns_pid": "412"}, rec)
+    assert not victim("run-9", "", {}, rec)
+    # A record that names no engine to compare is allowed rather than dropped.
+    assert victim("run-9", "anything", {}, _record_with_engine([]))
+
+
+def test_a_kill_of_something_else_in_the_container_is_not_the_runs_cause(monkeypatch):
+    from spark_pulse.tools.backends.docker import state
+
+    _published(monkeypatch)
+    record = _failed_record(monkeypatch)
+    record["ranks"] = [{"rank": 0, "node": "n1", "serve_patterns": ["vllm"]}]
+    answer = _attributed(["mem.oom_kill"])
+    answer.events[0].event.comm = "pgrep"
+    node_events.record("n1", answer, {"abcdef123456": "run-9"})
+    assert record["error_message"] == "engine exited"
+    assert state.get_deployment("run-9") is record
+
+
+def test_the_annotation_is_followed_by_an_event_with_the_same_text(monkeypatch):
+    seen = _published(monkeypatch)
+    record = _failed_record(monkeypatch)
+    node_events.record("n1", _attributed(["mem.oom_kill"]), {"abcdef123456": "run-9"})
+    follow = [e for e in seen if e[0].value == "deployment_error"]
+    assert len(follow) == 1 and follow[0][2] == record["error_message"]
+
+
+def test_an_event_after_the_failure_does_not_annotate_it(monkeypatch):
+    _published(monkeypatch)
+    record = _failed_record(monkeypatch)
+    answer = _attributed(["mem.oom_kill"])
+    answer.events[0].event.time_unix_ms = int(time.time() * 1000) + 120_000
+    node_events.record("n1", answer, {"abcdef123456": "run-9"})
+    assert record["error_message"] == "engine exited"
