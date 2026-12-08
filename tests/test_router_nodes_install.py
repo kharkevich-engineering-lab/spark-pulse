@@ -762,6 +762,8 @@ class TestDoctor:
             tunings=(),
             apply=(),
             restore=(),
+            fixes=(),
+            unfixes=(),
             install_helper=False,
             auth_enabled=False,
             force=False,
