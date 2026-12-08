@@ -2037,6 +2037,7 @@ def replicate_to_nodes(
     def _one(node: str) -> dict[str, Any]:
         started = time.monotonic()
         warnings: list[str] = []
+        fell_back = False
         mode, why = _choose_transport(model_id, node, via)
         if mode == "pull":
             publish_event(
@@ -2089,6 +2090,7 @@ def replicate_to_nodes(
                         {"model": model_id, "node": node, "error": reason},
                     )
                     mode = "rsync"
+                    fell_back = True
             except (
                 Exception
             ) as exc:  # noqa: BLE001 — the copy may have landed; say what failed
@@ -2113,7 +2115,9 @@ def replicate_to_nodes(
             if why:
                 warnings.append(why)
         if mode == "rsync":
-            entry = _rsync_one(node)
+            # After a pull that fell back, the pull's started event stands: one
+            # per node, not one per route tried.
+            entry = _rsync_one(node, announce=not fell_back)
         entry["warnings"] = warnings
         entry["duration_s"] = round(time.monotonic() - started, 2)
         publish_event(
@@ -2123,23 +2127,24 @@ def replicate_to_nodes(
         )
         return entry
 
-    def _rsync_one(node: str) -> dict[str, Any]:
+    def _rsync_one(node: str, announce: bool = True) -> dict[str, Any]:
         ssh = _ssh()
         # Which address the bytes travel over is decided here, once per node,
         # and reported: a 22 GB model over a Wi-Fi management NIC is fifteen
         # minutes and over the ConnectX fabric it is under one, and an
         # operator watching the slow one deserves to be told which they got.
         route = _transfer_route(node)
-        publish_event(
-            EVENT_REPLICATION_STARTED,
-            model_id,
-            {
-                "model": model_id,
-                "node": node,
-                "bytes_total": bytes_total,
-                "transfer_address": route.address,
-            },
-        )
+        if announce:
+            publish_event(
+                EVENT_REPLICATION_STARTED,
+                model_id,
+                {
+                    "model": model_id,
+                    "node": node,
+                    "bytes_total": bytes_total,
+                    "transfer_address": route.address,
+                },
+            )
         entry = _replicate_one(
             ssh=ssh,
             node=node,
@@ -2201,8 +2206,25 @@ PULL_TTL_SECONDS = 900
 #: Serves one pull may use before it gives up.
 MAX_PULL_ATTEMPTS = 12
 
-#: Failures a second serve cannot cure.
-_FINAL_PULL_ERRORS = frozenset({"HashMismatch", "ValueError", "DownloadCancelled"})
+#: Failures a second serve cannot cure: bad bytes, a refusal, and the node's own
+#: disk (full, not writable, a staged copy that did not check out).
+_FINAL_PULL_ERRORS = frozenset(
+    {
+        "HashMismatch",
+        "ValueError",
+        "DownloadCancelled",
+        "DiskFull",
+        "PermissionError",
+        "OSError",
+        "StagedCheckFailed",
+    }
+)
+
+#: What the agent says when the source listener's time ran out: the listener's
+#: own refusal (``TicketExpired``), or a stream it cut at its deadline
+#: (``TransferInterrupted``, which only counts after a serve's whole lifetime).
+_PULL_TTL_REFUSAL = "TicketExpired"
+_PULL_STREAM_CUT = "TransferInterrupted"
 
 
 class _PullUnavailable(Exception):
@@ -2454,7 +2476,10 @@ def _replicate_pull(
                 # A serve that ran out its time mid-transfer is carried on by the
                 # next one: the destination resumes from what it already holds.
                 outlived = time.monotonic() - began >= PULL_TTL_SECONDS - 60
-                if exc.error_type in _FINAL_PULL_ERRORS or not outlived:
+                resumable = exc.error_type == _PULL_TTL_REFUSAL or (
+                    exc.error_type == _PULL_STREAM_CUT and outlived
+                )
+                if exc.error_type in _FINAL_PULL_ERRORS or not resumable:
                     raise
                 if attempt == MAX_PULL_ATTEMPTS:
                     raise

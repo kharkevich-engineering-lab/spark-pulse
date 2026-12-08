@@ -90,7 +90,79 @@ async fn run_inner(
     if cancel.load(Ordering::SeqCst) {
         return Err(cancelled());
     }
+    // One pull of one revision to one node at a time: two would share the
+    // staging directory and tread on each other's `.incomplete` files.
+    let _staging_lock = match plan.publish_to {
+        Some(_) => Some(StagingLock::take(&plan.repo)?),
+        None => None,
+    };
+    let staged = plan.publish_to.is_some().then(|| plan.repo.clone());
+    let outcome = transfer(plan, request, cancel, progress, identity).await;
+    if let (Err(error), Some(staging)) = (&outcome, staged) {
+        // A failure no later attempt can cure leaves nothing behind; one a
+        // retry may cure (a dropped listener, a cancel) keeps what landed.
+        if is_final(&error.kind) {
+            remove_staging(&staging);
+        }
+    }
+    outcome
+}
 
+/// Error kinds a second attempt cannot cure: the staged copy is discarded.
+fn is_final(kind: &str) -> bool {
+    matches!(
+        kind,
+        "HashMismatch" | "DiskFull" | "PermissionError" | "OSError" | "StagedCheckFailed"
+    )
+}
+
+/// Remove a staging directory and its per-repo parent when that is now empty.
+fn remove_staging(staging: &Path) {
+    let _ = std::fs::remove_dir_all(staging);
+    if let Some(parent) = staging.parent() {
+        let _ = std::fs::remove_dir(parent);
+    }
+}
+
+/// The staging directories being written by this process.
+fn staging_in_use() -> &'static std::sync::Mutex<std::collections::HashSet<PathBuf>> {
+    static HELD: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+        std::sync::OnceLock::new();
+    HELD.get_or_init(Default::default)
+}
+
+/// Held for as long as a pull writes into its staging directory.
+struct StagingLock(PathBuf);
+
+impl StagingLock {
+    fn take(staging: &Path) -> Result<Self, OpError> {
+        let mut held = staging_in_use().lock().unwrap_or_else(|e| e.into_inner());
+        if !held.insert(staging.to_path_buf()) {
+            return Err(OpError::new(
+                "RuntimeError",
+                "another pull of this revision to this node is already running",
+            ));
+        }
+        Ok(Self(staging.to_path_buf()))
+    }
+}
+
+impl Drop for StagingLock {
+    fn drop(&mut self) {
+        staging_in_use()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
+async fn transfer(
+    plan: Plan,
+    request: DownloadSnapshot,
+    cancel: Arc<AtomicBool>,
+    progress: Option<ProgressFn>,
+    identity: Option<super::serve::Identity>,
+) -> Result<SnapshotTransfer, OpError> {
     for sub in ["blobs", "snapshots", "refs", "trees"] {
         make_dir(&plan.repo.join(sub))?;
     }
@@ -188,8 +260,16 @@ async fn run_inner(
     finish_layout(&plan, &request)?;
     // Every file hashed to the manifest's and the layout is complete: swap the
     // staged copy in. A failure before this leaves the old copy untouched.
+    //
+    // The control plane's `ListSnapshot` verdict cannot run against a staging
+    // directory (it reads a repository by its published path), so *this* is the
+    // gate: each file was hashed to the manifest as it landed (a reused blob is
+    // re-hashed), and here the staged snapshot is checked once more to hold
+    // every listed file at its size. The control plane's verdict after the swap
+    // is the confirmation, not the gate.
     let (repo_path, snapshot_path) = match &plan.publish_to {
         Some(published) => {
+            check_staged(&plan)?;
             publish(&plan.repo, published, &plan.revision)?;
             (
                 published.clone(),
@@ -210,13 +290,14 @@ async fn run_inner(
     })
 }
 
-/// `<hub>/.spark-pulse-staging/<repo name>`: beside the repository, on the same
-/// filesystem, so the swap is a rename. Stable, so a failed pull resumes.
-fn staging_of(repo: &Path) -> Result<PathBuf, OpError> {
+/// `<hub>/.spark-pulse-staging/<repo name>/<revision>`: beside the repository, on
+/// the same filesystem, so the swap is a rename. Stable, so a failed pull
+/// resumes, and keyed by revision so two revisions never share one.
+fn staging_of(repo: &Path, revision: &str) -> Result<PathBuf, OpError> {
     let (Some(hub), Some(name)) = (repo.parent(), repo.file_name()) else {
         return Err(value_error("repo_path has no hub directory to stage in"));
     };
-    Ok(hub.join(".spark-pulse-staging").join(name))
+    Ok(hub.join(".spark-pulse-staging").join(name).join(revision))
 }
 
 /// Merge a staged pull into the published repository.
@@ -245,10 +326,23 @@ fn publish(staging: &Path, published: &Path, revision: &str) -> Result<(), OpErr
         std::fs::rename(&current, &aside).map_err(|e| io_error(&current, published, &e))?;
     }
     if let Err(error) = std::fs::rename(&fresh, &current) {
+        let mut failure = io_error(&current, published, &error);
         if had_previous {
-            let _ = std::fs::rename(&aside, &current);
+            if let Err(rollback) = std::fs::rename(&aside, &current) {
+                failure.message = format!(
+                    "{}; putting the previous copy back failed too ({rollback}); it is at {}",
+                    failure.message,
+                    aside.display()
+                );
+            }
+            if std::fs::symlink_metadata(&current).is_err() {
+                failure.message.push_str(&format!(
+                    "; {} has no published snapshot now",
+                    current.display()
+                ));
+            }
         }
-        return Err(io_error(&current, published, &error));
+        return Err(failure);
     }
     let _ = std::fs::remove_dir_all(&aside);
 
@@ -270,7 +364,33 @@ fn publish(staging: &Path, published: &Path, revision: &str) -> Result<(), OpErr
             Err(error) => return Err(io_error(&marker, published, &error)),
         }
     }
-    let _ = std::fs::remove_dir_all(staging);
+    remove_staging(staging);
+    Ok(())
+}
+
+/// The staged snapshot holds every listed file, at its listed size.
+fn check_staged(plan: &Plan) -> Result<(), OpError> {
+    for entry in &plan.entries {
+        let path = plan.snapshot.join(&entry.path);
+        match std::fs::metadata(&path) {
+            Ok(meta) if meta.is_file() && meta.len() == entry.size => {}
+            Ok(_) => {
+                return Err(OpError::new(
+                    "StagedCheckFailed",
+                    format!(
+                        "{}: the staged file is not {} bytes",
+                        entry.path, entry.size
+                    ),
+                ))
+            }
+            Err(error) => {
+                return Err(OpError::new(
+                    "StagedCheckFailed",
+                    format!("{}: the staged file is not readable: {error}", entry.path),
+                ))
+            }
+        }
+    }
     Ok(())
 }
 
@@ -413,7 +533,7 @@ impl Plan {
         // readable, until every file has landed and hashed, and one swap then
         // puts the new one in its place (the rsync route does the same).
         let (repo, publish_to) = if request.peer.is_some() {
-            (staging_of(&repo)?, Some(repo))
+            (staging_of(&repo, &revision)?, Some(repo))
         } else {
             (repo, None)
         };
@@ -773,8 +893,15 @@ async fn download_into(
                 .get("x-refusal")
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
+            // The listener's own time limit is the one refusal a fresh serve
+            // cures; the control plane keys its retry on this kind.
+            let kind = if why == "ticket expired" {
+                "TicketExpired"
+            } else {
+                "RuntimeError"
+            };
             return Err(OpError::new(
-                "RuntimeError",
+                kind,
                 format!(
                     "the source node answered HTTP {}{}{why}",
                     status.as_u16(),
@@ -828,10 +955,14 @@ async fn download_into(
                 )
             })?
             .map_err(|error| {
-                OpError::new(
-                    "RuntimeError",
-                    format!("reading the file: {}", describe(&error)),
-                )
+                // From a peer, a stream that stops is how a listener that ran
+                // out its time looks from here.
+                let kind = if shared.peer.is_some() {
+                    "TransferInterrupted"
+                } else {
+                    "RuntimeError"
+                };
+                OpError::new(kind, format!("reading the file: {}", describe(&error)))
             })?;
         let Some(chunk) = next else { break };
         if have + chunk.len() as u64 > entry.size {
@@ -922,6 +1053,10 @@ fn io_error(path: &Path, repo: &Path, error: &std::io::Error) -> OpError {
                 hub.display()
             ),
         );
+    }
+    // ENOSPC and EDQUOT: no retry makes room.
+    if matches!(error.raw_os_error(), Some(28 | 122)) {
+        return OpError::new("DiskFull", format!("{message} — the disk is full"));
     }
     OpError::new("OSError", message)
 }
@@ -1605,5 +1740,70 @@ mod tests {
         let done = run(req, not_cancelled(), None, None).await.unwrap();
         assert_eq!(done.bytes_done, weights.len() as u64);
         assert!(hub.seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_failed_swap_puts_the_previous_snapshot_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (staging, published) = (dir.path().join("stage"), dir.path().join("repo"));
+        std::fs::create_dir_all(published.join("snapshots").join(REV)).unwrap();
+        std::fs::write(published.join("snapshots").join(REV).join("old"), b"old").unwrap();
+        // The staged snapshot is missing, so the second rename fails.
+        std::fs::create_dir_all(staging.join("snapshots")).unwrap();
+        let error = publish(&staging, &published, REV).unwrap_err();
+        assert!(
+            !error.message.contains("has no published snapshot"),
+            "{}",
+            error.message
+        );
+        assert_eq!(
+            std::fs::read(published.join("snapshots").join(REV).join("old")).unwrap(),
+            b"old"
+        );
+        assert!(!published
+            .join("snapshots")
+            .join(format!("{REV}.sp-replaced"))
+            .exists());
+    }
+
+    #[test]
+    fn staging_is_keyed_by_revision_and_locked_per_pull() {
+        let repo = Path::new("/hub/models--o--n");
+        let a = staging_of(repo, "aaa").unwrap();
+        assert_ne!(a, staging_of(repo, "bbb").unwrap());
+        assert!(a.ends_with(".spark-pulse-staging/models--o--n/aaa"));
+        let held = StagingLock::take(&a).unwrap();
+        assert!(StagingLock::take(&a).is_err());
+        drop(held);
+        assert!(StagingLock::take(&a).is_ok());
+    }
+
+    #[test]
+    fn a_staged_snapshot_missing_a_file_is_not_published() {
+        let dir = tempfile::tempdir().unwrap();
+        let request = DownloadSnapshot {
+            repo_path: dir
+                .path()
+                .join("hub/models--org--name")
+                .to_string_lossy()
+                .into(),
+            model_id: "org/name".into(),
+            revision: REV.into(),
+            files: vec![SnapshotEntry {
+                path: "a.json".into(),
+                size_bytes: 3,
+                git_sha1: git_hex(b"abc"),
+                ..Default::default()
+            }],
+            peer: Some(Default::default()),
+            ..Default::default()
+        };
+        let plan = Plan::from_request(&request).unwrap();
+        std::fs::create_dir_all(&plan.snapshot).unwrap();
+        assert_eq!(check_staged(&plan).unwrap_err().kind, "StagedCheckFailed");
+        std::fs::write(plan.snapshot.join("a.json"), b"abc").unwrap();
+        check_staged(&plan).unwrap();
+        std::fs::write(plan.snapshot.join("a.json"), b"abcd").unwrap();
+        assert_eq!(check_staged(&plan).unwrap_err().kind, "StagedCheckFailed");
     }
 }

@@ -405,3 +405,65 @@ def test_parallel_nodes_share_one_ssh_client(world):
     )
     models_tool.replicate_to_nodes(SAMPLE_MODEL, ["n1", "n2"], services=world.resolve)
     assert len(built) == 1
+
+
+def _flaky_download(world, node, error_type, failures=1):
+    """Make a node's pull fail ``failures`` times with ``error_type``, then work."""
+    real = world.agents[node].download_snapshot
+    calls = []
+
+    def download(*args, **kwargs):
+        calls.append(1)
+        if len(calls) <= failures:
+            raise NodeOperationError(node, error_type, "refused")
+        return real(*args, **kwargs)
+
+    world.agents[node].download_snapshot = download
+    return calls
+
+
+def test_a_listener_ttl_refusal_is_carried_on_by_a_second_serve(world):
+    calls = _flaky_download(world, "n1", "TicketExpired")
+    entry = _replicate(world, ["n1"], via="pull")["results"][0]
+    assert entry["ok"] is True
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("kind", ["RuntimeError", "TransferInterrupted"])
+def test_any_other_failure_is_not_retried_before_a_serve_ran_out(world, kind):
+    calls = _flaky_download(world, "n1", kind, failures=5)
+    entry = _replicate(world, ["n1"], via="pull")["results"][0]
+    assert entry["ok"] is False
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "kind", ["DiskFull", "PermissionError", "OSError", "StagedCheckFailed"]
+)
+def test_a_disk_failure_is_final(world, kind):
+    calls = _flaky_download(world, "n1", kind, failures=5)
+    entry = _replicate(world, ["n1"], via="pull")["results"][0]
+    assert entry["ok"] is False
+    assert len(calls) == 1
+
+
+def test_a_fallback_announces_the_replication_once(world):
+    shutil.which("rsync") or pytest.skip("rsync is not installed")
+    started = []
+    world.monkeypatch.setattr(
+        models_tool,
+        "publish_event",
+        lambda kind, *a, **k: (
+            started.append(kind)
+            if kind == models_tool.EVENT_REPLICATION_STARTED
+            else None
+        ),
+    )
+
+    def broken(*args, **kwargs):
+        raise NodeOperationError("n1", "RuntimeError", "no address accepted")
+
+    world.agents["n1"].download_snapshot = broken
+    ssh = LoopbackSSHClient({"n1": world.roots["n1"]}, world.hub)
+    _replicate(world, ["n1"], client=ssh)
+    assert len(started) == 1

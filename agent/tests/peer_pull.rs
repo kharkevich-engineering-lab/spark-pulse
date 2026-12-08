@@ -247,7 +247,10 @@ async fn a_leftover_incomplete_is_resumed_with_a_ranged_read() {
     let dest = tempfile::tempdir().unwrap();
     let repo = dest_repo(dest.path());
     // A pull is staged beside the hub, and a failed one leaves what landed there.
-    let staging = dest.path().join("hub/.spark-pulse-staging/models--o--n");
+    let staging = dest
+        .path()
+        .join("hub/.spark-pulse-staging/models--o--n")
+        .join(REV);
     std::fs::create_dir_all(staging.join("blobs")).unwrap();
     let blob = sha256_hex(&source.weights);
     std::fs::write(
@@ -294,6 +297,12 @@ async fn bytes_that_do_not_hash_to_the_manifest_are_refused() {
         .join("sub/model.bin")
         .exists());
     assert!(!repo.join(".spark-pulse/replica.json").exists());
+    // A final failure leaves no partial copy behind.
+    assert!(!dest
+        .path()
+        .join("hub/.spark-pulse-staging")
+        .join("models--o--n")
+        .exists());
 }
 
 #[tokio::test]
@@ -518,6 +527,7 @@ async fn a_good_pull_merges_and_keeps_what_it_did_not_fetch() {
     assert!(!dest
         .path()
         .join("hub/.spark-pulse-staging/models--o--n")
+        .join(REV)
         .exists());
     assert!(done.snapshot_path.ends_with(&format!("snapshots/{REV}")));
 }

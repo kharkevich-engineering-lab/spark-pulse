@@ -88,7 +88,13 @@ impl PeerVerifier {
         let issued = self.roots.iter().any(|root| {
             x509_parser::parse_x509_certificate(root)
                 .ok()
-                .is_some_and(|(_, ca)| leaf.verify_signature(Some(ca.public_key())).is_ok())
+                .is_some_and(|(_, ca)| {
+                    // The CA must be in date and be the named issuer; the
+                    // signature alone says only that some key signed it.
+                    ca.validity().is_valid()
+                        && leaf.issuer().as_raw() == ca.subject().as_raw()
+                        && leaf.verify_signature(Some(ca.public_key())).is_ok()
+                })
         });
         if !issued {
             return Err("the source's certificate was not issued by the cluster CA".into());
@@ -245,4 +251,71 @@ pub async fn connect(
         ticket: peer.ticket.trim().to_string(),
         address_used: address.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, SanType};
+
+    fn ca(name: &str, expired: bool) -> (CertificateParams, KeyPair, String) {
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.distinguished_name.push(DnType::CommonName, name);
+        if expired {
+            params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+            params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+        }
+        let pem = params.self_signed(&key).unwrap().pem();
+        (params, key, pem)
+    }
+
+    fn leaf(issuer: &(CertificateParams, KeyPair, String)) -> Vec<u8> {
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.distinguished_name.push(DnType::CommonName, "src");
+        params.subject_alt_names = vec![SanType::URI(
+            "spiffe://spark-pulse/node/src".try_into().unwrap(),
+        )];
+        let signer = Issuer::from_params(&issuer.0, &issuer.1);
+        params.signed_by(&key, &signer).unwrap().der().to_vec()
+    }
+
+    fn verifier(pem: &str) -> PeerVerifier {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        PeerVerifier::new(pem.as_bytes(), "src", provider).unwrap()
+    }
+
+    #[test]
+    fn a_leaf_from_the_trusted_ca_passes() {
+        let ca = ca("cluster", false);
+        verifier(&ca.2).check(&leaf(&ca)).unwrap();
+    }
+
+    #[test]
+    fn a_ca_out_of_its_validity_window_is_refused() {
+        let ca = ca("cluster", true);
+        assert!(verifier(&ca.2).check(&leaf(&ca)).is_err());
+    }
+
+    #[test]
+    fn a_leaf_naming_another_issuer_is_refused() {
+        // Same key, a different subject: the signature verifies, the issuer
+        // does not match the CA the node trusts.
+        let trusted = ca("cluster", false);
+        let other = (
+            {
+                let mut p = trusted.0.clone();
+                p.distinguished_name = rcgen::DistinguishedName::new();
+                p.distinguished_name
+                    .push(DnType::CommonName, "someone else");
+                p
+            },
+            KeyPair::from_pem(&trusted.1.serialize_pem()).unwrap(),
+            String::new(),
+        );
+        let error = verifier(&trusted.2).check(&leaf(&other)).unwrap_err();
+        assert!(error.contains("not issued by the cluster CA"), "{error}");
+    }
 }
