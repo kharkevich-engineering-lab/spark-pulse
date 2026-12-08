@@ -25,7 +25,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import APIRouter, HTTPException
 
-from spark_pulse import tools
+from spark_pulse import cluster, tools
 from spark_pulse.agent.node_tuning import TUNING_IDS
 from spark_pulse.config import config
 from spark_pulse.engines import reset_registry
@@ -175,6 +175,11 @@ def _environment_block() -> dict:
         "control_agent": config.control_agent,
         "advertise_url": config.advertise_url,
         "leader": _leader_block(),
+        # Where settings and secrets are read from (#292), and which fields
+        # *this process's* environment pins. Overrides are per replica, not
+        # shared state: another replica may report a different list.
+        "config_store": "database" if cluster.ha_mode() else "files",
+        "env_overrides": config.env_managed,
         "mcp_enabled": config.mcp_enabled,
         "mcp_path": config.mcp_path,
         "thread_pool_size": config.thread_pool_size,
@@ -202,6 +207,7 @@ def _leader_block() -> dict:
             "url": "",
             "term": 0,
             "this_replica": "",
+            "error": "",
         }
     return lease.holder_summary()
 

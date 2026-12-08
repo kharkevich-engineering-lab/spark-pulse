@@ -254,12 +254,39 @@ def _build_leadership(app: FastAPI) -> leadership.Leadership:
     def runtime():
         return getattr(app.state, "control_plane", None)
 
+    def sync_ssh() -> None:
+        # HA: this replica's bootstrap key and known_hosts are renderings of the
+        # shared rows, refreshed on acquiring the lease (#310), as part of
+        # preparing to lead. A key this replica cannot open (the wrong cluster
+        # key, a key that disagrees with its public half) means it would lead
+        # with an identity no node trusts: that refuses the lease and shows in
+        # the leader block. Anything else is logged and the lease is kept.
+        import logging
+
+        from spark_pulse import cluster as cluster_mod
+        from spark_pulse.agent import ssh_store
+
+        try:
+            ssh_store.sync_to_files(agent_state_dir(), tools.ssh.known_hosts_path())
+        except cluster_mod.ClusterKeyError:
+            logging.getLogger(__name__).error(
+                "could not sync the SSH identity: the cluster key does not "
+                "open it; not leading",
+                exc_info=True,
+            )
+            raise
+        except Exception:
+            logging.getLogger(__name__).error(
+                "could not sync the SSH identity", exc_info=True
+            )
+
     def prepare(term: int) -> None:
         # In order, before an agent session is accepted: migrate (and refuse a
         # database newer than this binary), then reload the ledger's working
         # copy, which a standby holds as of its own start.
         if lease.ha:
             db.migrate()
+            sync_ssh()
             current = runtime()
             if current is not None:
                 current.server.ledger.reload()
