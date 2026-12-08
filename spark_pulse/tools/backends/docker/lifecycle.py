@@ -346,8 +346,9 @@ def check_liveness(
     does not judge — not running, or a stop or delete is in flight.
 
     A rank recorded before ``serve_patterns`` existed has nothing to look for
-    in a process table, so for such a run the readiness URL is the only
-    signal, and it alone can end it.
+    in a process table: its container exiting still ends the run, and refusals
+    of the readiness URL are reported like any other, never fatal (a long
+    prefill refuses for minutes).
     """
     records = state._load_records()
     live = {str(r.get("id")) for r in records}
@@ -360,7 +361,6 @@ def check_liveness(
 
     services = services or state.rank_services()
     unknown_reason = ""
-    legacy = False
     entries = sorted(state.rank_entries(record), key=lambda e: e.get("rank", 0))
     for entry in entries:
         rank = entry.get("rank", 0)
@@ -389,8 +389,7 @@ def check_liveness(
             )
         patterns = [str(p) for p in entry.get("serve_patterns") or [] if p]
         if not patterns:
-            legacy = True
-            continue
+            continue  # a pre-#354 record: only a gone container proves death
         alive, why = probe_serve_process(docker, name, patterns)
         if alive is False:
             return _liveness_dead(
@@ -416,16 +415,6 @@ def check_liveness(
     _refusals[deployment_id] = count
     if count < LIVENESS_REFUSALS:
         return {"verdict": ALIVE, "reason": f"{url} refused {count} check(s)"}
-    if legacy:
-        head = next((e for e in entries if e.get("is_head")), entries[0])
-        return _liveness_dead(
-            deployment_id,
-            services,
-            entries,
-            head,
-            f"rank {head.get('rank', 0)}: {url} refused {count} checks in a row "
-            "and this run's record cannot say what process to look for",
-        )
     return _unknown(
         f"{url} has refused {count} checks in a row although the serve process "
         "is up (or answers for another model)"

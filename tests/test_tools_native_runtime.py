@@ -914,25 +914,30 @@ class TestServeProcessLiveness:
         assert "refused" in result["reason"]
         assert native.get_deployment(plan.deployment_id)["status"] == "running"
 
-    def test_a_run_from_before_serve_patterns_is_judged_by_its_url_alone(
+    def test_a_run_from_before_serve_patterns_is_never_ended_by_refusals(
         self, native, docker
     ):
-        plan, _ = self._running_run(native, docker)
+        plan, container = self._running_run(native, docker)
         records = tools.deployment_records.load()
         for rank in records[0]["ranks"]:
             rank.pop("serve_patterns")
         tools.deployment_records.save(records)
+        services = lambda _n: docker  # noqa: E731
 
-        # The process check is skipped, so a healthy URL is alive, not unknown.
-        result = native.check_liveness(plan.deployment_id, services=lambda _n: docker)
-        assert result["verdict"] == "alive"
+        assert native.check_liveness(plan.deployment_id, services=services)[
+            "verdict"
+        ] == ("alive")
 
         with patch.object(docker_lifecycle, "probe_ready", return_value=False):
-            for _ in range(docker_lifecycle.LIVENESS_REFUSALS):
-                result = native.check_liveness(
-                    plan.deployment_id, services=lambda _n: docker
-                )
+            for _ in range(docker_lifecycle.LIVENESS_REFUSALS + 2):
+                result = native.check_liveness(plan.deployment_id, services=services)
 
+        assert result["verdict"] == "unknown"
+        assert native.get_deployment(plan.deployment_id)["status"] == "running"
+
+        # A container that exited is still proof.
+        container.stop()
+        result = native.check_liveness(plan.deployment_id, services=services)
         assert result["verdict"] == "dead"
         assert native.get_deployment(plan.deployment_id)["status"] == "error"
 
