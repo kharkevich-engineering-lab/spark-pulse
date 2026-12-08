@@ -1418,6 +1418,28 @@ fn gpu_xid(env: &Env) -> CheckFinding {
 
 // -- the host (#270): time sync, the model disk, container storage, swap, NVMe --
 
+/// Time services other than `systemd-timesyncd` that may be in charge of the
+/// clock. The helper refuses `SetTimeSync` while one of these is active (the
+/// same list, `OTHER_TIME_SERVICES` in `helper/src/tunings.rs`).
+const OTHER_TIME_SERVICES: [&str; 5] = [
+    "chronyd.service",
+    "chrony.service",
+    "ntpd.service",
+    "ntp.service",
+    "ntpsec.service",
+];
+
+/// The first of those that is `active`, or empty.
+fn other_time_service(env: &Env) -> String {
+    for unit in OTHER_TIME_SERVICES {
+        let ran = systemctl_unit(env, &["is-active"], unit);
+        if ran.ok() && ran.stdout.trim() == "active" {
+            return unit.trim_end_matches(".service").to_string();
+        }
+    }
+    String::new()
+}
+
 /// Seconds since boot, from `/proc/uptime`.
 fn uptime_seconds(host: &Host) -> Option<u64> {
     let text = host.read("/proc/uptime")?;
@@ -1500,6 +1522,7 @@ fn time_sync(env: &Env) -> CheckFinding {
         text("problem", problem),
         text("synchronized", synchronized),
         text("ntp", ntp),
+        text("other_service", other_time_service(env)),
     ];
     if let Some(up) = uptime {
         readings.push(int("uptime_seconds", up));
@@ -2804,6 +2827,20 @@ mod tests {
             .readings
             .iter()
             .all(|r| r.name != "service_age_seconds"));
+    }
+
+    #[test]
+    fn time_sync_names_another_time_service_that_is_active() {
+        let root = scratch("time-other");
+        let exec = Table::new(&[
+            (TIME, 0, "NTP=no\nNTPSynchronized=no\n", ""),
+            ("systemctl is-active -- chrony.service", 0, "active\n", ""),
+        ]);
+        let found = ask(&root, &exec, "time_sync", |_| {});
+        assert_eq!(text_of(&found[0], "other_service"), "chrony");
+        let quiet = Table::new(&[(TIME, 0, "NTP=no\nNTPSynchronized=no\n", "")]);
+        let found = ask(&root, &quiet, "time_sync", |_| {});
+        assert_eq!(text_of(&found[0], "other_service"), "");
     }
 
     #[test]

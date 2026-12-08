@@ -2368,14 +2368,103 @@ async def test_the_verify_gives_up_after_its_bound_and_judges_what_it_reads(
         )[-1],
     )
     waits = []
+    clock = [1000.0]
 
     async def counted(seconds):
         waits.append(seconds)
+        clock[0] += seconds
 
     monkeypatch.setattr(doctor, "_sleep", counted)
+    monkeypatch.setattr(doctor, "_monotonic", lambda: clock[0])
     treated = await treat(agent_server, report.node_id, access=None)
     assert sum(waits) <= doctor.TIME_SYNC_VERIFY_SECONDS
     assert treated.get("time-sync").status == "warn"
+    # Applied, with the re-check still pending: not a failed repair.
+    done = [r for r in treated.repairs if r.check == "time-sync"]
+    assert done[0].applied is True
+    assert done[-1].action == "re-check" and done[-1].applied is True
+    assert "still pending" in done[-1].detail
+
+
+@pytest.mark.asyncio
+async def test_the_verify_asks_only_for_the_time_sync_read_and_stops_when_it_is_gone(
+    monkeypatch,
+):
+    from spark_pulse.agent.doctor import DoctorReport, Finding, _verify_time_sync
+    from spark_pulse.agent.doctor_checks import Reads
+
+    asked = []
+
+    def asker(_server, _node, _lost=None):
+        async def ask(request):
+            asked.append(list(request.checks))
+            return {
+                c: Reads(reachable=False, error="agent gone") for c in request.checks
+            }
+
+        return ask
+
+    monkeypatch.setattr(doctor, "_asker", asker)
+    clock = [0.0]
+
+    async def counted(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(doctor, "_sleep", counted)
+    monkeypatch.setattr(doctor, "_monotonic", lambda: clock[0])
+    fresh = DoctorReport(node_id="n")
+    fresh.findings = [Finding("time-sync", "warn", "waiting for the first sync")]
+    report = DoctorReport(node_id="n")
+    await _verify_time_sync(None, "n", fresh, report)
+    assert asked == [["time_sync"]]
+    assert report.repairs == []
+
+
+@pytest.mark.asyncio
+async def test_the_verify_deadline_counts_the_reads_themselves(monkeypatch):
+    from spark_pulse.agent.doctor import DoctorReport, Finding, _verify_time_sync
+    from spark_pulse.agent.doctor_checks import Reads
+
+    clock = [0.0]
+
+    def asker(_server, _node, _lost=None):
+        async def ask(request):
+            clock[0] += 25.0  # a slow read
+            return {
+                "time_sync": Reads(
+                    values={
+                        "read": True,
+                        "synchronized": "no",
+                        "ntp": "yes",
+                        "uptime_seconds": 5,
+                        "service_age_seconds": 5,
+                    }
+                )
+            }
+
+        return ask
+
+    async def instant(_seconds):
+        return None
+
+    monkeypatch.setattr(doctor, "_asker", asker)
+    monkeypatch.setattr(doctor, "_sleep", instant)
+    monkeypatch.setattr(doctor, "_monotonic", lambda: clock[0])
+    fresh = DoctorReport(node_id="n")
+    fresh.findings = [Finding("time-sync", "warn", "waiting")]
+    report = DoctorReport(node_id="n")
+    await _verify_time_sync(None, "n", fresh, report)
+    assert clock[0] <= 75.0  # three reads at most, never minutes
+    assert report.repairs[-1].action == "re-check"
+
+
+def test_the_simulated_helper_refuses_time_sync_beside_another_time_service(tmp_path):
+    node = make_node(tmp_path).with_other_time_service("chrony")
+    refused = helper_sim._HANDLERS["SetTimeSync"](
+        helper_pb2.SetTimeSync(enabled=True), node
+    )
+    assert refused.kind == helper_pb2.REFUSED and "chrony" in refused.detail
+    assert node.signals.ntp_enabled is True  # nothing was changed
 
 
 @pytest.mark.asyncio

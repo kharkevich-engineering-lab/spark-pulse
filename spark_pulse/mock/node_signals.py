@@ -133,6 +133,8 @@ class NodeSignals:
     #: Reads of ``timedatectl`` that still say not synchronised before it does:
     #: a service just switched on takes a moment to find its source.
     sync_in_reads: int = 0
+    #: Another time service (``chrony``) that is in charge of the clock, or None.
+    other_time_service: str | None = None
     model_disk_free: int | None = None
     engine_root_free: int | None = None
     inodes_free: int | None = None
@@ -707,6 +709,10 @@ class FaultInjectors:
         """The node's time service is switched off, so it is not synchronised."""
         self.signals.ntp_enabled = False
         self.signals.ntp_synchronized = False
+        return self
+
+    def with_other_time_service(self, name: str = "chrony"):
+        self.signals.other_time_service = name
         return self
 
     def with_time_service_age(self, seconds: int):

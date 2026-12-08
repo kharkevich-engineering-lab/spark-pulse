@@ -380,6 +380,7 @@ class _Reads:
             "synchronized": synchronized,
             "ntp": values.get("NTP", "").strip(),
             "uptime_seconds": signals.uptime_seconds,
+            "other_service": signals.other_time_service or "",
         }
         if signals.ntp_enabled:
             age = signals.time_service_age

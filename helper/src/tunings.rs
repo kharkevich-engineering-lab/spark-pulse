@@ -490,6 +490,30 @@ impl Action for SetConsequentialTuning {
 
 pub struct SetTimeSync;
 
+/// Time services that, when active, are in charge of the clock: `timedatectl
+/// set-ntp true` would start `systemd-timesyncd` beside them and the two would
+/// fight. The same list the agent's `time_sync` read reports from.
+const OTHER_TIME_SERVICES: [&str; 5] = [
+    "chronyd.service",
+    "chrony.service",
+    "ntpd.service",
+    "ntp.service",
+    "ntpsec.service",
+];
+
+/// The first of those that is active. A unit that is not active exits non-zero,
+/// which is an error here and so is not it.
+fn active_time_service(env: &Env) -> Option<&'static str> {
+    OTHER_TIME_SERVICES.into_iter().find(|unit| {
+        run_bounded(
+            &env.systemctl,
+            &["is-active", "--", unit],
+            Duration::from_secs(5),
+        )
+        .is_ok_and(|said| said == "active")
+    })
+}
+
 fn need_timedatectl(env: &Env) -> Result<(), String> {
     if env.timedatectl.exists() {
         Ok(())
@@ -532,6 +556,17 @@ impl Action for SetTimeSync {
     /// that fails or disagrees is a `partial:` failure naming the step that
     /// ran, so the caller does not repeat a change that was made.
     fn run(req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
+        if req.enabled {
+            if let Some(other) = active_time_service(env) {
+                return Err(Failure::new(
+                    crate::proto::FailureKind::Refused,
+                    format!(
+                        "{other} is in charge of the clock: not starting \
+                         systemd-timesyncd beside it"
+                    ),
+                ));
+            }
+        }
         let word = if req.enabled { "true" } else { "false" };
         let deadline = std::time::Instant::now() + budget(2);
         let step = format!("timedatectl set-ntp {word}");
@@ -942,6 +977,27 @@ mod tests {
         assert_eq!(
             log(dir.path(), "timedatectl"),
             "set-ntp true\nshow -p NTP --value\n"
+        );
+    }
+
+    #[test]
+    fn time_sync_is_refused_while_chrony_is_in_charge_and_nothing_is_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = env_in(dir.path());
+        env.systemctl = recorder(
+            dir.path(),
+            "systemctl",
+            "case \"$*\" in *chrony.service*) echo active;; *) exit 3;; esac",
+        );
+        let refused = SetTimeSync::run(&proto::SetTimeSync { enabled: true }, &env).unwrap_err();
+        assert_eq!(refused.kind, FailureKind::Refused as i32, "{refused:?}");
+        assert!(refused.detail.contains("chrony"), "{}", refused.detail);
+        assert_eq!(log(dir.path(), "timedatectl"), "");
+        // Switching the service off is never refused for that reason.
+        assert!(SetTimeSync::run(&proto::SetTimeSync { enabled: false }, &env).is_err());
+        assert_eq!(
+            log(dir.path(), "timedatectl"),
+            "set-ntp false\nshow -p NTP --value\n"
         );
     }
 

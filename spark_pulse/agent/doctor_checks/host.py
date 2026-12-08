@@ -90,6 +90,32 @@ def evaluate_time_sync(reads: Reads, ctx: CheckContext) -> Finding:
             )
         )
         return Finding("time-sync", "ok", f"the clock is synchronised{tail}")
+    other = reads.text("other_service").strip()
+    if other:
+        # Another time service is in charge: timedatectl's switch is about
+        # systemd-timesyncd, and switching that on beside it would make two.
+        return Finding(
+            "time-sync",
+            "broken",
+            f"the clock is not synchronised and {other} is the node's time "
+            "service, so timedatectl's NTP switch is not the one to change",
+            verdict=NEEDS_HUMAN,
+            remedy=f"check that {other} can reach its time sources "
+            f"(chronyc sources, or journalctl -u {other}); leave "
+            "systemd-timesyncd off",
+        )
+    uptime = reads.get("uptime_seconds")
+    if (
+        service == "no"
+        and isinstance(uptime, int)
+        and uptime < FIRST_SYNC_GRACE_SECONDS
+    ):
+        return Finding(
+            "time-sync",
+            "warn",
+            f"waiting for the first sync: the node booted {uptime}s ago and the "
+            "clock is not synchronised yet",
+        )
     if service == "no":
         return Finding(
             "time-sync",

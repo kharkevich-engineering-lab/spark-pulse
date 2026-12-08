@@ -166,6 +166,7 @@ AGENT_POLL_SECONDS = 1.0
 TIME_SYNC_VERIFY_SECONDS = 60.0
 TIME_SYNC_POLL_SECONDS = 5.0
 _sleep = asyncio.sleep
+_monotonic = time.monotonic
 
 #: How far the count is allowed to walk. A cache with 17,980 foreign entries
 #: is as broken as one with 20,000 and the operator does not read the
@@ -2254,29 +2255,8 @@ async def treat(
                 )
             )
             return report
-        waited = 0.0
-        while (
-            any(r.check == "time-sync" and r.applied for r in report.repairs)
-            and fresh.get("time-sync") is not None
-            and fresh.get("time-sync").status != "ok"
-            and waited < TIME_SYNC_VERIFY_SECONDS
-        ):
-            await _sleep(TIME_SYNC_POLL_SECONDS)
-            waited += TIME_SYNC_POLL_SECONDS
-            try:
-                fresh, _ = await _diagnose(
-                    server,
-                    node_id,
-                    access=access,
-                    connector=connector,
-                    tunings=named,
-                    auth_enabled=auth_enabled,
-                )
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - judged on what was read
-                logger.warning("doctor: the time-sync re-check failed: %s", exc)
-                break
+        if any(r.check == "time-sync" and r.applied for r in report.repairs):
+            await _verify_time_sync(server, node_id, fresh, report)
         if helper_status == "installed":
             # A unit the install started takes a moment to answer: look again
             # before judging it, and say what the install did and what the
@@ -2299,6 +2279,68 @@ async def treat(
     if skipped:
         _gate_helper(report, skipped)
     return report
+
+
+async def _verify_time_sync(
+    server: ControlPlaneServer,
+    node_id: str,
+    fresh: DoctorReport,
+    report: DoctorReport,
+) -> None:
+    """Look at the clock again after ``set-time-sync`` until it is synchronised.
+
+    A time service just switched on needs a moment to find its source, so the
+    one read the re-check made is not the verdict. Only the ``time-sync`` read is
+    repeated (not the whole catalogue), the whole wait has one monotonic
+    deadline of :data:`TIME_SYNC_VERIFY_SECONDS` that the reads themselves count
+    against, and an ``unknown`` answer (the agent is gone) ends it at once. When
+    the deadline passes the repair stands as applied and the re-check is said to
+    be pending: a first sync that is late is not a failed repair.
+    """
+    from spark_pulse.agent.doctor_checks import evaluate_reads
+
+    check = next(c for c in CHECKS if c.id == "time-sync")
+    ask = _asker(server, node_id)
+    deadline = _monotonic() + TIME_SYNC_VERIFY_SECONDS
+    while True:
+        current = fresh.get("time-sync")
+        if current is None or current.status in ("ok", "unknown"):
+            return
+        left = deadline - _monotonic()
+        if left <= 0:
+            break
+        await _sleep(min(TIME_SYNC_POLL_SECONDS, left))
+        request = diagnosis.DiagnoseRequest(tier="full", checks=[check.read])
+        try:
+            reads = await ask(request)
+            found = evaluate_reads(
+                check,
+                reads.get(check.read, Reads(reachable=False, error="not asked")),
+                CheckContext(),
+                channel="agent",
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - judged on what was read
+            logger.warning("doctor: the time-sync re-check failed: %s", exc)
+            return
+        if found is None or found.status == "unknown":
+            return
+        if found.status == "broken":
+            return
+        fresh.findings = [
+            found if f.check == "time-sync" else f for f in fresh.findings
+        ]
+    report.repairs.append(
+        Repair(
+            "time-sync",
+            "re-check",
+            True,
+            "the time service is switched on; the clock has not synchronised "
+            f"within {int(TIME_SYNC_VERIFY_SECONDS)}s, so the re-check is still "
+            "pending (the first sync can take longer): look again shortly",
+        )
+    )
 
 
 async def _await_agent_restart(server: ControlPlaneServer, node_id: str) -> None:

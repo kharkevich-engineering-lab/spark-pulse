@@ -105,7 +105,25 @@ def test_a_service_that_has_run_a_long_time_and_cannot_sync_is_broken():
     # With no age to go on (another time service), it is judged as before.
     assert _check("time-sync", _fresh()).status == "broken"
     # A service that is off is never "waiting".
-    assert _check("time-sync", _fresh(uptime=30, ntp="no")).status == "broken"
+    assert _check("time-sync", _fresh(uptime=900_000, ntp="no")).status == "broken"
+
+
+def test_another_time_service_in_charge_is_named_and_gets_no_switch_remedy():
+    values = dict(_time("no", "no").values)
+    values["other_service"] = "chrony"
+    found = _check("time-sync", Reads(values=values))
+    assert found.status == "broken" and found.verdict == dc.NEEDS_HUMAN
+    assert "chrony" in found.detail and found.remedy != dc.TIME_SYNC_REMEDY
+    # Nor is the switch offered when the clock is on and still not synchronised.
+    values["ntp"] = "yes"
+    assert _check("time-sync", Reads(values=values)).verdict == dc.NEEDS_HUMAN
+
+
+def test_a_freshly_booted_node_with_the_switch_off_waits_too():
+    values = dict(_time("no", "no").values)
+    values["uptime_seconds"] = 90
+    found = _check("time-sync", Reads(values=values))
+    assert found.status == "warn" and "waiting for the first sync" in found.detail
 
 
 def test_a_time_sync_the_node_would_not_say_is_unknown():
