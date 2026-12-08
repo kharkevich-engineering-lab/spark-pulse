@@ -137,6 +137,9 @@ pub struct Ran {
     pub stdout: String,
     pub stderr: String,
     pub timed_out: bool,
+    /// The program does not exist (the exec itself failed with `NotFound`),
+    /// which is not the same as it having run and failed.
+    pub not_found: bool,
 }
 
 impl Ran {
@@ -161,6 +164,7 @@ impl Exec for RealExec {
             Err(error) => Ran {
                 code: 127,
                 stderr: format!("{program}: {error}"),
+                not_found: error.kind() == std::io::ErrorKind::NotFound,
                 ..Ran::default()
             },
             Ok(output) if output.timed_out() => Ran {
@@ -168,12 +172,14 @@ impl Exec for RealExec {
                 stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
                 stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
                 timed_out: true,
+                not_found: false,
             },
             Ok(output) => Ran {
                 code: output.status.and_then(|s| s.code()).unwrap_or(-1),
                 stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
                 stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
                 timed_out: false,
+                not_found: false,
             },
         }
     }
@@ -1113,13 +1119,8 @@ fn versions(env: &Env) -> CheckFinding {
 
 // -- the GPU stack (#268) ------------------------------------------------------
 
-/// Where the NVIDIA Container Toolkit writes its CDI spec, in the order the
-/// runtimes look.
-const CDI_SPECS: [&str; 3] = [
-    "/var/run/cdi/nvidia.yaml",
-    "/etc/cdi/nvidia.yaml",
-    "/etc/cdi/nvidia.json",
-];
+/// The directories CDI specs are read from, in the order the runtimes look.
+const CDI_DIRS: [&str; 2] = ["/var/run/cdi", "/etc/cdi"];
 
 /// The most Xid lines one answer carries (the newest); `xid_truncated` says so.
 const MAX_XID_LINES: usize = 500;
@@ -1223,6 +1224,53 @@ fn parse_ctk_version(output: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Every NVIDIA CDI spec in the CDI directories, as `path|driver version`
+/// (the version is empty when the spec names no driver library). A spec is
+/// NVIDIA's when it declares the `nvidia.com/` kind.
+fn cdi_specs(host: &Host) -> Vec<String> {
+    let mut found = Vec::new();
+    for dir in CDI_DIRS {
+        let mut names: Vec<String> = fs::read_dir(host.at(dir))
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.ends_with(".yaml") || n.ends_with(".yml") || n.ends_with(".json"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        for name in names {
+            let path = format!("{dir}/{name}");
+            if let Ok(body) = fs::read_to_string(host.at(&path)) {
+                if body.contains("nvidia.com/") {
+                    found.push(format!("{path}|{}", cdi_driver_version(&body)));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The node's boot time (`btime` in `/proc/stat`), epoch seconds; 0 when it
+/// cannot be read. An Xid stored before it belongs to a boot that is over.
+fn boot_epoch(host: &Host) -> u64 {
+    read_trim(host, "/proc/stat")
+        .lines()
+        .find_map(|l| l.strip_prefix("btime "))
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Whether a journalctl stderr says the user cannot see the system journal
+/// (the kernel log lives there): the notice it prints, with or without an
+/// error exit, when the user is in neither `adm` nor `systemd-journal`.
+fn journal_refused(stderr: &str) -> bool {
+    let low = stderr.to_lowercase();
+    low.contains("insufficient permissions")
+        || low.contains("no journal files were opened")
+        || low.contains("not seeing messages from other users")
+}
+
 /// The driver, the toolkit, the CDI spec and persistence mode, read together.
 /// `nvidia-smi` runs directly (the agent has no NVML read yet); a field it
 /// declines to report (`[N/A]`) is empty, never zero.
@@ -1258,24 +1306,16 @@ fn gpu(env: &Env) -> CheckFinding {
     } else {
         String::new()
     };
-    let (cdi_path, cdi_driver) = CDI_SPECS
-        .iter()
-        .find_map(|path| {
-            fs::read_to_string(env.host.at(path))
-                .ok()
-                .map(|body| ((*path).to_string(), cdi_driver_version(&body)))
-        })
-        .unwrap_or_default();
+    let cdi_specs = cdi_specs(env.host);
     read_ok(
         "gpu",
         vec![
             text("driver", driver),
             list("gpu_names", &names),
             text("persistence", persistence),
-            flag("ctk_present", ctk.code != 127),
+            flag("ctk_present", !ctk.not_found),
             text("ctk_version", ctk_version),
-            text("cdi_path", cdi_path),
-            text("cdi_driver", cdi_driver),
+            list("cdi_specs", &cdi_specs),
         ],
     )
 }
@@ -1303,9 +1343,29 @@ fn parse_xid_lines(log: &str) -> Vec<String> {
 }
 
 /// The Xid errors of the last 24 hours in the kernel log, read as the agent's
-/// own user (`journalctl -k`, constant arguments, no shell). A log the user may
-/// not read is `xid_read: false` with why: silence is never a clean bill.
+/// own user (`journalctl -k`, constant arguments, no shell).
+///
+/// With `--grep`, journalctl exits 1 (`-ENOENT` in `action_show`, systemd's
+/// `journalctl-show.c`) and prints `-- No entries --` when nothing matched:
+/// that, with an empty stderr, is *no Xid*. Any other failure is a log that
+/// was not read. And an empty answer is only trusted after a second,
+/// unfiltered read (`journalctl -k -n 0`) shows the user can see the system
+/// journal at all: a user in neither `adm` nor `systemd-journal` gets an empty
+/// answer and a notice, not an error.
 fn gpu_xid(env: &Env) -> CheckFinding {
+    let boot = boot_epoch(env.host);
+    let unread = |why: String| {
+        read_ok(
+            "gpu_xid",
+            vec![
+                flag("xid_read", false),
+                text("xid_problem", why),
+                list::<String>("xid_events", &[]),
+                flag("xid_truncated", false),
+                int("boot_epoch", boot),
+            ],
+        )
+    };
     let ran = env.exec.run(
         "journalctl",
         &[
@@ -1319,22 +1379,22 @@ fn gpu_xid(env: &Env) -> CheckFinding {
         ],
         EXEC_TIMEOUT,
     );
-    let refused = ran
-        .stderr
-        .to_lowercase()
-        .contains("insufficient permissions");
-    if !ran.ok() || refused {
-        return read_ok(
-            "gpu_xid",
-            vec![
-                flag("xid_read", false),
-                text("xid_problem", first(&ran.stderr)),
-                list::<String>("xid_events", &[]),
-                flag("xid_truncated", false),
-            ],
-        );
-    }
     let mut events = parse_xid_lines(&ran.stdout);
+    let no_match = ran.code == 1 && !ran.timed_out && ran.stderr.trim().is_empty();
+    if events.is_empty() {
+        if journal_refused(&ran.stderr) {
+            return unread(first(&ran.stderr));
+        }
+        if !ran.ok() && !no_match {
+            return unread(first(&ran.stderr));
+        }
+        let probe = env
+            .exec
+            .run("journalctl", &["-k", "-n", "0", "--no-pager"], EXEC_TIMEOUT);
+        if !probe.ok() || journal_refused(&probe.stderr) {
+            return unread(first(&probe.stderr));
+        }
+    }
     let truncated = events.len() > MAX_XID_LINES;
     if truncated {
         events.drain(..events.len() - MAX_XID_LINES);
@@ -1346,6 +1406,7 @@ fn gpu_xid(env: &Env) -> CheckFinding {
             text("xid_problem", ""),
             list("xid_events", &events),
             flag("xid_truncated", truncated),
+            int("boot_epoch", boot),
         ],
     )
 }
@@ -1669,6 +1730,7 @@ mod tests {
                                 stdout: out.to_string(),
                                 stderr: err.to_string(),
                                 timed_out: false,
+                                not_found: false,
                             },
                         )
                     })
@@ -1683,6 +1745,7 @@ mod tests {
             self.0.get(&key).cloned().unwrap_or(Ran {
                 code: 127,
                 stderr: format!("not scripted: {key}"),
+                not_found: true,
                 ..Ran::default()
             })
         }
@@ -2148,8 +2211,14 @@ mod tests {
         write(
             &root,
             "/var/run/cdi/nvidia.yaml",
-            "hostPath: /usr/lib/aarch64-linux-gnu/libcuda.so.580.95.05\n",
+            "kind: nvidia.com/gpu\nhostPath: /usr/lib/aarch64-linux-gnu/libcuda.so.580.95.05\n",
         );
+        write(
+            &root,
+            "/etc/cdi/old.json",
+            "{\"kind\": \"nvidia.com/gpu\", \"p\": \"libcuda.so.575.51.03\"}",
+        );
+        write(&root, "/etc/cdi/other.yaml", "kind: vendor.com/thing\n");
         let exec = Table::new(&[
             (
                 "nvidia-smi --query-gpu=driver_version,name --format=csv,noheader",
@@ -2175,32 +2244,99 @@ mod tests {
         assert_eq!(list_of(&found[0], "gpu_names"), vec!["NVIDIA GB10"]);
         assert_eq!(text_of(&found[0], "persistence"), "not_reported");
         assert_eq!(text_of(&found[0], "ctk_version"), "1.18.0");
-        assert_eq!(text_of(&found[0], "cdi_driver"), "580.95.05");
-        assert_eq!(text_of(&found[0], "cdi_path"), "/var/run/cdi/nvidia.yaml");
+        assert_eq!(
+            list_of(&found[0], "cdi_specs"),
+            vec![
+                "/var/run/cdi/nvidia.yaml|580.95.05",
+                "/etc/cdi/old.json|575.51.03"
+            ]
+        );
+        assert!(flag_of(&found[0], "ctk_present"));
+    }
+
+    #[test]
+    fn a_missing_nvidia_ctk_is_not_found_not_a_failure() {
+        let root = scratch("gpu-no-ctk");
+        let exec = Table::new(&[]);
+        let found = ask(&root, &exec, "gpu", |_| {});
+        assert!(!flag_of(&found[0], "ctk_present"));
+
+        let failing = Table::new(&[("nvidia-ctk --version", 1, "", "boom")]);
+        let found = ask(&root, &failing, "gpu", |_| {});
+        assert!(flag_of(&found[0], "ctk_present"));
+    }
+
+    const XID_READ: &str = "journalctl -k --since=-24h -g NVRM: Xid -o short-iso --no-pager";
+    const XID_PROBE: &str = "journalctl -k -n 0 --no-pager";
+    const HINT: &str = "Hint: You are currently not seeing messages from other users and the system.\n      Users in groups 'adm', 'systemd-journal' can see all messages.\n";
+
+    fn xid_read(rows: &[(&str, i32, &str, &str)]) -> CheckFinding {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let root = scratch(&format!("xid-{n}"));
+        write(&root, "/proc/stat", "cpu 1 2 3\nbtime 1700000000\n");
+        let exec = Table::new(rows);
+        ask(&root, &exec, "gpu_xid", |_| {}).remove(0)
     }
 
     #[test]
     fn a_kernel_log_the_user_cannot_read_is_not_a_clean_one() {
-        let root = scratch("xid-refused");
-        let refused = Table::new(&[(
-            "journalctl -k --since=-24h -g NVRM: Xid -o short-iso --no-pager",
+        // An error exit with the permission notice.
+        let found = xid_read(&[(
+            XID_READ,
             1,
             "",
             "No journal files were opened due to insufficient permissions.\n",
         )]);
-        let found = ask(&root, &refused, "gpu_xid", |_| {});
-        assert!(!flag_of(&found[0], "xid_read"));
-        assert!(text_of(&found[0], "xid_problem").contains("insufficient permissions"));
+        assert!(!flag_of(&found, "xid_read"));
+        assert!(text_of(&found, "xid_problem").contains("insufficient permissions"));
+    }
 
-        let clean = Table::new(&[(
-            "journalctl -k --since=-24h -g NVRM: Xid -o short-iso --no-pager",
+    #[test]
+    fn the_hint_about_other_users_is_a_log_that_was_not_read() {
+        // Exit 0, no lines, the hint: journalctl succeeded at showing nothing.
+        let found = xid_read(&[(XID_READ, 0, "-- No entries --\n", HINT)]);
+        assert!(!flag_of(&found, "xid_read"));
+        // The filtered read said no match, cleanly; the unfiltered probe shows
+        // the hint: the journal is not the user's to read.
+        let found = xid_read(&[
+            (XID_READ, 1, "-- No entries --\n", ""),
+            (XID_PROBE, 0, "", HINT),
+        ]);
+        assert!(!flag_of(&found, "xid_read"));
+        assert!(text_of(&found, "xid_problem").contains("not seeing messages"));
+    }
+
+    #[test]
+    fn no_match_is_exit_one_with_nothing_on_stderr_and_is_no_entries() {
+        let found = xid_read(&[
+            (XID_READ, 1, "-- No entries --\n", ""),
+            (XID_PROBE, 0, "", ""),
+        ]);
+        assert!(flag_of(&found, "xid_read"));
+        assert!(list_of(&found, "xid_events").is_empty());
+        assert_eq!(int_of(&found, "boot_epoch"), 1_700_000_000);
+    }
+
+    #[test]
+    fn a_failure_that_is_not_no_match_is_not_no_entries() {
+        // Exit 1 with something on stderr, a timeout-style exit, a crash.
+        for (code, err) in [(1, "Failed to open journal\n"), (2, ""), (-1, "")] {
+            let found = xid_read(&[(XID_READ, code, "", err), (XID_PROBE, 0, "", "")]);
+            assert!(!flag_of(&found, "xid_read"), "{code} {err}");
+        }
+    }
+
+    #[test]
+    fn lines_found_are_read_even_beside_the_hint() {
+        let found = xid_read(&[(
+            XID_READ,
             0,
-            "-- No entries --\n",
-            "",
+            "2026-12-07T10:00:00+0000 h kernel: NVRM: Xid (PCI:0000:0f:00): 79, pid=1\n",
+            HINT,
         )]);
-        let found = ask(&root, &clean, "gpu_xid", |_| {});
-        assert!(flag_of(&found[0], "xid_read"));
-        assert!(list_of(&found[0], "xid_events").is_empty());
+        assert!(flag_of(&found, "xid_read"));
+        assert_eq!(list_of(&found, "xid_events").len(), 1);
     }
 
     #[test]

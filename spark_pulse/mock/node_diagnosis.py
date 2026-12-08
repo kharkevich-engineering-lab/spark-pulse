@@ -306,12 +306,13 @@ class _Reads:
         ctk_version = ""
         if code == 0 and "version" in ctk:
             ctk_version = ctk.split("version", 1)[1].strip()
-        cdi_path, cdi_driver = "", ""
+        cdi_specs = []
         spec = node_signals.cdi_spec(self.node.signals, "/var/run/cdi/nvidia.yaml")
         if spec is not None:
-            cdi_path = "/var/run/cdi/nvidia.yaml"
             found = re.search(r"libcuda\.so\.([0-9][0-9.]*[0-9])", spec[1])
-            cdi_driver = found.group(1) if found else ""
+            cdi_specs.append(
+                f"/var/run/cdi/nvidia.yaml|{found.group(1) if found else ''}"
+            )
         return [
             _ok(
                 "gpu",
@@ -321,11 +322,13 @@ class _Reads:
                     "persistence": persistence,
                     "ctk_present": code != 127,
                     "ctk_version": ctk_version,
-                    "cdi_path": cdi_path,
-                    "cdi_driver": cdi_driver,
+                    "cdi_specs": cdi_specs,
                 },
             )
         ]
+
+    def _boot_epoch(self) -> int:
+        return int(time.time()) - self.node.signals.uptime_seconds
 
     def gpu_xid(self) -> list[Finding]:
         code, log = self._run(
@@ -340,6 +343,7 @@ class _Reads:
                         "xid_problem": _first(log),
                         "xid_events": [],
                         "xid_truncated": False,
+                        "boot_epoch": self._boot_epoch(),
                     },
                 )
             ]
@@ -356,6 +360,7 @@ class _Reads:
                     "xid_problem": "",
                     "xid_events": events,
                     "xid_truncated": False,
+                    "boot_epoch": self._boot_epoch(),
                 },
             )
         ]

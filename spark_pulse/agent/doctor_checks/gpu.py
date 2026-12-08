@@ -15,13 +15,18 @@ control plane already stores (``gpu.xid``, #254) and the kernel log the agent
 reads itself. The same Xid reaches both, so an error is identified by its code
 and the minute it happened in.
 
-Critical Xids are the ones NVIDIA's catalogue gives as a lost GPU, a failed
-uncorrectable-memory or firmware condition, or a link that went down: the GPU
-fell off the bus (79), uncorrectable ECC (48, 94 and 95, 140), the
-microcontroller halted or timed out (61, 62, 119, 120), an NVLink error (74).
-A reboot or a GPU reset is what they ask for, so they are ``broken``; the rest
-(an application's own fault, such as 13 or 31) are ``warn``. Source:
-https://docs.nvidia.com/deploy/xid-errors/index.html
+Critical Xids are the ones NVIDIA's Xid catalogue answers with a GPU reset
+or support (read 2026-12-08, https://docs.nvidia.com/deploy/xid-errors/
+analyzing-xid-catalog.html): 48 (double-bit ECC), 62 (internal micro-controller
+halt), 64 (memory remapping failure), 79 (GPU fell off the bus), 95
+(uncontained memory error), 119 (GSP RPC timeout), 120 (GSP error) and 140
+(unrecoverable ECC error escape). Left out on purpose: 94, a *contained*
+memory error, which the catalogue answers with restarting the affected
+application and a reset "when convenient" (a warning with that hint); 63, a
+remap that resets at the next opportunity; 74, an NVLink error, which a Spark
+(no NVLink) does not raise and whose action is only to report it; 61, listed as
+applying to no GPU family. Everything else is the application's own fault: a
+warning. Critical is ``broken``, the rest ``warn``, none ``ok``.
 """
 
 from __future__ import annotations
@@ -38,7 +43,10 @@ from spark_pulse.agent.doctor_checks.model import (
 )
 
 #: Xid codes that mean the GPU or its memory is not to be trusted.
-CRITICAL_XIDS = frozenset({48, 61, 62, 74, 79, 94, 95, 119, 120, 140})
+CRITICAL_XIDS = frozenset({48, 62, 64, 79, 95, 119, 120, 140})
+
+#: Xids that are a warning with a specific hint, not the generic one.
+CONTAINED_ECC_XID = 94
 
 #: How far back the doctor looks, in seconds. The agent's journal read and the
 #: stored-event filter both use this window.
@@ -84,11 +92,19 @@ def evaluate_driver(reads: Reads, ctx: CheckContext) -> Finding:
 # -- toolkit and CDI -------------------------------------------------------
 
 
+def _specs(reads: Reads) -> list[tuple[str, str]]:
+    """``(path, driver version)`` for each NVIDIA CDI spec the agent found."""
+    found = []
+    for item in reads.listing("cdi_specs"):
+        path, _, version = item.partition("|")
+        found.append((path, version.strip()))
+    return found
+
+
 def evaluate_toolkit(reads: Reads, ctx: CheckContext) -> Finding:
     version = reads.text("ctk_version").strip()
     driver = reads.text("driver").strip()
-    spec_path = reads.text("cdi_path").strip()
-    spec_driver = reads.text("cdi_driver").strip()
+    specs = _specs(reads)
     if not reads.flag("ctk_present"):
         return Finding(
             "gpu-toolkit",
@@ -96,20 +112,24 @@ def evaluate_toolkit(reads: Reads, ctx: CheckContext) -> Finding:
             "nvidia-ctk is not installed, so the toolkit and its CDI spec "
             "cannot be read; the container runtime may carry its own GPU hook",
         )
-    if spec_driver and driver and spec_driver != driver:
+    stale = [(p, v) for p, v in specs if v and driver and v != driver]
+    if stale:
+        named = "; ".join(
+            f"{p} was generated for driver {v} but driver {driver} is loaded"
+            for p, v in stale
+        )
         return Finding(
             "gpu-toolkit",
             "warn",
-            f"the CDI spec {spec_path} was generated for driver {spec_driver} "
-            f"but driver {driver} is loaded",
+            f"the CDI spec is stale: {named}",
             verdict=NEEDS_HUMAN,
             remedy="regenerate it on that machine: sudo nvidia-ctk cdi generate "
-            f"--output={spec_path}",
+            f"--output={stale[0][0]}",
         )
     detail = f"toolkit {version or 'version not reported'}"
-    if spec_path:
-        detail += f", CDI spec {spec_path}" + (
-            f" for driver {spec_driver}" if spec_driver else ""
+    if specs:
+        detail += ", CDI " + ", ".join(
+            f"{p}" + (f" for driver {v}" if v else "") for p, v in specs
         )
     else:
         detail += ", no CDI spec written"
@@ -149,24 +169,26 @@ def evaluate_persistence(reads: Reads, ctx: CheckContext) -> Finding:
 
 
 def merged_xids(reads: Reads, ctx: CheckContext) -> dict[int, list[float]]:
-    """Every Xid of the window by code, each (code, minute) once: the agent's
-    kernel-log read and the stored node events are the same errors seen twice."""
-    seen: set[tuple[int, int]] = set()
-    by_code: dict[int, list[float]] = defaultdict(list)
-
-    def add(code: int, epoch: float) -> None:
-        key = (code, _minute(epoch))
-        if key not in seen:
-            seen.add(key)
-            by_code[code].append(epoch)
-
-    for event in ctx.stored_xids or ():
-        add(*event)
+    """Every Xid of the current boot by code. The two sources see the same
+    errors, so an error is identified by its code and the minute, and counted as
+    the larger of what each source holds for that minute (one source may have
+    missed some, neither can have invented any). Stored events from before the
+    node booted are dropped: the GPU they describe has been reset since."""
+    boot = reads.get("boot_epoch") or 0
+    stored: dict[tuple[int, int], list[float]] = defaultdict(list)
+    logged: dict[tuple[int, int], list[float]] = defaultdict(list)
+    for code, epoch in ctx.stored_xids or ():
+        if epoch >= boot:
+            stored[(code, _minute(epoch))].append(epoch)
     for item in reads.listing("xid_events"):
         code, _, stamp = item.partition("|")
         epoch = _epoch_of(stamp)
         if code.isdigit() and epoch is not None:
-            add(int(code), epoch)
+            logged[(int(code), _minute(epoch))].append(epoch)
+    by_code: dict[int, list[float]] = defaultdict(list)
+    for key in {*stored, *logged}:
+        biggest = max(stored.get(key, []), logged.get(key, []), key=len)
+        by_code[key[0]].extend(biggest)
     return by_code
 
 
@@ -198,14 +220,25 @@ def evaluate_xid(reads: Reads, ctx: CheckContext) -> Finding:
     if reads.flag("xid_truncated"):
         detail += "; the kernel log read was cut short, so there may be more"
     critical = sorted(c for c in found if c in CRITICAL_XIDS)
+    if not critical and CONTAINED_ECC_XID in found:
+        return Finding(
+            "gpu-xid",
+            "warn",
+            detail,
+            verdict=NEEDS_HUMAN,
+            remedy="Xid 94 is a contained memory error: restart the application "
+            "that hit it and reset the GPU when convenient",
+        )
     if critical:
         return Finding(
             "gpu-xid",
             "broken",
             detail,
             verdict=NEEDS_HUMAN,
-            remedy="an Xid of this kind means the GPU or its memory misbehaved: "
-            "stop the runs on this node and reboot it; if it returns, see "
+            remedy="NVIDIA's catalogue answers "
+            + ", ".join(f"Xid {c}" for c in critical)
+            + " with a GPU reset or support: stop the runs on this node, reset "
+            "the GPU (a reboot does it), and contact support if it returns; see "
             "https://docs.nvidia.com/deploy/xid-errors/index.html",
         )
     return Finding(

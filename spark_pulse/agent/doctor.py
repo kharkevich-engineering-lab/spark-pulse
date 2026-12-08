@@ -416,7 +416,7 @@ async def _diagnose_core(
             skip_fabric=bool(fabric_error),
             helper_capabilities=_helper_capabilities(inventory["helper"], facts),
             tunings=tunings,
-            stored_xids=_stored_xids(node_id),
+            stored_xids=lambda: _stored_xids(_events_node_id(node_id)),
         )
     else:
         # Not connected: nothing but the agent can read these, SSH included.
@@ -670,11 +670,27 @@ def _agent_did_not_answer(
     return found
 
 
+def _events_node_id(node_id: str) -> str:
+    """The id the node's events are stored under: the registry record's. For
+    the control node that is not its agent's identity, which is what the doctor
+    holds."""
+    from spark_pulse.agent import runtime as agent_runtime
+
+    current = agent_runtime.current()
+    control = current.control_node_id if current is not None else ""
+    if control and node_id == control:
+        record = tools.node_registry.self_node()
+        if record is not None:
+            return record.id
+    return node_id
+
+
 def _stored_xids(node_id: str) -> tuple[tuple[int, float], ...] | None:
-    """The ``gpu.xid`` events stored for this node in the last 24 h, as
+    """The ``gpu.xid`` events stored under ``node_id`` in the last 24 h, as
     ``(code, epoch seconds)``; ``None`` when the store could not be read, so a
     failed read is never taken for a quiet node. The code is the event's
-    ``detail`` (``xid`` or ``code``); an event that names none is left out."""
+    ``detail`` (``xid`` or ``code``); an event that names none is left out.
+    Blocking (a database read): callers run it off the event loop."""
     try:
         shown = tools.node_events.history(node_id, limit=500, kind="gpu.xid")
     except Exception as exc:  # noqa: BLE001 - a history that cannot be read says so
@@ -701,7 +717,7 @@ async def _check_catalogue(
     skip_fabric: bool = False,
     helper_capabilities: frozenset[str] = frozenset(),
     tunings: Sequence[str] = (),
-    stored_xids: tuple[tuple[int, float], ...] | None = None,
+    stored_xids: Any = None,
 ) -> tuple[dict[str, Finding], dict[str, Reads]]:
     """Every catalogued check, read through the agent in one ``Diagnose``.
 
@@ -721,13 +737,15 @@ async def _check_catalogue(
         facts=facts,
         fabric=fabric,
         helper_capabilities=helper_capabilities,
-        stored_xids=stored_xids,
     )
     checks = [
         c
         for c in CHECKS
         if c.applies(base) and not (skip_fabric and c.category == "fabric")
     ]
+    if stored_xids is not None and any(c.id == "gpu-xid" for c in checks):
+        # A database read, and only when the Xid check will be evaluated.
+        base = replace(base, stored_xids=await asyncio.to_thread(stored_xids))
     asked = [c.read for c in checks if c.privilege != "helper-read"]
     request = diagnosis.DiagnoseRequest(
         tier="full",

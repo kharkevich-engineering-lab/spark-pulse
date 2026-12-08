@@ -39,8 +39,7 @@ SPARK_READS = {
     "persistence": "enabled",
     "ctk_present": True,
     "ctk_version": "1.18.0",
-    "cdi_path": "/var/run/cdi/nvidia.yaml",
-    "cdi_driver": "580.95.05",
+    "cdi_specs": ["/var/run/cdi/nvidia.yaml|580.95.05"],
 }
 
 
@@ -68,9 +67,8 @@ def test_a_node_with_no_driver_reading_is_unknown_not_ok():
 
 
 def test_a_cdi_spec_for_another_driver_is_a_warning_naming_both():
-    found = _gpu(
-        "gpu-toolkit", Reads(values={**SPARK_READS, "cdi_driver": "575.51.03"})
-    )
+    stale = ["/var/run/cdi/nvidia.yaml|575.51.03"]
+    found = _gpu("gpu-toolkit", Reads(values={**SPARK_READS, "cdi_specs": stale}))
     assert found.status == "warn"
     assert "575.51.03" in found.detail and "580.95.05" in found.detail
     assert "nvidia-ctk cdi generate" in found.remedy
@@ -79,8 +77,15 @@ def test_a_cdi_spec_for_another_driver_is_a_warning_naming_both():
 def test_no_nvidia_ctk_is_unknown_and_no_cdi_spec_is_said():
     gone = _gpu("gpu-toolkit", Reads(values={**SPARK_READS, "ctk_present": False}))
     assert gone.status == "unknown"
-    bare = _gpu("gpu-toolkit", Reads(values={**SPARK_READS, "cdi_path": ""}))
+    bare = _gpu("gpu-toolkit", Reads(values={**SPARK_READS, "cdi_specs": []}))
     assert bare.status == "ok" and "no CDI spec" in bare.detail
+
+
+def test_every_cdi_spec_is_judged_and_one_stale_one_is_enough():
+    specs = ["/var/run/cdi/nvidia.yaml|580.95.05", "/etc/cdi/old.json|575.51.03"]
+    found = _gpu("gpu-toolkit", Reads(values={**SPARK_READS, "cdi_specs": specs}))
+    assert found.status == "warn" and "/etc/cdi/old.json" in found.detail
+    assert "/var/run/cdi/nvidia.yaml was" not in found.detail
 
 
 @pytest.mark.parametrize(
@@ -99,9 +104,12 @@ def test_persistence_is_judged_and_na_is_never_a_pass(mode, status):
         assert "first use" in found.detail
 
 
-def _xid(*events: tuple[int, float], read: bool = True, problem: str = ""):
+def _xid(
+    *events: tuple[int, float], read: bool = True, problem: str = "", boot: int = 0
+):
     return Reads(
         values={
+            "boot_epoch": boot,
             "xid_read": read,
             "xid_problem": problem,
             "xid_events": [f"{c}|{_iso(t)}" for c, t in events],
@@ -172,8 +180,70 @@ def test_a_truncated_read_says_there_may_be_more():
     assert "cut short" in _gpu("gpu-xid", reads).detail
 
 
-def test_the_critical_set_is_what_the_module_says():
-    assert 79 in gpu_checks.CRITICAL_XIDS and 13 not in gpu_checks.CRITICAL_XIDS
+def test_the_critical_set_follows_the_catalogue():
+    critical = gpu_checks.CRITICAL_XIDS
+    assert {79, 95, 48, 119, 120, 140, 62, 64} == set(critical)
+    # Contained ECC and NVLink (a Spark has none) are not critical.
+    assert 94 not in critical and 74 not in critical
+
+
+def test_a_contained_ecc_error_is_a_warning_with_a_reset_hint():
+    found = _gpu("gpu-xid", _xid((94, NOW - 60)))
+    assert found.status == "warn"
+    assert "restart the application" in found.remedy and "reset the GPU" in found.remedy
+
+
+def test_a_stored_critical_xid_from_before_the_boot_is_dropped():
+    stored = ((79, NOW - 7200),)
+    before = _gpu(
+        "gpu-xid", _xid(boot=int(NOW - 3600)), CheckContext(stored_xids=stored)
+    )
+    assert before.status == "ok", before.detail
+    # The same event after the boot still counts.
+    after = _gpu(
+        "gpu-xid", _xid(boot=int(NOW - 9000)), CheckContext(stored_xids=stored)
+    )
+    assert after.status == "broken"
+
+
+def test_a_reboot_does_not_hide_an_xid_the_log_still_holds():
+    # The log is this boot's only, so what it shows is by definition after boot.
+    found = _gpu(
+        "gpu-xid",
+        _xid((79, NOW - 60), boot=int(NOW - 3600)),
+        CheckContext(stored_xids=()),
+    )
+    assert found.status == "broken"
+
+
+def test_the_merge_counts_the_larger_of_each_sources_minute():
+    minute = ((NOW - 600) // 60) * 60
+    stored = ((79, minute + 1), (79, minute + 2), (79, minute + 3))
+    logged = _xid((79, minute + 10), (79, minute + 11))
+    found = _gpu("gpu-xid", logged, CheckContext(stored_xids=stored))
+    assert "Xid 79 x3" in found.detail
+    # The log holds more than the store for that minute.
+    found = _gpu(
+        "gpu-xid",
+        _xid(*[(79, minute + i) for i in range(4)]),
+        CheckContext(stored_xids=stored[:1]),
+    )
+    assert "Xid 79 x4" in found.detail
+
+
+def test_events_are_looked_up_under_the_registry_id_of_the_control_node(monkeypatch):
+    from types import SimpleNamespace
+
+    from spark_pulse.agent import runtime as agent_runtime
+
+    monkeypatch.setattr(
+        agent_runtime, "current", lambda: SimpleNamespace(control_node_id="agent-id")
+    )
+    monkeypatch.setattr(
+        doctor.tools.node_registry, "self_node", lambda: SimpleNamespace(id="reg-id")
+    )
+    assert doctor._events_node_id("agent-id") == "reg-id"
+    assert doctor._events_node_id("peer") == "peer"
 
 
 # -- the stored events -------------------------------------------------------
