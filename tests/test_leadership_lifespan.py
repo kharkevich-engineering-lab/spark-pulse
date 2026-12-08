@@ -19,6 +19,7 @@ LOOPS = {
     "footprints",
     "host-signals",
     "node-events",
+    "node-health",
     "registry-keeper",
     "reconciler",
 }
@@ -51,6 +52,7 @@ def counted(monkeypatch):
         (tools.footprints, "start_sampler", "stop_sampler", "footprints"),
         (tools.host_signals, "start_sampler", "stop_sampler", "host-signals"),
         (tools.node_events, "start_sampler", "stop_sampler", "node-events"),
+        (tools.node_health, "start_sampler", "stop_sampler", "node-health"),
         (tools.registry, "start_keeper", "stop_keeper", "registry-keeper"),
     ):
         monkeypatch.setattr(module, start, count(f"start:{key}"))

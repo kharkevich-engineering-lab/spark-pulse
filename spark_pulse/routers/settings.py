@@ -31,6 +31,8 @@ from spark_pulse.agent.node_tuning import TUNING_IDS
 from spark_pulse.config import (
     STALL_EVENT_MS_MAX,
     STALL_EVENT_MS_MIN,
+    SWEEP_INTERVAL_MAX,
+    SWEEP_INTERVAL_MIN,
     config,
 )
 from spark_pulse.engines import reset_registry
@@ -66,6 +68,7 @@ _ALLOWED_SETTING_KEYS = frozenset(
         "mod",
         "models",
         "memory",
+        "doctor",
         "image_registry",
     }
 )
@@ -142,6 +145,11 @@ def _checked_registry_host(value: Any) -> str:
             "to run a registry yet",
         )
     return host
+
+
+#: The keys the `doctor:` block may carry (#271): how often the health sweep
+#: runs, in seconds, 0 being off.
+_ALLOWED_DOCTOR_KEYS = frozenset({"sweep_interval_seconds"})
 
 
 #: The keys the `memory:` block may carry: three booleans, a wait in seconds,
@@ -392,6 +400,9 @@ def _settings_response() -> dict:
             "node_tuning": config.memory_node_tuning,
             "stall_event_ms": config.memory_stall_event_ms,
         },
+        "doctor": {
+            "sweep_interval_seconds": config.doctor_sweep_interval_seconds,
+        },
         # What is stored, not what resolves: an empty host is "the default for
         # this install", and saving another setting must not pin it.
         "image_registry": {"host": str(config.image_registry.get("host") or "")},
@@ -531,6 +542,22 @@ def update_settings(req: dict):
                 detail=f"memory setting(s) must be true or false: {', '.join(wrong)}",
             )
         incoming["memory"] = block
+
+    if "doctor" in incoming:
+        block = _checked_block("doctor", incoming["doctor"], _ALLOWED_DOCTOR_KEYS)
+        if "sweep_interval_seconds" in block:
+            every = block["sweep_interval_seconds"]
+            if (
+                isinstance(every, bool)
+                or not isinstance(every, int)
+                or not (every == 0 or SWEEP_INTERVAL_MIN <= every <= SWEEP_INTERVAL_MAX)
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="doctor.sweep_interval_seconds must be 0 (off) or whole "
+                    f"seconds from {SWEEP_INTERVAL_MIN} to {SWEEP_INTERVAL_MAX}",
+                )
+        incoming["doctor"] = block
 
     if "image_registry" in incoming:
         block = _checked_block(

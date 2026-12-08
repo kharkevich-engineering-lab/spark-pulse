@@ -66,6 +66,10 @@ class EventType(str, Enum):
     #: longest). The event log evicts these first.
     HOST_STALL = "host_stall"
 
+    #: What the health sweep found on a node changed (#271); a frame per change
+    #: only, with ``resource_type: node``.
+    NODE_HEALTH = "node_health"
+
     # Health
     HEALTH_CHECK_FAILED = "health_check_failed"
     HEALTH_CHECK_RECOVERED = "health_check_recovered"

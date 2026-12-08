@@ -105,6 +105,12 @@ The node page's **Events** list is what the host itself reported: GPU Xid errors
 
 The control plane reads each node's agent every five seconds with a cursor and stores every event once, at most 1000 per node and 30 days. A restart of the agent, the helper or the control plane neither loses events nor repeats them. When events were lost before they were read (the helper restarted, a ring filled, or the agent restarted) the list says *events were missed here* and why, instead of hiding it; the loss is itself a stored event, so it is never forgotten. A node that cannot be asked says **Not reachable**, which is not the same as having nothing to report. The same list is `GET /api/nodes/{id}/events` and the `get_node_events` tool.
 
+### Health sweep
+
+Failures that matter develop between visits: a clock that drifted, a link that fell to a lower rate, a node that started swapping. Every **Health sweep** interval (Settings, Features; 600 seconds by default, 0 turns it off, otherwise 60 to 86400) the control plane asks each node, through its own agent, for the doctor's light checks, one read per node, and keeps the answer. It never logs in and never repairs: a finding sends you to that node's doctor.
+
+The node page's **Findings** lists what the sweep found, and the Nodes list marks a node with a warning dot (a broken check is a warning on the node, never "dead"). A node that could not be asked at the last sweep keeps its previous findings and says **Could not ask this node**, with the reason; it is never shown as healthy. Checks that compare with the last reading (swap activity, fabric error counters) report from the second sweep on. A node a run is starting on is left alone until it is up. The result is `GET /api/nodes/{id}/health` and the `get_node_health` tool.
+
 ### Ending a process
 
 `DELETE /api/memory/processes/{pid}?node=…` works on any node:

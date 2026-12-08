@@ -59,7 +59,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/nodes", tags=["nodes"])
 
 
-def _node_payload(node: Any) -> dict[str, Any]:
+def _node_payload(
+    node: Any, health_rows: dict[str, Any] | None = None, with_health: bool = True
+) -> dict[str, Any]:
     """The record, with what the agent transport knows laid over it.
 
     The registry's ``state`` is what was last *written*; the hub knows what is
@@ -68,6 +70,15 @@ def _node_payload(node: Any) -> dict[str, Any]:
     all — which is the difference between "add one" and "it is down".
     """
     data = node.to_dict()
+    # What the health sweep last found (#271): "" before the first sweep, else
+    # ok, warn or broken. A broken light finding marks the node warn on the
+    # list, never offline: the hub's liveness is `state`.
+    # A health read that fails leaves the field out; it never fails a listing.
+    if with_health:
+        try:
+            data["health"] = tools.node_health.worst_status(node.id, health_rows)
+        except Exception:  # noqa: BLE001
+            logger.debug("could not read the health of %s", node.id, exc_info=True)
     if tools.node_registry.is_inert_control(node):
         # Control-only with a control row left by an earlier run: it is neither
         # schedulable nor connected, so no page needs a case for it.
@@ -431,9 +442,15 @@ def revoke_join_token(token_id: str):
 @router.get("")
 def list_nodes():
     """Every registered node, control plane first."""
+    try:
+        rows: dict[str, Any] | None = tools.node_health.all_health()
+    except Exception:  # noqa: BLE001 — a listing without health beats no listing
+        logger.debug("could not read the nodes' health", exc_info=True)
+        rows = None
     # registry-all: the listing; _node_payload reports an inert control row
     # and an awaiting node as what they are (not connected, not schedulable).
-    return [_node_payload(node) for node in tools.node_registry.list_nodes()]
+    records = tools.node_registry.list_nodes()
+    return [_node_payload(n, rows, with_health=rows is not None) for n in records]
 
 
 @router.post("")
@@ -595,6 +612,23 @@ def get_node_events(
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
     return tools.node_events.snapshot(node_id, limit, before_id, kind, node=node)
+
+
+@router.get("/{node_id}/health")
+def get_node_health(node_id: str) -> dict[str, Any]:
+    """What the health sweep last found on a node (#271): the doctor's light
+    checks, read through the node's agent on an interval, nothing repaired.
+
+    ``{node_id, findings, checked_at, stale, reason, swept}``. ``stale`` says
+    the node could not be asked at the last sweep and these are its previous
+    findings (``reason`` says why), never a clean bill. ``swept: false`` is a
+    node that has not been swept yet (the sweep is off, or has not come round).
+    A finding is the doctor's own, so the repair is on the node's doctor.
+    """
+    node = tools.node_registry.get_node(node_id)
+    if node is None:
+        raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    return tools.node_health.health_of(node.id)
 
 
 @router.get("/{node_id}/helper")
@@ -1182,6 +1216,7 @@ def remove_node(node_id: str):
         # Its timeline and cursor go with it: a node enrolled again later is
         # a new machine, not a continuation of this one's history.
         tools.node_events.forget(node_id)
+        tools.node_health.forget(node_id)
     except Exception:  # noqa: BLE001 — forgetting history must not undo the removal
         logger.exception("could not forget the events of node %s", node_id)
     return {"removed": True, "node": _node_payload(node)}

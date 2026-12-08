@@ -9,7 +9,7 @@ import {
   updateSettings,
 } from "@/lib/api";
 import { NODE_TUNING_IDS } from "@/lib/types";
-import type { DockerSettings, MemorySettings, NodeTuningId } from "@/lib/types";
+import type { DockerSettings, DoctorSettings, MemorySettings, NodeTuningId } from "@/lib/types";
 import { useQuery } from "@/hooks/useQuery";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import {
@@ -246,6 +246,11 @@ function clampStallMs(n: number): number {
   return Math.min(60000, Math.max(100, n));
 }
 
+/** The health sweep's interval: 0 is off, otherwise a minute to a day. */
+function clampSweepSeconds(n: number): number {
+  return n <= 0 ? 0 : Math.min(86400, Math.max(60, n));
+}
+
 export default function SettingsPage() {
   const { t } = useI18n();
   const location = useLocation();
@@ -259,6 +264,8 @@ export default function SettingsPage() {
   // The stall threshold as typed: empty while the operator retypes it, clamped
   // when they leave the field. `null` shows what the form holds.
   const [stallText, setStallText] = useState<string | null>(null);
+  // The same for the health sweep's interval.
+  const [sweepText, setSweepText] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   /** The tab, deep-linked by hash so `/settings#mcp` — and the redirect from
@@ -297,6 +304,8 @@ export default function SettingsPage() {
 
   const memoryCfg = (form.memory ?? {}) as MemorySettings;
   const setMemory = (patch: MemorySettings) => setForm({ ...form, memory: { ...memoryCfg, ...patch } });
+  const doctorCfg = (form.doctor ?? {}) as DoctorSettings;
+  const setSweep = (seconds: number) => setForm({ ...form, doctor: { ...doctorCfg, sweep_interval_seconds: seconds } });
   const tuningOn = memoryCfg.node_tuning ?? [];
   const toggleTuning = (id: NodeTuningId) =>
     setMemory({
@@ -906,6 +915,38 @@ export default function SettingsPage() {
                 setForm({ ...form, agent_auto_update: !(form.agent_auto_update !== false) })
               }
             />
+
+            <SettingRow label={t("settings.healthSweep")} hint={<Brief text={t("settings.healthSweepHelp")} />}>
+              {(control) => (
+                <div className="flex items-center gap-2">
+                  <div className="w-28 shrink-0">
+                    <Input
+                      {...control}
+                      mono
+                      type="number"
+                      min="0"
+                      max="86400"
+                      value={sweepText ?? String(doctorCfg.sweep_interval_seconds ?? 600)}
+                      onChange={(e) => {
+                        setSweepText(e.target.value);
+                        // Only a complete, valid value reaches the form: 0, or 60 to 86400.
+                        const text = e.target.value.trim();
+                        const n = parseInt(text, 10);
+                        if (String(n) === text && (n === 0 || (n >= 60 && n <= 86400))) setSweep(n);
+                      }}
+                      onBlur={() => {
+                        const n = parseInt(sweepText ?? "", 10);
+                        if (sweepText !== null) {
+                          setSweep(Number.isNaN(n) ? (doctorCfg.sweep_interval_seconds ?? 600) : clampSweepSeconds(n));
+                        }
+                        setSweepText(null);
+                      }}
+                    />
+                  </div>
+                  <span className="shrink-0 text-[14px] text-muted">{t("common.seconds")}</span>
+                </div>
+              )}
+            </SettingRow>
 
             {/* MCP is env-managed, so it is reported rather than switched. What
                 it is *for* now has a tab of its own. */}

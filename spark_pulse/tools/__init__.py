@@ -27,6 +27,8 @@ import os
 # ``host_signals``, the pressure sampler, likewise; ``node_events``, the
 # durable timeline of what each node's host reported, a table and a poller
 # that reaches every node through the switch, for the same reason;
+# ``node_health``, the doctor's light checks swept over every node and kept in a
+# table, likewise;
 # ``helper``, typed Python over the privileged helper's protocol, reaching a node
 # only through its node service, so the same code in both modes;
 # ``outbound``, whether each node reaches the Hub and the registries, asked of
@@ -58,6 +60,7 @@ from spark_pulse.tools import hub_cache as hub_cache
 from spark_pulse.tools import intent as intent
 from spark_pulse.tools import labels as labels
 from spark_pulse.tools import node_events as node_events
+from spark_pulse.tools import node_health as node_health
 from spark_pulse.tools import node_stats as node_stats
 from spark_pulse.tools import outbound as outbound
 from spark_pulse.tools import placement as placement

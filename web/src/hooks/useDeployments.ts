@@ -83,6 +83,8 @@ export function useDeployments(): UseDeploymentsResult {
     (_event: string, payload: unknown) => {
       if (!payload || typeof payload !== "object" || !("type" in payload)) return;
       const frame = payload as DeploymentEventFrame;
+      // The health sweep shares this stream; it is not a run's event.
+      if ((frame.type as string) === "node_health") return;
       setEvents((prev) => [eventFromFrame(frame), ...prev].slice(0, EVENT_LIMIT));
       if (REFETCH_ON.has(frame.type as string)) refetch();
     },

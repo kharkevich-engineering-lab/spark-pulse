@@ -19,6 +19,7 @@ vi.mock("@/lib/api", () => ({
   fetchNodeDiagnostics: vi.fn(),
   fetchNodeSignals: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchNodeHelper: vi.fn(() => Promise.reject(new Error("not asked"))),
+  fetchNodeHealth: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchNodeEvents: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchFabric: vi.fn(),
   fetchMemory: vi.fn(),
@@ -44,6 +45,7 @@ import {
   fetchMemory,
   fetchNodeDiagnostics,
   fetchNodeDoctor,
+  fetchNodeHealth,
   fetchNodeHelper,
   fetchNodes,
   killGpuProcess,
@@ -153,6 +155,73 @@ describe("NodeDetailPage", () => {
     expect(screen.getByTestId("node-runtime-peer")).toHaveTextContent("podman 4.9.3 · rootless");
     // The stale agent's action is an update, as a labelled button here.
     expect(screen.getByRole("button", { name: "Update" })).toBeInTheDocument();
+  });
+
+  it("shows what the health sweep found, beside the findings, and offers the doctor", async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchNodeHealth).mockResolvedValue({
+      node_id: "peer", checked_at: 1_700_000_000, stale: false, reason: "", swept: true,
+      findings: [
+        { check: "time-sync", status: "broken", detail: "the clock is not synchronised", channel: "agent", verdict: "fixable-here", remedy: "sudo timedatectl set-ntp true" },
+        { check: "disk", status: "ok", detail: "400 GiB free", channel: "agent", verdict: "nothing-to-do", remedy: "" },
+      ],
+    });
+    renderAt("/cluster/peer");
+    const sweep = await screen.findByTestId("node-sweep-peer");
+    expect(sweep).toHaveTextContent("the clock is not synchronised");
+    expect(sweep).not.toHaveTextContent("400 GiB free");
+    expect(screen.queryByText("No findings.")).toBeNull();
+    expect(screen.queryByTestId("node-sweep-stale-peer")).toBeNull();
+    await user.click(within(sweep).getByRole("button", { name: "Open the doctor" }));
+    await waitFor(() => expect(fetchNodeDoctor).toHaveBeenCalledWith("peer"));
+  });
+
+  it("says the findings may be out of date when the sweep is off, with their age", async () => {
+    vi.mocked(fetchNodeHealth).mockResolvedValue({
+      node_id: "peer", checked_at: 1_700_000_000, stale: true, reason: "the health sweep is off", swept: true, off: true,
+      findings: [],
+    });
+    renderAt("/cluster/peer");
+    const stale = await screen.findByTestId("node-sweep-stale-peer");
+    expect(stale).toHaveTextContent("The health sweep is off, so these findings may be out of date.");
+    expect(stale).toHaveTextContent("These are its findings from");
+  });
+
+  it("lists what a check could not say, without counting it as a problem", async () => {
+    vi.mocked(fetchNodeHealth).mockResolvedValue({
+      node_id: "peer", checked_at: 1_700_000_000, stale: false, reason: "", swept: true,
+      findings: [
+        { check: "nvme-health", status: "unknown", detail: "the drive's state could not be read", channel: "agent", verdict: "nothing-to-do", remedy: "" },
+      ],
+    });
+    renderAt("/cluster/peer");
+    const sweep = await screen.findByTestId("node-sweep-peer");
+    expect(sweep).toHaveTextContent("the drive's state could not be read");
+    expect(screen.queryByText("No findings.")).toBeNull();
+    // Not a problem: the section carries no count.
+    const section = sweep.closest("section") ?? sweep.parentElement!;
+    expect(within(section as HTMLElement).queryByText("1")).toBeNull();
+  });
+
+  it("says a node the sweep could not ask is stale, with the reason, never fine", async () => {
+    vi.mocked(fetchNodeHealth).mockResolvedValue({
+      node_id: "peer", checked_at: 1_700_000_000, stale: true, reason: "no answer within 20s", swept: true,
+      findings: [],
+    });
+    renderAt("/cluster/peer");
+    const stale = await screen.findByTestId("node-sweep-stale-peer");
+    expect(stale).toHaveTextContent("Could not ask this node at the last sweep: no answer within 20s.");
+    expect(screen.queryByText("No findings.")).toBeNull();
+  });
+
+  it("says nothing extra for a node the sweep has not reached", async () => {
+    vi.mocked(fetchNodeHealth).mockResolvedValue({
+      node_id: "peer", checked_at: null, stale: false, reason: "", swept: false, findings: [],
+    });
+    renderAt("/cluster/peer");
+    await screen.findByTestId("node-detail-peer");
+    expect(screen.queryByTestId("node-sweep-peer")).toBeNull();
+    expect(await screen.findByText("No findings.")).toBeInTheDocument();
   });
 
   it("shows the helper's two units on the page", async () => {

@@ -326,6 +326,26 @@ describe("NodeRegistry", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("marks a node the health sweep found something on with the warn dot, never offline", async () => {
+    mockApi({ nodes: [CONTROL, { ...PEER, state: "healthy", health: "broken" }] });
+    render(<NodeRegistry />);
+    await screen.findByRole("row", { name: /spark-02/ });
+    expect(screen.getByTestId("node-health-dot-peer")).toHaveAttribute(
+      "title",
+      "The health sweep found something on this node.",
+    );
+    expect(screen.queryByTestId("node-health-dot-control")).toBeNull();
+    // Its state is the hub's word, untouched by what the sweep found.
+    expect(within(screen.getByRole("row", { name: /spark-02/ })).getByTestId("node-state-ok")).toBeInTheDocument();
+  });
+
+  it("leaves the dot alone for a node whose checks were all unknown", async () => {
+    mockApi({ nodes: [CONTROL, { ...PEER, state: "healthy", health: "unknown" }] });
+    render(<NodeRegistry />);
+    await screen.findByRole("row", { name: /spark-02/ });
+    expect(screen.queryByTestId("node-health-dot-peer")).toBeNull();
+  });
+
   it("puts a finding about one machine on that machine's row", async () => {
     mockApi({
       findings: [

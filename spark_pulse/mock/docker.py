@@ -1320,17 +1320,19 @@ class MockDockerService(DockerService):
     def diagnose(self, request: Any) -> Any:
         """The doctor's node-local reads on a simulated node.
 
-        A node the doctor is run against is a :class:`~spark_pulse.mock.
-        bootstrap_node.SimulatedNode`, whose own agent stub answers through
-        :mod:`spark_pulse.mock.node_diagnosis`; this service only satisfies the
-        machine-service contract. It answers no read, which the doctor reads
-        as *unknown*, never as a pass.
+        Answered from a simulated machine built from the node's hardware
+        profile (:func:`spark_pulse.mock.node_diagnosis.simulated_node`), as its
+        agent would answer, so the health sweep over a dev server shows real
+        findings. A node a test installs an agent on answers through its own
+        :class:`~spark_pulse.mock.bootstrap_node.SimulatedNode` instead.
         """
-        from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.mock import node_diagnosis
 
         self.diagnoses = getattr(self, "diagnoses", [])
         self.diagnoses.append(request)
-        return pb.Diagnosis()
+        # Answered from the node's profile, as its agent would, so a dev server
+        # and the health sweep show what a machine of that hardware reports.
+        return node_diagnosis.answer_for_address(request, self.address)
 
     def check_node(self, request: Any) -> Any:
         """The node-local checks of a simulated node, judged as its agent would.
