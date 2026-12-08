@@ -295,3 +295,283 @@ def test_a_skipped_file_keeps_its_row_and_its_bytes(ha, two, monkeypatch):
     library_store.pull(library_store.CUSTOM_RECIPES)
     assert (custom_files.custom_recipes_dir() / "big.yaml").read_text() == "name: Big\n"
     assert not library_store.pruned_dir().exists()
+
+
+# -- #404: renames are pushed, failures push nothing, fetches hold no lock -----------
+
+
+def _spy_push(monkeypatch):
+    calls = []
+    real = library_store.push
+
+    def spy(*kinds):
+        calls.append(kinds)
+        return real(*kinds)
+
+    monkeypatch.setattr(library_store, "push", spy)
+    return calls
+
+
+def test_a_listing_that_renames_pushes_once_and_one_that_changes_nothing_pushes_nothing(
+    ha, two, monkeypatch
+):
+    a, _ = two
+    a.use()
+    oci.RECIPES_DIR.mkdir(parents=True)
+    (oci.RECIPES_DIR / "seed.yaml").write_text("name: seed\n")
+    library_store.import_files()
+    (oci.RECIPES_DIR / "Bonsai 2 (x).yaml").write_text("name: Bonsai 2 (x)\n")
+    (oci.RECIPES_DIR / "Bonsai 2 (x).yaml.meta").write_text("digest: abc\n")
+    # Rows written before the slug rule held the old stem.
+    library_store.push(library_store.OCI_RECIPES)
+    calls = _spy_push(monkeypatch)
+    oci.list_oci_recipes()
+    assert calls == [(library_store.OCI_RECIPES,)]
+    paths = rows(library_store.OCI_RECIPES)
+    assert "bonsai-2-x.yaml" in paths and "bonsai-2-x.yaml.meta" in paths
+    assert not any("(" in p for p in paths)
+    assert "previous_names" in (oci.RECIPES_DIR / "bonsai-2-x.yaml.meta").read_text()
+    oci.list_oci_recipes()
+    assert len(calls) == 1
+
+
+def test_a_failing_mutation_pushes_nothing_and_keeps_its_exception(
+    ha, two, monkeypatch
+):
+    a, _ = two
+    a.use()
+    calls = _spy_push(monkeypatch)
+
+    class Boom(Exception):
+        pass
+
+    with pytest.raises(Boom):
+        with library_store.syncing(library_store.CUSTOM_RECIPES):
+            raise Boom("nope")
+    assert calls == []
+    assert library_store._frame.kinds is None
+
+
+def test_a_failing_push_after_a_good_mutation_is_logged_and_raised(
+    ha, two, monkeypatch, caplog
+):
+    a, _ = two
+    a.use()
+
+    def broken(*kinds):
+        raise RuntimeError("db gone")
+
+    monkeypatch.setattr(library_store, "push", broken)
+    with pytest.raises(RuntimeError, match="db gone"):
+        with library_store.syncing(library_store.CUSTOM_RECIPES):
+            custom_files.custom_recipes_dir().mkdir(parents=True, exist_ok=True)
+            (custom_files.custom_recipes_dir() / "r.yaml").write_text("name: R\n")
+    assert "could not push" in caplog.text
+
+
+def test_a_slow_fetch_does_not_block_another_oci_write(ha, two, monkeypatch):
+    import threading
+
+    a, _ = two
+    a.use()
+    started, release = threading.Event(), threading.Event()
+
+    def slow(*args, **kwargs):
+        started.set()
+        assert release.wait(10)
+        raise RuntimeError("registry gave up")
+
+    monkeypatch.setattr(oci, "_pull_oci_to_layout", slow)
+    monkeypatch.setattr(oci, "get_default_registry", lambda: {"name": "r", "url": "u"})
+    errors = []
+
+    def install():
+        try:
+            oci.install_oci_recipe("c", "r", "1")
+        except RuntimeError as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=install)
+    worker.start()
+    assert started.wait(10)
+    done = threading.Event()
+
+    def other_write():
+        with library_store.syncing(library_store.OCI_RECIPES):
+            pass
+        done.set()
+
+    other = threading.Thread(target=other_write)
+    other.start()
+    try:
+        assert done.wait(5), "the fetch is holding the kind's lock"
+    finally:
+        release.set()
+        worker.join(10)
+        other.join(10)
+    assert len(errors) == 1
+
+
+def _collection(*names):
+    return [
+        {"filename": f"{n}.yaml", "content": f"name: {n}\n", "digest": f"sha256:{n}"}
+        for n in names
+    ]
+
+
+def test_a_collection_install_failing_on_the_second_recipe_leaves_nothing_behind(
+    ha, two, monkeypatch
+):
+    a, _ = two
+    a.use()
+    oci.RECIPES_DIR.mkdir(parents=True)
+    (oci.RECIPES_DIR / "keep.yaml").write_text("name: keep\n")
+    library_store.import_files()
+    before = rows(library_store.OCI_RECIPES)
+    monkeypatch.setattr(
+        oci,
+        "_fetch_collection",
+        lambda *args, **kwargs: ({"name": "r"}, _collection("one", "two")),
+    )
+    real_meta = oci._write_recipe_meta
+
+    def meta(filename, *args, **kwargs):
+        if filename == "two.yaml":
+            raise OSError("disk full")
+        return real_meta(filename, *args, **kwargs)
+
+    monkeypatch.setattr(oci, "_write_recipe_meta", meta)
+    calls = _spy_push(monkeypatch)
+    with pytest.raises(OSError, match="disk full"):
+        oci.install_collection("c", "1")
+    assert calls == []
+    assert sorted(p.name for p in oci.RECIPES_DIR.iterdir()) == ["keep.yaml"]
+    assert rows(library_store.OCI_RECIPES) == before == ["keep.yaml"]
+
+
+def test_a_failed_change_puts_back_what_it_changed_and_removed(ha, two):
+    a, _ = two
+    a.use()
+    oci.RECIPES_DIR.mkdir(parents=True)
+    (oci.RECIPES_DIR / "x.yaml").write_text("name: x\n")
+    (oci.RECIPES_DIR / "y.yaml").write_text("name: y\n")
+    library_store.import_files()
+    with pytest.raises(RuntimeError):
+        with library_store.syncing(library_store.OCI_RECIPES):
+            (oci.RECIPES_DIR / "x.yaml").write_text("changed\n")
+            (oci.RECIPES_DIR / "y.yaml").unlink()
+            raise RuntimeError("boom")
+    assert (oci.RECIPES_DIR / "x.yaml").read_text() == "name: x\n"
+    assert (oci.RECIPES_DIR / "y.yaml").read_text() == "name: y\n"
+
+
+def test_update_reads_its_defaults_from_the_pulled_meta(ha, two, monkeypatch):
+    a, b = two
+    a.use()
+    oci.RECIPES_DIR.mkdir(parents=True)
+    (oci.RECIPES_DIR / "alpha.yaml").write_text("name: alpha\n")
+    oci._write_recipe_meta("alpha.yaml", "reg", "pack", "3.0.0", "sha256:x")
+    library_store.import_files()
+    b.use()  # another replica's directory, empty until it pulls
+    seen = []
+
+    def fetch(*args):
+        seen.append(args)
+        return {"name": "reg"}, {}
+
+    monkeypatch.setattr(oci, "_fetch_recipe", fetch)
+    monkeypatch.setattr(oci, "_write_recipe", lambda *a, **k: {"action": "updated"})
+    oci.update_oci_recipe("alpha.yaml", "pack")
+    assert seen == [("pack", "alpha.yaml", "3.0.0", "reg")]
+
+
+def test_update_refuses_when_the_meta_goes_between_fetch_and_write(
+    ha, two, monkeypatch
+):
+    a, _ = two
+    a.use()
+    oci.RECIPES_DIR.mkdir(parents=True)
+    (oci.RECIPES_DIR / "alpha.yaml").write_text("name: alpha\n")
+    oci._write_recipe_meta("alpha.yaml", "reg", "pack", "1.0.0", "sha256:x")
+    library_store.import_files()
+
+    def fetch(*args):
+        oci.uninstall_oci_recipe("alpha.yaml")  # somebody else, meanwhile
+        return {"name": "reg"}, {}
+
+    monkeypatch.setattr(oci, "_fetch_recipe", fetch)
+    written = []
+    monkeypatch.setattr(oci, "_write_recipe", lambda *a, **k: written.append(a))
+    with pytest.raises(ValueError, match="not an OCI-installed recipe"):
+        oci.update_oci_recipe("alpha.yaml", "pack")
+    assert written == []
+
+
+def test_the_rename_sweep_waits_inside_a_frame_that_would_break_the_lock_order(ha, two):
+    a, _ = two
+    a.use()
+    oci.RECIPES_DIR.mkdir(parents=True)
+    (oci.RECIPES_DIR / "seed.yaml").write_text("name: seed\n")
+    library_store.import_files()
+    (oci.RECIPES_DIR / "Old Stem.yaml").write_text("name: O\n")
+    library_store.push(library_store.OCI_RECIPES)
+    with library_store.syncing(library_store.REGISTRIES):
+        assert oci.normalize_installed_recipe_names() == []
+        assert (oci.RECIPES_DIR / "Old Stem.yaml").exists()
+    assert oci.normalize_installed_recipe_names()
+    assert (oci.RECIPES_DIR / "old-stem.yaml").exists()
+    assert "old-stem.yaml" in rows(library_store.OCI_RECIPES)
+
+
+def test_apply_updates_pulls_once_and_pushes_once(ha, two, monkeypatch):
+    a, _ = two
+    a.use()
+    monkeypatch.setattr(
+        oci,
+        "_fetch_collection",
+        lambda name, version, reg: ({"name": "r"}, _collection(name)),
+    )
+    calls = _spy_push(monkeypatch)
+    results = oci.apply_updates(
+        [
+            {"collection": "c1", "target_version": "1"},
+            {"collection": "c2", "target_version": "1"},
+        ]
+    )
+    assert [r["success"] for r in results] == [True, True]
+    assert calls == [(library_store.OCI_RECIPES,)]
+    assert "c1.yaml" in rows(library_store.OCI_RECIPES)
+    assert "c2.yaml" in rows(library_store.OCI_RECIPES)
+
+
+def test_apply_updates_pushes_the_good_collection_and_not_the_one_that_failed_halfway(
+    ha, two, monkeypatch
+):
+    a, _ = two
+    a.use()
+    monkeypatch.setattr(
+        oci,
+        "_fetch_collection",
+        lambda name, version, reg: ({"name": "r"}, _collection(name)),
+    )
+    real_meta = oci._write_recipe_meta
+
+    def meta(filename, *args, **kwargs):
+        if filename == "c2.yaml":
+            raise OSError("disk full")  # after c2.yaml itself was written
+        return real_meta(filename, *args, **kwargs)
+
+    monkeypatch.setattr(oci, "_write_recipe_meta", meta)
+    calls = _spy_push(monkeypatch)
+    results = oci.apply_updates(
+        [
+            {"collection": "c1", "target_version": "1"},
+            {"collection": "c2", "target_version": "1"},
+        ]
+    )
+    assert [r["success"] for r in results] == [True, False]
+    assert "disk full" in results[1]["error"]
+    assert calls == [(library_store.OCI_RECIPES,)]
+    assert not (oci.RECIPES_DIR / "c2.yaml").exists()
+    assert (oci.RECIPES_DIR / "c1.yaml").exists()
+    assert rows(library_store.OCI_RECIPES) == ["c1.yaml", "c1.yaml.meta"]

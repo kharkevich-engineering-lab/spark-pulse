@@ -18,7 +18,7 @@ from pathlib import Path
 
 import yaml
 
-from spark_pulse import library_store
+from spark_pulse import cluster, library_store
 from spark_pulse.config import config
 from spark_pulse.tools.atomic_json import write_text_atomic
 
@@ -48,7 +48,7 @@ library_store.register(
 library_store.register(
     library_store.OCI_RECIPES,
     lambda: RECIPES_DIR,
-    prepare=lambda: normalize_installed_recipe_names(),
+    prepare=lambda: normalize_installed_recipe_names(sync=False),
 )
 
 # OCI media types we recognise
@@ -943,17 +943,14 @@ def list_collection_recipes(
     return results
 
 
-@library_store.synced(library_store.OCI_RECIPES)
-def install_collection(
+def _fetch_collection(
     name: str,
     version: str,
-    registry_name: str | None = None,
+    registry_name: str | None,
     dry_run: bool = False,
-) -> list[str]:
-    """Install a recipe collection from an OCI registry.
-
-    Returns list of installed recipe filenames.
-    """
+) -> tuple[dict, list[dict]] | None:
+    """Find a collection in its registry and pull it: ``(registry, recipes)``,
+    or ``None`` for a dry run. The network part of an install; no lock."""
     # Find the registry
     if registry_name:
         reg = get_registry(registry_name)
@@ -977,7 +974,7 @@ def install_collection(
 
     if dry_run:
         logger.info("DRY RUN: Would install %s:%s from %s", name, version, reg["name"])
-        return []
+        return None
 
     # Pull to OCI layout
     cache_dir = OCI_CACHE_DIR / reg["name"] / name / version
@@ -992,8 +989,35 @@ def install_collection(
     recipes = _extract_recipes_from_layout(cache_dir, extract_dir)
     if not recipes:
         raise RuntimeError("No recipe files found in collection")
+    return reg, recipes
 
-    # Install recipes
+
+def install_collection(
+    name: str,
+    version: str,
+    registry_name: str | None = None,
+    dry_run: bool = False,
+) -> list[str]:
+    """Install a recipe collection from an OCI registry.
+
+    Returns list of installed recipe filenames.
+    """
+    fetched = _fetch_collection(name, version, registry_name, dry_run)
+    if fetched is None:
+        return []
+    reg, recipes = fetched
+    # The pull above is the network part and holds no lock; the writes do.
+    with library_store.syncing(library_store.OCI_RECIPES):
+        installed = _write_collection(reg, name, version, recipes)
+
+    logger.info("Installed %d recipes from %s:%s", len(installed), name, version)
+    return installed
+
+
+def _write_collection(
+    reg: dict, name: str, version: str, recipes: list[dict]
+) -> list[str]:
+    """Write a pulled collection's recipes. Runs inside the kind's lock."""
     RECIPES_DIR.mkdir(parents=True, exist_ok=True)
     # Before writing anything: a recipe already installed under a name from
     # before the slug rule is renamed to the name this install would give it,
@@ -1031,7 +1055,6 @@ def install_collection(
         )
         installed.append(filename)
 
-    logger.info("Installed %d recipes from %s:%s", len(installed), name, version)
     return installed
 
 
@@ -1055,18 +1078,14 @@ def _find_in_layout(recipes: list[dict], recipe_name: str) -> dict | None:
     return None
 
 
-@library_store.synced(library_store.OCI_RECIPES)
-def install_oci_recipe(
+def _fetch_recipe(
     collection_name: str,
     recipe_name: str,
     version: str,
-    registry_name: str | None = None,
-    overwrite: bool = False,
-) -> dict:
-    """Install a single recipe from a collection.
-
-    Returns dict with 'success', 'recipe', 'action' (installed/updated/skipped).
-    """
+    registry_name: str | None,
+) -> tuple[dict, dict]:
+    """Pull a collection and find one recipe in it: ``(registry, recipe)``.
+    The network part of an install; it holds no lock."""
     # Find the registry
     if registry_name:
         reg = get_registry(registry_name)
@@ -1097,7 +1116,37 @@ def install_oci_recipe(
         raise ValueError(
             f"Recipe '{recipe_name}' not found in collection '{collection_name}'"
         )
+    return reg, target
 
+
+def install_oci_recipe(
+    collection_name: str,
+    recipe_name: str,
+    version: str,
+    registry_name: str | None = None,
+    overwrite: bool = False,
+) -> dict:
+    """Install a single recipe from a collection.
+
+    Returns dict with 'success', 'recipe', 'action' (installed/updated/skipped).
+    """
+    reg, target = _fetch_recipe(collection_name, recipe_name, version, registry_name)
+    with library_store.syncing(library_store.OCI_RECIPES):
+        return _write_recipe(
+            reg, target, collection_name, recipe_name, version, overwrite
+        )
+
+
+def _write_recipe(
+    reg: dict,
+    target: dict,
+    collection_name: str,
+    recipe_name: str,
+    version: str,
+    overwrite: bool,
+) -> dict:
+    """Write one pulled recipe. Runs inside the kind's lock, so what is on
+    disk is read here, after the fetch, and not before it."""
     # Check if already installed. The sweep first, for the same reason the
     # collection install runs it: update the file this recipe is already in.
     RECIPES_DIR.mkdir(parents=True, exist_ok=True)
@@ -1158,7 +1207,6 @@ def install_oci_recipe(
     }
 
 
-@library_store.synced(library_store.OCI_RECIPES)
 def update_oci_recipe(
     recipe_name: str,
     collection_name: str,
@@ -1169,24 +1217,35 @@ def update_oci_recipe(
 
     Returns dict with 'success', 'recipe', 'action' (updated/skipped).
     """
-    meta = get_oci_meta(recipe_name)
+    # The defaults come from the sidecar, so read it from the current rows:
+    # pull the kind first, then fetch with no lock held.
+    with library_store.pulling(library_store.OCI_RECIPES):
+        meta = get_oci_meta(recipe_name)
     if not meta:
         raise ValueError(f"Recipe '{recipe_name}' is not an OCI-installed recipe")
 
     # Use existing metadata if version not specified
+    defaulted = version is None or registry_name is None
     if version is None:
         version = meta.version
     if registry_name is None:
         registry_name = meta.source
 
-    result = install_oci_recipe(
-        collection_name=collection_name,
-        recipe_name=recipe_name,
-        version=version,
-        registry_name=registry_name,
-        overwrite=True,
-    )
-    return result
+    reg, target = _fetch_recipe(collection_name, recipe_name, version, registry_name)
+    with library_store.syncing(library_store.OCI_RECIPES):
+        # What the fetch was decided from may have changed while it ran: the
+        # recipe uninstalled, or moved to another version or registry.
+        now = get_oci_meta(recipe_name)
+        if not now:
+            raise ValueError(f"Recipe '{recipe_name}' is not an OCI-installed recipe")
+        if defaulted and (now.version, now.source) != (meta.version, meta.source):
+            raise ValueError(
+                f"Recipe '{recipe_name}' changed while it was being fetched; "
+                "update it again"
+            )
+        return _write_recipe(
+            reg, target, collection_name, recipe_name, version, overwrite=True
+        )
 
 
 @library_store.synced(library_store.OCI_RECIPES)
@@ -1482,7 +1541,19 @@ def former_stems(recipe_name: str) -> list[str]:
     return out
 
 
-def normalize_installed_recipe_names() -> list[tuple[str, str]]:
+def _rename_pending() -> bool:
+    """Whether the sweep has anything to do: a stem that is not a slug and whose
+    slug is free. Read-only, so a listing that finds nothing takes no lock."""
+    if not RECIPES_DIR.is_dir():
+        return False
+    on_disk = _installed_stems()
+    return any(
+        (slug := recipe_slug(stem)) and slug != stem and slug not in on_disk
+        for stem in on_disk
+    )
+
+
+def normalize_installed_recipe_names(*, sync: bool = True) -> list[tuple[str, str]]:
     """Rename any installed recipe whose stem is not a slug. Idempotent.
 
     The one compatibility path this change keeps, and it is kept because the
@@ -1499,10 +1570,29 @@ def normalize_installed_recipe_names() -> list[tuple[str, str]]:
 
     Returns the ``(old id, new id)`` pairs it renamed, for the log and the
     tests; the sweep is otherwise silent and safe to call on every listing.
+
+    A sweep that renames something runs inside the library store's lock, so the
+    renamed files and sidecars are pushed to the shared rows; one that changes
+    nothing takes no lock and pushes nothing. ``sync=False`` is for the
+    one-time import, which is itself what puts the files into the rows.
     """
     if not RECIPES_DIR.is_dir():
         return []
+    if not sync:
+        return _sweep_names()
+    if library_store.frame_blocks(library_store.OCI_RECIPES):
+        # Inside another kind's frame that sorts after this one: taking it now
+        # would break the lock order. The next listing does the sweep.
+        return []
+    if not cluster.ha_mode():
+        return _sweep_names() if _rename_pending() else []
+    # In HA the rows may hold a stem this replica's files do not, so what has
+    # to be renamed is decided inside the lock, after the pull.
+    with library_store.syncing(library_store.OCI_RECIPES):
+        return _sweep_names()
 
+
+def _sweep_names() -> list[tuple[str, str]]:
     on_disk = _installed_stems()
     renamed: list[tuple[str, str]] = []
     for stem, suffix in sorted(on_disk.items()):
@@ -1727,7 +1817,6 @@ def get_oci_meta(recipe_name: str) -> RecipeMeta | None:
     return _read_recipe_meta(recipe_name)
 
 
-@library_store.synced(library_store.OCI_RECIPES)
 def apply_updates(
     updates: list[dict],
     overwrite_local: bool = False,
@@ -1737,36 +1826,42 @@ def apply_updates(
     Each update dict has: collection, target_version, registry.
     Returns list of result dicts with success/error info.
     """
-    results = []
-
-    for upd in updates:
+    # Every collection is fetched first, with no lock held; then one lock for
+    # all the writes, so the kind is pulled once and pushed once.
+    fetched: list[tuple[int, str, dict, list[dict], str]] = []
+    results: list[dict | None] = [None] * len(updates)
+    for i, upd in enumerate(updates):
         coll = upd["collection"]
         version = upd["target_version"]
-        reg_name = upd.get("registry")
-
         try:
-            installed = install_collection(
-                name=coll,
-                version=version,
-                registry_name=reg_name,
-            )
-            results.append(
-                {
-                    "collection": coll,
-                    "success": True,
-                    "installed": installed,
-                }
-            )
+            got = _fetch_collection(coll, version, upd.get("registry"))
+            assert got is not None
+            fetched.append((i, coll, got[0], got[1], version))
         except Exception as exc:
-            results.append(
-                {
-                    "collection": coll,
-                    "success": False,
-                    "error": str(exc),
-                }
-            )
+            results[i] = {"collection": coll, "success": False, "error": str(exc)}
 
-    return results
+    if fetched:
+        with library_store.syncing(library_store.OCI_RECIPES):
+            for i, coll, reg, recipes, version in fetched:
+                before = library_store.checkpoint(library_store.OCI_RECIPES)
+                try:
+                    installed = _write_collection(reg, coll, version, recipes)
+                    results[i] = {
+                        "collection": coll,
+                        "success": True,
+                        "installed": installed,
+                    }
+                except Exception as exc:
+                    # A collection that failed halfway is not pushed: its
+                    # files go back, and the others are pushed once at the end.
+                    library_store.rollback(before)
+                    results[i] = {
+                        "collection": coll,
+                        "success": False,
+                        "error": str(exc),
+                    }
+
+    return [r for r in results if r is not None]
 
 
 # ── A collection's recipes, against what is installed ────────────────────────
@@ -1998,7 +2093,6 @@ def collection_state(name: str, registry_name: str | None = None) -> dict:
     }
 
 
-@library_store.synced(library_store.OCI_RECIPES)
 def apply_collection_recipes(
     collection_name: str,
     recipe_names: list[str],
@@ -2026,6 +2120,23 @@ def apply_collection_recipes(
         reg = get_registry(latest.registry) or {"name": latest.registry}
 
     pulled = _collection_layout(reg, collection_name, tag)
+    with library_store.syncing(library_store.OCI_RECIPES):
+        results = _write_collection_recipes(
+            reg, pulled, collection_name, tag, recipe_names, overwrite_local
+        )
+    return {"collection": collection_name, "version": tag, "results": results}
+
+
+def _write_collection_recipes(
+    reg: dict,
+    pulled: list[dict],
+    collection_name: str,
+    tag: str,
+    recipe_names: list[str],
+    overwrite_local: bool,
+) -> list[dict]:
+    """The writes of :func:`apply_collection_recipes`, inside the kind's lock:
+    each file is compared with what is on disk now, not before the pull."""
     RECIPES_DIR.mkdir(parents=True, exist_ok=True)
     normalize_installed_recipe_names()
 
@@ -2068,7 +2179,7 @@ def apply_collection_recipes(
         except Exception as exc:
             result["error"] = str(exc)
         results.append(result)
-    return {"collection": collection_name, "version": tag, "results": results}
+    return results
 
 
 # ── Auto-update ──────────────────────────────────────────────────────────────
