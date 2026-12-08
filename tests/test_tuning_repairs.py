@@ -12,7 +12,7 @@ import pytest
 
 from spark_pulse.agent import doctor, doctor_repairs, helper_pb2, node_tuning
 from spark_pulse.agent.doctor import FIXABLE, NEEDS_HUMAN, treat
-from spark_pulse.agent.doctor_repairs import HELPER, HUMAN, REPAIRS
+from spark_pulse.agent.doctor_repairs import REPAIRS
 from spark_pulse.agent.operations import NodeOperations
 from spark_pulse.mock import helper_sim, profiles
 from spark_pulse.mock.docker import MockDockerService
@@ -212,20 +212,20 @@ async def test_a_finding_the_helper_can_change_is_fixable_with_no_login(
         agent_server, node_id, tunings=ALL, auth_enabled=False
     )
     plain = found.get("tuning-bluetooth")
-    assert plain.verdict == FIXABLE and plain.tuning["transport"] == HELPER
+    assert plain.verdict == FIXABLE and plain.tuning["can_treat"] is True
     # The consequential class waits for sign-in; with none and no login it is a line.
     desktop = found.get("tuning-desktop")
-    assert desktop.verdict == NEEDS_HUMAN and desktop.tuning["transport"] == HUMAN
+    assert desktop.verdict == NEEDS_HUMAN and desktop.tuning["can_treat"] is False
     assert found.get("tuning-splash").verdict == NEEDS_HUMAN
     signed_in = await doctor.diagnose(
         agent_server, node_id, tunings=ALL, auth_enabled=True
     )
     assert signed_in.get("tuning-desktop").verdict == FIXABLE
-    assert signed_in.get("tuning-desktop").tuning["transport"] == HELPER
-    # Advisory: no treat and no transport, ever.
+    assert signed_in.get("tuning-desktop").tuning["can_treat"] is True
+    # Advisory: no treat, ever.
     splash = signed_in.get("tuning-splash")
     assert splash.verdict == NEEDS_HUMAN
-    assert "transport" not in splash.tuning and splash.tuning["can_treat"] is False
+    assert splash.tuning["can_treat"] is False
 
 
 @pytest.mark.asyncio

@@ -324,33 +324,24 @@ def tuning_helper_blocked(finding: Finding, env: "RepairEnv") -> str:
 
 
 def settle_tuning(finding: Finding, env: "RepairEnv") -> Finding:
-    """A clean-up finding with how it would be changed here: ``transport`` is
-    ``helper``, ``ssh`` (a login with a way to root, which the diagnosis
-    already judged) or ``human``. A warning the helper can carry out is
-    ``fixable-here`` even where no SSH login is available."""
+    """A clean-up the helper can carry out is ``fixable-here`` whether or not
+    there is an SSH login, and says so (``can_treat``). Anything else is left
+    exactly as it was read: the SSH path judged it already (a login with a way
+    to root), and an absent, applied, unread or advisory clean-up has nothing
+    to change."""
     info = finding.tuning
-    if not info or info.get("advisory") or str(info.get("id", "")) == "":
+    if not info or finding.status != "warn" or not info.get("id"):
         return finding
     tuning = node_tuning.tuning_for(str(info["id"]))
-    if tuning is None or tuning.advisory:
+    if tuning is None or tuning.advisory or tuning_helper_blocked(finding, env):
         return finding
-    if not tuning_helper_blocked(finding, env):
-        transport = HELPER
-    elif info.get("can_treat"):
-        transport = SSH
-    else:
-        transport = HUMAN
-    changed = {**info, "transport": transport}
-    if transport == HELPER:
-        changed["can_treat"] = True
-    verdict = finding.verdict
-    if (
-        transport == HELPER
-        and finding.status == "warn"
-        and verdict in (FIXABLE, NEEDS_HUMAN)
-    ):
-        verdict = FIXABLE
-    return replace(finding, tuning=changed, verdict=verdict)
+    return replace(
+        finding,
+        tuning={**info, "can_treat": True},
+        verdict=(
+            FIXABLE if finding.verdict in (FIXABLE, NEEDS_HUMAN) else finding.verdict
+        ),
+    )
 
 
 def row_for(finding: Finding) -> RepairAction | None:
