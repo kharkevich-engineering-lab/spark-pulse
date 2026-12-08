@@ -1063,3 +1063,10 @@ def test_trailing_text_after_a_whole_version_is_ignored():
         "2.6.0"
     )
     assert helper_install.parse_version("spark-pulse-helper 2.6.0.dev3 (build 1)")
+
+
+def test_build_helper_is_valid_shell():
+    import subprocess
+
+    script = Path(__file__).parent.parent / "scripts" / "build-helper.sh"
+    subprocess.run(["bash", "-n", str(script)], check=True)

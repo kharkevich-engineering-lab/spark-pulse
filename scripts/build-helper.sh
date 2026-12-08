@@ -68,7 +68,7 @@ echo "build-helper: building $TARGET natively on $HOST_ARCH with $ENGINE"
     # The version is then written *beside* the binary, so nothing ever has to
     # execute a helper again (not as root, not on another architecture) to
     # learn what it is: the bundle carries this file and the install records it.
-    # The version token of `--version`'s first line (`spark-pulse-helper
+    # The version token on the first line of `--version` (`spark-pulse-helper
     # <version>`), whole: a dev or pre-release build (2.6.0.dev3, 2.6.0-rc.1)
     # keeps its suffix. The build fails on anything that is not a version.
     "$BUILT" --version | awk "NR == 1 { print \$2 }" \
