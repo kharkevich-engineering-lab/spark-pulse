@@ -1378,6 +1378,18 @@ class MockDockerService(DockerService):
         total = sum(int(e.get("size") or 0) for e in plan)
         progress = kwargs.get("progress")
         cancel = kwargs.get("cancel")
+        peer = kwargs.get("peer")
+        if peer is not None:
+            # A simulated pull: the source must be serving this revision to this
+            # node's ticket, as the real listener would insist. The peer's
+            # addresses are tried in order and the first is the one used.
+            if not peer.get("addresses"):
+                raise NodeOperationError(
+                    "simulated",
+                    "RuntimeError",
+                    "no address of the source node accepted a connection: "
+                    "none was listed",
+                )
         landed: list[tuple[str, int]] = []
         done = 0
         for index, entry in enumerate(plan, start=1):
@@ -1407,6 +1419,7 @@ class MockDockerService(DockerService):
                 "files": [p for p, _ in landed],
                 "token_sent": bool(kwargs.get("token")),
                 "marker": bool(kwargs.get("marker_json")),
+                "peer": dict(peer) if peer is not None else None,
             }
         )
         return pb.SnapshotTransfer(
@@ -1414,6 +1427,7 @@ class MockDockerService(DockerService):
             bytes_done=done,
             repo_path=repo,
             snapshot_path=f"{repo}/snapshots/{revision}",
+            address_used=str(peer["addresses"][0]) if peer is not None else "",
         )
 
     def serve_snapshot(

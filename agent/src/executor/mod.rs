@@ -32,6 +32,7 @@ pub mod labels;
 pub mod libpod;
 pub mod memory;
 pub mod outbound;
+pub mod peer;
 pub mod processes;
 pub mod selfupdate;
 pub mod serve;
@@ -299,7 +300,11 @@ impl Executor {
                 let sink = Arc::new(sink);
                 Arc::new(move |p| sink.send_snapshot(p)) as download::ProgressFn
             });
-        download::run(req, context.cancel, progress).await
+        let identity = match req.peer {
+            Some(_) => Some(self.serving_identity()?),
+            None => None,
+        };
+        download::run(req, context.cancel, progress, identity).await
     }
 
     /// Look for the helper's sockets somewhere else, for tests.

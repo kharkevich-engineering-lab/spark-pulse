@@ -791,6 +791,21 @@ class _Config:
             return "control"
         return str(raw if raw is not None else "control").strip()
 
+    @property
+    def models_replicate_via(self) -> str:
+        """How a model reaches a node from another: ``auto``, ``rsync`` or ``pull``.
+
+        ``auto`` (the default) pulls through the two agents when both have the
+        ``peer_pull`` capability and falls back to rsync over SSH, saying so,
+        when one does not; ``rsync`` is always SSH; ``pull`` is always the
+        agents and reports its failure rather than falling back. A value that
+        is none of them reads as ``auto``.
+        """
+        block = self._data.get("models")
+        raw = block.get("replicate_via") if isinstance(block, dict) else None
+        text = str(raw if raw is not None else "auto").strip().lower()
+        return text if text in ("auto", "rsync", "pull") else "auto"
+
     # ── Mod Settings ───────────────────────────────────────────────────────
 
     @property

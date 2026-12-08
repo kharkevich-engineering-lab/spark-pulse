@@ -515,7 +515,7 @@ export interface Settings {
   /** The `memory:` block: switches for how free memory is prepared. */
   memory?: MemorySettings;
   /** The `models:` block: where a model download runs. */
-  models?: { download_on?: string };
+  models?: { download_on?: string; replicate_via?: string };
   /** The `mod:` block. */
   mod?: { network_policy?: "allow" | "warn" | "deny" };
   /** Fields the environment owns; the form shows them but cannot write them. */

@@ -931,7 +931,12 @@
     "downloadOnHint": "Où s'exécute un téléchargement de modèle. Automatique utilise le plan de contrôle s'il a la place ; une exécution multi-nœuds qu'il ne peut pas servir télécharge sur chaque nœud qui n'a pas le modèle.",
     "downloadOnAuto": "Automatique",
     "downloadOnControl": "Plan de contrôle",
-    "downloadOnUnknown": "{id} (nœud inconnu)"
+    "downloadOnUnknown": "{id} (nœud inconnu)",
+    "replicateVia": "Copie entre nœuds",
+    "replicateViaHint": "Comment un modèle passe d'un nœud à un autre. Automatique passe par les agents quand les deux le savent et revient à SSH avec une note ; les autres imposent une voie.",
+    "replicateViaAuto": "Automatique",
+    "replicateViaPull": "Agents seulement",
+    "replicateViaRsync": "Par SSH (rsync)"
   },
   "mcp": {
     "status": "État du serveur",

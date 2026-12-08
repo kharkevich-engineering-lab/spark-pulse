@@ -68,9 +68,10 @@ pub async fn run(
     request: DownloadSnapshot,
     cancel: Arc<AtomicBool>,
     progress: Option<ProgressFn>,
+    identity: Option<super::serve::Identity>,
 ) -> Result<SnapshotTransfer, OpError> {
     let token = request.token.clone();
-    let result = run_inner(request, cancel, progress).await;
+    let result = run_inner(request, cancel, progress, identity).await;
     // Whatever failed, the message is scrubbed on the way out: a library error
     // that echoed a header would otherwise carry the token to the control plane.
     result.map_err(|error| OpError {
@@ -83,6 +84,7 @@ async fn run_inner(
     request: DownloadSnapshot,
     cancel: Arc<AtomicBool>,
     progress: Option<ProgressFn>,
+    identity: Option<super::serve::Identity>,
 ) -> Result<SnapshotTransfer, OpError> {
     let plan = Plan::from_request(&request)?;
     if cancel.load(Ordering::SeqCst) {
@@ -94,12 +96,35 @@ async fn run_inner(
     }
     make_dir(&plan.snapshot)?;
 
-    let client = super::outbound::download_client(CONNECT_TIMEOUT)
-        .ok_or_else(|| OpError::new("RuntimeError", "could not build an HTTP client"))?;
+    // From the Hub, or from one peer's listener (#313). Either way the plan,
+    // the hashes and the layout are the same; only where the bytes come from
+    // and whom the connection is trusted to be differ.
+    let (client, peer) = match &request.peer {
+        Some(source) => {
+            let identity = identity.ok_or_else(|| {
+                OpError::new(
+                    "RuntimeError",
+                    "this node has no identity to dial a peer with",
+                )
+            })?;
+            let dialled = super::peer::connect(source, &identity, CONNECT_TIMEOUT).await?;
+            (dialled.client.clone(), Some(dialled))
+        }
+        None => (
+            super::outbound::download_client(CONNECT_TIMEOUT)
+                .ok_or_else(|| OpError::new("RuntimeError", "could not build an HTTP client"))?,
+            None,
+        ),
+    };
+    let address_used = peer
+        .as_ref()
+        .map(|p| p.address_used.clone())
+        .unwrap_or_default();
 
     let shared = Arc::new(Shared {
         client,
         token: request.token.clone(),
+        peer,
         cancel,
         // Unique bytes: a blob two paths share is fetched, and counted, once.
         total_bytes: plan.groups.iter().map(|g| plan.entries[g[0]].size).sum(),
@@ -169,6 +194,7 @@ async fn run_inner(
         repo_path: plan.repo.to_string_lossy().to_string(),
         snapshot_path: plan.snapshot.to_string_lossy().to_string(),
         failed_paths: Vec::new(),
+        address_used,
     })
 }
 
@@ -289,6 +315,17 @@ impl Plan {
         url
     }
 
+    /// A file on a peer's listener: `/v1/read/<snapshot-relative path>`.
+    fn peer_url(&self, base: &str, entry: &Entry) -> String {
+        let path = entry
+            .path
+            .split('/')
+            .map(encode_segment)
+            .collect::<Vec<_>>()
+            .join("/");
+        format!("{base}/v1/read/{path}")
+    }
+
     fn blob(&self, entry: &Entry) -> PathBuf {
         self.repo.join("blobs").join(&entry.blob)
     }
@@ -361,6 +398,8 @@ fn encode_segment(segment: &str) -> String {
 struct Shared {
     client: reqwest::Client,
     token: String,
+    /// Set when the bytes come from another node rather than the Hub.
+    peer: Option<super::peer::Peer>,
     cancel: Arc<AtomicBool>,
     total_bytes: u64,
     total_files: u32,
@@ -371,6 +410,15 @@ struct Shared {
 }
 
 impl Shared {
+    /// Who is being asked, for the words of an error.
+    fn origin(&self) -> &'static str {
+        if self.peer.is_some() {
+            "the source node"
+        } else {
+            "the Hub"
+        }
+    }
+
     fn report(&self, force: bool, current: &str) {
         let Some(sink) = &self.progress else {
             return;
@@ -521,10 +569,20 @@ async fn download_into(
     hasher: &mut Hasher,
     have: u64,
 ) -> Result<u64, OpError> {
-    let mut request = shared.client.get(plan.url(entry));
-    if !shared.token.is_empty() {
-        request = request.bearer_auth(&shared.token);
-    }
+    let mut request = match &shared.peer {
+        Some(peer) => shared
+            .client
+            .get(plan.peer_url(&peer.base, entry))
+            .header("X-Snapshot-Ticket", &peer.ticket),
+        None => {
+            let request = shared.client.get(plan.url(entry));
+            if shared.token.is_empty() {
+                request
+            } else {
+                request.bearer_auth(&shared.token)
+            }
+        }
+    };
     if have > 0 {
         request = request.header("Range", format!("bytes={have}-"));
     }
@@ -547,6 +605,21 @@ async fn download_into(
                 have = 0;
                 let _ = tokio::fs::remove_file(incomplete).await;
             }
+        }
+        _ if shared.peer.is_some() => {
+            let why = response
+                .headers()
+                .get("x-refusal")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            return Err(OpError::new(
+                "RuntimeError",
+                format!(
+                    "the source node answered HTTP {}{}{why}",
+                    status.as_u16(),
+                    if why.is_empty() { "" } else { ": " },
+                ),
+            ));
         }
         401 | 403 => {
             return Err(OpError::new(
@@ -587,7 +660,12 @@ async fn download_into(
         }
         let next = tokio::time::timeout(CHUNK_TIMEOUT, response.chunk())
             .await
-            .map_err(|_| OpError::new("RuntimeError", "the Hub stopped sending (timed out)"))?
+            .map_err(|_| {
+                OpError::new(
+                    "RuntimeError",
+                    format!("{} stopped sending (timed out)", shared.origin()),
+                )
+            })?
             .map_err(|error| {
                 OpError::new(
                     "RuntimeError",
@@ -599,7 +677,8 @@ async fn download_into(
             return Err(OpError::new(
                 "RuntimeError",
                 format!(
-                    "the Hub sent more than the {} bytes the manifest lists",
+                    "{} sent more than the {} bytes the manifest lists",
+                    shared.origin(),
                     entry.size
                 ),
             ));
@@ -973,6 +1052,7 @@ mod tests {
             marker_json: "{\"allow_patterns\":[\"*.json\"]}".into(),
             parallel_files: 2,
             want_progress: false,
+            peer: None,
         }
     }
 
@@ -1010,7 +1090,7 @@ mod tests {
                 ("sub/config.json", &config, false),
             ],
         );
-        let done = run(req, not_cancelled(), None).await.unwrap();
+        let done = run(req, not_cancelled(), None, None).await.unwrap();
         assert_eq!(done.files_done, 2);
         assert_eq!(done.bytes_done, (weights.len() + config.len()) as u64);
 
@@ -1049,7 +1129,7 @@ mod tests {
         let hub = hub(files(&[("a.json", &a), ("b.bin", &b)]), false, true).await;
         let dir = tempfile::tempdir().unwrap();
         let req = request(&hub, &dir.path().join("r"), &[("a.json", &a, false)]);
-        run(req, not_cancelled(), None).await.unwrap();
+        run(req, not_cancelled(), None, None).await.unwrap();
         let seen = hub.seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         assert!(seen[0].path.ends_with("/a.json"));
@@ -1071,7 +1151,7 @@ mod tests {
         )
         .unwrap();
 
-        run(req, not_cancelled(), None).await.unwrap();
+        run(req, not_cancelled(), None, None).await.unwrap();
 
         let seen = hub.seen.lock().unwrap();
         assert_eq!(seen[0].range.as_deref(), Some("bytes=100000-"));
@@ -1093,7 +1173,7 @@ mod tests {
             &weights[..1000],
         )
         .unwrap();
-        run(req, not_cancelled(), None).await.unwrap();
+        run(req, not_cancelled(), None, None).await.unwrap();
         let landed = std::fs::read(repo.join("snapshots").join(REV).join("w.bin")).unwrap();
         assert_eq!(landed, weights);
     }
@@ -1105,7 +1185,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("r");
         let req = request(&hub, &repo, &[("w.bin", &weights, true)]);
-        let error = run(req, not_cancelled(), None).await.unwrap_err();
+        let error = run(req, not_cancelled(), None, None).await.unwrap_err();
         assert_eq!(error.kind, "HashMismatch");
         assert!(error.message.contains("w.bin"), "{}", error.message);
         let blob = sha256_hex(&weights);
@@ -1130,7 +1210,7 @@ mod tests {
             &dir.path().join("r"),
             &[("config.json", &config, false)],
         );
-        let error = run(req, not_cancelled(), None).await.unwrap_err();
+        let error = run(req, not_cancelled(), None, None).await.unwrap_err();
         assert_eq!(error.kind, "HashMismatch");
     }
 
@@ -1151,7 +1231,7 @@ mod tests {
                 flag.store(true, Ordering::SeqCst);
             }
         });
-        let error = run(req, cancel, Some(progress)).await.unwrap_err();
+        let error = run(req, cancel, Some(progress), None).await.unwrap_err();
         assert_eq!(error.kind, "DownloadCancelled");
         assert!(repo.join("snapshots").join(REV).join("a.json").exists());
         assert!(
@@ -1174,7 +1254,7 @@ mod tests {
         let frames = Arc::new(Mutex::new(Vec::<String>::new()));
         let sink = Arc::clone(&frames);
         let progress: ProgressFn = Arc::new(move |p| sink.lock().unwrap().push(format!("{p:?}")));
-        let done = run(req.clone(), not_cancelled(), Some(progress))
+        let done = run(req.clone(), not_cancelled(), Some(progress), None)
             .await
             .unwrap();
 
@@ -1199,7 +1279,7 @@ mod tests {
         );
         req.endpoint = "http://127.0.0.1:1/hf_supersecrettoken123".into();
         req.repo_path = dir.path().join("elsewhere").to_string_lossy().to_string();
-        let error = run(req, not_cancelled(), None).await.unwrap_err();
+        let error = run(req, not_cancelled(), None, None).await.unwrap_err();
         assert!(!error.message.contains("supersecret"), "{}", error.message);
     }
 
@@ -1211,14 +1291,17 @@ mod tests {
         for bad in ["../escape", "/abs", "a/../../b", "a//b", ""] {
             let mut req = request(&hub, &dir.path().join("r"), &[("a", &a, false)]);
             req.files[0].path = bad.into();
-            let error = run(req, not_cancelled(), None).await.unwrap_err();
+            let error = run(req, not_cancelled(), None, None).await.unwrap_err();
             assert_eq!(error.kind, "ValueError", "{bad}");
         }
         // A hash that is not hex cannot name a blob outside blobs/.
         let mut req = request(&hub, &dir.path().join("r"), &[("a", &a, true)]);
         req.files[0].sha256 = "../../etc/passwd".into();
         assert_eq!(
-            run(req, not_cancelled(), None).await.unwrap_err().kind,
+            run(req, not_cancelled(), None, None)
+                .await
+                .unwrap_err()
+                .kind,
             "ValueError"
         );
         assert!(hub.seen.lock().unwrap().is_empty());
@@ -1231,8 +1314,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("r");
         let req = request(&hub, &repo, &[("a.json", &a, false)]);
-        run(req.clone(), not_cancelled(), None).await.unwrap();
-        run(req, not_cancelled(), None).await.unwrap();
+        run(req.clone(), not_cancelled(), None, None).await.unwrap();
+        run(req, not_cancelled(), None, None).await.unwrap();
         assert_eq!(hub.seen.lock().unwrap().len(), 1);
     }
 
@@ -1242,7 +1325,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let a = b"x".to_vec();
         let req = request(&hub, &dir.path().join("r"), &[("a.json", &a, false)]);
-        let error = run(req, not_cancelled(), None).await.unwrap_err();
+        let error = run(req, not_cancelled(), None, None).await.unwrap_err();
         assert!(error.message.contains("404"), "{}", error.message);
     }
 
@@ -1286,7 +1369,7 @@ mod tests {
             &[("a/one.bin", &same, true), ("b/two.bin", &same, true)],
         );
         req.parallel_files = 2;
-        let done = run(req, not_cancelled(), None).await.unwrap();
+        let done = run(req, not_cancelled(), None, None).await.unwrap();
         assert_eq!(hub.seen.lock().unwrap().len(), 1, "one GET for one blob");
         assert_eq!(done.files_done, 2);
         assert_eq!(done.bytes_done, same.len() as u64);
@@ -1304,7 +1387,7 @@ mod tests {
         let repo = dir.path().join("hub/models--org--name");
         let mut req = request(&hub, &repo, &[("a.txt", b"", false), ("b.txt", b"", false)]);
         req.parallel_files = 2;
-        let done = run(req, not_cancelled(), None).await.unwrap();
+        let done = run(req, not_cancelled(), None, None).await.unwrap();
         assert_eq!(done.files_done, 2);
         for path in ["a.txt", "b.txt"] {
             let at = repo.join("snapshots").join(REV).join(path);
@@ -1322,7 +1405,7 @@ mod tests {
         other.path = "b".into();
         other.size_bytes = 3;
         req.files.push(other);
-        let error = run(req, not_cancelled(), None).await.unwrap_err();
+        let error = run(req, not_cancelled(), None, None).await.unwrap_err();
         assert!(error.message.contains("two sizes"), "{}", error.message);
     }
 
@@ -1333,11 +1416,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("hub/models--org--name");
         let mut req = request(&hub, &repo, &[("a.json", &a, false)]);
-        run(req.clone(), not_cancelled(), None).await.unwrap();
+        run(req.clone(), not_cancelled(), None, None).await.unwrap();
         let marker = repo.join(".spark-pulse/replica.json");
         assert!(marker.is_file(), "the filtered download wrote its filter");
         req.marker_json = String::new();
-        run(req, not_cancelled(), None).await.unwrap();
+        run(req, not_cancelled(), None, None).await.unwrap();
         assert!(!marker.exists(), "an unfiltered download has no filter");
     }
 
@@ -1355,7 +1438,7 @@ mod tests {
             &weights,
         )
         .unwrap();
-        let done = run(req, not_cancelled(), None).await.unwrap();
+        let done = run(req, not_cancelled(), None, None).await.unwrap();
         assert_eq!(done.bytes_done, weights.len() as u64);
         assert!(hub.seen.lock().unwrap().is_empty());
     }

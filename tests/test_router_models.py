@@ -294,7 +294,8 @@ class TestDownloadsOnANode:
 
     def test_the_setting_is_validated_and_reported(self, client):
         assert client.get("/api/settings").json()["models"] == {
-            "download_on": "control"
+            "download_on": "control",
+            "replicate_via": "auto",
         }
         bad = client.put("/api/settings", json={"models": {"download_on": "elsewhere"}})
         assert bad.status_code == 400 and "control, auto or node" in bad.text
@@ -312,3 +313,12 @@ class TestDownloadsOnANode:
         ok = client.put("/api/settings", json={"models": {"download_on": "auto"}})
         assert ok.status_code == 200
         assert client.get("/api/settings").json()["models"]["download_on"] == "auto"
+
+    def test_replicate_via_is_validated_and_reported(self, client):
+        bad = client.put("/api/settings", json={"models": {"replicate_via": "ftp"}})
+        assert bad.status_code == 400 and "auto, rsync, pull" in bad.text
+        ok = client.put("/api/settings", json={"models": {"replicate_via": "pull"}})
+        assert ok.status_code == 200
+        assert client.get("/api/settings").json()["models"]["replicate_via"] == "pull"
+        cleared = client.put("/api/settings", json={"models": {"replicate_via": None}})
+        assert cleared.json()["models"]["replicate_via"] == "auto"

@@ -103,7 +103,11 @@ MAY_USE_SUBPROCESS = {
     "docker.py": "the Docker client itself",
     "registry.py": "the local registry container",
     "ssh.py": "the SSH transport, used for bootstrap only",
-    "models.py": "the hub-cache verifier it still ships to peers over SSH",
+    "models.py": (
+        "rsync and the hub-cache verifier it ships over SSH, now only for an "
+        "agent without the peer_pull capability (or models.replicate_via: rsync); "
+        "with it a node pulls a snapshot from another through the agents"
+    ),
 }
 
 

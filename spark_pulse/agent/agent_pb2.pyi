@@ -585,7 +585,7 @@ class SnapshotEntry(_message.Message):
     def __init__(self, path: _Optional[str] = ..., size_bytes: _Optional[int] = ..., sha256: _Optional[str] = ..., git_sha1: _Optional[str] = ...) -> None: ...
 
 class DownloadSnapshot(_message.Message):
-    __slots__ = ("repo_path", "model_id", "revision", "ref", "endpoint", "token", "files", "trees_json", "marker_json", "parallel_files", "want_progress")
+    __slots__ = ("repo_path", "model_id", "revision", "ref", "endpoint", "token", "files", "trees_json", "marker_json", "parallel_files", "want_progress", "peer")
     REPO_PATH_FIELD_NUMBER: _ClassVar[int]
     MODEL_ID_FIELD_NUMBER: _ClassVar[int]
     REVISION_FIELD_NUMBER: _ClassVar[int]
@@ -597,6 +597,7 @@ class DownloadSnapshot(_message.Message):
     MARKER_JSON_FIELD_NUMBER: _ClassVar[int]
     PARALLEL_FILES_FIELD_NUMBER: _ClassVar[int]
     WANT_PROGRESS_FIELD_NUMBER: _ClassVar[int]
+    PEER_FIELD_NUMBER: _ClassVar[int]
     repo_path: str
     model_id: str
     revision: str
@@ -608,7 +609,20 @@ class DownloadSnapshot(_message.Message):
     marker_json: str
     parallel_files: int
     want_progress: bool
-    def __init__(self, repo_path: _Optional[str] = ..., model_id: _Optional[str] = ..., revision: _Optional[str] = ..., ref: _Optional[str] = ..., endpoint: _Optional[str] = ..., token: _Optional[str] = ..., files: _Optional[_Iterable[_Union[SnapshotEntry, _Mapping]]] = ..., trees_json: _Optional[str] = ..., marker_json: _Optional[str] = ..., parallel_files: _Optional[int] = ..., want_progress: _Optional[bool] = ...) -> None: ...
+    peer: PeerSource
+    def __init__(self, repo_path: _Optional[str] = ..., model_id: _Optional[str] = ..., revision: _Optional[str] = ..., ref: _Optional[str] = ..., endpoint: _Optional[str] = ..., token: _Optional[str] = ..., files: _Optional[_Iterable[_Union[SnapshotEntry, _Mapping]]] = ..., trees_json: _Optional[str] = ..., marker_json: _Optional[str] = ..., parallel_files: _Optional[int] = ..., want_progress: _Optional[bool] = ..., peer: _Optional[_Union[PeerSource, _Mapping]] = ...) -> None: ...
+
+class PeerSource(_message.Message):
+    __slots__ = ("source_node_id", "addresses", "port", "ticket")
+    SOURCE_NODE_ID_FIELD_NUMBER: _ClassVar[int]
+    ADDRESSES_FIELD_NUMBER: _ClassVar[int]
+    PORT_FIELD_NUMBER: _ClassVar[int]
+    TICKET_FIELD_NUMBER: _ClassVar[int]
+    source_node_id: str
+    addresses: _containers.RepeatedScalarFieldContainer[str]
+    port: int
+    ticket: str
+    def __init__(self, source_node_id: _Optional[str] = ..., addresses: _Optional[_Iterable[str]] = ..., port: _Optional[int] = ..., ticket: _Optional[str] = ...) -> None: ...
 
 class ServeSnapshot(_message.Message):
     __slots__ = ("repo_path", "revision", "bind_addresses", "ticket_verifier", "ttl_seconds")
@@ -631,18 +645,20 @@ class StopServe(_message.Message):
     def __init__(self, serve_id: _Optional[str] = ...) -> None: ...
 
 class SnapshotTransfer(_message.Message):
-    __slots__ = ("files_done", "bytes_done", "repo_path", "snapshot_path", "failed_paths")
+    __slots__ = ("files_done", "bytes_done", "repo_path", "snapshot_path", "failed_paths", "address_used")
     FILES_DONE_FIELD_NUMBER: _ClassVar[int]
     BYTES_DONE_FIELD_NUMBER: _ClassVar[int]
     REPO_PATH_FIELD_NUMBER: _ClassVar[int]
     SNAPSHOT_PATH_FIELD_NUMBER: _ClassVar[int]
     FAILED_PATHS_FIELD_NUMBER: _ClassVar[int]
+    ADDRESS_USED_FIELD_NUMBER: _ClassVar[int]
     files_done: int
     bytes_done: int
     repo_path: str
     snapshot_path: str
     failed_paths: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, files_done: _Optional[int] = ..., bytes_done: _Optional[int] = ..., repo_path: _Optional[str] = ..., snapshot_path: _Optional[str] = ..., failed_paths: _Optional[_Iterable[str]] = ...) -> None: ...
+    address_used: str
+    def __init__(self, files_done: _Optional[int] = ..., bytes_done: _Optional[int] = ..., repo_path: _Optional[str] = ..., snapshot_path: _Optional[str] = ..., failed_paths: _Optional[_Iterable[str]] = ..., address_used: _Optional[str] = ...) -> None: ...
 
 class SnapshotServed(_message.Message):
     __slots__ = ("serve_id", "port", "expires_unix", "addresses")

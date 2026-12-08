@@ -135,3 +135,49 @@ def test_the_download_is_told_the_runs_first_node(client, peers, monkeypatch):
     )
     assert response.status_code == 200, response.text
     assert asked["run_nodes"] == [peers[1]]
+
+
+def test_a_solo_run_downloads_where_it_lands_whatever_download_on_pins(
+    client, peers, monkeypatch
+):
+    """A solo run names no node and lands on the control node (#392)."""
+    asked = {}
+
+    def start_downloads(model, **kwargs):
+        asked.update(kwargs)
+        return [{"id": "job-1", "model": model}]
+
+    monkeypatch.setattr(tools.models, "start_downloads", start_downloads)
+    response = client.post(
+        "/api/scheduled-deploys", json={"recipe_id": RECIPE, "model": MODEL}
+    )
+    assert response.status_code == 200, response.text
+    assert asked["run_nodes"] == [peers[1]]
+
+
+def test_a_pinned_peer_does_not_take_a_solo_runs_download():
+    from spark_pulse.tools import download_target
+
+    class _Probes:
+        def control_has_agent(self):
+            return True
+
+        def control_has_room(self, needed):
+            return True
+
+        def node_free_bytes(self, record):
+            return 10**12
+
+        def node_reach(self, record):
+            return "reachable"
+
+    records = tools.node_registry.list_nodes()
+    control = next(n for n in records if n.is_control_plane)
+    other = next(n for n in records if not n.is_control_plane)
+    targets = download_target.resolve_run(
+        mode=f"node:{other.id}",
+        needed_bytes=1,
+        run_nodes=[control.address],
+        probes=_Probes(),
+    )
+    assert [t.kind for t in targets] == [download_target.KIND_CONTROL]

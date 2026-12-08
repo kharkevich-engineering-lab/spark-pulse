@@ -46,7 +46,7 @@ rustls-pemfile = "2"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
 tower-service = "0.3"
 http = "1"
-x509-parser = "0.17"
+x509-parser = { version = "0.17", features = ["verify"] }
 sha2 = "0.10"
 # The VCS blob hash of a small file (its manifest check and its blob name), and
 # the ticket MAC of the peer listener.
@@ -85,8 +85,6 @@ tonic-prost-build = "0.14"
 # The TLS server the certificate test talks to.
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
 tempfile = "3"
-# The destination's verifier rule in tests/snapshot_peer.rs checks a signature.
-x509-parser = { version = "0.17", features = ["verify"] }
 serde_json = "1"
 # The test-only server stubs, switched on for `cargo test` without a flag.
 spark-pulse-agent = { path = ".", features = ["test-server"] }

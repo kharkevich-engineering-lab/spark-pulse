@@ -459,8 +459,13 @@ class NodeOperations:
         progress: Callable[[dict[str, Any]], None] | None = None,
         timeout: float | None = None,
         cancel: Callable[[], bool] | None = None,
+        peer: dict[str, Any] | None = None,
     ) -> pb.SnapshotTransfer:
         """Download a model snapshot onto the node, from the Hub (#287).
+
+        With ``peer`` (``source_node_id``, ``addresses``, ``port``, ``ticket``)
+        the files are read from that node's snapshot listener instead (#313):
+        the same plan, the same hashes, the same layout, and no Hub token sent.
 
         ``files`` is the control plane's plan, already narrowed by
         ``allow_patterns``: ``{path, size, sha256, git_sha1}`` each. The node
@@ -486,6 +491,16 @@ class NodeOperations:
             marker_json=marker_json,
             parallel_files=parallel_files,
             want_progress=progress is not None,
+            peer=(
+                None
+                if peer is None
+                else pb.PeerSource(
+                    source_node_id=str(peer["source_node_id"]),
+                    addresses=[str(a) for a in peer["addresses"]],
+                    port=int(peer["port"]),
+                    ticket=str(peer["ticket"]),
+                )
+            ),
             files=[
                 pb.SnapshotEntry(
                     path=str(entry["path"]),

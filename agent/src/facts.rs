@@ -1017,6 +1017,8 @@ pub const CAPABILITIES: &[&str] = &[
     // `~/...` repo paths in the snapshot ops, and `hub` space in GetNodeStats (#287).
     "tilde_paths",
     "hub_space",
+    // `DownloadSnapshot.peer`: pull a snapshot from another node's listener (#313).
+    "peer_pull",
 ];
 
 /// Describe this machine. Never fails.
