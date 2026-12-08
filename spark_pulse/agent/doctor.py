@@ -313,7 +313,15 @@ async def _diagnose(
         if f.check not in HELPER_IDS
         if (plan := doctor_repairs.plan_entry(f, env)) is not None
     ]
-    report.findings = [doctor_repairs.settle(f, env) for f in report.findings]
+    report.repairs_plan += [
+        plan
+        for f in report.findings
+        if (plan := doctor_repairs.tuning_plan_entry(f, env)) is not None
+    ]
+    report.findings = [
+        doctor_repairs.settle_tuning(doctor_repairs.settle(f, env), env)
+        for f in report.findings
+    ]
     return report, env
 
 
@@ -1758,6 +1766,102 @@ def _read_tuning(
     )
 
 
+def _tuning_precondition(
+    finding: Finding, direction: str
+) -> tuple[node_tuning.Tuning | None, str]:
+    """The catalogue entry a clean-up finding names, and why there is nothing
+    to do (``""`` when there is): shared by both ways of changing one."""
+    info = finding.tuning or {}
+    tuning = node_tuning.tuning_for(str(info.get("id", "")))
+    if tuning is None or not info.get("present"):
+        return tuning, "not present on this node"
+    applied = bool(info.get("applied"))
+    if direction == "apply" and applied:
+        return tuning, "already applied"
+    if direction == "restore" and not applied:
+        return tuning, "not applied, so there is nothing to undo"
+    return tuning, ""
+
+
+async def _tuning_via_helper(
+    server: ControlPlaneServer,
+    node_id: str,
+    finding: Finding,
+    direction: str,
+    report: DoctorReport,
+) -> bool:
+    """Apply or restore one clean-up through the node's helper (#308).
+
+    ``True`` when the change was answered (done, refused or declined: a repair
+    is on the report); ``False`` when nothing was done and the SSH path may
+    still try. A refusal is the helper's policy and is final, as for every
+    helper repair. Re-verified by the diagnosis that follows the treat."""
+    check = finding.check
+    tuning, why_not = _tuning_precondition(finding, direction)
+    if tuning is None or why_not:
+        report.repairs.append(Repair(check, "none", False, why_not))
+        return True
+    name = "SetConsequentialTuning" if tuning.consequential else "SetTuning"
+    request = getattr(helper_pb2, name)(id=tuning.id, direction=direction)
+    shown = f"helper {name}(id={tuning.id!r}, direction={direction!r})"
+    try:
+        reply = await tools.helper.ainvoke(NodeOperations(server.hub, node_id), request)
+    except tools.helper.HelperUnavailable:
+        return False
+    except tools.helper.HelperOutcomeUnknown as exc:
+        report.repairs.append(
+            Repair(
+                check,
+                shown,
+                False,
+                f"the helper did not answer, so it may have been carried out: {exc}",
+                via=doctor_repairs.HELPER,
+            )
+        )
+        return True
+    except tools.helper.HelperRefused as exc:
+        if exc.kind == "FAILED" and exc.detail.startswith("partial: "):
+            # A step ran and a later one did not: the node is half-changed.
+            # Running everything again over SSH would stack a second attempt
+            # on an unknown state, so say what ran and stop.
+            report.repairs.append(
+                Repair(
+                    check,
+                    shown,
+                    False,
+                    "the helper stopped part-way and the node may be half-changed "
+                    f"(not retried over SSH): {exc.detail.removeprefix('partial: ')}",
+                    via=doctor_repairs.HELPER,
+                )
+            )
+            return True
+        if exc.kind not in ("REFUSED", "INVALID_ARGUMENT"):
+            return False
+        report.repairs.append(
+            Repair(
+                check,
+                shown,
+                False,
+                f"the helper refused ({exc.kind}): {exc.detail}",
+                via=doctor_repairs.HELPER,
+            )
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001 - the node or its agent went away
+        logger.info("doctor: the helper clean-up for %s was not sent: %s", check, exc)
+        return False
+    verb = "applied" if direction == "apply" else "restored"
+    skipped = (
+        f" ({reply.steps_skipped} step(s) skipped: that unit is not on the node)"
+        if reply.steps_skipped
+        else ""
+    )
+    report.repairs.append(
+        Repair(check, shown, True, f"{tuning.id} {verb}{skipped}", via="helper")
+    )
+    return True
+
+
 async def _change_tuning(
     runner: PrivilegedRunner | None,
     finding: Finding,
@@ -1772,23 +1876,25 @@ async def _change_tuning(
     """
     check = finding.check
     info = finding.tuning or {}
-    tuning = node_tuning.tuning_for(str(info.get("id", "")))
+    tuning, why_not = _tuning_precondition(finding, direction)
 
     def declined(detail: str) -> None:
         report.repairs.append(Repair(check, "none", False, detail))
 
-    if tuning is None or not info.get("present"):
-        return declined("not present on this node")
+    if tuning is None or why_not:
+        return declined(why_not)
     applied = bool(info.get("applied"))
-    if direction == "apply" and applied:
-        return declined("already applied")
-    if direction == "restore" and not applied:
-        return declined("not applied, so there is nothing to undo")
     if finding.verdict == NEEDS_HUMAN or not info.get("can_treat"):
-        return declined(
-            f"not attempted ({NEEDS_HUMAN}): run these on that machine: "
-            + " && ".join(
-                info.get("restore_commands" if applied else "apply_commands", [])
+        return report.repairs.append(
+            Repair(
+                check,
+                "none",
+                False,
+                f"not attempted ({NEEDS_HUMAN}): run these on that machine: "
+                + " && ".join(
+                    info.get("restore_commands" if applied else "apply_commands", [])
+                ),
+                via="human",
             )
         )
     if runner is None:
@@ -1949,13 +2055,20 @@ async def treat(
     actionable.sort(
         key=lambda f: getattr(plans[f.check][0], "id", "") == "add-docker-group"
     )
+    # A clean-up goes through the helper when it offers the action (the
+    # consequential class only while sign-in is on); the rest are SSH with sudo,
+    # or a line, as they always were.
+    helper_changes = [
+        c for c in changes if not doctor_repairs.tuning_helper_blocked(c[0], env)
+    ]
+    ssh_changes = [c for c in changes if c not in helper_changes]
     needs_ssh = (
-        bool(changes)
+        bool(ssh_changes)
         or install_helper
         or any(transport == doctor_repairs.SSH for _, transport in plans.values())
     )
     needs_elevation = (
-        bool(changes)
+        bool(ssh_changes)
         or install_helper
         or any(
             transport == doctor_repairs.SSH and row is not None and row.ssh_privileged
@@ -1967,6 +2080,22 @@ async def treat(
     helper_status = ""
     gate = _SshGate(server, access, connector, sudo_password_prompt)
     try:
+        # Clean-ups first: a repair after them may restart the agent's manager.
+        for finding, direction in helper_changes:
+            try:
+                answered = await _tuning_via_helper(
+                    server, node_id, finding, direction, report
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                report.repairs.append(
+                    Repair(finding.check, "none", False, f"stopped on an error: {exc}")
+                )
+                continue
+            if not answered:
+                # The helper could not do it: SSH with sudo still may.
+                ssh_changes.append((finding, direction))
         if needs_ssh:
             await gate.open(elevate=needs_elevation)
         for finding in actionable:
@@ -1998,8 +2127,8 @@ async def treat(
         # A clean-up runs privileged commands: the gate is asked with the
         # password offered, never read for whatever step an earlier repair
         # left (which may have been opened without it).
-        tuning_step = await gate.open(elevate=True) if changes else None
-        for finding, direction in changes:
+        tuning_step = await gate.open(elevate=True) if ssh_changes else None
+        for finding, direction in ssh_changes:
             try:
                 await _change_tuning(
                     tuning_step.runner if tuning_step else None,

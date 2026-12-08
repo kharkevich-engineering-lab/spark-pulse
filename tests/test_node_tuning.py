@@ -197,6 +197,54 @@ def test_every_command_the_doctor_can_run_is_in_the_rule():
     assert not any(c.endswith(("systemctl", "disable", "enable")) for c in allowed)
 
 
+def test_the_committed_helper_catalogue_equals_a_fresh_export():
+    """The helper embeds ``helper/catalogue/tunings.json`` (#308) and holds no
+    second copy of a command: a stale file fails here, with the fix."""
+    from pathlib import Path
+
+    committed = Path(node_tuning.__file__).parents[2] / node_tuning.CATALOGUE_JSON_PATH
+    assert committed.read_text() == node_tuning.catalogue_json(), (
+        "helper/catalogue/tunings.json is stale: "
+        "run python scripts/export-tuning-catalogue.py"
+    )
+
+
+def test_the_export_script_check_passes_on_the_committed_file():
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    script = (
+        Path(node_tuning.__file__).parents[2] / "scripts/export-tuning-catalogue.py"
+    )
+    done = subprocess.run(
+        [sys.executable, str(script), "--check"], capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_the_export_carries_every_command_with_its_unit_and_class():
+    import json
+
+    document = json.loads(node_tuning.catalogue_json())
+    by_id = {t["id"]: t for t in document["tunings"]}
+    assert list(by_id) == list(node_tuning.TUNING_IDS)
+    assert {i for i, t in by_id.items() if t["consequential"]} == {"desktop", "snapd"}
+    assert by_id["splash"]["advisory"] and not by_id["splash"]["apply"]
+    for tuning in node_tuning.TUNINGS:
+        entry = by_id[tuning.id]
+        for direction, commands in (
+            ("apply", node_tuning.apply_commands(tuning)),
+            ("restore", node_tuning.restore_commands(tuning)),
+        ):
+            assert [" ".join(s["argv"]) for s in entry[direction]] == commands
+    steps = by_id["watermark_boost"]["apply"]
+    assert steps[0]["stdin"] == node_tuning.WATERMARK_BOOST_CONF
+    assert by_id["printing"]["apply"][0]["unit"] == "cups.socket"
+    assert by_id["desktop"]["apply"][0]["unit"] is None  # set-default names a target
+    assert by_id["fwupd_refresh"]["apply"][-1]["unit"] == "fwupd.service"
+
+
 def test_the_agents_rule_grants_exactly_the_catalogue():
     """``agent/src/render.rs`` carries the commands; this holds them to
     ``node_tuning`` so a command added to one and not the other fails here."""

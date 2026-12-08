@@ -9,6 +9,7 @@
 use crate::proto::{self, helper_reply::Outcome, helper_request, Failure, FailureKind, Unit};
 use crate::repairs::{AddAgentUserToGroup, ChownEngineCaches, EnableLinger};
 use crate::services::{MoveAsideBuildkitDb, RestartDocker, RestartUserManager};
+use crate::tunings::{SetConsequentialTuning, SetTuning};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -91,6 +92,10 @@ pub struct Env {
     pub docker_socket: PathBuf,
     /// Docker's data directory; its `buildkit` database is the one moved aside.
     pub docker_dir: PathBuf,
+    /// The `sysctl` the watermark tuning runs, and the directory its drop-in is
+    /// written to (#308).
+    pub sysctl: PathBuf,
+    pub sysctl_dir: PathBuf,
     /// Where the kernel lists RDMA devices (`/sys/class/infiniband`).
     pub infiniband_dir: PathBuf,
     /// The `nmcli` the fabric action runs. A bare name is looked up on `PATH`.
@@ -123,6 +128,8 @@ impl Default for Env {
             systemd_run: PathBuf::from("/usr/bin/systemd-run"),
             docker_socket: PathBuf::from("/var/run/docker.sock"),
             docker_dir: PathBuf::from("/var/lib/docker"),
+            sysctl: PathBuf::from("/usr/sbin/sysctl"),
+            sysctl_dir: PathBuf::from("/etc/sysctl.d"),
             infiniband_dir: PathBuf::from("/sys/class/infiniband"),
             nmcli: PathBuf::from("nmcli"),
             update: crate::update::UpdateEnv::default(),
@@ -297,7 +304,9 @@ registry![
     AddAgentUserToGroup,
     RestartDocker,
     RestartUserManager,
-    MoveAsideBuildkitDb
+    MoveAsideBuildkitDb,
+    SetTuning,
+    SetConsequentialTuning
 ];
 
 /// Write `drop_caches`, then `compact_memory`. Writing `/proc/sys/vm/*` works
@@ -989,6 +998,8 @@ pub fn action_name(action: &helper_request::Action) -> &'static str {
         helper_request::Action::RestartDocker(_) => "RestartDocker",
         helper_request::Action::RestartUserManager(_) => "RestartUserManager",
         helper_request::Action::MoveAsideBuildkitDb(_) => "MoveAsideBuildkitDb",
+        helper_request::Action::SetTuning(_) => "SetTuning",
+        helper_request::Action::SetConsequentialTuning(_) => "SetConsequentialTuning",
         helper_request::Action::ConfigureFabricPort(_) => "ConfigureFabricPort",
         helper_request::Action::UpdateHelper(_) => "UpdateHelper",
     }

@@ -2199,6 +2199,7 @@ dependencies = [
  "prost",
  "prost-build",
  "prost-reflect",
+ "serde_json",
  "sha2",
  "spark-pulse-ebpf-common",
 ]

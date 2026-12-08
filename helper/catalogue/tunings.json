@@ -1,0 +1,396 @@
+{
+  "tunings": [
+    {
+      "id": "desktop",
+      "consequential": true,
+      "advisory": false,
+      "apply": [
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "set-default",
+            "multi-user.target"
+          ],
+          "unit": null,
+          "stdin": null
+        },
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "disable",
+            "--now",
+            "gdm3.service"
+          ],
+          "unit": "gdm3.service",
+          "stdin": null
+        }
+      ],
+      "restore": [
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "set-default",
+            "graphical.target"
+          ],
+          "unit": null,
+          "stdin": null
+        },
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "enable",
+            "--now",
+            "gdm3.service"
+          ],
+          "unit": "gdm3.service",
+          "stdin": null
+        }
+      ]
+    },
+    {
+      "id": "bluetooth",
+      "consequential": false,
+      "advisory": false,
+      "apply": [
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "disable",
+            "--now",
+            "bluetooth.service"
+          ],
+          "unit": "bluetooth.service",
+          "stdin": null
+        }
+      ],
+      "restore": [
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "enable",
+            "--now",
+            "bluetooth.service"
+          ],
+          "unit": "bluetooth.service",
+          "stdin": null
+        }
+      ]
+    },
+    {
+      "id": "printing",
+      "consequential": false,
+      "advisory": false,
+      "apply": [
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "disable",
+            "--now",
+            "cups.socket"
+          ],
+          "unit": "cups.socket",
+          "stdin": null
+        },
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "disable",
+            "--now",
+            "cups.path"
+          ],
+          "unit": "cups.path",
+          "stdin": null
+        },
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "disable",
+            "--now",
+            "cups-browsed.service"
+          ],
+          "unit": "cups-browsed.service",
+          "stdin": null
+        },
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "disable",
+            "--now",
+            "cups.service"
+          ],
+          "unit": "cups.service",
+          "stdin": null
+        }
+      ],
+      "restore": [
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "enable",
+            "--now",
+            "cups.service"
+          ],
+          "unit": "cups.service",
+          "stdin": null
+        },
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "enable",
+            "--now",
+            "cups-browsed.service"
+          ],
+          "unit": "cups-browsed.service",
+          "stdin": null
+        },
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "enable",
+            "--now",
+            "cups.path"
+          ],
+          "unit": "cups.path",
+          "stdin": null
+        },
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "enable",
+            "--now",
+            "cups.socket"
+          ],
+          "unit": "cups.socket",
+          "stdin": null
+        }
+      ]
+    },
+    {
+      "id": "snapd",
+      "consequential": true,
+      "advisory": false,
+      "apply": [
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "disable",
+            "--now",
+            "snapd.socket"
+          ],
+          "unit": "snapd.socket",
+          "stdin": null
+        },
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "disable",
+            "--now",
+            "snapd.seeded.service"
+          ],
+          "unit": "snapd.seeded.service",
+          "stdin": null
+        },
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "disable",
+            "--now",
+            "snapd.snap-repair.timer"
+          ],
+          "unit": "snapd.snap-repair.timer",
+          "stdin": null
+        },
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "disable",
+            "--now",
+            "snapd.service"
+          ],
+          "unit": "snapd.service",
+          "stdin": null
+        }
+      ],
+      "restore": [
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "enable",
+            "--now",
+            "snapd.service"
+          ],
+          "unit": "snapd.service",
+          "stdin": null
+        },
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "enable",
+            "--now",
+            "snapd.snap-repair.timer"
+          ],
+          "unit": "snapd.snap-repair.timer",
+          "stdin": null
+        },
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "enable",
+            "--now",
+            "snapd.seeded.service"
+          ],
+          "unit": "snapd.seeded.service",
+          "stdin": null
+        },
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "enable",
+            "--now",
+            "snapd.socket"
+          ],
+          "unit": "snapd.socket",
+          "stdin": null
+        }
+      ]
+    },
+    {
+      "id": "dgx_dashboard",
+      "consequential": false,
+      "advisory": false,
+      "apply": [
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "disable",
+            "--now",
+            "dgx-dashboard.service"
+          ],
+          "unit": "dgx-dashboard.service",
+          "stdin": null
+        },
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "disable",
+            "--now",
+            "dgx-dashboard-admin.service"
+          ],
+          "unit": "dgx-dashboard-admin.service",
+          "stdin": null
+        }
+      ],
+      "restore": [
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "enable",
+            "--now",
+            "dgx-dashboard-admin.service"
+          ],
+          "unit": "dgx-dashboard-admin.service",
+          "stdin": null
+        },
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "enable",
+            "--now",
+            "dgx-dashboard.service"
+          ],
+          "unit": "dgx-dashboard.service",
+          "stdin": null
+        }
+      ]
+    },
+    {
+      "id": "fwupd_refresh",
+      "consequential": false,
+      "advisory": false,
+      "apply": [
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "disable",
+            "--now",
+            "fwupd-refresh.timer"
+          ],
+          "unit": "fwupd-refresh.timer",
+          "stdin": null
+        },
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "stop",
+            "fwupd.service"
+          ],
+          "unit": "fwupd.service",
+          "stdin": null
+        }
+      ],
+      "restore": [
+        {
+          "argv": [
+            "/usr/bin/systemctl",
+            "enable",
+            "--now",
+            "fwupd-refresh.timer"
+          ],
+          "unit": "fwupd-refresh.timer",
+          "stdin": null
+        }
+      ]
+    },
+    {
+      "id": "watermark_boost",
+      "consequential": false,
+      "advisory": false,
+      "apply": [
+        {
+          "argv": [
+            "/usr/bin/tee",
+            "/etc/sysctl.d/90-watermark-boost.conf"
+          ],
+          "unit": null,
+          "stdin": "vm.watermark_boost_factor = 0\n"
+        },
+        {
+          "argv": [
+            "/usr/sbin/sysctl",
+            "-w",
+            "vm.watermark_boost_factor=0"
+          ],
+          "unit": null,
+          "stdin": null
+        }
+      ],
+      "restore": [
+        {
+          "argv": [
+            "/usr/bin/rm",
+            "-f",
+            "/etc/sysctl.d/90-watermark-boost.conf"
+          ],
+          "unit": null,
+          "stdin": null
+        },
+        {
+          "argv": [
+            "/usr/sbin/sysctl",
+            "-w",
+            "vm.watermark_boost_factor=15000"
+          ],
+          "unit": null,
+          "stdin": null
+        }
+      ]
+    },
+    {
+      "id": "splash",
+      "consequential": false,
+      "advisory": true,
+      "apply": [],
+      "restore": []
+    }
+  ]
+}

@@ -133,6 +133,24 @@ fn the_repair_declarations_match_what_the_doctor_relies_on() {
         spec("MoveAsideBuildkitDb").write_paths,
         &["/var/lib/docker"]
     );
+    // The tunings (#308): the consequential class is the disruptive one.
+    assert!(spec("SetConsequentialTuning").disruptive);
+    assert!(!spec("SetTuning").disruptive);
+    for name in ["SetTuning", "SetConsequentialTuning"] {
+        assert!(spec(name).capabilities.is_empty(), "{name}");
+        assert_eq!(
+            spec(name).unit,
+            spark_pulse_helper::proto::Unit::Actions as i32
+        );
+    }
+    assert_eq!(
+        spec("SetTuning").write_paths,
+        &["/etc/systemd/system", "/etc/sysctl.d", "/proc/sys/vm"]
+    );
+    assert_eq!(
+        spec("SetTuning").write_paths,
+        spec("SetConsequentialTuning").write_paths
+    );
     assert!(!spec("ChownEngineCaches").disruptive);
     assert!(!spec("EnableLinger").disruptive);
     assert_eq!(

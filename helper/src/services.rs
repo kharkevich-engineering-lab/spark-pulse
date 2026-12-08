@@ -16,15 +16,15 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-fn failed(detail: impl Into<String>) -> Failure {
+pub(crate) fn failed(detail: impl Into<String>) -> Failure {
     Failure::new(FailureKind::Failed, detail)
 }
 
-fn refused(detail: impl Into<String>) -> Failure {
+pub(crate) fn refused(detail: impl Into<String>) -> Failure {
     Failure::new(FailureKind::Refused, detail)
 }
 
-const NO_SYSTEMCTL: &str = "systemctl is missing: ";
+pub(crate) const NO_SYSTEMCTL: &str = "systemctl is missing: ";
 const NO_SYSTEMD_RUN: &str = "systemd-run is missing: ";
 const NO_DOCKER_DIR: &str = "this host has no docker data directory: ";
 
@@ -122,7 +122,7 @@ pub fn managed_running(socket: &Path) -> Result<u32, String> {
 }
 
 /// Run `systemctl` with a fixed argv and an empty environment.
-fn systemctl(env: &Env, args: &[&str]) -> Result<String, String> {
+pub(crate) fn systemctl(env: &Env, args: &[&str]) -> Result<String, String> {
     let output = Command::new(&env.systemctl)
         .args(args)
         .env_clear()
@@ -141,7 +141,7 @@ fn systemctl(env: &Env, args: &[&str]) -> Result<String, String> {
 
 /// Whether systemd has this unit loaded: the read a dry run makes of the
 /// manager (D-Bus reachability and polkit are what it measures).
-fn load_state(env: &Env, unit: &str) -> Result<(), String> {
+pub(crate) fn load_state(env: &Env, unit: &str) -> Result<(), String> {
     let state = systemctl(env, &["show", "--property=LoadState", "--value", unit])?;
     if state == "loaded" {
         Ok(())
@@ -150,7 +150,7 @@ fn load_state(env: &Env, unit: &str) -> Result<(), String> {
     }
 }
 
-fn need_systemctl(env: &Env) -> Result<(), String> {
+pub(crate) fn need_systemctl(env: &Env) -> Result<(), String> {
     if env.systemctl.exists() {
         Ok(())
     } else {

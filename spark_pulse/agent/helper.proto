@@ -74,6 +74,9 @@ message HelperRequest {
     RestartDocker restart_docker = 23;
     RestartUserManager restart_user_manager = 24;
     MoveAsideBuildkitDb move_aside_buildkit_db = 25;
+    // Node tunings as repairs (#308).
+    SetTuning set_tuning = 26;
+    SetConsequentialTuning set_consequential_tuning = 27;
 
     ConfigureFabricPort configure_fabric_port = 7;
     // Reclaim and compaction stall histograms, per container (#256).
@@ -97,6 +100,7 @@ message HelperReply {
     DockerRestarted docker_restarted = 23;
     UserManagerRestarting user_manager_restarting = 24;
     BuildkitMoved buildkit_moved = 25;
+    TuningSet tuning_set = 26;
 
     FabricPortConfigured fabric_port = 8;
     StallSummaries stalls = 9;
@@ -429,6 +433,46 @@ message BuildkitMoved {
   // database is already aside at `moved_to`, so nothing is retried over it.
   bool restart_failed = 4;
   string restart_error = 5;
+}
+
+// Apply or restore one node tuning from the embedded catalogue
+// (`helper/catalogue/tunings.json`, exported from `node_tuning.py`; the helper
+// holds no second copy of the commands). `id` must be in the catalogue and not
+// `advisory` (`splash` is a person's GRUB edit), and in this class: `SetTuning`
+// refuses a `consequential` tuning (`desktop`, `snapd`) as `INVALID_ARGUMENT`,
+// `SetConsequentialTuning` refuses the rest. `direction` is `apply` or
+// `restore`. A unit the node does not have is skipped, as the doctor does.
+message SetTuning {
+  option (action) = {
+    capability: "action.set_tuning"
+    unit: ACTIONS
+    write_paths: ["/etc/systemd/system", "/etc/sysctl.d", "/proc/sys/vm"]
+    disruptive: false
+  };
+  string id = 1;
+  string direction = 2;
+}
+
+// The same request for the tunings that change what a person at the machine
+// sees or loses: kept a separate message so `disruptive` is exact.
+message SetConsequentialTuning {
+  option (action) = {
+    capability: "action.set_consequential_tuning"
+    unit: ACTIONS
+    write_paths: ["/etc/systemd/system", "/etc/sysctl.d", "/proc/sys/vm"]
+    disruptive: true
+  };
+  string id = 1;
+  string direction = 2;
+}
+
+message TuningSet {
+  string id = 1;
+  string direction = 2;
+  // Catalogue steps run, and steps skipped because the node lacks their unit.
+  // A failure carries the steps that ran in its detail (`partial: ...`).
+  uint32 steps_run = 3;
+  uint32 steps_skipped = 4;
 }
 
 // Give one ConnectX port its fabric address through NetworkManager (#306): quiet

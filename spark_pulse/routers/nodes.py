@@ -964,7 +964,9 @@ async def treat_node(node_id: str, body: dict[str, Any] = Body(default={})):
     ``fixable-here`` findings are acted on; re-enrolment and a dead disk are
     reported, never attempted. A disruptive helper repair runs only while
     sign-in is on. ``force`` restarts Docker over whatever it still runs, after
-    a repair came back ``needs-a-decision``. ``sudo_password`` is used for this call, only for an SSH
+    a repair came back ``needs-a-decision``. Node clean-ups named in ``apply``
+    or ``restore`` ride the helper too, the consequential ones (desktop,
+    snapd) only while sign-in is on. ``sudo_password`` is used for this call, only for an SSH
     step, and kept nowhere.
     """
     node = tools.node_registry.get_node(node_id)

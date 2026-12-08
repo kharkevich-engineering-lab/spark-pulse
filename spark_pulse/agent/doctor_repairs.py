@@ -38,7 +38,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Mapping
 
-from spark_pulse.agent import helper_registry, helper_rules
+from spark_pulse.agent import helper_registry, helper_rules, node_tuning
 from spark_pulse.agent.doctor_checks.model import (
     FIXABLE,
     NEEDS_HUMAN,
@@ -266,6 +266,113 @@ REPAIRS: tuple[RepairAction, ...] = (
         verify="agent-version",
     ),
 )
+
+
+def _tuning_checks(consequential: bool) -> tuple[str, ...]:
+    return tuple(
+        node_tuning.check_name(t.id)
+        for t in node_tuning.TUNINGS
+        if t.consequential == consequential and not t.advisory
+    )
+
+
+#: The node clean-ups (#308), one row per helper request class. They are not in
+#: :data:`REPAIRS`: a clean-up is never the generic repair's, it is changed only
+#: when a treat names it in ``apply``/``restore`` (:func:`tuning_row`). A row's
+#: ``disruptive`` is its class's: the same as the ``consequential`` flag of every
+#: tuning it carries, and as the ``disruptive`` option of its helper request.
+TUNING_ROWS: tuple[RepairAction, ...] = (
+    RepairAction(
+        id="set-tuning",
+        checks=_tuning_checks(False),
+        transports=(HELPER, SSH, HUMAN),
+        helper_action="SetTuning",
+        helper_args=("id", "direction"),
+        ssh_privileged=True,
+        reversible="the same action with direction restore",
+    ),
+    RepairAction(
+        id="set-consequential-tuning",
+        checks=_tuning_checks(True),
+        transports=(HELPER, SSH, HUMAN),
+        # What a person at the machine sees or loses.
+        disruptive=True,
+        helper_action="SetConsequentialTuning",
+        helper_args=("id", "direction"),
+        ssh_privileged=True,
+        reversible="the same action with direction restore",
+    ),
+)
+
+
+def tuning_row(tuning: node_tuning.Tuning) -> RepairAction | None:
+    """The row that carries a tuning out through the helper, or ``None`` for an
+    advisory one (``splash``: no treat, no helper action)."""
+    if tuning.advisory:
+        return None
+    return TUNING_ROWS[1] if tuning.consequential else TUNING_ROWS[0]
+
+
+def tuning_helper_blocked(finding: Finding, env: "RepairEnv") -> str:
+    """Why a tuning finding is not carried out by the helper, or ``""`` when it
+    is. The consequential class rides it only while sign-in is on."""
+    tuning = node_tuning.tuning_for(str((finding.tuning or {}).get("id", "")))
+    row = tuning_row(tuning) if tuning is not None else None
+    if row is None:
+        return "this clean-up has no helper action"
+    return helper_blocked(row, env)
+
+
+def settle_tuning(finding: Finding, env: "RepairEnv") -> Finding:
+    """A clean-up the helper can carry out is ``fixable-here`` whether or not
+    there is an SSH login, and says so (``can_treat``). Anything else is left
+    exactly as it was read: the SSH path judged it already (a login with a way
+    to root), and an absent, applied, unread or advisory clean-up has nothing
+    to change."""
+    info = finding.tuning
+    if not info or finding.status != "warn" or not info.get("id"):
+        return finding
+    tuning = node_tuning.tuning_for(str(info["id"]))
+    if tuning is None or tuning.advisory or tuning_helper_blocked(finding, env):
+        return finding
+    return replace(
+        finding,
+        tuning={**info, "can_treat": True},
+        verdict=(
+            FIXABLE if finding.verdict in (FIXABLE, NEEDS_HUMAN) else finding.verdict
+        ),
+    )
+
+
+def tuning_plan_entry(finding: Finding, env: "RepairEnv") -> dict[str, Any] | None:
+    """What would happen if a still-costing clean-up were named, when the helper
+    carries it: the helper first, and the SSH login (with a password unless the
+    node has none) it falls back to when the helper cannot. With no login to
+    fall back to, ``needs_ssh`` and ``fallback`` say a line is all that is left.
+    ``None`` for a clean-up the helper does not carry (the SSH path judged it
+    already, and it has never been in the plan)."""
+    info = finding.tuning
+    if not info or finding.status != "warn" or tuning_helper_blocked(finding, env):
+        return None
+    tuning = node_tuning.tuning_for(str(info.get("id", "")))
+    row = tuning_row(tuning) if tuning is not None else None
+    if row is None:
+        return None
+    can_fall_back = env.ssh and env.sudo
+    return {
+        "check": finding.check,
+        "repair": row.id,
+        "transport": HELPER,
+        "needs_ssh": False,
+        "needs_password": False,
+        "fallback": SSH if can_fall_back else HUMAN,
+        "fallback_needs_ssh": True,
+        "fallback_needs_password": bool(can_fall_back and not env.passwordless),
+        "disruptive": row.disruptive,
+        "reversible": row.reversible,
+        "needs_reboot": False,
+        "line": "",
+    }
 
 
 def row_for(finding: Finding) -> RepairAction | None:

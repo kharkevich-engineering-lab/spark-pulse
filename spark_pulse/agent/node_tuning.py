@@ -62,6 +62,8 @@ __all__ = [
     "advisory_lines",
     "CMDLINE_PATH",
     "WATERMARK_BOOST_CONF",
+    "CATALOGUE_JSON_PATH",
+    "catalogue_json",
 ]
 
 #: Absolute paths, because sudoers matches the command's path and the doctor's
@@ -385,3 +387,47 @@ def operator_lines(commands: list[str]) -> list[str]:
         argv0, _, rest = command.partition(" ")
         lines.append(f"sudo {argv0.rsplit('/', 1)[-1]} {rest}".rstrip())
     return lines
+
+
+# ── The helper's copy ───────────────────────────────────────────────────────
+
+#: Where the checked-in export the helper embeds lives (#308).
+CATALOGUE_JSON_PATH = "helper/catalogue/tunings.json"
+
+
+def catalogue_json() -> str:
+    """The catalogue as the privileged helper embeds it (``helper/build.rs``).
+
+    The helper never holds a second copy of the commands: it runs exactly these
+    argv, each one a step with the unit it concerns (so a unit the node lacks
+    is skipped, as ``present`` does here) and the text ``tee`` is fed. Every
+    unit is assumed present, like :func:`sudoers_commands`. Exported by
+    ``scripts/export-tuning-catalogue.py``; a test fails when the committed
+    file is stale.
+    """
+    import json
+    import shlex
+
+    def steps(tuning: Tuning, commands: list[str]) -> list[dict[str, Any]]:
+        named = (*tuning.units, *tuning.stop_units)
+        out: list[dict[str, Any]] = []
+        for command in commands:
+            argv = shlex.split(command)
+            unit = argv[-1] if argv[0] == SYSTEMCTL and argv[-1] in named else None
+            stdin = WATERMARK_BOOST_CONF if argv[0] == TEE else None
+            out.append({"argv": argv, "unit": unit, "stdin": stdin})
+        return out
+
+    document = {
+        "tunings": [
+            {
+                "id": t.id,
+                "consequential": t.consequential,
+                "advisory": t.advisory,
+                "apply": steps(t, apply_commands(t)),
+                "restore": steps(t, restore_commands(t)),
+            }
+            for t in TUNINGS
+        ]
+    }
+    return json.dumps(document, indent=2) + "\n"

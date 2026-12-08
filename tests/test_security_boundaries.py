@@ -494,3 +494,74 @@ def test_a_standby_serves_health_itself(replicas):
     _leader, standby, reached = replicas
     assert standby.get("/health").status_code == 200
     assert reached == []
+
+
+# ── The helper's consequential tunings (#308) ───────────────────────────────
+
+from tests import test_doctor_repairs as _doctor_repairs  # noqa: E402
+
+_clean = _doctor_repairs._clean
+helper_fleet = _doctor_repairs.helper_fleet
+
+
+@pytest.mark.asyncio
+async def test_a_consequential_tuning_never_rides_the_helper_with_sign_in_off(
+    request,
+    agent_server,
+    agent_fleet,
+    agent_bundle,
+    tmp_path,
+    helper_fleet,
+    monkeypatch,
+):
+    """With ``auth_enabled`` false the API answers every caller, so a POST that
+    names the desktop (or snapd) must not reach the helper's
+    ``SetConsequentialTuning``: nobody has been asked, and the helper acts as
+    root. The plain class still may. Through the real route and the real treat."""
+    import asyncio
+
+    import httpx
+
+    from spark_pulse.agent import doctor
+    from spark_pulse.agent import runtime as agent_runtime
+    from spark_pulse.agent.runtime import ControlPlaneRuntime
+    from spark_pulse.mock import node_registry as mock_registry
+    from spark_pulse.mock import profiles
+    from tests.agent_bootstrap_fixtures import make_node
+    from tests.test_agent_doctor import install
+    from tests.test_router_nodes_install import PEER_ID
+
+    node = make_node(tmp_path, profile=profiles.SPARK_WITH_HELPER)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    mock_registry.reset()
+    request.addfinalizer(mock_registry.reset)
+    real = doctor.treat
+
+    async def onto_the_enrolled_node(server, node_id, **kwargs):
+        kwargs["access"] = None
+        return await real(server, report.node_id, **kwargs)
+
+    monkeypatch.setattr(doctor, "treat", onto_the_enrolled_node)
+    runtime = ControlPlaneRuntime(agent_server, asyncio.get_running_loop())
+    transport = httpx.ASGITransport(app=create_app())
+    with agent_runtime.use(runtime):
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+            assert config.auth_enabled is False
+            answer = await c.post(
+                f"/api/nodes/{PEER_ID}/doctor",
+                json={"apply": ["desktop", "snapd", "bluetooth"]},
+            )
+    assert answer.status_code == 200, answer.text
+    repairs = {r["check"]: r for r in answer.json()["repairs"]}
+    for check in ("tuning-desktop", "tuning-snapd"):
+        assert repairs[check]["applied"] is False
+        assert "run these on that machine" in repairs[check]["detail"]
+    assert node.default_target == "graphical.target"
+    assert node.system_units["gdm3.service"].active
+    assert node.system_units["snapd.service"].active
+    calls = [c[1] for c in helper_fleet.service.helper_calls]
+    assert "set_consequential_tuning" not in calls
+    # The plain class is the helper's whenever it is running.
+    assert repairs["tuning-bluetooth"]["applied"] is True
+    assert repairs["tuning-bluetooth"]["via"] == "helper"
