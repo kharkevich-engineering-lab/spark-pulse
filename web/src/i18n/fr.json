@@ -427,6 +427,15 @@
     "reclaimStallMs": "Temps de récupération directe (ms par minute)",
     "compactionStallMs": "Temps de compaction (ms par minute)",
     "stallsUnavailable": "Durées de blocage indisponibles : {reason}",
+    "compactionUnavailable": "Le temps de compaction n'est pas mesuré : {reason}",
+    "stallsDegraded": "Sonde de blocages dégradée : {reason}",
+    "reasons": {
+      "unreachable": "Le nœud n'a pas pu être interrogé.",
+      "no_psi": "Ce noyau ne publie aucune pression mémoire.",
+      "no_sample": "Aucun échantillon n'a encore été pris.",
+      "agent_old": "L'agent du nœud est trop ancien pour signaler la pression. Mettez-le à jour.",
+      "no_data": "Le nœud a répondu sans données de pression."
+    },
     "volatileCaption": "Lu dans le /proc du nœud et gardé uniquement en mémoire du plan de contrôle. Redémarrer Spark Pulse perd cette fenêtre."
   },
   "nodeEvents": {

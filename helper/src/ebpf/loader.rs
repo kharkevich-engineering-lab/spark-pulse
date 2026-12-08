@@ -104,20 +104,24 @@ impl Loader for AyaLoader {
         load_tracepoint(&mut ebpf, "reclaim_begin", category, begin)?;
         let (category, end) = super::reclaim::RECLAIM_END;
         load_tracepoint(&mut ebpf, "reclaim_end", category, end)?;
-        // Compaction is an addition: a kernel without those tracepoints, or one
-        // that refuses them, still has the reclaim half.
-        if plan.compaction {
-            let (category, begin) = super::reclaim::COMPACTION_BEGIN;
+        // Compaction counts only a thread that came in through
+        // `try_to_compact_pages`, so that tracepoint is attached first and
+        // always (the order is read as 0 where its offset is unknown). If it, or
+        // either of the pair, cannot be attached, compaction is reported
+        // unavailable with the reason and nothing is left half-measuring: a
+        // measured zero would be a lie.
+        let mut compaction = plan.compaction.clone();
+        if compaction.is_ok() {
+            let (category, order) = super::reclaim::COMPACTION_ORDER;
+            let (_, begin) = super::reclaim::COMPACTION_BEGIN;
             let (_, end) = super::reclaim::COMPACTION_END;
-            let attached = load_tracepoint(&mut ebpf, "compaction_begin", category, begin)
-                .and_then(|()| load_tracepoint(&mut ebpf, "compaction_end", category, end));
-            if let Err(e) = attached {
-                eprintln!("spark-pulse-helper: ebpf.reclaim: no compaction stalls ({e})");
-            } else if plan.compact_order_offset != 0 {
-                let (category, name) = super::reclaim::COMPACTION_ORDER;
-                // Without it a compaction stall simply carries order 0.
-                let _ = load_tracepoint(&mut ebpf, "compaction_order", category, name);
-            }
+            compaction = load_tracepoint(&mut ebpf, "compaction_order", category, order)
+                .and_then(|()| load_tracepoint(&mut ebpf, "compaction_begin", category, begin))
+                .and_then(|()| load_tracepoint(&mut ebpf, "compaction_end", category, end))
+                .map_err(|e| format!("compaction stalls are not measured: {e}"));
+        }
+        if let Err(reason) = &compaction {
+            eprintln!("spark-pulse-helper: ebpf.reclaim: {reason}");
         }
         let mut config: Array<MapData, u64> = Array::try_from(
             ebpf.take_map("CONFIG")
@@ -142,6 +146,7 @@ impl Loader for AyaLoader {
             ring,
             hist,
             config,
+            compaction,
             _ebpf: ebpf,
         }))
     }
@@ -264,6 +269,7 @@ struct AyaStalls {
     ring: RingBuf<MapData>,
     hist: PerCpuHashMap<MapData, [u8; common::STALL_KEY_LEN], u64>,
     config: Array<MapData, u64>,
+    compaction: Result<(), String>,
     _ebpf: Ebpf,
 }
 
@@ -278,6 +284,10 @@ impl RingSource for AyaStalls {
 }
 
 impl StallSource for AyaStalls {
+    fn compaction_status(&self) -> Result<(), String> {
+        self.compaction.clone()
+    }
+
     fn set_threshold_ns(&mut self, ns: u64) -> Result<(), String> {
         self.config
             .set(0, ns, 0)

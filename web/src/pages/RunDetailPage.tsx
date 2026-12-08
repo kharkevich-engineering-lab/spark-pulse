@@ -236,7 +236,7 @@ export default function RunDetailPage() {
     );
     return { events: merged, total: Math.max(history?.total ?? 0, merged.length) };
   }, [events, history, id]);
-  const hostEvents = useMemo(() => timeline.events.filter((e) => e.event_type === EventType.HOST_EVENT), [timeline]);
+  const hostEvents = useMemo(() => timeline.events.filter((e) => e.event_type === EventType.HOST_EVENT || e.event_type === EventType.HOST_STALL), [timeline]);
 
   // ── The log stream, for as long as the page is open ──────────────────────
   const [logs, setLogs] = useState<string[]>([]);

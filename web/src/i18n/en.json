@@ -427,6 +427,15 @@
     "reclaimStallMs": "Direct reclaim time (ms per minute)",
     "compactionStallMs": "Compaction time (ms per minute)",
     "stallsUnavailable": "Stall times unavailable: {reason}",
+    "compactionUnavailable": "Compaction time is not measured: {reason}",
+    "stallsDegraded": "Stall probe degraded: {reason}",
+    "reasons": {
+      "unreachable": "The node could not be asked.",
+      "no_psi": "This kernel publishes no memory pressure.",
+      "no_sample": "No sample has been taken yet.",
+      "agent_old": "The node's agent is too old to report pressure. Update it.",
+      "no_data": "The node answered with no pressure data."
+    },
     "volatileCaption": "Read from the node's /proc and held in the control plane's memory only. Restarting Spark Pulse loses this window."
   },
   "nodeEvents": {

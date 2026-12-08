@@ -196,14 +196,18 @@ class ReadStallSummaries(_message.Message):
     def __init__(self, stall_event_ms: _Optional[int] = ...) -> None: ...
 
 class StallSummaries(_message.Message):
-    __slots__ = ("summaries", "window_seconds", "unavailable")
+    __slots__ = ("summaries", "window_seconds", "unavailable", "compaction_unavailable", "degraded")
     SUMMARIES_FIELD_NUMBER: _ClassVar[int]
     WINDOW_SECONDS_FIELD_NUMBER: _ClassVar[int]
     UNAVAILABLE_FIELD_NUMBER: _ClassVar[int]
+    COMPACTION_UNAVAILABLE_FIELD_NUMBER: _ClassVar[int]
+    DEGRADED_FIELD_NUMBER: _ClassVar[int]
     summaries: _containers.RepeatedCompositeFieldContainer[StallSummary]
     window_seconds: int
     unavailable: str
-    def __init__(self, summaries: _Optional[_Iterable[_Union[StallSummary, _Mapping]]] = ..., window_seconds: _Optional[int] = ..., unavailable: _Optional[str] = ...) -> None: ...
+    compaction_unavailable: str
+    degraded: str
+    def __init__(self, summaries: _Optional[_Iterable[_Union[StallSummary, _Mapping]]] = ..., window_seconds: _Optional[int] = ..., unavailable: _Optional[str] = ..., compaction_unavailable: _Optional[str] = ..., degraded: _Optional[str] = ...) -> None: ...
 
 class StallSummary(_message.Message):
     __slots__ = ("container_id", "kind", "count", "total_ns", "buckets")

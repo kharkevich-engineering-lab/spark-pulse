@@ -1200,7 +1200,7 @@ def test_stalls_collapse_to_one_entry_per_container_per_minute(monkeypatch):
     assert node_events.flush_stalls(now=1_800_000_000 + 30) == 0
     assert node_events.flush_stalls(now=1_800_000_000 + 120) == 1
     stalls = [e for e in seen if e[3]["kind"] == "mem.reclaim_stall"]
-    assert len(stalls) == 1
+    assert len(stalls) == 1 and stalls[0][0].value == "host_stall"
     meta = stalls[0][3]
     assert meta["count"] == 5 and meta["max_duration_ms"] == 500
     assert "5 times" in stalls[0][2] and "500 ms" in stalls[0][2]
@@ -1307,3 +1307,54 @@ def test_an_oom_kill_reads_as_an_error_and_a_stall_as_a_warning():
 
     assert (of(3), of(2), of(1)) == ("error", "warning", "info")
     assert DeploymentEvent(event_type=EventType.HOST_EVENT).severity == "warning"
+
+
+def _failed_record(monkeypatch, status="error", stopped=None, message="engine exited"):
+    from datetime import datetime, timezone
+
+    from spark_pulse.tools.backends.docker import state
+
+    record = {
+        "id": "run-9",
+        "status": status,
+        "error_message": message,
+        "stopped_at": (stopped or datetime.now(timezone.utc)).isoformat(),
+    }
+    store = {"run-9": record}
+    monkeypatch.setattr(state, "get_deployment", lambda rid: store.get(rid))
+
+    def update(rid, only_if=None, **fields):
+        rec = store.get(rid)
+        if rec is None or (only_if and not only_if(rec)):
+            return None
+        rec.update(fields)
+        return rec
+
+    monkeypatch.setattr(state, "_update_record", update)
+    return record
+
+
+def test_a_kill_read_after_the_run_failed_is_added_to_its_error(monkeypatch):
+    _published(monkeypatch)
+    record = _failed_record(monkeypatch)
+    node_events.record("n1", _attributed(["mem.oom_kill"]), {"abcdef123456": "run-9"})
+    assert record["error_message"].startswith("Host event: The kernel's OOM killer")
+    assert record["error_message"].endswith("engine exited")
+    assert record["status"] == "error"
+    # Once: a second kill does not stack a second line.
+    node_events.record("n2", _attributed(["mem.oom_kill"]), {"abcdef123456": "run-9"})
+    assert record["error_message"].count("Host event:") == 1
+
+
+def test_a_running_or_long_failed_run_is_left_alone(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    _published(monkeypatch)
+    running = _failed_record(monkeypatch, status="running")
+    node_events.record("n1", _attributed(["mem.oom_kill"]), {"abcdef123456": "run-9"})
+    assert running["error_message"] == "engine exited"
+    old = _failed_record(
+        monkeypatch, stopped=datetime.now(timezone.utc) - timedelta(hours=2)
+    )
+    node_events.record("n2", _attributed(["mem.oom_kill"]), {"abcdef123456": "run-9"})
+    assert old["error_message"] == "engine exited"

@@ -432,7 +432,7 @@ def _flush_bucket(key: tuple[str, str, str, str], bucket: dict[str, Any]) -> Non
     message = f"{who} stalled in {what} {times} (longest {bucket['max_ms']} ms)"
     try:
         tools.native_runtime.publish_event(
-            EventType.HOST_EVENT,
+            EventType.HOST_STALL,
             run_id,
             message,
             {
@@ -463,6 +463,43 @@ def flush_stalls(now: float | None = None) -> int:
     return len(done)
 
 
+def annotate_failed_run(run_id: str, cause: str, now: float | None = None) -> bool:
+    """Add the ``Host event:`` line to a run that already failed (#258).
+
+    The kill is often read from the node after the record has gone to ``error``
+    (the engine exited, the reconciler said so, and the helper's ring came a poll
+    later). When that happens within :data:`FAILURE_WINDOW_SECONDS` of the
+    failure, the cause goes onto the record's ``error_message`` then: one update
+    of that field, no state change, and only once.
+    """
+    from spark_pulse.tools.backends.docker import state
+
+    stamp = now if now is not None else time.time()
+
+    def _fits(record: dict[str, Any]) -> bool:
+        if record.get("status") != "error":
+            return False
+        if "Host event:" in str(record.get("error_message") or ""):
+            return False
+        stopped = str(record.get("stopped_at") or "")
+        try:
+            failed_at = datetime.fromisoformat(stopped).timestamp()
+        except ValueError:
+            return False
+        return abs(stamp - failed_at) <= FAILURE_WINDOW_SECONDS
+
+    current = state.get_deployment(run_id)
+    if current is None or not _fits(current):
+        return False
+    text = str(current.get("error_message") or "")
+    updated = state._update_record(
+        run_id,
+        only_if=_fits,
+        error_message=f"Host event: {cause}\n{text}".rstrip(),
+    )
+    return updated is not None
+
+
 def _publish_for_runs(node_id: str, attributed: list[NodeEventRow]) -> None:
     """Put each newly stored, run-attributed host event on its run's timeline.
 
@@ -479,10 +516,13 @@ def _publish_for_runs(node_id: str, attributed: list[NodeEventRow]) -> None:
             if row.kind == "mem.reclaim_stall":
                 _collect_stall(node_id, row, detail)
                 continue
+            message = run_event_message(row.kind, row.comm, int(row.pid), detail)
+            if row.kind in CAUSE_KINDS:
+                annotate_failed_run(row.run_id, f"{message} on {node_id}")
             tools.native_runtime.publish_event(
                 EventType.HOST_EVENT,
                 row.run_id,
-                run_event_message(row.kind, row.comm, int(row.pid), detail),
+                message,
                 {
                     "node": node_id,
                     "kind": row.kind,

@@ -269,7 +269,14 @@ export interface NodeSignalsWindow {
   /** Epoch seconds when this window began; it moves when the control plane restarts. */
   started_at: number;
   /** The helper's stall probe, which has its own availability. */
-  stalls?: { available: boolean; reason: string | null };
+  stalls?: {
+    available: boolean;
+    reason: string | null;
+    /** Why compaction is not measured though reclaim is; null when it is. */
+    compaction?: string | null;
+    /** Set when the probe is attached but struggling. */
+    degraded?: string | null;
+  };
   series: NodeSignalSample[];
 }
 

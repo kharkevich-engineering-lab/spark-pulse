@@ -217,6 +217,12 @@ message StallSummaries {
   // is, so an idle node answers `summaries: []` and `unavailable: ""`, and a
   // node without the probe never answers a zero.
   string unavailable = 3;
+  // Why compaction stalls are not measured though reclaim stalls are (a
+  // tracepoint missing or one that would not attach). Empty when they are.
+  string compaction_unavailable = 4;
+  // Set once the probe has failed to apply the threshold five times running:
+  // attached, but not doing everything it was asked.
+  string degraded = 5;
 }
 
 // One container's (or the host's, with an empty container id) stalls of one

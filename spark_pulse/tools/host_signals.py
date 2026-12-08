@@ -203,7 +203,21 @@ def stall_rates(stats: Any) -> tuple[float | None, float | None]:
         if summary.kind in totals:
             totals[summary.kind] += int(summary.total_ns)
     scale = 60.0 / window / 1e6
-    return totals["reclaim"] * scale, totals["compaction"] * scale
+    # Reclaim answered; compaction that is not measured is unknown, not zero.
+    compaction = (
+        None if stall_note(stats, "compaction") else totals["compaction"] * scale
+    )
+    return totals["reclaim"] * scale, compaction
+
+
+def stall_note(stats: Any, which: str) -> str | None:
+    """What the agent said about part of the stalls: ``stalls: <which>: <text>``
+    (``compaction`` is not measured, ``degraded`` is the probe struggling)."""
+    prefix = f"stalls: {which}:"
+    for line in stats.unavailable:
+        if line.startswith(prefix):
+            return line[len(prefix) :].strip() or STALLS_UNKNOWN
+    return None
 
 
 def stalls_unavailable(stats: Any) -> str | None:
@@ -339,6 +353,9 @@ class SignalSampler:
         self._status: dict[str, tuple[str, str] | None] = {}
         #: Why a node has no stall summaries (``None``: it has them).
         self._stalls: dict[str, str | None] = {}
+        #: Beside the summaries: why compaction is not measured, and whether the
+        #: probe is degraded (each ``None`` when all is well).
+        self._stall_notes: dict[str, dict[str, str | None]] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -444,6 +461,7 @@ class SignalSampler:
                 del self._status[gone]
             for gone in [k for k in self._stalls if k not in keep]:
                 del self._stalls[gone]
+                self._stall_notes.pop(gone, None)
             for gone in [k for k in self._backoff if k not in keep]:
                 del self._backoff[gone]
 
@@ -497,6 +515,11 @@ class SignalSampler:
         pressure = _psi_pair(stats)
         counters = {k: int(v) for k, v in stats.vm_counters.items()}
         self._set_stalls(node_id, stalls_unavailable(stats))
+        with self._lock:
+            self._stall_notes[node_id] = {
+                "compaction": stall_note(stats, "compaction"),
+                "degraded": stall_note(stats, "degraded"),
+            }
         if pressure is None and not counters:
             said = "; ".join(
                 u for u in stats.unavailable if u.startswith(("pressure", "reclaim"))
@@ -526,6 +549,8 @@ class SignalSampler:
         answer's availability."""
         with self._lock:
             self._stalls[node_id] = reason
+            if reason is not None:
+                self._stall_notes.pop(node_id, None)
 
     def _set_status(self, node_id: str, status: tuple[str, str] | None) -> None:
         with self._lock:
@@ -544,6 +569,7 @@ class SignalSampler:
             slow = node_id in self._slow
             stalls_known = node_id in self._stalls
             stalls_reason = self._stalls.get(node_id)
+            notes = dict(self._stall_notes.get(node_id) or {})
         readings = ring.readings() if ring is not None else []
         if window is not None and window > 0:
             floor = _now() - window
@@ -575,6 +601,8 @@ class SignalSampler:
             "stalls": {
                 "available": stalls_known and stalls_reason is None,
                 "reason": stalls_reason if stalls_known else REASON_NO_SAMPLE,
+                "compaction": notes.get("compaction"),
+                "degraded": notes.get("degraded"),
             },
             "series": [r.to_dict() for r in readings],
         }

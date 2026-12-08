@@ -49,15 +49,17 @@ pub const COMPACTION_END: (&str, &str) = ("compaction", "mm_compaction_end");
 pub const COMPACTION_ORDER: (&str, &str) = ("compaction", "mm_compaction_try_to_compact_pages");
 
 /// What the loader needs to know of the running kernel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     /// Where `order` is in the direct-reclaim `begin` record (0: not known).
     pub reclaim_order_offset: u32,
-    /// Whether the compaction tracepoints exist here, so that stalls in it are
-    /// measured; a kernel without them still gets the reclaim half.
-    pub compaction: bool,
+    /// Whether compaction stalls can be measured here: its three tracepoints
+    /// (`begin`, `end` and `try_to_compact_pages`, which tells a direct
+    /// compaction from kcompactd's) all exist. `Err` carries what is missing; a
+    /// kernel without them still gets the reclaim half.
+    pub compaction: Result<(), String>,
     /// Where `order` is in `mm_compaction_try_to_compact_pages`'s record
-    /// (0: not known, so no compaction stall carries an order).
+    /// (0: not known; the program then reads the order as 0).
     pub compact_order_offset: u32,
     /// The initial single-stall threshold.
     pub threshold_ns: u64,
@@ -85,6 +87,12 @@ pub trait StallSource: RingSource {
     fn set_threshold_ns(&mut self, ns: u64) -> Result<(), String>;
     /// Read and clear the histogram.
     fn take_histograms(&mut self) -> Vec<HistCell>;
+    /// Whether compaction stalls are being measured: `Err` says why not (a
+    /// tracepoint that would not attach), and the answer is then reclaim only,
+    /// never a compaction zero.
+    fn compaction_status(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// The offset of `field` in a tracepoint `format` text, for an `int`-sized one.
@@ -109,13 +117,20 @@ pub fn plan(env: &ProbeEnv, threshold_ms: u32) -> Result<Plan, String> {
     env.require_ebpf()?;
     let begin = env.tracepoint_format(RECLAIM_BEGIN.0, RECLAIM_BEGIN.1)?;
     env.tracepoint_format(RECLAIM_END.0, RECLAIM_END.1)?;
-    let compaction = env
-        .tracepoint_format(COMPACTION_BEGIN.0, COMPACTION_BEGIN.1)
-        .is_ok()
-        && env
-            .tracepoint_format(COMPACTION_END.0, COMPACTION_END.1)
-            .is_ok();
-    let compact_order_offset = if compaction {
+    let missing: Vec<&str> = [COMPACTION_BEGIN, COMPACTION_END, COMPACTION_ORDER]
+        .iter()
+        .filter(|(category, name)| env.tracepoint_format(category, name).is_err())
+        .map(|(_, name)| *name)
+        .collect();
+    let compaction = if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "compaction stalls are not measured: {} not found in this kernel's tracefs",
+            missing.join(", ")
+        ))
+    };
+    let compact_order_offset = if compaction.is_ok() {
         env.tracepoint_format(COMPACTION_ORDER.0, COMPACTION_ORDER.1)
             .ok()
             .and_then(|f| field_offset(&f, "order"))
@@ -218,6 +233,10 @@ pub fn fold_cells(
 pub struct StallShared {
     threshold_ms: AtomicU32,
     windows: Mutex<VecDeque<(Instant, Vec<Summary>)>>,
+    /// Why compaction is not measured, when it is not.
+    compaction_unavailable: Mutex<Option<String>>,
+    /// Set after [`DEGRADED_AFTER`] failed threshold writes in a row.
+    degraded: Mutex<Option<String>>,
 }
 
 impl StallShared {
@@ -225,7 +244,32 @@ impl StallShared {
         Arc::new(StallShared {
             threshold_ms: AtomicU32::new(DEFAULT_THRESHOLD_MS),
             windows: Mutex::new(VecDeque::new()),
+            compaction_unavailable: Mutex::new(None),
+            degraded: Mutex::new(None),
         })
+    }
+
+    pub fn set_compaction_unavailable(&self, reason: Option<String>) {
+        if let Ok(mut r) = self.compaction_unavailable.lock() {
+            *r = reason;
+        }
+    }
+
+    pub fn compaction_unavailable(&self) -> Option<String> {
+        self.compaction_unavailable
+            .lock()
+            .ok()
+            .and_then(|r| r.clone())
+    }
+
+    pub fn set_degraded(&self, reason: Option<String>) {
+        if let Ok(mut r) = self.degraded.lock() {
+            *r = reason;
+        }
+    }
+
+    pub fn degraded(&self) -> Option<String> {
+        self.degraded.lock().ok().and_then(|r| r.clone())
     }
 
     pub fn threshold_ms(&self) -> u32 {
@@ -371,11 +415,20 @@ impl Probe for ReclaimProbe {
         let threshold = self.shared.threshold_ms();
         let plan = plan(env, threshold)?;
         let source = loader.load_reclaim(&plan)?;
+        self.shared.set_compaction_unavailable(
+            plan.compaction
+                .clone()
+                .and(source.compaction_status())
+                .err(),
+        );
+        self.shared.set_degraded(None);
         Ok(Box::new(ReclaimHandle {
             source,
             shared: Arc::clone(&self.shared),
             applied_ms: threshold,
             last_read: None,
+            failures: 0,
+            last_logged: None,
         }))
     }
 }
@@ -385,7 +438,15 @@ struct ReclaimHandle {
     shared: Arc<StallShared>,
     applied_ms: u32,
     last_read: Option<Instant>,
+    /// Threshold writes that failed in a row.
+    failures: u32,
+    last_logged: Option<Instant>,
 }
+
+/// Failed threshold writes in a row after which the probe is reported degraded.
+pub const DEGRADED_AFTER: u32 = 5;
+/// The most often a failed threshold write is logged.
+pub const LOG_EVERY: Duration = Duration::from_secs(60);
 
 impl Handle for ReclaimHandle {
     fn raw_fd(&self) -> Option<RawFd> {
@@ -397,8 +458,29 @@ impl Handle for ReclaimHandle {
         let wanted = self.shared.threshold_ms();
         if wanted != self.applied_ms {
             match self.source.set_threshold_ns(u64::from(wanted) * 1_000_000) {
-                Ok(()) => self.applied_ms = wanted,
-                Err(e) => eprintln!("spark-pulse-helper: {NAME}: threshold: {e}"),
+                Ok(()) => {
+                    self.applied_ms = wanted;
+                    self.failures = 0;
+                    self.shared.set_degraded(None);
+                }
+                Err(e) => {
+                    self.failures += 1;
+                    // Every pass would log it: once a minute is enough.
+                    if self
+                        .last_logged
+                        .map(|at| now.saturating_duration_since(at) >= LOG_EVERY)
+                        .unwrap_or(true)
+                    {
+                        self.last_logged = Some(now);
+                        eprintln!("spark-pulse-helper: {NAME}: threshold: {e}");
+                    }
+                    if self.failures >= DEGRADED_AFTER {
+                        self.shared.set_degraded(Some(format!(
+                            "the stall threshold could not be applied ({} times in a row): {e}",
+                            self.failures
+                        )));
+                    }
+                }
             }
         }
         let due = self
@@ -456,26 +538,118 @@ format:
     #[test]
     fn the_programs_entry_rules_hold_over_a_threads_life() {
         // The rules the BPF program applies, over a model of its map: the entry
-        // is made by try_to_compact_pages (never for a kernel thread), a begin
-        // counts only with one, and the end clears it, so a later compaction on
-        // the same thread that did not come in directly is not counted.
+        // is made (overwritten) by try_to_compact_pages, never for a kernel
+        // thread; every zone's begin counts while it stands; nothing removes it
+        // at an end, so one direct compaction over three zones is three stalls.
         let mut orders = std::collections::HashSet::new();
         let mut counted = 0;
-        let mut compaction = |tid: u64, direct: bool, flags: u32| {
-            if direct && !common::is_kernel_thread(flags) {
+        let try_to_compact = |orders: &mut std::collections::HashSet<u64>, tid: u64, flags| {
+            if !common::is_kernel_thread(flags) {
                 orders.insert(tid);
             }
-            if common::compaction_counts(orders.contains(&tid), flags) {
-                counted += 1;
-            }
-            orders.remove(&tid);
         };
-        compaction(1, true, 0); // a stalled allocation
-        compaction(1, false, 0); // the same thread again, by another path
-        compaction(2, false, 0); // a compact_memory write
-        compaction(3, true, common::PF_KTHREAD); // a kernel thread
-        assert_eq!(counted, 1);
-        assert!(orders.is_empty());
+        let zone = |orders: &std::collections::HashSet<u64>, tid: u64, flags| {
+            common::compaction_counts(orders.contains(&tid), flags)
+        };
+        // A stalled allocation: one entry, three zones.
+        try_to_compact(&mut orders, 1, 0);
+        for _ in 0..3 {
+            counted += usize::from(zone(&orders, 1, 0));
+        }
+        assert_eq!(counted, 3);
+        // kcompactd's and a compact_memory write's zones never had an entry.
+        assert!(!zone(&orders, 2, 0));
+        // A kernel thread is not entered, and not counted if it were.
+        try_to_compact(&mut orders, 3, common::PF_KTHREAD);
+        assert!(!zone(&orders, 3, common::PF_KTHREAD));
+        assert!(!zone(&orders, 3, 0));
+        // The next direct compaction on the thread overwrites its entry.
+        try_to_compact(&mut orders, 1, 0);
+        assert!(zone(&orders, 1, 0) && orders.len() == 1);
+    }
+
+    #[test]
+    fn compaction_needs_all_three_tracepoints_and_says_which_is_missing() {
+        let s = crate::ebpf::tests::host((1 << 39) | (1 << 38), true, true);
+        let tracefs = &s.env.tracefs[0];
+        let write = |(category, name): (&str, &str)| {
+            let d = tracefs.join("events").join(category).join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("format"), BEGIN_FORMAT).unwrap();
+        };
+        write(RECLAIM_BEGIN);
+        write(RECLAIM_END);
+        write(COMPACTION_BEGIN);
+        write(COMPACTION_END);
+        // The order tracepoint is the one that tells direct from kcompactd.
+        let reason = plan(&s.env, 500).unwrap().compaction.unwrap_err();
+        assert!(
+            reason.contains("mm_compaction_try_to_compact_pages"),
+            "{reason}"
+        );
+        assert!(reason.contains("not measured"), "{reason}");
+        write(COMPACTION_ORDER);
+        let all = plan(&s.env, 500).unwrap();
+        assert!(all.compaction.is_ok());
+        // Its format has no `order` field here: still attached, order read as 0.
+        assert_eq!(all.compact_order_offset, 8);
+    }
+
+    struct FailingThreshold {
+        writes: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    }
+
+    impl RingSource for FailingThreshold {
+        fn next_record(&mut self) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    impl StallSource for FailingThreshold {
+        fn set_threshold_ns(&mut self, _: u64) -> Result<(), String> {
+            self.writes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err("map write refused".to_string())
+        }
+        fn take_histograms(&mut self) -> Vec<HistCell> {
+            Vec::new()
+        }
+        fn compaction_status(&self) -> Result<(), String> {
+            Err("compaction stalls are not measured: it would not attach".to_string())
+        }
+    }
+
+    #[test]
+    fn five_failed_threshold_writes_degrade_the_probe_and_a_success_clears_it() {
+        let shared = StallShared::new();
+        let writes = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let mut handle = ReclaimHandle {
+            source: Box::new(FailingThreshold {
+                writes: writes.clone(),
+            }),
+            shared: shared.clone(),
+            applied_ms: DEFAULT_THRESHOLD_MS,
+            last_read: None,
+            failures: 0,
+            last_logged: None,
+        };
+        let mut resolver = crate::ebpf::Resolver::new(
+            std::path::PathBuf::from("/nonexistent"),
+            std::path::PathBuf::from("/nonexistent"),
+        );
+        shared.request_threshold_ms(900);
+        for i in 0..5 {
+            assert!(shared.degraded().is_none(), "degraded after {i}");
+            let mut ctx = DrainCtx {
+                resolver: &mut resolver,
+                clock: clock(),
+            };
+            handle.drain(&mut ctx);
+        }
+        assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 5);
+        assert!(shared.degraded().unwrap().contains("5 times"));
+        // Logged once for the five, not five times.
+        assert!(handle.last_logged.is_some());
     }
 
     #[test]
@@ -780,6 +954,8 @@ format:
             shared: Arc::clone(&shared),
             applied_ms: DEFAULT_THRESHOLD_MS,
             last_read: None,
+            failures: 0,
+            last_logged: None,
         };
         let mut resolver = Resolver::new(dir.path().join("cgroup"), dir.path().join("proc"));
         let c = clock();

@@ -475,15 +475,22 @@ impl Server {
     /// -- never an empty list that would read as a quiet node.
     fn stall_summaries(&self, stall_event_ms: u32) -> StallSummaries {
         match self.probes.stall_summaries(stall_event_ms) {
-            Ok(summaries) => StallSummaries {
-                summaries: summaries.iter().map(|s| s.to_proto()).collect(),
-                window_seconds: crate::ebpf::reclaim::WINDOW.as_secs() as u32,
-                unavailable: String::new(),
-            },
+            Ok(summaries) => {
+                let (compaction, degraded) = self.probes.stall_notes();
+                StallSummaries {
+                    summaries: summaries.iter().map(|s| s.to_proto()).collect(),
+                    window_seconds: crate::ebpf::reclaim::WINDOW.as_secs() as u32,
+                    unavailable: String::new(),
+                    compaction_unavailable: compaction.unwrap_or_default(),
+                    degraded: degraded.unwrap_or_default(),
+                }
+            }
             Err(reason) => StallSummaries {
                 summaries: Vec::new(),
                 window_seconds: 0,
                 unavailable: reason,
+                compaction_unavailable: String::new(),
+                degraded: String::new(),
             },
         }
     }

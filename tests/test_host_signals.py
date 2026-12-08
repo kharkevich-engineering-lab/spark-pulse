@@ -487,7 +487,12 @@ def test_stall_time_becomes_milliseconds_per_minute(sampler, monkeypatch):
     reading = _sample(sampler, service, monkeypatch, at=0.0)
     assert reading.reclaim_stall_ms_per_min == pytest.approx(2500.0)
     assert reading.compaction_stall_ms_per_min == pytest.approx(40.0)
-    assert sampler.snapshot("n1")["stalls"] == {"available": True, "reason": None}
+    assert sampler.snapshot("n1")["stalls"] == {
+        "available": True,
+        "reason": None,
+        "compaction": None,
+        "degraded": None,
+    }
 
 
 def test_an_idle_node_whose_probe_answers_has_a_real_zero(sampler, monkeypatch):
@@ -509,17 +514,17 @@ def test_a_node_without_the_probe_has_no_stall_number_and_the_reason(
     assert reading.compaction_stall_ms_per_min is None
     shown = sampler.snapshot("n1")
     assert shown["available"] is True
-    assert shown["stalls"] == {"available": False, "reason": "symbol x not found"}
+    assert shown["stalls"]["available"] is False
+    assert shown["stalls"]["reason"] == "symbol x not found"
     assert shown["series"][0]["reclaim_stall_ms_per_min"] is None
 
 
 def test_an_agent_that_says_nothing_about_stalls_is_named(sampler, monkeypatch):
     service = Service([_stalled(window=0)])
     _sample(sampler, service, monkeypatch, at=0.0)
-    assert sampler.snapshot("n1")["stalls"] == {
-        "available": False,
-        "reason": host_signals.STALLS_UNKNOWN,
-    }
+    shown = sampler.snapshot("n1")["stalls"]
+    assert shown["available"] is False
+    assert shown["reason"] == host_signals.STALLS_UNKNOWN
     assert sampler.snapshot("never")["stalls"]["available"] is False
 
 
@@ -598,3 +603,18 @@ def test_a_failed_sample_sets_the_stalls_reason_to_unreachable(sampler, monkeypa
     shown = sampler.snapshot("n1")["stalls"]
     assert shown["available"] is False
     assert "could not be asked" in shown["reason"] and "agent gone" in shown["reason"]
+
+
+def test_unmeasured_compaction_is_unknown_not_zero_beside_real_reclaim(
+    sampler, monkeypatch
+):
+    stats = _stalled(2_000_000_000)
+    stats.unavailable.append("stalls: compaction: not measured: would not attach")
+    stats.unavailable.append("stalls: degraded: threshold failed 5 times")
+    reading = _sample(sampler, Service([stats]), monkeypatch, at=0.0)
+    assert reading.reclaim_stall_ms_per_min == pytest.approx(2000.0)
+    assert reading.compaction_stall_ms_per_min is None
+    shown = sampler.snapshot("n1")["stalls"]
+    assert shown["available"] is True
+    assert shown["compaction"] == "not measured: would not attach"
+    assert shown["degraded"] == "threshold failed 5 times"

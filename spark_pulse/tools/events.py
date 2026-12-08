@@ -60,6 +60,10 @@ class EventType(str, Enum):
     #: kill, a reclaim stall, a failed RDMA registration. Published once, when
     #: the node's event is first stored and attributed to the run.
     HOST_EVENT = "host_event"
+    #: The same node's reclaim and compaction stalls, one entry per container per
+    #: minute (count, longest). Its own type so that the event log can evict
+    #: these first, before a kill or a lifecycle event.
+    HOST_STALL = "host_stall"
 
     # Health
     HEALTH_CHECK_FAILED = "health_check_failed"
@@ -113,6 +117,7 @@ WARNING_EVENTS = frozenset(
         EventType.IMAGE_PULL_CANCELLED,
         EventType.DEPLOYMENT_MEMORY_WAIT,
         EventType.HOST_EVENT,
+        EventType.HOST_STALL,
     }
 )
 
@@ -157,7 +162,7 @@ class DeploymentEvent:
 
     @property
     def severity(self) -> str:
-        if self.event_type is EventType.HOST_EVENT:
+        if self.event_type in (EventType.HOST_EVENT, EventType.HOST_STALL):
             # The node's own reading of the event (#258): 3 and up is an error
             # (an OOM kill, a failed registration), 2 a warning (a stall).
             level = self.metadata.get("severity")

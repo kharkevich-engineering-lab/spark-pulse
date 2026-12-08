@@ -197,14 +197,16 @@ def trim(resource: str) -> int:
         excess = held - MAX_PER_RESOURCE
         if excess <= 0:
             return 0
-        # Host events (stalls, kills) go first, oldest first: a run that sat in
-        # reclaim for an hour must not push its own lifecycle off the timeline.
+        # Stall summaries go first, oldest first: a run that sat in reclaim for
+        # an hour must not push its own lifecycle, or the kill that ended it, off
+        # the timeline. Kills and registration failures are kept until the
+        # ordinary oldest-first pass reaches them.
         doomed = list(
             db.execute(
                 select(DeploymentEventRow.seq)
                 .where(
                     DeploymentEventRow.resource == resource,
-                    DeploymentEventRow.event_type == "host_event",
+                    DeploymentEventRow.event_type == "host_stall",
                 )
                 .order_by(DeploymentEventRow.seq.asc())
                 .limit(excess)
@@ -218,7 +220,7 @@ def trim(resource: str) -> int:
                     select(DeploymentEventRow.seq)
                     .where(
                         DeploymentEventRow.resource == resource,
-                        DeploymentEventRow.event_type != "host_event",
+                        DeploymentEventRow.event_type != "host_stall",
                     )
                     .order_by(DeploymentEventRow.seq.asc())
                     .limit(excess - len(doomed))

@@ -404,6 +404,12 @@ impl ProbeSet {
         }
     }
 
+    /// What the reclaim probe says beside its summaries: why compaction is not
+    /// measured, and whether it is degraded.
+    pub fn stall_notes(&self) -> (Option<String>, Option<String>) {
+        (self.stalls.compaction_unavailable(), self.stalls.degraded())
+    }
+
     /// How probe `index` is attached again after the rate guard dropped it.
     pub fn set_reattach(&self, index: usize, reattach: Reattach) {
         if let Ok(mut live) = self.live.lock() {

@@ -887,6 +887,7 @@ mod tests {
                 },
                 window_seconds: 60,
                 unavailable: unavailable.into(),
+                ..Default::default()
             })),
         }
         .encode_to_vec()

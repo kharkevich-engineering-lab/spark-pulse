@@ -315,29 +315,26 @@ def test_every_published_deployment_event_reaches_the_log():
     assert page["events"][1]["node"] == "node-b"
 
 
-def test_host_events_are_evicted_before_lifecycle_events(monkeypatch):
-    from spark_pulse.tools import event_log
-    from spark_pulse.tools.events import DeploymentEvent, EventType
+def test_stall_summaries_are_evicted_before_kills_and_lifecycle_events(monkeypatch):
+    monkeypatch.setattr(event_log, "MAX_PER_RESOURCE", 6)
 
-    monkeypatch.setattr(event_log, "MAX_PER_RESOURCE", 5)
-    for i in range(3):
+    def add(kind, message):
         event_log.record(
             DeploymentEvent(
-                event_type=EventType.DEPLOYMENT_STARTED,
+                event_type=kind,
                 resource="r1",
                 resource_type="deployment",
-                message=f"life {i}",
+                message=message,
             )
         )
+
+    for i in range(2):
+        add(EventType.DEPLOYMENT_STARTED, f"life {i}")
+    add(EventType.HOST_EVENT, "oom kill")
     for i in range(6):
-        event_log.record(
-            DeploymentEvent(
-                event_type=EventType.HOST_EVENT,
-                resource="r1",
-                resource_type="deployment",
-                message=f"stall {i}",
-            )
-        )
+        add(EventType.HOST_STALL, f"stall {i}")
     kept = [e["message"] for e in event_log.history("r1", limit=50)["events"]]
-    assert {"life 0", "life 1", "life 2"} <= set(kept)
-    assert len(kept) == 5
+    assert {"life 0", "life 1", "oom kill"} <= set(kept)
+    assert len(kept) == 6
+    # The oldest stalls went; the newest three stayed.
+    assert {"stall 3", "stall 4", "stall 5"} <= set(kept)

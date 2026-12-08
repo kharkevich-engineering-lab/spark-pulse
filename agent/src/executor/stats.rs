@@ -110,6 +110,18 @@ pub fn apply_stalls(stats: &mut NodeStats, answer: Result<StallSummaries, String
                 })
                 .collect();
             stats.stalls_window_seconds = read.window_seconds;
+            // Reclaim answered; say what did not, so it never reads as a zero.
+            if !read.compaction_unavailable.is_empty() {
+                stats.unavailable.push(format!(
+                    "stalls: compaction: {}",
+                    read.compaction_unavailable
+                ));
+            }
+            if !read.degraded.is_empty() {
+                stats
+                    .unavailable
+                    .push(format!("stalls: degraded: {}", read.degraded));
+            }
         }
         Err(reason) => stats.unavailable.push(format!("stalls: {reason}")),
     }
@@ -646,8 +658,18 @@ mod tests {
                 }],
                 window_seconds: 60,
                 unavailable: String::new(),
+                compaction_unavailable: "compaction stalls are not measured: x".into(),
+                degraded: "threshold".into(),
             }),
         );
+        assert_eq!(
+            stats.unavailable,
+            vec![
+                "stalls: compaction: compaction stalls are not measured: x",
+                "stalls: degraded: threshold"
+            ]
+        );
+        stats.unavailable.clear();
         assert_eq!(stats.stalls.len(), 1);
         assert_eq!(stats.stalls[0].kind, "compaction");
         assert_eq!(stats.stalls[0].buckets, vec![0, 0, 4]);

@@ -18,7 +18,7 @@
 //! remembers it, and **a compaction counts only when that entry exists**: it is
 //! what separates a task stalled in direct compaction from kcompactd,
 //! khugepaged or a `compact_memory` write, which compact without it. The entry
-//! is cleared at `mm_compaction_end`. Kernel threads (`PF_KTHREAD`, through the
+//! stays for the whole direct compaction (one begin/end pair per zone) and is overwritten by the thread's next `try_to_compact_pages`. Kernel threads (`PF_KTHREAD`, through the
 //! `task_struct.flags` offset the helper reads from BTF) are left out of both
 //! kinds.
 //!
@@ -111,7 +111,9 @@ pub fn compaction_order(ctx: TracePointContext) -> u32 {
 #[tracepoint(category = "compaction", name = "mm_compaction_begin")]
 pub fn compaction_begin(_ctx: TracePointContext) -> u32 {
     let thread = unsafe { bpf_get_current_pid_tgid() };
-    // No entry: this thread did not come through `try_to_compact_pages`.
+    // No entry: this thread did not come through `try_to_compact_pages`. The
+    // entry stays across every zone of one direct compaction (a begin and an
+    // end each), and the thread's next `try_to_compact_pages` overwrites it.
     let order = match unsafe { ORDERS.get(&thread) } {
         Some(o) => *o,
         None => return 0,
@@ -123,10 +125,6 @@ pub fn compaction_begin(_ctx: TracePointContext) -> u32 {
 #[tracepoint(category = "compaction", name = "mm_compaction_end")]
 pub fn compaction_end(_ctx: TracePointContext) -> u32 {
     end(STALL_COMPACTION);
-    // The direct entry is over: the next compaction on this thread has to
-    // come through `try_to_compact_pages` again to count.
-    let thread = unsafe { bpf_get_current_pid_tgid() };
-    let _ = ORDERS.remove(&thread);
     0
 }
 
