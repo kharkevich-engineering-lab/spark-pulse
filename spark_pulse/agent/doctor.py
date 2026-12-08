@@ -104,6 +104,7 @@ from spark_pulse.agent.doctor_checks import (
     unknown_helper_findings,
 )
 from spark_pulse.agent.doctor_checks import fabric as fabric_checks
+from spark_pulse.agent.doctor_checks import gpu as gpu_checks
 from spark_pulse.agent.doctor_checks import node as node_checks_module
 from spark_pulse.agent.hub import Liveness
 from spark_pulse.agent.local import CONTROL_NODE_NAME
@@ -415,6 +416,7 @@ async def _diagnose_core(
             skip_fabric=bool(fabric_error),
             helper_capabilities=_helper_capabilities(inventory["helper"], facts),
             tunings=tunings,
+            stored_xids=_stored_xids(node_id),
         )
     else:
         # Not connected: nothing but the agent can read these, SSH included.
@@ -668,6 +670,27 @@ def _agent_did_not_answer(
     return found
 
 
+def _stored_xids(node_id: str) -> tuple[tuple[int, float], ...] | None:
+    """The ``gpu.xid`` events stored for this node in the last 24 h, as
+    ``(code, epoch seconds)``; ``None`` when the store could not be read, so a
+    failed read is never taken for a quiet node. The code is the event's
+    ``detail`` (``xid`` or ``code``); an event that names none is left out."""
+    try:
+        shown = tools.node_events.history(node_id, limit=500, kind="gpu.xid")
+    except Exception as exc:  # noqa: BLE001 - a history that cannot be read says so
+        logger.debug("doctor: stored Xid events unreadable for %s: %s", node_id, exc)
+        return None
+    since = time.time() - gpu_checks.XID_WINDOW_SECONDS
+    found: list[tuple[int, float]] = []
+    for event in shown.get("events", []):
+        detail = event.get("detail") or {}
+        code = str(detail.get("xid") or detail.get("code") or "")
+        epoch = (event.get("time_unix_ms") or 0) / 1000
+        if code.isdigit() and epoch >= since:
+            found.append((int(code), epoch))
+    return tuple(found)
+
+
 async def _check_catalogue(
     entry: Any,
     report: DoctorReport,
@@ -678,6 +701,7 @@ async def _check_catalogue(
     skip_fabric: bool = False,
     helper_capabilities: frozenset[str] = frozenset(),
     tunings: Sequence[str] = (),
+    stored_xids: tuple[tuple[int, float], ...] | None = None,
 ) -> tuple[dict[str, Finding], dict[str, Reads]]:
     """Every catalogued check, read through the agent in one ``Diagnose``.
 
@@ -697,6 +721,7 @@ async def _check_catalogue(
         facts=facts,
         fabric=fabric,
         helper_capabilities=helper_capabilities,
+        stored_xids=stored_xids,
     )
     checks = [
         c

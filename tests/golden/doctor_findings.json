@@ -121,6 +121,54 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "agent",
    "channel": "agent",
    "check": "helper-actions",
@@ -648,6 +696,54 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -1219,6 +1315,54 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "agent",
    "channel": "agent",
    "check": "helper-actions",
@@ -1746,6 +1890,54 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -2317,6 +2509,54 @@
    "verdict": "needs-a-human-on-that-machine"
   },
   {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "agent",
    "channel": "agent",
    "check": "helper-actions",
@@ -2846,6 +3086,54 @@
    "tier": "",
    "tuning": null,
    "verdict": "needs-a-human-on-that-machine"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
   },
   {
    "category": "agent",
@@ -3475,6 +3763,54 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "agent",
    "channel": "agent",
    "check": "helper-actions",
@@ -4066,6 +4402,54 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "agent",
    "channel": "agent",
    "check": "helper-actions",
@@ -4633,6 +5017,54 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "agent",
    "channel": "agent",
    "check": "helper-actions",
@@ -5160,6 +5592,54 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -5791,6 +6271,54 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "agent",
    "channel": "agent",
    "check": "helper-actions",
@@ -6382,6 +6910,54 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "agent",
    "channel": "agent",
    "check": "helper-actions",
@@ -6949,6 +7525,54 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "agent",
    "channel": "agent",
    "check": "helper-actions",
@@ -7478,6 +8102,4830 @@
    "tier": "",
    "tuning": null,
    "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-actions",
+   "detail": "the actions helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-caches",
+   "detail": "the caches helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-serve",
+   "detail": "the serve helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "identity",
+   "detail": "node <node-id> at /home/alex/.local/share/spark-pulse/agent-identity",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "identity-permissions",
+   "detail": "node.key is mode 600",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "linger",
+   "detail": "lingering is on for alex",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "membership",
+   "detail": "enrolled as worker-1 in state accepted",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "reachability",
+   "detail": "the node can reach the session port",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "trust-bundle",
+   "detail": "the pin matches this CA",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "trust-bundle-file",
+   "detail": "ca.pem is intact",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-bluetooth",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "bluetooth",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "bluetooth.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-desktop",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "sudo systemctl set-default multi-user.target"
+    ],
+    "can_treat": true,
+    "consequential": true,
+    "default_target": "multi-user.target",
+    "id": "desktop",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo systemctl set-default graphical.target"
+    ],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "gdm3.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-dgx-dashboard",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "dgx_dashboard",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard-admin.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-fwupd-refresh",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "fwupd_refresh",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd-refresh.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-printing",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "printing",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.path",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups-browsed.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-snapd",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": true,
+    "id": "snapd",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "snaps": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.seeded.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.snap-repair.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-splash",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and remove splash",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "can_treat": false,
+    "cmdline_has_splash": false,
+    "consequential": false,
+    "id": "splash",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-watermark-boost",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.watermark_boost_factor = 0' | sudo tee /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=0"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "watermark_boost",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=15000"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "unit",
+   "detail": "spark-pulse-agent.service is active and enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "versions",
+   "detail": "kernel 6.17.0-1021-nvidia, driver 580.95.05, firmware 28.45.1020 (NVD0000000033), runtime 29.2.1",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  }
+ ],
+ "gpu-log-unreadable/agent-only": [
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-connection",
+   "detail": "connected and heartbeating",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "agent-privilege",
+   "detail": "the agent can use all three sudoers drop-ins (nmcli, memory, tuning)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-version",
+   "detail": "agent 1.2.3",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "certificate",
+   "detail": "valid for another 89d",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "clock",
+   "detail": "within 0s",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "disk",
+   "detail": "400 GiB free",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "docker-daemon",
+   "detail": "Docker 29.2.1 responding",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "runtime",
+   "channel": "agent",
+   "check": "docker-socket",
+   "detail": "reachable as alex (docker 29.2.1)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "engine-cache-ownership",
+   "detail": "alex owns everything in the 9 directories the engine binds",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "gpu-access",
+   "detail": "nvidia-container-runtime-hook is installed, which is what --gpus all uses",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "the kernel log is not readable by the agent's user (No journal files were opened due to insufficient permissions.) and no Xid event is stored for this node",
+   "install": false,
+   "remedy": "put the agent's user in the adm group (or systemd-journal) so it can read the kernel log",
+   "status": "unknown",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "needs-a-human-on-that-machine"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-actions",
+   "detail": "the actions helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-caches",
+   "detail": "the caches helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-serve",
+   "detail": "the serve helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "identity",
+   "detail": "no SSH access was offered, so this was not looked at",
+   "install": false,
+   "remedy": "",
+   "status": "unknown",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "linger",
+   "detail": "lingering is on for alex",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "membership",
+   "detail": "enrolled as worker-1 in state accepted",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "reachability",
+   "detail": "no SSH access was offered, so this was not looked at",
+   "install": false,
+   "remedy": "",
+   "status": "unknown",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-bluetooth",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "bluetooth",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "bluetooth.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-desktop",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "sudo systemctl set-default multi-user.target"
+    ],
+    "can_treat": false,
+    "consequential": true,
+    "default_target": "multi-user.target",
+    "id": "desktop",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo systemctl set-default graphical.target"
+    ],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "gdm3.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-dgx-dashboard",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "dgx_dashboard",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard-admin.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-fwupd-refresh",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "fwupd_refresh",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd-refresh.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-printing",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "printing",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.path",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups-browsed.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-snapd",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": true,
+    "id": "snapd",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "snaps": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.seeded.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.snap-repair.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-splash",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and remove splash",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "can_treat": false,
+    "cmdline_has_splash": false,
+    "consequential": false,
+    "id": "splash",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-watermark-boost",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.watermark_boost_factor = 0' | sudo tee /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=0"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "watermark_boost",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=15000"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "unit",
+   "detail": "spark-pulse-agent.service is active and enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "versions",
+   "detail": "kernel 6.17.0-1021-nvidia, driver 580.95.05, firmware 28.45.1020 (NVD0000000033), runtime 29.2.1",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  }
+ ],
+ "gpu-log-unreadable/ssh": [
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-connection",
+   "detail": "connected and heartbeating",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "agent-privilege",
+   "detail": "the agent can use all three sudoers drop-ins (nmcli, memory, tuning)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-version",
+   "detail": "agent 1.2.3",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "certificate",
+   "detail": "valid for another 89d",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "clock",
+   "detail": "within 0s",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "disk",
+   "detail": "400 GiB free",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "docker-daemon",
+   "detail": "Docker 29.2.1 responding",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "runtime",
+   "channel": "agent",
+   "check": "docker-socket",
+   "detail": "reachable as alex (docker 29.2.1)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "engine-cache-ownership",
+   "detail": "alex owns everything in the 9 directories the engine binds",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "gpu-access",
+   "detail": "nvidia-container-runtime-hook is installed, which is what --gpus all uses",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "the kernel log is not readable by the agent's user (No journal files were opened due to insufficient permissions.) and no Xid event is stored for this node",
+   "install": false,
+   "remedy": "put the agent's user in the adm group (or systemd-journal) so it can read the kernel log",
+   "status": "unknown",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "needs-a-human-on-that-machine"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-actions",
+   "detail": "the actions helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-caches",
+   "detail": "the caches helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-serve",
+   "detail": "the serve helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "identity",
+   "detail": "node <node-id> at /home/alex/.local/share/spark-pulse/agent-identity",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "identity-permissions",
+   "detail": "node.key is mode 600",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "linger",
+   "detail": "lingering is on for alex",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "membership",
+   "detail": "enrolled as worker-1 in state accepted",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "reachability",
+   "detail": "the node can reach the session port",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "trust-bundle",
+   "detail": "the pin matches this CA",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "trust-bundle-file",
+   "detail": "ca.pem is intact",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-bluetooth",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "bluetooth",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "bluetooth.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-desktop",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "sudo systemctl set-default multi-user.target"
+    ],
+    "can_treat": true,
+    "consequential": true,
+    "default_target": "multi-user.target",
+    "id": "desktop",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo systemctl set-default graphical.target"
+    ],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "gdm3.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-dgx-dashboard",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "dgx_dashboard",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard-admin.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-fwupd-refresh",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "fwupd_refresh",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd-refresh.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-printing",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "printing",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.path",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups-browsed.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-snapd",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": true,
+    "id": "snapd",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "snaps": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.seeded.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.snap-repair.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-splash",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and remove splash",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "can_treat": false,
+    "cmdline_has_splash": false,
+    "consequential": false,
+    "id": "splash",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-watermark-boost",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.watermark_boost_factor = 0' | sudo tee /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=0"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "watermark_boost",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=15000"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "unit",
+   "detail": "spark-pulse-agent.service is active and enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "versions",
+   "detail": "kernel 6.17.0-1021-nvidia, driver 580.95.05, firmware 28.45.1020 (NVD0000000033), runtime 29.2.1",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  }
+ ],
+ "gpu-persistence-not-reported/agent-only": [
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-connection",
+   "detail": "connected and heartbeating",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "agent-privilege",
+   "detail": "the agent can use all three sudoers drop-ins (nmcli, memory, tuning)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-version",
+   "detail": "agent 1.2.3",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "certificate",
+   "detail": "valid for another 89d",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "clock",
+   "detail": "within 0s",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "disk",
+   "detail": "400 GiB free",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "docker-daemon",
+   "detail": "Docker 29.2.1 responding",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "runtime",
+   "channel": "agent",
+   "check": "docker-socket",
+   "detail": "reachable as alex (docker 29.2.1)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "engine-cache-ownership",
+   "detail": "alex owns everything in the 9 directories the engine binds",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "gpu-access",
+   "detail": "nvidia-container-runtime-hook is installed, which is what --gpus all uses",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "the driver does not report persistence mode on this GPU (nvidia-smi says N/A)",
+   "install": false,
+   "remedy": "",
+   "status": "unknown",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-actions",
+   "detail": "the actions helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-caches",
+   "detail": "the caches helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-serve",
+   "detail": "the serve helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "identity",
+   "detail": "no SSH access was offered, so this was not looked at",
+   "install": false,
+   "remedy": "",
+   "status": "unknown",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "linger",
+   "detail": "lingering is on for alex",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "membership",
+   "detail": "enrolled as worker-1 in state accepted",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "reachability",
+   "detail": "no SSH access was offered, so this was not looked at",
+   "install": false,
+   "remedy": "",
+   "status": "unknown",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-bluetooth",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "bluetooth",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "bluetooth.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-desktop",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "sudo systemctl set-default multi-user.target"
+    ],
+    "can_treat": false,
+    "consequential": true,
+    "default_target": "multi-user.target",
+    "id": "desktop",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo systemctl set-default graphical.target"
+    ],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "gdm3.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-dgx-dashboard",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "dgx_dashboard",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard-admin.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-fwupd-refresh",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "fwupd_refresh",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd-refresh.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-printing",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "printing",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.path",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups-browsed.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-snapd",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": true,
+    "id": "snapd",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "snaps": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.seeded.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.snap-repair.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-splash",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and remove splash",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "can_treat": false,
+    "cmdline_has_splash": false,
+    "consequential": false,
+    "id": "splash",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-watermark-boost",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.watermark_boost_factor = 0' | sudo tee /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=0"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "watermark_boost",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=15000"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "unit",
+   "detail": "spark-pulse-agent.service is active and enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "versions",
+   "detail": "kernel 6.17.0-1021-nvidia, driver 580.95.05, firmware 28.45.1020 (NVD0000000033), runtime 29.2.1",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  }
+ ],
+ "gpu-persistence-not-reported/ssh": [
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-connection",
+   "detail": "connected and heartbeating",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "agent-privilege",
+   "detail": "the agent can use all three sudoers drop-ins (nmcli, memory, tuning)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-version",
+   "detail": "agent 1.2.3",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "certificate",
+   "detail": "valid for another 89d",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "clock",
+   "detail": "within 0s",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "disk",
+   "detail": "400 GiB free",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "docker-daemon",
+   "detail": "Docker 29.2.1 responding",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "runtime",
+   "channel": "agent",
+   "check": "docker-socket",
+   "detail": "reachable as alex (docker 29.2.1)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "engine-cache-ownership",
+   "detail": "alex owns everything in the 9 directories the engine binds",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "gpu-access",
+   "detail": "nvidia-container-runtime-hook is installed, which is what --gpus all uses",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "the driver does not report persistence mode on this GPU (nvidia-smi says N/A)",
+   "install": false,
+   "remedy": "",
+   "status": "unknown",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-actions",
+   "detail": "the actions helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-caches",
+   "detail": "the caches helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-serve",
+   "detail": "the serve helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "identity",
+   "detail": "node <node-id> at /home/alex/.local/share/spark-pulse/agent-identity",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "identity-permissions",
+   "detail": "node.key is mode 600",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "linger",
+   "detail": "lingering is on for alex",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "membership",
+   "detail": "enrolled as worker-1 in state accepted",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "reachability",
+   "detail": "the node can reach the session port",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "trust-bundle",
+   "detail": "the pin matches this CA",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "trust-bundle-file",
+   "detail": "ca.pem is intact",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-bluetooth",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "bluetooth",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "bluetooth.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-desktop",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "sudo systemctl set-default multi-user.target"
+    ],
+    "can_treat": true,
+    "consequential": true,
+    "default_target": "multi-user.target",
+    "id": "desktop",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo systemctl set-default graphical.target"
+    ],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "gdm3.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-dgx-dashboard",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "dgx_dashboard",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard-admin.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-fwupd-refresh",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "fwupd_refresh",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd-refresh.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-printing",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "printing",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.path",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups-browsed.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-snapd",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": true,
+    "id": "snapd",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "snaps": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.seeded.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.snap-repair.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-splash",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and remove splash",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "can_treat": false,
+    "cmdline_has_splash": false,
+    "consequential": false,
+    "id": "splash",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-watermark-boost",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.watermark_boost_factor = 0' | sudo tee /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=0"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "watermark_boost",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=15000"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "unit",
+   "detail": "spark-pulse-agent.service is active and enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "versions",
+   "detail": "kernel 6.17.0-1021-nvidia, driver 580.95.05, firmware 28.45.1020 (NVD0000000033), runtime 29.2.1",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  }
+ ],
+ "gpu-stack-stale/agent-only": [
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-connection",
+   "detail": "connected and heartbeating",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "agent-privilege",
+   "detail": "the agent can use all three sudoers drop-ins (nmcli, memory, tuning)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-version",
+   "detail": "agent 1.2.3",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "certificate",
+   "detail": "valid for another 89d",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "clock",
+   "detail": "within 0s",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "disk",
+   "detail": "400 GiB free",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "docker-daemon",
+   "detail": "Docker 29.2.1 responding",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "runtime",
+   "channel": "agent",
+   "check": "docker-socket",
+   "detail": "reachable as alex (docker 29.2.1)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "engine-cache-ownership",
+   "detail": "alex owns everything in the 9 directories the engine binds",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "gpu-access",
+   "detail": "nvidia-container-runtime-hook is installed, which is what --gpus all uses",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is disabled; the first use after idle may be slower while the driver loads again",
+   "install": false,
+   "remedy": "advisory only: sudo nvidia-smi -pm 1 on that machine, if the first request after idle matters",
+   "status": "warn",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "needs-a-human-on-that-machine"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "the CDI spec /var/run/cdi/nvidia.yaml was generated for driver 575.51.03 but driver 580.95.05 is loaded",
+   "install": false,
+   "remedy": "regenerate it on that machine: sudo nvidia-ctk cdi generate --output=/var/run/cdi/nvidia.yaml",
+   "status": "warn",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "needs-a-human-on-that-machine"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-actions",
+   "detail": "the actions helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-caches",
+   "detail": "the caches helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-serve",
+   "detail": "the serve helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "identity",
+   "detail": "no SSH access was offered, so this was not looked at",
+   "install": false,
+   "remedy": "",
+   "status": "unknown",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "linger",
+   "detail": "lingering is on for alex",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "membership",
+   "detail": "enrolled as worker-1 in state accepted",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "reachability",
+   "detail": "no SSH access was offered, so this was not looked at",
+   "install": false,
+   "remedy": "",
+   "status": "unknown",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-bluetooth",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "bluetooth",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "bluetooth.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-desktop",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "sudo systemctl set-default multi-user.target"
+    ],
+    "can_treat": false,
+    "consequential": true,
+    "default_target": "multi-user.target",
+    "id": "desktop",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo systemctl set-default graphical.target"
+    ],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "gdm3.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-dgx-dashboard",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "dgx_dashboard",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard-admin.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-fwupd-refresh",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "fwupd_refresh",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd-refresh.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-printing",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "printing",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.path",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups-browsed.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-snapd",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": true,
+    "id": "snapd",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "snaps": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.seeded.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.snap-repair.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-splash",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and remove splash",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "can_treat": false,
+    "cmdline_has_splash": false,
+    "consequential": false,
+    "id": "splash",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-watermark-boost",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.watermark_boost_factor = 0' | sudo tee /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=0"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "watermark_boost",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=15000"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "unit",
+   "detail": "spark-pulse-agent.service is active and enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "versions",
+   "detail": "kernel 6.17.0-1021-nvidia, driver 580.95.05, firmware 28.45.1020 (NVD0000000033), runtime 29.2.1",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  }
+ ],
+ "gpu-stack-stale/ssh": [
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-connection",
+   "detail": "connected and heartbeating",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "agent-privilege",
+   "detail": "the agent can use all three sudoers drop-ins (nmcli, memory, tuning)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-version",
+   "detail": "agent 1.2.3",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "certificate",
+   "detail": "valid for another 89d",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "clock",
+   "detail": "within 0s",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "disk",
+   "detail": "400 GiB free",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "docker-daemon",
+   "detail": "Docker 29.2.1 responding",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "runtime",
+   "channel": "agent",
+   "check": "docker-socket",
+   "detail": "reachable as alex (docker 29.2.1)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "engine-cache-ownership",
+   "detail": "alex owns everything in the 9 directories the engine binds",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "gpu-access",
+   "detail": "nvidia-container-runtime-hook is installed, which is what --gpus all uses",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is disabled; the first use after idle may be slower while the driver loads again",
+   "install": false,
+   "remedy": "advisory only: sudo nvidia-smi -pm 1 on that machine, if the first request after idle matters",
+   "status": "warn",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "needs-a-human-on-that-machine"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "the CDI spec /var/run/cdi/nvidia.yaml was generated for driver 575.51.03 but driver 580.95.05 is loaded",
+   "install": false,
+   "remedy": "regenerate it on that machine: sudo nvidia-ctk cdi generate --output=/var/run/cdi/nvidia.yaml",
+   "status": "warn",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "needs-a-human-on-that-machine"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-actions",
+   "detail": "the actions helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-caches",
+   "detail": "the caches helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-serve",
+   "detail": "the serve helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "identity",
+   "detail": "node <node-id> at /home/alex/.local/share/spark-pulse/agent-identity",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "identity-permissions",
+   "detail": "node.key is mode 600",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "linger",
+   "detail": "lingering is on for alex",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "membership",
+   "detail": "enrolled as worker-1 in state accepted",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "reachability",
+   "detail": "the node can reach the session port",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "trust-bundle",
+   "detail": "the pin matches this CA",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "trust-bundle-file",
+   "detail": "ca.pem is intact",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-bluetooth",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "bluetooth",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "bluetooth.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-desktop",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "sudo systemctl set-default multi-user.target"
+    ],
+    "can_treat": true,
+    "consequential": true,
+    "default_target": "multi-user.target",
+    "id": "desktop",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo systemctl set-default graphical.target"
+    ],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "gdm3.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-dgx-dashboard",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "dgx_dashboard",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard-admin.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-fwupd-refresh",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "fwupd_refresh",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd-refresh.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-printing",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": false,
+    "id": "printing",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.path",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups-browsed.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-snapd",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": true,
+    "consequential": true,
+    "id": "snapd",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "snaps": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.seeded.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.snap-repair.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-splash",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and remove splash",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "can_treat": false,
+    "cmdline_has_splash": false,
+    "consequential": false,
+    "id": "splash",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-watermark-boost",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.watermark_boost_factor = 0' | sudo tee /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=0"
+    ],
+    "can_treat": true,
+    "consequential": false,
+    "id": "watermark_boost",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=15000"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "unit",
+   "detail": "spark-pulse-agent.service is active and enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "versions",
+   "detail": "kernel 6.17.0-1021-nvidia, driver 580.95.05, firmware 28.45.1020 (NVD0000000033), runtime 29.2.1",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  }
+ ],
+ "gpu-xid/agent-only": [
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-connection",
+   "detail": "connected and heartbeating",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "agent-privilege",
+   "detail": "the agent can use all three sudoers drop-ins (nmcli, memory, tuning)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-version",
+   "detail": "agent 1.2.3",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "certificate",
+   "detail": "valid for another 89d",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "clock",
+   "detail": "within 0s",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "disk",
+   "detail": "400 GiB free",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "docker-daemon",
+   "detail": "Docker 29.2.1 responding",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "runtime",
+   "channel": "agent",
+   "check": "docker-socket",
+   "detail": "reachable as alex (docker 29.2.1)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "engine-cache-ownership",
+   "detail": "alex owns everything in the 9 directories the engine binds",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "gpu-access",
+   "detail": "nvidia-container-runtime-hook is installed, which is what --gpus all uses",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "Xid 79 x1 (newest 2026-12-07 10:00 UTC), Xid 13 x1 (newest 2026-12-07 10:00 UTC) in the last 24 h",
+   "install": false,
+   "remedy": "an Xid of this kind means the GPU or its memory misbehaved: stop the runs on this node and reboot it; if it returns, see https://docs.nvidia.com/deploy/xid-errors/index.html",
+   "status": "broken",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "needs-a-human-on-that-machine"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-actions",
+   "detail": "the actions helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-caches",
+   "detail": "the caches helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "helper-serve",
+   "detail": "the serve helper unit is running (1.2.3); updates unsigned (allowed by helper.toml)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "identity",
+   "detail": "no SSH access was offered, so this was not looked at",
+   "install": false,
+   "remedy": "",
+   "status": "unknown",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "linger",
+   "detail": "lingering is on for alex",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "membership",
+   "detail": "enrolled as worker-1 in state accepted",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "ssh",
+   "check": "reachability",
+   "detail": "no SSH access was offered, so this was not looked at",
+   "install": false,
+   "remedy": "",
+   "status": "unknown",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-bluetooth",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "bluetooth",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "bluetooth.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-desktop",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "sudo systemctl set-default multi-user.target"
+    ],
+    "can_treat": false,
+    "consequential": true,
+    "default_target": "multi-user.target",
+    "id": "desktop",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo systemctl set-default graphical.target"
+    ],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "gdm3.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-dgx-dashboard",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "dgx_dashboard",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "dgx-dashboard-admin.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-fwupd-refresh",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "fwupd_refresh",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd-refresh.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "fwupd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-printing",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": false,
+    "id": "printing",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.path",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups-browsed.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "cups.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-snapd",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [],
+    "can_treat": false,
+    "consequential": true,
+    "id": "snapd",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [],
+    "snaps": [],
+    "units": [
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.socket",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.seeded.service",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.snap-repair.timer",
+      "present": false
+     },
+     {
+      "active": false,
+      "enabled": false,
+      "memory_bytes": null,
+      "name": "snapd.service",
+      "present": false
+     }
+    ]
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-splash",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and remove splash",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "can_treat": false,
+    "cmdline_has_splash": false,
+    "consequential": false,
+    "id": "splash",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "edit GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub and add splash back",
+     "sudo update-grub",
+     "sudo reboot"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "tuning-watermark-boost",
+   "detail": "not present on this node",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": {
+    "applied": false,
+    "apply_commands": [
+     "echo 'vm.watermark_boost_factor = 0' | sudo tee /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=0"
+    ],
+    "can_treat": false,
+    "consequential": false,
+    "id": "watermark_boost",
+    "memory_bytes": null,
+    "present": false,
+    "restore_commands": [
+     "sudo rm -f /etc/sysctl.d/90-watermark-boost.conf",
+     "sudo sysctl -w vm.watermark_boost_factor=15000"
+    ],
+    "units": []
+   },
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "unit",
+   "detail": "spark-pulse-agent.service is active and enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "versions",
+   "detail": "kernel 6.17.0-1021-nvidia, driver 580.95.05, firmware 28.45.1020 (NVD0000000033), runtime 29.2.1",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  }
+ ],
+ "gpu-xid/ssh": [
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-connection",
+   "detail": "connected and heartbeating",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "agent",
+   "channel": "agent",
+   "check": "agent-privilege",
+   "detail": "the agent can use all three sudoers drop-ins (nmcli, memory, tuning)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "agent-version",
+   "detail": "agent 1.2.3",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "control-plane",
+   "check": "certificate",
+   "detail": "valid for another 89d",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "clock",
+   "detail": "within 0s",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "host",
+   "channel": "agent",
+   "check": "disk",
+   "detail": "400 GiB free",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "docker-daemon",
+   "detail": "Docker 29.2.1 responding",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "runtime",
+   "channel": "agent",
+   "check": "docker-socket",
+   "detail": "reachable as alex (docker 29.2.1)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "engine-cache-ownership",
+   "detail": "alex owns everything in the 9 directories the engine binds",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "",
+   "channel": "agent",
+   "check": "gpu-access",
+   "detail": "nvidia-container-runtime-hook is installed, which is what --gpus all uses",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "Xid 79 x1 (newest 2026-12-07 10:00 UTC), Xid 13 x1 (newest 2026-12-07 10:00 UTC) in the last 24 h",
+   "install": false,
+   "remedy": "an Xid of this kind means the GPU or its memory misbehaved: stop the runs on this node and reboot it; if it returns, see https://docs.nvidia.com/deploy/xid-errors/index.html",
+   "status": "broken",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "needs-a-human-on-that-machine"
   },
   {
    "category": "agent",
@@ -8047,6 +13495,54 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "agent",
    "channel": "agent",
    "check": "helper-actions",
@@ -8574,6 +14070,54 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -9141,6 +14685,54 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -9716,6 +15308,54 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -10331,6 +15971,54 @@
    "verdict": "nothing-to-do"
   },
   {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
    "category": "agent",
    "channel": "agent",
    "check": "helper-actions",
@@ -10858,6 +16546,54 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 580.95.05 (NVIDIA GB10)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.18.0, CDI spec /var/run/cdi/nvidia.yaml for driver 580.95.05",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -11401,6 +17137,54 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 550.120 (NVIDIA GeForce RTX 3060)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.16.1, CDI spec /var/run/cdi/nvidia.yaml for driver 550.120",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
    "tuning": null,
    "verdict": "nothing-to-do"
   },
@@ -11981,6 +17765,54 @@
    "remedy": "",
    "status": "ok",
    "tier": "",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-driver",
+   "detail": "driver 550.120 (NVIDIA GeForce RTX 3060)",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-persistence",
+   "detail": "persistence mode is enabled",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-toolkit",
+   "detail": "toolkit 1.16.1, CDI spec /var/run/cdi/nvidia.yaml for driver 550.120",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "light",
+   "tuning": null,
+   "verdict": "nothing-to-do"
+  },
+  {
+   "category": "gpu",
+   "channel": "agent",
+   "check": "gpu-xid",
+   "detail": "no Xid error in the kernel log or in the stored events in 24 h",
+   "install": false,
+   "remedy": "",
+   "status": "ok",
+   "tier": "full",
    "tuning": null,
    "verdict": "nothing-to-do"
   },

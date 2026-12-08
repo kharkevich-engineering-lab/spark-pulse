@@ -14,6 +14,7 @@ shapes the simulated node's model is keyed by, not anything sent to a node.
 
 from __future__ import annotations
 
+import re
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -28,7 +29,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from spark_pulse.mock.bootstrap_node import SimulatedNode
 
 #: Reads the agent skips in a ``light`` request, as ``diagnose.rs`` does.
-FULL_ONLY = ("agent_privilege", "fabric_peers")
+FULL_ONLY = ("agent_privilege", "fabric_peers", "gpu_xid")
 
 _PING = "ping -c 3 -W 2 -w 6 -M do -s 8972 {}"
 
@@ -36,6 +37,13 @@ _PING = "ping -c 3 -W 2 -w 6 -M do -s 8972 {}"
 def _first(text: str) -> str:
     lines = text.strip().splitlines()
     return lines[0].strip() if lines else ""
+
+
+def _reported(value: str) -> str:
+    """``[N/A]`` is what a GPU that declines to report a field says: not
+    reported, never zero."""
+    word = value.strip()
+    return "" if word.lower() in ("", "n/a", "[n/a]") else word
 
 
 def _ok(check: str, readings: dict[str, Any], *, kind: str = "doctor") -> Finding:
@@ -267,6 +275,87 @@ class _Reads:
                     "driver": _first(driver),
                     "firmware": firmware,
                     "runtime": _first(runtime) if code == 0 else "",
+                },
+            )
+        ]
+
+    # -- the GPU stack ---------------------------------------------------------
+
+    def gpu(self) -> list[Finding]:
+        code, smi = self._run(
+            "nvidia-smi --query-gpu=driver_version,name --format=csv,noheader"
+        )
+        driver, names = "", []
+        if code == 0:
+            for row in smi.splitlines():
+                version, _, name = row.partition(",")
+                driver = driver or _reported(version)
+                if _reported(name) and _reported(name) not in names:
+                    names.append(_reported(name))
+        persistence = ""
+        code, report = self._run("nvidia-smi -q -d PERSISTENCE_MODE")
+        if code == 0:
+            for line in report.splitlines():
+                key, _, value = line.partition(":")
+                if key.strip() == "Persistence Mode":
+                    word = value.strip().lower()
+                    persistence = (
+                        word if word in ("enabled", "disabled") else "not_reported"
+                    )
+        code, ctk = self._run("nvidia-ctk --version")
+        ctk_version = ""
+        if code == 0 and "version" in ctk:
+            ctk_version = ctk.split("version", 1)[1].strip()
+        cdi_path, cdi_driver = "", ""
+        spec = node_signals.cdi_spec(self.node.signals, "/var/run/cdi/nvidia.yaml")
+        if spec is not None:
+            cdi_path = "/var/run/cdi/nvidia.yaml"
+            found = re.search(r"libcuda\.so\.([0-9][0-9.]*[0-9])", spec[1])
+            cdi_driver = found.group(1) if found else ""
+        return [
+            _ok(
+                "gpu",
+                {
+                    "driver": driver,
+                    "gpu_names": names,
+                    "persistence": persistence,
+                    "ctk_present": code != 127,
+                    "ctk_version": ctk_version,
+                    "cdi_path": cdi_path,
+                    "cdi_driver": cdi_driver,
+                },
+            )
+        ]
+
+    def gpu_xid(self) -> list[Finding]:
+        code, log = self._run(
+            "journalctl -k --since=-24h -g 'NVRM: Xid' -o short-iso --no-pager"
+        )
+        if code != 0 or "insufficient permissions" in log.lower():
+            return [
+                _ok(
+                    "gpu_xid",
+                    {
+                        "xid_read": False,
+                        "xid_problem": _first(log),
+                        "xid_events": [],
+                        "xid_truncated": False,
+                    },
+                )
+            ]
+        events = []
+        for line in log.splitlines():
+            found = re.search(r"NVRM: Xid[^)]*\): (\d+)", line)
+            if found:
+                events.append(f"{found.group(1)}|{line.split()[0]}")
+        return [
+            _ok(
+                "gpu_xid",
+                {
+                    "xid_read": True,
+                    "xid_problem": "",
+                    "xid_events": events,
+                    "xid_truncated": False,
                 },
             )
         ]

@@ -38,6 +38,8 @@ READS = (
     "fabric",
     "fabric_counters",
     "versions",
+    "gpu",
+    "gpu_xid",
     "fabric_peers",
     "engine_caches",
     "tunings",

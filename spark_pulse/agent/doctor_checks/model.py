@@ -177,6 +177,10 @@ class CheckContext:
     #: (``action.configure_fabric_port``...); empty with no helper or one that
     #: is not current, so a check that subtracts them changes nothing then.
     helper_capabilities: frozenset[str] = frozenset()
+    #: The ``gpu.xid`` events the control plane stored for this node in the last
+    #: 24 h as ``(code, epoch seconds)``, or ``None`` when they could not be
+    #: read (which is not the same as there being none).
+    stored_xids: tuple[tuple[int, float], ...] | None = None
 
 
 @dataclass(frozen=True)

@@ -123,7 +123,7 @@ pub fn identity_dir(dir: &str) -> bool {
 /// The tier of each read: `light` runs on every sweep, `full` on demand.
 fn tier_of(check: &str) -> &'static str {
     match check {
-        "agent_privilege" | "fabric_peers" => "full",
+        "agent_privilege" | "fabric_peers" | "gpu_xid" => "full",
         _ => "light",
     }
 }
@@ -441,6 +441,8 @@ fn answer(check: &str, req: &Diagnose, env: &Env, deadline: Instant) -> Vec<Chec
         "fabric" => fabric(env),
         "fabric_counters" => vec![fabric_counters(env, &req.counters)],
         "versions" => vec![versions(env)],
+        "gpu" => vec![gpu(env)],
+        "gpu_xid" => vec![gpu_xid(env)],
         "fabric_peers" => fabric_peers(env, &req.peers),
         "engine_caches" => engine_caches(env, &req.cache_dirs, deadline),
         "tunings" => tunings(env, &req.tunings),
@@ -1105,6 +1107,245 @@ fn versions(env: &Env) -> CheckFinding {
             text("driver", driver),
             text("firmware", firmware),
             text("runtime", runtime),
+        ],
+    )
+}
+
+// -- the GPU stack (#268) ------------------------------------------------------
+
+/// Where the NVIDIA Container Toolkit writes its CDI spec, in the order the
+/// runtimes look.
+const CDI_SPECS: [&str; 3] = [
+    "/var/run/cdi/nvidia.yaml",
+    "/etc/cdi/nvidia.yaml",
+    "/etc/cdi/nvidia.json",
+];
+
+/// The most Xid lines one answer carries (the newest); `xid_truncated` says so.
+const MAX_XID_LINES: usize = 500;
+
+/// What a field NVML declined to report (`[N/A]`, `N/A`) reads as: not
+/// reported, an empty reading and never a zero.
+fn reported(value: &str) -> String {
+    let v = value.trim();
+    if v.is_empty() || v.eq_ignore_ascii_case("n/a") || v.eq_ignore_ascii_case("[n/a]") {
+        String::new()
+    } else {
+        v.to_string()
+    }
+}
+
+/// `driver_version, name` per GPU from `nvidia-smi --format=csv,noheader`: the
+/// first driver reported and each distinct GPU name.
+fn parse_driver_rows(output: &str) -> (String, Vec<String>) {
+    let mut driver = String::new();
+    let mut names: Vec<String> = Vec::new();
+    for row in output.lines() {
+        let (version, name) = row.split_once(',').unwrap_or((row, ""));
+        let version = reported(version);
+        if driver.is_empty() {
+            driver = version;
+        }
+        let name = reported(name);
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    (driver, names)
+}
+
+/// The version out of `/proc/driver/nvidia/version`, for a node whose
+/// `nvidia-smi` is absent or cannot reach NVML: the first dotted number on the
+/// `NVRM version:` line.
+fn parse_proc_driver(text: &str) -> String {
+    text.lines()
+        .find(|l| l.starts_with("NVRM version:"))
+        .and_then(|l| {
+            l.split_whitespace().find(|w| {
+                w.contains('.')
+                    && w.chars().all(|c| c.is_ascii_digit() || c == '.')
+                    && w.starts_with(|c: char| c.is_ascii_digit())
+            })
+        })
+        .unwrap_or("")
+        .to_string()
+}
+
+/// `Persistence Mode : Enabled` from `nvidia-smi -q -d PERSISTENCE_MODE`:
+/// `enabled`, `disabled`, or `not_reported` when the driver says `N/A`; empty
+/// when the report carries no such line. One GPU disabled makes it disabled.
+fn parse_persistence(output: &str) -> &'static str {
+    let mut seen = "";
+    for line in output.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        if key.trim() != "Persistence Mode" {
+            continue;
+        }
+        let value = value.trim();
+        if value.eq_ignore_ascii_case("disabled") {
+            return "disabled";
+        } else if value.eq_ignore_ascii_case("enabled") {
+            seen = "enabled";
+        } else if seen.is_empty() {
+            seen = "not_reported";
+        }
+    }
+    seen
+}
+
+/// The driver version a CDI spec was generated for: the suffix of the first
+/// `libcuda.so.<version>` (or `libnvidia-ml.so.<version>`) it names.
+fn cdi_driver_version(spec: &str) -> String {
+    for lib in ["libcuda.so.", "libnvidia-ml.so."] {
+        for (at, _) in spec.match_indices(lib) {
+            let version: String = spec[at + lib.len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            let version = version.trim_end_matches('.').to_string();
+            if version.contains('.') {
+                return version;
+            }
+        }
+    }
+    String::new()
+}
+
+/// What `nvidia-ctk --version` says: the text after `version` on its first
+/// line that has one (`NVIDIA Container Toolkit CLI version 1.18.0`).
+fn parse_ctk_version(output: &str) -> String {
+    output
+        .lines()
+        .find_map(|l| l.split_once("version"))
+        .map(|(_, v)| v.trim_start_matches(':').trim().to_string())
+        .unwrap_or_default()
+}
+
+/// The driver, the toolkit, the CDI spec and persistence mode, read together.
+/// `nvidia-smi` runs directly (the agent has no NVML read yet); a field it
+/// declines to report (`[N/A]`) is empty, never zero.
+fn gpu(env: &Env) -> CheckFinding {
+    let ran = env.exec.run(
+        "nvidia-smi",
+        &["--query-gpu=driver_version,name", "--format=csv,noheader"],
+        EXEC_TIMEOUT,
+    );
+    let (mut driver, names) = if ran.ok() {
+        parse_driver_rows(&ran.stdout)
+    } else {
+        (String::new(), Vec::new())
+    };
+    if driver.is_empty() {
+        driver = parse_proc_driver(&read_trim(env.host, "/proc/driver/nvidia/version"));
+    }
+    let persistence = {
+        let ran = env.exec.run(
+            "nvidia-smi",
+            &["-q", "-d", "PERSISTENCE_MODE"],
+            EXEC_TIMEOUT,
+        );
+        if ran.ok() {
+            parse_persistence(&ran.stdout)
+        } else {
+            ""
+        }
+    };
+    let ctk = env.exec.run("nvidia-ctk", &["--version"], EXEC_TIMEOUT);
+    let ctk_version = if ctk.ok() {
+        parse_ctk_version(&ctk.stdout)
+    } else {
+        String::new()
+    };
+    let (cdi_path, cdi_driver) = CDI_SPECS
+        .iter()
+        .find_map(|path| {
+            fs::read_to_string(env.host.at(path))
+                .ok()
+                .map(|body| ((*path).to_string(), cdi_driver_version(&body)))
+        })
+        .unwrap_or_default();
+    read_ok(
+        "gpu",
+        vec![
+            text("driver", driver),
+            list("gpu_names", &names),
+            text("persistence", persistence),
+            flag("ctk_present", ctk.code != 127),
+            text("ctk_version", ctk_version),
+            text("cdi_path", cdi_path),
+            text("cdi_driver", cdi_driver),
+        ],
+    )
+}
+
+/// The Xid errors in a kernel log as `code|timestamp`, oldest first. A line is
+/// `NVRM: Xid (PCI:0000:0f:00): 79, pid=…`; the timestamp is the journal's own
+/// (`-o short-iso`), the first word of the line.
+fn parse_xid_lines(log: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in log.lines() {
+        let Some((_, rest)) = line.split_once("NVRM: Xid") else {
+            continue;
+        };
+        let Some((_, after)) = rest.split_once("): ") else {
+            continue;
+        };
+        let code: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if code.is_empty() {
+            continue;
+        }
+        let when = line.split_whitespace().next().unwrap_or("");
+        found.push(format!("{code}|{when}"));
+    }
+    found
+}
+
+/// The Xid errors of the last 24 hours in the kernel log, read as the agent's
+/// own user (`journalctl -k`, constant arguments, no shell). A log the user may
+/// not read is `xid_read: false` with why: silence is never a clean bill.
+fn gpu_xid(env: &Env) -> CheckFinding {
+    let ran = env.exec.run(
+        "journalctl",
+        &[
+            "-k",
+            "--since=-24h",
+            "-g",
+            "NVRM: Xid",
+            "-o",
+            "short-iso",
+            "--no-pager",
+        ],
+        EXEC_TIMEOUT,
+    );
+    let refused = ran
+        .stderr
+        .to_lowercase()
+        .contains("insufficient permissions");
+    if !ran.ok() || refused {
+        return read_ok(
+            "gpu_xid",
+            vec![
+                flag("xid_read", false),
+                text("xid_problem", first(&ran.stderr)),
+                list::<String>("xid_events", &[]),
+                flag("xid_truncated", false),
+            ],
+        );
+    }
+    let mut events = parse_xid_lines(&ran.stdout);
+    let truncated = events.len() > MAX_XID_LINES;
+    if truncated {
+        events.drain(..events.len() - MAX_XID_LINES);
+    }
+    read_ok(
+        "gpu_xid",
+        vec![
+            flag("xid_read", true),
+            text("xid_problem", ""),
+            list("xid_events", &events),
+            flag("xid_truncated", truncated),
         ],
     )
 }
@@ -1902,6 +2143,75 @@ mod tests {
     }
 
     #[test]
+    fn the_gpu_stack_is_read_by_argv_and_na_is_not_reported() {
+        let root = scratch("gpu");
+        write(
+            &root,
+            "/var/run/cdi/nvidia.yaml",
+            "hostPath: /usr/lib/aarch64-linux-gnu/libcuda.so.580.95.05\n",
+        );
+        let exec = Table::new(&[
+            (
+                "nvidia-smi --query-gpu=driver_version,name --format=csv,noheader",
+                0,
+                "580.95.05, NVIDIA GB10\n",
+                "",
+            ),
+            (
+                "nvidia-smi -q -d PERSISTENCE_MODE",
+                0,
+                "    Persistence Mode : N/A\n",
+                "",
+            ),
+            (
+                "nvidia-ctk --version",
+                0,
+                "NVIDIA Container Toolkit CLI version 1.18.0\n",
+                "",
+            ),
+        ]);
+        let found = ask(&root, &exec, "gpu", |_| {});
+        assert_eq!(text_of(&found[0], "driver"), "580.95.05");
+        assert_eq!(list_of(&found[0], "gpu_names"), vec!["NVIDIA GB10"]);
+        assert_eq!(text_of(&found[0], "persistence"), "not_reported");
+        assert_eq!(text_of(&found[0], "ctk_version"), "1.18.0");
+        assert_eq!(text_of(&found[0], "cdi_driver"), "580.95.05");
+        assert_eq!(text_of(&found[0], "cdi_path"), "/var/run/cdi/nvidia.yaml");
+    }
+
+    #[test]
+    fn a_kernel_log_the_user_cannot_read_is_not_a_clean_one() {
+        let root = scratch("xid-refused");
+        let refused = Table::new(&[(
+            "journalctl -k --since=-24h -g NVRM: Xid -o short-iso --no-pager",
+            1,
+            "",
+            "No journal files were opened due to insufficient permissions.\n",
+        )]);
+        let found = ask(&root, &refused, "gpu_xid", |_| {});
+        assert!(!flag_of(&found[0], "xid_read"));
+        assert!(text_of(&found[0], "xid_problem").contains("insufficient permissions"));
+
+        let clean = Table::new(&[(
+            "journalctl -k --since=-24h -g NVRM: Xid -o short-iso --no-pager",
+            0,
+            "-- No entries --\n",
+            "",
+        )]);
+        let found = ask(&root, &clean, "gpu_xid", |_| {});
+        assert!(flag_of(&found[0], "xid_read"));
+        assert!(list_of(&found[0], "xid_events").is_empty());
+    }
+
+    #[test]
+    fn the_xid_read_is_a_full_tier_read() {
+        let root = scratch("xid-tier");
+        let exec = Table::new(&[]);
+        let found = ask(&root, &exec, "gpu_xid", |r| r.tier = "light".to_string());
+        assert!(found.is_empty());
+    }
+
+    #[test]
     fn the_ownership_walk_counts_what_the_agent_user_does_not_own() {
         let root = scratch("caches");
         fs::create_dir_all(root.join("home/spark/.cache/vllm/sub")).unwrap();
@@ -2403,5 +2713,80 @@ mod tests {
         let host = Host::for_tests(&root);
         assert_eq!(netdev_of(&host, "rocep1s0f0"), "enp1s0f0np0");
         assert_eq!(netdev_of(&host, "absent"), "");
+    }
+}
+
+#[cfg(test)]
+mod gpu_tests {
+    use super::*;
+
+    #[test]
+    fn a_driver_row_that_is_not_reported_is_empty_never_zero() {
+        let (driver, names) = parse_driver_rows("580.95.05, NVIDIA GB10\n");
+        assert_eq!(driver, "580.95.05");
+        assert_eq!(names, vec!["NVIDIA GB10"]);
+        let (driver, names) = parse_driver_rows("[N/A], [N/A]\n");
+        assert_eq!(driver, "");
+        assert!(names.is_empty());
+        let (driver, names) = parse_driver_rows(
+            "550.120, NVIDIA GeForce RTX 3060\n550.120, NVIDIA GeForce RTX 3060\n",
+        );
+        assert_eq!(driver, "550.120");
+        assert_eq!(names.len(), 1);
+    }
+
+    #[test]
+    fn the_proc_file_names_the_driver_when_nvidia_smi_cannot() {
+        let text = "NVRM version: NVIDIA UNIX Open Kernel Module for aarch64  580.95.05  Release Build  (dvs-builder@U22-I3-B03-04-2)  Wed Sep 3 2025\nGCC version:  gcc version 13.3.0";
+        assert_eq!(parse_proc_driver(text), "580.95.05");
+        assert_eq!(parse_proc_driver(""), "");
+    }
+
+    #[test]
+    fn persistence_is_enabled_disabled_or_not_reported() {
+        assert_eq!(
+            parse_persistence(
+                "GPU 0000:0F:00.0\n    Persistence Mode                      : Enabled\n"
+            ),
+            "enabled"
+        );
+        assert_eq!(
+            parse_persistence("    Persistence Mode : Enabled\n    Persistence Mode : Disabled\n"),
+            "disabled"
+        );
+        assert_eq!(
+            parse_persistence("    Persistence Mode : N/A\n"),
+            "not_reported"
+        );
+        assert_eq!(parse_persistence("Driver Version : 580\n"), "");
+    }
+
+    #[test]
+    fn the_cdi_spec_names_the_driver_it_was_made_for() {
+        let spec = "containerEdits:\n  mounts:\n  - hostPath: /usr/lib/aarch64-linux-gnu/libcuda.so.580.95.05\n";
+        assert_eq!(cdi_driver_version(spec), "580.95.05");
+        assert_eq!(cdi_driver_version("libcuda.so.1\n"), "");
+        assert_eq!(cdi_driver_version("nothing"), "");
+    }
+
+    #[test]
+    fn the_toolkit_version_is_the_text_after_version() {
+        assert_eq!(
+            parse_ctk_version("NVIDIA Container Toolkit CLI version 1.18.0\ncommit: abc\n"),
+            "1.18.0"
+        );
+        assert_eq!(parse_ctk_version(""), "");
+    }
+
+    #[test]
+    fn xid_lines_carry_their_code_and_the_journals_time() {
+        let log = "2026-12-07T10:00:00+0000 spark kernel: NVRM: Xid (PCI:0000:0f:00): 79, pid=4000, name=python, channel 0x1\n\
+                   2026-12-07T10:00:01+0000 spark kernel: unrelated\n\
+                   2026-12-07T10:05:00+0000 spark kernel: NVRM: Xid (PCI:0000:0f:00): 13, Graphics Exception\n";
+        assert_eq!(
+            parse_xid_lines(log),
+            vec!["79|2026-12-07T10:00:00+0000", "13|2026-12-07T10:05:00+0000"]
+        );
+        assert!(parse_xid_lines("NVRM: Xid (PCI:0000:0f:00): oops\n").is_empty());
     }
 }
