@@ -2014,10 +2014,10 @@ async def _tear_down_agent(
         paths = detected or user_paths
         if detected is None:
             # Nothing to stop. A wipe is still owed when an identity is left.
-            held = await session.run(
+            left = await session.run(
                 f"test -e {shlex.quote(user_paths.identity_dir)}", timeout=20
             )
-            if not (destroy_identity and held.ok):
+            if not (destroy_identity and left.ok):
                 report.note("no spark-pulse agent unit found on this node")
                 return report
         report.scope = paths.scope
@@ -2092,7 +2092,9 @@ async def _tear_down_agent(
                 runner.drop()
         if final is outcome:
             _record_agent_warnings(report, outcome)
-        node_id = str(final.get("node_id") or outcome.get("node_id") or "")
+        node_id = str(
+            final.get("node_id") or outcome.get("node_id") or held.get("node_id") or ""
+        )
         report.node_id = node_id
         if outcome.get("found"):
             removed = _removals(outcome) | _removals(final)

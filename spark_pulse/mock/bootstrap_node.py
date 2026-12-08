@@ -2490,6 +2490,10 @@ class _SimulatedInstaller:
             held = None
         node_id = held.node_id if held is not None else None
         removed_identity = False
+        state = node.path(self.state_path, user.name)
+        kinds = state.read_text().split() if state.exists() else []
+        # A recorded drop-in is owed a removal even with no unit left.
+        owed = found or bool(kinds)
 
         def done(ok: bool = True, error: str | None = None, **extra) -> RunResult:
             return self._result(
@@ -2502,7 +2506,7 @@ class _SimulatedInstaller:
             )
 
         if not flags["privileged_only"]:
-            if not found and not (flags["remove_identity"] and identity_held):
+            if not owed and not (flags["remove_identity"] and identity_held):
                 return done()
             if user_install:
                 await self._shell(
@@ -2520,13 +2524,11 @@ class _SimulatedInstaller:
                     f"rm -rf {self.identity_dir}", None, as_root=False
                 )
                 removed_identity = True
-        if not (found or flags["privileged_only"]):
+        if not (owed or flags["privileged_only"]):
             return done()
 
         # /etc/sudoers.d is root's: this account knows only what the agent
         # recorded when it wrote them, and removes only those.
-        state = node.path(self.state_path, user.name)
-        kinds = state.read_text().split() if state.exists() else []
         files = [f"/etc/sudoers.d/spark-pulse-agent-{kind}" for kind in kinds]
         dropins = "present" if files else "unknown"
         if not files and not system:

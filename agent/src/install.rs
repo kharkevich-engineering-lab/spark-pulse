@@ -2264,9 +2264,15 @@ fn uninstall_steps(
         }
     }
     let identity_held = !is_root && identity_dir.exists();
+    // A state record that names drop-ins is a reason to go on to the privileged
+    // section even with no unit left: a unit removed by hand or by an earlier
+    // run must not strand the NOPASSWD rules it was installed with.
+    let state_path = PathBuf::from(layout.dropins_state_path());
+    let recorded = read_dropins_state(&state_path);
+    let owed = findings.found || !recorded.is_empty();
 
     if !args.privileged_only {
-        if !findings.found && !(args.remove_identity && identity_held) {
+        if !owed && !(args.remove_identity && identity_held) {
             doer.say("no spark-pulse agent unit found on this node");
             return Ok(());
         }
@@ -2309,7 +2315,7 @@ fn uninstall_steps(
             ));
         }
     }
-    if !(findings.found || args.privileged_only) {
+    if !(owed || args.privileged_only) {
         return Ok(());
     }
 
@@ -2318,8 +2324,6 @@ fn uninstall_steps(
     // the agent's own record (written when it installed them) or, where the
     // directory happens to be readable, what is there; `unknown` is neither, and
     // is tried only with a passwordless sudo, never asked about.
-    let state_path = PathBuf::from(layout.dropins_state_path());
-    let recorded = read_dropins_state(&state_path);
     let probed: Vec<(String, Presence)> = render::DROPINS
         .iter()
         .map(|(kind, file)| {
@@ -3811,6 +3815,26 @@ mod tests {
             .iter()
             .any(|w| w.message.contains("left in place")));
         assert!(!fake.calls().iter().any(|c| c.contains("rm -f")));
+    }
+
+    #[test]
+    fn uninstall_with_only_a_state_record_still_removes_the_recorded_drop_ins() {
+        // The unit and the tree are gone; the NOPASSWD rules are not.
+        let home = tempfile::tempdir().unwrap();
+        let layout = UserLayout::new(&home.path().display().to_string());
+        record_dropins(&layout);
+        let fake = Fake::new(&[]);
+        let report = uninstall(
+            &quiet_uninstall(false, false),
+            &account(home.path()),
+            &fake,
+            None,
+        );
+        assert!(report.ok, "{:?}", report.error);
+        assert_eq!(report.found, Some(false));
+        assert!(fake.calls().iter().any(|c| c.starts_with("sudo -n rm -f")
+            && c.contains("/etc/sudoers.d/spark-pulse-agent-nmcli")));
+        assert!(!Path::new(&layout.dropins_state_path()).exists());
     }
 
     fn quiet_uninstall(remove_identity: bool, privileged_only: bool) -> UninstallArgs {

@@ -1587,3 +1587,32 @@ async def test_uninstall_removes_only_the_drop_ins_the_agent_recorded(
     assert not node.exists("/etc/sudoers.d/spark-pulse-agent-nmcli")
     assert node.exists("/etc/sudoers.d/spark-pulse-agent-memory")
     assert node.exists("/etc/sudoers.d/spark-pulse-agent-tuning")
+
+
+async def test_a_partial_identity_still_forgets_the_node_when_the_agent_names_none(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    node = make_node(tmp_path)
+    report = await do_install(agent_server, agent_fleet, node, agent_bundle)
+    paths = bootstrap.paths_for(
+        "user", NodeCapabilities(user=USER, uid=1000, home=f"/home/{USER}")
+    )
+    node.path(paths.unit_path, USER).unlink()
+    shutil.rmtree(node.path(paths.install_root, USER))
+
+    # The agent reports a wipe but names no node: the id the control plane read
+    # from the identity before the teardown is the one forgotten.
+    real = bootstrap._agent_report
+
+    def unnamed(*args, **kwargs):
+        outcome = real(*args, **kwargs)
+        return {**outcome, "node_id": None}
+
+    monkeypatch.setattr(bootstrap, "_agent_report", unnamed)
+    await remove_node_and_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        bundle=agent_bundle,
+    )
+    assert agent_server.ledger.get(report.node_id) is None

@@ -1474,7 +1474,7 @@ TOOLS: list[Tool] = [
             "passphrase": _s("The private key's passphrase"),
             "sudo_password": _s("sudo password, for a node that asks for one"),
             "port": _i("SSH port (default 22)"),
-            "scope": _s("Install scope", enum=["auto", "user", "system"]),
+            "scope": _s("Install scope", enum=["auto", "user"]),
             "control_host": _s("Address the node should dial the control plane at"),
             "force_helper": {
                 "type": "boolean",
