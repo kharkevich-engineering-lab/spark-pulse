@@ -579,15 +579,21 @@ fn unknown_stage_metadata_keys_are_ignored() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_different_pre_release_printed_is_refused_as_not_running() {
+fn a_different_version_printed_is_refused_by_name() {
     let f = fixture(Offer {
         version: "9.9.9-rc.1",
         prints: "9.9.9",
         ..Offer::default()
     });
     let err = update::apply(&f.env).err().unwrap();
+    assert!(err.detail.starts_with("version mismatch"), "{}", err.detail);
     assert!(
-        err.detail.starts_with("staged helper does not run"),
+        err.detail.contains("metadata says 9.9.9-rc.1"),
+        "{}",
+        err.detail
+    );
+    assert!(
+        err.detail.contains("binary reports \"9.9.9\""),
         "{}",
         err.detail
     );
@@ -706,4 +712,76 @@ fn update_helper_is_available_unsigned_only_with_the_switch() {
     env.update.allow_unsigned = true;
     assert!((action.available)(&env).is_ok());
     assert_eq!(env.update.mode().name(), "unsigned");
+}
+
+#[test]
+fn pep_440_and_semver_forms_order_and_compare_equal() {
+    use spark_pulse_helper::update::{same_version, version_at_least as at_least};
+    // The failure seen on the cluster.
+    assert!(at_least("2.6.0.dev3", "2.6.0.dev2"));
+    assert!(!at_least("2.6.0.dev2", "2.6.0.dev3"));
+    assert!(at_least("2.6.0.dev10", "2.6.0.dev9"));
+    // dev < a < b < rc < release
+    assert!(at_least("2.6.0a1", "2.6.0.dev9"));
+    assert!(at_least("2.6.0b1", "2.6.0a9"));
+    assert!(at_least("2.6.0rc1", "2.6.0b9"));
+    assert!(at_least("2.6.0", "2.6.0rc9"));
+    assert!(!at_least("2.6.0rc1", "2.6.0"));
+    assert!(!at_least("2.6.0.dev3", "2.6.0"));
+    assert!(at_least("2.6.1.dev1", "2.6.0"));
+    // The same release in either spelling.
+    assert!(same_version("2.6.0rc1", "2.6.0-rc.1"));
+    assert!(same_version("2.6.0.dev3", "2.6.0-dev.3"));
+    assert!(same_version("2.6.0a1", "2.6.0-alpha.1"));
+    assert!(same_version("2.6.0b2", "2.6.0-beta.2"));
+    assert!(!same_version("2.6.0rc1", "2.6.0-rc.2"));
+    // Mixed pairs.
+    assert!(at_least("2.6.0-rc.1", "2.6.0.dev9"));
+    assert!(at_least("2.6.0rc2", "2.6.0-rc.1"));
+    assert!(at_least("2.6.0", "2.6.0-rc.1"));
+    // Junk is still never at least.
+    assert!(!at_least("2.6.0.devx", "2.6.0"));
+    assert!(!at_least("2.6.0.", "2.6.0"));
+}
+
+#[test]
+fn pre_releases_follow_semvers_identifier_rules() {
+    use spark_pulse_helper::update::version_at_least as at_least;
+    // semver.org's own chain, lowest first.
+    let chain = [
+        "1.0.0-0.3.7",
+        "1.0.0-alpha",
+        "1.0.0-alpha.1",
+        "1.0.0-alpha.beta",
+        "1.0.0-beta",
+        "1.0.0-beta.2",
+        "1.0.0-beta.11",
+        "1.0.0-rc.1",
+        "1.0.0",
+    ];
+    for (i, low) in chain.iter().enumerate() {
+        for high in &chain[i + 1..] {
+            assert!(at_least(high, low), "{high} should be above {low}");
+            assert!(!at_least(low, high), "{low} should be below {high}");
+        }
+    }
+    // A numeric identifier is below an alphanumeric one, and PEP 440 phases
+    // sit among the same identifiers.
+    assert!(at_least("1.0.0-alpha", "1.0.0-0.3.7"));
+    assert!(at_least("1.0.0a1", "1.0.0-0.3.7"));
+    assert!(at_least("1.0.0.dev1", "1.0.0-0.3.7"));
+    assert!(at_least("1.0.0rc1", "1.0.0-beta.11"));
+    assert!(!at_least("1.0.0-rc.1", "1.0.0"));
+}
+
+#[test]
+fn a_bare_phase_is_phase_zero_in_both_spellings_and_semver_tags_order_as_semver() {
+    use spark_pulse_helper::update::{same_version, version_at_least as at_least};
+    assert!(same_version("2.6.0a", "2.6.0-alpha"));
+    assert!(same_version("2.6.0rc", "2.6.0-rc"));
+    assert!(!same_version("2.6.0-rc", "2.6.0-rc.1"));
+    // `a`, `b`, `pre` are PEP 440 spellings; in a semver tag they are plain
+    // identifiers, ordered as text.
+    assert!(!same_version("2.6.0-a.1", "2.6.0a1"));
+    assert!(at_least("2.6.0-b.1", "2.6.0-a.9"));
 }

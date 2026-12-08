@@ -124,6 +124,10 @@ fn serve(unit: Unit) -> i32 {
         Some(d) if !d.is_empty() && config::overrides_allowed() => std::path::PathBuf::from(d),
         _ => server::default_runtime_dir(unit),
     };
+    if started_without_socket(unit, &dir) {
+        eprintln!("{}", missing_socket_message(unit));
+        return 1;
+    }
     match server::Server::bind(
         unit,
         &dir,
@@ -149,6 +153,33 @@ fn serve(unit: Unit) -> i32 {
             1
         }
     }
+}
+
+/// Whether this is a systemd service about to bind the system socket path
+/// itself: it carries an invocation id (which every child of a unit inherits,
+/// so its parent being pid 1 is the part that says it is the unit's own
+/// process) and the runtime directory is the system one. Only reached with no
+/// `LISTEN_FDS`, so the `.socket` unit did not hand it a socket, and the
+/// sandbox refuses the bind. A run with an overridden runtime directory binds
+/// its own path and is not this.
+fn started_without_socket(unit: Unit, dir: &std::path::Path) -> bool {
+    std::env::var_os("INVOCATION_ID").is_some()
+        && unsafe { libc::getppid() } == 1
+        && dir == server::default_runtime_dir(unit)
+}
+
+/// What a unit says when systemd started it without its socket.
+pub fn missing_socket_message(unit: Unit) -> String {
+    let name = match unit {
+        Unit::Actions => "spark-pulse-actions",
+        Unit::Caches => "spark-pulse-caches",
+        _ => "spark-pulse-helper",
+    };
+    format!(
+        "spark-pulse-helper: {name}.service started without its socket; \
+         stop it and start it through {name}.socket (systemctl stop {name}.service; \
+         systemctl restart {name}.socket)"
+    )
 }
 
 /// `s` as a JSON string literal: `"`, `\\` and control characters escaped, and

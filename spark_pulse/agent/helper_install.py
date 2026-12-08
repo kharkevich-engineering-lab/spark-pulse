@@ -308,16 +308,26 @@ class HelperPlan:
         return steps
 
     def activate_steps(self) -> list[Step]:
-        """Enable the sockets, then restart whatever is already running onto
-        the new binary, config and units (``try-restart`` starts nothing)."""
+        """Enable the sockets, then put the helper onto what changed.
+
+        Sockets *and* services are stopped, then only the sockets started. A
+        service restarted beside its socket starts with no inherited
+        descriptor, tries to bind the path itself and the sandbox refuses it;
+        stopped, it is started by the next connection with the socket systemd
+        holds. The sockets go down in the same command, so no connection can
+        re-activate a service on the old descriptor in between."""
         return [
             Step(
                 "enable and start the helper sockets",
                 ("systemctl", "enable", "--now", *self.sockets),
             ),
             Step(
-                "restart the helper onto what changed",
-                ("systemctl", "try-restart", *self.sockets, *self.services),
+                "stop the helper sockets and services so activation restarts them",
+                ("systemctl", "stop", *self.sockets, *self.services),
+            ),
+            Step(
+                "start the helper sockets onto what changed",
+                ("systemctl", "start", *self.sockets),
             ),
         ]
 
@@ -534,26 +544,61 @@ def plan_install(
     )
 
 
-_VERSION = re.compile(r"(\d+(?:\.\d+)*)")
+_VERSION = re.compile(
+    r"v?(\d+(?:\.\d+)*)"
+    r"(?:(?:\.|-)?(dev|alpha|a|beta|b|rc|c|preview|pre)(?:[.\-]?(\d+))?)?"
+    r"(?:\+[0-9A-Za-z.\-]+)?",
+    re.IGNORECASE,
+)
+# PEP 440's order: dev < a < b < rc < the release itself.
+_PHASES = {
+    "dev": 0,
+    "a": 1,
+    "alpha": 1,
+    "b": 2,
+    "beta": 2,
+    "c": 3,
+    "rc": 3,
+    "pre": 3,
+    "preview": 3,
+}
 _VERSIONED = re.compile(r"spark-pulse-helper-[0-9a-f]{12}")
 
 
-def parse_version(text: str) -> tuple[int, ...] | None:
-    """The first dotted number in ``text`` (``spark-pulse-helper 2.9.1``)."""
-    found = _VERSION.search(text or "")
-    return tuple(int(p) for p in found.group(1).split(".")) if found else None
+def parse_version(text: str) -> tuple[tuple[int, ...], tuple[int, int]] | None:
+    """``(numbers, phase)`` of the first whitespace-separated field of ``text``
+    that is a whole version (``spark-pulse-helper 2.9.1`` reads ``2.9.1``;
+    text after it is ignored), semver or PEP 440, or ``None`` when no field
+    is: a field with something after the numbers that is not a known
+    pre-release is not read as a release. ``2.6.0.dev3``, ``2.6.0rc1`` and
+    ``2.6.0-rc.1`` are pre-releases, phase ``(0, 3)``, ``(3, 1)`` and
+    ``(3, 1)``; a release is ``(4, 0)``, above every one of them."""
+    for word in (text or "").split():
+        found = _VERSION.fullmatch(word)
+        if found:
+            break
+    else:
+        return None
+    numbers = tuple(int(p) for p in found.group(1).split("."))
+    if not found.group(2):
+        return numbers, (4, 0)
+    return numbers, (_PHASES[found.group(2).lower()], int(found.group(3) or 0))
 
 
 def refuses_downgrade(installed_line: str, shipped: str) -> bool:
     """Whether replacing ``installed_line`` (its ``--version`` output) with
-    ``shipped`` would go backwards. Tuples are padded to one length, so ``2.9``
-    and ``2.9.0`` are the same version. Unknown either side is never a refusal."""
+    ``shipped`` would go backwards. Numbers are padded to one length, so
+    ``2.9`` and ``2.9.0`` are the same version, and a pre-release is below its
+    release in PEP 440's order. Unknown either side is never a refusal."""
     have, want = parse_version(installed_line), parse_version(shipped)
     if not (have and want):
         return False
-    width = max(len(have), len(want))
-    pad = lambda v: v + (0,) * (width - len(v))  # noqa: E731
-    return pad(have) > pad(want)
+    width = max(len(have[0]), len(want[0]))
+
+    def padded(v: tuple[tuple[int, ...], tuple[int, int]]):
+        return v[0] + (0,) * (width - len(v[0])), v[1]
+
+    return padded(have) > padded(want)
 
 
 def shipped_version(binary: Any) -> str:
@@ -684,10 +729,19 @@ def assess(plan: HelperPlan, facts: Facts, *, force: bool = False) -> Decision:
         )
     notes: list[str] = []
     if not force and facts.link:
-        if not parse_version(facts.recorded_version):
+        recorded = facts.recorded_version.strip()
+        if not recorded:
             notes.append("downgrade check skipped: no recorded version on the node")
-        elif not parse_version(plan.version):
+        elif not parse_version(recorded):
+            notes.append(
+                f"downgrade check skipped: the recorded version {recorded!r} is not a version"
+            )
+        elif not plan.version:
             notes.append("downgrade check skipped: shipped version unknown")
+        elif not parse_version(plan.version):
+            notes.append(
+                f"downgrade check skipped: the shipped version {plan.version!r} is not a version"
+            )
     if force:
         return Decision(
             "install", ["--force: reinstalling with no checks of the old one"], notes

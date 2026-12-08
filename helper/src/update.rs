@@ -339,7 +339,7 @@ fn replace_file(path: &Path, bytes: &[u8], mode: u32) -> Result<(), Failure> {
         .map_err(|e| failed(format!("cannot replace {}: {e}", path.display())))
 }
 
-/// A pre-release identifier. Derived ordering is semver's: numeric
+/// A semver pre-release identifier. Derived ordering is semver's: numeric
 /// identifiers rank below alphanumeric ones, and compare as numbers.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Ident {
@@ -347,14 +347,105 @@ enum Ident {
     Alpha(String),
 }
 
-/// `(numbers, pre-release identifiers)` of a dotted version with an optional
-/// `-pre.release` suffix (build metadata after `+` is ignored).
+/// The identifier a phase name stands for, chosen so that semver's own rule
+/// (compared as ASCII text) gives PEP 440's order: dev, a, b, rc. `dev`
+/// becomes `0dev`, which sorts before every letter. The short and alternative
+/// spellings (`a`, `b`, `c`, `pre`, `preview`) are PEP 440's alone: in a
+/// semver tag they are ordinary identifiers.
+fn phase_ident(name: &str, pep: bool) -> Option<&'static str> {
+    match (pep, name.to_ascii_lowercase().as_str()) {
+        (_, "dev") => Some("0dev"),
+        (_, "alpha") | (true, "a") => Some("alpha"),
+        (_, "beta") | (true, "b") => Some("beta"),
+        (_, "rc") | (true, "c" | "pre" | "preview") => Some("rc"),
+        _ => None,
+    }
+}
+
+/// One dot-separated field of a semver tag as identifiers: a phase name with
+/// its number glued on (`rc1`, `dev3`) is the phase and the number, a phase
+/// name alone is the phase, a number is numeric and anything else is itself.
+fn field_idents(field: &str) -> Vec<Ident> {
+    let letters = field
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .unwrap_or(field.len());
+    let (word, digits) = field.split_at(letters);
+    if let Some(phase) = phase_ident(word, false) {
+        if digits.is_empty() {
+            return vec![Ident::Alpha(phase.to_string())];
+        }
+        if digits.bytes().all(|b| b.is_ascii_digit()) {
+            if let Ok(n) = digits.parse() {
+                return vec![Ident::Alpha(phase.to_string()), Ident::Num(n)];
+            }
+        }
+    }
+    vec![match field.parse::<u64>() {
+        Ok(n) => Ident::Num(n),
+        Err(_) => Ident::Alpha(field.to_string()),
+    }]
+}
+
+/// The pre-release identifiers of the text after the release numbers: semver
+/// (`-rc.1`, `-alpha.beta`, `-0.3.7`) or PEP 440 (`rc1`, `.dev3`, `a1`), which
+/// is a phase and an optional number (zero when absent). `None` is text that
+/// is neither.
+fn pre_idents(rest: &str) -> Option<Vec<Ident>> {
+    if let Some(text) = rest.strip_prefix('-') {
+        if text.is_empty() || text.split('.').any(str::is_empty) {
+            return None;
+        }
+        let mut fields = text.split('.');
+        let mut idents = field_idents(fields.next()?);
+        // A phase named alone is phase zero, as in PEP 440 (`2.6.0a` and
+        // `2.6.0-alpha` are the same release); one with fields after it
+        // (`rc.1`, `alpha.beta`) is left to them.
+        if text.split('.').count() == 1 && idents.len() == 1 && phase_ident_of(&idents[0]) {
+            idents.push(Ident::Num(0));
+        }
+        // `rc.1`: a phase named alone, then its number as the next field.
+        idents.extend(fields.flat_map(|f| match f.parse::<u64>() {
+            Ok(n) => vec![Ident::Num(n)],
+            Err(_) => vec![Ident::Alpha(f.to_string())],
+        }));
+        return Some(idents);
+    }
+    let text = rest.strip_prefix('.').unwrap_or(rest);
+    let letters = text
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .unwrap_or(text.len());
+    let phase = phase_ident(&text[..letters], true)?;
+    let tail = text[letters..].trim_start_matches(['.', '-']);
+    let n = if tail.is_empty() {
+        0
+    } else if tail.bytes().all(|b| b.is_ascii_digit()) {
+        tail.parse().ok()?
+    } else {
+        return None;
+    };
+    Some(vec![Ident::Alpha(phase.to_string()), Ident::Num(n)])
+}
+
+/// Whether `ident` is one a phase name was turned into.
+fn phase_ident_of(ident: &Ident) -> bool {
+    matches!(ident, Ident::Alpha(n) if ["0dev", "alpha", "beta", "rc"].contains(&n.as_str()))
+}
+
+/// `(numbers, pre-release identifiers)` of a version: semver (`1.2.3-rc.1`)
+/// or PEP 440 (`1.2.3rc1`, `1.2.3.dev4`, `1.2.3a1`, `1.2.3b2`), which name the
+/// same release the same way. Build metadata after `+` is ignored.
 fn version_key(v: &str) -> Option<(Vec<u64>, Option<Vec<Ident>>)> {
     let v = v.trim().trim_start_matches('v');
     let v = v.split('+').next().unwrap_or(v);
-    let (core, pre) = match v.split_once('-') {
-        Some((core, pre)) => (core, Some(pre)),
-        None => (v, None),
+    let split = v
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(v.len());
+    let (core, rest) = v.split_at(split);
+    // `2.6.0.dev3`: the dot belongs to the suffix.
+    let core = if rest.is_empty() {
+        core
+    } else {
+        core.strip_suffix('.').unwrap_or(core)
     };
     let nums: Vec<u64> = core
         .split('.')
@@ -363,29 +454,19 @@ fn version_key(v: &str) -> Option<(Vec<u64>, Option<Vec<Ident>>)> {
     if nums.is_empty() {
         return None;
     }
-    let pre = match pre {
-        None => None,
-        Some(text) => {
-            let idents: Vec<Ident> = text
-                .split('.')
-                .map(|p| match p.parse::<u64>() {
-                    Ok(n) => Ident::Num(n),
-                    Err(_) => Ident::Alpha(p.to_string()),
-                })
-                .collect();
-            if text.is_empty() || text.split('.').any(str::is_empty) {
-                return None;
-            }
-            Some(idents)
-        }
+    let pre = if rest.is_empty() {
+        None
+    } else {
+        Some(pre_idents(rest)?)
     };
     Some((nums, pre))
 }
 
-/// Whether `candidate` is at least `installed`, in semver order: a release is
-/// above its own pre-releases, and pre-releases of one version order by their
-/// identifiers (`rc.2` is above `rc.1`, `rc.10` above `rc.2`). Unparsable
-/// versions are not.
+/// Whether `candidate` is at least `installed`: a release is above its own
+/// pre-releases, which order by semver's identifier rules (numeric below
+/// alphanumeric, field by field, a shorter prefix lower). PEP 440's phases are
+/// identifiers too, `dev`, `a`, `b`, `rc` in that order, so the same release
+/// written either way compares equal. Unparsable versions are not.
 pub fn version_at_least(candidate: &str, installed: &str) -> bool {
     use std::cmp::Ordering;
     let (Some((mut a, ap)), Some((mut b, bp))) = (version_key(candidate), version_key(installed))
@@ -634,6 +715,7 @@ fn verify_and_install(
             }
         }
     };
+    // Nothing is executed for a version that is not above the running one.
     if !version_at_least(&version, &env.running_version) {
         return Err(refused(
             "lower version",
@@ -642,7 +724,7 @@ fn verify_and_install(
     }
 
     // The verified bytes must run, and say what the signature (or, unsigned,
-    // the metadata) said.
+    // the metadata) said: a disagreement is refused by name.
     let said = run_version(binary, &version)?;
     let reported = said
         .trim()
@@ -651,8 +733,8 @@ fn verify_and_install(
         .unwrap_or("");
     if !same_version(reported, &version) {
         return Err(refused(
-            "staged helper does not run",
-            format!("`--version` answered {:?}", said.trim()),
+            "version mismatch",
+            format!("the staged metadata says {version}, the binary reports {reported:?}"),
         ));
     }
 
@@ -756,6 +838,10 @@ pub fn schedule_restart() {
         } else {
             "systemctl"
         };
+        // Only the service is restarted, never its socket: with the socket
+        // unit left active systemd hands the new process the descriptor it
+        // holds. (Restarting the service together with its socket is what
+        // starts it with none, and the sandbox then refuses its own bind.)
         // Logged, not fatal: whatever `serve` does, exiting is what brings
         // `actions` back on the new binary, and the control plane reads both
         // units' digests to see whether `serve` followed.
