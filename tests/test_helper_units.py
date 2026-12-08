@@ -26,6 +26,10 @@ def rust_rows() -> list[tuple[str, str]]:
 
 def test_the_control_plane_and_the_helper_list_the_same_units():
     rust = rust_rows()
+    assert len(rust) == len(UNITS), (
+        f"helper/src/units.rs has {len(rust)} unit rows the test could read, "
+        f"the registry {len(UNITS)}: did the row layout change?"
+    )
     assert [name for name, _ in rust] == list(UNITS)
     assert dict(rust) == helper_registry.SERVICES
     # Every unit the proto names is in the registry, and the status report.
@@ -71,10 +75,17 @@ def test_one_unit_behind_is_pending_before_an_update_and_named_after(behind):
     assert f"{helper_registry.SERVICES[behind]}.service" in after
 
 
-def test_an_idle_socket_activated_unit_is_not_behind_and_not_unavailable():
+def test_an_idle_on_demand_unit_is_not_behind_and_not_unavailable():
     # It starts from the installed binary when something connects.
     report = Report({"CACHES": ""}, {"CACHES": "STOPPED"})
     assert _verdict_of(report, PACKAGED) == "current"
+
+
+def test_serve_must_be_running_to_be_current():
+    verdict = _verdict_of(Report({}, {"SERVE": "STOPPED"}), PACKAGED)
+    assert verdict is not None and verdict.startswith(
+        "unavailable: the serve unit is STOPPED"
+    )
 
 
 def test_a_unit_nobody_could_ask_is_not_current():

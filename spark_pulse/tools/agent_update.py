@@ -379,10 +379,23 @@ def _units_verdict(
     return _verdict_of(tools.helper.status(node), packaged, after_update=after_update)
 
 
-#: A socket-activated unit that is installed and not answering is idle: it
-#: starts from the installed binary, so it is neither behind nor unavailable.
-#: ``UNKNOWN`` (not asked) is not idle: it is not known.
-IDLE_STATES = ("STOPPED",)
+def _behind(report: Any, packaged: str) -> list[str]:
+    """The units (registry names; ``actions`` is judged on its own, an update is
+    what fixes it) running a build other than ``packaged``. The one comparison
+    behind both the verdict and the listing's ``helper_units_behind``."""
+    from spark_pulse.agent import helper_registry as registry
+
+    behind = []
+    for name in registry.UNITS:
+        if name == registry.ACTIONS:
+            continue
+        try:
+            unit = report.unit(name)
+        except KeyError:
+            continue
+        if unit.state == "RUNNING" and unit.binary_sha256 != packaged:
+            behind.append(name)
+    return behind
 
 
 def _verdict_of(
@@ -406,23 +419,23 @@ def _verdict_of(
         if name == registry.ACTIONS:
             continue
         unit = report.unit(name)
-        label = name.lower()
-        if unit.state in IDLE_STATES:
+        if unit.state == "STOPPED" and name in registry.ON_DEMAND:
+            # Idle between connections: it starts from the installed binary.
             continue
         if unit.state != "RUNNING":
             return (
-                f"unavailable: the {label} unit is {unit.state}: {unit.detail}".rstrip(
-                    ": "
-                )
-            )
-        if unit.binary_sha256 != packaged:
-            if not after_update:
-                return None
-            return (
-                f"unavailable: the {label} unit still runs the previous helper; "
-                f"restart {registry.SERVICES[name]}.service"
-            )
-    return "current"
+                f"unavailable: the {name.lower()} unit is {unit.state}: "
+                f"{unit.detail}"
+            ).rstrip(": ")
+    behind = _behind(report, packaged)
+    if not behind:
+        return "current"
+    if not after_update:
+        return None
+    return (
+        f"unavailable: the {behind[0].lower()} unit still runs the previous helper; "
+        f"restart {registry.SERVICES[behind[0]]}.service"
+    )
 
 
 def _unit_name(unit: Any) -> str:
@@ -458,26 +471,16 @@ class _HeartbeatUnits:
 
 
 def helper_units_behind_now(node: Any) -> list[str]:
-    """The helper units (registry names, ``actions`` excluded: an update is what
-    fixes that one) the node's last heartbeat shows running off the shipped
-    build; empty when they are all on it or nothing can be said."""
-    from spark_pulse.agent import agent_pb2 as pb
-    from spark_pulse.agent import helper_registry
-
+    """The helper units the node's last heartbeat shows running off the shipped
+    build: the same comparison the verdict makes. Empty when they are all on it
+    or nothing can be said."""
     try:
         plan = _packaged_helper(node)
         facts = _facts(node)
         units = list(getattr(facts, "helper_units", []) or []) if facts else []
         if isinstance(plan, str) or not units:
             return []
-        return [
-            name
-            for name, unit in ((_unit_name(u), u) for u in units)
-            if name != helper_registry.ACTIONS
-            and unit.state == pb.UnitStatus.RUNNING
-            and unit.binary_sha256
-            and unit.binary_sha256 != plan[1]
-        ]
+        return _behind(_HeartbeatUnits(units), plan[1])
     except (AttributeError, KeyError, ValueError) as exc:
         logger.debug("helper units of %s could not be read: %s", node.id, exc)
         return []
@@ -532,9 +535,9 @@ def _helper_state_now(node: Any) -> str | None:
 
     try:
         report = _HeartbeatUnits(units)
-        # A unit that could not be asked is unknown, not stale: the recorded
-        # state stands.
-        if any(report.unit(name).state == "UNKNOWN" for name in helper_registry.UNITS):
+        # Only an `actions` that could not be asked is unknown; every other
+        # unit is judged on its own below.
+        if "ACTIONS" in report._by_name and report.unit("ACTIONS").state == "UNKNOWN":
             return recorded
         # A running unit that reported no digest (an older agent, a cache not
         # filled yet) is unknown, not stale.

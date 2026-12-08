@@ -140,7 +140,9 @@ fn service_is_active(service: &str) -> Option<bool> {
         .ok()?;
     match String::from_utf8_lossy(&out.stdout).trim() {
         "active" => Some(true),
-        "inactive" | "failed" | "deactivating" => Some(false),
+        // Only `inactive` is idle. `failed`, `activating` and `deactivating`
+        // are not: they are restarted.
+        "inactive" => Some(false),
         _ => None,
     }
 }
@@ -888,29 +890,40 @@ pub fn schedule_restart() {
         // Logged, not fatal: the control plane reads every unit's digest to
         // see whether each followed.
         let own = crate::units::def(crate::units::UPDATER).service;
-        let mut own_failed = false;
+        let mut own_queued = false;
+        // `try-restart` for every unit but the updater: a unit that is not
+        // running is not started by an update. The updater is restarted last.
         for service in crate::units::restart_order(crate::units::UPDATER) {
             let unit = format!("{service}.service");
+            let verb = if service == own {
+                "restart"
+            } else {
+                "try-restart"
+            };
             match std::process::Command::new(systemctl)
-                .args(["restart", "--no-block", &unit])
+                .args([verb, "--no-block", &unit])
                 .status()
             {
                 Ok(status) if status.success() => {
-                    eprintln!("spark-pulse-helper: restart of {unit} queued");
+                    own_queued |= service == own;
+                    eprintln!("spark-pulse-helper: {verb} of {unit} queued");
                 }
                 Ok(status) => {
-                    own_failed |= service == own;
-                    eprintln!("spark-pulse-helper: `systemctl restart {unit}` failed: {status}")
+                    eprintln!("spark-pulse-helper: `systemctl {verb} {unit}` failed: {status}")
                 }
                 Err(e) => eprintln!("spark-pulse-helper: cannot run systemctl: {e}"),
             }
         }
+        if !own_queued {
+            eprintln!(
+                "spark-pulse-helper: ERROR: the restart of {own}.service was not queued; \
+                 this unit still runs the previous build until it is restarted by hand"
+            );
+        }
         std::thread::sleep(Duration::from_millis(300));
-        // A restart of this unit's own service that systemctl ran and refused
-        // is not a clean exit: the non-zero status is what makes it
-        // observable, and `Restart=on-failure` brings the unit back on the
-        // installed binary. No systemctl at all exits cleanly, as before.
-        std::process::exit(if own_failed { 1 } else { 0 });
+        // Always a clean exit: a non-zero one would count against the unit's
+        // start limit for no gain.
+        std::process::exit(0);
     });
 }
 
