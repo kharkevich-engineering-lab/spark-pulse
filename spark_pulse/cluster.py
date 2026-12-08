@@ -48,6 +48,7 @@ __all__ = [
     "key_configured",
     "key_file",
     "cluster_key",
+    "ha_key",
     "generate_key_file",
     "subkey",
     "seal",
@@ -105,7 +106,7 @@ def ha_mode() -> bool:
 
 def key_permission_warning(path: Path | None = None) -> str | None:
     """A sentence when the key file can be read by its group or by others."""
-    path = path or key_file()
+    path = key_file()
     if path is None:
         return None
     try:
@@ -121,6 +122,23 @@ def key_permission_warning(path: Path | None = None) -> str | None:
 
 
 _warned: set[str] = set()
+
+
+def ha_key() -> bytes | None:
+    """The cluster key when this process is in HA mode, else ``None``.
+
+    ``ha_mode()`` followed by ``cluster_key()`` is two reads of the
+    environment, and a key configured at the first and gone at the second (the
+    environment unwinding under a reader, #403) raised ``ClusterKeyMissing``
+    out of code that only meant "not HA". Here that race reads as not HA; a key
+    that is configured but unreadable or malformed still raises.
+    """
+    if not ha_mode():
+        return None
+    try:
+        return cluster_key()
+    except ClusterKeyMissing:
+        return None
 
 
 def cluster_key() -> bytes:

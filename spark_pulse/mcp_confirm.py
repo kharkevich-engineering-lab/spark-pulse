@@ -69,7 +69,8 @@ class UsedNonce(db.Base):
 
 def _key() -> bytes:
     """The signing key: the cluster's subkey in HA mode, else this process's."""
-    return cluster.subkey("confirmation") if cluster.ha_mode() else _KEY
+    key = cluster.ha_key()
+    return cluster.subkey("confirmation", key=key) if key is not None else _KEY
 
 
 def _nonce_digest(nonce: Any) -> str:
