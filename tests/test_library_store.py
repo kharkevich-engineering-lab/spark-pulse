@@ -11,6 +11,11 @@ from spark_pulse import cluster, db, library_store
 from spark_pulse.tools import custom_files
 
 
+@pytest.fixture(autouse=True)
+def _pruned(tmp_path, monkeypatch):
+    monkeypatch.setattr(library_store, "pruned_dir", lambda: tmp_path / "pruned")
+
+
 @pytest.fixture
 def ha(tmp_path, monkeypatch):
     path = cluster.generate_key_file(tmp_path / "cluster.key")
@@ -131,6 +136,9 @@ def test_the_first_ha_start_imports_once_and_renames_stems_before_it(ha, two):
     (oci.RECIPES_DIR / "Other.yaml").write_text("name: O\n")
     library_store.sync_to_files()
     assert not (oci.RECIPES_DIR / "Other.yaml").exists()
+    # ... it is set aside, not deleted.
+    kept = list(library_store.pruned_dir().rglob("Other.yaml"))
+    assert len(kept) == 1 and kept[0].read_text() == "name: O\n"
     assert (oci.RECIPES_DIR / "bonsai-2-x.yaml").exists()
 
 
@@ -185,18 +193,18 @@ def test_nothing_is_pruned_before_the_import_and_a_failed_import_stops_the_save(
     custom_files.custom_recipes_dir().mkdir(parents=True)
     keep = custom_files.custom_recipes_dir() / "keep.yaml"
     keep.write_text("name: K\n")
-    library_store.pull()  # no marker, no rows: a prune would empty the directory
+    library_store.pull()  # no rows: the file is imported, never pruned
     assert keep.exists()
 
-    def boom():
+    def boom(kind):
         raise RuntimeError("database down")
 
-    monkeypatch.setattr(library_store, "import_files", boom)
+    monkeypatch.setattr(library_store, "import_kind", boom)
     with pytest.raises(RuntimeError):
         custom_files.save_custom_recipe("custom/new", "name: N\n")
     assert keep.exists()
     assert not (custom_files.custom_recipes_dir() / "new.yaml").exists()
-    assert rows() == []
+    assert rows() == ["keep.yaml"]  # the earlier pull imported it, not removed it
 
 
 def test_a_symlinked_recipe_is_shared_and_survives_a_pull(ha, two, tmp_path):
@@ -255,3 +263,35 @@ def test_an_overlong_path_is_skipped_not_fatal(ha, two):
     (root / ("x" * 250) / ("y" * 250)).write_text("big path")
     assert library_store.import_files() is True
     assert rows() == ["m/run.sh"]
+
+
+def test_a_replica_joining_later_contributes_the_kinds_the_cluster_lacks(ha, two):
+    a, b = two
+    a.use()
+    custom_files.custom_recipes_dir().mkdir(parents=True)
+    (custom_files.custom_recipes_dir() / "r.yaml").write_text("name: R\n")
+    assert library_store.import_files() is True
+    b.use()
+    oci.RECIPES_DIR.mkdir(parents=True)
+    (oci.RECIPES_DIR / "bonsai.yaml").write_text("name: B\n")
+    oci.REGISTRIES_CONFIG.write_text("registries: []\n")
+    library_store.sync_to_files()
+    assert rows(library_store.OCI_RECIPES) == ["bonsai.yaml"]
+    assert rows(library_store.REGISTRIES) == ["registries.yaml"]
+    assert (oci.RECIPES_DIR / "bonsai.yaml").exists()
+    assert oci.REGISTRIES_CONFIG.exists()
+    # and the other replica's recipe reached it
+    assert (custom_files.custom_recipes_dir() / "r.yaml").exists()
+
+
+def test_a_skipped_file_keeps_its_row_and_its_bytes(ha, two, monkeypatch):
+    a, _ = two
+    a.use()
+    custom_files.save_custom_recipe("custom/big", "name: Big\n")
+    assert rows() == ["big.yaml"]
+    monkeypatch.setattr(library_store, "MAX_BYTES", 3)
+    library_store.push(library_store.CUSTOM_RECIPES)
+    assert rows() == ["big.yaml"]
+    library_store.pull(library_store.CUSTOM_RECIPES)
+    assert (custom_files.custom_recipes_dir() / "big.yaml").read_text() == "name: Big\n"
+    assert not library_store.pruned_dir().exists()

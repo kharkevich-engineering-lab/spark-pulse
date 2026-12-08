@@ -20,10 +20,12 @@ rendering of it, so every reader keeps reading files:
 * A mutation, wrapped in :func:`synced`, pulls first and pushes after, at the
   functions every writer already funnels through. Only the leader does: a
   standby's request is proxied to the leader, and a call that reaches a standby
-  anyway changes its own files and touches no row. One process-wide lock, and a
-  PostgreSQL advisory lock across replicas, is held for the whole
-  pull-run-push, and the import runs first, so nothing is ever pruned from a
-  directory the cluster has not yet been told about.
+  anyway changes its own files and touches no row. A per-kind process lock and
+  PostgreSQL advisory lock is held for the whole pull-run-push. A kind with no
+  rows is imported from this replica before it is pulled (markers are per kind
+  and land in the same transaction as the rows), so a replica joining later
+  contributes its files, and a file the rows do not hold is *moved* to
+  ``~/.config/spark-pulse/library-pruned/<UTC stamp>/<kind>/``, never deleted.
 * ``registries.yaml`` holds registry credentials, so its rows are sealed under
   the cluster key's ``config-secrets`` subkey, as the settings secrets are.
 
@@ -41,6 +43,7 @@ import os
 import tempfile
 import threading
 import time
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -65,6 +68,7 @@ __all__ = [
     "push",
     "pull",
     "import_files",
+    "import_kind",
     "sync_to_files",
 ]
 
@@ -133,7 +137,8 @@ register(CUSTOM_MODS, lambda: _custom_files().custom_mods_dir())
 
 #: What a row may hold: the path column's width, and a file size no recipe,
 #: mod or patch comes near. A file past either is skipped with a warning, so
-#: one bad file cannot fail the whole import.
+#: one bad file cannot fail the whole import. A skipped file is *present*: it
+#: never costs its row and is never overwritten or moved.
 MAX_PATH = 400
 MAX_BYTES = 8 * 1024 * 1024
 
@@ -152,31 +157,39 @@ def _readable(path: Path, name: str) -> bytes | None:
         return None
 
 
-def _scan(kind: str) -> dict[str, bytes]:
-    """Every file of the kind on disk, by posix path. Hidden files (an atomic
-    write's temporary file) are not part of the library; a symlink to a
-    regular file is, as it is to every reader."""
+def _scan_full(kind: str) -> tuple[dict[str, bytes], set[str]]:
+    """``(files, skipped)``: every file of the kind on disk by posix path, and
+    the names that are there but cannot be shared (too big, path too long,
+    unreadable, a broken symlink). Hidden files (an atomic write's temporary
+    file) are not part of the library; a symlink to a regular file is, as it is
+    to every reader."""
     spec = _KINDS[kind]
     root = spec.root()
     found: dict[str, bytes] = {}
+    skipped: set[str] = set()
     if spec.only is not None:
-        names = sorted(spec.only())
-        paths = [(root / name, name) for name in names]
+        paths = [(root / name, name) for name in sorted(spec.only())]
     else:
         if not root.is_dir():
-            return found
+            return found, skipped
         paths = []
         for path in sorted(root.rglob("*")):
             rel = path.relative_to(root)
             if not any(part.startswith(".") for part in rel.parts):
                 paths.append((path, rel.as_posix()))
     for path, name in paths:
-        if not path.is_file():  # follows a symlink; a broken one is skipped
+        if path.is_dir() or not os.path.lexists(path):
             continue
-        data = _readable(path, name)
-        if data is not None:
+        data = _readable(path, name) if path.is_file() else None
+        if data is None:
+            skipped.add(name)
+        else:
             found[name] = data
-    return found
+    return found, skipped
+
+
+def _scan(kind: str) -> dict[str, bytes]:
+    return _scan_full(kind)[0]
 
 
 def _digest(kind: str, data: bytes) -> str:
@@ -207,13 +220,8 @@ def _kinds(kinds: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(k for k in (kinds or tuple(_KINDS)) if k in _KINDS)
 
 
-def _settle() -> None:
-    """Once the rows have been written or rendered, the cluster has a library
-    and a replica's older files must never be imported over a deletion."""
-    try:
-        db.mark_done(IMPORTED_KEY)
-    except IntegrityError:
-        pass  # another replica marked it at the same moment
+def _marker(kind: str) -> str:
+    return f"{IMPORTED_KEY}.{kind}"
 
 
 # -- disk -> rows ----------------------------------------------------------------
@@ -221,13 +229,17 @@ def _settle() -> None:
 
 def push(*kinds: str) -> int:
     """Make the rows equal the files of ``kinds``: upsert what differs, delete
-    what is gone. Returns the number of rows touched."""
+    the rows of files that are truly absent. Returns the rows touched.
+
+    The kind's marker is set in the same transaction as its rows, so the
+    cluster is never marked as holding a library it has no rows for.
+    """
     changed = 0
-    _settle()
     for kind in _kinds(kinds):
-        files = _scan(kind)
+        files, skipped = _scan_full(kind)
         now = time.time()
         with db.session_scope() as session:
+            db.mark_done_within(session, _marker(kind), str(int(now)))
             held = {
                 row.path: row
                 for row in session.scalars(
@@ -252,7 +264,7 @@ def push(*kinds: str) -> int:
                     row.content = _encode(kind, path, data)
                     row.sha256, row.updated_at = digest, now
                     changed += 1
-            for path in held.keys() - files.keys():
+            for path in held.keys() - files.keys() - skipped:
                 session.execute(
                     delete(LibraryFileRow).where(
                         LibraryFileRow.kind == kind, LibraryFileRow.path == path
@@ -281,7 +293,7 @@ def _write(path: Path, data: bytes) -> None:
 
 
 def _prune(root: Path, directory: Path) -> None:
-    """Remove the directories a deletion left empty, never ``root`` itself."""
+    """Remove the directories a removal left empty, never ``root`` itself."""
     while directory != root and root in directory.parents:
         try:
             directory.rmdir()
@@ -290,16 +302,40 @@ def _prune(root: Path, directory: Path) -> None:
         directory = directory.parent
 
 
+def pruned_dir() -> Path:
+    """Where a file the rows do not hold is moved to, never deleted."""
+    return Path.home() / ".config" / "spark-pulse" / "library-pruned"
+
+
+def _set_aside(kind: str, root: Path, name: str, stamp: str) -> Path:
+    """Move ``root/name`` under ``library-pruned/<UTC stamp>/<kind>/<name>``
+    (directories 0700). The file keeps its bytes; an operator can put it back."""
+    target = pruned_dir() / stamp / kind / name
+    for directory in (pruned_dir(), pruned_dir() / stamp):
+        directory.mkdir(parents=True, exist_ok=True)
+        directory.chmod(0o700)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    source = root / name
+    try:
+        os.replace(source, target)
+    except OSError:  # another filesystem: copy, then remove
+        import shutil
+
+        shutil.copy2(source, target, follow_symlinks=True)
+        source.unlink()
+    return target
+
+
 def pull(*kinds: str) -> int:
-    """Make the files of ``kinds`` equal the rows: write what differs, remove
-    what the rows do not hold. Returns the number of files touched."""
+    """Make the files of ``kinds`` equal the rows: write what differs, and move
+    aside (never delete) what the rows do not hold. A kind with no rows and no
+    marker contributes this replica's files first. Returns the files touched."""
+    from datetime import datetime, timezone
+
     changed = 0
-    if db.is_done(IMPORTED_KEY) is False:
-        # Rows we are about to render exist only if somebody wrote them.
-        with db.session_scope() as session:
-            if session.scalars(select(LibraryFileRow).limit(1)).first() is not None:
-                _settle()
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     for kind in _kinds(kinds):
+        import_kind(kind)
         root = _KINDS[kind].root()
         with db.session_scope() as session:
             hashes = dict(
@@ -309,8 +345,13 @@ def pull(*kinds: str) -> int:
                     )
                 ).all()
             )
-        local = {name: _digest(kind, data) for name, data in _scan(kind).items()}
-        stale = [name for name, digest in hashes.items() if local.get(name) != digest]
+        files, skipped = _scan_full(kind)
+        local = {name: _digest(kind, data) for name, data in files.items()}
+        stale = [
+            name
+            for name, digest in hashes.items()
+            if local.get(name) != digest and name not in skipped
+        ]
         contents: dict[str, bytes] = {}
         if stale:
             with db.session_scope() as session:
@@ -324,19 +365,14 @@ def pull(*kinds: str) -> int:
             _write(root / name, data)
             changed += 1
         extra = sorted(local.keys() - hashes.keys())
-        if extra and not db.is_done(IMPORTED_KEY):
-            # Nothing the cluster has not been told about is ever removed.
-            logger.warning("not pruning %s: the first import has not happened", kind)
+        if extra and not db.is_done(_marker(kind)):
+            logger.warning("not pruning %s: nothing of it is shared yet", kind)
             extra = []
-        if extra:
-            logger.warning(
-                "removing %d %s file(s) the cluster store does not hold: %s",
-                len(extra),
-                kind,
-                ", ".join(extra[:5]),
-            )
         for name in extra:
-            (root / name).unlink(missing_ok=True)
+            target = _set_aside(kind, root, name, stamp)
+            logger.warning(
+                "%s/%s is not in the cluster store; moved it to %s", kind, name, target
+            )
             changed += 1
             _prune(root, (root / name).parent)
     return changed
@@ -345,41 +381,46 @@ def pull(*kinds: str) -> int:
 # -- the one-time import -----------------------------------------------------------
 
 
-def import_files() -> bool:
-    """Take this replica's files into the rows, once per cluster.
+def import_kind(kind: str) -> bool:
+    """Take this replica's files of one kind into the rows, once per kind.
 
-    True when it imported. Nothing to import writes no marker, so a replica that
-    does hold files can still be the first. The files are left where they are.
+    True when it imported. Nothing to import writes no marker, so a replica
+    that does hold files can still be the first for that kind, and a replica
+    joining later contributes the kinds the cluster has no rows for. The marker
+    lands in the same transaction as the rows. The files stay where they are.
     """
-    if db.is_done(IMPORTED_KEY):
+    if db.is_done(_marker(kind)):
         return False
-    for kind in _kinds(()):
-        prepare = _KINDS[kind].prepare
-        if prepare is not None:
-            prepare()
-    scanned = {kind: _scan(kind) for kind in _kinds(())}
-    if not any(scanned.values()):
+    prepare = _KINDS[kind].prepare
+    if prepare is not None:
+        prepare()
+    files = _scan(kind)
+    if not files:
         return False
     now = time.time()
     try:
         with db.session_scope() as session:
-            if not db.mark_done_within(session, IMPORTED_KEY, str(int(now))):
+            if not db.mark_done_within(session, _marker(kind), str(int(now))):
                 return False
-            for kind, files in scanned.items():
-                for path, data in files.items():
-                    session.add(
-                        LibraryFileRow(
-                            kind=kind,
-                            path=path,
-                            content=_encode(kind, path, data),
-                            sha256=_digest(kind, data),
-                            updated_at=now,
-                        )
+            for path, data in files.items():
+                session.add(
+                    LibraryFileRow(
+                        kind=kind,
+                        path=path,
+                        content=_encode(kind, path, data),
+                        sha256=_digest(kind, data),
+                        updated_at=now,
                     )
+                )
     except IntegrityError:
         return False  # another replica imported at the same moment
-    logger.info("imported this replica's recipes, mods and registries")
+    logger.info("imported this replica's %s into the database", kind)
     return True
+
+
+def import_files() -> bool:
+    """:func:`import_kind` for every kind. True when any imported."""
+    return any([import_kind(kind) for kind in _kinds(())])
 
 
 def sync_to_files() -> None:
@@ -392,8 +433,17 @@ def sync_to_files() -> None:
 
 # -- mutations ---------------------------------------------------------------------
 
-_lock = threading.RLock()
+#: Per kind, so a long OCI install blocks other OCI writes and nothing else.
+#: The content is fetched over the network inside the kind's lock (moving every
+#: fetch out of the install/apply/update paths is a larger change than this).
+_locks: dict[str, threading.RLock] = {}
+_locks_guard = threading.Lock()
 _frame = threading.local()
+
+
+def _lock_of(kind: str) -> threading.RLock:
+    with _locks_guard:
+        return _locks.setdefault(kind, threading.RLock())
 
 
 def _leader() -> bool:
@@ -403,20 +453,21 @@ def _leader() -> bool:
 
 
 @contextlib.contextmanager
-def _advisory():
-    """Across replicas: a PostgreSQL session advisory lock (nothing on SQLite,
-    which is one process)."""
+def _advisory(kind: str):
+    """Across replicas: a PostgreSQL session advisory lock for one kind
+    (nothing on SQLite, which is one process)."""
     engine = db.engine()
     if engine.dialect.name != "postgresql":
         yield
         return
+    key = _LOCK_KEY ^ zlib.crc32(kind.encode())
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
-        conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": _LOCK_KEY})
+        conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": key})
         try:
             yield
         finally:
             try:
-                conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": _LOCK_KEY})
+                conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": key})
             except Exception:
                 logger.exception("could not release the library lock")
                 conn.invalidate()
@@ -424,34 +475,39 @@ def _advisory():
 
 @contextlib.contextmanager
 def syncing(*kinds: str):
-    """In HA mode, on the leader: import if nobody has, pull ``kinds``, run the
-    body, push every kind it touched, all under one lock. Elsewhere the body
-    runs on the local files alone. Nested use pulls the kinds it adds and the
-    outermost pushes the union."""
+    """In HA mode, on the leader: take each kind's lock (in name order), import
+    what the cluster lacks, pull ``kinds``, run the body, push every kind it
+    touched. Elsewhere the body runs on the local files alone. Nested use locks
+    and pulls the kinds it adds and the outermost pushes the union."""
     if not cluster.ha_mode() or not _leader():
         yield
         return
-    with _lock:
-        active = getattr(_frame, "kinds", None)
-        if active is not None:
-            added = [k for k in _kinds(kinds) if k not in active]
+    active = getattr(_frame, "kinds", None)
+    if active is not None:
+        added = [k for k in _kinds(kinds) if k not in active]
+        with contextlib.ExitStack() as stack:
+            for kind in sorted(added):
+                stack.enter_context(_lock_of(kind))
+                stack.enter_context(_advisory(kind))
             if added:
                 pull(*added)
                 active.update(added)
             yield
-            return
-        with _advisory():
-            import_files()
-            mine = set(_kinds(kinds))
+        return
+    mine = set(_kinds(kinds))
+    with contextlib.ExitStack() as stack:
+        for kind in sorted(mine):
+            stack.enter_context(_lock_of(kind))
+            stack.enter_context(_advisory(kind))
+        if mine:
+            pull(*mine)
+        _frame.kinds = mine
+        try:
+            yield
+        finally:
+            _frame.kinds = None
             if mine:
-                pull(*mine)
-            _frame.kinds = mine
-            try:
-                yield
-            finally:
-                _frame.kinds = None
-                if mine:
-                    push(*mine)
+                push(*mine)
 
 
 def synced(*kinds: str):
