@@ -141,3 +141,117 @@ def test_a_hidden_temporary_file_is_not_part_of_the_library(ha, two):
     (custom_files.custom_recipes_dir() / ".x.yaml.123.tmp").write_text("partial")
     library_store.push(library_store.CUSTOM_RECIPES)
     assert rows() == ["x.yaml"]
+
+
+def test_concurrent_uploads_are_both_kept(ha, two):
+    import threading
+
+    a, _ = two
+    a.use()
+    gate = threading.Barrier(2)
+
+    def upload(name):
+        gate.wait()
+        custom_files.upload_custom_recipe(f"name: {name}\n".encode(), f"{name}.yaml")
+
+    threads = [threading.Thread(target=upload, args=(n,)) for n in ("one", "two")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert rows(library_store.CUSTOM_RECIPES) == ["one.yaml", "two.yaml"]
+    assert {p.name for p in custom_files.custom_recipes_dir().iterdir()} == {
+        "one.yaml",
+        "two.yaml",
+    }
+
+
+def test_a_standby_changes_its_own_files_and_no_row(ha, two, monkeypatch):
+    from spark_pulse.tools import leadership
+
+    a, _ = two
+    a.use()
+    monkeypatch.setattr(leadership, "is_leader", lambda: False)
+    custom_files.save_custom_recipe("custom/x", "name: X\n")
+    assert (custom_files.custom_recipes_dir() / "x.yaml").exists()
+    assert rows() == []
+
+
+def test_nothing_is_pruned_before_the_import_and_a_failed_import_stops_the_save(
+    ha, two, monkeypatch
+):
+    a, _ = two
+    a.use()
+    custom_files.custom_recipes_dir().mkdir(parents=True)
+    keep = custom_files.custom_recipes_dir() / "keep.yaml"
+    keep.write_text("name: K\n")
+    library_store.pull()  # no marker, no rows: a prune would empty the directory
+    assert keep.exists()
+
+    def boom():
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(library_store, "import_files", boom)
+    with pytest.raises(RuntimeError):
+        custom_files.save_custom_recipe("custom/new", "name: N\n")
+    assert keep.exists()
+    assert not (custom_files.custom_recipes_dir() / "new.yaml").exists()
+    assert rows() == []
+
+
+def test_a_symlinked_recipe_is_shared_and_survives_a_pull(ha, two, tmp_path):
+    a, _ = two
+    a.use()
+    real = tmp_path / "elsewhere.yaml"
+    real.write_text("name: Linked\n")
+    custom_files.custom_recipes_dir().mkdir(parents=True)
+    link = custom_files.custom_recipes_dir() / "linked.yaml"
+    link.symlink_to(real)
+    library_store.import_files()
+    assert rows(library_store.CUSTOM_RECIPES) == ["linked.yaml"]
+    library_store.pull()
+    assert link.is_symlink() and link.read_text() == "name: Linked\n"
+
+
+def test_registry_credentials_are_sealed_in_the_row(ha, two):
+    a, b = two
+    a.use()
+    oci.add_registry(
+        {"name": "p", "url": "oci://x/y", "auth": {"token": "tok-secret-123"}}
+    )
+    with db.session_scope() as session:
+        row = session.scalars(
+            select(library_store.LibraryFileRow).where(
+                library_store.LibraryFileRow.kind == library_store.REGISTRIES
+            )
+        ).one()
+        assert b"tok-secret-123" not in bytes(row.content)
+        assert "tok-secret-123" not in row.sha256
+    b.use()
+    library_store.sync_to_files()
+    regs = {r["name"]: r for r in oci._load_registries()}
+    assert regs["p"]["auth"]["token"] == "tok-secret-123"
+
+
+def test_the_outermost_call_pushes_every_kind_a_nested_one_touched(ha, two):
+    a, _ = two
+    a.use()
+    with library_store.syncing(library_store.CUSTOM_RECIPES):
+        custom_files.custom_recipes_dir().mkdir(parents=True, exist_ok=True)
+        (custom_files.custom_recipes_dir() / "r.yaml").write_text("name: R\n")
+        with library_store.syncing(library_store.CUSTOM_MODS):
+            (custom_files.custom_mods_dir() / "m").mkdir(parents=True)
+            (custom_files.custom_mods_dir() / "m" / "run.sh").write_text("echo")
+    assert rows() == ["m/run.sh", "r.yaml"]
+
+
+def test_an_overlong_path_is_skipped_not_fatal(ha, two):
+    a, _ = two
+    a.use()
+    root = custom_files.custom_mods_dir() / "m"
+    root.mkdir(parents=True)
+    (root / "run.sh").write_text("echo")
+    (root / ("x" * 250)).mkdir()
+    (root / ("x" * 250) / ("y" * 250)).write_text("big path")
+    assert library_store.import_files() is True
+    assert rows() == ["m/run.sh"]

@@ -18,16 +18,24 @@ rendering of it, so every reader keeps reading files:
   rows only ever hold slug stems), then :func:`pull`, which makes each
   directory equal the rows (a file another replica deleted goes).
 * A mutation, wrapped in :func:`synced`, pulls first and pushes after, at the
-  functions every writer already funnels through; a standby's request is
-  proxied to the leader, so only the leader writes.
+  functions every writer already funnels through. Only the leader does: a
+  standby's request is proxied to the leader, and a call that reaches a standby
+  anyway changes its own files and touches no row. One process-wide lock, and a
+  PostgreSQL advisory lock across replicas, is held for the whole
+  pull-run-push, and the import runs first, so nothing is ever pruned from a
+  directory the cluster has not yet been told about.
+* ``registries.yaml`` holds registry credentials, so its rows are sealed under
+  the cluster key's ``config-secrets`` subkey, as the settings secrets are.
 
 The OCI collection cache is per machine and is not here.
 """
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
+import hmac
 import logging
 import os
 import tempfile
@@ -37,7 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from sqlalchemy import Float, LargeBinary, String, delete, select
+from sqlalchemy import Float, LargeBinary, String, delete, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -62,6 +70,8 @@ __all__ = [
 
 #: ``meta`` key set by the one-time import of the files.
 IMPORTED_KEY = "cluster.library_imported"
+_PURPOSE = "config-secrets"
+_LOCK_KEY = 0x53504C42  # "SPLB"
 
 CUSTOM_RECIPES = "custom-recipes"
 CUSTOM_MODS = "custom-mods"
@@ -90,6 +100,8 @@ class _Kind:
     only: Callable[[], set[str]] | None = None
     #: Runs on the files before the one-time import (the slug rename).
     prepare: Callable[[], object] | None = None
+    #: Rows hold the content sealed (a kind that carries credentials).
+    sealed: bool = False
 
 
 _KINDS: dict[str, _Kind] = {}
@@ -101,10 +113,11 @@ def register(
     *,
     only: Callable[[], set[str]] | None = None,
     prepare: Callable[[], object] | None = None,
+    sealed: bool = False,
 ) -> None:
     """Name where a kind's files live. ``root`` is read per call: callers and
     tests may move the directory."""
-    _KINDS[kind] = _Kind(root, only, prepare)
+    _KINDS[kind] = _Kind(root, only, prepare, sealed)
 
 
 def _custom_files():
@@ -118,30 +131,76 @@ register(CUSTOM_RECIPES, lambda: _custom_files().custom_recipes_dir())
 register(CUSTOM_MODS, lambda: _custom_files().custom_mods_dir())
 
 
+#: What a row may hold: the path column's width, and a file size no recipe,
+#: mod or patch comes near. A file past either is skipped with a warning, so
+#: one bad file cannot fail the whole import.
+MAX_PATH = 400
+MAX_BYTES = 8 * 1024 * 1024
+
+
+def _readable(path: Path, name: str) -> bytes | None:
+    if len(name) > MAX_PATH:
+        logger.warning("not sharing %s: its path is longer than %d", name, MAX_PATH)
+        return None
+    try:
+        if path.stat().st_size > MAX_BYTES:
+            logger.warning("not sharing %s: larger than %d bytes", name, MAX_BYTES)
+            return None
+        return path.read_bytes()
+    except OSError as exc:
+        logger.warning("not sharing %s: %s", name, exc)
+        return None
+
+
 def _scan(kind: str) -> dict[str, bytes]:
     """Every file of the kind on disk, by posix path. Hidden files (an atomic
-    write's temporary file) are not part of the library."""
+    write's temporary file) are not part of the library; a symlink to a
+    regular file is, as it is to every reader."""
     spec = _KINDS[kind]
     root = spec.root()
-    only = spec.only() if spec.only else None
     found: dict[str, bytes] = {}
-    if not root.is_dir():
-        return found
-    for path in sorted(root.rglob("*")):
-        rel = path.relative_to(root)
-        if any(part.startswith(".") for part in rel.parts):
+    if spec.only is not None:
+        names = sorted(spec.only())
+        paths = [(root / name, name) for name in names]
+    else:
+        if not root.is_dir():
+            return found
+        paths = []
+        for path in sorted(root.rglob("*")):
+            rel = path.relative_to(root)
+            if not any(part.startswith(".") for part in rel.parts):
+                paths.append((path, rel.as_posix()))
+    for path, name in paths:
+        if not path.is_file():  # follows a symlink; a broken one is skipped
             continue
-        if not path.is_file() or path.is_symlink():
-            continue
-        name = rel.as_posix()
-        if only is not None and name not in only:
-            continue
-        found[name] = path.read_bytes()
+        data = _readable(path, name)
+        if data is not None:
+            found[name] = data
     return found
 
 
-def _sha(data: bytes) -> str:
+def _digest(kind: str, data: bytes) -> str:
+    """What a row's ``sha256`` holds. A sealed kind gets a keyed hash, so the
+    database holds nothing that confirms a guessed token."""
+    if _KINDS[kind].sealed:
+        return hmac.new(cluster.subkey(_PURPOSE), data, hashlib.sha256).hexdigest()
     return hashlib.sha256(data).hexdigest()
+
+
+def _aad(kind: str, path: str) -> bytes:
+    return f"{kind}\0{path}".encode()
+
+
+def _encode(kind: str, path: str, data: bytes) -> bytes:
+    if _KINDS[kind].sealed:
+        return cluster.seal(_PURPOSE, data, _aad(kind, path)).encode()
+    return data
+
+
+def _decode(kind: str, path: str, content: bytes) -> bytes:
+    if _KINDS[kind].sealed:
+        return cluster.unseal(_PURPOSE, bytes(content).decode(), _aad(kind, path))
+    return bytes(content)
 
 
 def _kinds(kinds: tuple[str, ...]) -> tuple[str, ...]:
@@ -177,20 +236,21 @@ def push(*kinds: str) -> int:
             }
             for path, data in files.items():
                 row = held.get(path)
-                digest = _sha(data)
+                digest = _digest(kind, data)
                 if row is None:
                     session.add(
                         LibraryFileRow(
                             kind=kind,
                             path=path,
-                            content=data,
+                            content=_encode(kind, path, data),
                             sha256=digest,
                             updated_at=now,
                         )
                     )
                     changed += 1
                 elif row.sha256 != digest:
-                    row.content, row.sha256, row.updated_at = data, digest, now
+                    row.content = _encode(kind, path, data)
+                    row.sha256, row.updated_at = digest, now
                     changed += 1
             for path in held.keys() - files.keys():
                 session.execute(
@@ -249,7 +309,7 @@ def pull(*kinds: str) -> int:
                     )
                 ).all()
             )
-        local = {name: _sha(data) for name, data in _scan(kind).items()}
+        local = {name: _digest(kind, data) for name, data in _scan(kind).items()}
         stale = [name for name, digest in hashes.items() if local.get(name) != digest]
         contents: dict[str, bytes] = {}
         if stale:
@@ -259,11 +319,15 @@ def pull(*kinds: str) -> int:
                         LibraryFileRow.kind == kind, LibraryFileRow.path.in_(stale)
                     )
                 ):
-                    contents[row.path] = bytes(row.content)
+                    contents[row.path] = _decode(kind, row.path, row.content)
         for name, data in contents.items():
             _write(root / name, data)
             changed += 1
         extra = sorted(local.keys() - hashes.keys())
+        if extra and not db.is_done(IMPORTED_KEY):
+            # Nothing the cluster has not been told about is ever removed.
+            logger.warning("not pruning %s: the first import has not happened", kind)
+            extra = []
         if extra:
             logger.warning(
                 "removing %d %s file(s) the cluster store does not hold: %s",
@@ -307,8 +371,8 @@ def import_files() -> bool:
                         LibraryFileRow(
                             kind=kind,
                             path=path,
-                            content=data,
-                            sha256=_sha(data),
+                            content=_encode(kind, path, data),
+                            sha256=_digest(kind, data),
                             updated_at=now,
                         )
                     )
@@ -328,26 +392,76 @@ def sync_to_files() -> None:
 
 # -- mutations ---------------------------------------------------------------------
 
-_depth = threading.local()
+_lock = threading.RLock()
+_frame = threading.local()
+
+
+def _leader() -> bool:
+    from spark_pulse.tools import leadership
+
+    return leadership.is_leader()
+
+
+@contextlib.contextmanager
+def _advisory():
+    """Across replicas: a PostgreSQL session advisory lock (nothing on SQLite,
+    which is one process)."""
+    engine = db.engine()
+    if engine.dialect.name != "postgresql":
+        yield
+        return
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": _LOCK_KEY})
+        try:
+            yield
+        finally:
+            try:
+                conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": _LOCK_KEY})
+            except Exception:
+                logger.exception("could not release the library lock")
+                conn.invalidate()
+
+
+@contextlib.contextmanager
+def syncing(*kinds: str):
+    """In HA mode, on the leader: import if nobody has, pull ``kinds``, run the
+    body, push every kind it touched, all under one lock. Elsewhere the body
+    runs on the local files alone. Nested use pulls the kinds it adds and the
+    outermost pushes the union."""
+    if not cluster.ha_mode() or not _leader():
+        yield
+        return
+    with _lock:
+        active = getattr(_frame, "kinds", None)
+        if active is not None:
+            added = [k for k in _kinds(kinds) if k not in active]
+            if added:
+                pull(*added)
+                active.update(added)
+            yield
+            return
+        with _advisory():
+            import_files()
+            mine = set(_kinds(kinds))
+            if mine:
+                pull(*mine)
+            _frame.kinds = mine
+            try:
+                yield
+            finally:
+                _frame.kinds = None
+                if mine:
+                    push(*mine)
 
 
 def synced(*kinds: str):
-    """Decorate a function that changes files of ``kinds``: in HA mode, pull
-    before it runs and push after, so the rows follow the write. A call nested
-    in another decorated one does neither (the outermost does)."""
+    """Decorate a function that changes files of ``kinds`` (see :func:`syncing`)."""
 
     def wrap(fn):
         @functools.wraps(fn)
         def inner(*args, **kwargs):
-            if getattr(_depth, "n", 0) or not cluster.ha_mode():
+            with syncing(*kinds):
                 return fn(*args, **kwargs)
-            pull(*kinds)
-            _depth.n = 1
-            try:
-                return fn(*args, **kwargs)
-            finally:
-                _depth.n = 0
-                push(*kinds)
 
         return inner
 

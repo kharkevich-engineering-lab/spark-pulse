@@ -43,6 +43,7 @@ library_store.register(
     library_store.REGISTRIES,
     lambda: REGISTRIES_CONFIG.parent,
     only=lambda: {REGISTRIES_CONFIG.name},
+    sealed=True,
 )
 library_store.register(
     library_store.OCI_RECIPES,
@@ -286,7 +287,6 @@ def _read_registries_file(path: Path) -> list[dict] | None:
     return data["registries"]
 
 
-@library_store.synced(library_store.REGISTRIES)
 def _save_registries(registries: list[dict]) -> None:
     """Persist registries list to registries.yaml, atomically.
 
@@ -310,6 +310,7 @@ def list_registries() -> list[dict]:
     return regs
 
 
+@library_store.synced(library_store.REGISTRIES)
 def add_registry(registry: dict) -> dict:
     """Add a new registry. Returns the full registry dict."""
     regs = _load_registries()
@@ -328,6 +329,7 @@ def add_registry(registry: dict) -> dict:
     return regs[-1]
 
 
+@library_store.synced(library_store.REGISTRIES)
 def remove_registry(name: str) -> bool:
     """Remove a registry by name. Returns True if found and removed."""
     regs = _load_registries()
@@ -339,6 +341,7 @@ def remove_registry(name: str) -> bool:
     return False
 
 
+@library_store.synced(library_store.REGISTRIES)
 def update_registry(name: str, updates: dict) -> dict | None:
     """Update fields of an existing registry. Returns updated dict or None.
 
@@ -2071,7 +2074,6 @@ def apply_collection_recipes(
 # ── Auto-update ──────────────────────────────────────────────────────────────
 
 
-@library_store.synced(library_store.OCI_RECIPES)
 def run_auto_update() -> dict:
     """Run the auto-update check and apply updates.
 
