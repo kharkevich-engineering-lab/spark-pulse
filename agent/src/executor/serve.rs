@@ -111,13 +111,17 @@ pub mod ticket {
         PathNotListed,
     }
 
+    /// What the listener says when a ticket's time is up. The destination
+    /// reads it back (`X-Refusal`) to tell the one refusal a fresh serve cures.
+    pub const EXPIRED_REASON: &str = "ticket expired";
+
     impl Refusal {
         pub fn reason(&self) -> String {
             match self {
                 Self::Malformed(why) => format!("malformed ticket: {why}"),
                 Self::BadSignature => "ticket signature does not match".into(),
                 Self::TamperedFileList => "ticket file list does not match its hash".into(),
-                Self::Expired => "ticket expired".into(),
+                Self::Expired => EXPIRED_REASON.into(),
                 Self::WrongSource => "ticket is for another source node".into(),
                 Self::WrongSnapshot => "ticket is for another snapshot".into(),
                 Self::WrongDestination => {

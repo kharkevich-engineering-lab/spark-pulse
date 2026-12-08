@@ -374,6 +374,109 @@ async fn a_pull_with_no_listening_address_fails_naming_them() {
 }
 
 #[tokio::test]
+async fn an_expired_ticket_is_the_listeners_own_refusal() {
+    let source = source().await;
+    let dest = tempfile::tempdir().unwrap();
+    let repo = dest_repo(dest.path());
+    let mut req = request(&source, &repo, "src", &["127.0.0.1"]);
+    let files: Vec<String> = vec!["config.json".into(), "sub/model.bin".into()];
+    req.peer.as_mut().unwrap().ticket = ticket::encode(
+        KEY,
+        &Claims {
+            dest: "dest".into(),
+            src: "src".into(),
+            repo_path: source.repo_path.clone(),
+            revision: REV.into(),
+            files_sha256: ticket::files_hash(&files),
+            files,
+            expires: now() - 10,
+            nonce: "nonce-expired".into(),
+        },
+    );
+    let error = download::run(
+        req,
+        not_cancelled(),
+        None,
+        Some(source.pki.identity("dest")),
+    )
+    .await
+    .unwrap_err();
+    // The kind the control plane keys its retry on, read off the real refusal.
+    assert_eq!(error.kind, "TicketExpired", "{}", error.message);
+    assert!(
+        error.message.contains(ticket::EXPIRED_REASON),
+        "{}",
+        error.message
+    );
+}
+
+#[tokio::test]
+async fn a_short_read_from_the_listener_is_an_interrupted_transfer() {
+    let source = source().await;
+    let dest = tempfile::tempdir().unwrap();
+    let repo = dest_repo(dest.path());
+    let mut req = request(&source, &repo, "src", &["127.0.0.1"]);
+    // The manifest expects more bytes than the listener holds: the stream ends
+    // cleanly short, which is what a listener that closed at its deadline looks
+    // like from here.
+    req.files[1].size_bytes += 10;
+    let error = download::run(
+        req,
+        not_cancelled(),
+        None,
+        Some(source.pki.identity("dest")),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind, "TransferInterrupted", "{}", error.message);
+    // Resumable: what landed stays staged.
+    assert!(dest
+        .path()
+        .join("hub/.spark-pulse-staging/models--o--n")
+        .join(REV)
+        .is_dir());
+}
+
+#[tokio::test]
+async fn a_failed_swap_keeps_the_staged_copy() {
+    use std::os::unix::fs::PermissionsExt;
+    let source = source().await;
+    let dest = tempfile::tempdir().unwrap();
+    let repo = dest_repo(dest.path());
+    let snapshots = repo.join("snapshots");
+    std::fs::create_dir_all(snapshots.join(REV)).unwrap();
+    std::fs::create_dir_all(repo.join("blobs")).unwrap();
+    // A published copy whose snapshots directory cannot be renamed within.
+    std::fs::set_permissions(&snapshots, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::create_dir(snapshots.join("probe")).is_ok() {
+        // Running as a user the mode does not bind (root): nothing to prove.
+        std::fs::set_permissions(&snapshots, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let req = request(&source, &repo, "src", &["127.0.0.1"]);
+    let error = download::run(
+        req,
+        not_cancelled(),
+        None,
+        Some(source.pki.identity("dest")),
+    )
+    .await
+    .unwrap_err();
+    std::fs::set_permissions(&snapshots, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(error.kind, "SwapFailed", "{}", error.message);
+    // The new snapshot is still staged (its links now point at blobs the swap
+    // had already moved into the published repository, so a retry reuses them).
+    let staging = dest
+        .path()
+        .join("hub/.spark-pulse-staging/models--o--n")
+        .join(REV);
+    assert!(
+        std::fs::symlink_metadata(staging.join("snapshots").join(REV).join("config.json")).is_ok()
+    );
+    assert!(repo.join("blobs").read_dir().unwrap().count() >= 2);
+}
+
+#[tokio::test]
 async fn a_ticket_for_other_files_is_refused_by_the_source() {
     let source = source().await;
     let dest = tempfile::tempdir().unwrap();

@@ -2134,6 +2134,20 @@ def replicate_to_nodes(
         # minutes and over the ConnectX fabric it is under one, and an
         # operator watching the slow one deserves to be told which they got.
         route = _transfer_route(node)
+        if not announce:
+            # The pull's started event stands; say which wire the copy is on.
+            publish_event(
+                EVENT_REPLICATION_PROGRESS,
+                model_id,
+                {
+                    "model": model_id,
+                    "node": node,
+                    "bytes_done": 0,
+                    "bytes_total": bytes_total,
+                    "transfer_address": route.address,
+                    "transfer_via_fabric": route.via_fabric,
+                },
+            )
         if announce:
             publish_event(
                 EVENT_REPLICATION_STARTED,
@@ -2207,7 +2221,9 @@ PULL_TTL_SECONDS = 900
 MAX_PULL_ATTEMPTS = 12
 
 #: Failures a second serve cannot cure: bad bytes, a refusal, and the node's own
-#: disk (full, not writable, a staged copy that did not check out).
+#: disk (full, not writable, read-only, a staged copy that did not check out).
+#: A transient I/O error (``OSError``) and a failed swap (``SwapFailed``) are not
+#: here: the agent keeps the staging for them, but nothing re-serves for them.
 _FINAL_PULL_ERRORS = frozenset(
     {
         "HashMismatch",
@@ -2215,14 +2231,15 @@ _FINAL_PULL_ERRORS = frozenset(
         "DownloadCancelled",
         "DiskFull",
         "PermissionError",
-        "OSError",
+        "ReadOnlyFilesystem",
         "StagedCheckFailed",
     }
 )
 
 #: What the agent says when the source listener's time ran out: the listener's
 #: own refusal (``TicketExpired``), or a stream it cut at its deadline
-#: (``TransferInterrupted``, which only counts after a serve's whole lifetime).
+#: (``TransferInterrupted``: a short read, a refused or reset connection; it
+#: only counts after a serve's whole lifetime).
 _PULL_TTL_REFUSAL = "TicketExpired"
 _PULL_STREAM_CUT = "TransferInterrupted"
 

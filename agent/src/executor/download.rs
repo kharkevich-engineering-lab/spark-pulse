@@ -98,31 +98,69 @@ async fn run_inner(
     };
     let staged = plan.publish_to.is_some().then(|| plan.repo.clone());
     let outcome = transfer(plan, request, cancel, progress, identity).await;
-    if let (Err(error), Some(staging)) = (&outcome, staged) {
-        // A failure no later attempt can cure leaves nothing behind; one a
-        // retry may cure (a dropped listener, a cancel) keeps what landed.
-        if is_final(&error.kind) {
-            remove_staging(&staging);
-        }
-    }
+    settle(&outcome, staged.as_deref());
     outcome
 }
 
+/// What a failed pull leaves behind. A failure no later attempt can cure
+/// discards the staged copy; one a retry may cure (a dropped listener, a
+/// cancel, a transient I/O error) keeps what landed so the retry resumes. A
+/// failed *swap* keeps it too: the staging then holds the only whole copy.
+fn settle<T>(outcome: &Result<T, OpError>, staging: Option<&Path>) {
+    if let (Err(error), Some(staging)) = (outcome, staging) {
+        if is_final(&error.kind) {
+            remove_staging(staging);
+        }
+    }
+}
+
 /// Error kinds a second attempt cannot cure: the staged copy is discarded.
+/// Only a failure that names its cause is final; a generic `OSError` (EIO,
+/// ENOENT, EINTR) is not.
 fn is_final(kind: &str) -> bool {
     matches!(
         kind,
-        "HashMismatch" | "DiskFull" | "PermissionError" | "OSError" | "StagedCheckFailed"
+        "HashMismatch"
+            | "DiskFull"
+            | "PermissionError"
+            | "ReadOnlyFilesystem"
+            | "StagedCheckFailed"
     )
+}
+
+/// Serialises changes to the staging tree's directory structure: creating a
+/// revision's directories, clearing old-layout entries, and removing a per-repo
+/// directory that has just become empty, which would otherwise race another
+/// revision's `create_dir_all` under it.
+fn structure_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Remove a staging directory and its per-repo parent when that is now empty.
 fn remove_staging(staging: &Path) {
+    let _structure = structure_lock();
     let _ = std::fs::remove_dir_all(staging);
     if let Some(parent) = staging.parent() {
         let _ = std::fs::remove_dir(parent);
     }
 }
+
+/// Entries an earlier layout left directly under the per-repo staging
+/// directory (the staging used to be that directory itself, not a revision's
+/// directory in it): nothing resumes from them, so they are removed.
+fn clear_old_layout(staging: &Path) {
+    let Some(per_repo) = staging.parent() else {
+        return;
+    };
+    for name in RESERVED_NAMES {
+        let _ = std::fs::remove_dir_all(per_repo.join(name));
+    }
+}
+
+/// Names of the repository layout, which a revision may never take: they are
+/// what an old staging directory held directly under the per-repo one.
+const RESERVED_NAMES: [&str; 5] = ["blobs", "snapshots", "refs", "trees", ".spark-pulse"];
 
 /// The staging directories being written by this process.
 fn staging_in_use() -> &'static std::sync::Mutex<std::collections::HashSet<PathBuf>> {
@@ -163,10 +201,16 @@ async fn transfer(
     progress: Option<ProgressFn>,
     identity: Option<super::serve::Identity>,
 ) -> Result<SnapshotTransfer, OpError> {
-    for sub in ["blobs", "snapshots", "refs", "trees"] {
-        make_dir(&plan.repo.join(sub))?;
+    {
+        let _structure = structure_lock();
+        if plan.publish_to.is_some() {
+            clear_old_layout(&plan.repo);
+        }
+        for sub in ["blobs", "snapshots", "refs", "trees"] {
+            make_dir(&plan.repo.join(sub))?;
+        }
+        make_dir(&plan.snapshot)?;
     }
-    make_dir(&plan.snapshot)?;
 
     // From the Hub, or from one peer's listener (#313). Either way the plan,
     // the hashes and the layout are the same; only where the bytes come from
@@ -270,7 +314,10 @@ async fn transfer(
     let (repo_path, snapshot_path) = match &plan.publish_to {
         Some(published) => {
             check_staged(&plan)?;
-            publish(&plan.repo, published, &plan.revision)?;
+            // A failed swap is reported as such, whatever io kind it was: the
+            // staging is then the only whole copy and must survive it.
+            publish(&plan.repo, published, &plan.revision)
+                .map_err(|e| OpError::new("SwapFailed", e.message))?;
             (
                 published.clone(),
                 published.join("snapshots").join(&plan.revision),
@@ -508,7 +555,7 @@ impl Plan {
             return Err(value_error("model_id is required and must be org/name"));
         }
         let revision = request.revision.trim().to_string();
-        if !safe_component(&revision) {
+        if !safe_revision(&revision) {
             return Err(value_error(
                 "revision must name a commit (letters, digits, '-', '_', '.')",
             ));
@@ -646,6 +693,17 @@ fn safe_component(part: &str) -> bool {
     !part.is_empty() && part != "." && part != ".." && !part.contains(['/', '\\', '\0'])
 }
 
+/// A revision becomes a directory name: letters, digits, `-`, `_` and `.`
+/// only, not starting with a dot, and not one of the layout's own names.
+fn safe_revision(revision: &str) -> bool {
+    safe_component(revision)
+        && !revision.starts_with('.')
+        && revision
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && !RESERVED_NAMES.contains(&revision)
+}
+
 fn value_error(message: &str) -> OpError {
     OpError::new("ValueError", message)
 }
@@ -686,6 +744,17 @@ impl Shared {
             "the source node"
         } else {
             "the Hub"
+        }
+    }
+
+    /// What a transfer that stops short is called. From a peer it is
+    /// `TransferInterrupted`, which the control plane resumes when the serve
+    /// had run its whole lifetime; from the Hub it is an ordinary failure.
+    fn interrupted_kind(&self) -> &'static str {
+        if self.peer.is_some() {
+            "TransferInterrupted"
+        } else {
+            "RuntimeError"
         }
     }
 
@@ -776,8 +845,9 @@ async fn fetch(shared: &Shared, plan: &Plan, group: &[usize]) -> Result<(), OpEr
         shared.bytes_done.fetch_add(have, Ordering::SeqCst);
     }
     if have != entry.size {
+        // A clean EOF short of the size: from a peer, a listener that closed.
         return Err(OpError::new(
-            "RuntimeError",
+            shared.interrupted_kind(),
             format!("got {have} bytes, the manifest says {}", entry.size),
         ));
     }
@@ -870,8 +940,10 @@ async fn download_into(
     let mut response = send_cancellable(&shared.cancel, request)
         .await?
         .map_err(|error| {
+            // From a peer, a refused or reset connection is a listener that
+            // has gone: the same thing as one cut mid-stream.
             OpError::new(
-                "RuntimeError",
+                shared.interrupted_kind(),
                 format!("requesting the file: {}", describe(&error)),
             )
         })?;
@@ -895,7 +967,7 @@ async fn download_into(
                 .unwrap_or("");
             // The listener's own time limit is the one refusal a fresh serve
             // cures; the control plane keys its retry on this kind.
-            let kind = if why == "ticket expired" {
+            let kind = if why == super::serve::ticket::EXPIRED_REASON {
                 "TicketExpired"
             } else {
                 "RuntimeError"
@@ -950,19 +1022,15 @@ async fn download_into(
             .await
             .map_err(|_| {
                 OpError::new(
-                    "RuntimeError",
+                    shared.interrupted_kind(),
                     format!("{} stopped sending (timed out)", shared.origin()),
                 )
             })?
             .map_err(|error| {
-                // From a peer, a stream that stops is how a listener that ran
-                // out its time looks from here.
-                let kind = if shared.peer.is_some() {
-                    "TransferInterrupted"
-                } else {
-                    "RuntimeError"
-                };
-                OpError::new(kind, format!("reading the file: {}", describe(&error)))
+                OpError::new(
+                    shared.interrupted_kind(),
+                    format!("reading the file: {}", describe(&error)),
+                )
             })?;
         let Some(chunk) = next else { break };
         if have + chunk.len() as u64 > entry.size {
@@ -1054,11 +1122,18 @@ fn io_error(path: &Path, repo: &Path, error: &std::io::Error) -> OpError {
             ),
         );
     }
-    // ENOSPC and EDQUOT: no retry makes room.
-    if matches!(error.raw_os_error(), Some(28 | 122)) {
-        return OpError::new("DiskFull", format!("{message} — the disk is full"));
+    // Only a failure that names its cause is final: no retry makes room
+    // (ENOSPC, EDQUOT) or makes a read-only filesystem writable (EROFS).
+    // Anything else (EIO, ENOENT, EINTR) may be transient and stays a
+    // generic `OSError`, which keeps the staging.
+    match error.raw_os_error() {
+        Some(28 | 122) => OpError::new("DiskFull", format!("{message} — the disk is full")),
+        Some(30) => OpError::new(
+            "ReadOnlyFilesystem",
+            format!("{message} — the filesystem is read-only"),
+        ),
+        _ => OpError::new("OSError", message),
     }
-    OpError::new("OSError", message)
 }
 
 fn make_dir(path: &Path) -> Result<(), OpError> {
@@ -1805,5 +1880,88 @@ mod tests {
         check_staged(&plan).unwrap();
         std::fs::write(plan.snapshot.join("a.json"), b"abcd").unwrap();
         assert_eq!(check_staged(&plan).unwrap_err().kind, "StagedCheckFailed");
+    }
+
+    #[test]
+    fn only_a_failure_that_names_its_cause_is_final() {
+        let repo = Path::new("/hub/models--o--n");
+        let kind = |code: i32| io_error(repo, repo, &std::io::Error::from_raw_os_error(code)).kind;
+        assert_eq!(kind(28), "DiskFull");
+        assert_eq!(kind(13), "PermissionError");
+        assert_eq!(kind(30), "ReadOnlyFilesystem");
+        for transient in [5, 2, 4] {
+            let k = kind(transient);
+            assert_eq!(k, "OSError");
+            assert!(!is_final(&k), "{k}");
+        }
+        for k in [
+            "DiskFull",
+            "PermissionError",
+            "ReadOnlyFilesystem",
+            "HashMismatch",
+        ] {
+            assert!(is_final(k), "{k}");
+        }
+        assert!(!is_final("SwapFailed") && !is_final("TransferInterrupted"));
+    }
+
+    #[test]
+    fn a_transient_failure_keeps_the_staging_and_a_final_one_removes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir
+            .path()
+            .join(".spark-pulse-staging/models--o--n")
+            .join(REV);
+        std::fs::create_dir_all(staging.join("blobs")).unwrap();
+        let eio = Err::<(), _>(io_error(
+            &staging,
+            &staging,
+            &std::io::Error::from_raw_os_error(5),
+        ));
+        settle(&eio, Some(&staging));
+        assert!(staging.join("blobs").is_dir());
+        settle(
+            &Err::<(), _>(OpError::new("SwapFailed", "x")),
+            Some(&staging),
+        );
+        assert!(staging.join("blobs").is_dir());
+        settle(&Err::<(), _>(OpError::new("DiskFull", "x")), Some(&staging));
+        assert!(!staging.exists());
+        assert!(!dir
+            .path()
+            .join(".spark-pulse-staging/models--o--n")
+            .exists());
+    }
+
+    #[test]
+    fn a_revision_is_a_safe_directory_name() {
+        assert!(safe_revision(REV));
+        assert!(safe_revision("v1.0-rc_2"));
+        for bad in [
+            "",
+            ".",
+            "..",
+            ".hidden",
+            "a/b",
+            "a\\b",
+            "a b",
+            "blobs",
+            "snapshots",
+        ] {
+            assert!(!safe_revision(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn old_layout_entries_under_the_per_repo_staging_are_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let per_repo = dir.path().join(".spark-pulse-staging/models--o--n");
+        std::fs::create_dir_all(per_repo.join("blobs")).unwrap();
+        std::fs::create_dir_all(per_repo.join("snapshots")).unwrap();
+        std::fs::create_dir_all(per_repo.join(REV).join("blobs")).unwrap();
+        clear_old_layout(&per_repo.join(REV));
+        assert!(!per_repo.join("blobs").exists());
+        assert!(!per_repo.join("snapshots").exists());
+        assert!(per_repo.join(REV).join("blobs").is_dir());
     }
 }

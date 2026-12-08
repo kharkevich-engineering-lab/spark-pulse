@@ -88,13 +88,7 @@ impl PeerVerifier {
         let issued = self.roots.iter().any(|root| {
             x509_parser::parse_x509_certificate(root)
                 .ok()
-                .is_some_and(|(_, ca)| {
-                    // The CA must be in date and be the named issuer; the
-                    // signature alone says only that some key signed it.
-                    ca.validity().is_valid()
-                        && leaf.issuer().as_raw() == ca.subject().as_raw()
-                        && leaf.verify_signature(Some(ca.public_key())).is_ok()
-                })
+                .is_some_and(|(_, ca)| issued_by(&leaf, &ca))
         });
         if !issued {
             return Err("the source's certificate was not issued by the cluster CA".into());
@@ -109,6 +103,46 @@ impl PeerVerifier {
         }
         Ok(())
     }
+}
+
+/// Whether `ca` issued `leaf`: a CA certificate, in date, named as the
+/// leaf's issuer (by name, or by its key identifier when the names differ in
+/// encoding only), and the key that signed the leaf. The signature alone says
+/// only that some key signed it.
+fn issued_by(
+    leaf: &x509_parser::certificate::X509Certificate<'_>,
+    ca: &x509_parser::certificate::X509Certificate<'_>,
+) -> bool {
+    if !ca.is_ca() || !ca.validity().is_valid() {
+        return false;
+    }
+    let named = leaf.issuer() == ca.subject() || key_identifiers_match(leaf, ca);
+    named && leaf.verify_signature(Some(ca.public_key())).is_ok()
+}
+
+/// The leaf's authority key identifier is the CA's subject key identifier.
+fn key_identifiers_match(
+    leaf: &x509_parser::certificate::X509Certificate<'_>,
+    ca: &x509_parser::certificate::X509Certificate<'_>,
+) -> bool {
+    use x509_parser::extensions::ParsedExtension;
+    let authority = leaf
+        .extensions()
+        .iter()
+        .find_map(|e| match e.parsed_extension() {
+            ParsedExtension::AuthorityKeyIdentifier(aki) => {
+                aki.key_identifier.as_ref().map(|k| k.0.to_vec())
+            }
+            _ => None,
+        });
+    let subject = ca
+        .extensions()
+        .iter()
+        .find_map(|e| match e.parsed_extension() {
+            ParsedExtension::SubjectKeyIdentifier(ski) => Some(ski.0.to_vec()),
+            _ => None,
+        });
+    matches!((authority, subject), (Some(a), Some(s)) if a == s)
 }
 
 impl ServerCertVerifier for PeerVerifier {
