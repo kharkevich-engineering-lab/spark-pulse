@@ -343,14 +343,17 @@ def read_env_values(scope: ServiceScope = "system") -> dict[str, str]:
     return found
 
 
-def _write_env_file(path: Path, content: str, *, world_readable: bool) -> None:
-    """Write the env file 0600 from the first byte; widen to 0644 only when the
-    caller says it holds nothing private."""
+def _write_env_file(path: Path, content: str, *, private: bool, system: bool) -> None:
+    """Write the env file and set its mode explicitly, whatever it was before.
+
+    0600 when it holds a secret (a database URL) and for a user-scope file;
+    0644 for a system file without one. Created 0600, so it is never readable
+    before the mode is set.
+    """
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as handle:
+        os.fchmod(handle.fileno(), 0o600 if private or not system else 0o644)
         handle.write(content)
-    if world_readable:
-        path.chmod(0o644)
 
 
 def read_role(scope: ServiceScope = "system") -> str:
@@ -425,11 +428,11 @@ def install_systemd(
         env_content += "SPARK_PULSE_CONTROL_AGENT=off\n"
     for key, value in (env_extra or {}).items():
         env_content += render_env_line(key, value)
-    private = bool(env_extra) or (
-        env_file.exists() and (env_file.stat().st_mode & 0o077) == 0
-    )
     _write_env_file(
-        env_file, env_content, world_readable=scope == "system" and not private
+        env_file,
+        env_content,
+        private="SPARK_PULSE_DATABASE_URL" in (env_extra or {}),
+        system=scope == "system",
     )
 
     # Create service unit

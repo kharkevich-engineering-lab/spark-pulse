@@ -193,9 +193,9 @@ def test_the_env_file_is_private_from_the_start_and_never_widened(
 ):
     monkeypatch.setattr(service.Path, "home", lambda: tmp_path)
     path = tmp_path / "e.env"
-    service._write_env_file(path, "A=1\n", world_readable=False)
+    service._write_env_file(path, "A=1\n", private=True, system=True)
     assert path.stat().st_mode & 0o777 == 0o600
-    service._write_env_file(path, "A=2\n", world_readable=False)
+    service._write_env_file(path, "A=2\n", private=True, system=True)
     assert path.stat().st_mode & 0o777 == 0o600
 
 
@@ -212,3 +212,18 @@ def test_read_role_checks_both_scopes_before_the_agent_unit(monkeypatch, tmp_pat
     unit.parent.mkdir(parents=True)
     unit.write_text("")
     assert service.read_role("user") == "control"
+
+
+def test_a_database_url_makes_a_reinstalled_env_file_0600_and_none_leaves_0644(
+    monkeypatch, tmp_path
+):
+    path = tmp_path / "e.env"
+    path.write_text("old\n")
+    path.chmod(0o644)
+    service._write_env_file(path, "A=1\n", private=True, system=True)
+    assert path.stat().st_mode & 0o777 == 0o600
+    path.chmod(0o644)
+    service._write_env_file(path, "A=1\n", private=False, system=True)
+    assert path.stat().st_mode & 0o777 == 0o644
+    service._write_env_file(path, "A=1\n", private=False, system=False)
+    assert path.stat().st_mode & 0o777 == 0o600
