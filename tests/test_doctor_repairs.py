@@ -52,6 +52,11 @@ def _clean(monkeypatch):
     # The simulated agent never drops when its user manager restarts: do not
     # wait for a drop that will not come.
     monkeypatch.setattr(doctor, "AGENT_DROP_WAIT_SECONDS", 0.0)
+
+    async def instantly(_seconds):
+        return None
+
+    monkeypatch.setattr(doctor, "_sleep", instantly)
     profiles.reset()
     helper_sim.reset()
     yield
@@ -2314,6 +2319,93 @@ async def test_a_partial_helper_failure_is_reported_and_never_retried_over_ssh(
     assert not any("set-ntp" in m for m in mutations(node, mark))
 
 
+@pytest.mark.asyncio
+async def test_the_repair_is_verified_by_looking_again_until_the_first_sync(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    """The service was just switched on: the first read after the repair says
+    "waiting for the first sync", and the verify polls (bounded) until it is
+    synchronised rather than judging the repair on that first read."""
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    node.with_ntp_off()
+    waits = []
+
+    async def counted(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(doctor, "_sleep", counted)
+    treated = await treat(agent_server, report.node_id, access=None)
+    assert node.signals.sync_in_reads == 0
+    assert treated.get("time-sync").status == "ok"
+    assert (
+        0
+        < len(waits)
+        <= doctor.TIME_SYNC_VERIFY_SECONDS / doctor.TIME_SYNC_POLL_SECONDS
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_verify_gives_up_after_its_bound_and_judges_what_it_reads(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    node.with_ntp_off()
+    # A source that is never found: the clock stays unsynchronised.
+    monkeypatch.setattr(type(node.signals), "sync_in_reads", 10_000, raising=False)
+    monkeypatch.setitem(
+        helper_sim._HANDLERS,
+        "SetTimeSync",
+        lambda request, n: (
+            setattr(n.signals, "ntp_enabled", True),
+            setattr(n.signals, "ntp_synchronized", False),
+            setattr(n.signals, "time_service_age", 2),
+            helper_pb2.TimeSyncSet(enabled=True),
+        )[-1],
+    )
+    waits = []
+
+    async def counted(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(doctor, "_sleep", counted)
+    treated = await treat(agent_server, report.node_id, access=None)
+    assert sum(waits) <= doctor.TIME_SYNC_VERIFY_SECONDS
+    assert treated.get("time-sync").status == "warn"
+
+
+@pytest.mark.asyncio
+async def test_a_partial_failure_of_another_action_is_not_this_actions_handling(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet, monkeypatch
+):
+    """Only ``SetTimeSync`` is reported-and-stopped by the generic branch: a
+    ``partial:`` from any other row's action keeps the old handling (it falls to
+    the next transport)."""
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    node.linger[USER] = False
+    monkeypatch.setitem(
+        helper_sim._HANDLERS,
+        "EnableLinger",
+        lambda request, _node: helper_pb2.Failure(
+            kind=helper_pb2.FAILED, detail="partial: boom; ran: [x]"
+        ),
+    )
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=access(),
+        connector=agent_fleet,
+        sudo_password_prompt=password_prompt(PASSWORD),
+    )
+    repair = next(r for r in treated.repairs if r.check == "linger")
+    assert repair.via == "ssh" and repair.applied
+
+
 def test_the_simulated_helper_sets_time_sync_either_way(tmp_path):
     node, services, _ = sim_node(tmp_path)
     off = helper.invoke(
@@ -2323,4 +2415,4 @@ def test_the_simulated_helper_sets_time_sync_either_way(tmp_path):
     on = helper.invoke(
         object(), helper_pb2.SetTimeSync(enabled=True), services=services
     )
-    assert on.enabled is True and node.signals.ntp_synchronized is True
+    assert on.enabled is True and node.signals.sync_in_reads == 3

@@ -373,17 +373,22 @@ class _Reads:
             line.partition("=")[::2] for line in text.splitlines() if "=" in line
         )
         synchronized = values.get("NTPSynchronized", "").strip()
-        return [
-            _ok(
-                "time_sync",
-                {
-                    "read": code == 0 and synchronized in ("yes", "no"),
-                    "problem": "" if code == 0 else _first(text),
-                    "synchronized": synchronized,
-                    "ntp": values.get("NTP", "").strip(),
-                },
+        signals = self.node.signals
+        readings: dict[str, Any] = {
+            "read": code == 0 and synchronized in ("yes", "no"),
+            "problem": "" if code == 0 else _first(text),
+            "synchronized": synchronized,
+            "ntp": values.get("NTP", "").strip(),
+            "uptime_seconds": signals.uptime_seconds,
+        }
+        if signals.ntp_enabled:
+            age = signals.time_service_age
+            readings["service_age_seconds"] = (
+                min(age, signals.uptime_seconds)
+                if age is not None
+                else signals.uptime_seconds
             )
-        ]
+        return [_ok("time_sync", readings)]
 
     def storage(self) -> list[Finding]:
         signals = self.node.signals
@@ -409,13 +414,15 @@ class _Reads:
         ]
         total = 4 * 1024**4
         inodes = signals.inodes_free if signals.inodes_free is not None else 200_000_000
-        places = [
-            (
-                "hf-cache",
-                signals.model_disk_free,
-                "/home/" + self.user + "/.cache/huggingface",
+        places = []
+        if self.request.model_dir:
+            places.append(
+                (
+                    "hf-cache",
+                    signals.model_disk_free,
+                    self.request.model_dir.replace("~", "/home/" + self.user, 1),
+                )
             )
-        ]
         if read and root.strip().startswith("/"):
             places.append(("engine-root", signals.engine_root_free, root.strip()))
         for subject, free, path in places:

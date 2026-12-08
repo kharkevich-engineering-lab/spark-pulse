@@ -79,6 +79,35 @@ def test_an_unsynchronised_clock_with_the_service_on_is_a_humans_and_not_fixable
     assert unread.verdict == dc.NEEDS_HUMAN and unread.remedy != dc.TIME_SYNC_REMEDY
 
 
+def _fresh(uptime=None, age=None, ntp="yes") -> Reads:
+    values = dict(_time("no", ntp).values)
+    if uptime is not None:
+        values["uptime_seconds"] = uptime
+    if age is not None:
+        values["service_age_seconds"] = age
+    return Reads(values=values)
+
+
+def test_a_clock_just_after_boot_is_waiting_for_its_first_sync_not_broken():
+    found = _check("time-sync", _fresh(uptime=90, age=85))
+    assert found.status == "warn" and "waiting for the first sync" in found.detail
+    assert found.verdict == dc.NOTHING_TO_DO and not found.remedy
+
+
+def test_a_service_just_switched_on_on_a_long_running_node_is_waiting_too():
+    found = _check("time-sync", _fresh(uptime=900_000, age=12))
+    assert found.status == "warn" and "12s ago" in found.detail
+
+
+def test_a_service_that_has_run_a_long_time_and_cannot_sync_is_broken():
+    found = _check("time-sync", _fresh(uptime=900_000, age=800_000))
+    assert found.status == "broken" and found.verdict == dc.NEEDS_HUMAN
+    # With no age to go on (another time service), it is judged as before.
+    assert _check("time-sync", _fresh()).status == "broken"
+    # A service that is off is never "waiting".
+    assert _check("time-sync", _fresh(uptime=30, ntp="no")).status == "broken"
+
+
 def test_a_time_sync_the_node_would_not_say_is_unknown():
     found = _check(
         "time-sync", _time("", "", read=False, problem="timedatectl is not installed")
@@ -223,9 +252,19 @@ def test_no_swap_configured_is_ok():
 def test_without_a_baseline_the_absolute_swap_used_decides():
     small = _check("swap", _swap(8 * 1024 * 1024, 2048))
     assert small.status == "ok" and "no earlier reading" in small.detail
-    heavy = _check("swap", _swap(8 * 1024 * 1024, 2 * 1024 * 1024))
-    assert heavy.status == "warn" and heavy.verdict == dc.NEEDS_HUMAN
-    assert "2048 MiB of swap is in use" in heavy.detail
+    # Idle swapped-out pages are not a node short of memory: with no baseline
+    # nothing is measured, so nothing is warned about.
+    idle = _check("swap", _swap(8 * 1024 * 1024, 6 * 1024 * 1024))
+    assert idle.status == "ok" and idle.verdict == dc.NOTHING_TO_DO
+    assert "6144 MiB of 8192 MiB of swap in use" in idle.detail
+
+
+def test_idle_swapped_pages_stay_ok_when_the_counters_do_not_move():
+    reads = _swap(8 * 1024 * 1024, 6 * 1024 * 1024, pswpin=1_000, pswpout=2_000)
+    found = _check(
+        "swap", reads, CheckContext(previous={"pswpin": 1_000.0, "pswpout": 2_000.0})
+    )
+    assert found.status == "ok"
 
 
 def test_a_swap_delta_against_the_previous_reading_is_active_swapping():
@@ -302,6 +341,17 @@ def test_within_five_degrees_of_the_critical_limit_is_a_warning():
     assert hot.status == "warn" and "within 5 C" in hot.detail
     edge = _check("nvme-health", _nvme(_drive(temp_c=79.9)))
     assert edge.status == "ok"
+
+
+def test_a_drive_with_a_temperature_and_no_critical_limit_is_judged_on_state_and_alarm():
+    values = {k: v for k, v in _drive().values.items() if k != "crit_c"}
+    found = _check("nvme-health", _nvme(Row("nvme0", "controller", values)))
+    assert found.status == "ok" and "no critical limit reported" in found.detail
+    dead = {**values, "state": "dead"}
+    assert (
+        _check("nvme-health", _nvme(Row("nvme0", "controller", dead))).status
+        == "broken"
+    )
 
 
 def test_an_entry_sysfs_would_not_say_is_unknown_never_ok():
@@ -390,10 +440,10 @@ async def test_the_injected_faults_each_show_on_their_own_check(
     found = _host(await _diagnose(agent_server, agent_fleet, agent_bundle, node))
     profiles.reset()
     assert found["time-sync"].status == "broken"
-    assert found["time-sync"].verdict == dc.FIXABLE or found["time-sync"].remedy
+    assert found["time-sync"].remedy == dc.TIME_SYNC_REMEDY
     assert found["model-disk"].status == "warn"
     assert found["docker-storage"].status == "warn"
-    assert found["swap"].status == "warn"
+    assert found["swap"].status == "ok"  # no baseline: nothing measured
     assert found["nvme-health"].status == "broken"
 
 
@@ -421,6 +471,40 @@ async def test_the_control_node_and_a_peer_are_asked_the_same_way(
     found = await diagnose(agent_server, report.node_id)
     profiles.reset()
     assert all(found.get(c).channel == "agent" for c in HOST_IDS)
+
+
+@pytest.mark.asyncio
+async def test_the_model_disk_is_measured_where_the_deploy_binds_the_cache(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    from spark_pulse.agent import doctor
+
+    seen = []
+    real = diagnosis.DiagnoseRequest.to_pb
+
+    def spy(self):
+        seen.append(self.model_dir)
+        return real(self)
+
+    monkeypatch.setattr(diagnosis.DiagnoseRequest, "to_pb", spy)
+    profiles.reset()
+    node = make_node(tmp_path)
+    await _diagnose(agent_server, agent_fleet, agent_bundle, node)
+    profiles.reset()
+    assert doctor._model_dir() and doctor._model_dir() in seen
+
+
+@pytest.mark.asyncio
+async def test_a_freshly_booted_node_is_waiting_not_broken(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    profiles.reset()
+    node = make_node(tmp_path)
+    node.with_clock_unsynced().with_uptime(60)
+    found = _host(await _diagnose(agent_server, agent_fleet, agent_bundle, node))
+    profiles.reset()
+    assert found["time-sync"].status == "warn"
+    assert "waiting for the first sync" in found["time-sync"].detail
 
 
 def test_the_injectors_change_only_what_they_name():

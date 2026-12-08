@@ -450,7 +450,7 @@ fn answer(check: &str, req: &Diagnose, env: &Env, deadline: Instant) -> Vec<Chec
         "gpu" => vec![gpu(env)],
         "gpu_xid" => vec![gpu_xid(env)],
         "time_sync" => vec![time_sync(env)],
-        "storage" => storage(env),
+        "storage" => storage(env, &req.model_dir),
         "swap" => vec![swap(env)],
         "nvme" => nvme(env),
         "fabric_peers" => fabric_peers(env, &req.peers),
@@ -1418,11 +1418,36 @@ fn gpu_xid(env: &Env) -> CheckFinding {
 
 // -- the host (#270): time sync, the model disk, container storage, swap, NVMe --
 
-/// Where the Hugging Face cache lives, as a path under the agent's home: the
-/// bind every engine run mounts. The agent does not consult `HF_HOME` (a peer's
-/// environment is not the operator's), so a cache moved elsewhere is judged by
-/// the engine-cache reads instead.
-const HF_CACHE: &str = "~/.cache/huggingface";
+/// Seconds since boot, from `/proc/uptime`.
+fn uptime_seconds(host: &Host) -> Option<u64> {
+    let text = host.read("/proc/uptime")?;
+    let first = text.split_whitespace().next()?;
+    Some(first.parse::<f64>().ok()? as u64)
+}
+
+/// How long `systemd-timesyncd` has been active: the uptime less the monotonic
+/// time it entered `active`. `None` when the unit never was (zero), or its
+/// state could not be read, or another time service is in use.
+fn time_service_age(env: &Env, uptime: Option<u64>) -> Option<u64> {
+    let ran = systemctl(
+        env,
+        &[
+            "show",
+            "-p",
+            "ActiveEnterTimestampMonotonic",
+            "--value",
+            "systemd-timesyncd.service",
+        ],
+    );
+    if !ran.ok() {
+        return None;
+    }
+    let entered = ran.stdout.trim().parse::<u64>().ok()? / 1_000_000;
+    if entered == 0 {
+        return None;
+    }
+    Some(uptime?.saturating_sub(entered))
+}
 
 /// What `timedatectl show -p NTPSynchronized -p NTP` printed, as `yes`/`no`
 /// each, or empty when the key is absent or says anything else.
@@ -1469,15 +1494,20 @@ fn time_sync(env: &Env) -> CheckFinding {
             &ran.stderr
         })
     };
-    read_ok(
-        "time_sync",
-        vec![
-            flag("read", !synchronized.is_empty()),
-            text("problem", problem),
-            text("synchronized", synchronized),
-            text("ntp", ntp),
-        ],
-    )
+    let uptime = uptime_seconds(env.host);
+    let mut readings = vec![
+        flag("read", !synchronized.is_empty()),
+        text("problem", problem),
+        text("synchronized", synchronized),
+        text("ntp", ntp),
+    ];
+    if let Some(up) = uptime {
+        readings.push(int("uptime_seconds", up));
+    }
+    if let Some(age) = time_service_age(env, uptime) {
+        readings.push(int("service_age_seconds", age));
+    }
+    read_ok("time_sync", readings)
 }
 
 /// `(driver, root)` out of `<driver> <root>`, the one line the runtime's
@@ -1592,7 +1622,7 @@ fn fs_row(host: &Host, subject: &str, path: &str) -> CheckFinding {
 /// The container runtime's storage driver and root, and the free space and
 /// inodes on the filesystems a model and an engine image land on: the Hugging
 /// Face cache and the runtime's root. Both disk and driver checks read this.
-fn storage(env: &Env) -> Vec<CheckFinding> {
+fn storage(env: &Env, model_dir: &str) -> Vec<CheckFinding> {
     let (runtime, driver, root, problem) = container_storage(env);
     let mut found = vec![read_ok(
         "storage",
@@ -1604,9 +1634,31 @@ fn storage(env: &Env) -> Vec<CheckFinding> {
             text("problem", problem),
         ],
     )];
-    if !env.host.home.as_os_str().is_empty() {
-        let home = env.host.home.clone();
-        found.push(fs_row(env.host, "hf-cache", &expand_home(HF_CACHE, &home)));
+    // The directory the control plane says the engine binds, never one chosen
+    // here. One the agent will not read is an unknown row naming why.
+    if !model_dir.is_empty() {
+        match engine_bound(model_dir, env.host, env.host.uid) {
+            Ok(()) if !env.host.home.as_os_str().is_empty() || !confined(model_dir) => {
+                let path = expand_home(model_dir, &env.host.home);
+                found.push(fs_row(env.host, "hf-cache", &path));
+            }
+            Ok(()) => found.push(finding(
+                "storage",
+                "fs",
+                UNKNOWN,
+                "no_home",
+                "hf-cache",
+                vec![],
+            )),
+            Err(reason) => found.push(finding(
+                "storage",
+                "fs",
+                UNKNOWN,
+                reason,
+                "hf-cache",
+                vec![text("path", model_dir)],
+            )),
+        }
     }
     if root.starts_with('/') {
         found.push(fs_row(env.host, "engine-root", &root));
@@ -1688,7 +1740,10 @@ fn nvme(env: &Env) -> Vec<CheckFinding> {
             let mut names: Vec<String> = entries
                 .flatten()
                 .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| n.starts_with("nvme") && n[4..].chars().all(|c| c.is_ascii_digit()))
+                .filter(|n| {
+                    n.strip_prefix("nvme")
+                        .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
+                })
                 .collect();
             names.sort();
             names
@@ -2725,6 +2780,48 @@ mod tests {
     }
 
     #[test]
+    fn time_sync_carries_the_uptime_and_how_long_the_service_has_run() {
+        let root = scratch("time-age");
+        write(&root, "/proc/uptime", "7200.55 14000.00\n");
+        let exec = Table::new(&[
+            (TIME, 0, "NTP=yes\nNTPSynchronized=no\n", ""),
+            (
+                "systemctl show -p ActiveEnterTimestampMonotonic --value systemd-timesyncd.service",
+                0,
+                "7190000000\n",
+                "",
+            ),
+        ]);
+        let found = ask(&root, &exec, "time_sync", |_| {});
+        assert_eq!(int_of(&found[0], "uptime_seconds"), 7200);
+        assert_eq!(int_of(&found[0], "service_age_seconds"), 10);
+        // Neither reading is made up when its source is missing.
+        let bare = scratch("time-age-none");
+        let none = Table::new(&[(TIME, 0, "NTP=yes\nNTPSynchronized=no\n", "")]);
+        let found = ask(&bare, &none, "time_sync", |_| {});
+        assert!(found[0].readings.iter().all(|r| r.name != "uptime_seconds"));
+        assert!(found[0]
+            .readings
+            .iter()
+            .all(|r| r.name != "service_age_seconds"));
+    }
+
+    #[test]
+    fn a_model_dir_the_agent_would_not_read_is_an_unknown_row_not_a_guess() {
+        let root = scratch("storage-refused");
+        let exec = Table::new(&[(DOCKER_INFO, 0, "overlay2 /var/lib/docker\n", "")]);
+        let found = ask(&root, &exec, "storage", |r| {
+            r.model_dir = "/etc".to_string()
+        });
+        let cache = row(&found, "hf-cache");
+        assert_eq!(cache.status, UNKNOWN);
+        assert_eq!(cache.reason_code, "refused_path");
+        // None named: no row at all, so the control plane says it was not asked.
+        let found = ask(&root, &exec, "storage", |_| {});
+        assert!(found.iter().all(|f| f.subject != "hf-cache"));
+    }
+
+    #[test]
     fn time_sync_that_cannot_be_asked_is_not_read_and_says_why() {
         let root = scratch("time-missing");
         let found = ask(&root, &Table::new(&[]), "time_sync", |_| {});
@@ -2742,7 +2839,9 @@ mod tests {
         fs::create_dir_all(root.join("home/spark/.cache/huggingface")).unwrap();
         fs::create_dir_all(root.join("var/lib/docker")).unwrap();
         let exec = Table::new(&[(DOCKER_INFO, 0, "overlayfs /var/lib/docker\n", "")]);
-        let found = ask(&root, &exec, "storage", |_| {});
+        let found = ask(&root, &exec, "storage", |r| {
+            r.model_dir = "~/.cache/huggingface".to_string()
+        });
         assert_eq!(text_of(&found[0], "runtime"), "docker");
         assert_eq!(text_of(&found[0], "driver"), "overlayfs");
         assert_eq!(text_of(&found[0], "root"), "/var/lib/docker");
@@ -2760,7 +2859,9 @@ mod tests {
         let root = scratch("storage-parent");
         fs::create_dir_all(root.join("home/spark")).unwrap();
         let exec = Table::new(&[(DOCKER_INFO, 0, "overlay2 /var/lib/docker\n", "")]);
-        let found = ask(&root, &exec, "storage", |_| {});
+        let found = ask(&root, &exec, "storage", |r| {
+            r.model_dir = "~/.cache/huggingface".to_string()
+        });
         let cache = row(&found, "hf-cache");
         assert_eq!(cache.status, OK);
         assert!(!flag_of(cache, "exact"));
@@ -2779,7 +2880,9 @@ mod tests {
             "overlay /home/spark/.local/share/containers/storage\n",
             "",
         )]);
-        let found = ask(&root, &exec, "storage", |_| {});
+        let found = ask(&root, &exec, "storage", |r| {
+            r.model_dir = "~/.cache/huggingface".to_string()
+        });
         assert_eq!(text_of(&found[0], "runtime"), "podman");
         assert_eq!(text_of(&found[0], "driver"), "overlay");
         // Docker installed and not answering stays Docker's problem.
@@ -2840,6 +2943,7 @@ mod tests {
         write(&root, &format!("{base}/hwmon3/temp1_alarm"), "0\n");
         // Only a controller's own entries count.
         write(&root, "/sys/class/nvme/nvme-subsys0/model", "x\n");
+        write(&root, "/sys/class/nvme/nvme/model", "x\n");
         let found = ask(&root, &Table::new(&[]), "nvme", |_| {});
         assert!(flag_of(&found[0], "present") && flag_of(&found[0], "listed"));
         assert_eq!(found.len(), 2);

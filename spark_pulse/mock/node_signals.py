@@ -125,6 +125,11 @@ class NodeSignals:
     ntp_enabled: bool = True
     #: Free bytes on the filesystems a model and an engine image land on, and
     #: free inodes on both; ``None`` is the node's own ``free_bytes`` / plenty.
+    #: Seconds the node's time service has been running; ``None`` is long enough.
+    time_service_age: int | None = None
+    #: Reads of ``timedatectl`` that still say not synchronised before it does:
+    #: a service just switched on takes a moment to find its source.
+    sync_in_reads: int = 0
     model_disk_free: int | None = None
     engine_root_free: int | None = None
     inodes_free: int | None = None
@@ -210,6 +215,10 @@ class NodeSignals:
         )
 
     def timedatectl(self) -> dict[str, str]:
+        if self.sync_in_reads > 0:
+            self.sync_in_reads -= 1
+            if self.sync_in_reads == 0:
+                self.ntp_synchronized = True
         return {
             "Timezone": "Etc/UTC",
             "NTP": "yes" if self.ntp_enabled else "no",
@@ -681,6 +690,10 @@ class FaultInjectors:
         """The node's time service is switched off, so it is not synchronised."""
         self.signals.ntp_enabled = False
         self.signals.ntp_synchronized = False
+        return self
+
+    def with_time_service_age(self, seconds: int):
+        self.signals.time_service_age = seconds
         return self
 
     def with_model_disk_free(self, free_bytes: int):

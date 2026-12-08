@@ -626,6 +626,11 @@ def _set_time_sync(request: Any, node: Any) -> Any:
     if node is not None:
         node.signals.ntp_enabled = request.enabled
         node.signals.ntp_synchronized = request.enabled
+        if request.enabled:
+            # Just switched on: it finds its source after a few reads.
+            node.signals.ntp_synchronized = False
+            node.signals.sync_in_reads = 3
+            node.signals.time_service_age = 2
     return helper_pb2.TimeSyncSet(enabled=request.enabled)
 
 

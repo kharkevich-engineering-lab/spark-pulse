@@ -57,8 +57,9 @@ LOW_INODE_FRACTION = 0.01
 #: about 4 MiB. Less is the kernel tidying, not a node under pressure.
 SWAP_ACTIVITY_PAGES = 1000
 
-#: With no earlier reading to difference, this much swap in use is worth saying.
-SWAP_USED_WARN_KB = 1024 * 1024
+#: A time service that started (or a node that booted) this recently has not
+#: had its first sync yet: that is waiting, not broken.
+FIRST_SYNC_GRACE_SECONDS = 600
 
 #: Within this many degrees of the drive's own critical limit.
 NVME_MARGIN_C = 5.0
@@ -98,6 +99,18 @@ def evaluate_time_sync(reads: Reads, ctx: CheckContext) -> Finding:
             "control plane's clock",
             verdict=FIXABLE,
             remedy=TIME_SYNC_REMEDY,
+        )
+    ages = [
+        int(v)
+        for v in (reads.get("uptime_seconds"), reads.get("service_age_seconds"))
+        if isinstance(v, int)
+    ]
+    if service == "yes" and ages and min(ages) < FIRST_SYNC_GRACE_SECONDS:
+        return Finding(
+            "time-sync",
+            "warn",
+            f"waiting for the first sync: the time service started {min(ages)}s "
+            "ago and the clock is not synchronised yet",
         )
     state = "is on" if service == "yes" else "could not be read"
     return Finding(
@@ -284,14 +297,6 @@ def evaluate_swap(reads: Reads, ctx: CheckContext) -> Finding:
         )
     if not total:
         return finding("ok", "no swap is configured")
-    if used >= SWAP_USED_WARN_KB:
-        return finding(
-            "warn",
-            f"{used // 1024} MiB of swap is in use; there is no earlier reading "
-            "to say whether it is still moving",
-            verdict=NEEDS_HUMAN,
-            remedy=SWAP_REMEDY,
-        )
     return finding(
         "ok",
         f"{used // 1024} MiB of {total // 1024} MiB of swap in use; no earlier "
@@ -319,8 +324,10 @@ def _judge_drive(row: Row) -> tuple[str, str]:
         return "broken", f"{label} is {state}, not live"
     if alarm == 1:
         return "broken", f"{label} raises its temperature alarm"
-    if not isinstance(temp, (int, float)) or not isinstance(crit, (int, float)):
+    if not isinstance(temp, (int, float)):
         return "unknown", f"{label}: its temperature could not be read"
+    if not isinstance(crit, (int, float)):
+        return "ok", f"{label} is live at {temp:.0f} C (no critical limit reported)"
     if temp >= crit - NVME_MARGIN_C:
         return (
             "warn",

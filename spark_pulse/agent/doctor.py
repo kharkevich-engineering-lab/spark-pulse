@@ -160,6 +160,11 @@ HELPER_RECHECK_SECONDS = 2.0
 AGENT_DROP_WAIT_SECONDS = 8.0
 AGENT_RECONNECT_WAIT_SECONDS = 90.0
 AGENT_POLL_SECONDS = 1.0
+#: A time service just switched on needs a moment to find its source: the
+#: re-check after the ``set-time-sync`` repair looks again this often, for up
+#: to this long, before it judges the clock.
+TIME_SYNC_VERIFY_SECONDS = 60.0
+TIME_SYNC_POLL_SECONDS = 5.0
 _sleep = asyncio.sleep
 
 #: How far the count is allowed to walk. A cache with 17,980 foreign entries
@@ -765,6 +770,7 @@ async def _check_catalogue(
         peers=list(fabric_checks.peers_of(base)),
         counters=list(fabric_checks.COUNTER_NAMES),
         cache_dirs=_engine_cache_dirs(),
+        model_dir=_model_dir(),
         tunings=diagnosis.tuning_request(tunings),
     )
     request.checks = [
@@ -1421,6 +1427,13 @@ def _engine_cache_dirs() -> list[str]:
     # for an ``HF_HOME`` elsewhere, which the agent accepts only when its own
     # environment names the same path.
     return list(tools.native_runtime.engine_cache_dirs())
+
+
+def _model_dir() -> str:
+    """The model cache the deploy binds, never restated here."""
+    from spark_pulse import tools
+
+    return str(tools.native_runtime.model_cache_dir())
 
 
 def _shell_path(path: str) -> str:
@@ -2241,6 +2254,29 @@ async def treat(
                 )
             )
             return report
+        waited = 0.0
+        while (
+            any(r.check == "time-sync" and r.applied for r in report.repairs)
+            and fresh.get("time-sync") is not None
+            and fresh.get("time-sync").status != "ok"
+            and waited < TIME_SYNC_VERIFY_SECONDS
+        ):
+            await _sleep(TIME_SYNC_POLL_SECONDS)
+            waited += TIME_SYNC_POLL_SECONDS
+            try:
+                fresh, _ = await _diagnose(
+                    server,
+                    node_id,
+                    access=access,
+                    connector=connector,
+                    tunings=named,
+                    auth_enabled=auth_enabled,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - judged on what was read
+                logger.warning("doctor: the time-sync re-check failed: %s", exc)
+                break
         if helper_status == "installed":
             # A unit the install started takes a moment to answer: look again
             # before judging it, and say what the install did and what the
@@ -2529,6 +2565,10 @@ async def _via_ssh(
     return replace(repair, via="ssh")
 
 
+#: Row actions whose partial failure is reported here and never retried over
+#: SSH. A clean-up has its own handling (`_tuning_via_helper`).
+_REPORTS_PARTIAL = ("SetTimeSync",)
+
 #: The helper actions that restart Docker and so refuse, unforced, while they
 #: cannot tell nothing is running (#307).
 _GATED_RESTARTS = ("RestartDocker", "MoveAsideBuildkitDb")
@@ -2586,7 +2626,11 @@ async def _via_helper(
             via=doctor_repairs.HELPER,
         )
     except tools.helper.HelperRefused as exc:
-        if exc.kind == "FAILED" and exc.detail.startswith("partial: "):
+        if (
+            row.helper_action in _REPORTS_PARTIAL
+            and exc.kind == "FAILED"
+            and exc.detail.startswith("partial: ")
+        ):
             # A step ran and a later one did not: running it all again over SSH
             # would stack a second attempt on a node in an unknown state.
             return Repair(

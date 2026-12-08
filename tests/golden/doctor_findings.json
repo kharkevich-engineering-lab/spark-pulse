@@ -22870,13 +22870,13 @@
    "category": "host",
    "channel": "agent",
    "check": "swap",
-   "detail": "3072 MiB of swap is in use; there is no earlier reading to say whether it is still moving",
+   "detail": "3072 MiB of 8192 MiB of swap in use; no earlier reading to compare activity with",
    "install": false,
-   "remedy": "memory is short on this node and the GPU shares it: lower a run's GPU memory fraction or stop one. The doctor changes neither swap nor swappiness",
-   "status": "warn",
+   "remedy": "",
+   "status": "ok",
    "tier": "light",
    "tuning": null,
-   "verdict": "needs-a-human-on-that-machine"
+   "verdict": "nothing-to-do"
   },
   {
    "category": "host",
@@ -23521,13 +23521,13 @@
    "category": "host",
    "channel": "agent",
    "check": "swap",
-   "detail": "3072 MiB of swap is in use; there is no earlier reading to say whether it is still moving",
+   "detail": "3072 MiB of 8192 MiB of swap in use; no earlier reading to compare activity with",
    "install": false,
-   "remedy": "memory is short on this node and the GPU shares it: lower a run's GPU memory fraction or stop one. The doctor changes neither swap nor swappiness",
-   "status": "warn",
+   "remedy": "",
+   "status": "ok",
    "tier": "light",
    "tuning": null,
-   "verdict": "needs-a-human-on-that-machine"
+   "verdict": "nothing-to-do"
   },
   {
    "category": "host",

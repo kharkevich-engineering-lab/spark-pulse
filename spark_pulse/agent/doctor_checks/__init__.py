@@ -37,7 +37,6 @@ from spark_pulse.agent.doctor_checks.model import (
 )
 from spark_pulse.agent.doctor_checks.fabric import FABRIC_CHECKS, FLEET_CHECKS
 from spark_pulse.agent.doctor_checks.gpu import GPU_CHECKS
-from spark_pulse.agent.doctor_checks.host import HOST_CHECKS, TIME_SYNC_REMEDY
 from spark_pulse.agent.doctor_checks.helper import (
     CHECK_IDS as HELPER_CHECK_IDS,
     evaluate_helper,
@@ -46,6 +45,7 @@ from spark_pulse.agent.doctor_checks.helper import (
     currency as helper_currency,
     unknown_findings as unknown_helper_findings,
 )
+from spark_pulse.agent.doctor_checks.host import HOST_CHECKS, TIME_SYNC_REMEDY
 from spark_pulse.agent.doctor_checks.node import (
     BUILDKIT_INVALID_DATABASE_REMEDY,
     DAEMON_DOWN_REMEDY,

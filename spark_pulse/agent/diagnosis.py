@@ -132,6 +132,8 @@ def refusals(request: "DiagnoseRequest") -> dict[str, str]:
     for path in request.identity_dirs:
         if not identity_dir(path):
             found["agent_disk"] = f"not an identity directory: {path!r}"
+    if request.model_dir and not engine_dir(request.model_dir):
+        found["storage"] = f"not a model cache directory: {request.model_dir!r}"
     for path in request.cache_dirs:
         if not engine_dir(path):
             found["engine_caches"] = f"not an engine cache directory: {path!r}"
@@ -151,6 +153,7 @@ def without(request: "DiagnoseRequest", refused: dict[str, str]) -> "DiagnoseReq
         checks=[c for c in request.checks if c not in refused],
         identity_dirs=[] if "agent_disk" in refused else request.identity_dirs,
         cache_dirs=[] if "engine_caches" in refused else request.cache_dirs,
+        model_dir="" if "storage" in refused else request.model_dir,
         tunings=[] if "tunings" in refused else request.tunings,
         unit="" if "unit" in refused else request.unit,
     )
@@ -173,6 +176,7 @@ class DiagnoseRequest:
     #: ``(id, units, also)`` per node clean-up.
     tunings: list[tuple[str, list[str], list[str]]] = field(default_factory=list)
     counters: list[str] = field(default_factory=list)
+    model_dir: str = ""
     #: When the control plane sent it and when the answer arrived, on its own
     #: clock: the clock read is placed between the two. Never sent.
     sent_at: float = 0.0
@@ -200,6 +204,7 @@ class DiagnoseRequest:
                 for i, units, also in self.tunings
             ],
             counters=self.counters,
+            model_dir=self.model_dir,
         )
 
     @classmethod
@@ -213,6 +218,7 @@ class DiagnoseRequest:
             cache_dirs=list(message.cache_dirs),
             tunings=[(t.id, list(t.units), list(t.also)) for t in message.tunings],
             counters=list(message.counters),
+            model_dir=message.model_dir,
         )
 
 
