@@ -913,7 +913,7 @@ impl Action for UpdateHelper {
         // A helper with no root compiled in can verify nothing, unless root
         // has said it may install without a signature.
         if env.update.mode() == crate::update::UpdateMode::Unavailable {
-            return Err("no trust roots compiled in".to_string());
+            return Err(crate::update::UNAVAILABLE_REASON.to_string());
         }
         Ok(())
     }

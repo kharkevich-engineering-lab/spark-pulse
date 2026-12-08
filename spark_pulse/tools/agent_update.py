@@ -475,7 +475,7 @@ def _helper_state_now(node: Any) -> str | None:
     elif (
         facts is not None
         and getattr(facts, "helper_staged_sha256", "") == plan[1]
-        and not _stage_signed(node)
+        and _stage_signed(node) is False
         and next((u.update_mode for u in units if _unit_name(u) == "ACTIONS"), "")
         == "signed"
     ):
@@ -651,7 +651,7 @@ def _update_helper(node: Any, *, repush: bool = True) -> dict[str, Any]:
             or "refused: untrusted state directory (retrying later)",
         )
 
-    if _staged_digest(node) == packaged and not _stage_signed(node):
+    if _staged_digest(node) == packaged and _stage_signed(node) is False:
         # A stage with no signature is installable only by a helper that
         # accepts one: not by one that verifies (#356).
         mode, _ = _update_mode(node)
@@ -862,9 +862,13 @@ def _staged_digest(node: Any) -> str:
     return str(getattr(facts, "helper_staged_sha256", "") or "") if facts else ""
 
 
-def _stage_signed(node: Any) -> bool:
+def _stage_signed(node: Any) -> bool | None:
+    """Whether the node's stage holds a signature pair: ``None`` when its agent
+    does not say (an older agent), which is unknown, never ``False``."""
     facts = _facts(node)
-    return bool(getattr(facts, "helper_stage_signed", False)) if facts else False
+    if facts is None or not facts.HasField("helper_stage_signed"):
+        return None
+    return bool(facts.helper_stage_signed)
 
 
 def _stage_reason(node: Any) -> str:

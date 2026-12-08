@@ -337,17 +337,23 @@ fn expected_meta(bundle: &Path) -> Result<String, String> {
         text("helper_version"),
         text("helper_target")
     );
-    if !text("helper_sha256").is_empty() {
-        meta.push_str(&format!("sha256={}\n", text("helper_sha256")));
-    }
+    // Always the digest of the helper that is staged: the manifest's when it
+    // records one, else computed from the bytes (a signed set too, #356).
+    let digest = match text("helper_sha256") {
+        "" => crate::facts::hex(Sha256::digest(
+            std::fs::read(bundle.join(STAGE_FILES[0].0))
+                .map_err(|e| format!("cannot read the helper: {e}"))?,
+        )),
+        recorded => recorded.to_string(),
+    };
+    meta.push_str(&format!("sha256={digest}\n"));
     Ok(meta)
 }
 
 fn stage_files(bundle: &Path, stage: &Path, files: &[(&str, &str)]) -> Result<(), String> {
     let meta = expected_meta(bundle)?;
-    // The digest the bundle recorded, which an unsigned update is checked
-    // against (#356). The copy must be the bytes it describes.
-    let digest = std::fs::read(bundle.join("BUNDLE.json"))
+    // A digest the bundle records must be the bytes it describes.
+    let recorded = std::fs::read(bundle.join("BUNDLE.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
         .and_then(|m| {
@@ -357,13 +363,10 @@ fn stage_files(bundle: &Path, stage: &Path, files: &[(&str, &str)]) -> Result<()
         })
         .unwrap_or_default();
     let unsigned = files.len() == 1;
-    if unsigned && digest.is_empty() {
-        return Err("BUNDLE.json does not record the helper's sha256".into());
-    }
-    if !digest.is_empty() {
+    if !recorded.is_empty() {
         let bytes = std::fs::read(bundle.join(files[0].0))
             .map_err(|e| format!("cannot read the helper: {e}"))?;
-        if crate::facts::hex(Sha256::digest(&bytes)) != digest {
+        if crate::facts::hex(Sha256::digest(&bytes)) != recorded {
             return Err("the bundle's helper is not the one BUNDLE.json describes".into());
         }
     }
@@ -817,17 +820,33 @@ mod tests {
     }
 
     #[test]
-    fn an_unsigned_helper_with_no_recorded_digest_or_a_wrong_one_is_not_staged() {
+    fn an_unsigned_helper_with_no_recorded_digest_gets_a_computed_one_and_a_wrong_one_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let (bundle, stage) = (dir.path().join("b"), dir.path().join("s"));
         std::fs::create_dir(&stage).unwrap();
         bundle_with_helper_from(&bundle, false, false);
-        assert!(stage_helper(&bundle, &stage).is_err());
-        assert_eq!(std::fs::read_dir(&stage).unwrap().count(), 0);
+        stage_helper(&bundle, &stage).unwrap();
+        let meta = std::fs::read_to_string(stage.join("spark-pulse-helper.meta")).unwrap();
+        assert!(
+            meta.contains(&format!(
+                "sha256={}",
+                crate::facts::hex(Sha256::digest(b"helper"))
+            )),
+            "{meta}"
+        );
+        // A signed set carries it too.
+        let signed = dir.path().join("signed");
+        bundle_with_helper_from(&signed, true, false);
+        stage_helper(&signed, &stage).unwrap();
+        let meta = std::fs::read_to_string(stage.join("spark-pulse-helper.meta")).unwrap();
+        assert!(meta.contains("sha256="), "{meta}");
+        // A recorded digest that is not the bytes' is refused, nothing staged.
+        let stage2 = dir.path().join("s2");
+        std::fs::create_dir(&stage2).unwrap();
         bundle_with_helper(&bundle, false);
         std::fs::write(bundle.join("bin/spark-pulse-helper"), b"tampered").unwrap();
-        assert!(stage_helper(&bundle, &stage).is_err());
-        assert_eq!(std::fs::read_dir(&stage).unwrap().count(), 0);
+        assert!(stage_helper(&bundle, &stage2).is_err());
+        assert_eq!(std::fs::read_dir(&stage2).unwrap().count(), 0);
     }
 
     #[test]

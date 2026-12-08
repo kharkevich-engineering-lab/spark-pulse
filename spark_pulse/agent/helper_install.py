@@ -664,13 +664,15 @@ def unsafe_before_writing(
 def assess(plan: HelperPlan, facts: Facts, *, force: bool = False) -> Decision:
     """The one decision both executors make.
 
+    ``plan`` is the one :func:`with_existing_switch` resolved against ``facts``
+    (callers do that once, before this).
+
     Refuses a downgrade (:class:`HelperDowngrade`) unless ``force``. Otherwise
     ``unchanged`` only when the helper is installed, current *and* healthy:
     the versioned binary present, the sockets enabled and active, the staging
     directory right and the safety check passing. Anything less is an
     ``install``, which repairs it.
     """
-    plan = with_existing_switch(plan, facts)
     if (
         not force
         and facts.link
@@ -824,7 +826,11 @@ async def install_over_session(
                 return result
 
         facts = await _gather(session, plan)
-        plan = with_existing_switch(plan, facts)
+        try:
+            plan = with_existing_switch(plan, facts)
+        except HelperSwitchInvalid as exc:
+            result.update(reason=str(exc), refused="invalid_switch")
+            return result
         try:
             decision = assess(plan, facts, force=force)
         except HelperDowngrade as exc:
@@ -1058,7 +1064,8 @@ def assess_locally(
     plan: HelperPlan, *, force: bool = False, run: Callable[..., Any] | None = None
 ) -> Decision:
     """What ``install-helper`` would do on this machine (the print mode)."""
-    return assess(plan, gather_locally(plan, run), force=force)
+    facts = gather_locally(plan, run)
+    return assess(with_existing_switch(plan, facts), facts, force=force)
 
 
 def control_agent_user(run: Callable[..., Any] | None = None) -> str:

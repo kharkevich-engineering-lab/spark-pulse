@@ -768,6 +768,12 @@ class TestHelperUpdate:
         )
         assert "carries no signature" in au.update_helper(self.node())["state"]
         assert calls["invoked"] == []
+        # An agent that does not say is unknown, not unsigned: not refused.
+        connection.facts.ClearField("helper_stage_signed")
+        assert au._stage_signed(self.node()) is None
+        au.update_helper(self.node())
+        assert calls["invoked"] == [PEER_ID]
+        calls["invoked"].clear()
         connection.facts.helper_stage_signed = True
         au.update_helper(self.node())
         assert calls["invoked"] == [PEER_ID]

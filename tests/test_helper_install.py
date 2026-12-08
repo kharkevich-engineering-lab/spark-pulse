@@ -939,3 +939,19 @@ def test_the_binary_is_installed_before_the_config_that_names_a_new_key():
     )
     whys = [step.why for step in plan.install_steps("/stage")]
     assert whys.index("install the helper binary") < whys.index("write helper.toml")
+
+
+async def test_an_unparseable_switch_on_a_peer_is_a_structured_refusal(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_build
+):
+    node = sudoer(tmp_path)
+    await install(agent_server, agent_fleet, node, agent_bundle)
+    node.path("/etc/spark-pulse/helper.toml", "root").write_text(
+        "agent_uid = 1000\nallow_unsigned_updates = nope\n"
+    )
+    helper_build.write_bytes(BINARY + b" v2")
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+
+    assert report.helper.get("refused") == "invalid_switch", report.helper
+    assert "neither true nor false" in report.helper["reason"]
+    assert b"nope" in node.read("/etc/spark-pulse/helper.toml")  # untouched

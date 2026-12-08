@@ -29,6 +29,10 @@ use std::time::Duration;
 /// One update at a time in this process: two would share the work directory.
 static APPLY_LOCK: Mutex<()> = Mutex::new(());
 
+/// What an update says when no root is compiled in and root has not allowed
+/// unsigned updates (#356): both halves of why.
+pub const UNAVAILABLE_REASON: &str = "no trust roots compiled in and allow_unsigned_updates is off";
+
 pub const BINARY_NAME: &str = "spark-pulse-helper";
 pub const SIG_NAME: &str = "spark-pulse-helper.sig";
 pub const CERT_NAME: &str = "spark-pulse-helper.cert";
@@ -512,10 +516,7 @@ pub fn apply(env: &UpdateEnv) -> Result<Installed, Failure> {
     let _one_at_a_time = APPLY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mode = env.mode();
     if mode == UpdateMode::Unavailable {
-        return Err(named(trust::Refusal {
-            reason: Reason::NoRoots,
-            component: None,
-        }));
+        return Err(refused(UNAVAILABLE_REASON, ""));
     }
     check_state_dir(env)?;
     let dir = open_stage_dir(&env.stage_dir)?;

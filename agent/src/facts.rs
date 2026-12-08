@@ -1004,7 +1004,7 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
         helper_staged_sha256,
         helper_staged_runs,
         helper_stage_reason,
-        helper_stage_signed: stage_signed(Path::new(HELPER_STAGE_DIR)),
+        helper_stage_signed: Some(stage_signed(Path::new(HELPER_STAGE_DIR))),
         // Set by the executor, which owns the cached helper status (#249).
         helper_units: Vec::new(),
     }

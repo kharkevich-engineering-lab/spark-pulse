@@ -679,7 +679,7 @@ fn with_the_switch_off_and_no_roots_updates_stay_unavailable() {
     let action = reg.iter().find(|r| r.name == "UpdateHelper").unwrap();
     assert_eq!(
         (action.available)(&env).unwrap_err(),
-        "no trust roots compiled in"
+        "no trust roots compiled in and allow_unsigned_updates is off"
     );
 }
 
