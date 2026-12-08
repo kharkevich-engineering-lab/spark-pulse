@@ -1,4 +1,4 @@
-import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineDetail, EngineIndexRefreshResult, RenderRequest, RenderResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, NodeEventsWindow, NodeHelper, ScheduledDeploy } from "@/lib/types";
+import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineDetail, EngineIndexRefreshResult, RenderRequest, RenderResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, NodeEventsWindow, NodeHealth, NodeHelper, ScheduledDeploy } from "@/lib/types";
 
 import type { DeploymentEventPage } from "@/lib/operations";
 
@@ -670,6 +670,13 @@ export async function denyNode(id: string): Promise<{ denied: boolean; node: Clu
 /** Browse the LAN for peers. Returns an empty list when mDNS is unavailable. */
 export async function discoverNodes(timeout = 3): Promise<DiscoverNodesResult> {
   return json<DiscoverNodesResult>(`/nodes/discover?timeout=${timeout}`);
+}
+
+/** What the background health sweep last found on a node: the doctor's light
+ *  checks. `stale` means the node could not be asked at the last sweep and
+ *  these are its previous findings. */
+export async function fetchNodeHealth(id: string): Promise<NodeHealth> {
+  return json<NodeHealth>(`/nodes/${encodeURIComponent(id)}/health`);
 }
 
 export async function fetchNodeDiagnostics(): Promise<{ findings: NodeFinding[] }> {

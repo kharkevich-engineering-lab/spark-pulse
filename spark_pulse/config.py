@@ -30,6 +30,12 @@ STALL_EVENT_MS_DEFAULT = 500
 STALL_EVENT_MS_MIN = 100
 STALL_EVENT_MS_MAX = 60_000
 
+#: The health sweep's interval (#271): seconds, 0 is off. A sweep is one probe
+#: per node, so under a minute is never useful and over a day is not a sweep.
+SWEEP_INTERVAL_DEFAULT = 600
+SWEEP_INTERVAL_MIN = 60
+SWEEP_INTERVAL_MAX = 86_400
+
 # Fields that can be overridden by environment variables.
 # key = settings field name, value = env var name
 _ENV_MAP: dict[str, str] = {
@@ -796,6 +802,24 @@ class _Config:
         if not isinstance(raw, list):
             return []
         return [i for i in TUNING_IDS if i in raw]
+
+    # ── Doctor ─────────────────────────────────────────────────────────────
+
+    @property
+    def doctor_sweep_interval_seconds(self) -> int:
+        """How often the health sweep asks every node for its light checks;
+        0 is off. A value outside the bounds reads as the default."""
+        block = self._data.get("doctor")
+        raw = block.get("sweep_interval_seconds") if isinstance(block, dict) else None
+        if raw is None:
+            return SWEEP_INTERVAL_DEFAULT
+        try:
+            every = int(raw)
+        except (TypeError, ValueError):
+            return SWEEP_INTERVAL_DEFAULT
+        if every == 0 or SWEEP_INTERVAL_MIN <= every <= SWEEP_INTERVAL_MAX:
+            return every
+        return SWEEP_INTERVAL_DEFAULT
 
     # ── Model Settings ─────────────────────────────────────────────────────
 

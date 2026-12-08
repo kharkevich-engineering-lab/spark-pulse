@@ -44,6 +44,7 @@ import {
   removeNode,
 } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
+import { useNodeHealthChanged } from "@/hooks/useNodeHealth";
 import {
   Button,
   ConfirmModal,
@@ -1028,6 +1029,8 @@ export default function NodeRegistry({
 }: NodeRegistryProps = {}) {
   const { t } = useI18n();
   const { data: nodes, loading, error, refetch } = useQuery<ClusterNode[]>(fetchNodes);
+  // The health sweep says so, once, when what it found on a node changes.
+  useNodeHealthChanged(refetch);
   const [findings, setFindings] = useState<NodeFinding[]>([]);
   const [ownAdd, setOwnAdd] = useState(false);
 
@@ -1146,8 +1149,17 @@ export default function NodeRegistry({
                         <Link to={`/cluster/${encodeURIComponent(node.id)}`} className="font-semibold text-text hover:text-blue2">
                           {node.name}
                         </Link>
-                        {nodeFindings.some((f) => f.severity === "warning") && (
-                          <span className="h-1.5 w-1.5 rounded-full bg-warn" title={nodeFindings.map((f) => f.summary).join("\n")} />
+                        {(nodeFindings.some((f) => f.severity === "warning") ||
+                          node.health === "warn" ||
+                          node.health === "broken") && (
+                          <span
+                            className="h-1.5 w-1.5 rounded-full bg-warn"
+                            data-testid={`node-health-dot-${node.id}`}
+                            title={[
+                              ...nodeFindings.map((f) => f.summary),
+                              ...(node.health === "warn" || node.health === "broken" ? [t("nodesPage.healthDot")] : []),
+                            ].join("\n")}
+                          />
                         )}
                       </div>
                     </Td>

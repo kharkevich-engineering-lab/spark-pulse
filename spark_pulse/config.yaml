@@ -81,6 +81,13 @@ memory:
   # a node is changed only when an operator applies one from its doctor.
   node_tuning: []
 
+# ── Doctor ───────────────────────────────────────────────────────────────────
+doctor:
+  # How often the health sweep asks every node for the doctor's light checks
+  # (one read per node, never SSH, never a repair). 0 turns it off; otherwise
+  # 60 to 86400.
+  sweep_interval_seconds: 600
+
 # ── Models ───────────────────────────────────────────────────────────────────
 models:
   # Where a download runs. "control" (the default): this machine, as it always

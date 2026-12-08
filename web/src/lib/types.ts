@@ -526,6 +526,8 @@ export interface Settings {
   docker?: DockerSettings;
   /** The `memory:` block: switches for how free memory is prepared. */
   memory?: MemorySettings;
+  /** The `doctor:` block: the health sweep's interval. */
+  doctor?: DoctorSettings;
   /** The `models:` block: where a model download runs. */
   models?: { download_on?: string; replicate_via?: string };
   /** The `image_registry:` block: where the registry runs (`control`, `off`, a node id; empty is the default). */
@@ -551,6 +553,11 @@ export interface ClusterReport {
   /** Nodes to deploy across, this machine included. */
   node_count: number;
   forced: boolean;
+}
+
+/** The `doctor:` block: how often the health sweep runs, in seconds. 0 is off. */
+export interface DoctorSettings {
+  sweep_interval_seconds?: number;
 }
 
 /** The `memory:` block: switches for how free memory is prepared. */
@@ -1394,6 +1401,9 @@ export interface ClusterNode {
    * all, and whether it is on the wire now. Absent when the transport is not
    * running. */
   agent?: NodeAgentState;
+  /** The health sweep's verdict: a broken light finding is `broken` here and
+   * still a warning on the list, never offline. Absent from an older server. */
+  health?: NodeHealthStatus;
   /** `current` | `pending` | `unavailable: <reason>`; absent until a look. */
   helper_update?: string | null;
   /** With `pending`: the helper units still on an older build. */
@@ -1620,6 +1630,22 @@ export interface DiscoverNodesResult {
   mdns_available: boolean;
   peers: DiscoveredPeer[];
 }
+
+/** The health sweep's last result for one node (`GET /api/nodes/{id}/health`). */
+export interface NodeHealth {
+  node_id: string;
+  findings: DoctorFinding[];
+  /** Unix seconds of the last answer; null before the node has ever answered. */
+  checked_at: number | null;
+  stale: boolean;
+  /** Why the node could not be asked, when `stale`. */
+  reason: string;
+  /** False for a node the sweep has not reached yet. */
+  swept: boolean;
+}
+
+/** The sweep's one word for a node: empty before the first sweep. */
+export type NodeHealthStatus = "" | "ok" | "warn" | "broken";
 
 /** One diagnostic: what was seen, and what to do about it — never an error. */
 export interface NodeFinding {

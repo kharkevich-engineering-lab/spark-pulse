@@ -1527,6 +1527,20 @@ TOOLS: list[Tool] = [
         read_only=True,
     ),
     Tool(
+        "get_node_health",
+        "Get what the health sweep found on a node",
+        "The doctor's light checks as the background sweep last read them "
+        "through the node's agent: findings (check, status, detail, remedy), "
+        "when the node last answered, and `stale` with a reason when it could "
+        "not be asked at the last sweep (the findings are then its previous "
+        "ones, never a clean bill). Read-only; the repair is the node's doctor",
+        "GET",
+        "/nodes/{node_id}/health",
+        properties={"node_id": NODE_ID},
+        required=("node_id",),
+        read_only=True,
+    ),
+    Tool(
         "get_node_events",
         "Get what a node's host reported",
         "The durable timeline of what a node's host reported, newest first: "

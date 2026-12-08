@@ -68,6 +68,10 @@ def _node_payload(node: Any) -> dict[str, Any]:
     all — which is the difference between "add one" and "it is down".
     """
     data = node.to_dict()
+    # What the health sweep last found (#271): "" before the first sweep, else
+    # ok, warn or broken. A broken light finding marks the node warn on the
+    # list, never offline: the hub's liveness is `state`.
+    data["health"] = tools.node_health.worst_status(node.id)
     if tools.node_registry.is_inert_control(node):
         # Control-only with a control row left by an earlier run: it is neither
         # schedulable nor connected, so no page needs a case for it.
@@ -595,6 +599,23 @@ def get_node_events(
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
     return tools.node_events.snapshot(node_id, limit, before_id, kind, node=node)
+
+
+@router.get("/{node_id}/health")
+def get_node_health(node_id: str) -> dict[str, Any]:
+    """What the health sweep last found on a node (#271): the doctor's light
+    checks, read through the node's agent on an interval, nothing repaired.
+
+    ``{node_id, findings, checked_at, stale, reason, swept}``. ``stale`` says
+    the node could not be asked at the last sweep and these are its previous
+    findings (``reason`` says why), never a clean bill. ``swept: false`` is a
+    node that has not been swept yet (the sweep is off, or has not come round).
+    A finding is the doctor's own, so the repair is on the node's doctor.
+    """
+    node = tools.node_registry.get_node(node_id)
+    if node is None:
+        raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    return tools.node_health.health_of(node.id)
 
 
 @router.get("/{node_id}/helper")
@@ -1182,6 +1203,7 @@ def remove_node(node_id: str):
         # Its timeline and cursor go with it: a node enrolled again later is
         # a new machine, not a continuation of this one's history.
         tools.node_events.forget(node_id)
+        tools.node_health.forget(node_id)
     except Exception:  # noqa: BLE001 — forgetting history must not undo the removal
         logger.exception("could not forget the events of node %s", node_id)
     return {"removed": True, "node": _node_payload(node)}

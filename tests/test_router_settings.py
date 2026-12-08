@@ -66,6 +66,7 @@ class TestGetSettings:
             "mod",
             "models",
             "memory",
+            "doctor",
             "image_registry",
             "env_managed",
             "environment",

@@ -800,6 +800,57 @@ async def _check_catalogue(
     return unanswered, reads
 
 
+def light_checks(base: CheckContext) -> list[Any]:
+    """The catalogued checks the health sweep runs (#271): the ``light`` tier
+    only, none that needs the helper, and the fabric ones only for a node with
+    a fabric record. The sweep asks nothing a full diagnosis would add."""
+    return [
+        c
+        for c in CHECKS
+        if c.tier == "light" and c.privilege != "helper-read" and c.applies(base)
+    ]
+
+
+def light_request(checks: Sequence[Any]) -> diagnosis.DiagnoseRequest:
+    """One ``Diagnose`` for ``checks``, at the light tier: no engine caches, no
+    clean-ups, no peer pings."""
+    return diagnosis.DiagnoseRequest(
+        tier="light",
+        unit=node_checks_module.UNIT,
+        identity_dirs=[
+            node_checks_module.USER_IDENTITY_DIR,
+            node_checks_module.SYSTEM_IDENTITY_DIR,
+        ],
+        counters=list(fabric_checks.COUNTER_NAMES),
+        model_dir=_model_dir(),
+        checks=list(dict.fromkeys(c.read for c in checks)),
+    )
+
+
+def judge_light(
+    checks: Sequence[Any],
+    reads: dict[str, Reads],
+    base: CheckContext,
+    request: diagnosis.DiagnoseRequest,
+    previous: dict[str, dict[str, float]] | None = None,
+) -> list[Finding]:
+    """The findings of ``checks`` over the agent's ``reads``. ``previous`` is
+    each check's stored numeric readings (:attr:`Finding.readings`), handed to
+    that check as ``ctx.previous`` so a delta check compares with the last
+    sweep. Pure: nothing is read from the node here."""
+    from spark_pulse.agent.doctor_checks import evaluate_reads
+
+    now = _clock_midpoint(request, reads)
+    found: list[Finding] = []
+    for check in checks:
+        ctx = replace(base, now=now, previous=(previous or {}).get(check.id))
+        answer = reads.get(check.read, Reads(reachable=False, error="not asked"))
+        finding = evaluate_reads(check, answer, ctx, channel="agent")
+        if finding is not None:
+            found.append(finding)
+    return found
+
+
 def _explain_outdated(
     report: DoctorReport, reads: dict[str, Reads], node_id: str, entry: Any
 ) -> None:

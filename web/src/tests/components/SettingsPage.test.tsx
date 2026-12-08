@@ -337,6 +337,41 @@ describe("SettingsPage features tab", () => {
     );
   });
 
+  it("edits the health sweep interval, 0 for off, and holds a half-typed value back", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await openTab(/features/i);
+
+    const field = await screen.findByLabelText("Health sweep");
+    expect(field).toHaveValue(600);
+    await user.clear(field);
+    await user.type(field, "5");
+    // Mid-typing nothing reached the form.
+    expect(screen.queryByRole("button", { name: /save settings/i })).toBeNull();
+    // Leaving the field clamps it to the 60 s floor.
+    await user.tab();
+    expect(screen.getByLabelText("Health sweep")).toHaveValue(60);
+
+    await user.clear(screen.getByLabelText("Health sweep"));
+    await user.type(screen.getByLabelText("Health sweep"), "0");
+    await user.click(saveButton());
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ doctor: expect.objectContaining({ sweep_interval_seconds: 0 }) }),
+      ),
+    );
+  });
+
+  it("puts a health sweep interval left empty back to what it was", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await openTab(/features/i);
+    const field = await screen.findByLabelText("Health sweep");
+    await user.clear(field);
+    await user.tab();
+    expect(screen.getByLabelText("Health sweep")).toHaveValue(600);
+  });
+
   it("carries the agent auto-update switch into the saved form", async () => {
     const user = userEvent.setup();
     renderPage();

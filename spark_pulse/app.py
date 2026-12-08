@@ -158,6 +158,11 @@ def _register_leader_loops() -> None:
         lambda: tools.host_signals.stop_sampler(),
     )
     register(
+        "node-health",
+        lambda: tools.node_health.start_sampler(),
+        lambda: tools.node_health.stop_sampler(),
+    )
+    register(
         "node-events",
         lambda: tools.node_events.start_sampler(),
         lambda: tools.node_events.stop_sampler(),
@@ -681,6 +686,7 @@ async def lifespan(app: FastAPI):
         tools.footprints.stop_sampler()
         tools.host_signals.stop_sampler()
         tools.node_events.stop_sampler()
+        tools.node_health.stop_sampler()
         tools.reconciler.stop_reconciler()
     except Exception as e:  # pragma: no cover — shutdown is best effort
         print(f"Warning: could not stop a background thread: {e}")

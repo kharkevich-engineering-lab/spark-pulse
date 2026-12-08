@@ -17,6 +17,7 @@ import { isSchedulable } from "@/lib/nodeRole";
 import { useQuery } from "@/hooks/useQuery";
 import { useNodeStats } from "@/hooks/useNodeStats";
 import { useGpuHistory } from "@/hooks/useGpuHistory";
+import { useNodeHealth } from "@/hooks/useNodeHealth";
 import { isLiveRun, useDeployments } from "@/hooks/useDeployments";
 import { memoryLayout, runColors } from "@/lib/memoryLayout";
 import { cn } from "@/lib/utils";
@@ -28,6 +29,7 @@ import { NodeFabricPorts } from "@/components/FabricCard";
 import NodeEvents from "@/components/nodes/NodeEvents";
 import NodePressure, { mergeSignals } from "@/components/nodes/NodePressure";
 import NodeDoctor from "@/components/NodeDoctor";
+import NodeSweep, { sweepProblems, sweepSpeaks } from "@/components/nodes/NodeSweep";
 import NodeRole from "@/components/nodes/NodeRole";
 import HelperChip from "@/components/nodes/HelperChip";
 
@@ -172,6 +174,7 @@ export default function NodeDetailPage() {
   const history = useGpuHistory(stats.nodes);
   const { deployments } = useDeployments();
   const [findings, setFindings] = useState<NodeFinding[]>([]);
+  const { health, refetch: refetchHealth } = useNodeHealth(id);
   const [fabric, setFabric] = useState<FabricResponse | null>(null);
   const [fabricError, setFabricError] = useState<string | null>(null);
   // The helper is one cheap read of what the node's agent finds.
@@ -258,7 +261,8 @@ export default function NodeDetailPage() {
     refetch();
     loadDiagnostics();
     refetchHelper();
-  }, [refetch, loadDiagnostics, refetchHelper]);
+    refetchHealth();
+  }, [refetch, loadDiagnostics, refetchHelper, refetchHealth]);
 
   const actions = useNodeActions({ reload, onForgotten: () => navigate("/cluster") });
 
@@ -350,7 +354,15 @@ export default function NodeDetailPage() {
               <Spinner size="sm" label={t("common.loading")} />
             )}
           </Section>
-          <Section title={t("nodesPage.findings")} meta={nodeFindings.length > 0 ? String(nodeFindings.length) : undefined}>
+          <Section
+            title={t("nodesPage.findings")}
+            meta={
+              nodeFindings.length + sweepProblems(health).length > 0
+                ? String(nodeFindings.length + sweepProblems(health).length)
+                : undefined
+            }
+          >
+            <NodeSweep nodeId={node.id} health={health} onOpenDoctor={() => setChecksRun((n) => n + 1)} />
             {nodeFindings.length > 0 ? (
               <div className="space-y-1.5" data-testid={`node-finding-${node.id}`}>
                 {nodeFindings.map((finding) => (
@@ -358,7 +370,7 @@ export default function NodeDetailPage() {
                 ))}
               </div>
             ) : (
-              <p className="text-[12.5px] text-muted">{t("nodesPage.noFindings")}</p>
+              !sweepSpeaks(health) && <p className="text-[12.5px] text-muted">{t("nodesPage.noFindings")}</p>
             )}
           </Section>
         </Row>
