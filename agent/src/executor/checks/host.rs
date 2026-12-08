@@ -241,7 +241,7 @@ fn home_dir(uid: u32) -> PathBuf {
         .unwrap_or_default()
 }
 
-fn expand_home(path: &str, home: &Path) -> String {
+pub(super) fn expand_home(path: &str, home: &Path) -> String {
     match path.strip_prefix("~/") {
         Some(rest) if !home.as_os_str().is_empty() => {
             home.join(rest).to_string_lossy().into_owned()
@@ -250,7 +250,7 @@ fn expand_home(path: &str, home: &Path) -> String {
     }
 }
 
-fn dir_names(dir: &Path) -> Option<BTreeSet<String>> {
+pub(super) fn dir_names(dir: &Path) -> Option<BTreeSet<String>> {
     let entries = fs::read_dir(dir).ok()?;
     Some(
         entries
@@ -260,7 +260,7 @@ fn dir_names(dir: &Path) -> Option<BTreeSet<String>> {
     )
 }
 
-fn statvfs(path: &Path) -> Option<(u64, u64)> {
+pub(super) fn statvfs(path: &Path) -> Option<(u64, u64)> {
     let c_path = CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
     // SAFETY: statvfs fills a struct we own from a NUL-terminated path.
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -429,7 +429,7 @@ pub fn read_gpus() -> GpuRead {
     }
 }
 
-fn first_line(text: &str) -> String {
+pub(super) fn first_line(text: &str) -> String {
     text.trim()
         .lines()
         .next()

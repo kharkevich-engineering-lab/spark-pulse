@@ -3,27 +3,22 @@ logic, the skew table, the allowlist, and the checks over a simulated node."""
 
 from __future__ import annotations
 
-import re
 from types import SimpleNamespace
 
 import pytest
 
-from spark_pulse.agent import doctor
+from spark_pulse.agent import diagnosis, doctor
 from spark_pulse.agent import doctor_checks as dc
 from spark_pulse.agent.doctor_checks import fabric as fc
 from spark_pulse.agent.doctor_checks import (
     CheckContext,
     FabricRecord,
-    Outcome,
+    Reads,
     evaluate_fleet,
 )
 from spark_pulse.mock import profiles
-from spark_pulse.mock.bootstrap_node import (
-    SimulatedFleet,
-    _probe_answer,
-    skewed_pair,
-    spark_like_node,
-)
+from spark_pulse.mock import node_diagnosis
+from spark_pulse.mock.bootstrap_node import skewed_pair, spark_like_node
 from spark_pulse.tools.fabric_plan import FABRIC_MTU
 
 USER = "alex"
@@ -36,27 +31,29 @@ RECORD = FabricRecord(
 )
 
 
-def ok(text: str) -> Outcome:
-    return Outcome(True, 0, text)
-
-
 def node_of(tmp_path, name="n", host="10.1.0.1", **kwargs):
     node = spark_like_node(host, tmp_path / name, password="pw", **kwargs)
     node.addresses.update(ADDR)
     return node
 
 
-def read(node, command: str) -> Outcome:
-    code, text = _probe_answer(node, USER, command)
-    return Outcome(True, code, text)
+def read(node, spec, ctx: CheckContext | None = None) -> Reads:
+    """What the node's agent would answer for ``spec``: typed, never a command."""
+    ctx = ctx or CheckContext()
+    request = diagnosis.DiagnoseRequest(
+        checks=[spec.read],
+        peers=list(fc.peers_of(ctx)),
+        counters=list(fc.COUNTER_NAMES),
+    )
+    answer = node_diagnosis.answer(request.to_pb(), node, USER)
+    return diagnosis.reads_of(answer, request.checks)[spec.read]
 
 
 def check(check_id: str, node, ctx: CheckContext):
     spec = dc.check_for(check_id)
     if not spec.applies(ctx):
         return None
-    outputs = [read(node, c) for c in spec.commands_for(ctx)]
-    return dc.evaluate_outputs(spec, outputs, ctx, channel="agent")
+    return dc.evaluate_reads(spec, read(node, spec, ctx), ctx, channel="agent")
 
 
 # -- parsers ---------------------------------------------------------------
@@ -69,27 +66,11 @@ def test_the_rate_string_parses_to_gigabits():
     assert fc.parse_rate_gbps("-1 Gb/sec") is None
 
 
-def test_counters_parse_and_a_name_outside_the_allowlist_is_dropped():
-    root = "/sys/class/infiniband/rocep1s0f0/ports/1"
-    text = (
-        f"{root}/counters/symbol_error=3\n"
-        f"{root}/hw_counters/out_of_buffer=7\n"
-        f"{root}/hw_counters/rx_write_requests=99\n"
-        f"{root}/counters/not_a_counter=1\n"
-        "garbage\n"
-    )
-    assert fc.parse_counters(text) == {
-        "rocep1s0f0/1/counters/symbol_error": 3.0,
-        "rocep1s0f0/1/hw_counters/out_of_buffer": 7.0,
-    }
-
-
-def test_the_probe_reads_both_directories_and_only_allowlisted_names():
-    names = re.findall(r"(?:hw_)?counters/\w+", fc.COUNTERS_COMMAND)
-    assert set(names) == set(fc.JUDGED_COUNTERS) | set(fc.REPORTED_COUNTERS)
-    assert {n.split("/")[0] for n in names} == {"counters", "hw_counters"}
+def test_the_counters_asked_are_the_allowlist_and_only_that():
+    assert set(fc.COUNTER_NAMES) == set(fc.JUDGED_COUNTERS) | set(fc.REPORTED_COUNTERS)
+    assert {n.split("/")[0] for n in fc.COUNTER_NAMES} == {"counters", "hw_counters"}
     assert len(fc.HW_ERROR_COUNTERS) == 11 and len(fc.PORT_COUNTERS) == 5
-    assert "rx_write_requests" not in fc.COUNTERS_COMMAND
+    assert "hw_counters/rx_write_requests" not in fc.COUNTER_NAMES
 
 
 def test_the_expected_mtu_is_the_plans():
@@ -166,47 +147,32 @@ def test_applies_runs_before_any_command_so_an_unreachable_node_reports_nothing(
 
 
 @pytest.mark.asyncio
-async def test_a_probe_that_cannot_run_is_not_asked_when_nothing_applies():
-    asked: list[str] = []
+async def test_a_read_that_cannot_run_is_not_asked_when_nothing_applies():
+    asked: list[list[str]] = []
 
-    async def run(command: str) -> Outcome:
-        asked.append(command)
-        return Outcome(False, error="no agent")
+    async def ask(request):
+        asked.append(request.checks)
+        return diagnosis.unreachable(request.checks, "no agent")
 
     report = doctor.DoctorReport(node_id="n")
-    await doctor._check_catalogue(SimpleNamespace(name="x"), report, run)
+    await doctor._check_catalogue(SimpleNamespace(name="x"), report, ask)
     assert [f for f in report.findings if f.check.startswith("fabric-")] == []
-    assert fc.PORTS_COMMAND not in asked and fc.COUNTERS_COMMAND not in asked
+    assert not {"fabric", "fabric_counters", "fabric_peers"} & set(asked[0])
 
 
-def test_absence_is_not_failure_in_the_real_shell_or_the_simulated_one(tmp_path):
-    import os
-    import subprocess
-
-    from spark_pulse.mock import node_signals
-
-    if os.path.exists(fc.IB_ROOT):  # pragma: no cover - a real RoCE host
-        pytest.skip("this machine has RDMA devices")
-    for command in (fc.PORTS_COMMAND, fc.COUNTERS_COMMAND, fc.FIRMWARE_COMMAND):
-        real = subprocess.run(["sh", "-c", command], capture_output=True, text=True)
-        assert (real.returncode, real.stdout) == (0, ""), command
-        node = node_of(tmp_path, profile=profiles.WORKSTATION)
-        assert node_signals.scripted(node, command)[:2] == (0, ""), command
-    # Without the trailing `; true` the shell's status is the failed `cat`'s,
-    # and the simulated node now says so too.
-    node = node_of(tmp_path, "w", "10.1.0.9", profile=profiles.WORKSTATION)
-    bare = fc.COUNTERS_COMMAND.removesuffix("; true")
-    assert not bare.endswith("; true")
-    assert node_signals.scripted(node, fc.COUNTERS_COMMAND)[0] == 0
-    # (the mock is keyed on the constant; the helper below mirrors the rule)
-    assert node_signals._shell_status(bare, lines=0) == 1
+def test_a_workstation_has_no_rdma_devices_and_says_nothing(tmp_path):
+    node = node_of(tmp_path, profile=profiles.WORKSTATION)
+    for name in ("fabric", "fabric_counters", "versions"):
+        spec = next(c for c in dc.CHECKS if c.read == name)
+        reads = read(node, spec, CheckContext(fabric=RECORD))
+        assert reads.reachable
+        assert not reads.rows_of("port")
 
 
-def test_the_evaluator_reads_a_real_nonzero_exit_with_empty_output_as_unknown():
-    out = Outcome(True, 1, "", "")
-    finding = dc.evaluate_outputs(
+def test_the_evaluator_reads_an_unanswered_read_as_unknown():
+    finding = dc.evaluate_reads(
         dc.check_for("fabric-errors"),
-        [out],
+        Reads(status="unknown", reason="unmeasured"),
         CheckContext(fabric=RECORD),
         channel="agent",
     )
@@ -301,17 +267,6 @@ def test_an_empty_previous_reading_is_no_baseline(tmp_path):
     assert "#271" in finding.detail
 
 
-def test_the_ssh_readable_set_is_every_check_that_is_not_agent_only():
-    from spark_pulse.agent.doctor_checks import SSH_READABLE
-
-    assert SSH_READABLE == {c.id for c in dc.CHECKS if not c.agent_only}
-    # ``doctor._check_host`` holds a reader for exactly these.
-    assert SSH_READABLE == {"unit", "linger", "docker-socket", "disk", "clock"}
-    assert {c.id for c in dc.CHECKS if c.category == "fabric"} <= {
-        c.id for c in dc.CHECKS if c.agent_only
-    }
-
-
 def test_a_negative_delta_is_a_counter_reset_and_unknown(tmp_path):
     node = node_of(tmp_path).with_rdma_counter("link_downed", 1)
     before = {"rocep1s0f0/1/counters/link_downed": 9.0}
@@ -334,13 +289,12 @@ def test_ecn_counters_are_reported_and_never_judged(tmp_path):
 # -- the peer --------------------------------------------------------------
 
 
-def test_the_peer_check_is_one_unfragmentable_ping_per_peer(tmp_path):
+def test_the_peer_check_asks_for_the_peers_by_address_not_by_command(tmp_path):
     spec = dc.check_for("fabric-peer")
-    assert spec.commands_for(CheckContext(fabric=RECORD)) == (
-        "ping -c 3 -W 2 -w 6 -M do -s 8972 192.168.100.12",
-    )
+    assert fc.peers_of(CheckContext(fabric=RECORD)) == ("192.168.100.12",)
     assert not spec.applies(CheckContext())
     assert spec.tier == "full"
+    assert spec.read == "fabric_peers"
 
 
 def test_a_peer_answers_when_the_path_carries_a_jumbo_frame(tmp_path):
@@ -366,21 +320,15 @@ def test_the_peers_asked_are_capped_so_the_check_has_a_time_bound():
         ("192.168.100.11",),
         tuple(f"192.168.100.{n}" for n in range(12, 22)),
     )
-    assert (
-        len(dc.check_for("fabric-peer").commands_for(CheckContext(fabric=many)))
-        == fc.MAX_PEERS
-    )
-    assert "-w 6" in fc.peer_ping_command("192.168.100.12")
+    assert len(fc.peers_of(CheckContext(fabric=many))) == fc.MAX_PEERS
 
 
-def test_the_ping_builder_refuses_anything_that_is_not_an_ipv4_address():
-    for bad in ("x", "1.2.3.4; reboot", "$(id)", "", "fe80::1", "1.2.3"):
-        with pytest.raises(ValueError):
-            fc.peer_ping_command(bad)
+def test_only_ipv4_addresses_are_ever_sent_as_peers():
     junk = FabricRecord("e", ("d",), ("192.168.100.11",), ("$(id)", "192.168.100.12"))
-    assert dc.check_for("fabric-peer").commands_for(CheckContext(fabric=junk)) == (
-        fc.peer_ping_command("192.168.100.12"),
-    )
+    assert fc.peers_of(CheckContext(fabric=junk)) == ("192.168.100.12",)
+    for bad in ("x", "1.2.3.4; reboot", "$(id)", "", "fe80::1", "1.2.3"):
+        junk = FabricRecord("e", ("d",), ("192.168.100.11",), (bad,))
+        assert fc.peers_of(CheckContext(fabric=junk)) == (), bad
 
 
 def test_a_down_port_is_found_by_netdev_or_address_or_by_nothing_being_up(tmp_path):
@@ -425,8 +373,8 @@ def test_twin_devices_sharing_a_netdev_are_named_once(tmp_path):
 # -- fleet-skew ------------------------------------------------------------
 
 
-def versions_of(node) -> list[Outcome]:
-    return [read(node, c) for c in dc.check_for("versions").commands]
+def versions_of(node) -> Reads:
+    return read(node, dc.check_for("versions"))
 
 
 def test_a_pair_with_different_kernels_is_skew_on_both_nodes(tmp_path):
@@ -469,7 +417,7 @@ def test_matching_nodes_and_a_lone_node_have_no_skew(tmp_path):
 
 def test_a_node_with_no_readings_is_dropped_before_counting_and_attaching(tmp_path):
     a, b = skewed_pair(tmp_path)["10.0.0.1"], skewed_pair(tmp_path / "x")["10.0.0.2"]
-    gone = [Outcome(False, error="no agent")] * 4
+    gone = Reads(reachable=False, error="no agent")
     # One readable node and one that was not: nothing to differ from.
     assert (
         evaluate_fleet(
@@ -490,7 +438,7 @@ def test_a_node_with_no_readings_is_dropped_before_counting_and_attaching(tmp_pa
 
 def test_a_node_that_could_not_be_asked_is_not_a_difference(tmp_path):
     a, b = node_of(tmp_path, "a"), node_of(tmp_path, "b", "10.1.0.2")
-    gone = [Outcome(False, error="no agent")] * 4
+    gone = Reads(reachable=False, error="no agent")
     readings = {
         "a": {"versions": versions_of(a)},
         "b": {"versions": gone},
@@ -502,49 +450,43 @@ def test_a_node_that_could_not_be_asked_is_not_a_difference(tmp_path):
 # -- the doctor ------------------------------------------------------------
 
 
+def asker_for(node, asked: list):
+    async def ask(request):
+        asked.append(request)
+        answer = node_diagnosis.answer(request.to_pb(), node, USER)
+        return diagnosis.reads_of(answer, request.checks)
+
+    return ask
+
+
 @pytest.mark.asyncio
-async def test_the_doctor_runs_the_fabric_checks_over_the_agent_only(tmp_path):
+async def test_the_doctor_runs_the_fabric_checks_in_one_agent_call(tmp_path):
     node = node_of(tmp_path).with_fabric_mtu().with_link_rate("25 Gb/sec (1X EDR)")
-    asked: list[str] = []
-
-    async def run(command: str) -> Outcome:
-        asked.append(command)
-        return read(node, command)
-
+    asked: list = []
     report = doctor.DoctorReport(node_id="n")
     entry = SimpleNamespace(name="peer")
-    left = await doctor._check_catalogue(entry, report, run, fabric=RECORD)
+    left, _ = await doctor._check_catalogue(
+        entry, report, asker_for(node, asked), fabric=RECORD
+    )
     assert left == {}
     assert report.get("fabric-ports").status == "warn"
     assert report.get("fabric-mtu").status == "ok"
     assert report.get("fabric-errors").status == "ok"
     assert report.get("versions").status == "ok"
-    # One batched ports read serves three checks.
-    assert asked.count(fc.PORTS_COMMAND) == 1
+    assert len(asked) == 1
+    assert asked[0].checks.count("fabric") == 1
 
 
 @pytest.mark.asyncio
 async def test_a_workstation_report_holds_no_fabric_finding(tmp_path):
     node = node_of(tmp_path, profile=profiles.WORKSTATION)
-
-    async def run(command: str) -> Outcome:
-        return read(node, command)
-
     report = doctor.DoctorReport(node_id="n")
-    await doctor._check_catalogue(SimpleNamespace(name="w"), report, run)
+    await doctor._check_catalogue(
+        SimpleNamespace(name="w"), report, asker_for(node, [])
+    )
     assert not [f for f in report.findings if f.check.startswith("fabric-")]
-
-
-@pytest.mark.asyncio
-async def test_the_batched_reads_agree_over_ssh(tmp_path):
-    node = node_of(tmp_path).with_mtu_mismatch(1500).with_rdma_counter("link_downed", 2)
-    fleet = SimulatedFleet({node.host: node})
-    session = await fleet.connect(node.host, USER, password="pw")
-    for command in (fc.PORTS_COMMAND, fc.COUNTERS_COMMAND, fc.FIRMWARE_COMMAND):
-        ssh = await session.run(command)
-        assert (ssh.returncode, ssh.stdout) == _probe_answer(node, USER, command)
 
 
 def test_no_fabric_check_asks_for_a_login():
     for spec in dc.FABRIC_CHECKS:
-        assert "ssh" not in spec.needs, spec.id
+        assert spec.read in diagnosis.READS, spec.id
