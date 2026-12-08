@@ -18,12 +18,16 @@
 //!
 //! * [`host`] reads and judges the machine: the GPU, memory, listening ports,
 //!   interfaces and free disk.
+//! * [`diagnose`] takes the doctor's reads (#366): the agent's unit, linger, the
+//!   Docker socket, the sudoers drop-ins, the fabric, the engine caches' ownership
+//!   and the node clean-ups, as typed readings.
 //! * [`runtime`] judges the node's container runtime: the Docker, Podman and
 //!   unknown sets.
 //!
 //! Every reader takes a [`host::Host`] naming where the files are, so the tests
 //! run the real readers over fixture trees (a GB10's `/proc`, a workstation's).
 
+pub mod diagnose;
 pub mod host;
 pub mod runtime;
 
@@ -96,6 +100,21 @@ pub fn finding(
         subject: subject.to_string(),
         readings,
     }
+}
+
+/// Answer a `Diagnose` request on this machine (#366).
+pub fn diagnose_node(req: &crate::proto::Diagnose) -> crate::proto::Diagnosis {
+    let host = host::Host::real();
+    let identity = diagnose::Identity::real(&host);
+    diagnose::run(
+        req,
+        &diagnose::Env {
+            host: &host,
+            exec: &diagnose::RealExec,
+            identity: &identity,
+            addresses: &diagnose::RealAddresses,
+        },
+    )
 }
 
 /// Answer a `CheckNode` request.
