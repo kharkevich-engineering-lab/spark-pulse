@@ -2698,6 +2698,14 @@ async def _helper_detail(
         )
     if row.id == "restart-docker":
         return True, "restarted docker" + _stopped(reply)
+    if row.id == "enable-gpu-persistence":
+        return True, (
+            "enabled nvidia-persistenced.service, so persistence mode survives "
+            "a reboot"
+            if reply.method == "nvidia-persistenced"
+            else "ran nvidia-smi -pm 1: persistence mode lasts until the next "
+            "boot, as this node has no nvidia-persistenced unit"
+        )
     if row.id == "chown-engine-caches":
         return await _caches_outcome(reply, facts, arguments, gate)
     return True, "done"
@@ -2969,6 +2977,33 @@ async def _ssh_enable_linger(step: _SshStep, finding: Finding) -> Repair:
     )
 
 
+async def _ssh_enable_gpu_persistence(step: _SshStep, finding: Finding) -> Repair:
+    """The helper's choice, by login: the persistence daemon's unit where the
+    node has it, else the flag (#406)."""
+    unit = "nvidia-persistenced.service"
+    state = await step.session.run(f"systemctl show -p LoadState {unit}", timeout=30)
+    if not state.ok:
+        # Unknown is not absent: a manager that did not answer is not a reason
+        # to run the weaker one-shot.
+        return Repair(
+            finding.check,
+            f"systemctl show -p LoadState {unit}",
+            False,
+            state.stderr.strip()[:200] or "the unit's state could not be read",
+        )
+    if "not-found" in state.stdout:
+        action, why = "nvidia-smi -pm 1", "turn on GPU persistence mode"
+    else:
+        action, why = f"systemctl enable --now {unit}", f"enable {unit}"
+    result = await step.runner.run(action, why=why)
+    return Repair(
+        finding.check,
+        action,
+        result.ok,
+        "persistence mode enabled" if result.ok else result.stderr.strip()[:200],
+    )
+
+
 async def _ssh_move_buildkit(step: _SshStep, finding: Finding) -> Repair:
     # Guarded to exactly this signature (the row's ``when``): a corrupt buildkit
     # database is the one docker-daemon failure whose fix is safe to automate —
@@ -3138,6 +3173,7 @@ async def _ssh_repush_bundle(step: _SshStep, finding: Finding) -> Repair:
 _SSH_STEPS: dict[str, Any] = {
     "restart-agent": _ssh_restart_agent,
     "enable-linger": _ssh_enable_linger,
+    "enable-gpu-persistence": _ssh_enable_gpu_persistence,
     "add-docker-group": _ssh_add_docker_group,
     "move-buildkit-database": _ssh_move_buildkit,
     "chown-engine-caches": _ssh_chown_caches,

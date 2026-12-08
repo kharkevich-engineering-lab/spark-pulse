@@ -77,6 +77,8 @@ message HelperRequest {
     // Node tunings as repairs (#308).
     SetTuning set_tuning = 26;
     SetConsequentialTuning set_consequential_tuning = 27;
+    // GPU persistence mode as a repair (#406).
+    SetGpuPersistence set_gpu_persistence = 28;
 
     ConfigureFabricPort configure_fabric_port = 7;
     // Reclaim and compaction stall histograms, per container (#256).
@@ -101,6 +103,7 @@ message HelperReply {
     UserManagerRestarting user_manager_restarting = 24;
     BuildkitMoved buildkit_moved = 25;
     TuningSet tuning_set = 26;
+    GpuPersistenceSet gpu_persistence_set = 27;
 
     FabricPortConfigured fabric_port = 8;
     StallSummaries stalls = 9;
@@ -473,6 +476,28 @@ message TuningSet {
   // A failure carries the steps that ran in its detail (`partial: ...`).
   uint32 steps_run = 3;
   uint32 steps_skipped = 4;
+}
+
+// Turn GPU persistence mode on (#406). Takes no argument: the helper picks the
+// way. Where the node has `nvidia-persistenced.service` it runs
+// `systemctl enable --now` on it, so the mode survives a reboot; otherwise it
+// runs `nvidia-smi -pm 1`, which lasts until the next one. Both are fixed argv
+// under an empty environment. A GPU whose driver does not report persistence
+// mode (a GB10's `[N/A]`) is never sent here: the doctor offers no repair for
+// a reading that is not a "disabled".
+message SetGpuPersistence {
+  option (action) = {
+    capability: "action.set_gpu_persistence"
+    unit: ACTIONS
+    write_paths: ["/etc/systemd/system"]
+    disruptive: false
+  };
+}
+
+message GpuPersistenceSet {
+  // `nvidia-persistenced` (unit enabled and started: survives a reboot) or
+  // `nvidia-smi` (the flag, until the next boot).
+  string method = 1;
 }
 
 // Give one ConnectX port its fabric address through NetworkManager (#306): quiet

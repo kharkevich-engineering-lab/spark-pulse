@@ -1498,6 +1498,12 @@ class SimulatedSession:
         elif verb == "enable":
             unit.enabled = True
             unit.active = unit.active or now
+            if names[0] == "nvidia-persistenced.service" and unit.active:
+                # The daemon turns persistence mode on; a GPU that does not
+                # report it (a GB10's N/A) still does not.
+                node.signals.persistence = (
+                    None if node.signals.persistence is None else True
+                )
         elif verb == "stop":
             unit.active = False
         elif verb == "start":

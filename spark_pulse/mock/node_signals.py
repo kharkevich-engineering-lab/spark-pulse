@@ -273,7 +273,7 @@ def answer(
     if verb == "timedatectl" and args[:1] == ["show"]:
         return _OK, _timedatectl(signals, args[1:]), ""
     if verb == "nvidia-smi":
-        return _nvidia_smi(signals, args)
+        return _nvidia_smi(signals, args, privileged)
     if verb == "nvidia-ctk":
         if args == ["--version"] and not signals.ctk_version:
             return 127, "", "nvidia-ctk: command not found\n"
@@ -396,7 +396,16 @@ def _persistence_word(signals: NodeSignals) -> str:
     return "Enabled" if signals.persistence else "Disabled"
 
 
-def _nvidia_smi(signals: NodeSignals, args: list[str]) -> Answer | None:
+def _nvidia_smi(
+    signals: NodeSignals, args: list[str], privileged: bool = False
+) -> Answer | None:
+    if args == ["-pm", "1"]:
+        if not privileged:
+            return 1, "", "Unable to set persistence mode: Insufficient Permissions\n"
+        if signals.persistence is None:
+            return 1, "", "Setting persistence mode is not supported for GPU.\n"
+        signals.persistence = True
+        return _OK, "Enabled persistence mode for GPU 00000000:0F:00.0.\n", ""
     if args == ["-q", "-d", "PERSISTENCE_MODE"]:
         return (
             _OK,

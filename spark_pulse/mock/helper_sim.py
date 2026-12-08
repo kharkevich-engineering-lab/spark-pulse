@@ -619,6 +619,29 @@ def _set_consequential_tuning(request: Any, node: Any) -> Any:
     return _change_tuning(request, node, consequential=True)
 
 
+@simulated_action("SetGpuPersistence")
+def _set_gpu_persistence(request: Any, node: Any) -> Any:
+    """What the real helper does (#406): the persistence daemon's unit where
+    the node has one, else ``nvidia-smi -pm 1``, which a GPU that does not
+    report persistence mode refuses."""
+    if node is None:
+        return helper_pb2.GpuPersistenceSet(method="nvidia-persistenced")
+    unit = node.system_units.get("nvidia-persistenced.service")
+    if unit is not None:
+        unit.enabled = unit.active = True
+        if node.signals.persistence is not None:
+            node.signals.persistence = True
+        return helper_pb2.GpuPersistenceSet(method="nvidia-persistenced")
+    if node.signals.persistence is None:
+        return _failure(
+            helper_pb2.FAILED,
+            "/usr/bin/nvidia-smi -pm 1 failed: Setting persistence mode is not "
+            "supported for GPU.",
+        )
+    node.signals.persistence = True
+    return helper_pb2.GpuPersistenceSet(method="nvidia-smi")
+
+
 @simulated_action("ConfigureFabricPort")
 def _configure_fabric_port(request: Any, node: Any) -> Any:
     """What the real helper does (#306): check every field against what it can
