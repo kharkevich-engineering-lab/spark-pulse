@@ -23,6 +23,10 @@ pub const REFRESH_EVERY: Duration = Duration::from_secs(1);
 /// runs on the drain thread and must stay cheap.
 const MAX_DEPTH: usize = 16;
 const MAX_DIRS: usize = 50_000;
+/// Ids kept across walks: a cgroup that was just removed still resolves (a
+/// victim's scope may be gone by the time its event is decoded). The least
+/// recently seen are dropped past this.
+pub const KEEP: usize = 4096;
 
 /// A container's id from a cgroup path. Recognised, whatever the cgroup driver:
 /// `docker-<id>.scope` and `libpod-<id>.scope` (systemd driver, also under
@@ -69,7 +73,9 @@ pub struct Attribution {
 pub struct Resolver {
     cgroup_root: PathBuf,
     proc_root: PathBuf,
-    by_id: HashMap<u64, String>,
+    /// Cgroup id to path and the walk that last saw it.
+    by_id: HashMap<u64, (String, u64)>,
+    walks: u64,
     refreshed: Option<Instant>,
 }
 
@@ -79,6 +85,7 @@ impl Resolver {
             cgroup_root: cgroup_root.into(),
             proc_root: proc_root.into(),
             by_id: HashMap::new(),
+            walks: 0,
             refreshed: None,
         }
     }
@@ -136,7 +143,7 @@ impl Resolver {
                 self.refresh(now);
             }
         }
-        self.by_id.get(&id).map(String::as_str)
+        self.by_id.get(&id).map(|(path, _)| path.as_str())
     }
 
     /// The container a **cgroup id** is in.
@@ -150,12 +157,28 @@ impl Resolver {
             .map(|m| m.ino())
     }
 
+    /// Walk the filesystem now, so the first lookup is not the first walk.
+    pub fn warm(&mut self, now: Instant) {
+        self.refresh(now);
+    }
+
+    /// Merge a walk into the map rather than replacing it, so what vanished
+    /// since the last walk still resolves until it is the least recently seen.
     fn refresh(&mut self, now: Instant) {
         self.refreshed = Some(now);
+        self.walks += 1;
         let mut found = HashMap::new();
         let mut budget = MAX_DIRS;
         walk(&self.cgroup_root, "", 0, &mut budget, &mut found);
-        self.by_id = found;
+        for (id, path) in found {
+            self.by_id.insert(id, (path, self.walks));
+        }
+        if self.by_id.len() > KEEP {
+            let mut stamps: Vec<u64> = self.by_id.values().map(|(_, w)| *w).collect();
+            stamps.sort_unstable();
+            let cutoff = stamps[self.by_id.len() - KEEP];
+            self.by_id.retain(|_, (_, w)| *w >= cutoff);
+        }
     }
 }
 
@@ -310,5 +333,32 @@ mod tests {
                 .as_deref(),
             Some(late.as_str())
         );
+    }
+
+    #[test]
+    fn a_cgroup_removed_since_the_walk_still_resolves_and_the_map_stays_bounded() {
+        let (dir, mut r) = tree();
+        let t0 = Instant::now();
+        r.warm(t0);
+        let id = r.of_pid(100).cgroup_id.unwrap();
+        std::fs::remove_dir_all(
+            dir.path()
+                .join(format!("cgroup/system.slice/docker-{ID}.scope")),
+        )
+        .unwrap();
+        // A later walk no longer sees it, and it is still known.
+        r.refresh(t0 + Duration::from_secs(5));
+        assert_eq!(
+            r.of_cgroup_id(id, t0 + Duration::from_secs(5)).as_deref(),
+            Some(ID)
+        );
+        // Many walks of many directories cannot grow the map without bound.
+        for n in 0..(KEEP + 50) {
+            std::fs::create_dir_all(dir.path().join(format!("cgroup/bulk/d{n}"))).unwrap();
+        }
+        r.refresh(t0 + Duration::from_secs(10));
+        assert!(r.by_id.len() <= KEEP + 60);
+        r.refresh(t0 + Duration::from_secs(20));
+        assert!(r.by_id.len() <= KEEP + 60);
     }
 }

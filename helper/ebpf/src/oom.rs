@@ -40,6 +40,8 @@ static HAVE_OFFSETS: u32 = 0;
 #[no_mangle]
 static TASK_PID: u32 = 0;
 #[no_mangle]
+static TASK_TGID: u32 = 0;
+#[no_mangle]
 static TASK_CGROUPS: u32 = 0;
 #[no_mangle]
 static CSS_SET_DFL_CGRP: u32 = 0;
@@ -86,6 +88,7 @@ fn try_victim(ctx: &RawTracePointContext) -> Result<(), i64> {
     // Argument 0 of `trace_mark_victim(struct task_struct *task, ...)`.
     let task = unsafe { *(ctx.as_ptr() as *const u64) };
     let pid: u32 = unsafe { bpf_probe_read_kernel((task + off(&TASK_PID)) as *const u32) }?;
+    let tgid: u32 = unsafe { bpf_probe_read_kernel((task + off(&TASK_TGID)) as *const u32) }?;
     let cgroups: u64 =
         unsafe { bpf_probe_read_kernel((task + off(&TASK_CGROUPS)) as *const u64) }?;
     let dfl: u64 =
@@ -95,6 +98,7 @@ fn try_victim(ctx: &RawTracePointContext) -> Result<(), i64> {
     let mut record = OomRecord::zeroed();
     record.kind = KIND_VICTIM;
     record.pid = pid;
+    record.tgid = tgid;
     record.ktime_ns = unsafe { bpf_ktime_get_ns() };
     record.cgroup_id = id;
     EVENTS.output(&record, 0)

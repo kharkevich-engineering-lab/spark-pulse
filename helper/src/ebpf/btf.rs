@@ -15,6 +15,7 @@ const KIND_STRUCT: u32 = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VictimOffsets {
     pub task_pid: u32,
+    pub task_tgid: u32,
     pub task_cgroups: u32,
     pub css_set_dfl_cgrp: u32,
     pub cgroup_kn: u32,
@@ -22,8 +23,9 @@ pub struct VictimOffsets {
 }
 
 /// What the walk needs, as `(struct, member)` pairs.
-const WANTED: [(&str, &str); 5] = [
+const WANTED: [(&str, &str); 6] = [
     ("task_struct", "pid"),
+    ("task_struct", "tgid"),
     ("task_struct", "cgroups"),
     ("css_set", "dfl_cgrp"),
     ("cgroup", "kn"),
@@ -126,6 +128,7 @@ pub fn victim_offsets(btf: &[u8]) -> Result<VictimOffsets, String> {
     };
     Ok(VictimOffsets {
         task_pid: get("task_struct", "pid")?,
+        task_tgid: get("task_struct", "tgid")?,
         task_cgroups: get("task_struct", "cgroups")?,
         css_set_dfl_cgrp: get("css_set", "dfl_cgrp")?,
         cgroup_kn: get("cgroup", "kn")?,
@@ -199,7 +202,12 @@ mod tests {
         b.structure("other", &[("pid", 1)])
             .structure(
                 "task_struct",
-                &[("flags", 0), ("pid", 2360), ("cgroups", 3000)],
+                &[
+                    ("flags", 0),
+                    ("pid", 2360),
+                    ("tgid", 2364),
+                    ("cgroups", 3000),
+                ],
             )
             .structure("css_set", &[("dfl_cgrp", 48)])
             .structure("cgroup", &[("self", 0), ("kn", 304)])
@@ -214,6 +222,7 @@ mod tests {
             o,
             VictimOffsets {
                 task_pid: 2360,
+                task_tgid: 2364,
                 task_cgroups: 3000,
                 css_set_dfl_cgrp: 48,
                 cgroup_kn: 304,
@@ -225,7 +234,7 @@ mod tests {
     #[test]
     fn a_member_the_kernel_lacks_is_named() {
         let mut b = Blob::new();
-        b.structure("task_struct", &[("pid", 8), ("cgroups", 16)]);
+        b.structure("task_struct", &[("pid", 8), ("tgid", 12), ("cgroups", 16)]);
         let err = victim_offsets(&b.bytes()).unwrap_err();
         assert!(err.contains("css_set.dfl_cgrp"), "{err}");
     }

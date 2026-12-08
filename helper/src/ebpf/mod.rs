@@ -164,7 +164,7 @@ pub trait Handle: Send {
 }
 
 /// One kind of probe.
-pub trait Probe {
+pub trait Probe: Send {
     fn name(&self) -> &'static str;
     /// The label reported in `HelloReply`: `ebpf.<name>`.
     fn capability(&self) -> &'static str;
@@ -211,7 +211,7 @@ impl EventRing {
             n => n.min(self.capacity),
         };
         let oldest = self.events.front().map(|e| e.seq);
-        let gap = oldest.is_some_and(|o| after_cursor + 1 < o);
+        let gap = oldest.is_some_and(|o| after_cursor.saturating_add(1) < o);
         let events: Vec<HostEvent> = self
             .events
             .iter()
@@ -236,12 +236,22 @@ struct Shared {
     status: Mutex<Vec<(&'static str, Result<(), String>)>>,
 }
 
+/// Attaches a probe again; the real host's closes over its probe, env and loader.
+pub type Reattach = Box<dyn Fn() -> Result<Box<dyn Handle>, String> + Send>;
+
+/// How long a probe the rate guard dropped stays off before it is attached again.
+pub const COOLDOWN: Duration = Duration::from_secs(60);
+
 /// What only the drain thread touches: the attached handles and their guards.
 struct Live {
     name: &'static str,
     capability: &'static str,
     handle: Option<Box<dyn Handle>>,
     guard: guard::RateGuard,
+    limit: u32,
+    /// When a dropped probe may be attached again (`None`: not at all).
+    retry_at: Option<Instant>,
+    reattach: Option<Reattach>,
 }
 
 /// Every probe of one `serve` process, and the ring they feed.
@@ -252,6 +262,9 @@ struct Live {
 pub struct ProbeSet {
     shared: Shared,
     live: Mutex<Vec<Live>>,
+    /// Bumped when a probe is attached again, so the drain thread rebuilds the
+    /// descriptors it waits on.
+    generation: std::sync::atomic::AtomicU64,
 }
 
 impl ProbeSet {
@@ -271,6 +284,15 @@ impl ProbeSet {
         #[cfg(not(target_os = "linux"))]
         let loader = NoLoader;
         let set = Self::attach(&probes, &env, &loader, guard::DEFAULT_LIMIT);
+        // A probe the rate guard drops comes back after the cool-down.
+        #[cfg(target_os = "linux")]
+        for (index, probe) in probes.into_iter().enumerate() {
+            let env = env.clone();
+            set.set_reattach(
+                index,
+                Box::new(move || probe.attach(&env, &loader::AyaLoader)),
+            );
+        }
         set.spawn_drain(Resolver::host());
         set
     }
@@ -304,6 +326,9 @@ impl ProbeSet {
                 capability: p.capability(),
                 handle,
                 guard: guard::RateGuard::new(limit),
+                limit,
+                retry_at: None,
+                reattach: None,
             });
         }
         Arc::new(ProbeSet {
@@ -312,34 +337,55 @@ impl ProbeSet {
                 status: Mutex::new(status),
             },
             live: Mutex::new(live),
+            generation: Default::default(),
         })
     }
 
-    /// Wait on every attached ring buffer's descriptor and drain when one is
-    /// readable (or, at most [`IDLE_WAKE`] later, so a quiet probe's guard and
-    /// held records still move). Nothing is spawned with nothing attached.
-    fn spawn_drain(self: &Arc<Self>, mut resolver: Resolver) {
-        let fds: Vec<RawFd> = self
-            .live
+    /// How probe `index` is attached again after the rate guard dropped it.
+    pub fn set_reattach(&self, index: usize, reattach: Reattach) {
+        if let Ok(mut live) = self.live.lock() {
+            if let Some(slot) = live.get_mut(index) {
+                slot.reattach = Some(reattach);
+            }
+        }
+    }
+
+    fn fds(&self) -> Vec<RawFd> {
+        self.live
             .lock()
             .map(|l| {
                 l.iter()
                     .filter_map(|p| p.handle.as_ref().and_then(|h| h.raw_fd()))
                     .collect()
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    /// Wait on every attached ring buffer's descriptor and drain when one is
+    /// readable (or, at most [`IDLE_WAKE`] later, so a quiet probe's guard and
+    /// held records still move). Nothing is spawned with nothing attached.
+    fn spawn_drain(self: &Arc<Self>, mut resolver: Resolver) {
+        let fds = self.fds();
         if fds.is_empty() {
             return;
         }
+        // The cgroup index is walked once before the first kill can need it.
+        resolver.warm(Instant::now());
         let set = Arc::clone(self);
         std::thread::spawn(move || {
-            let epoll = Epoll::new(&fds);
+            let mut epoll = Epoll::new(&fds);
+            let mut seen = 0;
             loop {
                 match &epoll {
                     Some(e) => e.wait(IDLE_WAKE),
                     None => std::thread::sleep(FALLBACK_POLL),
                 }
                 set.drain_once(&mut resolver, wall_clock());
+                let generation = set.generation.load(std::sync::atomic::Ordering::SeqCst);
+                if generation != seen {
+                    seen = generation;
+                    epoll = Epoll::new(&set.fds());
+                }
             }
         });
     }
@@ -352,6 +398,9 @@ impl ProbeSet {
             return;
         };
         for (i, slot) in live.iter_mut().enumerate() {
+            if slot.handle.is_none() {
+                self.try_reattach(slot, i, clock.now);
+            }
             let Some(handle) = slot.handle.as_mut() else {
                 continue;
             };
@@ -379,7 +428,57 @@ impl ProbeSet {
                         }
                     }
                 }
-                Err(reason) => self.detach(slot, i, reason),
+                Err(reason) => {
+                    // Over its rate: off for the cool-down, then attached again.
+                    let retry = slot.reattach.is_some().then(|| clock.now + COOLDOWN);
+                    slot.retry_at = retry;
+                    let said = match retry {
+                        Some(_) => format!(
+                            "{reason}; detached for a {} s cool-down, then attached again",
+                            COOLDOWN.as_secs()
+                        ),
+                        None => reason,
+                    };
+                    self.detach(slot, i, said);
+                }
+            }
+        }
+    }
+
+    fn try_reattach(&self, slot: &mut Live, index: usize, now: Instant) {
+        let (Some(at), Some(reattach)) = (slot.retry_at, slot.reattach.as_ref()) else {
+            return;
+        };
+        if now < at {
+            return;
+        }
+        match reattach() {
+            Ok(handle) => {
+                eprintln!("spark-pulse-helper: {} attached again", slot.capability);
+                slot.handle = Some(handle);
+                slot.guard = guard::RateGuard::new(slot.limit);
+                slot.retry_at = None;
+                self.set_status(index, Ok(()));
+                self.generation
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            Err(reason) => {
+                slot.retry_at = Some(now + COOLDOWN);
+                self.set_status(
+                    index,
+                    Err(format!(
+                        "{reason}; the next attempt is in {} s",
+                        COOLDOWN.as_secs()
+                    )),
+                );
+            }
+        }
+    }
+
+    fn set_status(&self, index: usize, status: Result<(), String>) {
+        if let Ok(mut all) = self.shared.status.lock() {
+            if let Some(entry) = all.get_mut(index) {
+                entry.1 = status;
             }
         }
     }
@@ -390,11 +489,7 @@ impl ProbeSet {
             slot.capability
         );
         slot.handle = None;
-        if let Ok(mut status) = self.shared.status.lock() {
-            if let Some(entry) = status.get_mut(index) {
-                entry.1 = Err(reason);
-            }
-        }
+        self.set_status(index, Err(reason));
     }
 
     /// `(capability, ok or the reason)` for every probe, for `Hello`.
@@ -784,5 +879,86 @@ mod tests {
         // The panicked one is not drained again.
         set.drain_once(&mut resolver, wall_clock());
         assert_eq!(set.poll(0, 1000).events.len(), 1000);
+    }
+
+    #[test]
+    fn a_dropped_probe_is_attached_again_after_the_cool_down_and_says_so_meanwhile() {
+        let s = host(BOTH, true, true);
+        let set = ProbeSet::attach(
+            &[Box::new(FloodProbe) as Box<dyn Probe>],
+            &s.env,
+            &NoLoader,
+            200,
+        );
+        let attaches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = attaches.clone();
+        set.set_reattach(
+            0,
+            Box::new(move || {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(Box::new(Flood(0)) as Box<dyn Handle>)
+            }),
+        );
+        let mut resolver = Resolver::new(s.dir.path().join("cg"), s.dir.path().join("proc"));
+        let t0 = wall_clock();
+        let at = |secs: u64| {
+            let mut c = t0;
+            c.now = t0.now + Duration::from_secs(secs);
+            c
+        };
+        let mut dropped_at = None;
+        for second in 0..15 {
+            set.drain_once(&mut resolver, at(second));
+            if set.report()[0].1.is_err() {
+                dropped_at = Some(second);
+                break;
+            }
+        }
+        let dropped_at = dropped_at.expect("dropped");
+        let reason = reason_of(&set);
+        assert!(reason.contains("60 s cool-down"), "{reason}");
+        // Still off a moment before the cool-down ends.
+        set.drain_once(&mut resolver, at(dropped_at + 59));
+        assert!(set.report()[0].1.is_err());
+        assert_eq!(attaches.load(std::sync::atomic::Ordering::SeqCst), 0);
+        // After it: attached again, and the capability is back.
+        set.drain_once(&mut resolver, at(dropped_at + 61));
+        assert!(set.report()[0].1.is_ok());
+        assert_eq!(attaches.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_reattach_that_fails_keeps_the_probe_off_and_names_the_next_attempt() {
+        let s = host(BOTH, true, true);
+        let set = ProbeSet::attach(
+            &[Box::new(FloodProbe) as Box<dyn Probe>],
+            &s.env,
+            &NoLoader,
+            200,
+        );
+        set.set_reattach(0, Box::new(|| Err("EPERM".to_string())));
+        let mut resolver = Resolver::new(s.dir.path().join("cg"), s.dir.path().join("proc"));
+        let t0 = wall_clock();
+        let at = |secs: u64| {
+            let mut c = t0;
+            c.now = t0.now + Duration::from_secs(secs);
+            c
+        };
+        for second in 0..12 {
+            set.drain_once(&mut resolver, at(second));
+        }
+        set.drain_once(&mut resolver, at(100));
+        let reason = reason_of(&set);
+        assert!(
+            reason.contains("EPERM") && reason.contains("next attempt is in 60 s"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_cursor_at_the_end_of_the_range_does_not_overflow() {
+        let mut ring = EventRing::new(RING_CAPACITY);
+        ring.push(HostEvent::default());
+        assert!(ring.page(u64::MAX, 0).events.is_empty());
     }
 }

@@ -26,7 +26,8 @@ pub struct OomRecord {
     pub pid: u32,
     /// `CLOCK_MONOTONIC`, nanoseconds.
     pub ktime_ns: u64,
-    /// The current task's tgid and tid.
+    /// `KIND_RECORD`: the current task's tgid (the allocation that triggered
+    /// the killer). `KIND_VICTIM`: the victim's tgid.
     pub tgid: u32,
     pub tid: u32,
     /// `KIND_RECORD`: the current task's cgroup id. `KIND_VICTIM`: the victim's.

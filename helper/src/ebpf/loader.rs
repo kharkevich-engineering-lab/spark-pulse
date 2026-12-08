@@ -30,6 +30,7 @@ impl Loader for AyaLoader {
             loader
                 .set_global("HAVE_OFFSETS", &1u32, true)
                 .set_global("TASK_PID", &o.task_pid, true)
+                .set_global("TASK_TGID", &o.task_tgid, true)
                 .set_global("TASK_CGROUPS", &o.task_cgroups, true)
                 .set_global("CSS_SET_DFL_CGRP", &o.css_set_dfl_cgrp, true)
                 .set_global("CGROUP_KN", &o.cgroup_kn, true)

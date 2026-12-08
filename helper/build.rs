@@ -199,12 +199,21 @@ fn spark_pulse_version() -> Result<String, Box<dyn std::error::Error>> {
 fn bpf_objects() -> Result<(), Box<dyn std::error::Error>> {
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR")?);
     let source = std::path::Path::new("ebpf/prebuilt/oom.bpf.o");
-    println!("cargo:rerun-if-changed=ebpf/prebuilt");
+    // The directory only when it is there (cargo treats a missing path as
+    // always changed), and the object itself when it is.
+    if std::path::Path::new("ebpf/prebuilt").exists() {
+        println!("cargo:rerun-if-changed=ebpf/prebuilt");
+    }
+    let target = out.join("oom.bpf.o");
     if source.exists() {
         println!("cargo:rerun-if-changed=ebpf/prebuilt/oom.bpf.o");
-        std::fs::copy(source, out.join("oom.bpf.o"))?;
-    } else {
-        std::fs::write(out.join("oom.bpf.o"), [])?;
+        std::fs::copy(source, &target)?;
+    } else if std::fs::metadata(&target)
+        .map(|m| m.len() != 0)
+        .unwrap_or(true)
+    {
+        // Absent: an empty object, written only if it is not already one.
+        std::fs::write(&target, [])?;
     }
     Ok(())
 }

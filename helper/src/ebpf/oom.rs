@@ -165,11 +165,12 @@ fn text(data: &[u8], f: Field) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record<'a> {
     pub kind: u32,
-    /// `KIND_VICTIM`: the victim's pid.
+    /// `KIND_VICTIM`: the victim's pid (its thread id).
     pub pid: u32,
     /// `CLOCK_MONOTONIC`, nanoseconds, when the tracepoint fired.
     pub ktime_ns: u64,
-    /// The current task's process id: the allocation that triggered the killer.
+    /// `KIND_RECORD`: the current task's tgid, the allocation that triggered
+    /// the killer. `KIND_VICTIM`: the victim's tgid.
     pub trigger_pid: u32,
     /// `KIND_RECORD`: the current task's cgroup. `KIND_VICTIM`: the victim's.
     pub cgroup: u64,
@@ -208,12 +209,35 @@ fn victim_pid(record: &Record, layout: &Layout) -> Option<u32> {
     unsigned(record.data, layout.pid).map(|p| p as u32)
 }
 
-/// One kill as a host event. `victim_cgroup` is the victim's cgroup id from the
-/// BPF walk, when it arrived; without it (or when the id no longer resolves)
-/// the victim's `/proc/<pid>/cgroup` answers.
+/// Does the task that triggered the killer differ from the victim? Like with
+/// like: the victim's *tgid* (from the BPF walk; its pid when that never
+/// arrived) against the trigger's tgid, and nothing to say when both are in
+/// the same cgroup.
+pub fn trigger_differs(
+    trigger_tgid: u32,
+    trigger_cgroup: u64,
+    victim_pid: u32,
+    victim: Option<Victim>,
+) -> bool {
+    if victim.is_some_and(|v| v.cgroup == trigger_cgroup) {
+        return false;
+    }
+    trigger_tgid != victim.map(|v| v.tgid).unwrap_or(victim_pid)
+}
+
+/// What the BPF walk learned of the victim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Victim {
+    pub cgroup: u64,
+    pub tgid: u32,
+}
+
+/// One kill as a host event. `victim` is the victim's cgroup id and tgid from
+/// the BPF walk, when they arrived; without them (or when the id no longer
+/// resolves) the victim's `/proc/<pid>/cgroup` answers.
 pub fn decode(
     record: &Record,
-    victim_cgroup: Option<u64>,
+    victim_walk: Option<Victim>,
     layout: &Layout,
     resolver: &mut Resolver,
     clock: Clock,
@@ -227,7 +251,7 @@ pub fn decode(
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
     }
-    let from_bpf = victim_cgroup.and_then(|id| {
+    let from_bpf = victim_walk.map(|v| v.cgroup).and_then(|id| {
         resolver
             .path_of_id(id, clock.now)
             .map(|path| (id, container_id_of_path(path), path.to_string()))
@@ -274,7 +298,7 @@ pub fn decode(
     if let Some(uid) = layout.uid.and_then(|f| unsigned(data, f)) {
         detail.insert("uid".to_string(), uid.to_string());
     }
-    if record.trigger_pid != victim {
+    if trigger_differs(record.trigger_pid, record.cgroup, victim, victim_walk) {
         detail.insert("trigger_pid".to_string(), record.trigger_pid.to_string());
     }
     // The allocator's container, when it is not the victim's.
@@ -321,9 +345,17 @@ impl Probe for OomProbe {
         let layout = parse_format(&format)?;
         // The victim walk is an addition: a kernel whose BTF lacks a member
         // still gets the probe, attributed through /proc.
-        let offsets = std::fs::read(&env.btf)
-            .map_err(|e| e.to_string())
-            .and_then(|btf| super::btf::victim_offsets(&btf));
+        // `trace_mark_victim` takes the victim's task as argument 0 only on the
+        // kernels whose tracepoint also reports the task's comm and memory
+        // figures (the same change); before that its one argument is a pid, and
+        // the raw program would read a pid as a pointer.
+        let offsets = if layout.comm.is_none() {
+            Err("this kernel's mark_victim does not take the task".to_string())
+        } else {
+            std::fs::read(&env.btf)
+                .map_err(|e| e.to_string())
+                .and_then(|btf| super::btf::victim_offsets(&btf))
+        };
         let offsets = match offsets {
             Ok(o) => Some(o),
             Err(e) => {
@@ -350,7 +382,7 @@ struct OomHandle {
     /// The victim walk is attached, so a victim record is coming.
     expects_victim: bool,
     /// Victim pid to its cgroup id, from `KIND_VICTIM` records.
-    victims: HashMap<u32, (u64, Instant)>,
+    victims: HashMap<u32, (Victim, Instant)>,
     /// Formatted records that waited a pass for their victim record.
     held: Vec<Vec<u8>>,
 }
@@ -370,7 +402,11 @@ impl Handle for OomHandle {
             };
             match parse_record(&bytes) {
                 Ok(r) if r.kind == common::KIND_VICTIM => {
-                    self.victims.insert(r.pid, (r.cgroup, now));
+                    let walked = Victim {
+                        cgroup: r.cgroup,
+                        tgid: r.trigger_pid,
+                    };
+                    self.victims.insert(r.pid, (walked, now));
                 }
                 Ok(r) if r.kind == common::KIND_RECORD => candidates.push(bytes),
                 Ok(r) => eprintln!("spark-pulse-helper: ebpf.oom: record kind {}", r.kind),
@@ -382,16 +418,16 @@ impl Handle for OomHandle {
             let Ok(record) = parse_record(&bytes) else {
                 continue;
             };
-            let cgroup = victim_pid(&record, &self.layout)
+            let walked = victim_pid(&record, &self.layout)
                 .and_then(|pid| self.victims.remove(&pid))
-                .map(|(id, _)| id);
-            if cgroup.is_none() && self.expects_victim && i >= waited {
+                .map(|(v, _)| v);
+            if walked.is_none() && self.expects_victim && i >= waited {
                 self.held.push(bytes);
                 continue;
             }
             match decode(
                 &record,
-                cgroup,
+                walked,
                 &self.layout,
                 ctx.resolver,
                 ctx.clock,
@@ -449,6 +485,10 @@ print fmt: \"pid=%d\", REC->pid
     const DOCKER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const OTHER: &str = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
 
+    fn walked(cgroup: u64) -> Victim {
+        Victim { cgroup, tgid: 4242 }
+    }
+
     fn clock() -> Clock {
         Clock {
             wall_ms: 1_700_000_100_000,
@@ -471,9 +511,14 @@ print fmt: \"pid=%d\", REC->pid
 
     /// The victim record the raw tracepoint writes.
     pub(crate) fn victim_record(pid: u32, cgroup: u64) -> Vec<u8> {
+        victim_record_of(pid, pid, cgroup)
+    }
+
+    pub(crate) fn victim_record_of(pid: u32, tgid: u32, cgroup: u64) -> Vec<u8> {
         let mut r = common::OomRecord::zeroed();
         r.kind = common::KIND_VICTIM;
         r.pid = pid;
+        r.tgid = tgid;
         r.cgroup_id = cgroup;
         r.as_bytes().to_vec()
     }
@@ -583,7 +628,15 @@ print fmt: \"pid=%d\", REC->pid
         // Task 777 (container OTHER) allocates; 4242 (container DOCKER) dies.
         let bytes = record(777, alloc_cg, &victim_data(4242, "python3"));
         let rec = parse_record(&bytes).unwrap();
-        let event = decode(&rec, Some(victim_cg), &layout, &mut r, clock(), 4096).unwrap();
+        let event = decode(
+            &rec,
+            Some(walked(victim_cg)),
+            &layout,
+            &mut r,
+            clock(),
+            4096,
+        )
+        .unwrap();
         assert_eq!(event.kind, "mem.oom_kill");
         assert_eq!(event.pid, 4242);
         assert_eq!(event.comm, "python3");
@@ -612,7 +665,7 @@ print fmt: \"pid=%d\", REC->pid
         let bytes = record(777, alloc_cg, &victim_data(4242, "python3"));
         let rec = parse_record(&bytes).unwrap();
         // An id no cgroup has, and no id at all: both read /proc/<pid>/cgroup.
-        for id in [Some(u64::MAX), None] {
+        for id in [Some(walked(u64::MAX)), None] {
             let event = decode(&rec, id, &layout, &mut r, clock(), 4096).unwrap();
             assert_eq!(event.container_id, DOCKER);
             assert_eq!(event.detail["attribution_source"], "proc");
@@ -626,7 +679,15 @@ print fmt: \"pid=%d\", REC->pid
         let layout = parse_format(FORMAT).unwrap();
         let bytes = record(4242, victim_cg, &victim_data(4242, "python3"));
         let rec = parse_record(&bytes).unwrap();
-        let event = decode(&rec, Some(victim_cg), &layout, &mut r, clock(), 4096).unwrap();
+        let event = decode(
+            &rec,
+            Some(walked(victim_cg)),
+            &layout,
+            &mut r,
+            clock(),
+            4096,
+        )
+        .unwrap();
         assert_eq!(event.container_id, DOCKER);
         assert!(!event.detail.contains_key("trigger_pid"));
         assert!(!event.detail.contains_key("trigger_container_id"));
@@ -783,14 +844,49 @@ print fmt: \"pid=%d\", REC->pid
     }
 
     #[test]
-    fn offsets_are_plain_numbers_the_loader_can_pass_as_globals() {
-        let o = VictimOffsets {
-            task_pid: 1,
-            task_cgroups: 2,
-            css_set_dfl_cgrp: 3,
-            cgroup_kn: 4,
-            kn_id: 5,
+    fn the_trigger_is_compared_by_tgid_and_skipped_inside_one_cgroup() {
+        let v = |cgroup, tgid| Some(Victim { cgroup, tgid });
+        // A victim thread (tid 4250) of the triggering process (tgid 4242).
+        assert!(!trigger_differs(4242, 7, 4250, v(8, 4242)));
+        // Another process, another cgroup.
+        assert!(trigger_differs(777, 7, 4250, v(8, 4242)));
+        // Another process in the same cgroup: nothing to say.
+        assert!(!trigger_differs(777, 8, 4250, v(8, 4242)));
+        // No walk: the pid stands in for the tgid.
+        assert!(!trigger_differs(4250, 7, 4250, None));
+        assert!(trigger_differs(777, 7, 4250, None));
+    }
+
+    #[test]
+    fn a_kernel_whose_mark_victim_takes_a_pid_gets_no_raw_victim_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let tp = dir.path().join("tracing/events/oom/mark_victim");
+        std::fs::create_dir_all(&tp).unwrap();
+        std::fs::write(tp.join("format"), OLD_FORMAT).unwrap();
+        std::fs::write(dir.path().join("vmlinux"), b"BTF").unwrap();
+        std::fs::write(
+            dir.path().join("status"),
+            format!("CapEff:\t{:016x}\n", (1u64 << 38) | (1 << 39)),
+        )
+        .unwrap();
+        let env = ProbeEnv {
+            btf: dir.path().join("vmlinux"),
+            tracefs: vec![dir.path().join("tracing")],
+            proc_status: dir.path().join("status"),
+            page_size: 4096,
         };
-        assert_eq!(o.kn_id, 5);
+        let seen = std::sync::Mutex::new(None);
+        struct Seen<'a>(&'a std::sync::Mutex<Option<bool>>);
+        impl Loader for Seen<'_> {
+            fn load_oom(
+                &self,
+                offsets: Option<&VictimOffsets>,
+            ) -> Result<Box<dyn RingSource>, String> {
+                *self.0.lock().unwrap() = Some(offsets.is_some());
+                Err("stop".to_string())
+            }
+        }
+        let _ = OomProbe.attach(&env, &Seen(&seen));
+        assert_eq!(*seen.lock().unwrap(), Some(false));
     }
 }
