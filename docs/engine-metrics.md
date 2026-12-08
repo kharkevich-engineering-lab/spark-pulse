@@ -39,7 +39,7 @@ iteration stats, not Prometheus text) or names nobody here has read off a
 running instance, so they have no map: an unknown engine is tried against
 every map in turn, and a body in one of these dialects still charts.
 
-The two image engines count requests rather than tokens, and are read for
+The two image and video engines count requests rather than tokens, and are read for
 what they count:
 
 | Reading field | SGLang Diffusion | vLLM-Omni |

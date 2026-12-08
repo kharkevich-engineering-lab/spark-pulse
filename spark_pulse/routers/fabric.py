@@ -16,6 +16,7 @@ addresses too, so the transfer passes strict checking without a second scan.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -233,7 +234,9 @@ async def apply_fabric(body: dict[str, Any] = Body(default={})):
     # the registry says so; pin those too, no agent call needed.
     pinned = {}
     for node_plan in configured:
-        pinned[node_plan.node_id] = _pin_record(node_plan, plan.mode)
+        pinned[node_plan.node_id] = await asyncio.to_thread(
+            _pin_record, node_plan, plan.mode
+        )
     return {"mode": plan.mode, "reports": reports, "pinned": pinned}
 
 
@@ -355,5 +358,5 @@ async def _apply_through_agent(node_plan: Any, mode: str) -> dict[str, Any]:
         "pings": pings,
     }
     if verified:
-        report["pinned"] = _pin_record(node_plan, mode)
+        report["pinned"] = await asyncio.to_thread(_pin_record, node_plan, mode)
     return report

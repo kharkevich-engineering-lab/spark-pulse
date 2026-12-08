@@ -41,10 +41,10 @@ class TestThreadPoolCeiling:
 
     def test_the_bundled_default_is_forty(self):
         """The number the code has always run at, now written down."""
-        with patch.object(config, "_data", {}):
+        with patch.object(config, "_raw", {}):
             assert config.thread_pool_size == 40
 
     def test_a_nonsense_size_falls_back_to_something_usable(self):
         """Zero threads would wedge every sync endpoint; one is the floor."""
-        with patch.object(config, "_data", {"thread_pool_size": 0}):
+        with patch.object(config, "_raw", {"thread_pool_size": 0}):
             assert config.thread_pool_size == 1

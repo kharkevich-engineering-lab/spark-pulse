@@ -279,6 +279,23 @@ def trust_host_key(host: str, entry: str, port: int = 22) -> bool:
     pattern = host_pattern(host, port)
     algorithm = _entry_key(entry)
     line = f"{pattern} {entry}"
+    from spark_pulse import cluster
+
+    if cluster.ha_mode():
+        # Host keys are rows shared by every replica (#310); this replica's
+        # file is rendered from them.
+        from spark_pulse.agent import ssh_store
+
+        with _KNOWN_HOSTS_LOCK:
+            # Keys the file already holds join the rows first: nothing the
+            # operator confirmed before HA is lost to the render.
+            ssh_store.import_known_hosts(known_hosts_path())
+            ssh_store.merge_file(known_hosts_path())
+            changed = ssh_store.trust_row(pattern, entry)
+            ssh_store.render_known_hosts(known_hosts_path())
+        if changed:
+            logger.info("Trusting the confirmed %s host key for %s", algorithm, pattern)
+        return changed
     with _KNOWN_HOSTS_LOCK:
         lines = _read_known_hosts()
         kept: list[str] = []

@@ -363,7 +363,9 @@ async def call_tool(
         verdict = mcp_confirm.answer(params)
         if "requestState" in params or verdict is not None:
             try:
-                state = mcp_confirm.read_state(
+                # The table is in the database: off the event loop.
+                state = await asyncio.to_thread(
+                    mcp_confirm.read_state,
                     params.get("requestState"),
                     tool=tool,
                     args=args,
@@ -373,7 +375,10 @@ async def call_tool(
                 raise McpError(INVALID_PARAMS, f"Invalid requestState: {exc}")
             if verdict is None:
                 return mcp_confirm.ask(tool, args, subject=call.subject)
-            mcp_confirm.consume(state)
+            try:
+                await asyncio.to_thread(mcp_confirm.consume, state)
+            except mcp_confirm.StateError as exc:
+                raise McpError(INVALID_PARAMS, f"Invalid requestState: {exc}")
             if verdict != "yes":
                 reason = verdict.split(": ", 1)[1]
                 return result(
