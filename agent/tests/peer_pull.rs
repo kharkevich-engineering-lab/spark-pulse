@@ -423,9 +423,9 @@ async fn a_forced_pull_replaces_a_same_size_corrupt_blob() {
 }
 
 #[tokio::test]
-async fn an_unforced_pull_reuses_a_published_blob_of_the_right_size() {
-    // The documented difference: without `force` a size match is trusted, which
-    // is why the control plane sends `force` for a forced or deep copy.
+async fn an_unforced_pull_does_not_reuse_a_published_blob_that_does_not_hash() {
+    // Seeding from the published copy hashes what it reuses: a same-size corrupt
+    // blob there is fetched again, and the result has the good bytes.
     let source = source().await;
     let dest = tempfile::tempdir().unwrap();
     let repo = dest_repo(dest.path());
@@ -439,7 +439,27 @@ async fn an_unforced_pull_reuses_a_published_blob_of_the_right_size() {
     )
     .await
     .unwrap();
-    assert_ne!(std::fs::read(blob).unwrap(), source.weights);
+    assert_eq!(std::fs::read(blob).unwrap(), source.weights);
+}
+
+#[tokio::test]
+async fn an_unforced_pull_reuses_a_published_blob_that_hashes() {
+    let source = source().await;
+    let dest = tempfile::tempdir().unwrap();
+    let repo = dest_repo(dest.path());
+    std::fs::create_dir_all(repo.join("blobs")).unwrap();
+    let blob = repo.join("blobs").join(sha256_hex(&source.weights));
+    std::fs::write(&blob, &source.weights).unwrap();
+    let req = request(&source, &repo, "src", &["127.0.0.1"]);
+    download::run(
+        req,
+        not_cancelled(),
+        None,
+        Some(source.pki.identity("dest")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read(blob).unwrap(), source.weights);
 }
 
 #[tokio::test]
@@ -464,12 +484,17 @@ async fn a_failed_pull_leaves_the_previous_copy_in_place() {
 }
 
 #[tokio::test]
-async fn a_good_pull_swaps_in_whole_and_leaves_no_staging() {
+async fn a_good_pull_merges_and_keeps_what_it_did_not_fetch() {
+    // The node holds revision `old` in full; a pull of another revision with a
+    // filter must leave `old`, its blobs and everything outside the filter alone.
     let source = source().await;
     let dest = tempfile::tempdir().unwrap();
     let repo = dest_repo(dest.path());
-    std::fs::create_dir_all(&repo).unwrap();
-    std::fs::write(repo.join("marker-of-old-copy"), b"x").unwrap();
+    std::fs::create_dir_all(repo.join("blobs")).unwrap();
+    std::fs::create_dir_all(repo.join("snapshots/old")).unwrap();
+    std::fs::write(repo.join("blobs/oldblob"), b"old bytes").unwrap();
+    symlink("../../blobs/oldblob", repo.join("snapshots/old/other.txt")).unwrap();
+    std::fs::write(repo.join("refs-note"), b"x").unwrap();
     let req = request(&source, &repo, "src", &["127.0.0.1"]);
     let done = download::run(
         req,
@@ -479,15 +504,41 @@ async fn a_good_pull_swaps_in_whole_and_leaves_no_staging() {
     )
     .await
     .unwrap();
-    assert!(!repo.join("marker-of-old-copy").exists());
+    assert_eq!(
+        std::fs::read(repo.join("snapshots/old/other.txt")).unwrap(),
+        b"old bytes"
+    );
+    assert!(repo.join("refs-note").exists());
     assert!(repo
         .join("snapshots")
         .join(REV)
         .join("config.json")
         .exists());
+    assert!(repo.join("refs/main").is_file());
     assert!(!dest
         .path()
         .join("hub/.spark-pulse-staging/models--o--n")
         .exists());
     assert!(done.snapshot_path.ends_with(&format!("snapshots/{REV}")));
+}
+
+#[tokio::test]
+async fn a_pull_of_a_revision_already_there_replaces_only_that_snapshot() {
+    let source = source().await;
+    let dest = tempfile::tempdir().unwrap();
+    let repo = dest_repo(dest.path());
+    let stale = repo.join("snapshots").join(REV);
+    std::fs::create_dir_all(&stale).unwrap();
+    std::fs::write(stale.join("leftover.txt"), b"from an older pull").unwrap();
+    let req = request(&source, &repo, "src", &["127.0.0.1"]);
+    download::run(
+        req,
+        not_cancelled(),
+        None,
+        Some(source.pki.identity("dest")),
+    )
+    .await
+    .unwrap();
+    assert!(!stale.join("leftover.txt").exists());
+    assert!(stale.join("sub/model.bin").exists());
 }

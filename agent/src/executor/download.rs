@@ -190,7 +190,7 @@ async fn run_inner(
     // staged copy in. A failure before this leaves the old copy untouched.
     let (repo_path, snapshot_path) = match &plan.publish_to {
         Some(published) => {
-            publish(&plan.repo, published)?;
+            publish(&plan.repo, published, &plan.revision)?;
             (
                 published.clone(),
                 published.join("snapshots").join(&plan.revision),
@@ -219,45 +219,105 @@ fn staging_of(repo: &Path) -> Result<PathBuf, OpError> {
     Ok(hub.join(".spark-pulse-staging").join(name))
 }
 
-/// Swap a whole staged repository into place: the previous copy is moved aside
-/// first and removed afterwards, so a reader sees the old one or the new one.
-fn publish(staging: &Path, published: &Path) -> Result<(), OpError> {
-    if let Some(parent) = published.parent() {
-        make_dir(parent)?;
+/// Merge a staged pull into the published repository.
+///
+/// Only what this pull fetched is touched: its blobs are moved in beside the
+/// ones already there, its revision's snapshot directory replaces that one
+/// revision's (the old one is kept until the new one is whole and swapped), and
+/// its manifest, refs and marker are written. Other revisions' snapshots and
+/// blobs, and files outside a filter, stay where they are. A reader sees the
+/// previous snapshot of this revision or the new one, never half of each.
+fn publish(staging: &Path, published: &Path, revision: &str) -> Result<(), OpError> {
+    for sub in ["blobs", "snapshots", "refs", "trees"] {
+        make_dir(&published.join(sub))?;
     }
-    let mut aside = published.as_os_str().to_owned();
-    aside.push(".sp-replaced");
-    let aside = PathBuf::from(aside);
+    // Blobs first: the snapshot's links must never point at a blob not there.
+    move_tree(&staging.join("blobs"), &published.join("blobs"))?;
+
+    let fresh = staging.join("snapshots").join(revision);
+    let current = published.join("snapshots").join(revision);
+    let aside = published
+        .join("snapshots")
+        .join(format!("{revision}.sp-replaced"));
     let _ = std::fs::remove_dir_all(&aside);
-    let had_previous = std::fs::symlink_metadata(published).is_ok();
+    let had_previous = std::fs::symlink_metadata(&current).is_ok();
     if had_previous {
-        std::fs::rename(published, &aside).map_err(|e| io_error(published, published, &e))?;
+        std::fs::rename(&current, &aside).map_err(|e| io_error(&current, published, &e))?;
     }
-    if let Err(error) = std::fs::rename(staging, published) {
+    if let Err(error) = std::fs::rename(&fresh, &current) {
         if had_previous {
-            let _ = std::fs::rename(&aside, published);
+            let _ = std::fs::rename(&aside, &current);
         }
-        return Err(io_error(published, published, &error));
+        return Err(io_error(&current, published, &error));
     }
     let _ = std::fs::remove_dir_all(&aside);
+
+    move_tree(&staging.join("trees"), &published.join("trees"))?;
+    move_tree(&staging.join("refs"), &published.join("refs"))?;
+
+    let marker = published.join(".spark-pulse").join("replica.json");
+    let staged_marker = staging.join(".spark-pulse").join("replica.json");
+    if staged_marker.is_file() {
+        if let Some(parent) = marker.parent() {
+            make_dir(parent)?;
+        }
+        std::fs::rename(&staged_marker, &marker).map_err(|e| io_error(&marker, published, &e))?;
+    } else {
+        // An unfiltered pull: a filter an earlier one recorded no longer holds.
+        match std::fs::remove_file(&marker) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error(&marker, published, &error)),
+        }
+    }
+    let _ = std::fs::remove_dir_all(staging);
+    Ok(())
+}
+
+/// Move every file under `from` to the same place under `to`, replacing a file
+/// of the same name; leftovers of an interrupted fetch stay behind.
+fn move_tree(from: &Path, to: &Path) -> Result<(), OpError> {
+    let Ok(entries) = std::fs::read_dir(from) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let source = entry.path();
+        let target = to.join(&name);
+        let kind = entry.file_type().map_err(|e| io_error(&source, from, &e))?;
+        if kind.is_dir() {
+            make_dir(&target)?;
+            move_tree(&source, &target)?;
+        } else if !name.to_string_lossy().ends_with(".incomplete") {
+            std::fs::rename(&source, &target).map_err(|e| io_error(&target, to, &e))?;
+        }
+    }
     Ok(())
 }
 
 /// Reuse a blob the published copy already holds, by hard link, when it is the
-/// right size and nothing is to be distrusted. Best effort: a miss fetches.
-async fn seed_from_published(plan: &Plan, entry: &Entry, blob: &Path) {
+/// right size, nothing is to be distrusted *and it hashes to the manifest's*:
+/// the published copy is not taken on trust, because a pull that reuses a
+/// corrupt blob would publish it again under a verified-looking name.
+async fn seed_from_published(plan: &Plan, entry: &Entry, blob: &Path) -> Result<(), OpError> {
     let Some(published) = &plan.publish_to else {
-        return;
+        return Ok(());
     };
     if plan.force || tokio::fs::metadata(blob).await.is_ok() {
-        return;
+        return Ok(());
     }
     let old = published.join("blobs").join(&entry.blob);
     if let Ok(meta) = tokio::fs::metadata(&old).await {
-        if meta.is_file() && meta.len() == entry.size {
-            let _ = tokio::fs::hard_link(&old, blob).await;
+        if meta.is_file()
+            && meta.len() == entry.size
+            && tokio::fs::hard_link(&old, blob).await.is_ok()
+        {
+            // A link that does not hash is removed (only the staged name) and
+            // the file is fetched.
+            rehash_matches(blob, entry).await?;
         }
     }
+    Ok(())
 }
 
 /// Whether a blob that is there hashes to the manifest's; one that does not is
@@ -559,7 +619,7 @@ async fn fetch(shared: &Shared, plan: &Plan, group: &[usize]) -> Result<(), OpEr
         return Err(cancelled());
     }
     let blob = plan.blob(entry);
-    seed_from_published(plan, entry, &blob).await;
+    seed_from_published(plan, entry, &blob).await?;
     match tokio::fs::metadata(&blob).await {
         // A blob under its hash's name that is the right size already passed
         // this check when it landed, unless the caller said to trust nothing.
