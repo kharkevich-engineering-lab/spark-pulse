@@ -1264,7 +1264,12 @@ impl<'a> Installer<'a> {
             Ok(()) => {
                 // The failed version's binary goes, unless it is the one that
                 // was already installed (a forced reinstall of the same file).
-                if plan.versioned_name() != previous.link {
+                // The link may be a bare name or, from an older installer or by
+                // hand, an absolute path: compare the file it names.
+                let kept = Path::new(&previous.link)
+                    .file_name()
+                    .is_some_and(|name| name == plan.versioned_name().as_str());
+                if !kept {
                     let _ = std::fs::remove_file(self.layout.at(&plan.versioned_path()));
                 }
                 // Only the units the previous helper had are started, and each

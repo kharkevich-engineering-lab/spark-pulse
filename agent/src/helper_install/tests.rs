@@ -1739,3 +1739,30 @@ fn a_failed_mktemp_that_still_made_its_directory_has_it_removed() {
         "rm -rf /var/lib/spark-pulse-installer.k3"
     );
 }
+
+#[test]
+fn a_rollback_keeps_the_binary_an_absolute_previous_link_points_at() {
+    let node = Node::new();
+    let plan = plan_of("1.0.0", b"same");
+    assert!(node.install(&plan, false, &Machine::new()).ok);
+    // A link as an older installer, or an operator, left it: absolute.
+    let link = node.layout.at(BINARY);
+    std::fs::remove_file(&link).unwrap();
+    let absolute = node.layout.at(&plan.versioned_path());
+    std::os::unix::fs::symlink(&absolute, &link).unwrap();
+    let answers = SilentFirst {
+        bad: CHECK_POLLS,
+        asked: Mutex::new(0),
+    };
+    let report = node.install_with(&plan, true, false, &Machine::new(), &answers, None);
+    assert_eq!(
+        report.refused.as_deref(),
+        Some("activation_failed"),
+        "{report:?}"
+    );
+    assert!(
+        node.exists(&plan.versioned_path()),
+        "the file the restored link points at is still there"
+    );
+    assert_eq!(node.link(), absolute.display().to_string());
+}
