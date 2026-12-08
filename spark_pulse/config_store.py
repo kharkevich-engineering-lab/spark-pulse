@@ -4,35 +4,50 @@ Two stores behind one interface, chosen per call by ``cluster.ha_mode()``:
 
 * :class:`FileConfigStore` -- ``settings.json`` and ``secrets.json`` exactly as
   before (same paths, same 0600, same atomic write). It creates no rows.
-* :class:`DbConfigStore` -- one versioned JSON row for settings and one sealed
-  row for secrets. The secrets are AES-GCM sealed under the cluster key's
-  ``config-secrets`` subkey, so a database dump without the key recovers
-  nothing; a wrong key refuses rather than reading as empty.
+* :class:`DbConfigStore` -- one versioned settings row and one sealed secrets
+  row, always written together in one transaction. The sealed row is AES-GCM
+  under the cluster key's ``config-secrets`` subkey, with the row name and its
+  version as associated data, so a dump without the key recovers nothing, a
+  wrong key refuses rather than reading as empty, and a row copied to another
+  version fails.
 
-``oidc_client_secret`` may sit in ``settings.json`` (``config`` reads it from
-there first). In the database it is stored with the secrets, never in the clear
-settings row.
+**One catalogue of secret-bearing settings** (:func:`split_settings`): the
+top-level keys in :data:`SECRET_SETTING_KEYS` (``oidc_client_secret``,
+``database_url``, whose URL may carry a password) and the credential fields of
+each ``model_sources`` entry (:data:`SECRET_SOURCE_FIELDS`) are moved into the
+sealed row on every write and merged back on read. The clear settings row never
+holds one.
 
-**The first HA start** imports both files once (:meth:`DbConfigStore.import_files`),
-recorded in ``meta`` like the other JSON imports, in one transaction with the
-rows, and never run again. The files are left where they are.
+**The import** (:meth:`DbConfigStore.import_files`) happens once, on the first
+HA start, recorded in ``meta`` in the same transaction as the rows. It reads
+the files *strictly*: a file that is unreadable or not a JSON object aborts the
+import without the marker and says why (:class:`ConfigImportError`), because an
+empty import marked done would discard the settings for good. After a
+successful import the secrets are scrubbed from the files (rewritten 0600 with
+a note that they live in the cluster store); ``database_url`` is kept in
+``settings.json`` since it can be what finds the database at all.
+``spark-pulse cluster adopt-settings`` imports another replica's files
+explicitly.
 
-**Versions.** Every write bumps the row's version in the same statement that
-checks it, so two replicas writing at once cannot lose an update (the loser
-re-reads and re-applies its change). A replica sees a change on its next read of
-:meth:`version`, which ``config`` polls at most once a second.
+**Reads are cached** per store with the settings version as the invalidation
+token. A version check runs at most once a second; from a running event loop it
+is handed to a background thread instead, so a request never waits on the
+database. A transient database error serves the last good value.
 
 Environment overrides are process configuration, not shared state: they keep
-their precedence on every replica and are applied above whatever this store
-returns.
+their precedence on every replica and are applied above whatever this returns.
 """
 
 from __future__ import annotations
 
+import asyncio
+import copy
 import json
 import logging
+import threading
 import time
-from typing import Callable, Protocol
+from pathlib import Path
+from typing import Any, Callable, Protocol
 
 from sqlalchemy import Float, Integer, String, Text, update
 from sqlalchemy.exc import IntegrityError
@@ -46,10 +61,16 @@ __all__ = [
     "ConfigStore",
     "FileConfigStore",
     "DbConfigStore",
+    "ConfigImportError",
     "SECRET_SETTING_KEYS",
+    "SECRET_SOURCE_FIELDS",
     "IMPORTED_KEY",
+    "REFRESH_SECONDS",
     "FILES",
     "store",
+    "split_settings",
+    "join_settings",
+    "check_ready",
 ]
 
 #: ``meta`` key set by the one-time import of the two files.
@@ -59,12 +80,29 @@ _SETTINGS_ROW = "settings"
 _SECRETS_ROW = "secrets"
 _MAX_RETRIES = 8
 
-#: Settings keys that are secrets: kept in the sealed row in the database.
-SECRET_SETTING_KEYS = ("oidc_client_secret",)
+#: How often a replica looks at the shared version.
+REFRESH_SECONDS = 1.0
+
+#: Top-level settings keys whose value is sealed, never in the clear row.
+SECRET_SETTING_KEYS = ("oidc_client_secret", "database_url")
+#: Credential fields of a ``model_sources`` entry.
+SECRET_SOURCE_FIELDS = ("token", "api_key", "hf_token", "password", "secret")
+#: What the scrub removes from ``settings.json``: ``database_url`` stays, since
+#: it can be how the process finds the database to read the rest from.
+_SCRUB_SETTING_KEYS = ("oidc_client_secret",)
+
+NOTE_KEY = "_cluster_store_note"
+NOTE = (
+    "secrets live in the cluster store (the database); this file no longer holds them"
+)
+
+
+class ConfigImportError(RuntimeError):
+    """The files cannot be imported: unreadable, or not a JSON object."""
 
 
 class ConfigRow(db.Base):
-    """The shared settings: one JSON document and a version."""
+    """The shared settings, secrets removed: one JSON document and a version."""
 
     __tablename__ = "cluster_settings"
 
@@ -75,7 +113,7 @@ class ConfigRow(db.Base):
 
 
 class SecretRow(db.Base):
-    """The shared secrets: one sealed document and a version."""
+    """Everything secret, sealed: ``{"secrets": {...}, "settings": {...}}``."""
 
     __tablename__ = "cluster_secrets"
 
@@ -83,6 +121,44 @@ class SecretRow(db.Base):
     version: Mapped[int] = mapped_column(Integer, default=1)
     sealed: Mapped[str] = mapped_column(Text, default="")
     updated_at: Mapped[float] = mapped_column(Float, default=0.0)
+
+
+# -- the secret catalogue --------------------------------------------------------
+
+
+def split_settings(settings: dict) -> tuple[dict, dict]:
+    """``(clean, secret_part)``: the settings with every secret moved out."""
+    clean = copy.deepcopy(settings)
+    secret: dict[str, Any] = {}
+    for name in SECRET_SETTING_KEYS:
+        if name in clean:
+            secret[name] = clean.pop(name)
+    sources = clean.get("model_sources")
+    if isinstance(sources, list):
+        tokens: dict[str, dict] = {}
+        for index, entry in enumerate(sources):
+            if not isinstance(entry, dict):
+                continue
+            found = {f: entry.pop(f) for f in SECRET_SOURCE_FIELDS if f in entry}
+            if found:
+                tokens[str(index)] = found
+        if tokens:
+            secret["model_sources"] = tokens
+    return clean, secret
+
+
+def join_settings(clean: dict, secret: dict) -> dict:
+    """The inverse of :func:`split_settings`."""
+    joined = copy.deepcopy(clean)
+    for name in SECRET_SETTING_KEYS:
+        if name in secret:
+            joined[name] = secret[name]
+    sources = joined.get("model_sources")
+    for index, found in (secret.get("model_sources") or {}).items():
+        if isinstance(sources, list) and int(index) < len(sources):
+            if isinstance(sources[int(index)], dict):
+                sources[int(index)].update(found)
+    return joined
 
 
 class ConfigStore(Protocol):
@@ -95,7 +171,7 @@ class ConfigStore(Protocol):
     def modify_secrets(self, change: Callable[[dict], None]) -> None: ...
 
     def version(self) -> object:
-        """A token that differs whenever settings changed since it was read."""
+        """A token that differs whenever the shared state changed."""
         ...
 
 
@@ -130,11 +206,38 @@ class FileConfigStore:
         return None
 
 
+FILES = FileConfigStore()
+
+
+# -- strict file reads -----------------------------------------------------------
+
+
+def _read_strict(path: Path) -> dict:
+    """A JSON object from ``path``; ``{}`` only when the file is absent."""
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        raise ConfigImportError(f"cannot read {path}: {exc}") from exc
+    try:
+        data = json.loads(text) if text.strip() else {}
+    except ValueError as exc:
+        raise ConfigImportError(f"{path} is not valid JSON ({exc})") from exc
+    if not isinstance(data, dict):
+        raise ConfigImportError(f"{path} is not a JSON object")
+    return data
+
+
 class DbConfigStore:
     """Settings and secrets as rows, secrets sealed under the cluster key."""
 
     def __init__(self, *, key: bytes | None = None):
         self._key = key
+        self._lock = threading.RLock()
+        self._snap: tuple[int, dict, dict] | None = None  # version, settings, secrets
+        self._checked = 0.0
+        self._refreshing = False
 
     @property
     def key(self) -> bytes:
@@ -146,153 +249,363 @@ class DbConfigStore:
         if not db.is_done(IMPORTED_KEY):
             self.import_files()
 
-    def import_files(self) -> bool:
+    def import_files(
+        self,
+        settings_path: Path | None = None,
+        secrets_path: Path | None = None,
+        *,
+        force: bool = False,
+    ) -> bool:
         """Take ``settings.json`` and ``secrets.json`` into the rows, once.
 
-        True when it imported. Settings keys in :data:`SECRET_SETTING_KEYS` move
-        to the sealed row. The marker and the rows land in one transaction, so a
-        crash cannot leave "imported" over nothing; a racing replica's whole
-        transaction rolls back and the winner's import stands.
+        True when it imported. The files are read strictly: any problem raises
+        :class:`ConfigImportError` and nothing is written, marker included. With
+        explicit paths (``adopt-settings``) the files are another replica's and
+        are left alone; with the defaults the secrets are scrubbed from them
+        afterwards. ``force`` replaces rows an earlier import wrote.
         """
         from spark_pulse import config as cfg
 
-        settings = cfg._load_user_settings()
-        secrets = cfg._load_secrets()
-        for name in SECRET_SETTING_KEYS:
-            if name in settings:
-                value = settings.pop(name)
-                if value and not secrets.get(name):
-                    secrets[name] = value
+        explicit = settings_path is not None or secrets_path is not None
+        settings_path = settings_path or cfg._SETTINGS_PATH
+        secrets_path = secrets_path or cfg._SECRETS_PATH
+        try:
+            settings = _read_strict(settings_path)
+            secrets = _read_strict(secrets_path)
+        except ConfigImportError as exc:
+            logger.error("settings were NOT imported into the database: %s", exc)
+            raise
+        secrets.pop("_note", None)
+        settings.pop(NOTE_KEY, None)
+        clean, secret_part = split_settings(settings)
         now = time.time()
         try:
             with db.session_scope() as session:
-                if not db.mark_done_within(session, IMPORTED_KEY, str(int(now))):
+                fresh = db.mark_done_within(session, IMPORTED_KEY, str(int(now)))
+                if not fresh and not force:
                     return False
-                if session.get(ConfigRow, _SETTINGS_ROW) is None:
+                crow = session.get(ConfigRow, _SETTINGS_ROW)
+                srow = session.get(SecretRow, _SECRETS_ROW)
+                version = (crow.version + 1) if crow is not None else 1
+                body = json.dumps(clean)
+                sealed = self._seal(
+                    {"secrets": secrets, "settings": secret_part}, version
+                )
+                if crow is None:
                     session.add(
                         ConfigRow(
                             name=_SETTINGS_ROW,
-                            version=1,
-                            body=json.dumps(settings),
+                            version=version,
+                            body=body,
                             updated_at=now,
                         )
                     )
-                if session.get(SecretRow, _SECRETS_ROW) is None:
+                else:
+                    crow.version, crow.body, crow.updated_at = version, body, now
+                if srow is None:
                     session.add(
                         SecretRow(
                             name=_SECRETS_ROW,
-                            version=1,
-                            sealed=self._seal(secrets),
+                            version=version,
+                            sealed=sealed,
                             updated_at=now,
                         )
                     )
+                else:
+                    srow.version, srow.sealed, srow.updated_at = version, sealed, now
         except IntegrityError:
             return False  # another replica imported at the same moment
-        logger.info("imported settings.json and secrets.json into the database")
+        with self._lock:
+            self._snap = None
+        logger.info("imported the settings and secrets files into the database")
+        if not explicit:
+            scrub_files(settings_path, secrets_path)
         return True
 
     # -- sealing --------------------------------------------------------------
 
-    def _seal(self, secrets: dict) -> str:
+    @staticmethod
+    def _aad(version: int) -> bytes:
+        return f"{_SECRETS_ROW}:{version}".encode()
+
+    def _seal(self, payload: dict, version: int) -> str:
         return cluster.seal(
-            _PURPOSE, json.dumps(secrets).encode(), _SECRETS_ROW.encode(), key=self.key
+            _PURPOSE, json.dumps(payload).encode(), self._aad(version), key=self.key
         )
 
-    def _open(self, sealed: str) -> dict:
+    def _open(self, sealed: str, version: int) -> dict:
         if not sealed:
-            return {}
-        raw = cluster.unseal(_PURPOSE, sealed, _SECRETS_ROW.encode(), key=self.key)
+            return {"secrets": {}, "settings": {}}
+        raw = cluster.unseal(_PURPOSE, sealed, self._aad(version), key=self.key)
         data = json.loads(raw)
-        return data if isinstance(data, dict) else {}
+        return {
+            "secrets": dict((data or {}).get("secrets") or {}),
+            "settings": dict((data or {}).get("settings") or {}),
+        }
 
-    # -- settings -------------------------------------------------------------
+    # -- reads, cached ----------------------------------------------------------
+
+    def _read(self) -> tuple[int, dict, dict]:
+        self._ensure()
+        for _ in range(3):
+            with db.session_scope() as session:
+                crow = session.get(ConfigRow, _SETTINGS_ROW)
+                srow = session.get(SecretRow, _SECRETS_ROW)
+                if crow is None or srow is None:
+                    return (0, {}, {})
+                consistent = crow.version == srow.version
+                clean = json.loads(crow.body or "{}")
+                opened = self._open(srow.sealed, srow.version)
+                version = crow.version
+            if consistent:
+                break
+        return (
+            version,
+            join_settings(clean, opened["settings"]),
+            opened["secrets"],
+        )
+
+    def _refresh(self) -> tuple[int, dict, dict] | None:
+        try:
+            self._ensure()
+            with db.session_scope() as session:
+                crow = session.get(ConfigRow, _SETTINGS_ROW)
+                current = crow.version if crow is not None else 0
+            with self._lock:
+                snap = self._snap
+            if snap is None or snap[0] != current:
+                snap = self._read()
+            with self._lock:
+                self._snap = snap
+                self._checked = time.monotonic()
+            return snap
+        except cluster.ClusterKeyError:
+            raise  # a wrong key must refuse, never serve a stale value
+        except ConfigImportError:
+            raise
+        except Exception:
+            with self._lock:
+                snap = self._snap
+                self._checked = time.monotonic()
+            if snap is None:
+                raise
+            logger.warning("shared settings unreachable; using the last good value")
+            return snap
+        finally:
+            self._refreshing = False
+
+    def _snapshot(self) -> tuple[int, dict, dict]:
+        with self._lock:
+            snap = self._snap
+            fresh = snap is not None and (
+                time.monotonic() - self._checked < REFRESH_SECONDS
+            )
+            if fresh:
+                return snap  # type: ignore[return-value]
+            if snap is not None and _on_event_loop():
+                if not self._refreshing:
+                    self._refreshing = True
+                    threading.Thread(target=self._refresh_quietly, daemon=True).start()
+                return snap
+        result = self._refresh()
+        assert result is not None
+        return result
+
+    def _refresh_quietly(self) -> None:
+        try:
+            self._refresh()
+        except Exception:
+            logger.warning("could not refresh the shared settings", exc_info=True)
 
     def load_settings(self) -> dict:
-        self._ensure()
-        with db.session_scope() as session:
-            row = session.get(ConfigRow, _SETTINGS_ROW)
-            body = row.body if row is not None else "{}"
-        data = json.loads(body or "{}")
-        return data if isinstance(data, dict) else {}
+        return copy.deepcopy(self._snapshot()[1])
 
-    def modify_settings(self, change: Callable[[dict], None]) -> None:
+    def load_secrets(self) -> dict:
+        return copy.deepcopy(self._snapshot()[2])
+
+    def version(self) -> object:
+        return self._snapshot()[0]
+
+    # -- writes: both rows, one transaction -----------------------------------
+
+    def _modify(
+        self,
+        settings_change: Callable[[dict], None] | None,
+        secrets_change: Callable[[dict], None] | None,
+    ) -> None:
         self._ensure()
         for _ in range(_MAX_RETRIES):
             with db.session_scope() as session:
-                row = session.get(ConfigRow, _SETTINGS_ROW)
-                if row is None:
-                    session.add(
-                        ConfigRow(
-                            name=_SETTINGS_ROW, version=1, body="{}", updated_at=0.0
+                crow = session.get(ConfigRow, _SETTINGS_ROW)
+                srow = session.get(SecretRow, _SECRETS_ROW)
+                if crow is None or srow is None:
+                    if crow is None:
+                        session.add(
+                            ConfigRow(
+                                name=_SETTINGS_ROW, version=1, body="{}", updated_at=0.0
+                            )
                         )
-                    )
+                    if srow is None:
+                        session.add(
+                            SecretRow(
+                                name=_SECRETS_ROW,
+                                version=1,
+                                sealed=self._seal({"secrets": {}, "settings": {}}, 1),
+                                updated_at=0.0,
+                            )
+                        )
                     continue
-                data = json.loads(row.body or "{}")
-                seen = row.version
-                change(data)
+                seen = crow.version
+                opened = self._open(srow.sealed, srow.version)
+                settings = join_settings(
+                    json.loads(crow.body or "{}"), opened["settings"]
+                )
+                secrets = opened["secrets"]
+                if settings_change is not None:
+                    settings_change(settings)
+                if secrets_change is not None:
+                    secrets_change(secrets)
+                clean, secret_part = split_settings(settings)
+                now = time.time()
                 moved = session.execute(
                     update(ConfigRow)
                     .where(ConfigRow.name == _SETTINGS_ROW, ConfigRow.version == seen)
+                    .values(version=seen + 1, body=json.dumps(clean), updated_at=now)
+                )
+                if not moved.rowcount:
+                    continue
+                session.execute(
+                    update(SecretRow)
+                    .where(SecretRow.name == _SECRETS_ROW)
                     .values(
                         version=seen + 1,
-                        body=json.dumps(data),
-                        updated_at=time.time(),
+                        sealed=self._seal(
+                            {"secrets": secrets, "settings": secret_part}, seen + 1
+                        ),
+                        updated_at=now,
                     )
                 )
-                if moved.rowcount:
-                    return
-        raise RuntimeError("could not write the settings: lost the race repeatedly")
+            with self._lock:
+                self._snap = None
+            return
+        raise RuntimeError("could not write the shared settings: lost the race")
 
-    # -- secrets --------------------------------------------------------------
-
-    def load_secrets(self) -> dict:
-        self._ensure()
-        with db.session_scope() as session:
-            row = session.get(SecretRow, _SECRETS_ROW)
-            sealed = row.sealed if row is not None else ""
-        return self._open(sealed)
+    def modify_settings(self, change: Callable[[dict], None]) -> None:
+        self._modify(change, None)
 
     def modify_secrets(self, change: Callable[[dict], None]) -> None:
-        self._ensure()
-        for _ in range(_MAX_RETRIES):
-            with db.session_scope() as session:
-                row = session.get(SecretRow, _SECRETS_ROW)
-                if row is None:
-                    session.add(
-                        SecretRow(
-                            name=_SECRETS_ROW,
-                            version=1,
-                            sealed=self._seal({}),
-                            updated_at=0.0,
-                        )
-                    )
-                    continue
-                data = self._open(row.sealed)
-                seen = row.version
-                change(data)
-                moved = session.execute(
-                    update(SecretRow)
-                    .where(SecretRow.name == _SECRETS_ROW, SecretRow.version == seen)
-                    .values(
-                        version=seen + 1,
-                        sealed=self._seal(data),
-                        updated_at=time.time(),
-                    )
-                )
-                if moved.rowcount:
-                    return
-        raise RuntimeError("could not write the secrets: lost the race repeatedly")
+        self._modify(None, change)
 
-    def version(self) -> object:
-        self._ensure()
+
+def _on_event_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+# -- scrubbing the files after an import -------------------------------------------
+
+
+def scrub_files(settings_path: Path, secrets_path: Path) -> None:
+    """Rewrite the files 0600 without the secrets they just gave the database."""
+    from spark_pulse.tools.atomic_json import write_json_atomic
+
+    try:
+        settings = _read_strict(settings_path)
+        if settings_path.exists():
+            clean = copy.deepcopy(settings)
+            for name in _SCRUB_SETTING_KEYS:
+                clean.pop(name, None)
+            for entry in clean.get("model_sources") or []:
+                if isinstance(entry, dict):
+                    for field in SECRET_SOURCE_FIELDS:
+                        entry.pop(field, None)
+            if clean != settings:
+                clean[NOTE_KEY] = NOTE
+                write_json_atomic(settings_path, clean, mode=0o600, indent=2)
+        if secrets_path.exists() and _read_strict(secrets_path) not in (
+            {},
+            {"_note": NOTE},
+        ):
+            write_json_atomic(secrets_path, {"_note": NOTE}, mode=0o600, indent=None)
+    except (ConfigImportError, OSError):
+        logger.warning(
+            "could not scrub the secrets from the local files", exc_info=True
+        )
+
+
+def drop_local_secret(key: str) -> None:
+    """Remove one secret from this replica's ``secrets.json`` (HA mode)."""
+    from spark_pulse import config as cfg
+
+    try:
+        if not cfg._SECRETS_PATH.exists():
+            return
+        data = _read_strict(cfg._SECRETS_PATH)
+        if key in data:
+            data.pop(key)
+            data["_note"] = NOTE
+            cfg._save_secrets(data)
+    except (ConfigImportError, OSError):
+        logger.warning("could not drop %s from the local secrets file", key)
+
+
+# -- choosing the store -----------------------------------------------------------
+
+_db_store: tuple[Any, bytes, DbConfigStore] | None = None
+_orphan_checked = False
+
+
+def check_not_orphaned() -> None:
+    """Refuse a database that holds cluster rows when no cluster key is set.
+
+    Falling back to the local files would quietly run on different settings, a
+    different HF token and a different SSH identity than the other replicas.
+    """
+    global _orphan_checked
+    if _orphan_checked or not cluster.postgres_configured():
+        return
+    if cluster.key_configured():
+        return
+    from spark_pulse.agent import ssh_store
+
+    held = db.is_done(IMPORTED_KEY) or db.is_done(ssh_store.ADOPTED_KEY)
+    if not held:
         with db.session_scope() as session:
-            row = session.get(ConfigRow, _SETTINGS_ROW)
-            return (row.version, row.updated_at) if row is not None else None
-
-
-FILES = FileConfigStore()
+            held = session.get(SecretRow, _SECRETS_ROW) is not None or (
+                session.get(ssh_store.SshKeyRow, "bootstrap") is not None
+            )
+    if held:
+        raise cluster.ClusterKeyMissing(
+            "this database holds cluster settings, secrets or an SSH identity "
+            f"sealed with the cluster key; set {cluster.CLUSTER_KEY_FILE_ENV} to "
+            "the key file every replica shares (running on this machine's files "
+            "instead would silently change the configuration)"
+        )
+    _orphan_checked = True
 
 
 def store() -> ConfigStore:
     """The store for this process: the database in HA mode, the files otherwise."""
-    return DbConfigStore() if cluster.ha_mode() else FILES
+    global _db_store
+    if cluster.ha_mode():
+        engine, key = db.engine(), cluster.cluster_key()
+        cached = _db_store
+        if cached is None or cached[0] is not engine or cached[1] != key:
+            cached = (engine, key, DbConfigStore())
+            _db_store = cached
+        return cached[2]
+    check_not_orphaned()
+    return FILES
+
+
+def check_ready() -> None:
+    """Startup check (HA): the files can be imported, or already were."""
+    if not cluster.ha_mode():
+        check_not_orphaned()
+        return
+    if not cluster.key_configured():
+        return
+    DbConfigStore()._ensure()

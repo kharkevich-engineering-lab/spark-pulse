@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import logging
 import os
+import tempfile
 import time
 from pathlib import Path
 
@@ -49,10 +50,14 @@ __all__ = [
     "known_host_lines",
     "render_known_hosts",
     "adopt_files",
+    "import_known_hosts",
+    "merge_file",
 ]
 
 #: ``meta`` key set by the one-time import of the key and ``known_hosts``.
 ADOPTED_KEY = "cluster.ssh_adopted"
+#: ``meta`` key set once this cluster has taken an existing ``known_hosts`` file.
+HOSTS_IMPORTED_KEY = "cluster.known_hosts_imported"
 _PURPOSE = "ssh-seal"
 _KEY_ROW = "bootstrap"
 
@@ -87,12 +92,46 @@ def _key_aad(public: str) -> bytes:
 
 
 def _write_private(path: Path, data: bytes) -> None:
-    """0600 from creation, through a temporary file in the same directory."""
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(data)
-    os.replace(tmp, path)
+    """A private file: ``mkstemp`` beside it, 0600 before a byte is written,
+    fsync, then an atomic replace."""
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+class KeyMismatch(cluster.ClusterKeyError):
+    """The private key does not parse, or its ``.pub`` is another key's."""
+
+
+def _derive_public(private: bytes, pub_path: Path | None = None) -> str:
+    """The public half, derived from the private key (never trusted from a file).
+
+    Refuses a private key that does not parse and a ``.pub`` whose key differs.
+    """
+    from spark_pulse.agent.bootstrap_transport import keypair_from_private_pem
+
+    try:
+        public = keypair_from_private_pem(
+            private, "spark-pulse-control-plane"
+        ).public_openssh
+    except Exception as exc:
+        raise KeyMismatch(f"the bootstrap private key does not parse: {exc}") from exc
+    if pub_path is not None and pub_path.exists():
+        written = pub_path.read_text().split()[:2]
+        if written != public.split()[:2]:
+            raise KeyMismatch(
+                f"{pub_path} is not the public half of the private key beside it; "
+                "refusing to seal a key pair that disagrees with itself"
+            )
+    return public
 
 
 def _store_key(private: bytes, public: str, key: bytes | None) -> bool:
@@ -123,10 +162,7 @@ def materialise_key(directory: Path, *, key: bytes | None = None) -> tuple[bytes
     one (the key nodes already trust) and otherwise generates a fresh pair. A
     local file that differs from the row is replaced: the row is the cluster's.
     """
-    from spark_pulse.agent.bootstrap_transport import (
-        generate_keypair,
-        keypair_from_private_pem,
-    )
+    from spark_pulse.agent.bootstrap_transport import generate_keypair
 
     bootstrap = directory / "bootstrap"
     private_path = bootstrap / "id_ed25519"
@@ -141,12 +177,7 @@ def materialise_key(directory: Path, *, key: bytes | None = None) -> tuple[bytes
             return private, public
         if private_path.exists():
             private = private_path.read_bytes()
-            pub_path = bootstrap / "id_ed25519.pub"
-            public = (
-                pub_path.read_text().strip()
-                if pub_path.exists()
-                else keypair_from_private_pem(private).public_openssh
-            )
+            public = _derive_public(private, bootstrap / "id_ed25519.pub")
             logger.info("importing this replica's bootstrap key into the database")
         else:
             pair = generate_keypair("spark-pulse-control-plane")
@@ -220,9 +251,73 @@ def known_host_lines() -> list[str]:
     return [f"{pattern} {entry}" for pattern, entry in rows]
 
 
+def _file_lines(path: Path) -> list[tuple[str, str]]:
+    """``(pattern, entry)`` for each key line of an existing ``known_hosts``.
+
+    Read strictly: an unreadable file raises, so an import that would have
+    dropped it aborts instead of marking itself done.
+    """
+    if not path.exists():
+        return []
+    found = []
+    for line in path.read_text().splitlines():
+        name, _, entry = line.strip().partition(" ")
+        if name and not name.startswith("#") and " " in entry:
+            found.append((name, entry))
+    return found
+
+
+def _add_missing(session, lines: list[tuple[str, str]], now: float) -> int:
+    added = 0
+    for pattern, entry in lines:
+        algorithm = entry.split(" ", 1)[0]
+        if session.get(KnownHostRow, (pattern, algorithm)) is None:
+            session.add(
+                KnownHostRow(
+                    pattern=pattern, algorithm=algorithm, entry=entry, updated_at=now
+                )
+            )
+            session.flush()
+            added += 1
+    return added
+
+
+def import_known_hosts(path: Path) -> int:
+    """Take an existing file's keys into the rows, once per cluster.
+
+    Runs before any render, so an install switching to HA keeps the host keys
+    its operator already confirmed instead of having the file overwritten by an
+    empty table.
+    """
+    lines = _file_lines(path)
+    with db.session_scope() as session:
+        if not db.mark_done_within(session, HOSTS_IMPORTED_KEY, str(int(time.time()))):
+            return 0
+        return _add_missing(session, lines, time.time())
+
+
+def merge_file(path: Path) -> int:
+    """Add the keys in this replica's file that the rows lack (never removes)."""
+    lines = _file_lines(path)
+    if not lines:
+        return 0
+    with db.session_scope() as session:
+        return _add_missing(session, lines, time.time())
+
+
 def render_known_hosts(path: Path) -> int:
-    """Write this replica's ``known_hosts`` from the rows: 0600, atomically."""
+    """Write this replica's ``known_hosts`` from the rows: 0600, atomically.
+
+    The file's own keys are imported first, and a file with keys is never
+    replaced by an empty table.
+    """
+    import_known_hosts(path)
     lines = known_host_lines()
+    if not lines and path.exists() and path.read_text().strip():
+        logger.warning(
+            "not rendering known_hosts over %s: the database has no rows", path
+        )
+        return 0
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         path.parent.chmod(0o700)
@@ -252,24 +347,11 @@ def adopt_files(
     True when it imported; False when the marker says it already did. The key is
     refused when the database holds a *different* one (nodes trust only one).
     """
-    from spark_pulse.agent.bootstrap_transport import keypair_from_private_pem
-
     private_path = directory / "bootstrap" / "id_ed25519"
     pub_path = directory / "bootstrap" / "id_ed25519.pub"
-    lines: list[tuple[str, str]] = []
-    if known_hosts.exists():
-        for line in known_hosts.read_text().splitlines():
-            name, _, entry = line.strip().partition(" ")
-            if name and not name.startswith("#") and " " in entry:
-                lines.append((name, entry))
+    lines = _file_lines(known_hosts)
     private = private_path.read_bytes() if private_path.exists() else None
-    public = ""
-    if private is not None:
-        public = (
-            pub_path.read_text().strip()
-            if pub_path.exists()
-            else keypair_from_private_pem(private).public_openssh
-        )
+    public = _derive_public(private, pub_path) if private is not None else ""
     now = time.time()
     with db.session_scope() as session:
         if not db.mark_done_within(session, ADOPTED_KEY, str(int(now))):
@@ -292,15 +374,6 @@ def adopt_files(
                         created_at=now,
                     )
                 )
-        for pattern, entry in lines:
-            algorithm = entry.split(" ", 1)[0]
-            if session.get(KnownHostRow, (pattern, algorithm)) is None:
-                session.add(
-                    KnownHostRow(
-                        pattern=pattern,
-                        algorithm=algorithm,
-                        entry=entry,
-                        updated_at=now,
-                    )
-                )
+        db.mark_done_within(session, HOSTS_IMPORTED_KEY, str(int(now)))
+        _add_missing(session, lines, now)
     return True

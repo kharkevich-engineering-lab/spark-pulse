@@ -24,7 +24,7 @@ def expire() -> None:
 
 @pytest.fixture
 def fast_refresh(monkeypatch):
-    monkeypatch.setattr(config_module, "_REFRESH_SECONDS", 0.0)
+    monkeypatch.setattr(config_store, "REFRESH_SECONDS", 0.0)
 
 
 def test_a_setting_and_a_token_changed_on_one_replica_are_read_on_the_other(

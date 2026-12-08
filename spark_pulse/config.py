@@ -69,9 +69,6 @@ def _save_user_settings(data: dict) -> None:
 
 _UNREAD = object()
 
-#: How often a replica looks at the shared settings version (HA mode only).
-_REFRESH_SECONDS = 1.0
-
 
 def _is_db_store(store: Any) -> bool:
     return isinstance(store, config_store.DbConfigStore)
@@ -132,7 +129,7 @@ class _Config:
         the leader (or any replica) wrote on its next read.
         """
         now = time.monotonic()
-        if not self._loading and now - self._checked_at >= _REFRESH_SECONDS:
+        if not self._loading and now - self._checked_at >= config_store.REFRESH_SECONDS:
             self._checked_at = now
             self._refresh()
         return self._raw
@@ -589,17 +586,8 @@ class _Config:
             # overwritten.
             if v is not None and k not in self._env_managed
         }
-        store = config_store.store()
-        if _is_db_store(store):
-            # A secret setting is sealed, never written into the clear row.
-            sealed = {
-                k: changes.pop(k)
-                for k in config_store.SECRET_SETTING_KEYS
-                if k in changes
-            }
-            if sealed:
-                store.modify_secrets(lambda data: data.update(sealed))
-        store.modify_settings(lambda user: user.update(changes))
+        # In HA mode the store seals every secret-bearing setting itself.
+        config_store.store().modify_settings(lambda user: user.update(changes))
         self._raw.update(changes)
 
     # ── Secrets ──────────────────────────────────────────────────────────────
@@ -613,11 +601,17 @@ class _Config:
 
     def save_secret(self, key: str, value: str) -> None:
         """Persist a secret to the secrets file with restricted permissions."""
-        config_store.store().modify_secrets(lambda data: data.__setitem__(key, value))
+        store = config_store.store()
+        store.modify_secrets(lambda data: data.__setitem__(key, value))
+        if _is_db_store(store):
+            config_store.drop_local_secret(key)
 
     def delete_secret(self, key: str) -> None:
         """Remove a secret from the secrets file."""
-        config_store.store().modify_secrets(lambda data: data.pop(key, None))
+        store = config_store.store()
+        store.modify_secrets(lambda data: data.pop(key, None))
+        if _is_db_store(store):
+            config_store.drop_local_secret(key)
 
     def get_secret(self, key: str) -> str:
         """Return an arbitrary stored secret (env var takes priority)."""
@@ -867,6 +861,10 @@ def assert_ha_config() -> None:
     """Refuse what two replicas cannot do (#284). A no-op outside HA mode."""
     from spark_pulse import cluster
 
+    try:
+        config_store.check_ready()
+    except (config_store.ConfigImportError, cluster.ClusterKeyError) as exc:
+        raise HaConfigError(str(exc)) from exc
     if not cluster.ha_mode():
         return
     if config.control_agent != "off":

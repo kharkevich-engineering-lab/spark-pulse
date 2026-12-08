@@ -287,6 +287,10 @@ def trust_host_key(host: str, entry: str, port: int = 22) -> bool:
         from spark_pulse.agent import ssh_store
 
         with _KNOWN_HOSTS_LOCK:
+            # Keys the file already holds join the rows first: nothing the
+            # operator confirmed before HA is lost to the render.
+            ssh_store.import_known_hosts(known_hosts_path())
+            ssh_store.merge_file(known_hosts_path())
             changed = ssh_store.trust_row(pattern, entry)
             ssh_store.render_known_hosts(known_hosts_path())
         if changed:

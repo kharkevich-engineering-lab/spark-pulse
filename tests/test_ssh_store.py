@@ -147,3 +147,66 @@ def test_adoption_refuses_a_different_key(tmp_path, key):
     (bootstrap / "id_ed25519.pub").write_text(other.public_openssh + "\n")
     with pytest.raises(cluster.ClusterKeyError, match="different bootstrap key"):
         ssh_store.adopt_files(tmp_path / "agent", tmp_path / "none", key=key)
+
+
+def test_switching_an_install_with_known_hosts_into_ha_keeps_them(
+    ha, tmp_path, monkeypatch
+):
+    import sys
+
+    from spark_pulse.tools.ssh import trust_host_key  # noqa: F401  (the real one)
+
+    ssh = sys.modules["spark_pulse.tools.ssh"]
+    path = tmp_path / "ssh" / "known_hosts"
+    path.parent.mkdir()
+    path.write_text("10.0.0.5 ssh-ed25519 OLDKEY\n# comment\n")
+    monkeypatch.setattr(ssh, "known_hosts_path", lambda: path)
+    # A render with no rows must not wipe the file; it imports it first.
+    ssh_store.sync_to_files(tmp_path / "agent", path)
+    assert ssh_store.known_host_lines() == ["10.0.0.5 ssh-ed25519 OLDKEY"]
+    assert "10.0.0.5 ssh-ed25519 OLDKEY" in path.read_text()
+    # A key added afterwards merges rather than replaces.
+    ssh.trust_host_key("10.0.0.6", "ssh-ed25519 NEWKEY")
+    assert path.read_text().splitlines() == [
+        "10.0.0.5 ssh-ed25519 OLDKEY",
+        "10.0.0.6 ssh-ed25519 NEWKEY",
+    ]
+
+
+def test_a_file_with_keys_is_never_rendered_over_by_an_empty_table(ha, tmp_path):
+    path = tmp_path / "known_hosts"
+    path.write_text("10.0.0.5 ssh-ed25519 KEEP\n")
+    # The once-only import already ran elsewhere and left no rows.
+    db.mark_done(ssh_store.HOSTS_IMPORTED_KEY)
+    assert ssh_store.render_known_hosts(path) == 0
+    assert path.read_text() == "10.0.0.5 ssh-ed25519 KEEP\n"
+
+
+def test_a_public_file_that_disagrees_with_the_private_key_is_refused(tmp_path, key):
+    pair = generate_keypair("a")
+    other = generate_keypair("b")
+    bootstrap = tmp_path / "agent" / "bootstrap"
+    bootstrap.mkdir(parents=True)
+    (bootstrap / "id_ed25519").write_bytes(pair.private_openssh)
+    (bootstrap / "id_ed25519.pub").write_text(other.public_openssh + "\n")
+    with pytest.raises(ssh_store.KeyMismatch):
+        ssh_store.materialise_key(tmp_path / "agent", key=key)
+    with db.session_scope() as session:
+        assert session.get(ssh_store.SshKeyRow, "bootstrap") is None
+
+
+def test_a_private_key_that_does_not_parse_is_not_sealed(tmp_path, key):
+    bootstrap = tmp_path / "agent" / "bootstrap"
+    bootstrap.mkdir(parents=True)
+    (bootstrap / "id_ed25519").write_bytes(b"garbage")
+    with pytest.raises(ssh_store.KeyMismatch, match="does not parse"):
+        ssh_store.materialise_key(tmp_path / "agent", key=key)
+
+
+def test_the_public_half_is_derived_from_the_private_key(tmp_path, key):
+    pair = generate_keypair("x")
+    bootstrap = tmp_path / "agent" / "bootstrap"
+    bootstrap.mkdir(parents=True)
+    (bootstrap / "id_ed25519").write_bytes(pair.private_openssh)
+    _, public = ssh_store.materialise_key(tmp_path / "agent", key=key)
+    assert public.split()[:2] == pair.public_openssh.split()[:2]

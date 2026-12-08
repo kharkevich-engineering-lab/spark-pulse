@@ -70,19 +70,77 @@ def test_store_is_the_files_outside_ha_mode():
 # -- the database --------------------------------------------------------------
 
 
-def test_the_first_ha_start_imports_the_files_once(files, key):
+def test_the_first_ha_start_imports_the_files_once_and_scrubs_them(files, key):
     (files / "settings.json").write_text(
-        json.dumps({"webui_port": 9100, "oidc_client_secret": "s3"})
+        json.dumps(
+            {
+                "webui_port": 9100,
+                "oidc_client_secret": "s3",
+                "model_sources": [{"name": "hub", "token": "hf_src"}],
+            }
+        )
     )
     (files / "secrets.json").write_text(json.dumps({"hf_token": "hf_abc"}))
     store = config_store.DbConfigStore(key=key)
-    assert store.load_settings() == {"webui_port": 9100}  # the secret left it
-    assert store.load_secrets() == {"hf_token": "hf_abc", "oidc_client_secret": "s3"}
+    loaded = store.load_settings()
+    assert loaded["oidc_client_secret"] == "s3"
+    assert loaded["model_sources"] == [{"name": "hub", "token": "hf_src"}]
+    assert store.load_secrets() == {"hf_token": "hf_abc"}
+    # The clear row holds none of them.
+    with db.session_scope() as session:
+        body = session.get(config_store.ConfigRow, "settings").body
+    assert "s3" not in body and "hf_src" not in body and "hf_abc" not in body
+    # The files lost them, at 0600, with a note.
+    assert "oidc_client_secret" not in json.loads((files / "settings.json").read_text())
+    assert "hf_src" not in (files / "settings.json").read_text()
+    assert "hf_abc" not in (files / "secrets.json").read_text()
+    assert "cluster store" in (files / "secrets.json").read_text()
+    assert (files / "secrets.json").stat().st_mode & 0o777 == 0o600
+    assert (files / "settings.json").stat().st_mode & 0o777 == 0o600
     # Never again: a file edited afterwards is not re-imported.
     (files / "settings.json").write_text(json.dumps({"webui_port": 1}))
     assert store.import_files() is False
-    assert store.load_settings() == {"webui_port": 9100}
+    assert store.load_settings()["webui_port"] == 9100
     assert db.is_done(config_store.IMPORTED_KEY)
+
+
+def test_a_database_url_is_sealed_not_in_the_clear_row(files, key):
+    store = config_store.DbConfigStore(key=key)
+    store.modify_settings(
+        lambda data: data.update(database_url="postgresql://u:pw123@h/db")
+    )
+    with db.session_scope() as session:
+        assert "pw123" not in session.get(config_store.ConfigRow, "settings").body
+    assert store.load_settings()["database_url"] == "postgresql://u:pw123@h/db"
+
+
+def test_an_unreadable_file_aborts_the_import_without_the_marker(files, key):
+    (files / "settings.json").write_text("{not json")
+    store = config_store.DbConfigStore(key=key)
+    with pytest.raises(config_store.ConfigImportError, match="not valid JSON"):
+        store.load_settings()
+    assert not db.is_done(config_store.IMPORTED_KEY)
+    (files / "settings.json").write_text("[1]")
+    with pytest.raises(config_store.ConfigImportError, match="not a JSON object"):
+        store.import_files()
+    (files / "settings.json").write_text(json.dumps({"webui_port": 5}))
+    assert store.import_files() is True
+
+
+def test_adopting_another_replicas_files_is_explicit(files, key, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "s.json").write_text(json.dumps({"webui_port": 7}))
+    (other / "k.json").write_text(json.dumps({"hf_token": "hf_other"}))
+    store = config_store.DbConfigStore(key=key)
+    assert store.import_files(other / "s.json", other / "k.json") is True
+    assert store.load_secrets() == {"hf_token": "hf_other"}
+    # Another replica's files are left as they are.
+    assert "hf_other" in (other / "k.json").read_text()
+    assert store.import_files(other / "s.json", other / "k.json") is False
+    (other / "k.json").write_text(json.dumps({"hf_token": "hf_newer"}))
+    assert store.import_files(other / "s.json", other / "k.json", force=True)
+    assert store.load_secrets() == {"hf_token": "hf_newer"}
 
 
 def test_a_secret_is_sealed_and_a_dump_without_the_key_recovers_nothing(files, key):
@@ -96,6 +154,38 @@ def test_a_secret_is_sealed_and_a_dump_without_the_key_recovers_nothing(files, k
     other = config_store.DbConfigStore(key=b"\x01" * 32)
     with pytest.raises(cluster.SealError):
         other.load_secrets()
+
+
+def test_a_sealed_row_is_bound_to_its_version(files, key):
+    store = config_store.DbConfigStore(key=key)
+    store.modify_secrets(lambda data: data.update(hf_token="t"))
+    with db.session_scope() as session:
+        session.get(config_store.SecretRow, "secrets").version += 5
+    with pytest.raises(cluster.SealError):
+        config_store.DbConfigStore(key=key).load_secrets()
+
+
+def test_a_transient_database_error_serves_the_last_good_value(files, key, monkeypatch):
+    monkeypatch.setattr(config_store, "REFRESH_SECONDS", 0.0)
+    store = config_store.DbConfigStore(key=key)
+    store.modify_secrets(lambda data: data.update(hf_token="good"))
+    assert store.load_secrets() == {"hf_token": "good"}
+
+    def broken():
+        raise RuntimeError("connection reset")
+
+    monkeypatch.setattr(db, "session_scope", broken)
+    assert store.load_secrets() == {"hf_token": "good"}
+
+
+def test_cluster_rows_without_a_key_refuse_to_fall_back_to_the_files(
+    files, key, monkeypatch
+):
+    config_store.DbConfigStore(key=key).modify_secrets(lambda d: d.update(a="b"))
+    monkeypatch.setattr(cluster, "postgres_configured", lambda: True)
+    monkeypatch.setattr(config_store, "_orphan_checked", False)
+    with pytest.raises(cluster.ClusterKeyMissing, match="sealed with the cluster key"):
+        config_store.store()
 
 
 def test_a_version_moves_on_every_settings_write(files, key):
@@ -132,7 +222,7 @@ def ha(files, tmp_path, monkeypatch):
     path = cluster.generate_key_file(tmp_path / "cluster.key")
     monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(path))
     monkeypatch.setattr(cluster, "postgres_configured", lambda: True)
-    monkeypatch.setattr(config_module, "_REFRESH_SECONDS", 0.0)
+    monkeypatch.setattr(config_store, "REFRESH_SECONDS", 0.0)
     assert cluster.ha_mode()
 
 
@@ -144,6 +234,14 @@ def test_a_change_through_one_replica_is_read_by_the_other(ha):
     assert two.thread_pool_size == 77
     assert two.hf_token == "hf_shared"
     assert one.hf_token_masked().endswith("ared")
+    two.delete_secret("hf_token")
+    assert one.hf_token == ""
+
+
+def test_saving_a_secret_in_ha_removes_it_from_the_local_file(ha, files):
+    (files / "secrets.json").write_text(json.dumps({"hf_token": "old", "x": "y"}))
+    config_module._Config().save_secret("hf_token", "new")
+    assert "hf_token" not in (files / "secrets.json").read_text()
 
 
 def test_an_environment_override_wins_and_is_per_replica(ha, monkeypatch):
@@ -162,4 +260,4 @@ def test_a_secret_setting_is_sealed_not_written_to_the_clear_row(ha):
     cfg.update(oidc_client_secret="shh", theme="dark")
     with db.session_scope() as session:
         assert "shh" not in session.get(config_store.ConfigRow, "settings").body
-    assert config_store.store().load_secrets()["oidc_client_secret"] == "shh"
+    assert config_store.store().load_settings()["oidc_client_secret"] == "shh"

@@ -157,7 +157,9 @@ def consume(payload: dict[str, Any]) -> None:
             session.add(
                 UsedNonce(
                     digest=_nonce_digest(payload["nonce"]),
-                    expires_at=float(payload["exp"]),
+                    # Kept past the state's own expiry by one more window, so clock
+                    # skew between replicas cannot make a spent nonce look new.
+                    expires_at=float(payload["exp"]) + STATE_SECONDS,
                 )
             )
     except IntegrityError:
