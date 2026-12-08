@@ -31,6 +31,7 @@ READS = (
     "unit",
     "linger",
     "docker_socket",
+    "agent_identity",
     "agent_disk",
     "clock",
     "agent_privilege",
@@ -71,6 +72,31 @@ def confined(path: str) -> bool:
     return bool(rest) and all(part not in ("", "..") for part in rest.split("/"))
 
 
+#: Where the agent keeps its identity when it runs as a system unit: the one
+#: absolute directory ``identity_dirs`` may name (``SYSTEM_IDENTITY`` in
+#: ``diagnose.rs``).
+SYSTEM_IDENTITY = "/var/lib/spark-pulse/agent"
+
+
+def clean_absolute(path: str) -> bool:
+    """An absolute path at least two deep with no ``.``, ``..`` or empty part."""
+    if not path.startswith("/"):
+        return False
+    parts = path[1:].split("/")
+    return len(parts) >= 2 and all(p not in ("", ".", "..") for p in parts)
+
+
+def identity_dir(path: str) -> bool:
+    return confined(path) or path == SYSTEM_IDENTITY
+
+
+def engine_dir(path: str) -> bool:
+    """A cache the engine binds: under the home, or an absolute path such as an
+    ``HF_HOME`` on another disk. The agent narrows the absolute ones further, to
+    the one its own environment names."""
+    return confined(path) or clean_absolute(path)
+
+
 def valid_unit(name: str) -> bool:
     return bool(UNIT_NAME.fullmatch(name)) and not name.startswith("-")
 
@@ -97,9 +123,12 @@ class DiagnoseRequest:
         for name in (self.unit, *(u for _, units, _ in self.tunings for u in units)):
             if name and not valid_unit(name):
                 raise ValueError(f"not a unit name: {name!r}")
-        for path in (*self.identity_dirs, *self.cache_dirs):
-            if not confined(path):
-                raise ValueError(f"not a directory under the agent's home: {path!r}")
+        for path in self.identity_dirs:
+            if not identity_dir(path):
+                raise ValueError(f"not an identity directory: {path!r}")
+        for path in self.cache_dirs:
+            if not engine_dir(path):
+                raise ValueError(f"not an engine cache directory: {path!r}")
         return pb.Diagnose(
             tier=self.tier,
             checks=self.checks,

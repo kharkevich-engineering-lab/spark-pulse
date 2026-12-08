@@ -163,15 +163,16 @@ def test_the_agent_confines_what_it_reads_to_the_home_the_same_way_in_both_langu
     assert "refused_path" in dc.REASON_WORDS
 
 
-def _caches(rows, user="spark"):
+def _caches(rows, user="spark", requested=None, **read):
     from spark_pulse.agent.doctor import DoctorReport, _report_engine_caches
 
     report = DoctorReport(node_id="n")
     _report_engine_caches(
         report,
-        {"engine_caches": Reads(values={"user": user}, rows=tuple(rows))},
+        {"engine_caches": Reads(values={"user": user}, rows=tuple(rows), **read)},
         connected=True,
         repairable=False,
+        requested=[r.subject for r in rows] if requested is None else requested,
     )
     return report.get(doctor.ENGINE_CACHE_CHECK)
 
@@ -186,3 +187,36 @@ def test_a_count_that_is_a_floor_says_at_least_and_a_zero_floor_is_unknown():
     assert dc.REASON_WORDS["refused_path"] in refused.detail
     clean = _caches([Row("~/.cache/a", "dir", {"count": 0, "lower_bound": False})])
     assert clean.status == "ok"
+
+
+def test_a_cache_outside_the_home_and_the_system_identity_dir_are_sent():
+    request = diagnosis.DiagnoseRequest(
+        cache_dirs=["~/.cache/vllm", "/mnt/models/hf"],
+        identity_dirs=["~/.config/x", diagnosis.SYSTEM_IDENTITY],
+    ).to_pb()
+    assert list(request.cache_dirs) == ["~/.cache/vllm", "/mnt/models/hf"]
+    for bad in ("/", "/etc/../x", "/mnt//hf", "relative/x"):
+        with pytest.raises(ValueError):
+            diagnosis.DiagnoseRequest(cache_dirs=[bad]).to_pb()
+    with pytest.raises(ValueError):
+        diagnosis.DiagnoseRequest(identity_dirs=["/var/lib/other"]).to_pb()
+
+
+def test_the_caches_are_never_ok_when_fewer_were_checked_than_the_engine_binds():
+    one = Row("~/.cache/a", "dir", {"count": 0, "lower_bound": False})
+    short = _caches([one], requested=["~/.cache/a", "/mnt/models/hf"])
+    assert short.status == "unknown"
+    assert "/mnt/models/hf" in short.detail
+    refused = _caches(
+        [one, Row("/mnt/models/hf", "dir", status="unknown", reason="refused_path")],
+        requested=["~/.cache/a", "/mnt/models/hf"],
+    )
+    assert refused.status == "unknown"
+    whole = _caches([one], requested=["~/.cache/a"])
+    assert whole.status == "ok"
+
+
+def test_an_empty_home_reads_as_unknown_with_its_reason():
+    found = _caches([], status="unknown", reason="no_home")
+    assert found.status == "unknown"
+    assert dc.REASON_WORDS["no_home"] in found.detail

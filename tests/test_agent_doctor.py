@@ -1312,3 +1312,18 @@ async def test_an_agent_too_old_for_diagnose_says_so_at_the_top_of_the_report(
     for check in ("docker-socket", "disk", "clock"):
         assert found.get(check).status == "unknown"
         assert "update the agent" in found.get(check).detail
+
+
+@pytest.mark.asyncio
+async def test_the_control_nodes_outdated_agent_is_told_to_upgrade_the_package():
+    from spark_pulse.agent import doctor
+    from spark_pulse.agent.local import CONTROL_NODE_NAME
+
+    report = doctor.DoctorReport(node_id="local")
+    reads = {"clock": doctor.Reads(reachable=False, error="update the agent")}
+    entry = type("Entry", (), {"name": CONTROL_NODE_NAME})()
+    doctor._explain_outdated(report, reads, "local", entry)
+    top = report.findings[0]
+    assert top.check == "agent-version"
+    assert "upgrade the spark-pulse package" in top.remedy
+    assert "/update" not in top.remedy

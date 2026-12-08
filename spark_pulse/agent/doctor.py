@@ -54,7 +54,6 @@ import asyncio
 import logging
 import shlex
 import time
-from pathlib import Path
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Sequence
 
@@ -690,9 +689,10 @@ async def _check_catalogue(
     request = diagnosis.DiagnoseRequest(
         tier="full",
         unit=node_checks_module.UNIT,
-        # Only the agent's own home is asked about: a system unit's identity
-        # lives outside it, and the disk is then the home's (the fallback).
-        identity_dirs=[node_checks_module.USER_IDENTITY_DIR],
+        identity_dirs=[
+            node_checks_module.USER_IDENTITY_DIR,
+            node_checks_module.SYSTEM_IDENTITY_DIR,
+        ],
         peers=list(fabric_checks.peers_of(base)),
         counters=list(fabric_checks.COUNTER_NAMES),
         cache_dirs=_engine_cache_dirs(),
@@ -729,6 +729,24 @@ def _explain_outdated(
         return
     name = getattr(entry, "name", "") or node_id
     report.findings = [f for f in report.findings if f.check != "agent-version"]
+    if name == CONTROL_NODE_NAME:
+        # The control node's agent moves with the package: there is no update
+        # action to offer it.
+        report.findings.insert(
+            0,
+            Finding(
+                "agent-version",
+                "warn",
+                f"the agent on {name} is older than this control plane and too old "
+                "to take the doctor's reads, so most of this report is unknown",
+                channel="agent",
+                verdict=NEEDS_HUMAN,
+                remedy="upgrade the spark-pulse package on this machine and restart "
+                "the service (spark-pulse stop-service, then start-service); the "
+                "control node's agent moves with the package",
+            ),
+        )
+        return
     report.findings.insert(
         0,
         Finding(
@@ -1327,17 +1345,10 @@ def _engine_cache_dirs() -> list[str]:
     """
     from spark_pulse import tools
 
-    home = str(Path.home())
-    dirs = []
-    for directory in tools.native_runtime.engine_cache_dirs():
-        # A path under this machine's home is the same place under the node's.
-        if directory.startswith(home + "/"):
-            directory = "~" + directory[len(home) :]
-        # The agent reads only under its own home; a cache bound from anywhere
-        # else (an HF_HOME on another disk) is not something it will walk.
-        if diagnosis.confined(directory):
-            dirs.append(directory)
-    return dirs
+    # Exactly the list the deploy binds: ``~``-relative under a home, absolute
+    # for an ``HF_HOME`` elsewhere, which the agent accepts only when its own
+    # environment names the same path.
+    return list(tools.native_runtime.engine_cache_dirs())
 
 
 def _shell_path(path: str) -> str:
@@ -1410,6 +1421,7 @@ def _report_engine_caches(
     *,
     connected: bool,
     repairable: bool,
+    requested: list[str] | None = None,
 ) -> None:
     """Whether the engine's caches are the operator's, as the agent counted them.
 
@@ -1430,6 +1442,22 @@ def _report_engine_caches(
         )
         return
     rows = read.rows_of("dir")
+    if read.status != "ok" and not rows:
+        report.add(
+            Finding(
+                ENGINE_CACHE_CHECK,
+                "unknown",
+                "the agent could not count the engine caches: "
+                + reason_words(read.reason or "unreadable"),
+                channel="agent",
+            )
+        )
+        return
+    # Every directory the engine binds must have been answered for: one the
+    # agent never reported is a directory nobody looked in.
+    wanted = _engine_cache_dirs() if requested is None else requested
+    answered_for = {r.subject for r in rows}
+    missing = [d for d in wanted if d not in answered_for]
     # A directory the agent could not finish (it timed out, was refused the path,
     # or has a part it may not enter and nothing foreign was seen elsewhere in
     # it) is unknown, never clean.
@@ -1439,22 +1467,24 @@ def _report_engine_caches(
         if r.status != "ok"
         or (r.values.get("lower_bound") and not int(r.values.get("count", 0)))
     ]
-    if read.status != "ok" and not rows:
-        report.add(
-            Finding(
-                ENGINE_CACHE_CHECK,
-                "unknown",
-                "the agent could not count the engine caches",
-                channel="agent",
-            )
-        )
-        return
     user = read.text("user") or "the agent's user"
     found = [
         (r.subject, int(r.values.get("count", 0)), bool(r.values.get("lower_bound")))
         for r in rows
         if r.status == "ok" and int(r.values.get("count", 0))
     ]
+    if not found and missing and not unread:
+        report.add(
+            Finding(
+                ENGINE_CACHE_CHECK,
+                "unknown",
+                f"the agent did not report on {missing[0]}"
+                + (f" and {len(missing) - 1} more" if len(missing) > 1 else "")
+                + ", so the engine caches were not all checked",
+                channel="agent",
+            )
+        )
+        return
     if not found and unread:
         first = unread[0]
         why = (
@@ -1486,8 +1516,8 @@ def _report_engine_caches(
         f"{directory} ({'at least ' if floor else ''}{_entries(n)})"
         for directory, n, floor in found
     )
-    if unread:
-        named += "; not finished: " + ", ".join(r.subject for r in unread)
+    if unread or missing:
+        named += "; not finished: " + ", ".join([r.subject for r in unread] + missing)
     remedy = "run: sudo chown -R $USER " + " ".join(d for d, _, _ in found)
     report.add(
         Finding(
@@ -2343,12 +2373,14 @@ async def _repair_facts(
     chown = row.id == "chown-engine-caches"
     reads = await _asker(server, node_id)(
         diagnosis.DiagnoseRequest(
-            checks=["engine_caches"], cache_dirs=_engine_cache_dirs() if chown else []
+            checks=["agent_identity", *(["engine_caches"] if chown else [])],
+            cache_dirs=_engine_cache_dirs() if chown else [],
         )
     )
-    read = reads["engine_caches"]
+    who = reads["agent_identity"]
+    user = who.text("user") if who.reachable and who.status == "ok" else ""
+    read = reads["engine_caches"] if chown else who
     answered = read.reachable and read.status == "ok"
-    user = read.text("user") if answered else ""
     if not user and step is not None:
         user = step.caps.user
     foreign: tuple[str, ...] = ()
@@ -2356,7 +2388,11 @@ async def _repair_facts(
     if chown:
         if not user:
             failed = read.error or "the agent's user could not be read"
-        elif not answered or any(r.status != "ok" for r in read.rows_of("dir")):
+        elif (
+            not answered
+            or any(r.status != "ok" for r in read.rows_of("dir"))
+            or {r.subject for r in read.rows_of("dir")} != set(_engine_cache_dirs())
+        ):
             failed = read.error or "the agent could not count the engine caches"
         else:
             foreign = tuple(

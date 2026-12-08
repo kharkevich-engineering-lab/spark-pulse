@@ -130,11 +130,15 @@ class _Reads:
                     "user": self.user,
                     "groups": groups.split(),
                     "account_groups": account.split(),
+                    "account_groups_read": True,
                 },
             )
         ]
 
     # -- the host --------------------------------------------------------------
+
+    def agent_identity(self) -> list[Finding]:
+        return [_ok("agent_identity", {"user": self.user, "uid": 1000})]
 
     def agent_disk(self) -> list[Finding]:
         free = (self.node.free_bytes // 1024) * 1024

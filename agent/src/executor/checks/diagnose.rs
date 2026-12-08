@@ -19,6 +19,7 @@
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -59,6 +60,41 @@ pub fn confined(dir: &str) -> bool {
     dir.strip_prefix("~/").is_some_and(|rest| {
         !rest.is_empty() && !rest.split('/').any(|part| part == ".." || part.is_empty())
     })
+}
+
+/// Where the agent keeps its identity when it runs as a system unit.
+pub const SYSTEM_IDENTITY: &str = "/var/lib/spark-pulse/agent";
+
+/// An absolute path with no `.`, `..` or empty component, at least two deep: a
+/// place, not `/` or a top-level system directory.
+fn clean_absolute(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix('/') else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    parts.len() >= 2
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && *p != "." && *p != "..")
+}
+
+/// An engine cache the agent will count: under its home (`confined`), or the
+/// one directory outside it a deploy binds, this node's own `HF_HOME` (an
+/// absolute, clean path the agent's environment names, recomputed here rather
+/// than trusted from the request). Nothing else is accepted, so a list that
+/// grew a path the engine does not bind is refused rather than walked.
+pub fn engine_bound(dir: &str, host: &Host) -> bool {
+    confined(dir)
+        || host
+            .hf_home
+            .as_ref()
+            .is_some_and(|hf| clean_absolute(dir) && Path::new(dir) == hf.as_path())
+}
+
+/// A directory whose filesystem may stand for the identity store: under the
+/// home, or the system unit's own directory.
+pub fn identity_dir(dir: &str) -> bool {
+    confined(dir) || dir == SYSTEM_IDENTITY
 }
 
 /// The tier of each read: `light` runs on every sweep, `full` on demand.
@@ -152,6 +188,9 @@ pub struct Identity {
     /// The account's groups as the name service lists them (`getgrouplist`):
     /// what `id -G <user>` prints, primary first.
     pub account_gids: Vec<u32>,
+    /// Whether the name service answered for the account: `false` is *unread*,
+    /// never an empty list that reads as not being in any group.
+    pub account_read: bool,
     /// A name for each gid above, as the name service gives it (`getgrgid_r`),
     /// so a group from LDAP or sssd is named and `/etc/group` is never parsed.
     pub group_names: std::collections::BTreeMap<u32, String>,
@@ -197,25 +236,30 @@ type GroupSlot = libc::gid_t;
 /// The groups the name service says `user` belongs to, the primary one first:
 /// `getgrouplist` over the account's primary gid from `getpwnam_r`.
 #[allow(clippy::unnecessary_cast)] // gid_t and the slot type differ by platform
-pub fn nss_account_gids(user: &str) -> Vec<u32> {
-    let Ok(name) = std::ffi::CString::new(user) else {
-        return Vec::new();
-    };
+pub fn nss_account_gids(user: &str) -> Option<Vec<u32>> {
+    let name = std::ffi::CString::new(user).ok()?;
     let mut buffer = vec![0u8; 4096];
     // SAFETY: as for `getgrgid_r` above.
     let mut passwd: libc::passwd = unsafe { std::mem::zeroed() };
-    let mut found: *mut libc::passwd = std::ptr::null_mut();
-    let code = unsafe {
-        libc::getpwnam_r(
-            name.as_ptr(),
-            &mut passwd,
-            buffer.as_mut_ptr() as *mut libc::c_char,
-            buffer.len(),
-            &mut found,
-        )
-    };
-    if code != 0 || found.is_null() {
-        return Vec::new();
+    loop {
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        let code = unsafe {
+            libc::getpwnam_r(
+                name.as_ptr(),
+                &mut passwd,
+                buffer.as_mut_ptr() as *mut libc::c_char,
+                buffer.len(),
+                &mut found,
+            )
+        };
+        if code == libc::ERANGE && buffer.len() < (1 << 20) {
+            buffer.resize(buffer.len() * 2, 0);
+            continue;
+        }
+        if code != 0 || found.is_null() {
+            return None;
+        }
+        break;
     }
     let primary = passwd.pw_gid as GroupSlot;
     let mut count: libc::c_int = 32;
@@ -228,10 +272,10 @@ pub fn nss_account_gids(user: &str) -> Vec<u32> {
             unsafe { libc::getgrouplist(name.as_ptr(), primary, groups.as_mut_ptr(), &mut n) };
         if got >= 0 {
             groups.truncate(n.max(0) as usize);
-            return groups.into_iter().map(|g| g as u32).collect();
+            return Some(groups.into_iter().map(|g| g as u32).collect());
         }
         if n <= count {
-            return Vec::new();
+            return None;
         }
         count = n;
     }
@@ -255,7 +299,9 @@ impl Identity {
                 }
             }
         }
-        let account_gids = nss_account_gids(&host.user);
+        let account = nss_account_gids(&host.user);
+        let account_read = account.is_some();
+        let account_gids = account.unwrap_or_default();
         let group_names = gids
             .iter()
             .chain(&account_gids)
@@ -266,6 +312,7 @@ impl Identity {
             uid: host.uid,
             gids,
             account_gids,
+            account_read,
             group_names,
         }
     }
@@ -368,6 +415,7 @@ fn answer(check: &str, req: &Diagnose, env: &Env, deadline: Instant) -> Vec<Chec
     match check {
         "unit" => vec![unit(env, &req.unit)],
         "linger" => vec![linger(env, &req.unit)],
+        "agent_identity" => vec![agent_identity(env)],
         "docker_socket" => vec![docker_socket(env)],
         "agent_disk" => vec![agent_disk(env, &req.identity_dirs)],
         "agent_privilege" => vec![agent_privilege(env)],
@@ -386,6 +434,21 @@ fn answer(check: &str, req: &Diagnose, env: &Env, deadline: Instant) -> Vec<Chec
             vec![],
         )],
     }
+}
+
+/// Who the agent is: the user the engine caches are given back to. Cheap, so a
+/// repair asks it instead of walking the caches.
+fn agent_identity(env: &Env) -> CheckFinding {
+    if env.identity.user.is_empty() {
+        return unreadable("agent_identity", "unmeasured");
+    }
+    read_ok(
+        "agent_identity",
+        vec![
+            text("user", env.identity.user.clone()),
+            int("uid", u64::from(env.identity.uid)),
+        ],
+    )
 }
 
 fn read_ok(check: &str, readings: Vec<crate::proto::Reading>) -> CheckFinding {
@@ -575,6 +638,7 @@ fn docker_socket(env: &Env) -> CheckFinding {
             text("user", env.identity.user.clone()),
             list("groups", &groups),
             list("account_groups", &account),
+            flag("account_groups_read", env.identity.account_read),
         ],
     )
 }
@@ -599,11 +663,14 @@ fn group_names(env: &Env) -> (Vec<String>, Vec<String>) {
 /// Free bytes where the agent keeps its identity: the first of the directories
 /// that exists, else `$HOME`.
 fn agent_disk(env: &Env, dirs: &[String]) -> CheckFinding {
+    if env.host.home.as_os_str().is_empty() {
+        return unreadable("agent_disk", "no_home");
+    }
     let home = env.host.home.clone();
-    let refused: Vec<String> = dirs.iter().filter(|d| !confined(d)).cloned().collect();
+    let refused: Vec<String> = dirs.iter().filter(|d| !identity_dir(d)).cloned().collect();
     for dir in dirs
         .iter()
-        .filter(|d| confined(d))
+        .filter(|d| identity_dir(d))
         .map(String::as_str)
         .chain(std::iter::once("~"))
     {
@@ -1112,6 +1179,9 @@ fn foreign_count(host: &Host, dir: &str, uid: u32, deadline: Instant) -> Result<
 }
 
 fn engine_caches(env: &Env, dirs: &[String], request_deadline: Instant) -> Vec<CheckFinding> {
+    if env.host.home.as_os_str().is_empty() {
+        return vec![unreadable("engine_caches", "no_home")];
+    }
     let deadline = request_deadline.min(Instant::now() + WALK_BUDGET);
     // The directories are independent, so they are walked side by side.
     let rows: Vec<CheckFinding> = std::thread::scope(|scope| {
@@ -1119,7 +1189,7 @@ fn engine_caches(env: &Env, dirs: &[String], request_deadline: Instant) -> Vec<C
             .iter()
             .map(|dir| {
                 scope.spawn(move || {
-                    if !confined(dir) {
+                    if !engine_bound(dir, env.host) {
                         return finding(
                             "engine_caches",
                             "dir",
@@ -1396,6 +1466,7 @@ mod tests {
             uid: 1000,
             gids: vec![1000, 27],
             account_gids: vec![1000, 27, 4],
+            account_read: true,
             group_names: BTreeMap::from([
                 (1000, "spark".to_string()),
                 (27, "docker".to_string()),
@@ -2123,13 +2194,13 @@ mod tests {
         // The account's groups list the primary one first and nothing twice.
         let user = std::env::var("USER").unwrap_or_default();
         if !user.is_empty() {
-            let gids = nss_account_gids(&user);
+            let gids = nss_account_gids(&user).unwrap();
             if !gids.is_empty() {
                 let unique: std::collections::BTreeSet<_> = gids.iter().collect();
                 assert_eq!(unique.len(), gids.len());
             }
         }
-        assert!(nss_account_gids("no such user \u{1}").is_empty());
+        assert!(nss_account_gids("no such user \u{1}").is_none());
         // And the finding names what the identity says, whatever /etc/group says.
         let root = scratch("nss");
         write(&root, "/etc/group", "spark:x:1000:\ndocker:x:27:\n");
@@ -2139,6 +2210,105 @@ mod tests {
             list_of(&found[0], "account_groups"),
             vec!["spark", "docker", "adm"]
         );
+    }
+
+    fn with_host(
+        host: &Host,
+        identity: &Identity,
+        check: &str,
+        dirs: &[&str],
+    ) -> Vec<CheckFinding> {
+        let addresses = Cidrs(BTreeMap::new());
+        let exec = Table::new(&[]);
+        let env = Env {
+            host,
+            exec: &exec,
+            identity,
+            addresses: &addresses,
+        };
+        let req = Diagnose {
+            tier: "full".to_string(),
+            checks: vec![check.to_string()],
+            cache_dirs: dirs.iter().map(|d| d.to_string()).collect(),
+            identity_dirs: dirs.iter().map(|d| d.to_string()).collect(),
+            ..Default::default()
+        };
+        run(&req, &env).findings
+    }
+
+    #[test]
+    fn a_cache_outside_the_home_is_read_when_it_is_this_nodes_hf_home() {
+        let root = scratch("hfhome");
+        write(&root, "/mnt/models/hf/hub/blob", "x");
+        let mut host = Host::for_tests(&root);
+        host.hf_home = Some(std::path::PathBuf::from("/mnt/models/hf"));
+        assert!(engine_bound("/mnt/models/hf", &host));
+        assert!(!engine_bound("/mnt/models/other", &host));
+        assert!(!engine_bound("/mnt/models/hf/../x", &host));
+        let identity = Identity {
+            uid: unsafe { libc::geteuid() } + 1,
+            ..Identity::default()
+        };
+        let found = with_host(
+            &host,
+            &identity,
+            "engine_caches",
+            &["/mnt/models/hf", "/mnt/elsewhere/x"],
+        );
+        assert_eq!(found[1].status, "ok");
+        assert!(int_of(&found[1], "count") >= 1);
+        assert_eq!(found[2].status, "unknown");
+        assert_eq!(found[2].reason_code, "refused_path");
+        // Without an HF_HOME of its own the agent refuses the same path.
+        let plain = Host::for_tests(&root);
+        let found = with_host(&plain, &identity, "engine_caches", &["/mnt/models/hf"]);
+        assert_eq!(found[1].reason_code, "refused_path");
+    }
+
+    #[test]
+    fn an_empty_home_is_unknown_not_a_pass() {
+        let root = scratch("nohome");
+        let mut host = Host::for_tests(&root);
+        host.home = std::path::PathBuf::new();
+        let identity = Identity::default();
+        for check in ["engine_caches", "agent_disk"] {
+            let found = with_host(&host, &identity, check, &["~/.cache/vllm"]);
+            assert_eq!(found[0].status, "unknown", "{check}");
+            assert_eq!(found[0].reason_code, "no_home", "{check}");
+        }
+    }
+
+    #[test]
+    fn the_system_identity_directory_is_allowed_and_the_user_is_read_cheaply() {
+        assert!(identity_dir(SYSTEM_IDENTITY));
+        assert!(!identity_dir("/var/lib/other"));
+        let root = scratch("sysid");
+        write(&root, "/var/lib/spark-pulse/agent/x", "1");
+        let host = Host::for_tests(&root);
+        let identity = Identity {
+            user: "spark".to_string(),
+            uid: 1000,
+            ..Identity::default()
+        };
+        let disk = with_host(&host, &identity, "agent_disk", &[SYSTEM_IDENTITY]);
+        assert_eq!(disk[0].status, "ok");
+        assert_eq!(text_of(&disk[0], "path"), SYSTEM_IDENTITY);
+        let who = with_host(&host, &identity, "agent_identity", &[]);
+        assert_eq!(text_of(&who[0], "user"), "spark");
+        assert_eq!(int_of(&who[0], "uid"), 1000);
+    }
+
+    #[test]
+    fn groups_that_could_not_be_read_are_reported_as_unread() {
+        let root = scratch("unread");
+        let host = Host::for_tests(&root);
+        let identity = Identity {
+            user: "spark".to_string(),
+            account_read: false,
+            ..Identity::default()
+        };
+        let found = with_host(&host, &identity, "docker_socket", &[]);
+        assert!(!flag_of(&found[0], "account_groups_read"));
     }
 
     #[test]
