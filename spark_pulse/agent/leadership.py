@@ -16,6 +16,9 @@ from dataclasses import dataclass
 from typing import Callable, Sequence
 
 __all__ = [
+    "LeadershipError",
+    "NotLeader",
+    "WriteContended",
     "NotLeaderInfo",
     "LeaderCheck",
     "EndpointsSource",
@@ -26,6 +29,22 @@ __all__ = [
     "REFUNDED_METADATA",
     "trailing_metadata",
 ]
+
+
+class LeadershipError(RuntimeError):
+    """Base of what the lease refuses a write with: ``NotLeader`` (this process
+    is not the leader) and ``WriteContended`` (the lease row was busy). A
+    background writer re-raises it out of a broad ``except`` rather than
+    carrying on as though its write had landed."""
+
+
+class NotLeader(LeadershipError):
+    """This process does not hold the lease, so it may not write a run record."""
+
+
+class WriteContended(LeadershipError):
+    """A fenced write could not get the lease row's share lock in time. Only
+    that write fails (and may be retried); it says nothing about leadership."""
 
 
 @dataclass(frozen=True)
@@ -60,6 +79,11 @@ TERM_METADATA = "x-spark-pulse-term"
 #: on the same target and then the next; an unmarked `UNAVAILABLE` after the
 #: request went out may have been acted on.
 REFUNDED_METADATA = "x-spark-pulse-refunded"
+
+#: Trailing metadata on a `PERMISSION_DENIED` Hello that carries the ledger's
+#: own verdict (`not-enrolled` · `awaiting` · `denied`). A refusal without it is
+#: not a standing: the node reads it as unreachable, never as denied.
+STANDING_METADATA = "x-spark-pulse-standing"
 
 
 def trailing_metadata(info: NotLeaderInfo) -> tuple[tuple[str, str], ...]:

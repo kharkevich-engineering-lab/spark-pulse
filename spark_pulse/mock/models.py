@@ -41,6 +41,7 @@ from spark_pulse.tools.models import (  # noqa: F401 — shared constants/helper
     add_finish_listener,
     publish_event,
     register_event_loop,
+    remove_finish_listener,
     repo_dir_name,
 )
 from spark_pulse.tools.models import (

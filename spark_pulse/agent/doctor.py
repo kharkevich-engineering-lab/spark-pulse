@@ -52,7 +52,7 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Sequence
 
 from spark_pulse import tools
-from spark_pulse.agent import bundle, node_tuning
+from spark_pulse.agent import bundle, doctor_repairs, helper_pb2, node_tuning
 from spark_pulse.agent.bootstrap import (
     InstallPaths,
     NodeAccess,
@@ -172,6 +172,9 @@ class Repair:
     action: str
     applied: bool
     detail: str
+    #: How it was carried out (or would have been): ``helper``, ``ssh`` or
+    #: ``human``. Empty for a step that is none of those (a re-check).
+    via: str = ""
 
 
 @dataclass
@@ -187,6 +190,9 @@ class DoctorReport:
     #: The container runtime the run backend found: ``docker``, ``podman``,
     #: ``unknown``, or empty when the agent could not be asked.
     runtime: str = ""
+    #: For each actionable finding, how a treat would carry it out, before
+    #: anything is clicked (:func:`spark_pulse.agent.doctor_repairs.plan_entry`).
+    repairs_plan: list[dict[str, Any]] = field(default_factory=list)
 
     def add(self, finding: Finding) -> Finding:
         self.findings.append(finding)
@@ -230,8 +236,15 @@ async def diagnose(
     access: NodeAccess | None = None,
     connector: Connector | None = None,
     tunings: Sequence[str] = (),
+    auth_enabled: bool = False,
 ) -> DoctorReport:
     """Look at a node and say what is wrong. Changes nothing.
+
+    Every finding's verdict is made true to what a treat could do *here*
+    (:func:`spark_pulse.agent.doctor_repairs.settle`), and the report carries
+    ``repairs_plan``: the transport each actionable finding would use.
+    ``auth_enabled`` is whether sign-in is on, which decides whether a
+    disruptive repair may ride the helper.
 
     ``tunings`` names the node clean-ups to look at (the operator's selection
     in Settings, :mod:`spark_pulse.agent.node_tuning`); none by default, so a
@@ -242,6 +255,99 @@ async def diagnose(
     as ``unknown`` rather than guessed. That is the shape of the control node's
     own case too — it needs no SSH at all.
     """
+    report, _ = await _diagnose(
+        server,
+        node_id,
+        access=access,
+        connector=connector,
+        tunings=tunings,
+        auth_enabled=auth_enabled,
+    )
+    return report
+
+
+async def _diagnose(
+    server: ControlPlaneServer,
+    node_id: str,
+    *,
+    access: NodeAccess | None,
+    connector: Connector | None,
+    tunings: Sequence[str],
+    auth_enabled: bool,
+) -> tuple[DoctorReport, doctor_repairs.RepairEnv]:
+    """:func:`diagnose`, and the transports it settled the verdicts against."""
+    inventory: dict[str, Any] = {}
+    report = await _diagnose_core(
+        server,
+        node_id,
+        access=access,
+        connector=connector,
+        tunings=tunings,
+        inventory=inventory,
+    )
+    entry = server.ledger.get(node_id)
+    env = _repair_env(
+        inventory,
+        auth_enabled=auth_enabled,
+        control_node=getattr(entry, "name", "") == CONTROL_NODE_NAME,
+    )
+    # The plan is read from the findings as the checks left them, then the
+    # verdicts are made true to it: a row answers a finding by what the check
+    # found, and settling one may change what it found.
+    report.repairs_plan = [
+        plan
+        for f in report.findings
+        if f.check not in HELPER_IDS
+        if (plan := doctor_repairs.plan_entry(f, env)) is not None
+    ]
+    report.findings = [doctor_repairs.settle(f, env) for f in report.findings]
+    return report, env
+
+
+def _repair_env(
+    inventory: dict[str, Any], *, auth_enabled: bool, control_node: bool
+) -> doctor_repairs.RepairEnv:
+    """Which transports exist on this node, from what the diagnosis read."""
+    helper = inventory.get("helper")
+    # Every unit that answers: the repairs are hosted by two of them (the
+    # engine-cache repair has its own), and a row is offered by its own.
+    answering = [
+        unit
+        for name in (doctor_repairs.ACTIONS_UNIT, doctor_repairs.CACHES_UNIT)
+        if helper is not None
+        and (unit := helper.unit(name)) is not None
+        and unit.state == "RUNNING"
+    ]
+    running = bool(answering)
+    caps = inventory.get("caps")
+    return doctor_repairs.RepairEnv(
+        helper_running=running,
+        helper_units_running=frozenset(u.unit for u in answering),
+        helper_capabilities=frozenset(c for u in answering for c in u.capabilities),
+        helper_unavailable=frozenset(c for u in answering for c, _ in u.unavailable),
+        auth_enabled=auth_enabled,
+        ssh=caps is not None,
+        sudo=caps is not None and _has_sudo_path(caps),
+        passwordless=caps is not None
+        and bool(caps.sudo.is_root or caps.sudo.passwordless_all),
+        control_node=control_node,
+        manager_restart=caps is not None
+        and inventory.get("scope") == "user"
+        and caps.uid > 0,
+    )
+
+
+async def _diagnose_core(
+    server: ControlPlaneServer,
+    node_id: str,
+    *,
+    access: NodeAccess | None,
+    connector: Connector | None,
+    tunings: Sequence[str],
+    inventory: dict[str, Any],
+) -> DoctorReport:
+    """The reads. ``inventory`` is filled with what a repair needs to choose a
+    transport: the helper's reading and the SSH probe, when there was one."""
     report = DoctorReport(node_id=node_id, host=access.host if access else "")
     unanswered: dict[str, Finding] = {}
     entry = server.ledger.get(node_id)
@@ -283,7 +389,7 @@ async def diagnose(
             fabric=fabric,
             skip_fabric=bool(fabric_error),
         )
-        await _check_helper(
+        inventory["helper"] = await _check_helper(
             server,
             node_id,
             entry,
@@ -337,8 +443,10 @@ async def diagnose(
     report.channels.append("ssh")
     try:
         caps = await probe_node(session, username=access.username)
+        inventory["caps"] = caps
         report.capabilities = caps.to_dict()
         paths = await detect_installation(session, caps) or paths_for("user", caps)
+        inventory["scope"] = paths.scope
         if caps.uid == 0 or paths.scope == "system":
             _gate_helper(
                 report,
@@ -457,11 +565,7 @@ def fabric_record_for(node_id: str, *, control_node: bool = False) -> Any:
     from spark_pulse.agent.doctor_checks import FabricRecord
 
     # An inert control row (control-only) has no agent to be a fabric peer.
-    nodes = [
-        n
-        for n in tools.node_registry.list_nodes()
-        if not tools.node_registry.is_inert_control(n)
-    ]
+    nodes = tools.node_registry.admitted_nodes()
     registry_id = node_id
     if control_node:
         me = tools.node_registry.self_node()
@@ -627,10 +731,13 @@ async def _check_helper(
     *,
     facts: Any,
     ssh: bool,
-) -> None:
+) -> Any:
     """The privileged helper, one finding per unit (#303), read through the
     node's own agent. An agent too old to be asked, or one that could not be,
-    is ``unknown`` with the reason, never ``absent``."""
+    is ``unknown`` with the reason, never ``absent``. Returns the reading
+    (``None`` when it could not be made at all), which a repair chooses its
+    transport from."""
+    helper = None
     try:
         ops = NodeOperations(server.hub, node_id, timeout=RUNTIME_PROBE_TIMEOUT)
         try:
@@ -656,6 +763,7 @@ async def _check_helper(
         )
     for finding in found:
         report.add(finding)
+    return helper
 
 
 def helper_standing(platform: str) -> tuple[Any, str]:
@@ -1659,10 +1767,11 @@ async def _read_tuning(
 
 
 async def _change_tuning(
-    runner: PrivilegedRunner,
+    runner: PrivilegedRunner | None,
     finding: Finding,
     direction: str,
     report: DoctorReport,
+    no_login: str = "",
 ) -> None:
     """Apply or restore one clean-up, one privileged command at a time.
 
@@ -1688,6 +1797,22 @@ async def _change_tuning(
             f"not attempted ({NEEDS_HUMAN}): run these on that machine: "
             + " && ".join(
                 info.get("restore_commands" if applied else "apply_commands", [])
+            )
+        )
+    if runner is None:
+        # A clean-up is root commands over SSH: with no login they are a line
+        # for a person, never an attempt with nothing to run them through.
+        commands = info.get("restore_commands" if applied else "apply_commands", [])
+        return report.repairs.append(
+            Repair(
+                check,
+                "none",
+                False,
+                "not attempted: this needs an SSH login to the node"
+                + (f" ({no_login})" if no_login else "")
+                + "; run these on that machine: "
+                + " && ".join(commands),
+                via="human",
             )
         )
     present = tuple(u["name"] for u in info.get("units", []) if u.get("present"))
@@ -1730,7 +1855,7 @@ async def treat(
     server: ControlPlaneServer,
     node_id: str,
     *,
-    access: NodeAccess,
+    access: NodeAccess | None,
     connector: Connector | None = None,
     sudo_password_prompt: Prompt | None = None,
     reverify: bool = True,
@@ -1738,8 +1863,20 @@ async def treat(
     apply: Sequence[str] = (),
     restore: Sequence[str] = (),
     install_helper: bool = False,
+    auth_enabled: bool = False,
 ) -> DoctorReport:
     """Diagnose, repair what is safely repairable, and check again.
+
+    **How each repair is carried out is decided per repair**
+    (:mod:`spark_pulse.agent.doctor_repairs`): the node's helper when it offers
+    the action, SSH with sudo when it does not (or the agent is down), the exact
+    line for a person when neither can. An SSH login is opened only when a
+    planned repair needs one, and the sudo password is asked only when that one
+    needs root and the node has no passwordless path. ``access`` is ``None``
+    for a node the doctor has no login to (the control node, a peer that
+    enrolled without one): the helper and the human lines are what remain.
+    ``auth_enabled`` is whether sign-in is on, without which a disruptive
+    repair does not ride the helper. Every repair records ``via``.
 
     ``install_helper`` is the helper's install, which the generic repair never
     runs: it is a treat only when the request names it, as a clean-up is.
@@ -1756,8 +1893,13 @@ async def treat(
     attempt, because a failed repair reads as a second fault.
     """
     named = list(dict.fromkeys([*tunings, *apply, *restore]))
-    report = await diagnose(
-        server, node_id, access=access, connector=connector, tunings=named
+    report, env = await _diagnose(
+        server,
+        node_id,
+        access=access,
+        connector=connector,
+        tunings=named,
+        auth_enabled=auth_enabled,
     )
     actionable = [
         f for f in report.problems if f.verdict == FIXABLE and f.check not in HELPER_IDS
@@ -1769,14 +1911,21 @@ async def treat(
         (f, "restore") for i in restore if (f := report.get(node_tuning.check_name(i)))
     ]
     offered = any(f.check in HELPER_IDS and f.install for f in report.findings)
-    if install_helper and not offered:
+    if install_helper and (not offered or access is None):
         # Decided before any session is opened: nothing to install, so no SSH
         # login and no sudo prompt, and the helper says why once.
-        reason = next(
-            (f.remedy for f in report.findings if f.check in HELPER_IDS and f.remedy),
-            "no helper install is offered for this node",
-        )
-        report.repairs.append(Repair("helper", "none", False, reason))
+        if access is None:
+            reason = "installing the helper needs an SSH login to this node"
+        else:
+            reason = next(
+                (
+                    f.remedy
+                    for f in report.findings
+                    if f.check in HELPER_IDS and f.remedy
+                ),
+                "no helper install is offered for this node",
+            )
+        report.repairs.append(Repair("helper", "none", False, reason, via="human"))
         install_helper = False
     for finding in report.problems:
         if finding.check in HELPER_IDS:
@@ -1788,52 +1937,125 @@ async def treat(
                     "none",
                     False,
                     f"not attempted ({finding.verdict}): {finding.remedy}",
+                    via="human" if finding.verdict == NEEDS_HUMAN else "",
                 )
             )
     if not actionable and not changes and not install_helper:
         return report
 
+    # The SSH login is for the repairs that need it: not for a helper repair
+    # and not for a line.
+    plans = {f.check: _transport_for(f, env) for f in actionable}
+    needs_ssh = (
+        bool(changes)
+        or install_helper
+        or any(transport == doctor_repairs.SSH for _, transport in plans.values())
+    )
+    needs_elevation = (
+        bool(changes)
+        or install_helper
+        or any(
+            transport == doctor_repairs.SSH and row is not None and row.ssh_privileged
+            for row, transport in plans.values()
+        )
+    )
+
     skipped = ""
     helper_status = ""
-    session = await open_node_session(server, access, connector=connector)
-    runner: PrivilegedRunner | None = None
+    gate = _SshGate(server, access, connector, sudo_password_prompt)
     try:
-        caps = await probe_node(session, username=access.username)
-        paths = await detect_installation(session, caps) or paths_for("user", caps)
-        runner = PrivilegedRunner(session, caps, prompt=sudo_password_prompt)
-        needs_elevation = (
-            bool(changes)
-            or install_helper
-            or any(
-                f.check in ("linger", "docker-socket", ENGINE_CACHE_CHECK)
-                for f in actionable
-            )
-        )
-        if (
-            needs_elevation
-            and sudo_password_prompt is not None
-            and not caps.sudo.passwordless_all
-        ):
-            runner.offer_password(
-                await sudo_password_prompt(f"sudo password for {caps.user}")
-            )
+        if needs_ssh:
+            await gate.open(elevate=needs_elevation)
         for finding in actionable:
-            await _repair(server, session, runner, caps, paths, finding, report)
+            row, transport = plans[finding.check]
+            try:
+                await _carry_out(
+                    server, node_id, finding, row, transport, env, gate, report
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the report is still returned
+                logger.warning("doctor: repair of %s failed: %s", finding.check, exc)
+                report.repairs.append(
+                    Repair(
+                        finding.check,
+                        "none",
+                        False,
+                        f"the repair stopped on an error: {exc}",
+                    )
+                )
+        # A clean-up runs privileged commands: the gate is asked with the
+        # password offered, never read for whatever step an earlier repair
+        # left (which may have been opened without it).
+        tuning_step = await gate.open(elevate=True) if changes else None
         for finding, direction in changes:
-            await _change_tuning(runner, finding, direction, report)
+            try:
+                await _change_tuning(
+                    tuning_step.runner if tuning_step else None,
+                    finding,
+                    direction,
+                    report,
+                    gate.failure,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                report.repairs.append(
+                    Repair(finding.check, "none", False, f"stopped on an error: {exc}")
+                )
+        install_step = await gate.open(elevate=True) if install_helper else None
         if install_helper:
-            helper_status, skipped = await _install_helper_on_request(
-                session, runner, caps, paths, report
-            )
+            if install_step is None:
+                report.repairs.append(
+                    Repair(
+                        "helper",
+                        "install the helper",
+                        False,
+                        "installing the helper needs an SSH login to this node"
+                        + (f" ({gate.failure})" if gate.failure else ""),
+                    )
+                )
+            else:
+                try:
+                    helper_status, skipped = await _install_helper_on_request(
+                        install_step.session,
+                        install_step.runner,
+                        install_step.caps,
+                        install_step.paths,
+                        report,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    report.repairs.append(
+                        Repair("helper", "install the helper", False, str(exc))
+                    )
     finally:
-        if runner is not None:
-            runner.drop()
-        await session.close()
+        await gate.close()
 
     if reverify:
-        fresh = await diagnose(
-            server, node_id, access=access, connector=connector, tunings=named
-        )
+        try:
+            fresh, _ = await _diagnose(
+                server,
+                node_id,
+                access=access,
+                connector=connector,
+                tunings=named,
+                auth_enabled=auth_enabled,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - what was done is still reported
+            logger.warning("doctor: the check after the repairs failed: %s", exc)
+            report.repairs.append(
+                Repair(
+                    "doctor",
+                    "check again",
+                    False,
+                    f"the repairs ran, but reading the node afterwards failed: {exc}",
+                )
+            )
+            return report
         if helper_status == "installed":
             # A unit the install started takes a moment to answer: look again
             # before judging it, and say what the install did and what the
@@ -1856,6 +2078,13 @@ async def treat(
     if skipped:
         _gate_helper(report, skipped)
     return report
+
+
+def _transport_for(
+    finding: Finding, env: doctor_repairs.RepairEnv
+) -> tuple[doctor_repairs.RepairAction | None, str]:
+    row = doctor_repairs.row_for(finding)
+    return row, (doctor_repairs.select(row, env) if row else doctor_repairs.HUMAN)
 
 
 def _withdraw_install(report: DoctorReport) -> None:
@@ -1941,202 +2170,646 @@ async def _install_helper_on_request(
     return status, ""
 
 
-async def _repair(
+@dataclass
+class _SshStep:
+    """An open SSH login, with what a privileged step needs."""
+
+    server: ControlPlaneServer
+    session: NodeSession
+    runner: PrivilegedRunner
+    caps: NodeCapabilities
+    paths: InstallPaths
+
+
+class _SshGate:
+    """The SSH login a treat may need, opened when a step first asks for it and
+    never otherwise: a treat whose every repair rides the helper opens none.
+    The sudo password is asked once, and only for a step that needs root."""
+
+    def __init__(
+        self,
+        server: ControlPlaneServer,
+        access: NodeAccess | None,
+        connector: Connector | None,
+        prompt: Prompt | None,
+    ) -> None:
+        self._server = server
+        self._access = access
+        self._connector = connector
+        self._prompt = prompt
+        self.step: _SshStep | None = None
+        self._session: NodeSession | None = None
+        self._asked = False
+        #: Why no login could be made, once one has failed (tried once only).
+        self.failure = ""
+
+    async def open(self, *, elevate: bool = False) -> _SshStep | None:
+        """The login, or ``None`` when there is no way to make one: no access,
+        or a login that failed (said once in ``failure``). It never raises, so a
+        repair already made is never lost to a node that went quiet; a step that
+        needs root also gets the password offered to the runner."""
+        if self._access is None or self.failure:
+            return None
+        try:
+            return await self._open(elevate)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - any failure means no step
+            self.failure = f"no SSH login to this node: {exc}"
+            logger.info("doctor: %s", self.failure)
+            await self.close()
+            self.step = None
+            self._session = None
+            return None
+
+    async def _open(self, elevate: bool) -> _SshStep:
+        if self.step is None:
+            session = await open_node_session(
+                self._server, self._access, connector=self._connector
+            )
+            self._session = session
+            caps = await probe_node(session, username=self._access.username)
+            paths = await detect_installation(session, caps) or paths_for("user", caps)
+            runner = PrivilegedRunner(session, caps, prompt=self._prompt)
+            self.step = _SshStep(self._server, session, runner, caps, paths)
+        if (
+            elevate
+            and not self._asked
+            and self._prompt is not None
+            and not self.step.caps.sudo.passwordless_all
+        ):
+            self._asked = True
+            self.step.runner.offer_password(
+                await self._prompt(f"sudo password for {self.step.caps.user}")
+            )
+        return self.step
+
+    async def close(self) -> None:
+        if self.step is not None:
+            self.step.runner.drop()
+        if self._session is not None:
+            try:
+                await self._session.close()
+            except Exception:  # noqa: BLE001 - closing a dead session
+                logger.debug("doctor: closing the SSH session failed", exc_info=True)
+
+
+async def _carry_out(
     server: ControlPlaneServer,
-    session: NodeSession,
-    runner: PrivilegedRunner,
-    caps: NodeCapabilities,
-    paths: InstallPaths,
+    node_id: str,
     finding: Finding,
+    row: doctor_repairs.RepairAction | None,
+    transport: str,
+    env: doctor_repairs.RepairEnv,
+    gate: _SshGate,
     report: DoctorReport,
 ) -> None:
-    """One named repair. Nothing here touches identity or discards state."""
+    """One named repair, by the transport chosen for it, falling to the next
+    when the first turns out not to be usable (the helper says it is
+    unavailable, the login dropped) and never when it was *refused*."""
+    check = finding.check
+    if row is None:
+        report.repairs.append(
+            Repair(check, "none", False, "no repair is defined for this finding")
+        )
+        return
+    while True:
+        if transport == doctor_repairs.HELPER:
+            repair = await _via_helper(server, node_id, finding, row, gate, env)
+            if repair is not None:
+                report.repairs.append(repair)
+                return
+            transport = doctor_repairs.after(transport, row, env)
+            continue
+        if transport == doctor_repairs.SSH:
+            step = await gate.open(elevate=row.ssh_privileged)
+            if step is not None:
+                report.repairs.append(await _via_ssh(finding, row, step))
+                return
+        line = row.line(finding) or finding.remedy
+        if row.id == "reinstall-agent":
+            detail = (
+                "shipping a new bundle is an install, not a repair; run "
+                "install_agent() against this node — it keeps the identity"
+            )
+        else:
+            detail = f"not attempted ({NEEDS_HUMAN}): run this on that machine: {line}"
+        report.repairs.append(Repair(check, "none", False, detail, via="human"))
+        return
+
+
+async def _via_ssh(
+    finding: Finding, row: doctor_repairs.RepairAction, step: _SshStep
+) -> Repair:
+    """The row's SSH step: the command the doctor has always run."""
     check = finding.check
     try:
-        if check in ("unit", "agent-connection", "certificate", "agent-version"):
-            if check == "agent-version":
-                report.repairs.append(
-                    Repair(
-                        check,
-                        "none",
-                        False,
-                        "shipping a new bundle is an install, not a repair; run "
-                        "install_agent() against this node — it keeps the identity",
-                    )
-                )
-                return
-            action = f"{paths.systemctl} restart {paths.unit_name}"
-            result = await session.run(action, timeout=60)
-            if not result.ok:
-                action = f"{paths.systemctl} enable --now {paths.unit_name}"
-                result = await session.run(action, timeout=60)
-            report.repairs.append(
-                Repair(
-                    check,
-                    action,
-                    result.ok,
-                    "restarted the agent" if result.ok else result.stderr.strip()[:200],
-                )
-            )
-            return
-
-        if check == "linger":
-            action = f"loginctl enable-linger {shlex.quote(caps.user)}"
-            result = await runner.run(action, why=f"enable lingering for {caps.user}")
-            report.repairs.append(
-                Repair(
-                    check,
-                    action,
-                    result.ok,
-                    "lingering enabled" if result.ok else result.stderr.strip()[:200],
-                )
-            )
-            return
-
-        if (
-            check == "docker-socket"
-            and finding.remedy == BUILDKIT_INVALID_DATABASE_REMEDY
-        ):
-            # Guarded to exactly this signature: a corrupt buildkit database is
-            # the one docker-daemon failure whose fix is safe to automate — it
-            # costs the build cache and nothing a running container holds.
-            # Anything else under "docker-socket" that reaches here is a
-            # daemon down for an unrecognised reason, which stays
-            # needs-a-human and is never attempted.
-            moved = f"/var/lib/docker/buildkit.doctor-{int(time.time())}"
-            action = f"mv /var/lib/docker/buildkit {shlex.quote(moved)}"
-            result = await runner.run(
-                action, why="move the corrupt buildkit database aside"
-            )
-            if not result.ok:
-                report.repairs.append(
-                    Repair(check, action, False, result.stderr.strip()[:200])
-                )
-                return
-            # Two separate elevated calls, not one chained with `&&`: `sudo -n`
-            # only covers the command it is given, so the restart needs its
-            # own grant exactly like the docker-group repair's two steps do.
-            restart = f"systemctl restart {_DOCKER_UNIT}"
-            restarted = await runner.run(
-                restart, why="restart docker with a fresh buildkit database"
-            )
-            report.repairs.append(
-                Repair(
-                    check,
-                    f"{action} && {restart}",
-                    restarted.ok,
-                    (
-                        "moved buildkit's database aside and restarted docker; "
-                        "only the build cache was lost"
-                        if restarted.ok
-                        else restarted.stderr.strip()[:200]
-                    ),
-                )
-            )
-            return
-
-        if check == "docker-socket":
-            action = f"usermod -aG docker {shlex.quote(caps.user)}"
-            result = await runner.run(
-                action, why=f"add {caps.user} to the docker group"
-            )
-            if not result.ok:
-                report.repairs.append(
-                    Repair(check, action, False, result.stderr.strip()[:200])
-                )
-                return
-            # The group is written; a running manager does not have it until
-            # it is restarted, so restart user@<uid> and the agent picks it
-            # up. A system-scope agent runs as root and reaches the socket
-            # regardless, so there is nothing to restart there.
-            if paths.scope != "user":
-                detail = "added to the docker group; the system-scope agent runs as root and reaches Docker directly"
-            elif (
-                caps.uid > 0
-                and (
-                    await runner.run(
-                        f"systemctl restart user@{caps.uid}.service",
-                        why=f"apply the docker group to {caps.user}'s service manager",
-                    )
-                ).ok
-            ):
-                detail = (
-                    "added to the docker group and restarted the user manager, "
-                    "so the agent can run containers now"
-                )
-            else:
-                detail = (
-                    "added to the docker group; it takes effect on the next login, "
-                    f"so `loginctl terminate-user {caps.user}` or a reboot is still "
-                    "needed"
-                )
-            report.repairs.append(Repair(check, action, True, detail))
-            return
-
-        if check == ENGINE_CACHE_CHECK:
-            # Re-derived rather than read off the finding: the set to chown is
-            # whatever is foreign *now*, and a directory that came right in
-            # between the diagnosis and here is one this must not touch.
-            found, error = await _foreign_owned(
-                _ssh_probe(session), _engine_cache_dirs(), caps.user
-            )
-            if error or not found:
-                report.repairs.append(
-                    Repair(
-                        check,
-                        "none",
-                        False,
-                        error or "nothing foreign-owned is left in the caches",
-                    )
-                )
-                return
-            targets = " ".join(_shell_path(directory) for directory, _ in found)
-            action = (
-                f"chown -R {shlex.quote(caps.user)}:{shlex.quote(caps.user)} {targets}"
-            )
-            result = await runner.run(
-                action, why=f"give the engine caches back to {caps.user}"
-            )
-            report.repairs.append(
-                Repair(
-                    check,
-                    action,
-                    result.ok,
-                    (
-                        "the engine caches are the operator's again; a deploy "
-                        "can write them"
-                        if result.ok
-                        else result.stderr.strip()[:200]
-                    ),
-                )
-            )
-            return
-
-        if check == "identity-permissions":
-            action = f"chmod 600 {shlex.quote(paths.identity_dir)}/node.key"
-            result = await session.run(action, timeout=20)
-            report.repairs.append(
-                Repair(check, action, result.ok, "tightened the private key's mode")
-            )
-            return
-
-        if check == "trust-bundle-file":
-            # Safe only because the *pin* matched: this replaces bytes that are
-            # already trusted, and never introduces a new authority.
-            await session.upload(
-                server.trust_bundle_pem, f"{paths.identity_dir}/ca.pem", mode=0o644
-            )
-            report.repairs.append(
-                Repair(check, "re-push ca.pem", True, "the pinned bundle was rewritten")
-            )
-            return
+        repair = await _SSH_STEPS[row.id](step, finding)
     except SudoDeclined as exc:
-        report.repairs.append(Repair(check, finding.remedy, False, exc.reason))
-        return
+        return Repair(check, finding.remedy, False, exc.reason, via="ssh")
     except BootstrapError as exc:
-        report.repairs.append(Repair(check, finding.remedy, False, str(exc)))
-        return
+        return Repair(check, finding.remedy, False, str(exc), via="ssh")
+    return replace(repair, via="ssh")
 
-    report.repairs.append(
-        Repair(check, "none", False, "no repair is defined for this finding")
+
+async def _via_helper(
+    server: ControlPlaneServer,
+    node_id: str,
+    finding: Finding,
+    row: doctor_repairs.RepairAction,
+    gate: _SshGate,
+    env: doctor_repairs.RepairEnv,
+) -> Repair | None:
+    """The row's request to the node's helper. ``None`` says nothing was done
+    and the next transport may be tried; anything else is the answer, and a
+    refusal is one: the helper owns policy, so it is not retried over SSH."""
+    check = finding.check
+    ops = NodeOperations(server.hub, node_id)
+    step = gate.step
+    facts = await _repair_facts(server, node_id, row, step)
+    arguments = dict(row.build(facts)) if row.build else {}
+    if row.id == "chown-engine-caches" and facts.error:
+        # Unknown is not clean: say nothing was done and let the next
+        # transport read it for itself.
+        logger.info("doctor: cache scan for the helper failed: %s", facts.error)
+        return None
+    if row.id == "chown-engine-caches" and not facts.foreign_dirs:
+        return Repair(
+            check,
+            "none",
+            False,
+            "nothing foreign-owned is left in the caches",
+            via=doctor_repairs.HELPER,
+        )
+    if row.id == "enable-linger" and not facts.user:
+        return None
+    if row.id == "chown-engine-caches" and not arguments.get("dirs"):
+        # Everything foreign sits where the helper will not go: nothing to
+        # send, so the next transport (or the line) answers for all of it.
+        return None
+    request = getattr(helper_pb2, row.helper_action)(**arguments)
+    shown = f"helper {row.helper_action}({', '.join(f'{k}={v!r}' for k, v in arguments.items())})"
+    try:
+        reply = await tools.helper.ainvoke(ops, request)
+    except tools.helper.HelperUnavailable:
+        return None
+    except tools.helper.HelperOutcomeUnknown as exc:
+        return Repair(
+            check,
+            shown,
+            False,
+            f"the helper did not answer, so it may have been carried out: {exc}",
+            via=doctor_repairs.HELPER,
+        )
+    except tools.helper.HelperRefused as exc:
+        if exc.kind not in ("REFUSED", "INVALID_ARGUMENT"):
+            # UNSUPPORTED (this helper lacks it) and FAILED (it tried and could
+            # not) are not policy answers: the next transport may still do it.
+            return None
+        return Repair(
+            check,
+            shown,
+            False,
+            f"the helper refused ({exc.kind}): {exc.detail}",
+            via=doctor_repairs.HELPER,
+        )
+    except Exception as exc:  # noqa: BLE001 - the node or its agent went away
+        logger.info(
+            "doctor: the helper repair for %s could not be sent: %s", check, exc
+        )
+        return None
+    applied, detail = await _helper_detail(
+        row, reply, facts, arguments, gate, _agent_run(server, node_id), env
     )
+    return Repair(check, shown, applied, detail, via=doctor_repairs.HELPER)
+
+
+async def _repair_facts(
+    server: ControlPlaneServer,
+    node_id: str,
+    row: doctor_repairs.RepairAction,
+    step: _SshStep | None,
+) -> doctor_repairs.RepairFacts:
+    """What the node says now, for the arguments: its agent's user, and the
+    engine caches still holding files that user does not own."""
+    run = _agent_run(server, node_id)
+    whoami, error = await run("id -un")
+    user = whoami.strip().splitlines()[0] if whoami.strip() and not error else ""
+    if not user and step is not None:
+        user = step.caps.user
+    foreign: tuple[str, ...] = ()
+    failed = ""
+    if row.id == "chown-engine-caches":
+        if not user:
+            failed = error or "the agent's user could not be read"
+        else:
+            found, scan_error = await _foreign_owned(run, _engine_cache_dirs(), user)
+            foreign = tuple(directory for directory, _ in found)
+            failed = scan_error or ""
+    return doctor_repairs.RepairFacts(user=user, foreign_dirs=foreign, error=failed)
+
+
+async def _helper_detail(
+    row: doctor_repairs.RepairAction,
+    reply: Any,
+    facts: doctor_repairs.RepairFacts,
+    arguments: dict[str, Any],
+    gate: _SshGate,
+    run: Any,
+    env: doctor_repairs.RepairEnv,
+) -> tuple[bool, str]:
+    """Whether the helper's answer is a repair, and what is still owed. Built
+    from the outcome: a repair is only said to be done when it was."""
+    if row.id == "enable-linger":
+        return True, (
+            "lingering enabled" if reply.changed else "lingering was already enabled"
+        )
+    if row.id == "add-docker-group":
+        return await _group_outcome(reply, facts, gate, run, env)
+    if row.id == "chown-engine-caches":
+        return await _caches_outcome(reply, facts, arguments, gate)
+    return True, "done"
+
+
+async def _group_outcome(
+    reply: Any,
+    facts: doctor_repairs.RepairFacts,
+    gate: _SshGate,
+    run: Any,
+    env: doctor_repairs.RepairEnv,
+) -> tuple[bool, str]:
+    """The group file as the node reads it, not as the unit says it wrote it.
+
+    The helper unit sees ``/etc/group`` as a single-file bind that goes stale
+    when the shadow tools replace the file, so a "success" can be a write to a
+    dead copy. ``getent`` runs in the agent's own namespace: if the user is not
+    in the group there, the repair did not happen, whatever the helper said.
+    """
+    user = facts.user or "the agent user"
+    out, error = await run("getent group docker")
+    listed = out.strip().rsplit(":", 1)[-1].split(",") if out.strip() else []
+    if not error and out.strip() and facts.user and facts.user not in listed:
+        return False, (
+            f"the helper said {user} was added to the docker group, but the node's "
+            "group file does not list them (the unit may have been writing a stale "
+            "copy; it restarts, so try again, or run "
+            f"sudo usermod -aG docker {facts.user})"
+        )
+    confirmed = (
+        ""
+        if not error and out.strip()
+        else " (not confirmed: the group could not be read)"
+    )
+    added = (
+        f"{user} was added to the docker group"
+        if reply.changed
+        else "already in the docker group"
+    ) + confirmed
+    # The group is written; the manager must restart to see it. SSH does that
+    # when there is a login (opened now if it is not yet), else it is the line
+    # to run. A login that cannot be had is no step.
+    # Only where the plan said so: no login, a system unit or root is a line.
+    step = None
+    if env.manager_restart:
+        step = gate.step or await gate.open(elevate=True)
+    return True, added + "; " + await _apply_group(step, facts)
+
+
+async def _caches_outcome(
+    reply: Any,
+    facts: doctor_repairs.RepairFacts,
+    arguments: dict[str, Any],
+    gate: _SshGate,
+) -> tuple[bool, str]:
+    """The cache repair from what happened, per directory: what was changed
+    (by the helper or, for a directory outside its rule, over SSH) is a repair
+    that happened, with what was refused, skipped or left named beside it;
+    nothing changed is not a repair."""
+    sent = set(arguments.get("dirs", ()))
+    refused = {r.dir: r.reason for r in reply.refused if not r.partial}
+    partial = {r.dir: r.reason for r in reply.refused if r.partial}
+    # Unsent: outside the helper's rule. Refused: the helper would not walk it
+    # (a link in its path, the hub included). The first may go to SSH; the
+    # second never does, because the helper said no for a reason.
+    unsent = [d for d in facts.foreign_dirs if d not in sent]
+    parts: list[str] = []
+    over_ssh = False
+    if unsent or refused or partial:
+        text, over_ssh = await _finish_caches(gate, unsent, refused, partial)
+        parts.append(text)
+    if reply.skipped:
+        shown = ", ".join(f"{e.dir} ({e.reason})" for e in reply.skipped[:5])
+        more = reply.skipped_total - min(len(reply.skipped), 5)
+        parts.append(
+            f"{reply.skipped_total} entries were left alone: {shown}"
+            + (f" and {more} more" if more > 0 else "")
+            + "; they are shared with other names, so check them before "
+            "changing their owner"
+        )
+    complete = (
+        not refused and not partial and not reply.skipped and (not unsent or over_ssh)
+    )
+    changed = reply.entries_changed > 0 or over_ssh
+    if complete and changed:
+        head = (
+            f"the engine caches are the operator's again ({reply.entries_changed} "
+            "entries changed); a deploy can write them"
+        )
+    elif complete:
+        head = "the helper changed nothing: the caches it was sent were already right"
+    elif changed:
+        head = (
+            f"part of the engine caches were given back ({reply.entries_changed} "
+            f"entries{': ' + ', '.join(reply.chowned) if reply.chowned else ''}); "
+            "the rest is still not the operator's"
+        )
+    else:
+        head = "the helper changed nothing"
+    return changed, ". ".join([head, *parts])
+
+
+async def _finish_caches(
+    gate: _SshGate,
+    unsent: list[str],
+    refused: dict[str, str],
+    partial: dict[str, str],
+) -> tuple[str, bool]:
+    """What the helper left, and whether SSH did the part outside its rule.
+    Directories outside the rule are chowned over SSH when there is a login that
+    can, else named with the line to run. A directory the helper refused is
+    never retried with sudo: it is reported with its reason and the line, for a
+    person to decide."""
+    parts: list[str] = []
+    done = False
+    if unsent:
+        line = f"run sudo chown -hR $USER {' '.join(unsent)}"
+        try:
+            step = await gate.open(elevate=True)
+        except (SudoDeclined, BootstrapError):
+            step = None
+        if step is not None:
+            action = (
+                f"chown -hR {shlex.quote(step.caps.user)}:{shlex.quote(step.caps.user)} "
+                + " ".join(_shell_path(d) for d in unsent)
+            )
+            try:
+                result = await step.runner.run(
+                    action, why=f"give {', '.join(unsent)} back to {step.caps.user}"
+                )
+                done = result.ok
+            except (SudoDeclined, BootstrapError):
+                done = False
+        parts.append(
+            f"{', '.join(unsent)} given back over SSH"
+            if done
+            else f"{', '.join(unsent)} is outside what the helper repairs: {line}"
+        )
+    if refused:
+        # Not walked at all: a link in the path. Nothing was changed there and
+        # no line is offered, because following the link is what the helper
+        # refuses and a person should look at where it points first.
+        listed = "; ".join(f"{d} ({reason})" for d, reason in refused.items())
+        parts.append(
+            f"the helper would not walk {listed}: nothing was changed there; "
+            "check where the link points before giving it back by hand"
+        )
+    if partial:
+        # Walked, with some entries the kernel refused to change: the rest is
+        # done, and the line is what finishes it.
+        listed = "; ".join(f"{d}: {reason}" for d, reason in partial.items())
+        parts.append(
+            f"some entries could not be changed ({listed}); run "
+            f"sudo chown -hR $USER {' '.join(partial)}"
+        )
+    return ". ".join(parts), done
+
+
+async def _apply_group(step: _SshStep | None, facts: doctor_repairs.RepairFacts) -> str:
+    """The step after a group is written: the user manager must restart to
+    pick it up. Until the helper does that (#307) it is an SSH step when there is
+    a login, else a line for a person."""
+    if step is None or step.paths.scope != "user" or step.caps.uid <= 0:
+        uid = step.caps.uid if step is not None and step.caps.uid > 0 else None
+        unit = f"user@{uid}.service" if uid else "user@$(id -u).service"
+        return (
+            f"it takes effect when the user manager restarts: run "
+            f"sudo systemctl restart {unit}"
+        )
+    unit = f"user@{step.caps.uid}.service"
+    try:
+        restarted = await step.runner.run(
+            f"systemctl restart {unit}",
+            why=f"apply the docker group to {step.caps.user}'s service manager",
+        )
+    except (SudoDeclined, BootstrapError):
+        # The group is already written: a declined or failed restart is a line
+        # for a person, never a lost helper repair.
+        return (
+            "it takes effect when the user manager restarts: run "
+            f"sudo systemctl restart {unit}"
+        )
+    if restarted.ok:
+        return "restarted the user manager, so the agent can run containers now"
+    return (
+        "it takes effect on the next login, so "
+        f"`loginctl terminate-user {step.caps.user}` or a reboot is still needed"
+    )
+
+
+# ── The SSH steps ───────────────────────────────────────────────────────────
+#
+# The commands the doctor has always run, one per repair row, now reached only
+# when the row's transport is SSH.
+
+
+async def _ssh_restart_agent(step: _SshStep, finding: Finding) -> Repair:
+    check = finding.check
+    action = f"{step.paths.systemctl} restart {step.paths.unit_name}"
+    result = await step.session.run(action, timeout=60)
+    if not result.ok:
+        action = f"{step.paths.systemctl} enable --now {step.paths.unit_name}"
+        result = await step.session.run(action, timeout=60)
+    return Repair(
+        check,
+        action,
+        result.ok,
+        "restarted the agent" if result.ok else result.stderr.strip()[:200],
+    )
+
+
+async def _ssh_enable_linger(step: _SshStep, finding: Finding) -> Repair:
+    action = f"loginctl enable-linger {shlex.quote(step.caps.user)}"
+    result = await step.runner.run(action, why=f"enable lingering for {step.caps.user}")
+    return Repair(
+        finding.check,
+        action,
+        result.ok,
+        "lingering enabled" if result.ok else result.stderr.strip()[:200],
+    )
+
+
+async def _ssh_move_buildkit(step: _SshStep, finding: Finding) -> Repair:
+    # Guarded to exactly this signature (the row's ``when``): a corrupt buildkit
+    # database is the one docker-daemon failure whose fix is safe to automate —
+    # it costs the build cache and nothing a running container holds. Anything
+    # else under "docker-socket" that is not the missing group is a daemon down
+    # for an unrecognised reason, which stays needs-a-human and is never
+    # attempted.
+    check = finding.check
+    moved = f"/var/lib/docker/buildkit.doctor-{int(time.time())}"
+    action = f"mv /var/lib/docker/buildkit {shlex.quote(moved)}"
+    result = await step.runner.run(
+        action, why="move the corrupt buildkit database aside"
+    )
+    if not result.ok:
+        return Repair(check, action, False, result.stderr.strip()[:200])
+    # Two separate elevated calls, not one chained with `&&`: `sudo -n` only
+    # covers the command it is given, so the restart needs its own grant exactly
+    # like the docker-group repair's two steps do.
+    restart = f"systemctl restart {_DOCKER_UNIT}"
+    restarted = await step.runner.run(
+        restart, why="restart docker with a fresh buildkit database"
+    )
+    return Repair(
+        check,
+        f"{action} && {restart}",
+        restarted.ok,
+        (
+            "moved buildkit's database aside and restarted docker; "
+            "only the build cache was lost"
+            if restarted.ok
+            else restarted.stderr.strip()[:200]
+        ),
+    )
+
+
+async def _ssh_add_docker_group(step: _SshStep, finding: Finding) -> Repair:
+    check, caps, paths, runner = finding.check, step.caps, step.paths, step.runner
+    action = f"usermod -aG docker {shlex.quote(caps.user)}"
+    result = await runner.run(action, why=f"add {caps.user} to the docker group")
+    if not result.ok:
+        return Repair(check, action, False, result.stderr.strip()[:200])
+    # The group is written; a running manager does not have it until it is
+    # restarted, so restart user@<uid> and the agent picks it up. A system-scope
+    # agent runs as root and reaches the socket regardless, so there is nothing
+    # to restart there.
+    if paths.scope != "user":
+        detail = (
+            "added to the docker group; the system-scope agent runs as root and "
+            "reaches Docker directly"
+        )
+    elif (
+        caps.uid > 0
+        and (
+            await runner.run(
+                f"systemctl restart user@{caps.uid}.service",
+                why=f"apply the docker group to {caps.user}'s service manager",
+            )
+        ).ok
+    ):
+        detail = (
+            "added to the docker group and restarted the user manager, "
+            "so the agent can run containers now"
+        )
+    else:
+        detail = (
+            "added to the docker group; it takes effect on the next login, "
+            f"so `loginctl terminate-user {caps.user}` or a reboot is still "
+            "needed"
+        )
+    return Repair(check, action, True, detail)
+
+
+async def _ssh_chown_caches(step: _SshStep, finding: Finding) -> Repair:
+    check = finding.check
+    # Re-derived rather than read off the finding: the set to chown is whatever
+    # is foreign *now*, and a directory that came right in between the
+    # diagnosis and here is one this must not touch.
+    found, error = await _foreign_owned(
+        _ssh_probe(step.session), _engine_cache_dirs(), step.caps.user
+    )
+    if error or not found:
+        return Repair(
+            check,
+            "none",
+            False,
+            error or "nothing foreign-owned is left in the caches",
+        )
+    user = shlex.quote(step.caps.user)
+    targets = " ".join(_shell_path(directory) for directory, _ in found)
+    action = f"chown -hR {user}:{user} {targets}"
+    result = await step.runner.run(
+        action, why=f"give the engine caches back to {step.caps.user}"
+    )
+    return Repair(
+        check,
+        action,
+        result.ok,
+        (
+            "the engine caches are the operator's again; a deploy can write them"
+            if result.ok
+            else result.stderr.strip()[:200]
+        ),
+    )
+
+
+async def _ssh_write_sudoers(step: _SshStep, finding: Finding) -> Repair:
+    """Write the three drop-ins again, the way the install does: staged, parsed
+    by ``visudo -cf``, then installed. Idempotent, so the ones already right
+    are written as they were."""
+    from spark_pulse.agent.bootstrap import (
+        SUDOERS_DROPINS,
+        InstallReport,
+        _write_dropin,
+    )
+
+    install = InstallReport(host="", username=step.caps.user)
+    await step.session.run(f"mkdir -p {shlex.quote(step.paths.staging)}", timeout=20)
+    for dropin in SUDOERS_DROPINS:
+        await _write_dropin(
+            step.session, step.runner, step.paths, step.caps, install, dropin
+        )
+    if install.concessions:
+        return Repair(
+            finding.check,
+            "write the sudoers drop-ins",
+            False,
+            "; ".join(c.detail for c in install.concessions)[:300],
+        )
+    return Repair(
+        finding.check,
+        "write the sudoers drop-ins",
+        True,
+        "the three sudoers drop-ins are written again",
+    )
+
+
+async def _ssh_tighten_key(step: _SshStep, finding: Finding) -> Repair:
+    action = f"chmod 600 {shlex.quote(step.paths.identity_dir)}/node.key"
+    result = await step.session.run(action, timeout=20)
+    return Repair(finding.check, action, result.ok, "tightened the private key's mode")
+
+
+async def _ssh_repush_bundle(step: _SshStep, finding: Finding) -> Repair:
+    # Safe only because the *pin* matched: this replaces bytes that are already
+    # trusted, and never introduces a new authority.
+    await step.session.upload(
+        step.server.trust_bundle_pem,
+        f"{step.paths.identity_dir}/ca.pem",
+        mode=0o644,
+    )
+    return Repair(
+        finding.check, "re-push ca.pem", True, "the pinned bundle was rewritten"
+    )
+
+
+_SSH_STEPS: dict[str, Any] = {
+    "restart-agent": _ssh_restart_agent,
+    "enable-linger": _ssh_enable_linger,
+    "add-docker-group": _ssh_add_docker_group,
+    "move-buildkit-database": _ssh_move_buildkit,
+    "chown-engine-caches": _ssh_chown_caches,
+    "write-agent-sudoers": _ssh_write_sudoers,
+    "tighten-identity-key": _ssh_tighten_key,
+    "repush-trust-bundle": _ssh_repush_bundle,
+}

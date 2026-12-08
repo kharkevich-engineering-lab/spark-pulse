@@ -602,7 +602,7 @@ def _registry_by_address() -> dict[str, Any]:
     registry we cannot read is not "no interfaces", it is "we do not know".
     """
     try:
-        # inert-control: an address lookup for interface names; placement has
+        # registry-all: an address lookup for interface names; placement has
         # already refused this machine in control-only (_apply_schedulable).
         nodes = list(tools.node_registry.list_nodes())
     except Exception as exc:

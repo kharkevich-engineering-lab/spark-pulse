@@ -20,6 +20,12 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+if [ "$workers" != "1" ]; then
+    echo "--workers must be 1: several workers are several control planes on one database."
+    echo "Run replicas on PostgreSQL with a cluster key instead."
+    exit 2
+fi
+
 if [ ! -d ".venv" ]; then
     echo "Virtual environment not found. Run ./scripts/run-dev-server.sh first."
     exit 1

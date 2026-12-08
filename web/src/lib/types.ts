@@ -1331,7 +1331,7 @@ export interface ImageDeleteResult {
  * `unknown` is the one that matters: a node we cannot reach while its rank is
  * still serving is unverified, not failed.
  */
-export type NodeState = "healthy" | "unknown" | "dead";
+export type NodeState = "healthy" | "unknown" | "dead" | "awaiting_approval";
 
 /** Whether a node reaches the Hugging Face Hub and the image registries, as its
  * agent last reported. `unknown` is an older agent or a node never asked. */
@@ -1376,6 +1376,51 @@ export interface ClusterNode {
    * all, and whether it is on the wire now. Absent when the transport is not
    * running. */
   agent?: NodeAgentState;
+  /** Present only on a node that enrolled with a join token and waits for an
+   * operator to admit or deny it. */
+  awaiting?: AwaitingNode;
+}
+
+/** What an operator needs to decide on a node waiting at the door. */
+export interface AwaitingNode {
+  /** The short form of the hardware fingerprint. */
+  fingerprint: string;
+  facts: {
+    hostname?: string;
+    platform?: string;
+    kernel?: string;
+    cpu_count?: number;
+    memory_bytes?: number;
+    agent_version?: string;
+  };
+  /** Unix seconds. */
+  enrolled_at: number;
+}
+
+export interface JoinTokenRequest {
+  name: string;
+  ttl_seconds: number;
+  preapproved: boolean;
+  /** Add `--sudoers` to the command, as the SSH onboarding offers. */
+  sudoers: boolean;
+  /** Add `--helper`: install the privileged helper (needs sudo on the node). */
+  helper: boolean;
+}
+
+/** A join token and the command that carries it. The token is in `command`
+ * and appears nowhere else in the UI; nothing keeps it. */
+export interface JoinToken {
+  /** Names the token to revoke it; opens nothing. */
+  id: string;
+  token: string;
+  ca_pin: string;
+  /** ISO 8601, UTC. */
+  expires_at: string;
+  preapproved: boolean;
+  name: string;
+  command: string;
+  bundles: Record<string, string>;
+  warning: string | null;
 }
 
 /** The result of updating a node's agent over its stream. */
@@ -1702,7 +1747,7 @@ export interface FabricApplyResponse {
 export type HelperUnitState = "RUNNING" | "STOPPED" | "ABSENT" | "INCOMPATIBLE" | "REFUSED" | "UNKNOWN";
 
 export interface HelperUnit {
-  unit: "SERVE" | "ACTIONS";
+  unit: "SERVE" | "ACTIONS" | "CACHES";
   state: HelperUnitState;
   version: string;
   binary_sha256: string;

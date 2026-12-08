@@ -79,6 +79,12 @@ def schedule_deploy(req: dict) -> dict[str, Any]:
     missing model — so the client re-sends what it already had rather than
     assembling a second, subtly different request.
     """
+    from spark_pulse.tools import leadership
+
+    # Before anything starts: a standby must not begin a download it cannot
+    # then record a deploy behind.
+    if not leadership.is_leader():
+        raise leadership.NotLeader("only the leader queues a scheduled deploy")
     recipe_id = req.get("recipe_id", "")
     if tools.recipes.get_recipe(recipe_id) is None:
         raise HTTPException(status_code=404, detail=f"Recipe '{recipe_id}' not found")

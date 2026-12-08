@@ -26,6 +26,7 @@ from spark_pulse.tools.events import EventType
 # a browser reads, the readiness question, and which nodes, ports and memory a
 # run occupies. Re-exported under their old names so every caller and every
 # test that reaches them here keeps working.
+from spark_pulse.agent.leadership import NotLeader
 from spark_pulse.tools.runtime_errors import NativeRuntimeError
 
 logger = logging.getLogger(__name__)
@@ -282,6 +283,8 @@ def _pull_with_retries(
                 {"image_ref": ref, "node": where},
             )
             raise
+        except NotLeader:
+            raise  # a deposed leader's pull is not retried
         except Exception as exc:
             # A teardown that arrived mid-pull is not a failure to retry: the
             # record is already on its way out, and attempt two would pull an
@@ -409,6 +412,7 @@ def _pull_image_if_missing(
     last: dict[str, Any] = {}
 
     def _progress(snapshot: dict[str, Any]) -> None:
+        state.touch_progress(dep_id)
         last.update(snapshot)
         state.publish_event(
             EventType.IMAGE_PULL_PROGRESS,

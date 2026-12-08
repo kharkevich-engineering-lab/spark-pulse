@@ -99,6 +99,7 @@ image_registry:
 | `SPARK_PULSE_MCP_ENABLED` | `mcp_enabled` |
 | `SPARK_PULSE_BENCHMARKING_ENABLED` | `benchmarking_enabled` |
 | `SPARK_PULSE_CONTROL_AGENT` | `control_plane.agent`: `auto` (default) runs an agent for this machine and registers a control node; `off` is control-only, with no local agent and no control node row. Also settable as `control_plane: {agent: off}` in `settings.json`. A spelling that is neither (a typo for `off`) stops startup and install with an error naming it. Reported by `/api/settings`, not editable there. |
+| `SPARK_PULSE_ADVERTISE_URL` | `control_plane.advertise_url`: the address other replicas and agents reach this process at, written into the leader lease (what a standby proxies to, #285). In HA mode (PostgreSQL and a cluster key) it must be `https://`, and `control_plane.agent` must be `off`; either mistake stops startup with the reason. `spark-pulse start --workers` above 1 is refused in every mode: replicas are separate processes, never workers. Reported by `/api/settings` (`environment.advertise_url`, and `environment.leader` for the holder, term and role). |
 | `SIMULATION_MODE` | Runs everything against the simulated cluster. |
 
 ## What the API will and will not change

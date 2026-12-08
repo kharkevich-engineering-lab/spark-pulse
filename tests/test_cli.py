@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import types
 from unittest.mock import Mock, call, patch
 
@@ -76,7 +77,7 @@ class TestStart:
                     "--port",
                     "9999",
                     "--workers",
-                    "3",
+                    "1",
                 ],
             )
         assert result.exit_code == 0
@@ -90,9 +91,59 @@ class TestStart:
                 "--port",
                 "9999",
                 "--workers",
-                "3",
+                "1",
             ],
         )
+
+    def test_refuses_more_than_one_worker(self, runner):
+        with patch.object(cli.os, "execvp") as execvp:
+            result = runner.invoke(main, ["start", "--workers", "2"])
+        assert result.exit_code == 2
+        assert "--workers must be 1" in result.output
+        execvp.assert_not_called()
+
+    def test_refuses_agent_auto_in_ha_mode(self, runner, monkeypatch, tmp_path):
+        monkeypatch.setattr("spark_pulse.cluster.ha_mode", lambda: True)
+        monkeypatch.setattr(time, "CLOCK_BOOTTIME", 7, raising=False)
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "auto")
+        with patch.object(cli.os, "execvp") as execvp:
+            result = runner.invoke(main, ["start", "--dry-run"])
+        assert result.exit_code == 2
+        assert "loopback agent" in result.output
+        execvp.assert_not_called()
+
+    def test_refuses_an_http_advertise_url_in_ha_mode(self, runner, monkeypatch):
+        monkeypatch.setattr("spark_pulse.cluster.ha_mode", lambda: True)
+        monkeypatch.setattr(time, "CLOCK_BOOTTIME", 7, raising=False)
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+        monkeypatch.setenv("SPARK_PULSE_ADVERTISE_URL", "http://cp-a:8100")
+        with patch.object(cli.os, "execvp") as execvp:
+            result = runner.invoke(main, ["start", "--dry-run"])
+        assert result.exit_code == 2
+        assert "must be https://" in result.output
+        execvp.assert_not_called()
+
+    def test_refuses_an_empty_advertise_url_in_ha_mode(self, runner, monkeypatch):
+        monkeypatch.setattr("spark_pulse.cluster.ha_mode", lambda: True)
+        monkeypatch.setattr(time, "CLOCK_BOOTTIME", 7, raising=False)
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+        monkeypatch.delenv("SPARK_PULSE_ADVERTISE_URL", raising=False)
+        result = runner.invoke(main, ["start", "--dry-run"])
+        assert result.exit_code == 2
+        assert "advertise_url is empty" in result.output
+
+    @pytest.mark.parametrize("workers", ["0", "2", "-1"])
+    def test_refuses_any_worker_count_but_one(self, runner, workers):
+        result = runner.invoke(main, ["start", "--workers", workers, "--dry-run"])
+        assert result.exit_code == 2
+
+    def test_accepts_an_https_advertise_url_in_ha_mode(self, runner, monkeypatch):
+        monkeypatch.setattr("spark_pulse.cluster.ha_mode", lambda: True)
+        monkeypatch.setattr(time, "CLOCK_BOOTTIME", 7, raising=False)
+        monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
+        monkeypatch.setenv("SPARK_PULSE_ADVERTISE_URL", "https://cp-a.example")
+        result = runner.invoke(main, ["start", "--dry-run"])
+        assert result.exit_code == 0
 
     def test_env_file_populates_the_environment_uvicorn_inherits(
         self, runner, tmp_path, monkeypatch
@@ -1070,3 +1121,106 @@ def test_cluster_adopt_ca_defaults_to_the_control_planes_own_directory(
     result = runner.invoke(main, ["cluster", "adopt-ca"])
     assert result.exit_code == 0, result.output
     assert "Adopted" in result.output
+
+
+# ── node join-token ──────────────────────────────────────────────────────────
+
+
+class TestNodeJoinToken:
+    def _response(self, status=200, payload=None):
+        response = Mock()
+        response.status_code = status
+        response.json.return_value = payload or {}
+        response.text = str(payload)
+        return response
+
+    def test_it_posts_the_request_and_prints_the_command(self, runner):
+        payload = {
+            "command": "curl -fsS http://h/agent/install.sh -o f && sh f",
+            "expires_at": "2026-12-07T10:00:00+00:00",
+            "preapproved": False,
+            "warning": None,
+        }
+        with patch("httpx.post", return_value=self._response(200, payload)) as post:
+            result = runner.invoke(
+                main,
+                [
+                    "node",
+                    "join-token",
+                    "--name",
+                    "lab-1",
+                    "--ttl",
+                    "300",
+                    "--url",
+                    "http://cp:8100",
+                ],
+            )
+        assert result.exit_code == 0, result.output
+        post.assert_called_once()
+        assert post.call_args.args[0] == "http://cp:8100/api/nodes/join-tokens"
+        assert post.call_args.kwargs["json"] == {
+            "name": "lab-1",
+            "ttl_seconds": 300,
+            "preapproved": False,
+            "sudoers": True,
+            "helper": False,
+        }
+        assert payload["command"] in result.output
+        assert "waits for you to admit" in result.output
+
+    def test_the_sudoers_and_helper_flags_are_sent(self, runner):
+        payload = {
+            "command": "x",
+            "expires_at": "2026-12-07T10:00:00+00:00",
+            "preapproved": False,
+            "warning": None,
+        }
+        with patch("httpx.post", return_value=self._response(200, payload)) as post:
+            result = runner.invoke(
+                main,
+                ["node", "join-token", "--name", "n", "--no-sudoers", "--helper"],
+            )
+        assert result.exit_code == 0, result.output
+        body = post.call_args.kwargs["json"]
+        assert (body["sudoers"], body["helper"]) == (False, True)
+
+    def test_preapproved_is_said(self, runner):
+        payload = {
+            "command": "sh f",
+            "expires_at": "x",
+            "preapproved": True,
+            "warning": "the certificate does not cover it",
+        }
+        with patch("httpx.post", return_value=self._response(200, payload)):
+            result = runner.invoke(
+                main, ["node", "join-token", "--name", "n", "--preapproved"]
+            )
+        assert result.exit_code == 0
+        assert "preapproved" in result.output
+        assert "does not cover it" in result.output
+
+    def test_a_refusal_is_reported_and_exits_non_zero(self, runner):
+        with patch(
+            "httpx.post",
+            return_value=self._response(400, {"detail": "name the node"}),
+        ):
+            result = runner.invoke(main, ["node", "join-token", "--name", "n"])
+        assert result.exit_code == 1
+        assert "name the node" in result.output
+
+    def test_a_control_plane_that_wants_sign_in_says_where_to_mint(self, runner):
+        with patch("httpx.post", return_value=self._response(401, {})):
+            result = runner.invoke(main, ["node", "join-token", "--name", "n"])
+        assert result.exit_code == 1
+        assert "sign-in" in result.output
+
+    def test_an_unreachable_control_plane_is_an_error_not_a_traceback(self, runner):
+        import httpx
+
+        with patch("httpx.post", side_effect=httpx.ConnectError("refused")):
+            result = runner.invoke(main, ["node", "join-token", "--name", "n"])
+        assert result.exit_code == 1
+        assert "could not reach" in result.output
+
+    def test_a_name_is_required(self, runner):
+        assert runner.invoke(main, ["node", "join-token"]).exit_code == 2

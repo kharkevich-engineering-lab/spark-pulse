@@ -42,6 +42,7 @@ from typing import Any, Callable
 from spark_pulse.agent import agent_pb2 as pb
 from spark_pulse.agent import control_state
 from spark_pulse.agent.errors import NodeUnreachable, UnreachableReason
+from spark_pulse.agent.leadership import NotLeader
 
 logger = logging.getLogger(__name__)
 
@@ -226,7 +227,16 @@ class AgentHub:
         cluster_id: str,
         epoch: int | None = None,
         default_timeout: float = DEFAULT_COMMAND_TIMEOUT,
+        term_source: Callable[[int], int] | None = None,
     ):
+        #: With a lease (#284) the term is the lease's: ``term_source(floor)``
+        #: raises it above ``floor`` and answers the new one, in place of
+        #: ``control_state.next_term``. ``None`` keeps the persisted counter.
+        self._term_source = term_source
+        #: Answers whether this process may send commands at all. Set in HA to
+        #: the lease's ``is_leader``: a command from a fenced leader is never
+        #: queued, whatever the agents would later say about its term.
+        self.command_gate: Callable[[], bool] | None = None
         if epoch is None:
             epoch = control_state.next_term()
         if epoch < 1:
@@ -264,6 +274,12 @@ class AgentHub:
         Raises ``TermFloorRefused`` for a floor above the cap or a node that
         already raised the term; the term is then unchanged.
         """
+        # The lock guards the epoch, never the database call: the lease's
+        # fenced writers can hold the hub's lock's counterpart (the lease row)
+        # while this waits on it. The node's one raise is claimed under the lock
+        # before it is released, so a second request from it is refused while
+        # the first is in flight; the claim is given back only if the term
+        # source refuses, so the node may try again.
         with self._term_lock:
             if floor <= self.epoch:
                 return self.epoch
@@ -272,11 +288,45 @@ class AgentHub:
                     f"node {node_id} has already raised this control plane's "
                     "term once since it started"
                 )
-            self.epoch = control_state.next_term(floor, base=self.epoch)
+            base = self.epoch
             if node_id:
                 self._term_raisers.add(node_id)
+        try:
+            if self._term_source is not None:
+                new = self._term_source(floor)
+            else:
+                new = control_state.next_term(floor, base=base)
+        except BaseException:
+            if node_id:
+                with self._term_lock:
+                    self._term_raisers.discard(node_id)
+            raise
+        with self._term_lock:
+            self.epoch = max(self.epoch, new)
+            if node_id:
                 self.term_write_failures.discard(node_id)
             return self.epoch
+
+    def set_epoch(self, epoch: int) -> None:
+        """Adopt the lease's term (#284): what the next ``Welcome`` and command carry."""
+        with self._term_lock:
+            # Monotonic: callbacks can arrive out of order, and an epoch an
+            # agent has seen must never be lowered.
+            # (The per-node raise record is not touched: a node that has raised
+            # the term in this process has used its one raise, whatever the
+            # lease does later.)
+            self.epoch = max(self.epoch, epoch, 1)
+
+    def close_all(
+        self, detail: str = "this control plane is no longer the leader"
+    ) -> None:
+        """End every agent stream, reporting what was in flight as unknown.
+
+        Called on the event loop when the lease is lost or fenced: the agents
+        redial and are told who leads. Does not wait for the streams to drain.
+        """
+        for connection in list(self._connections.values()):
+            connection.abandon(UnreachableReason.DISCONNECTED, detail)
 
     # ── Membership ───────────────────────────────────────────────────────
 
@@ -353,9 +403,15 @@ class AgentHub:
         Returns the :class:`CommandResult` the node sent — which may carry a
         ``failure``, and that is a *definite* failure on a reachable node.
 
-        Raises :class:`NodeUnreachable`, and only that, when no result
-        arrives. There is no third thing this can do.
+        Raises :class:`NodeUnreachable` when no result arrives, and
+        :class:`~spark_pulse.agent.leadership.NotLeader` when this control
+        plane may not command at all (the lease gate is closed). There is no
+        third thing this can do.
         """
+        if self.command_gate is not None and not self.command_gate():
+            # Not "the node is unreachable": this process may not command at
+            # all, and a deposed leader's deploy work stops on it.
+            raise NotLeader("this control plane is not the leader")
         connection = self._connections.get(node_id)
         if connection is None:
             raise NodeUnreachable(

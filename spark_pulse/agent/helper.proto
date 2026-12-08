@@ -26,6 +26,10 @@ enum Unit {
   UNIT_UNSPECIFIED = 0;
   SERVE = 1;
   ACTIONS = 2;
+  // The engine-cache repair, alone: it is the only action that holds
+  // CAP_CHOWN, CAP_FOWNER and CAP_DAC_READ_SEARCH, so the unit that hosts
+  // the fabric and the self-update never does.
+  CACHES = 3;
 }
 
 message ActionSpec {
@@ -61,6 +65,12 @@ message HelperRequest {
     PollEvents poll_events = 4;
     WriteKernelKnobs write_kernel_knobs = 5;
     UpdateHelper update_helper = 6;
+    // The doctor's first repairs (#265). Numbered apart from the low range so
+    // an action another change adds beside these never shares a field.
+    ChownEngineCaches chown_engine_caches = 20;
+    EnableLinger enable_linger = 21;
+    AddAgentUserToGroup add_agent_user_to_group = 22;
+
     ConfigureFabricPort configure_fabric_port = 7;
   }
 }
@@ -75,6 +85,10 @@ message HelperReply {
     HelperEvents events = 5;
     KnobsWritten knobs = 6;
     HelperUpdated updated = 7;
+    CachesChowned caches_chowned = 20;
+    LingerEnabled linger_enabled = 21;
+    GroupAdded group_added = 22;
+
     FabricPortConfigured fabric_port = 8;
   }
 }
@@ -190,6 +204,95 @@ message WriteKernelKnobs {
 message KnobsWritten {
   bool drop_caches_written = 1;
   bool compact_memory_written = 2;
+}
+
+// Hand the engine caches back to the agent's user (#265): what `chown -R` did
+// over SSH with a typed sudo password. The one action that takes a path, and
+// the paths are not free text: each is `~/.cache/<something>` (below the agent
+// user's home, below `.cache`), has no `..`, passes through no symlink, and
+// reaches `~/.cache/huggingface/hub` only by naming it exactly (a walk of a
+// parent leaves it alone). The control plane fills `dirs` from the engine
+// index at the moment of the repair, so a cache an engine declares after this
+// build is covered without a release. Entries are changed with the equivalent
+// of `chown -h`, never through a link, and the walk does not leave the
+// directory's filesystem. Not reversible (ownership is not recorded); not
+// disruptive.
+message ChownEngineCaches {
+  option (action) = {
+    capability: "action.chown_engine_caches"
+    unit: CACHES
+    capabilities: ["CAP_CHOWN", "CAP_FOWNER", "CAP_DAC_READ_SEARCH"]
+    write_paths: ["~/.cache"]
+    disruptive: false
+  };
+  // `~/`-relative directories, e.g. `~/.cache/vllm`.
+  repeated string dirs = 1;
+}
+
+message CachesChowned {
+  // Directories that had something changed in them.
+  repeated string chowned = 1;
+  // Directories that do not exist: nothing to do, not a failure.
+  repeated string missing = 2;
+  // Entries whose owner was changed.
+  uint64 entries_changed = 3;
+  // Directories the helper would not walk (a symlink in the path, a component
+  // that is not a plain directory), each with its reason. They are refused
+  // alone: the rest of the list is still done.
+  repeated CacheRefusal refused = 4;
+  // Entries left alone, each with its reason: a file the agent user does not
+  // own that has other hard links is never changed (the link may have been
+  // made to reach it). At most 20 are listed; `skipped_total` is the count.
+  repeated CacheRefusal skipped = 5;
+  uint64 skipped_total = 6;
+}
+
+message CacheRefusal {
+  string dir = 1;
+  string reason = 2;
+  // True when the directory was walked and some entries could not be changed
+  // (a chown the kernel refused): the rest of it was done. False when the
+  // helper would not walk the directory at all (a link in its path).
+  bool partial = 3;
+}
+
+// `loginctl enable-linger` for the agent's own user: a user unit survives the
+// last logout and starts at boot. `user` must equal the agent's user (the one
+// the helper's config names); anything else is refused. Reversible
+// (`loginctl disable-linger`); not disruptive.
+message EnableLinger {
+  option (action) = {
+    capability: "action.enable_linger"
+    unit: ACTIONS
+    write_paths: ["/var/lib/systemd/linger"]
+    disruptive: false
+  };
+  string user = 1;
+}
+
+message LingerEnabled {
+  // False when lingering was already on.
+  bool changed = 1;
+}
+
+// Add the agent's user to a group, so the agent may drive that group's socket.
+// Only `docker`, only the agent's user. It rewrites `/etc/group`. A running
+// manager does not have the group until it restarts, so the caller still owes
+// the user-manager restart (#307 registers it). Disruptive: it changes who may
+// drive Docker.
+message AddAgentUserToGroup {
+  option (action) = {
+    capability: "action.add_agent_user_to_group"
+    unit: ACTIONS
+    write_paths: ["/etc/group", "/etc/group-", "/etc/gshadow", "/etc/gshadow-", "/etc/.pwd.lock"]
+    disruptive: true
+  };
+  string group = 1;
+}
+
+message GroupAdded {
+  // False when the user was already a member.
+  bool changed = 1;
 }
 
 // Give one ConnectX port its fabric address through NetworkManager (#306): quiet

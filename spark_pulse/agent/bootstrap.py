@@ -48,12 +48,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import shlex
+import subprocess
 import time
 from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass, field
-from typing import Any
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
+from typing import Any, Callable
 
 from spark_pulse.agent.bootstrap_probe import (
     NodeCapabilities,
@@ -108,7 +111,15 @@ __all__ = [
     "render_helper_config",
     "render_helper_units",
     "render_sudoers",
+    "SUDOERS_DROPINS",
+    "write_agent_dropins",
+    "remove_agent_dropins",
     "render_unit",
+    "render_unit_template",
+    "render_helper_templates",
+    "render_sudoers_templates",
+    "SUDOERS_SENTINEL_USER",
+    "substitute_unit_template",
     "trust_host_key_for",
     "uninstall_agent_keep_identity",
 ]
@@ -303,14 +314,14 @@ async def enrollment_window(server: ControlPlaneServer):
     that for free: if the listener was already running it is left running, and
     if it was not, it is closed again on the way out.
     """
-    already_open = server.enrollment_open
-    if not already_open:
-        await server.start_enrollment()
+    await server.window_enter()
     try:
         yield server
     finally:
-        if not already_open:
-            await server.stop_enrollment(grace=0.5)
+        # A listener a join token is holding open (#282) is not this install's
+        # to close while that hold or a live token remains, and the hold's
+        # timer never closes it under an install: the last window out does.
+        await server.window_exit()
 
 
 # ── Sessions ────────────────────────────────────────────────────────────────
@@ -404,6 +415,79 @@ TimeoutStopSec=30
 [Install]
 WantedBy={paths.wanted_by}
 """
+
+
+#: The placeholders in the unit template a join bundle carries (#311). Each is
+#: replaced by the installer script with a fixed ``sed``; none is ever a value
+#: the node did not measure or the operator's command did not carry.
+UNIT_PLACEHOLDERS = ("@AGENT_USER@", "@AGENT_UID@", "@AGENT_HOME@", "@CONTROL@")
+
+
+#: Stand-ins for the agent's uid, primary group and home in the helper
+#: templates a join bundle carries (#311); the script replaces them with
+#: ``sed`` and a test holds the result equal to ``render_helper_units``.
+HELPER_SENTINEL_UID = 4294967294
+HELPER_SENTINEL_GROUP = "SPARKPULSE_AGENT_GROUP"
+HELPER_SENTINEL_HOME = "/SPARKPULSE_AGENT_HOME"
+
+
+def render_helper_templates() -> dict[str, str]:
+    """``helper.toml`` and the helper's four units, for the sentinel agent.
+
+    From :func:`render_helper_units` and :func:`render_helper_config`, so the
+    join script installs what the SSH installer installs.
+    """
+    return {
+        "helper.toml": render_helper_config(HELPER_SENTINEL_UID),
+        **render_helper_units(
+            HELPER_SENTINEL_UID, HELPER_SENTINEL_GROUP, HELPER_SENTINEL_HOME
+        ),
+    }
+
+
+def render_unit_template() -> str:
+    """The user-scope unit with ``@...@`` placeholders for the join script.
+
+    Rendered by :func:`render_unit` itself, so the unit a script writes and the
+    unit the SSH installer writes for the same user are one text (a test holds
+    them equal). ``@AGENT_USER@`` and ``@AGENT_UID@`` are substituted wherever
+    they occur; the user-scope layout names the home directory only.
+    """
+    caps = NodeCapabilities(user="@AGENT_USER@", uid=0, home="@AGENT_HOME@")
+    return render_unit(paths_for("user", caps), "@CONTROL@")
+
+
+#: A valid user name the sudoers renderers accept, standing for the agent
+#: user in the drop-in templates a join bundle carries. The script replaces it
+#: with ``sed``; a test holds the result equal to the renderer's own output.
+SUDOERS_SENTINEL_USER = "SPARKPULSE_AGENT_USER"
+
+
+def render_sudoers_templates() -> dict[str, str]:
+    """The three sudoers drop-ins ``--sudoers`` installs, for the sentinel user.
+
+    From the same renderers the SSH installer uses, so the two paths cannot
+    drift: ``nmcli`` (fabric), ``tuning`` (node clean-ups) and ``memory``
+    (compaction).
+    """
+    user = SUDOERS_SENTINEL_USER
+    return {
+        "nmcli": render_network_sudoers(user),
+        "tuning": render_tuning_sudoers(user),
+        "memory": render_memory_sudoers(user),
+    }
+
+
+def substitute_unit_template(
+    template: str, *, user: str, uid: int, home: str, control: str
+) -> str:
+    """What the script's ``sed`` does, for the test that holds it to the SSH path."""
+    return (
+        template.replace("@AGENT_USER@", user)
+        .replace("@AGENT_UID@", str(uid))
+        .replace("@AGENT_HOME@", home)
+        .replace("@CONTROL@", control)
+    )
 
 
 def render_network_sudoers(user: str) -> str:
@@ -524,13 +608,245 @@ def render_tuning_sudoers(user: str) -> str:
     )
 
 
-#: The helper's two units and the subcommand each runs (#248). Each has its own
+#: Where sudo reads its drop-ins.
+SUDOERS_DIR = "/etc/sudoers.d"
+
+
+@dataclass(frozen=True)
+class SudoersDropin:
+    """One of the three drop-ins that give an agent the root it needs without
+    the agent running as root: the fabric's ``nmcli``, the memory knobs and the
+    node clean-ups. The one table both writers read, so a peer's install and the
+    control node's cannot disagree about which files exist."""
+
+    name: str
+    filename: str
+    render: Callable[[str], str]
+    #: The concession's key, its noun in a sentence, what is lost without it
+    #: (and, when it differs, what is lost until a declined one is accepted),
+    #: why root is asked, and the note on success.
+    concession: str
+    label: str
+    lost: str
+    why: str
+    note: str
+    lost_declined: str = ""
+    #: What the control node cannot do without it, for a scope that cannot
+    #: write one.
+    feature: str = ""
+
+
+SUDOERS_DROPINS: tuple[SudoersDropin, ...] = (
+    SudoersDropin(
+        name="nmcli",
+        filename="spark-pulse-agent-nmcli",
+        render=render_network_sudoers,
+        concession="fabric-sudoers",
+        label="nmcli",
+        lost="the fabric cannot be configured through this node's agent",
+        lost_declined="the fabric cannot be configured through this node's agent until it is",
+        why="grant the agent passwordless nmcli for fabric config",
+        note="passwordless nmcli for fabric config",
+        feature="configuring the fabric",
+    ),
+    SudoersDropin(
+        name="memory",
+        filename="spark-pulse-agent-memory",
+        render=render_memory_sudoers,
+        concession="memory-sudoers",
+        label="memory",
+        lost="memory cannot be compacted before a run through this node's agent",
+        lost_declined="memory cannot be compacted before a run through this node's agent until it is",
+        why="let the agent compact memory before a run",
+        note="memory compaction before a run",
+        feature="compacting memory before a run",
+    ),
+    SudoersDropin(
+        name="tuning",
+        filename="spark-pulse-agent-tuning",
+        render=render_tuning_sudoers,
+        concession="tuning-sudoers",
+        label="node clean-up",
+        lost="the doctor needs the sudo password to apply a node clean-up",
+        why="let the doctor apply node clean-ups without a password",
+        note="node clean-ups through the doctor",
+        feature="applying node clean-ups without a password",
+    ),
+)
+
+
+@dataclass(frozen=True)
+class DropinResult:
+    """What writing (or removing) one drop-in on this machine did."""
+
+    name: str
+    path: str
+    written: bool
+    reason: str = ""
+
+
+def write_agent_dropins(
+    user: str,
+    *,
+    directory: str | os.PathLike[str] = SUDOERS_DIR,
+    run: Callable[..., Any] | None = None,
+    manifest: str | os.PathLike[str] | None = None,
+) -> list[DropinResult]:
+    """Write the three drop-ins for ``user`` on **this** machine: the control
+    node, whose agent is a child of the ``spark-pulse`` service and was never
+    given one. The one function ``spark-pulse install`` calls, and the one the
+    helper's install (#250) and the install roles (#289) call too.
+
+    Each file is rendered by the same ``render_*_sudoers`` a peer's install uses,
+    written beside its destination under a name sudo ignores, **validated with
+    ``visudo -cf`` before it is moved into place**, then ``chmod 0440`` and, as
+    root, ``chown root:root``: a file that does not parse locks everyone out of
+    sudo, so none that fails is ever left where sudo reads. Nothing here raises
+    for an unwritable directory or a rejected file: the result says which
+    drop-in failed and why, and the others are still written. ``run`` is
+    ``subprocess.run`` and is replaced in tests.
+    """
+    runner = run or subprocess.run
+    target = Path(directory)
+    results: list[DropinResult] = []
+    root = os.geteuid() == 0
+    # Sudo reads this directory only when root owns what is in it; a file a
+    # user wrote there would be ignored (or, worse, trusted by a looser sudo).
+    if Path(directory) == Path(SUDOERS_DIR) and not root:
+        reason = (
+            "root owns /etc/sudoers.d: run `sudo spark-pulse install` so the "
+            "drop-ins are written as root"
+        )
+        return [
+            DropinResult(d.name, str(target / d.filename), False, reason)
+            for d in SUDOERS_DROPINS
+        ]
+    for dropin in SUDOERS_DROPINS:
+        final = target / dropin.filename
+        stage = target / f".{dropin.filename}.new"
+        try:
+            content = dropin.render(user)
+            stage.write_text(content)
+            stage.chmod(0o440)
+            check = runner(
+                ["visudo", "-cf", str(stage)], capture_output=True, text=True
+            )
+            if check.returncode != 0:
+                raise OSError(
+                    f"visudo rejected it: {(check.stderr or check.stdout or '').strip()[:200]}"
+                )
+            if root:
+                os.chown(stage, 0, 0)
+            os.replace(stage, final)
+            if root:
+                landed = final.stat()
+                if landed.st_uid != 0 or landed.st_mode & 0o7777 != 0o440:
+                    final.unlink(missing_ok=True)
+                    raise OSError("the file did not land owned by root with mode 0440")
+        except Exception as exc:  # noqa: BLE001 - one drop-in never stops the others
+            stage.unlink(missing_ok=True)
+            results.append(DropinResult(dropin.name, str(final), False, str(exc)))
+            continue
+        results.append(DropinResult(dropin.name, str(final), True))
+    # Remember what this install wrote, so uninstall removes those and nothing
+    # an operator or another tool put under the same names.
+    recorded = _read_manifest(_manifest_path(directory, manifest))
+    names = sorted(set(recorded) | {r.name for r in results if r.written})
+    if names != sorted(recorded):
+        try:
+            _write_manifest(_manifest_path(directory, manifest), names)
+        except OSError as exc:
+            results = [
+                (
+                    replace(
+                        r,
+                        reason=f"written, but not recorded ({exc}): "
+                        "uninstall will leave it in place",
+                    )
+                    if r.written
+                    else r
+                )
+                for r in results
+            ]
+    return results
+
+
+#: Where the drop-ins an install wrote are recorded.
+DROPIN_MANIFEST = "/etc/spark-pulse/agent-dropins.json"
+
+
+def _manifest_path(
+    directory: str | os.PathLike[str], manifest: str | os.PathLike[str] | None
+) -> Path:
+    if manifest is not None:
+        return Path(manifest)
+    if Path(directory) == Path(SUDOERS_DIR):
+        return Path(DROPIN_MANIFEST)
+    return Path(directory) / ".agent-dropins.json"
+
+
+def _read_manifest(path: Path) -> list[str]:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return []
+    known = {d.name for d in SUDOERS_DROPINS}
+    return [n for n in data if isinstance(n, str) and n in known]
+
+
+def _write_manifest(path: Path, names: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(names))
+
+
+def remove_agent_dropins(
+    *,
+    directory: str | os.PathLike[str] = SUDOERS_DIR,
+    manifest: str | os.PathLike[str] | None = None,
+) -> list[DropinResult]:
+    """Remove the drop-ins this install recorded writing, and only those: a
+    file under the same name that nothing here recorded is left. A removal that
+    fails is in the result (``written`` false, with the reason) for the caller
+    to report."""
+    path = _manifest_path(directory, manifest)
+    recorded = set(_read_manifest(path))
+    results: list[DropinResult] = []
+    failed = False
+    for dropin in SUDOERS_DROPINS:
+        final = Path(directory) / dropin.filename
+        if dropin.name not in recorded:
+            if final.exists():
+                results.append(
+                    DropinResult(
+                        dropin.name,
+                        str(final),
+                        False,
+                        "not written by this install, so left in place",
+                    )
+                )
+            continue
+        try:
+            final.unlink(missing_ok=True)
+        except OSError as exc:
+            failed = True
+            results.append(DropinResult(dropin.name, str(final), False, str(exc)))
+            continue
+        results.append(DropinResult(dropin.name, str(final), True))
+    if not failed:
+        path.unlink(missing_ok=True)
+    return results
+
+
+#: The helper's three units and the subcommand each runs (#248; ``caches`` so the
+#: three Linux capabilities the engine-cache repair needs are held by a unit
+#: that hosts nothing else). Each has its own
 #: runtime directory: systemd removes a unit's runtime directory when the unit
 #: stops, so one shared directory would delete the other's socket on every
 #: restart.
 HELPER_UNITS = {
     "spark-pulse-helper.service": ("SERVE", "serve", "spark-pulse-helper"),
     "spark-pulse-actions.service": ("ACTIONS", "actions", "spark-pulse-actions"),
+    "spark-pulse-caches.service": ("CACHES", "caches", "spark-pulse-caches"),
 }
 
 #: Where the installer (#250) puts the helper binary. Only ``ExecStart`` reads it.
@@ -623,7 +939,7 @@ def render_helper_units(
         )
         for path in write_paths:
             _unit_value(path, "a write path")
-        socket = "helper.sock" if unit == "SERVE" else "actions.sock"
+        socket = "helper.sock" if unit == "SERVE" else f"{subcommand}.sock"
         lines = [
             "[Unit]",
             f"Description=spark-pulse privileged helper ({subcommand}) for uid {uid}",
@@ -662,15 +978,20 @@ def render_helper_units(
                 "Restart=on-failure",
             ]
         else:
-            home_writes = any(p.startswith(home.rstrip("/") + "/") for p in write_paths)
+            prefix = home.rstrip("/") + "/"
+            home_paths = [p for p in write_paths if p.startswith(prefix)]
+            other_paths = [p for p in write_paths if not p.startswith(prefix)]
             lines += [
-                # A write under the home needs it visible, read-only except
-                # for the named paths.
-                f"ProtectHome={'read-only' if home_writes else 'yes'}",
+                # Homes are not readable by the unit at all: a tmpfs stands in
+                # for /home, and only the named paths under the agent's home
+                # are bound back in, read-write. (`read-only` would show every
+                # user's files to a unit that holds CAP_DAC_READ_SEARCH.)
+                f"ProtectHome={'tmpfs' if home_paths else 'yes'}",
             ]
             # `-` so a knob this kernel lacks does not stop the unit; the
             # action reports itself unavailable instead.
-            lines += [f"ReadWritePaths=-{path}" for path in write_paths]
+            lines += [f"BindPaths=-{path}" for path in home_paths]
+            lines += [f"ReadWritePaths=-{path}" for path in other_paths]
             # `actions` ends by exiting (#302), and must come back.
             lines += ["Restart=always"]
         lines += ["RestartSec=2", ""]
@@ -1425,9 +1746,8 @@ async def _place_agent(
     # grant exactly that when the caller opted in (the browser onboarding does).
     # Off by default so a node that needs no elevation still takes none.
     if offer_sudoers:
-        await _write_network_sudoers(session, runner, paths, caps, report)
-        await _write_memory_sudoers(session, runner, paths, caps, report)
-        await _write_tuning_sudoers(session, runner, paths, caps, report)
+        for dropin in SUDOERS_DROPINS:
+            await _write_dropin(session, runner, paths, caps, report, dropin)
     await _start_unit(session, runner, paths, report)
     return AgentInstallation(paths=paths, node_id=node_id, bundle_name=bundle.name)
 
@@ -1572,15 +1892,19 @@ async def _enrol(
                 ),
                 timeout=120,
             )
+            # Spent or not, this install's token ends before the window does.
+            server.revoke_token(token)
     finally:
         # Whatever happened, the token stops being usable and stops existing on
-        # the node. §3.1 step 8, and it runs on the failure path too.
+        # the node. §3.1 step 8, and it runs on the failure path too. The
+        # revoke comes first: a node that cannot run the shred must not leave
+        # the token live.
+        server.revoke_token(token)
         await session.run(
             f"shred -u {shlex.quote(token_file)} 2>/dev/null || "
             f"rm -f {shlex.quote(token_file)}",
             timeout=30,
         )
-        server.revoke_token(token)
 
     if result.returncode == 2:
         # The agent's own loud refusal, surfaced rather than retried.
@@ -1628,144 +1952,53 @@ async def _write_unit(
     report.note(f"wrote {paths.unit_path}")
 
 
-async def _write_network_sudoers(
+async def _write_dropin(
     session: NodeSession,
     runner: PrivilegedRunner,
     paths: InstallPaths,
     caps: NodeCapabilities,
     report: InstallReport,
+    dropin: "SudoersDropin",
 ) -> None:
-    """Grant the agent user passwordless ``nmcli`` so it can configure the fabric.
+    """One of the agent's scoped sudoers drop-ins, over the bootstrap session.
 
-    Staged, parsed with ``visudo -cf``, then installed — never an ``echo`` and
-    never an argument, exactly as the unit sudoers is. A node where this cannot
-    be installed still enrols and runs containers; only fabric configuration
-    over the agent is unavailable, which is said as a concession.
+    Staged, parsed with ``visudo -cf``, then installed with ``install`` — never
+    an ``echo`` and never an argument, exactly as the unit sudoers is. A node
+    where one cannot be installed still enrols and runs containers; only what
+    the drop-in grants is unavailable, which is said as a concession.
+    :func:`write_agent_dropins` is the same three files written on this machine
+    (the control node, which is not reached over SSH).
     """
-    path = "/etc/sudoers.d/spark-pulse-agent-nmcli"
-    staged = f"{paths.staging}/sudoers-nmcli"
-    await session.upload(render_network_sudoers(caps.user).encode(), staged, mode=0o600)
+    path = f"{SUDOERS_DIR}/{dropin.filename}"
+    staged = f"{paths.staging}/sudoers-{dropin.name}"
+    await session.upload(dropin.render(caps.user).encode(), staged, mode=0o600)
     check = await session.run(f"visudo -cf {shlex.quote(staged)}", timeout=30)
     if not check.ok:
         report.concede(
-            "fabric-sudoers",
-            f"the nmcli sudoers drop-in did not parse: {(check.stderr or check.stdout).strip()[:200]}",
-            "the fabric cannot be configured through this node's agent",
+            dropin.concession,
+            f"the {dropin.label} sudoers drop-in did not parse: {(check.stderr or check.stdout).strip()[:200]}",
+            dropin.lost,
         )
         return
     try:
         result = await runner.run(
             f"install -m 0440 -o root -g root {shlex.quote(staged)} {shlex.quote(path)}",
-            why="grant the agent passwordless nmcli for fabric config",
+            why=dropin.why,
         )
     except SudoDeclined as exc:
         report.concede(
-            "fabric-sudoers",
-            f"the nmcli sudoers drop-in was not installed: {exc.reason}",
-            "the fabric cannot be configured through this node's agent until it is",
+            dropin.concession,
+            f"the {dropin.label} sudoers drop-in was not installed: {exc.reason}",
+            dropin.lost_declined or dropin.lost,
         )
         return
     if result.ok:
-        report.note(f"installed {path} (passwordless nmcli for fabric config)")
+        report.note(f"installed {path} ({dropin.note})")
     else:  # pragma: no cover - defensive
         report.concede(
-            "fabric-sudoers",
+            dropin.concession,
             f"writing {path} failed: {result.stderr.strip()[:200]}",
-            "the fabric cannot be configured through this node's agent",
-        )
-
-
-async def _write_tuning_sudoers(
-    session: NodeSession,
-    runner: PrivilegedRunner,
-    paths: InstallPaths,
-    caps: NodeCapabilities,
-    report: InstallReport,
-) -> None:
-    """Make the doctor's node clean-ups passwordless, with exact-argv rules.
-
-    Staged, parsed with ``visudo -cf``, then installed, as the other drop-ins
-    are. A node where this cannot be installed still enrols; the doctor then
-    asks for the sudo password when a clean-up is applied, which is said as a
-    concession.
-    """
-    path = "/etc/sudoers.d/spark-pulse-agent-tuning"
-    staged = f"{paths.staging}/sudoers-tuning"
-    await session.upload(render_tuning_sudoers(caps.user).encode(), staged, mode=0o600)
-    check = await session.run(f"visudo -cf {shlex.quote(staged)}", timeout=30)
-    if not check.ok:
-        report.concede(
-            "tuning-sudoers",
-            f"the node clean-up sudoers drop-in did not parse: {(check.stderr or check.stdout).strip()[:200]}",
-            "the doctor needs the sudo password to apply a node clean-up",
-        )
-        return
-    try:
-        result = await runner.run(
-            f"install -m 0440 -o root -g root {shlex.quote(staged)} {shlex.quote(path)}",
-            why="let the doctor apply node clean-ups without a password",
-        )
-    except SudoDeclined as exc:
-        report.concede(
-            "tuning-sudoers",
-            f"the node clean-up sudoers drop-in was not installed: {exc.reason}",
-            "the doctor needs the sudo password to apply a node clean-up",
-        )
-        return
-    if result.ok:
-        report.note(f"installed {path} (node clean-ups through the doctor)")
-    else:  # pragma: no cover - defensive
-        report.concede(
-            "tuning-sudoers",
-            f"writing {path} failed: {result.stderr.strip()[:200]}",
-            "the doctor needs the sudo password to apply a node clean-up",
-        )
-
-
-async def _write_memory_sudoers(
-    session: NodeSession,
-    runner: PrivilegedRunner,
-    paths: InstallPaths,
-    caps: NodeCapabilities,
-    report: InstallReport,
-) -> None:
-    """Grant the agent user ``tee`` on the two memory sysctls, so it can compact.
-
-    Staged, parsed with ``visudo -cf``, then installed, exactly as the nmcli
-    drop-in is. A node where this cannot be installed still enrols and runs
-    containers; only compaction before a launch is unavailable, which is said
-    as a concession.
-    """
-    path = "/etc/sudoers.d/spark-pulse-agent-memory"
-    staged = f"{paths.staging}/sudoers-memory"
-    await session.upload(render_memory_sudoers(caps.user).encode(), staged, mode=0o600)
-    check = await session.run(f"visudo -cf {shlex.quote(staged)}", timeout=30)
-    if not check.ok:
-        report.concede(
-            "memory-sudoers",
-            f"the memory sudoers drop-in did not parse: {(check.stderr or check.stdout).strip()[:200]}",
-            "memory cannot be compacted before a run through this node's agent",
-        )
-        return
-    try:
-        result = await runner.run(
-            f"install -m 0440 -o root -g root {shlex.quote(staged)} {shlex.quote(path)}",
-            why="let the agent compact memory before a run",
-        )
-    except SudoDeclined as exc:
-        report.concede(
-            "memory-sudoers",
-            f"the memory sudoers drop-in was not installed: {exc.reason}",
-            "memory cannot be compacted before a run through this node's agent until it is",
-        )
-        return
-    if result.ok:
-        report.note(f"installed {path} (memory compaction before a run)")
-    else:  # pragma: no cover - defensive
-        report.concede(
-            "memory-sudoers",
-            f"writing {path} failed: {result.stderr.strip()[:200]}",
-            "memory cannot be compacted before a run through this node's agent",
+            dropin.lost,
         )
 
 

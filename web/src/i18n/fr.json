@@ -604,7 +604,52 @@
     "hostKeyFailed": "Impossible de lire la clé d'hôte",
     "installFailed": "L'installation a échoué",
     "forgetFailed": "Impossible d'oublier le nœud",
-    "discoveryFailed": "La découverte a échoué"
+    "discoveryFailed": "La découverte a échoué",
+    "join": {
+      "action": "Joindre un nœud",
+      "title": "Joindre un nœud",
+      "intro": "Lancez la commande sur le nouveau nœud. Aucune connexion SSH requise.",
+      "name": "Nom",
+      "namePlaceholder": "spark-03",
+      "expiry": "Valide pendant",
+      "expiry15": "15 minutes",
+      "expiry60": "1 heure",
+      "sudoers": "Autoriser le réglage du nœud",
+      "sudoersHint": "Installe les règles sudo du doctor, comme l'intégration par SSH.",
+      "helper": "Installer l'assistant",
+      "helperHint": "Ajoute l'assistant privilégié. Demande sudo sur le nœud.",
+      "preapproved": "Admettre à l'arrivée",
+      "preapprovedNeedsAuth": "Demande la connexion. Sans elle, un nœud attend l'approbation.",
+      "preapprovedHint": "Saute l'approbation. À réserver à un nœud sur lequel vous allez la lancer.",
+      "create": "Créer la commande",
+      "command": "Commande",
+      "copyFailed": "Copie impossible. Sélectionnez la commande et copiez-la.",
+      "revoke": "Révoquer la commande",
+      "expires": "Expire le {time}",
+      "once": "Usage unique. Le jeton n'apparaît qu'ici.",
+      "next": "Le nœud apparaît ensuite sous En attente d'approbation.",
+      "failed": "Impossible de créer la commande.",
+      "done": "Terminé"
+    },
+    "awaiting": {
+      "heading": "En attente d'approbation",
+      "fingerprint": "Empreinte",
+      "platform": "Plateforme",
+      "kernel": "Noyau",
+      "cores": "Cœurs",
+      "memory": "Mémoire",
+      "host": "Hôte",
+      "admit": "Admettre",
+      "deny": "Refuser",
+      "admitFor": "Admettre {name}",
+      "denyFor": "Refuser {name}",
+      "denyTitle": "Refuser {name} ?",
+      "denyBody": "Il reste hors du cluster. Créez une nouvelle commande pour réessayer.",
+      "admitFailed": "Impossible d'admettre le nœud.",
+      "denyFailed": "Impossible de refuser le nœud.",
+      "state": "En attente d'approbation",
+      "stateTitle": "Enrôlé, non admis. Il ne reçoit aucun run avant votre accord."
+    }
   },
   "recipeForm": {
     "name": "Nom de la recette",
@@ -1529,7 +1574,8 @@
     "title": "Assistant privilégié",
     "unit": {
       "serve": "Serve · lectures et événements",
-      "actions": "Actions · changements root"
+      "actions": "Actions · changements root",
+      "caches": "Caches · propriété des caches"
     },
     "state": {
       "running": "En marche",
@@ -1541,7 +1587,8 @@
     },
     "loses": {
       "serve": "Sans lui, ce nœud renonce aux événements eBPF et aux lectures privilégiées derrière les contrôles de mémoire et de noyau.",
-      "actions": "Sans lui, ce nœud renonce à la compaction mémoire par l'assistant et aux réparations root."
+      "actions": "Sans lui, ce nœud renonce à la compaction mémoire par l'assistant et aux réparations root.",
+      "caches": "Sans lui, ce nœud ne peut pas rendre les caches des moteurs à l'opérateur par l'assistant."
     },
     "installHere": "Lancez ceci sur le nœud de contrôle pour l'installer.",
     "installJoined": "Relancez la commande join du nœud avec --helper pour l'installer.",

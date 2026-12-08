@@ -173,6 +173,8 @@ def _environment_block() -> dict:
         "auth_enabled": config.auth_enabled,
         "oidc_provider_url": config.oidc_provider_url,
         "control_agent": config.control_agent,
+        "advertise_url": config.advertise_url,
+        "leader": _leader_block(),
         "mcp_enabled": config.mcp_enabled,
         "mcp_path": config.mcp_path,
         "thread_pool_size": config.thread_pool_size,
@@ -184,6 +186,24 @@ def _environment_block() -> dict:
         # a form field should imply it did.
         "image_registry": _image_registry(),
     }
+
+
+def _leader_block() -> dict:
+    """The leader lease as this process sees it (#284): who leads, which term,
+    and whether this replica does. Read from memory, never the database."""
+    from spark_pulse.tools import leadership
+
+    lease = leadership.current()
+    if lease is None:
+        return {
+            "mode": "single",
+            "role": "leader",
+            "holder": "",
+            "url": "",
+            "term": 0,
+            "this_replica": "",
+        }
+    return lease.holder_summary()
 
 
 def _image_registry() -> dict:

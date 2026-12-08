@@ -40,7 +40,8 @@ import os
 # from) and reaching every node through the switch, so the same code in both
 # modes; ``intent``, a run's backend-neutral description, likewise;
 # ``run_state``, the pure derivation of a run's one phase; and
-# ``backends``, which simulation does not mock either — it swaps at
+# ``leadership``, the leader lease, imported by name and listed in neither import
+# block; ``backends``, which simulation does not mock either — it swaps at
 # the agent transport underneath, so the backend that runs is the real one.  Everything else must exist in both packages.
 from spark_pulse.tools import agent_update as agent_update
 from spark_pulse.tools import atomic_json as atomic_json

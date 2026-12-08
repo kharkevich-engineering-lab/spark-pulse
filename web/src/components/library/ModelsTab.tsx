@@ -249,7 +249,7 @@ export default function ModelsTab({
   // The other machines a copy could be sitting on. Deleting from this one and
   // calling the model gone is what left 26 GB on three Sparks.
   const peers = useMemo(
-    () => (nodes ?? []).filter((n) => !n.is_control_plane).map((n) => n.address),
+    () => (nodes ?? []).filter((n) => !n.is_control_plane && n.state !== "awaiting_approval").map((n) => n.address),
     [nodes],
   );
   const controlName = useMemo(() => {

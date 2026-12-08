@@ -1270,3 +1270,103 @@ async def test_a_lease_that_cannot_answer_is_unavailable_not_a_verdict(
         assert "leadership unknown" in caught.value.details()
     finally:
         await standby.stop(grace=0)
+
+
+async def _raising_term_server(agent_server, tmp_path, source, leader_check=None):
+    from spark_pulse.agent.hub import AgentHub
+    from spark_pulse.agent.server import ControlPlaneServer
+
+    server = ControlPlaneServer(
+        ca=agent_server.ca,
+        ledger=agent_server.ledger,
+        directory=tmp_path / "raising",
+        host="127.0.0.1",
+        session_port=0,
+        enrollment_port=0,
+        hub=AgentHub(
+            cluster_id=agent_server.ca.cluster_id, epoch=3, term_source=source
+        ),
+        leader_check=leader_check,
+    )
+    await server.start()
+    return server
+
+
+async def test_a_raise_refused_by_a_lost_lease_answers_the_standby_hint(
+    agent_server, join_agent, tmp_path
+):
+    from spark_pulse.agent.leadership import NotLeaderInfo
+    from spark_pulse.tools.leadership import NotLeader
+
+    node = await join_agent("lost-lease", known_epoch=9, connect=False)
+    answers = iter([None, NotLeaderInfo(leader="x:1", endpoints=("x:1",), term=4)])
+
+    def source(floor):
+        raise NotLeader("the lease was lost while raising the term")
+
+    server = await _raising_term_server(
+        agent_server, tmp_path, source, lambda: next(answers, None)
+    )
+    try:
+        node.endpoints = [server.session_target()]
+        with pytest.raises(agent_stub.NotLeaderError):
+            await node.connect()
+        assert node.hints and node.hints[0].leader == "x:1"
+        assert server.hub.epoch == 3
+    finally:
+        await server.stop(grace=0)
+
+
+async def test_a_database_error_while_raising_is_a_retryable_refusal(
+    agent_server, join_agent, tmp_path
+):
+    import grpc
+    from sqlalchemy.exc import OperationalError
+
+    node = await join_agent("db-down", known_epoch=9, connect=False)
+
+    def source(floor):
+        raise OperationalError("UPDATE", {}, Exception("connection reset"))
+
+    server = await _raising_term_server(agent_server, tmp_path, source)
+    try:
+        node.endpoints = [server.session_target()]
+        with pytest.raises(grpc.aio.AioRpcError) as refused:
+            await node.connect()
+        assert refused.value.code() == grpc.StatusCode.UNAVAILABLE
+        assert server.hub.epoch == 3
+    finally:
+        await server.stop(grace=0)
+
+
+async def test_a_probe_on_a_standby_gets_the_not_leader_answer(
+    agent_server, join_agent, tmp_path
+):
+    from spark_pulse.agent.leadership import NotLeaderInfo
+
+    node = await join_agent("spark-a", connect=False)
+    node.probe = True
+    info = NotLeaderInfo(leader="", endpoints=("x:1",), term=7)
+    standby = await _standby(agent_server, tmp_path, lambda: info)
+    try:
+        node.endpoints = [standby.session_target()]
+        node.target = node.endpoints[0]
+        with pytest.raises(agent_stub.NotLeaderError):
+            await node.connect()
+    finally:
+        await standby.stop(grace=0)
+
+
+async def test_a_probe_leaves_the_live_session_attached(agent_server, join_agent):
+    node = await join_agent("spark-a")
+    held = agent_server.hub.get(node.node_id)
+    probe = agent_stub.AgentStub(
+        node.identity, agent_server.session_target(), probe=True
+    )
+    try:
+        await probe.connect()
+        assert probe.welcome is not None
+    finally:
+        await probe.close()
+    assert agent_server.hub.is_connected(node.node_id)
+    assert agent_server.hub.get(node.node_id) is held

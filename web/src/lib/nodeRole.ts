@@ -7,8 +7,8 @@ import type { ClusterNode } from "@/lib/types";
 
 export type NodeRoleKind = "gpu" | "control_only" | "control_gpu" | "unschedulable";
 
-export function isSchedulable(node: Pick<ClusterNode, "schedulable">): boolean {
-  return node.schedulable !== false;
+export function isSchedulable(node: Pick<ClusterNode, "schedulable"> & { state?: string }): boolean {
+  return node.schedulable !== false && node.state !== "awaiting_approval";
 }
 
 export function nodeRole(node: Pick<ClusterNode, "schedulable" | "is_control_plane">): NodeRoleKind {

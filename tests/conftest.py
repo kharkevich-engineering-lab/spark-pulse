@@ -141,6 +141,46 @@ def _empty_every_table(db) -> None:
 
 
 @pytest.fixture(autouse=True)
+def isolate_the_leader_lease():
+    """No lease and no registered loop leaks from one test into the next.
+
+    ``app.lifespan`` registers the leader-only loops by name and installs its
+    lease; a later test that acquires a lease of its own must not start the
+    reconciler a previous app registered.
+    """
+    from spark_pulse.tools import leadership
+
+    leadership._loops.clear()
+    leadership.install(None)
+    yield
+    leadership.install(None)
+    leadership._loops.clear()
+
+
+@pytest.fixture
+def held_lease():
+    """A held HA lease, installed, for a test of what is fenced by it (#315).
+
+    Built with ``ha=True`` on the test's own database and no renew thread:
+    the test drives ``tick()``. Without this fixture no lease is installed and
+    record writes are exactly the single-replica ones.
+    """
+    from spark_pulse.tools import leadership
+
+    lease = leadership.Leadership(
+        holder="host-a:1:aaaa",
+        url="https://a.example",
+        ha=True,
+        background_gain=False,
+    )
+    lease.tick()
+    assert lease.is_leader()
+    leadership.install(lease)
+    yield lease
+    lease.stop()
+
+
+@pytest.fixture(autouse=True)
 def isolate_the_ssh_directory(tmp_path, monkeypatch):
     """Point the control plane's SSH directory at tmp_path.
 

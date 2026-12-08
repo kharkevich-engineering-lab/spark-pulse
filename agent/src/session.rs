@@ -117,6 +117,78 @@ fn refusal(status: &tonic::Status) -> anyhow::Error {
     )
 }
 
+/// Where an identity stands on a control plane, as its session answer says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// Welcomed (or named a leader): the ledger accepts it.
+    Accepted,
+    /// Enrolled, not yet admitted by an operator.
+    Awaiting,
+    /// The control plane has no record of it (removed).
+    Unknown,
+    /// Refused, with the reason (denied).
+    Denied(String),
+    /// The certificate is expired or the TLS handshake rejected it: the
+    /// identity cannot be used, which is not a network failure.
+    Expired(String),
+    /// Could not be asked; not a verdict.
+    Unreachable(String),
+}
+
+impl Standing {
+    /// The one word the installer reads.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Standing::Accepted => "accepted",
+            Standing::Awaiting => "awaiting",
+            Standing::Unknown => "unknown",
+            Standing::Denied(_) => "denied",
+            Standing::Expired(_) => "expired",
+            Standing::Unreachable(_) => "unreachable",
+        }
+    }
+
+    fn of_status(status: &tonic::Status) -> Self {
+        if is_epoch_refusal(status) {
+            // The identity was authorized; only the term is behind.
+            return Standing::Accepted;
+        }
+        if status.code() == tonic::Code::PermissionDenied {
+            // The ledger's own verdict travels as a stable code; a refusal
+            // without one (a claimed id that is not the certificate's, a
+            // control plane that predates the code) is not a standing.
+            let code = status
+                .metadata()
+                .get("x-spark-pulse-standing")
+                .and_then(|value| value.to_str().ok());
+            return match code {
+                Some("awaiting") => Standing::Awaiting,
+                Some("not-enrolled") => Standing::Unknown,
+                Some("denied") => Standing::Denied(status.message().to_string()),
+                _ => Standing::Unreachable(status.to_string()),
+            };
+        }
+        // A TLS alert arrives as the *source* of the status (hyper, then
+        // rustls), not in its message: walk the whole chain.
+        Standing::of_failure(error_chain(status))
+    }
+
+    /// A transport failure: a certificate the TLS layer refused is `Expired`,
+    /// anything else could not be asked.
+    fn of_failure(text: String) -> Self {
+        // Only the node's *own* certificate having expired is a verdict: the
+        // rustls alert, or the words. A server certificate that is not valid
+        // for the name, an unknown issuer and every connect error say nothing
+        // about this identity, and the installer keeps it then.
+        let lower = text.to_lowercase();
+        if lower.contains("certificateexpired") || lower.contains("certificate expired") {
+            Standing::Expired(text)
+        } else {
+            Standing::Unreachable(text)
+        }
+    }
+}
+
 /// Outbound queue depth. Deep enough that a burst of pull-progress events
 /// never blocks the executor, shallow enough that a stalled stream is noticed
 /// rather than buffered indefinitely.
@@ -200,6 +272,72 @@ impl Agent {
 
     pub fn node_id(&self) -> &str {
         &self.node_id
+    }
+
+    /// Ask the control plane where this identity stands, with one Hello and
+    /// the first answer (the installer's question when a node that already
+    /// holds an identity is given a new join command). Dials each target in
+    /// order; only a target that could not be asked moves on to the next.
+    pub async fn standing(&self, targets: &[String]) -> Standing {
+        // The certificate's own end date, read locally: a TLS 1.3 alert for
+        // an expired client certificate comes after the handshake and is not
+        // always surfaced, and an identity that has lapsed cannot connect
+        // whatever the control plane thinks of it.
+        let (recorded, pem) = {
+            let held = lock(&self.identity);
+            (held.meta.not_after, held.certificate_pem.clone())
+        };
+        let own = crate::identity::certificate_not_after(&pem).ok();
+        let ended = [own.map(|t| t as f64), (recorded > 0.0).then_some(recorded)]
+            .into_iter()
+            .flatten()
+            .fold(f64::INFINITY, f64::min);
+        if ended.is_finite() && (now_unix() as f64) > ended {
+            return Standing::Expired(format!(
+                "this node's certificate expired at unix time {}",
+                ended as i64
+            ));
+        }
+        let mut last = Standing::Unreachable("no control address was given".into());
+        for target in targets {
+            match self.standing_at(target).await {
+                Standing::Unreachable(why) => last = Standing::Unreachable(why),
+                answered => return answered,
+            }
+        }
+        last
+    }
+
+    async fn standing_at(&self, target: &str) -> Standing {
+        let channel = match self.connect(target).await {
+            Ok(channel) => channel,
+            Err(error) => return Standing::of_failure(format!("{error:#}")),
+        };
+        let (outbox, rx) = mpsc::channel::<AgentMessage>(2);
+        let hello = AgentMessage {
+            body: Some(AgentBody::Hello(Hello {
+                node_id: self.node_id.clone(),
+                agent_version: crate::facts::AGENT_VERSION.to_string(),
+                facts: Some(self.executor.collect_facts().await),
+                known_epoch: self.executor.epoch(),
+                // Read-only: never attaches, so a connected node stays so.
+                probe: true,
+            })),
+        };
+        if outbox.send(hello).await.is_err() {
+            return Standing::Unreachable("could not queue the Hello".into());
+        }
+        let mut client = NodeSessionClient::new(channel);
+        let mut inbound = match client.session(ReceiverStream::new(rx)).await {
+            Ok(response) => response.into_inner(),
+            Err(status) => return Standing::of_status(&status),
+        };
+        match tokio::time::timeout(Duration::from_secs(15), inbound.message()).await {
+            Ok(Ok(Some(_))) => Standing::Accepted,
+            Ok(Ok(None)) => Standing::Unreachable("the control plane closed the stream".into()),
+            Ok(Err(status)) => Standing::of_status(&status),
+            Err(_) => Standing::Unreachable("the control plane did not answer".into()),
+        }
     }
 
     /// Dial, hold, redial. Returns only when `stop` is signalled.
@@ -332,6 +470,7 @@ impl Agent {
                     agent_version: crate::facts::AGENT_VERSION.to_string(),
                     facts: Some(self.executor.collect_facts().await),
                     known_epoch: self.executor.epoch(),
+                    probe: false,
                 })),
             })
             .await
@@ -615,6 +754,18 @@ async fn heartbeat_loop(
     }
 }
 
+/// An error and everything it was caused by, ``: ``-joined.
+fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
 fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -768,6 +919,71 @@ fn apply_cancel(
 
 #[cfg(test)]
 mod tests {
+    use super::Standing;
+
+    #[test]
+    fn a_refused_certificate_is_its_own_standing_and_a_network_failure_is_not() {
+        for text in [
+            "received fatal alert: CertificateExpired",
+            "tls: certificate expired",
+        ] {
+            assert_eq!(
+                Standing::of_failure(text.into()).word(),
+                "expired",
+                "{text}"
+            );
+        }
+        for text in [
+            "invalid peer certificate: Expired",
+            "invalid peer certificate: NotValidForName",
+            "invalid peer certificate: UnknownIssuer",
+            "received fatal alert: UnknownCA",
+            "dialling 10.0.0.1:8110: connection refused",
+            "dialling 10.0.0.1:8110: deadline has elapsed",
+        ] {
+            assert_eq!(
+                Standing::of_failure(text.into()).word(),
+                "unreachable",
+                "{text}"
+            );
+        }
+    }
+
+    fn refusal(code: Option<&str>) -> tonic::Status {
+        let mut status = tonic::Status::permission_denied("refused");
+        if let Some(code) = code {
+            status
+                .metadata_mut()
+                .insert("x-spark-pulse-standing", code.parse().unwrap());
+        }
+        status
+    }
+
+    #[test]
+    fn only_the_ledgers_own_code_makes_a_refusal_a_standing() {
+        for (code, word) in [
+            (Some("awaiting"), "awaiting"),
+            (Some("not-enrolled"), "unknown"),
+            (Some("denied"), "denied"),
+            // A refusal that is no verdict (a claimed id that is not the
+            // certificate's, an older control plane) is never "denied".
+            (None, "unreachable"),
+            (Some("something-new"), "unreachable"),
+        ] {
+            assert_eq!(Standing::of_status(&refusal(code)).word(), word, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn an_alert_in_the_sources_of_a_status_is_read_not_only_its_message() {
+        let alert = std::io::Error::other("received fatal alert: CertificateExpired");
+        let status = tonic::Status::from_error(Box::new(alert));
+        assert_eq!(Standing::of_status(&status).word(), "expired");
+        let other =
+            tonic::Status::from_error(Box::new(std::io::Error::other("connection refused")));
+        assert_eq!(Standing::of_status(&other).word(), "unreachable");
+    }
+
     use super::*;
 
     #[tokio::test]

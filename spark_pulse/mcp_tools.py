@@ -1595,14 +1595,20 @@ TOOLS: list[Tool] = [
     Tool(
         "treat_node",
         "Repair a node",
-        "Repair the doctor's fixable-here findings on a peer over SSH and "
-        "check again. Tunings change only when named in apply or restore; the "
-        'privileged helper is installed only when apply names "helper"',
+        "Repair the doctor's fixable-here findings and check again, each by the "
+        "way the node allows: its privileged helper, SSH with sudo, or the line "
+        "to run on that machine (repairs[].via says which). Works on the control "
+        "node too. A disruptive helper repair runs only while sign-in is on. "
+        "Tunings change only when named in apply or restore; the privileged "
+        'helper is installed only when apply names "helper"',
         "POST",
         "/nodes/{node_id}/doctor",
         properties={
             "node_id": NODE_ID,
-            "sudo_password": _s("sudo password, used for this call only"),
+            "sudo_password": _s(
+                "sudo password, used for this call only and only for an SSH "
+                "fallback step that needs root"
+            ),
             "apply": _strings(
                 'Node tuning ids to apply, or "helper" to install the privileged helper'
             ),
@@ -1723,6 +1729,22 @@ TOOLS_BY_NAME: dict[str, Tool] = {tool.name: tool for tool in TOOLS}
 #: REST routes with no tool, and why. The coverage test fails on a route that
 #: is in neither place.
 EXCLUDED_ROUTES: dict[str, str] = {
+    "POST /api/nodes/join-tokens": (
+        "a join token is a credential that lets a machine enrol; it is minted "
+        "by the operator, in the browser or `spark-pulse node join-token`, "
+        "never by a tool call"
+    ),
+    "DELETE /api/nodes/join-tokens/{token_id}": (
+        "revoking a join token is the operator's half of minting one; the "
+        "credential is never in a tool's reach, so neither is ending it"
+    ),
+    "POST /api/nodes/{node_id}/admit": (
+        "admitting a node that joined with a token is the human approval the "
+        "token flow exists to require; a client must not approve its own join"
+    ),
+    "POST /api/nodes/{node_id}/deny": (
+        "the other half of the operator's approval decision, kept with admit"
+    ),
     "GET /api/mcp/tools": (
         "the Settings page's copy of this catalogue; a client reads it with "
         "tools/list"

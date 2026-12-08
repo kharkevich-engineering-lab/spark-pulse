@@ -247,6 +247,15 @@ class SimulatedNode(FaultInjectors):
         #: The groups the *running* agent holds, when they differ from the
         #: account's (a group added after it started). ``None``: the same.
         self.agent_groups: tuple[str, ...] | None = None
+        #: The agent's context carries the no-new-privileges flag (a unit with
+        #: ``NoNewPrivileges``), so every ``sudo`` it runs is refused.
+        self.no_new_privileges = False
+        #: The sudoers drop-ins the node holds, by name (``nmcli``, ``memory``,
+        #: ``tuning``); ``None`` is all three.
+        self.agent_dropins: set[str] | None = None
+        #: Wrap ``sudo -l``'s command list at this many columns, as sudo does
+        #: on a terminal or with a long list (0: one line).
+        self.sudo_list_width = 0
         self.units: dict[str, UnitState] = {}
         #: Kernel, memory, journal, GPU, fabric, clock, swap and NVMe answers;
         #: see :mod:`spark_pulse.mock.node_signals` for the injectors.
@@ -693,27 +702,7 @@ class SimulatedSession:
         return await self._sequence(command, remainder or None, as_root=True)
 
     def _sudo_list(self) -> RunResult:
-        node, user = self.node, self.user
-        policy = user.sudo
-        header = (
-            f"User {user.name} may run the following commands on {node.hostname}:\n"
-        )
-        if policy.mode == "none":
-            return RunResult(
-                1,
-                "",
-                f"Sorry, user {user.name} is not allowed to run sudo on {node.hostname}.",
-            )
-        if policy.mode == "nopasswd":
-            return RunResult(0, header + "    (ALL : ALL) NOPASSWD: ALL\n", "")
-        if policy.mode == "scoped":
-            return RunResult(
-                0,
-                header + "    (root) NOPASSWD: " + ", ".join(policy.commands) + "\n",
-                "",
-            )
-        # A sudoer who must authenticate cannot even list without doing so.
-        return RunResult(1, "", "sudo: a password is required")
+        return sudo_listing(self.node, self.user)
 
     # ── Verbs ────────────────────────────────────────────────────────────
 
@@ -1551,7 +1540,9 @@ class SimulatedSession:
             return RunResult(
                 1, "", f"Failed to enable unit: Unit file {unit_name} does not exist."
             )
-        if unit_name.startswith(("spark-pulse-helper.", "spark-pulse-actions.")):
+        if unit_name.startswith(
+            ("spark-pulse-helper.", "spark-pulse-actions.", "spark-pulse-caches.")
+        ):
             # The helper's units are root services, not an agent that dials
             # home: track their state and run nothing (#250).
             held = node.units.setdefault(unit_name, UnitState(unit_name, scope=scope))
@@ -1637,6 +1628,41 @@ def _snap_text(node: "SimulatedNode") -> str:
     return "\n".join(rows) + "\n"
 
 
+def sudo_listing(node: "SimulatedNode", user: SimulatedUser) -> RunResult:
+    """What ``sudo -n -l`` prints for ``user``: the policy, or why it cannot.
+
+    A node whose agent runs under ``NoNewPrivileges`` (``no_new_privileges``)
+    refuses to list at all, as sudo does there, whatever the policy says.
+    """
+    policy = user.sudo
+    if node.no_new_privileges:
+        return RunResult(
+            1,
+            "",
+            'sudo: The "no new privileges" flag is set, which prevents sudo '
+            "from running as root.\n"
+            "sudo: If sudo is running in a container, you may need to adjust "
+            "the container configuration to disable the flag.",
+        )
+    header = f"User {user.name} may run the following commands on {node.hostname}:\n"
+    if policy.mode == "none":
+        return RunResult(
+            1,
+            "",
+            f"Sorry, user {user.name} is not allowed to run sudo on {node.hostname}.",
+        )
+    if policy.mode == "nopasswd":
+        return RunResult(0, header + "    (ALL : ALL) NOPASSWD: ALL\n", "")
+    if policy.mode == "scoped":
+        return RunResult(
+            0,
+            header + "    (root) NOPASSWD: " + ", ".join(policy.commands) + "\n",
+            "",
+        )
+    # A sudoer who must authenticate cannot even list without doing so.
+    return RunResult(1, "", "sudo: a password is required")
+
+
 def host_probe_handler(node: "SimulatedNode", user: str) -> Any:
     """Answer ``RunHostProbe`` the way this node's own agent would.
 
@@ -1693,6 +1719,12 @@ def _probe_answer(node: "SimulatedNode", user: str, command: str) -> tuple[int, 
         podman = _podman_probe_answer(node, command)
         if podman is not None:
             return podman
+    if command.startswith("getent group "):
+        # The group as the node reads it, not as a unit that may hold a stale
+        # copy wrote it: the members are the accounts whose groups name it.
+        group = command.split()[-1]
+        members = ",".join(n for n, u in node.users.items() if group in u.groups)
+        return 0, f"{group}:x:998:{members}\n"
     if command == runtime_checks.DOCKER_COMMAND:
         if not node.docker_running:
             return 1, "Cannot connect to the Docker daemon\n"
@@ -1791,7 +1823,58 @@ def _catalogue_probe_answer(
         )
     if command == "date +%s":
         return 0, f"{int(_time.time() + node.clock_skew)}\n"
+    if command == "sudo -n -l":
+        return _agent_sudo_listing(node, user)
     return None
+
+
+def _agent_sudo_listing(node: "SimulatedNode", user: str) -> tuple[int, str]:
+    """``sudo -n -l`` as the node's *agent* runs it (the doctor's
+    ``agent-privilege`` check), which is not the login's: a unit under
+    ``NoNewPrivileges`` is refused outright, and otherwise what is listed is
+    the drop-ins the node holds. By default a node holds all three, as a browser
+    onboarding leaves it; ``agent_dropins`` names the ones it holds (a set, so
+    empty is none), and a node with no sudo policy for its user holds none."""
+    from spark_pulse.agent.doctor_checks.node import expected_sudoers_commands
+
+    account = node.users.get(user)
+    if node.no_new_privileges or account is None:
+        listed = sudo_listing(node, account) if account is not None else None
+        if listed is not None:
+            return listed.returncode, listed.stdout or listed.stderr
+        return 1, "sudo: a password is required\n"
+    expected = expected_sudoers_commands()
+    written = {
+        name
+        for name in expected
+        if node.path(f"/etc/sudoers.d/spark-pulse-agent-{name}", "root").exists()
+    }
+    held = (
+        set(expected)
+        if node.agent_dropins is None
+        else set(node.agent_dropins) | written
+    ) & set(expected)
+    if not held:
+        return 1, "sudo: a password is required\n"
+    commands = [c for name in expected if name in held for c in expected[name]]
+    head = "    (root) NOPASSWD: "
+    if node.sudo_list_width:
+        # sudo breaks after a comma and indents the rest.
+        lines, current = [], head
+        for index, command in enumerate(commands):
+            piece = command + ("," if index < len(commands) - 1 else "")
+            if len(current) + len(piece) > node.sudo_list_width and current.strip():
+                lines.append(current.rstrip())
+                current = "        "
+            current += piece + " "
+        lines.append(current.rstrip())
+        body = "\n".join(lines) + "\n"
+    else:
+        body = head + ", ".join(commands) + "\n"
+    return (
+        0,
+        f"User {user} may run the following commands on {node.hostname}:\n" + body,
+    )
 
 
 def _podman_probe_answer(node: "SimulatedNode", command: str) -> tuple[int, str] | None:

@@ -233,11 +233,7 @@ def fleet(with_memory: bool = False) -> list[FleetNode] | None:
     try:
         # An inert control row (control-only) is no node: not counted, not
         # sized, whatever schedulable_of is later asked.
-        registered = [
-            n
-            for n in tools.node_registry.list_nodes()
-            if not tools.node_registry.is_inert_control(n)
-        ]
+        registered = tools.node_registry.admitted_nodes()
         schedulable = tools.node_registry.schedulable_of(registered)
     except Exception:  # noqa: BLE001 — a listing must not fail on the registry
         logger.debug("node registry unreadable; the fleet is unknown")
@@ -279,11 +275,7 @@ def platforms_of(addresses: list[str], needed: int = 1) -> list[FleetNode]:
 
     nodes = fleet() or []
     try:
-        records = [
-            n
-            for n in tools.node_registry.list_nodes()
-            if not tools.node_registry.is_inert_control(n)
-        ]
+        records = tools.node_registry.admitted_nodes()
     except Exception:  # noqa: BLE001
         return []
     if not addresses:

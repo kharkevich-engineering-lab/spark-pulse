@@ -85,6 +85,51 @@ fn dry_run_passes_for_write_kernel_knobs_over_files_it_can_open() {
 }
 
 #[test]
+fn the_repair_actions_pass_the_dry_run_harness_over_a_scratch_host() {
+    use spark_pulse_helper::catalogue::AgentUser;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".cache/vllm")).unwrap();
+    let group = dir.path().join("group");
+    std::fs::write(&group, "docker:x:998:\n").unwrap();
+    std::fs::write(dir.path().join(".pwd.lock"), "").unwrap();
+    let loginctl = dir.path().join("loginctl");
+    std::fs::write(&loginctl, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&loginctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = Env {
+        agent: Some(AgentUser {
+            uid: unsafe { libc::geteuid() },
+            gid: unsafe { libc::getegid() },
+            name: "spark".to_string(),
+            home: dir.path().to_path_buf(),
+        }),
+        group_file: group.clone(),
+        loginctl,
+        ..Env::default()
+    };
+    for name in ["ChownEngineCaches", "EnableLinger", "AddAgentUserToGroup"] {
+        assert_eq!(
+            spark_pulse_helper::dry_run(name, &catalogue::registry(), &env),
+            0,
+            "{name}"
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&group).unwrap(), "docker:x:998:\n");
+}
+
+#[test]
+fn the_repair_declarations_match_what_the_doctor_relies_on() {
+    let spec = |n: &str| catalogue::spec_named(n).unwrap();
+    assert!(spec("AddAgentUserToGroup").disruptive);
+    assert!(!spec("ChownEngineCaches").disruptive);
+    assert!(!spec("EnableLinger").disruptive);
+    assert_eq!(
+        spec("ChownEngineCaches").capabilities,
+        &["CAP_CHOWN", "CAP_FOWNER", "CAP_DAC_READ_SEARCH"]
+    );
+}
+
+#[test]
 fn list_actions_json_names_every_declaration() {
     let json = spark_pulse_helper::registry_json();
     assert!(json.contains("\"WriteKernelKnobs\""));

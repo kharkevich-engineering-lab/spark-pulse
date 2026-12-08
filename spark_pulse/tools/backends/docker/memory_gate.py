@@ -174,6 +174,7 @@ def wait_for_room(
         while True:
             if cancelled():
                 return None
+            state.touch_progress(dep_id)  # still alive, waiting for memory
             try:
                 memory = tools.node_stats.node_memory(services(address))
             except Exception as exc:  # noqa: BLE001 — unknown is not short

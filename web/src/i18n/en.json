@@ -604,7 +604,52 @@
     "hostKeyFailed": "Could not read the host key",
     "installFailed": "The install failed",
     "forgetFailed": "Could not forget the node",
-    "discoveryFailed": "Discovery failed"
+    "discoveryFailed": "Discovery failed",
+    "join": {
+      "action": "Join a node",
+      "title": "Join a node",
+      "intro": "Run the command on the new node. No SSH login needed.",
+      "name": "Name",
+      "namePlaceholder": "spark-03",
+      "expiry": "Valid for",
+      "expiry15": "15 minutes",
+      "expiry60": "1 hour",
+      "sudoers": "Allow node tuning",
+      "sudoersHint": "Installs the sudo rules the doctor needs, as onboarding over SSH does.",
+      "helper": "Install the helper",
+      "helperHint": "Adds the privileged helper. Asks for sudo on the node.",
+      "preapproved": "Admit on arrival",
+      "preapprovedNeedsAuth": "Needs sign-in. With it off, a node waits for approval.",
+      "preapprovedHint": "Skips approval. Use it only for a node you are about to run this on.",
+      "create": "Create command",
+      "command": "Command",
+      "copyFailed": "Could not copy. Select the command and copy it.",
+      "revoke": "Revoke the command",
+      "expires": "Expires {time}",
+      "once": "Single use. The token appears only here.",
+      "next": "The node then appears under Awaiting approval.",
+      "failed": "Could not create the command.",
+      "done": "Done"
+    },
+    "awaiting": {
+      "heading": "Awaiting approval",
+      "fingerprint": "Fingerprint",
+      "platform": "Platform",
+      "kernel": "Kernel",
+      "cores": "Cores",
+      "memory": "Memory",
+      "host": "Host",
+      "admit": "Admit",
+      "deny": "Deny",
+      "admitFor": "Admit {name}",
+      "denyFor": "Deny {name}",
+      "denyTitle": "Deny {name}?",
+      "denyBody": "It stays out of the cluster. Create a new command to try again.",
+      "admitFailed": "Could not admit the node.",
+      "denyFailed": "Could not deny the node.",
+      "state": "Awaiting approval",
+      "stateTitle": "Enrolled, not admitted. It receives no runs until you admit it."
+    }
   },
   "recipeForm": {
     "name": "Recipe name",
@@ -1529,7 +1574,8 @@
     "title": "Helper",
     "unit": {
       "serve": "Serve · reads and events",
-      "actions": "Actions · root changes"
+      "actions": "Actions · root changes",
+      "caches": "Caches · cache ownership"
     },
     "state": {
       "running": "Running",
@@ -1541,7 +1587,8 @@
     },
     "loses": {
       "serve": "Without it this node gives up eBPF events and the privileged reads behind the memory and kernel checks.",
-      "actions": "Without it this node gives up memory compaction through the helper and the root repairs."
+      "actions": "Without it this node gives up memory compaction through the helper and the root repairs.",
+      "caches": "Without it this node cannot give the engine caches back to the operator through the helper."
     },
     "installHere": "Run this on the control node to install it.",
     "installJoined": "Re-run the node's join command with --helper to install it.",

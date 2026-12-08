@@ -17,6 +17,7 @@ from spark_pulse.agent import helper_pb2
 #: The units, by the ``Unit`` enum's names.
 SERVE = "SERVE"
 ACTIONS = "ACTIONS"
+CACHES = "CACHES"
 ANY = "UNIT_UNSPECIFIED"
 
 
@@ -27,7 +28,7 @@ class ActionDecl:
     name: str  # the request message name, e.g. WriteKernelKnobs
     field: str  # its member of the HelperRequest oneof
     capability: str
-    unit: str  # SERVE, ACTIONS, or UNIT_UNSPECIFIED (either unit)
+    unit: str  # SERVE, ACTIONS, CACHES, or UNIT_UNSPECIFIED (any unit)
     capabilities: tuple[str, ...]
     write_paths: tuple[str, ...]
     disruptive: bool

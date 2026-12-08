@@ -135,6 +135,9 @@ describe("the dictionaries", () => {
     // Names of a protocol and of a kernel setting, the same in French.
     "nodeCleanup.items.bluetooth.name",
     "nodeCleanup.items.watermark_boost.name",
+    // A literal example, and "15 minutes", which French spells the same.
+    "nodes.join.namePlaceholder",
+    "nodes.join.expiry15",
     // "Action" is the same word in French.
     "nodeCleanup.doctor.colAction",
   ]);

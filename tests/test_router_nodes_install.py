@@ -656,7 +656,13 @@ class TestDoctor:
         captured = {}
 
         async def fake_diagnose(
-            server, node_id, *, access=None, connector=None, tunings=()
+            server,
+            node_id,
+            *,
+            access=None,
+            connector=None,
+            tunings=(),
+            auth_enabled=False,
         ):
             captured["node_id"] = node_id
             captured["access"] = access
@@ -695,7 +701,13 @@ class TestDoctor:
         seen = {}
 
         async def fake_diagnose(
-            server, node_id, *, access=None, connector=None, tunings=()
+            server,
+            node_id,
+            *,
+            access=None,
+            connector=None,
+            tunings=(),
+            auth_enabled=False,
         ):
             seen["access"] = access
             return node_doctor.DoctorReport(node_id=node_id)
@@ -711,7 +723,13 @@ class TestDoctor:
         from spark_pulse.agent import doctor as node_doctor
 
         async def fake_diagnose(
-            server, node_id, *, access=None, connector=None, tunings=()
+            server,
+            node_id,
+            *,
+            access=None,
+            connector=None,
+            tunings=(),
+            auth_enabled=False,
         ):
             # The report carries the internal target id, which for the control
             # node is not the registry id the caller clicked.
@@ -745,6 +763,7 @@ class TestDoctor:
             apply=(),
             restore=(),
             install_helper=False,
+            auth_enabled=False,
         ):
             seen["node_id"] = node_id
             seen["named"] = (list(apply), list(restore))
@@ -848,16 +867,39 @@ class TestDoctor:
         await client.get(f"/api/nodes/{PEER_ID}/doctor")
         assert seen["tunings"] == ["desktop", "snapd"]
 
-    async def test_treat_a_node_without_an_ssh_user_is_a_400(self, client, running):
+    async def test_treat_a_node_without_an_ssh_user_is_not_refused(
+        self, client, running, monkeypatch
+    ):
+        from spark_pulse.agent import doctor as node_doctor
+
+        seen = {}
+
+        async def fake_treat(server, node_id, *, access, **kwargs):
+            seen["access"] = access
+            return node_doctor.DoctorReport(node_id=node_id)
+
+        monkeypatch.setattr(node_doctor, "treat", fake_treat)
         mock_registry.update_node(PEER_ID, ssh_user="")
         response = await client.post(f"/api/nodes/{PEER_ID}/doctor", json={})
-        assert response.status_code == 400
-        assert "no SSH user" in response.json()["detail"]
+        assert response.status_code == 200, response.text
+        assert seen["access"] is None, "the helper needs no SSH user"
 
-    async def test_the_control_node_is_not_treated_over_ssh(self, client, running):
+    async def test_the_control_node_is_treated_like_a_peer(
+        self, client, running, monkeypatch
+    ):
+        from spark_pulse.agent import doctor as node_doctor
+
+        seen = {}
+
+        async def fake_treat(server, node_id, *, access, **kwargs):
+            seen["node_id"] = node_id
+            seen["access"] = access
+            return node_doctor.DoctorReport(node_id=node_id)
+
+        monkeypatch.setattr(node_doctor, "treat", fake_treat)
         response = await client.post(f"/api/nodes/{CONTROL_ID}/doctor", json={})
-        assert response.status_code == 400
-        assert "control plane" in response.json()["detail"]
+        assert response.status_code == 200, response.text
+        assert seen["access"] is None
 
 
 # ── The helper rides along with the browser onboarding (#250) ───────────────

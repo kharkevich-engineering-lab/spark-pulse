@@ -43,14 +43,76 @@ def names(bundle) -> list[str]:
         return sorted(tar.getnames())
 
 
+def members(bundle) -> list[str]:
+    """The agent, the helper and the manifest: not the join templates."""
+    return [
+        n for n in names(bundle) if not n.startswith(("sudoers/", "units/", "helper/"))
+    ]
+
+
 def manifest(bundle) -> dict:
     with tarfile.open(fileobj=io.BytesIO(bundle.data), mode="r:gz") as tar:
         return json.loads(tar.extractfile("BUNDLE.json").read())
 
 
-def test_a_bundle_is_the_binary_and_a_manifest(agent_bundle):
-    """Two members. Nothing to interpret, nothing to import, nothing to match."""
-    assert names(agent_bundle) == ["BUNDLE.json", "bin/spark-pulse-agent"]
+def test_a_bundle_is_the_binary_a_manifest_and_the_join_templates(agent_bundle):
+    """Nothing to interpret, nothing to import, nothing to match.
+
+    The templates (#311) are text the join script fills in with a fixed
+    ``sed``: the user unit and the three sudoers drop-ins ``--sudoers`` installs.
+    """
+    assert names(agent_bundle) == [
+        "BUNDLE.json",
+        "bin/spark-pulse-agent",
+        "sudoers/memory.in",
+        "sudoers/nmcli.in",
+        "sudoers/tuning.in",
+        "units/spark-pulse-agent.service.in",
+    ]
+
+
+def read_member(bundle, name: str) -> str:
+    with tarfile.open(fileobj=io.BytesIO(bundle.data), mode="r:gz") as tar:
+        return tar.extractfile(name).read().decode()
+
+
+def test_the_unit_template_substituted_is_the_ssh_installers_unit(agent_bundle):
+    """One text, two installers: the script's unit equals ``render_unit``."""
+    from spark_pulse.agent import bootstrap
+    from spark_pulse.agent.bootstrap_probe import NodeCapabilities
+
+    template = read_member(agent_bundle, "units/spark-pulse-agent.service.in")
+    # The user-scope unit names the home directory and the control target; it
+    # carries no uid and no user name of its own.
+    assert "@AGENT_HOME@" in template and "@CONTROL@" in template
+    caps = NodeCapabilities(user="spark", uid=1001, home="/home/spark")
+    expected = bootstrap.render_unit(
+        bootstrap.paths_for("user", caps), "10.0.0.1:8110,10.0.0.2:8110"
+    )
+    assert (
+        bootstrap.substitute_unit_template(
+            template,
+            user="spark",
+            uid=1001,
+            home="/home/spark",
+            control="10.0.0.1:8110,10.0.0.2:8110",
+        )
+        == expected
+    )
+
+
+def test_the_sudoers_templates_are_the_renderers_output(agent_bundle):
+    from spark_pulse.agent import bootstrap
+
+    for kind, render in (
+        ("nmcli", bootstrap.render_network_sudoers),
+        ("tuning", bootstrap.render_tuning_sudoers),
+        ("memory", bootstrap.render_memory_sudoers),
+    ):
+        template = read_member(agent_bundle, f"sudoers/{kind}.in")
+        assert template.replace(bootstrap.SUDOERS_SENTINEL_USER, "spark") == render(
+            "spark"
+        )
 
 
 def test_the_binary_is_executable_where_it_lands(agent_bundle, tmp_path):
@@ -330,7 +392,7 @@ def test_a_bundle_carries_the_helper_and_records_its_digest(fake_binaries):
         b"helper-arm"
     )
     bundle = build_bundle(target="aarch64-unknown-linux-musl")
-    assert names(bundle) == [
+    assert members(bundle) == [
         "BUNDLE.json",
         "bin/spark-pulse-agent",
         "bin/spark-pulse-helper",
@@ -341,9 +403,36 @@ def test_a_bundle_carries_the_helper_and_records_its_digest(fake_binaries):
     assert recorded["helper_protocol"] == 1
 
 
+def test_the_helper_templates_substituted_are_the_ssh_installers_files(
+    fake_binaries,
+):
+    """``--helper`` writes what ``install-helper`` writes for the same agent."""
+    from spark_pulse.agent import bootstrap
+
+    (fake_binaries / "spark-pulse-helper-aarch64-unknown-linux-gnu").write_bytes(b"h")
+    bundle = build_bundle(target="aarch64-unknown-linux-musl")
+    expected = {
+        "helper.toml": bootstrap.render_helper_config(1001),
+        **bootstrap.render_helper_units(1001, "spark", "/home/spark"),
+    }
+    assert set(expected) == {
+        n.removeprefix("helper/").removesuffix(".in")
+        for n in names(bundle)
+        if n.startswith("helper/")
+    }
+    for fname, want in expected.items():
+        text = read_member(bundle, f"helper/{fname}.in")
+        got = (
+            text.replace(str(bootstrap.HELPER_SENTINEL_UID), "1001")
+            .replace(bootstrap.HELPER_SENTINEL_GROUP, "spark")
+            .replace(bootstrap.HELPER_SENTINEL_HOME, "/home/spark")
+        )
+        assert got == want, fname
+
+
 def test_a_release_with_no_helper_still_builds(fake_binaries):
     bundle = build_bundle(target="x86_64-unknown-linux-musl")
-    assert names(bundle) == ["BUNDLE.json", "bin/spark-pulse-agent"]
+    assert members(bundle) == ["BUNDLE.json", "bin/spark-pulse-agent"]
     assert "helper_sha256" not in manifest(bundle)
 
 
@@ -405,7 +494,7 @@ def test_a_caller_supplied_agent_binary_gets_no_packaged_helper(fake_binaries):
     mine = fake_binaries / "mine"
     mine.write_bytes(b"agent")
     bundle = build_bundle(target="x86_64-unknown-linux-musl", binary=mine)
-    assert names(bundle) == ["BUNDLE.json", "bin/spark-pulse-agent"]
+    assert members(bundle) == ["BUNDLE.json", "bin/spark-pulse-agent"]
 
 
 def test_agent_currency_ignores_the_helper(fake_binaries):
@@ -456,7 +545,7 @@ def test_a_signed_helper_brings_its_signature_and_certificate(fake_binaries):
     (fake_binaries / f"{base}.cert").write_bytes(b"C" * 100)
     (fake_binaries / f"{base}.version").write_text("1.2.3")
     bundle = build_bundle(target="aarch64-unknown-linux-musl")
-    assert names(bundle) == [
+    assert members(bundle) == [
         "BUNDLE.json",
         "bin/spark-pulse-agent",
         "bin/spark-pulse-helper",
@@ -553,7 +642,7 @@ def test_a_signature_that_does_not_match_the_payload_fails_the_build(fake_binari
     # By default the agent still ships: the helper is left out, with the reason.
     bundle = build_bundle(target="aarch64-unknown-linux-musl", roots=roots)
     assert "bundle signature does not match" in bundle.helper_error
-    assert names(bundle) == ["BUNDLE.json", "bin/spark-pulse-agent"]
+    assert members(bundle) == ["BUNDLE.json", "bin/spark-pulse-agent"]
 
 
 def test_a_build_without_ml_dsa_fails_with_the_environment_reason(

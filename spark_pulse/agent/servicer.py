@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 
 import grpc
 from sqlalchemy.exc import SQLAlchemyError
@@ -36,6 +37,7 @@ from spark_pulse.agent import agent_pb2 as pb
 from spark_pulse.agent import agent_pb2_grpc as pb_grpc
 from spark_pulse.agent import control_state
 from spark_pulse.agent import identity as ident
+from spark_pulse.agent import join
 from spark_pulse.agent.enrollment import EnrollmentLedger, NodeState
 from spark_pulse.agent.errors import EnrollmentRejected
 from spark_pulse.agent.facts import facts_dict
@@ -44,6 +46,7 @@ from spark_pulse.agent.leadership import (
     NotLeaderInfo,
     NOT_LEADER_DETAIL,
     REFUNDED_METADATA,
+    STANDING_METADATA,
     EndpointsSource,
     LeaderCheck,
     trailing_metadata,
@@ -139,11 +142,14 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
         ledger: EnrollmentLedger,
         hub: AgentHub,
         leader_check: LeaderCheck | None = None,
+        on_spent: Callable[[], None] | None = None,
     ):
         self.ca = ca
         self.ledger = ledger
         self.hub = hub
         self.leader_check = leader_check
+        #: Called when a token was redeemed and the node enrolled.
+        self.on_spent = on_spent
 
     async def _refuse_if_standby(self, context: grpc.aio.ServicerContext) -> None:
         """Only the leader issues node certificates (#283).
@@ -221,23 +227,75 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
                 "to obtain a new certificate, or remove the node first",
             )
             raise AssertionError("unreachable")  # pragma: no cover
+        # A join token carries the pin of the CA that minted it; the secret is
+        # what the ledger knows. A pin that is not this CA's is a token from
+        # another cluster, said as such rather than as "not recognised".
+        secret = request.token
+        presented = join.parse_token(request.token)
+        if presented is not None:
+            pin, secret = presented
+            if pin != self.ca.trust_bundle_pin:
+                await context.abort(
+                    grpc.StatusCode.PERMISSION_DENIED,
+                    "enrollment token was minted for a different cluster",
+                )
+                raise AssertionError("unreachable")  # pragma: no cover
+        known = self.ledger.token_for(secret)
+        if known is not None and known.join and presented is None:
+            # A join token is the whole `sp-join-v1.<pin>.<secret>` string: a
+            # bare secret skips the cluster check the prefix exists for.
+            await context.abort(
+                grpc.StatusCode.PERMISSION_DENIED,
+                "a join token is presented as the command gives it, with its pin",
+            )
+            raise AssertionError("unreachable")  # pragma: no cover
         try:
-            node_id = self.ledger.redeem_token(request.token)
+            node_id = self.ledger.redeem_token(secret)
         except EnrollmentRejected as exc:
             # The message says which of unknown/expired/used it was, because
             # an operator debugging a failed install needs to know whether to
             # wait or to mint another.
             await context.abort(grpc.StatusCode.PERMISSION_DENIED, str(exc))
             raise AssertionError("unreachable")  # pragma: no cover
+        grant = self.ledger.token_for(secret)
+        created: join.Registration | bool = False
+        if grant is not None and grant.join:
+            # The registry row of a join-enrolled node is made here, with the
+            # address this connection came from; the id is the ledger's.
+            address = join.peer_address(context.peer())
+            try:
+                created = await asyncio.to_thread(
+                    join.register_joined, self.ledger, node_id, address
+                )
+            except ValueError as exc:
+                # A taken address or id: the node's problem, not worth a retry.
+                self.ledger.unredeem_token(secret, node_id)
+                await context.abort(
+                    grpc.StatusCode.FAILED_PRECONDITION,
+                    f"this node could not be registered: {exc}",
+                )
+                raise AssertionError("unreachable")  # pragma: no cover
+            except Exception as exc:  # noqa: BLE001 - ours (the registry), refunded
+                logger.exception("could not register the joined node %s", node_id)
+                # register_joined has already undone its own writes.
+                self.ledger.unredeem_token(secret, node_id)
+                context.set_trailing_metadata(((REFUNDED_METADATA, "1"),))
+                await context.abort(
+                    grpc.StatusCode.UNAVAILABLE,
+                    f"could not register the node ({exc}); retry",
+                )
+                raise AssertionError("unreachable")  # pragma: no cover
         try:
             issued = self.ca.issue_node_certificate(request.csr_pem, node_id)
         except CSR_ERRORS as exc:
             self.ledger.remove(node_id)
+            join.forget_registered(node_id, created)
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"bad CSR: {exc}")
             raise AssertionError("unreachable")  # pragma: no cover
         except Exception as exc:  # noqa: BLE001 — ours, not the CSR's
             logger.exception("could not issue a certificate for %s", node_id)
-            self.ledger.unredeem_token(request.token, node_id)
+            self.ledger.unredeem_token(secret, node_id)
+            join.forget_registered(node_id, created)
             context.set_trailing_metadata(((REFUNDED_METADATA, "1"),))
             await context.abort(
                 grpc.StatusCode.UNAVAILABLE,
@@ -249,16 +307,33 @@ class EnrollmentServicer(pb_grpc.EnrollmentServicer):
             issued,
             node_id,
             context,
-            rollback=lambda: self.ledger.unredeem_token(request.token, node_id),
+            rollback=lambda: (
+                self.ledger.unredeem_token(secret, node_id),
+                join.forget_registered(node_id, created),
+            ),
         )
         self.ledger.record_issue(
             node_id,
             public_key_fingerprint=ident.public_key_fingerprint(issued.certificate_pem),
             not_after=issued.not_after.timestamp(),
             facts=facts_dict(request.facts),
+            summary=join.summary_of(request.facts),
         )
         logger.info("enrolled node %s as %s", request.requested_name, node_id)
+        if self.on_spent is not None:
+            self.on_spent()
         return self._identity(node_id, issued)
+
+    async def GetTrustBundle(  # noqa: N802 — the generated name
+        self, request: pb.TrustBundleRequest, context: grpc.aio.ServicerContext
+    ) -> pb.TrustBundle:
+        """The public CA bundle, for an agent that has not been handed one.
+
+        Unauthenticated by design and a secret by nothing: the bundle is the
+        public half of the CA. The agent checks it against the pin its
+        operator's command carried before it trusts it or sends a token.
+        """
+        return pb.TrustBundle(trust_bundle_pem=self.ca.trust_bundle_pem)
 
     async def Renew(  # noqa: N802 — the generated name
         self, request: pb.RenewRequest, context: grpc.aio.ServicerContext
@@ -371,6 +446,8 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
             facts=facts_dict(hello.facts),
         )
         if not verdict:
+            if verdict.standing:
+                context.set_trailing_metadata(((STANDING_METADATA, verdict.standing),))
             await context.abort(grpc.StatusCode.PERMISSION_DENIED, verdict.reason)
             return
 
@@ -384,6 +461,19 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
                     leader=standby.leader,
                     endpoints=list(standby.endpoints),
                     term=standby.term,
+                )
+            )
+            return
+
+        if hello.probe:
+            # Only the standing was asked: accepted, and nothing attached,
+            # so a node that is connected stays connected.
+            yield pb.ControlMessage(
+                welcome=pb.Welcome(
+                    cluster_id=self.hub.cluster_id,
+                    epoch=self.hub.epoch,
+                    server_time_unix=int(time.time()),
+                    **_outbound_fields(),
                 )
             )
             return
@@ -424,6 +514,21 @@ class NodeSessionServicer(pb_grpc.NodeSessionServicer):
                         raised,
                     )
             except (RuntimeError, SQLAlchemyError, TimeoutError) as exc:
+                from spark_pulse.tools.leadership import NotLeader
+
+                if isinstance(exc, NotLeader):
+                    # The lease moved while this agent was being served: tell
+                    # it who leads now, as a standby would.
+                    standby = await leader_info(self.leader_check, context)
+                    if standby is not None:
+                        yield pb.ControlMessage(
+                            not_leader=pb.NotLeader(
+                                leader=standby.leader,
+                                endpoints=list(standby.endpoints),
+                                term=standby.term,
+                            )
+                        )
+                        return
                 # The term could not be written down. Not a verdict on the
                 # node: say so once per node (a damaged term row is logged,
                 # throttled, where it is read) and let it retry.

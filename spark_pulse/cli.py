@@ -26,6 +26,8 @@ from spark_pulse.config import (
     BIND_HOST_ENV,
     InsecureBindError,
     ControlAgentError,
+    HaConfigError,
+    assert_ha_config,
 )
 
 
@@ -77,6 +79,18 @@ def start(host, port, workers, env_file, control_only, dry_run):
     # auth is off. Check here too so the operator gets a clean message instead
     # of a uvicorn import-time traceback.
     os.environ[BIND_HOST_ENV] = host
+    if workers != 1:
+        # Each worker is a process with its own agent hub and its own copy of
+        # every singleton loop (#284): they would fight over the agents and the
+        # records. Replicas are separate processes on PostgreSQL with a cluster
+        # key, one leader at a time, never a worker count.
+        click.echo(
+            "Error: --workers must be 1. Several workers are several control "
+            "planes on one database, each starting its own reconciler and "
+            "agent hub; run replicas on PostgreSQL with a cluster key instead.",
+            err=True,
+        )
+        sys.exit(2)
     try:
         assert_bind_is_safe(host)
     except InsecureBindError as exc:
@@ -90,6 +104,12 @@ def start(host, port, workers, env_file, control_only, dry_run):
     try:
         config.control_agent  # noqa: B018 — a typo fails here, not at first use
     except ControlAgentError as exc:
+        _restore_env("SPARK_PULSE_CONTROL_AGENT", before)
+        click.echo(f"Error: {exc}", err=True)
+        sys.exit(2)
+    try:
+        assert_ha_config()
+    except HaConfigError as exc:
         _restore_env("SPARK_PULSE_CONTROL_AGENT", before)
         click.echo(f"Error: {exc}", err=True)
         sys.exit(2)
@@ -205,7 +225,7 @@ def install(host, port, service_user, use_user, no_start, control_only, with_age
             sys.exit(1)
     try:
         try:
-            install_systemd(
+            notes = install_systemd(
                 host=host,
                 port=port,
                 user=service_user,
@@ -228,6 +248,8 @@ def install(host, port, service_user, use_user, no_start, control_only, with_age
                     click.echo(f"Warning: {exc}", err=True)
             raise
         click.echo(f"Installed systemd service '{SERVICE_NAME}'.")
+        for note in notes or ():
+            click.echo(note, err=True)
         if no_start:
             click.echo(
                 "Service installed but not started. Run 'spark-pulse start-service' to start."
@@ -405,8 +427,10 @@ def uninstall(use_user):
     """Remove the systemd service."""
     scope = "user" if use_user else "system"
     try:
-        uninstall_systemd(scope=scope)
+        notes = uninstall_systemd(scope=scope)
         click.echo(f"Removed systemd service '{SERVICE_NAME}'.")
+        for note in notes or ():
+            click.echo(note, err=True)
     except PermissionError:
         if use_user:
             click.echo(
@@ -479,6 +503,98 @@ def mcp(url):
     from spark_pulse.mcp_server import main as mcp_main
 
     mcp_main(url or f"http://127.0.0.1:{config.webui_port}")
+
+
+@main.group()
+def node():
+    """Add and manage nodes."""
+
+
+@node.command("join-token")
+@click.option("--name", required=True, help="A name for the node that will join.")
+@click.option(
+    "--ttl",
+    "ttl",
+    default=900,
+    show_default=True,
+    type=int,
+    help="Seconds the token stays valid (60 to 3600).",
+)
+@click.option(
+    "--preapproved",
+    is_flag=True,
+    help="Let the node in without waiting for you to admit it.",
+)
+@click.option(
+    "--sudoers/--no-sudoers",
+    "sudoers",
+    default=True,
+    show_default=True,
+    help="Install the doctor's sudoers drop-ins on the node (needs sudo there).",
+)
+@click.option(
+    "--helper",
+    is_flag=True,
+    help="Also install the privileged helper on the node (needs sudo there).",
+)
+@click.option(
+    "--url",
+    envvar="SPARK_PULSE_URL",
+    default=None,
+    help="The control plane, e.g. http://spark-01:8100 (default: this machine).",
+)
+def join_token(name, ttl, preapproved, sudoers, helper, url):
+    """Mint a join token and print the command to run on the new node.
+
+    The token is shown once. It is a credential: anyone holding it can enrol a
+    machine until it expires or is used.
+    """
+    import httpx
+
+    from spark_pulse.config import config
+
+    base = (url or f"http://127.0.0.1:{config.webui_port}").rstrip("/")
+    try:
+        response = httpx.post(
+            f"{base}/api/nodes/join-tokens",
+            json={
+                "name": name,
+                "ttl_seconds": ttl,
+                "preapproved": preapproved,
+                "sudoers": sudoers,
+                "helper": helper,
+            },
+            timeout=30,
+        )
+    except httpx.HTTPError as exc:
+        click.echo(f"Error: could not reach {base}: {exc}", err=True)
+        sys.exit(1)
+    if response.status_code == 401:
+        click.echo(
+            f"Error: {base} requires sign-in. Mint the token from the web UI "
+            "(Nodes, Join a node) instead.",
+            err=True,
+        )
+        sys.exit(1)
+    if response.status_code != 200:
+        try:
+            detail = response.json().get("detail", response.text)
+        except ValueError:
+            detail = response.text
+        click.echo(f"Error: {detail}", err=True)
+        sys.exit(1)
+    data = response.json()
+    if data.get("warning"):
+        click.echo(f"Warning: {data['warning']}", err=True)
+    click.echo(f"Run on the new node (valid until {data['expires_at']}):")
+    click.echo("")
+    click.echo(data["command"])
+    click.echo("")
+    click.echo(
+        "The node joins as preapproved."
+        if data["preapproved"]
+        else "The node waits for you to admit it."
+    )
 
 
 def load_env(env_file: str):

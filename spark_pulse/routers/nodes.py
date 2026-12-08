@@ -28,14 +28,17 @@ import asyncio
 import ipaddress
 import logging
 import socket
+import time
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 
 from spark_pulse import tools
+from spark_pulse.tools import leadership
 from spark_pulse.agent import doctor as node_doctor
 from spark_pulse.agent import node_tuning
+from spark_pulse.agent import join as agent_join
 from spark_pulse.agent import onboarding
 from spark_pulse.agent.doctor_checks import helper_currency
 from spark_pulse.agent.doctor_checks.helper import CONTROL_REMEDY
@@ -83,7 +86,22 @@ def _node_payload(node: Any) -> dict[str, Any]:
         data["agent"] = {"enrolled": False, "connected": False}
         return data
     node_id = runtime.control_node_id if node.is_control_plane else node.id
-    enrolled = bool(node_id) and runtime.server.ledger.get(node_id) is not None
+    entry = runtime.server.ledger.get(node_id) if node_id else None
+    if entry is not None and entry.state == "awaiting_approval":
+        # Enrolled with a join token and not admitted (#282): it holds an
+        # identity but is not connected, not schedulable and not offered work.
+        data["state"] = "awaiting_approval"
+        data["schedulable"] = False
+        data["agent"] = {"enrolled": True, "connected": False}
+        data["awaiting"] = agent_join.awaiting_payload(entry)
+        return data
+    enrolled = entry is not None
+    if not leadership.is_leader():
+        # A standby holds no agent streams, so the hub would call every node
+        # dead. It does not know: the registry's last reading stands, and the
+        # page says the leader is the one that can tell.
+        data["agent"] = {"enrolled": enrolled, "connected": False, "standby": True}
+        return data
     connection = runtime.hub.get(node_id) if enrolled else None
     data["agent"] = {
         "enrolled": enrolled,
@@ -178,7 +196,7 @@ def discover(timeout: float = Query(3.0, ge=0.1, le=15.0)):
     ever run Spark Pulse. ``registered`` marks the peers already in the
     registry so the UI does not offer to add them twice.
     """
-    # inert-control: only marks addresses already registered; own addresses
+    # registry-all: only marks addresses already registered; own addresses
     # are filtered separately below when the control agent is off.
     nodes = tools.node_registry.list_nodes()
     known = {node.address for node in nodes}
@@ -224,10 +242,185 @@ def diagnostics():
 # ── The registry ─────────────────────────────────────────────────────────────
 
 
+#: A join token's lifetime: short, because it is a credential. The default is
+#: long enough to walk to the machine and paste a command.
+JOIN_TTL_DEFAULT = 900
+JOIN_TTL_MIN = 60
+JOIN_TTL_MAX = 3600
+
+
+@router.post("/join-tokens")
+def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
+    """Mint a single-use join token and the command that spends it (#282).
+
+    The token is returned here, once, and never again: only its hash is kept.
+    Declared before the ``/{node_id}`` routes so ``join-tokens`` is not a node.
+    """
+    runtime = agent_runtime.current()
+    if runtime is None:
+        raise HTTPException(
+            status_code=503,
+            detail="the agent transport is not running, so no node can join",
+        )
+    name = str(body.get("name") or "").strip()
+    if not name or len(name) > 64 or any(c in name for c in "\r\n\x00"):
+        raise HTTPException(
+            status_code=400,
+            detail="name the node: one line, 64 characters at most",
+        )
+    try:
+        ttl = int(body.get("ttl_seconds", JOIN_TTL_DEFAULT))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="ttl_seconds is a number") from exc
+    if not JOIN_TTL_MIN <= ttl <= JOIN_TTL_MAX:
+        raise HTTPException(
+            status_code=400,
+            detail=f"ttl_seconds must be {JOIN_TTL_MIN} to {JOIN_TTL_MAX}",
+        )
+    flags: dict[str, bool] = {}
+    for key in ("preapproved", "sudoers", "helper"):
+        value = body.get(key, False)
+        if not isinstance(value, bool):
+            raise HTTPException(status_code=400, detail=f"{key} is true or false")
+        flags[key] = value
+    preapproved = flags["preapproved"]
+    if preapproved and not config.auth_enabled:
+        # With auth off the API answers every caller on the LAN, so a
+        # pre-approved token would let any of them enrol a node in one step.
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "a pre-approved join needs auth_enabled: with sign-in off, "
+                "anyone who can reach this API counts as the operator, so a "
+                "node must wait for approval"
+            ),
+        )
+
+    server = runtime.server
+    # Everything the command needs but the token is worked out first: a failure
+    # here costs nothing, where one after minting would leave a live credential
+    # nobody was given.
+    host = _control_address()
+    if not host or _is_loopback(host):
+        # Never the URL the browser used (often localhost): a node cannot dial it.
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "the control node has no address a new node can dial; set one "
+                "on the control plane's own entry (Nodes, the control node)"
+            ),
+        )
+    from spark_pulse.tools import is_simulation
+
+    bundles = agent_join.bundle_hashes()
+    if not bundles and is_simulation():
+        # Simulation packages no agent binary and runs no installer: the
+        # command is shown, never run, so stub hashes keep Join usable.
+        bundles = {
+            "aarch64-unknown-linux-musl": "0" * 64,
+            "x86_64-unknown-linux-musl": "1" * 64,
+        }
+    if not bundles:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "this control plane packages no agent binary, so a joining node "
+                "would have nothing to install; install a release build"
+            ),
+        )
+    if host.lower() not in server.names:
+        # Refused, not warned: the node verifies the name it dials and would
+        # fail the handshake with the token already minted.
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"the listener certificate does not cover {host} (it covers "
+                f"{', '.join(server.names)}); restart the control plane so it "
+                "is issued for this address"
+            ),
+        )
+    secret = server.mint_token(name, ttl=ttl, preapproved=preapproved, join=True)
+    try:
+        token = agent_join.format_token(server.trust_bundle_pin, secret)
+        asyncio.run_coroutine_threadsafe(
+            server.hold_enrollment(ttl), runtime.loop
+        ).result(timeout=15)
+        command = agent_join.join_command(
+            web_url=_web_url(request, host, list(server.names)),
+            token=token,
+            control=agent_join.host_port(host, server.session_port),
+            enroll_targets=agent_join.host_port(host, server.enrollment_port),
+            ca_pin=server.trust_bundle_pin,
+            bundles=bundles,
+            sudoers=flags["sudoers"],
+            helper=flags["helper"],
+        )
+    except Exception as exc:  # noqa: BLE001 - the token is useless without it
+        server.revoke_token(secret)
+        try:
+            # The hold set before the failure would keep the listener open for
+            # the token's whole life: look again now that it is gone.
+            asyncio.run_coroutine_threadsafe(
+                server.release_if_idle(), runtime.loop
+            ).result(timeout=15)
+        except Exception:  # noqa: BLE001 - best effort, the failure is reported below
+            logger.exception("could not release the enrolment listener")
+        logger.exception("could not prepare a join token")
+        raise HTTPException(
+            status_code=503, detail="the join command could not be prepared"
+        ) from exc
+    if is_simulation() and name.startswith("sim-"):
+        from spark_pulse.mock import agent_node as sim_node
+
+        asyncio.run_coroutine_threadsafe(
+            sim_node.simulate_join(server, token, name), runtime.loop
+        )
+    return {
+        "name": name,
+        "id": server.ledger.token_id_of(secret),
+        "token": token,
+        "ca_pin": server.trust_bundle_pin,
+        "expires_at": datetime.fromtimestamp(
+            time.time() + ttl, tz=timezone.utc
+        ).isoformat(),
+        "preapproved": preapproved,
+        "command": command,
+        "bundles": bundles,
+        "warning": None,
+    }
+
+
+@router.delete("/join-tokens/{token_id}")
+def revoke_join_token(token_id: str):
+    """End a join token that nobody has used yet (#282).
+
+    Declared before ``DELETE /{node_id}`` so ``join-tokens`` is not a node.
+    """
+    runtime = agent_runtime.current()
+    if runtime is None:
+        raise HTTPException(
+            status_code=503, detail="the agent transport is not running"
+        )
+    revoked = runtime.server.ledger.revoke_join_token(token_id)
+    if revoked is None:
+        raise HTTPException(status_code=404, detail="No such join token")
+    if revoked is False:
+        raise HTTPException(
+            status_code=409, detail="that join token is already used or expired"
+        )
+    # The hold set at minting would keep the listener open until the token's
+    # expiry: look again now that it is gone.
+    asyncio.run_coroutine_threadsafe(
+        runtime.server.release_if_idle(), runtime.loop
+    ).result(timeout=15)
+    return {"revoked": True}
+
+
 @router.get("")
 def list_nodes():
     """Every registered node, control plane first."""
-    # inert-control: _node_payload reports it as not connected, not schedulable.
+    # registry-all: the listing; _node_payload reports an inert control row
+    # and an awaiting node as what they are (not connected, not schedulable).
     return [_node_payload(node) for node in tools.node_registry.list_nodes()]
 
 
@@ -276,6 +469,20 @@ def update_node(node_id: str, body: dict[str, Any] = Body(...)):
     ``schedulable: false`` gates new placements only; a run already on the node
     is left alone. It is refused (409) when it would leave no schedulable node.
     """
+    if "state" in body:
+        # Only a join, an admit and a deny move a node into or out of awaiting
+        # approval; a PATCH that did either would skip the human decision.
+        current = tools.node_registry.get_node(node_id)
+        if body.get("state") == "awaiting_approval" or (
+            current is not None and current.state == "awaiting_approval"
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "a node's approval state changes only by joining, "
+                    "admitting or denying it"
+                ),
+            )
     if body.get("schedulable") is False:
         others = [
             n
@@ -489,10 +696,21 @@ async def install_node_agent(node_id: str, body: dict[str, Any] = Body(...)):
     return report
 
 
+def _refuse_awaiting(node: Any) -> None:
+    """An awaiting node has no standing yet: nothing is done to it but admit
+    or deny (an install would hand an unadmitted identity a second way in)."""
+    if getattr(node, "state", "") == "awaiting_approval":
+        raise HTTPException(
+            status_code=409,
+            detail="awaiting approval: admit or deny it first",
+        )
+
+
 def _peer_or_404(node_id: str) -> Any:
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    _refuse_awaiting(node)
     if node.is_control_plane:
         raise HTTPException(
             status_code=400,
@@ -501,6 +719,35 @@ def _peer_or_404(node_id: str) -> Any:
     if not node.address:
         raise HTTPException(status_code=400, detail=f"{node.name} has no address")
     return node
+
+
+def _is_loopback(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def _web_url(request: Request, host: str, names: list[str]) -> str:
+    """Where a node fetches ``install.sh``.
+
+    When the name the operator reached this control plane by is one the
+    listener certificate covers (so a node can dial it too), that name, scheme
+    and port as the request carried them: a proxy or a non-default port lands
+    in the command. Forwarding headers count only where the server is run to
+    trust them (it rewrites the request's scheme and host itself). Any other
+    name is the browser's own (``localhost``, a DNS alias nodes cannot see),
+    so the control address and the configured port stand in.
+    """
+    reached = (request.url.hostname or "").lower()
+    if reached and reached in {n.lower() for n in names}:
+        scheme = request.url.scheme
+        if scheme in ("http", "https"):
+            default = 443 if scheme == "https" else 80
+            return f"{scheme}://{agent_join.host_port(reached, request.url.port or default)}"
+    return f"http://{agent_join.host_port(host, config.webui_port)}"
 
 
 def _control_address(peer: str = "") -> str:
@@ -608,6 +855,7 @@ async def update_node_agent(node_id: str):
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    _refuse_awaiting(node)
     if node.is_control_plane:
         raise HTTPException(
             status_code=400,
@@ -639,6 +887,7 @@ def probe_node_outbound(node_id: str):
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    _refuse_awaiting(node)
     try:
         return tools.outbound.probe_node(node)
     except Exception as exc:  # noqa: BLE001 — the transport's own words
@@ -663,6 +912,7 @@ async def diagnose_node(node_id: str):
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    _refuse_awaiting(node)
     runtime = agent_runtime.current()
     if runtime is None:
         raise HTTPException(
@@ -683,35 +933,37 @@ async def diagnose_node(node_id: str):
         access=_doctor_access(node),
         connector=onboarding.connector_factory(),
         tunings=config.memory_node_tuning,
+        auth_enabled=config.auth_enabled,
     )
     return {**report.to_dict(), "node_id": node.id}
 
 
 @router.post("/{node_id}/doctor")
 async def treat_node(node_id: str, body: dict[str, Any] = Body(default={})):
-    """Diagnose, repair what is safely repairable over SSH, and check again.
+    """Diagnose, repair what is safely repairable, and check again.
 
-    Only ``fixable-here`` findings are acted on; re-enrolment and a dead disk
-    are reported, never attempted. ``sudo_password`` is used for this call and
-    kept nowhere.
+    Each repair is carried out the way the node allows: through its privileged
+    helper, over SSH with sudo, or reported as the line to run on that machine.
+    The control node and a node with no SSH user are treated too (helper or
+    line, never a login to itself); ``repairs[].via`` says which was used. Only
+    ``fixable-here`` findings are acted on; re-enrolment and a dead disk are
+    reported, never attempted. A disruptive helper repair runs only while
+    sign-in is on. ``sudo_password`` is used for this call, only for an SSH
+    step, and kept nowhere.
     """
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
-    if node.is_control_plane:
+    _refuse_awaiting(node)
+    if tools.node_registry.is_inert_control(node):
         raise HTTPException(
-            status_code=400,
-            detail="the control node runs its own agent; treat it by upgrading "
-            "and restarting the control plane, not over SSH",
+            status_code=409,
+            detail=(
+                "not connected: this control plane runs no agent of its own "
+                "(control-only), so there is nothing to treat on it"
+            ),
         )
     access = _doctor_access(node)
-    if access is None:
-        raise HTTPException(
-            status_code=400,
-            detail=f"{node.name} has no SSH user in the registry, so a repair "
-            "cannot log in. Install its agent from the Cluster page, which "
-            "records one.",
-        )
     runtime = agent_runtime.current()
     if runtime is None:
         raise HTTPException(
@@ -726,10 +978,11 @@ async def treat_node(node_id: str, body: dict[str, Any] = Body(default={})):
     async def sudo(_question: str) -> str | None:
         return sudo_password
 
+    target = runtime.control_node_id if node.is_control_plane else node.id
     try:
         report = await node_doctor.treat(
             runtime.server,
-            node.id,
+            target,
             access=access,
             connector=onboarding.connector_factory(),
             sudo_password_prompt=sudo,
@@ -737,6 +990,7 @@ async def treat_node(node_id: str, body: dict[str, Any] = Body(default={})):
             apply=apply,
             restore=restore,
             install_helper=install_helper,
+            auth_enabled=config.auth_enabled,
         )
     except BootstrapError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -775,6 +1029,93 @@ def _doctor_access(node: Any) -> Any | None:
     return NodeAccess(host=node.address, username=node.ssh_user)
 
 
+def _awaiting_or_error(
+    node_id: str, *, repair: bool = False, repair_denied: bool = False
+):
+    """The runtime and node of one awaiting approval.
+
+    With ``repair`` a half-finished admit also passes: the ledger already
+    accepts it but its row still says awaiting (the second step of an earlier
+    admit never landed), which the caller finishes. ``repair_denied`` is the
+    same for a deny: the ledger already refuses it and its row remains.
+    """
+    runtime = agent_runtime.current()
+    if runtime is None:
+        raise HTTPException(
+            status_code=503, detail="the agent transport is not running"
+        )
+    node = tools.node_registry.get_node(node_id)
+    entry = runtime.server.ledger.get(node_id)
+    if node is None or entry is None:
+        raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    half_admitted = (
+        repair and entry.state == "accepted" and node.state == "awaiting_approval"
+    )
+    half_denied = (
+        repair_denied and entry.state == "denied" and node.state == "awaiting_approval"
+    )
+    if entry.state != "awaiting_approval" and not (half_admitted or half_denied):
+        raise HTTPException(
+            status_code=409,
+            detail=f"{node.label} is {entry.state}, not awaiting approval",
+        )
+    return runtime, node
+
+
+@router.post("/{node_id}/admit")
+def admit_node(node_id: str):
+    """Admit a node that joined with a token and is awaiting approval (#282).
+
+    Only the operator can; the agent retries on its normal backoff and
+    connects once admitted. Not an MCP tool: it is the human approval the
+    token flow exists to require.
+    """
+    runtime, node = _awaiting_or_error(node_id, repair=True)
+    # The row first, then the ledger, and the row back if the ledger refuses:
+    # a node the ledger accepts while its row still says awaiting is never left
+    # by a failure here (and one left so by a crash is finished by a retry).
+    updated = tools.node_registry.update_node(node_id, state="unknown")
+    if runtime.server.ledger.get(node_id).state == "awaiting_approval":
+        try:
+            runtime.server.ledger.admit(node_id)
+        except (KeyError, ValueError) as exc:
+            tools.node_registry.update_node(node_id, state=node.state)
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except Exception:
+            tools.node_registry.update_node(node_id, state=node.state)
+            raise
+    return _node_payload(updated)
+
+
+@router.post("/{node_id}/deny")
+def deny_node(node_id: str):
+    """Refuse a node that joined with a token (#282).
+
+    Its identity is marked denied (an agent that keeps dialling is refused)
+    and its row leaves the node list; a node wanting back in joins again with
+    a new token.
+    """
+    runtime, _node = _awaiting_or_error(node_id, repair_denied=True)
+    # The row first, then the ledger, and the row back if the ledger refuses:
+    # a node still listed awaiting after it was denied is never the outcome of
+    # one failure (and one left by a crash is finished by retrying).
+    removed = tools.node_registry.remove_node(node_id)
+    try:
+        if runtime.server.ledger.get(node_id).state != "denied":
+            runtime.server.ledger.deny(node_id, "denied by an operator")
+    except Exception as exc:
+        tools.node_registry.register_joined(
+            node_id=removed.id,
+            name=removed.name,
+            address=removed.address,
+            state="awaiting_approval",
+        )
+        if isinstance(exc, (KeyError, ValueError)):
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise
+    return {"denied": True, "node": {**removed.to_dict(), "state": "denied"}}
+
+
 @router.delete("/{node_id}")
 def remove_node(node_id: str):
     """Forget a node.
@@ -789,6 +1130,23 @@ def remove_node(node_id: str):
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if node.state == "awaiting_approval":
+        # Its identity goes too: left in the ledger, a rerun of the join would
+        # find an awaiting identity for a node nobody knows and keep it.
+        runtime = agent_runtime.current()
+        if runtime is not None:
+            try:
+                runtime.server.ledger.remove(node_id)
+            except Exception:
+                # Roll the row back: forgotten here and still known there is
+                # the inconsistent half.
+                tools.node_registry.register_joined(
+                    node_id=node.id,
+                    name=node.name,
+                    address=node.address,
+                    state="awaiting_approval",
+                )
+                raise
     tools.agent_update.forget_node(node_id)
     try:
         # Its timeline and cursor go with it: a node enrolled again later is

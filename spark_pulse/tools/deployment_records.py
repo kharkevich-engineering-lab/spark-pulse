@@ -29,7 +29,7 @@ from typing import Any
 
 from sqlalchemy import JSON, String, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, object_session
 
 from spark_pulse.config import config
 from spark_pulse.db import Base, engine, is_done, mark_done_within, session_scope
@@ -98,7 +98,18 @@ def _fields_of(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _row_of(record: dict[str, Any]) -> DeploymentRow:
+def _fence(db: Any) -> None:
+    """Hold a write to the lease (#315): in the writer's own transaction, the
+    lease row must still name this process and term. A no-op unless this
+    process holds a lease in HA mode, so single-replica writes are unchanged."""
+    from spark_pulse.tools import leadership
+
+    leadership.fence(db)
+
+
+def _row_of(record: dict[str, Any], db: Any, fenced: bool = True) -> DeploymentRow:
+    if fenced:
+        _fence(db)
     _guard_transition(None, record)
     return DeploymentRow(**_fields_of(record))
 
@@ -122,7 +133,7 @@ def _guard_transition(before: dict[str, Any] | None, after: dict[str, Any]) -> N
     logger.error("deployment record written outside the state machine: %s", refusal)
 
 
-def _apply(row: DeploymentRow, record: dict[str, Any]) -> bool:
+def _apply(row: DeploymentRow, record: dict[str, Any], fenced: bool = True) -> bool:
     """Copy ``record`` onto an existing row; ``False`` if nothing differed.
 
     Assigning an equal-but-distinct dict to a JSON column still marks the
@@ -136,6 +147,10 @@ def _apply(row: DeploymentRow, record: dict[str, Any]) -> bool:
     changed = False
     for column, value in _fields_of(record).items():
         if getattr(row, column) != value:
+            if not changed and fenced:
+                # Only a write that changes something is fenced: a no-op save
+                # must not take a lock on the lease row per untouched record.
+                _fence(object_session(row))
             setattr(row, column, value)
             changed = True
     return changed
@@ -155,7 +170,7 @@ _IMPORT_KEY = "deployments.imported_from_json"
 _IMPORT_LOCK = threading.Lock()
 
 
-def _write_row(db, record: dict[str, Any]) -> None:
+def _write_row(db, record: dict[str, Any], fenced: bool = True) -> None:
     """Store one record inside the caller's transaction.
 
     Get-then-write, not ``merge``: see the house rule in :mod:`spark_pulse.db`
@@ -164,9 +179,33 @@ def _write_row(db, record: dict[str, Any]) -> None:
     """
     row = db.get(DeploymentRow, str(record.get("id") or ""))
     if row is None:
-        db.add(_row_of(record))
+        db.add(_row_of(record, db, fenced))
     else:
-        _apply(row, record)
+        _apply(row, record, fenced)
+
+
+def _may_import() -> bool:
+    """Only the lease holder imports the legacy file (HA). A standby reads the
+    table as it is, so a pending import never turns into a refused write."""
+    from spark_pulse.tools import leadership
+
+    from spark_pulse import cluster
+
+    lease = leadership.current()
+    if lease is not None:
+        return not lease.ha or lease.holds()
+    # No lease installed yet (start-up reads the state file before it exists):
+    # in HA that is not a leader, so nothing imports until one holds the lease.
+    return not cluster.ha_mode()
+
+
+def _may_write() -> bool:
+    """Whether this process may repair a record on a read path: a standby
+    only reports what it read."""
+    from spark_pulse.tools import leadership
+
+    lease = leadership.current()
+    return lease is None or not lease.ha or lease.is_leader()
 
 
 def _migrate_from_json() -> None:
@@ -177,6 +216,8 @@ def _migrate_from_json() -> None:
     should be able to see what was imported.
     """
     if is_done(_IMPORT_KEY):
+        return
+    if not _may_import():
         return
     with _IMPORT_LOCK:
         if is_done(_IMPORT_KEY):
@@ -197,7 +238,10 @@ def _migrate_from_json() -> None:
                     return
                 for record in data:
                     if isinstance(record, dict) and record.get("id"):
-                        _write_row(db, record)
+                        # Unfenced: a startup import is the holder's own and
+                        # runs on the way to leading, before the lease is
+                        # ready; a standby never gets here (_may_import).
+                        _write_row(db, record, fenced=False)
         except IntegrityError:
             # A second control plane against the same PostgreSQL claimed it
             # between the read and the insert. Our whole transaction rolled
@@ -234,7 +278,7 @@ def load() -> list[dict[str, Any]]:
             # every deployment another thread created since this load began —
             # on the read path, which callers reasonably assume writes nothing
             # they did not ask for.
-            if record.get("id"):
+            if record.get("id") and _may_write():
                 update(str(record["id"]), launch_command=record["launch_command"])
     return data
 
@@ -297,11 +341,12 @@ def save(records: list[dict[str, Any]]) -> None:
             }
             for row_id, row in stored.items():
                 if row_id not in wanted:
+                    _fence(db)
                     db.delete(row)
             for record_id, record in wanted.items():
                 row = stored.get(record_id)
                 if row is None:
-                    db.add(_row_of(record))
+                    db.add(_row_of(record, db))
                 else:
                     _apply(row, record)
 
@@ -334,7 +379,7 @@ def upsert(record: dict[str, Any]) -> None:
         with session_scope() as db:
             row = db.get(DeploymentRow, deployment_id)
             if row is None:
-                db.add(_row_of(record))
+                db.add(_row_of(record, db))
             else:
                 _apply(row, record)
 
@@ -411,6 +456,7 @@ def delete_many(deployment_ids: Iterable[str]) -> int:
             for deployment_id in named:
                 row = db.get(DeploymentRow, deployment_id)
                 if row is not None:
+                    _fence(db)
                     db.delete(row)
                     removed += 1
     for deployment_id in named:
