@@ -1361,14 +1361,15 @@ async def test_the_token_and_the_window_end_when_the_agent_has_enrolled_not_afte
             result = await super().__call__(node, user, argv, **kwargs)
             if argv[:1] == ["install"]:
                 # The unit is "still starting": the install is not over.
-                await asyncio.sleep(2.0)
+                await asyncio.sleep(3.5)
                 seen.append(
                     (agent_server._window_users > 0, agent_server.ledger.live_tokens())
                 )
             return result
 
     node = make_node(tmp_path, runner=Lingering())
-    await do_install(agent_server, agent_fleet, node, agent_bundle)
+    report = await do_install(agent_server, agent_fleet, node, agent_bundle)
+    assert report.connected, "enrolment completed before the window closed"
     assert seen == [(False, 0)]
 
 
@@ -1507,3 +1508,82 @@ async def test_what_a_failed_run_did_is_recorded_before_it_is_raised():
     (call,) = report.privileged_calls
     assert call["returncode"] == 1
     assert [c.capability for c in report.concessions] == ["linger"]
+
+
+async def test_a_failure_to_open_the_window_still_revokes_the_token(
+    agent_server, agent_fleet, agent_bundle, tmp_path, monkeypatch
+):
+    minted: list[str] = []
+    real = agent_server.mint_token
+
+    def spy(*args, **kwargs):
+        minted.append(real(*args, **kwargs))
+        return minted[-1]
+
+    async def broken():
+        raise RuntimeError("the listener would not open")
+
+    monkeypatch.setattr(agent_server, "mint_token", spy)
+    monkeypatch.setattr(agent_server, "window_enter", broken)
+    node = make_node(tmp_path)
+    with pytest.raises(RuntimeError, match="would not open"):
+        await do_install(agent_server, agent_fleet, node, agent_bundle)
+    (token,) = minted
+    grant = agent_server.ledger.token_for(token)
+    assert grant is None or grant.used_at > 0  # revoked
+    assert agent_server.ledger.live_tokens() == 0
+    assert _staged_files(node) == []
+
+
+async def test_a_missing_agent_binary_still_forgets_the_node_when_removing(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path)
+    report = await do_install(agent_server, agent_fleet, node, agent_bundle)
+    node.machine = "riscv64"  # nothing is built for it: no uninstaller to run
+    removed = await remove_node_and_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+    )
+    assert agent_server.ledger.get(report.node_id) is None
+    assert any(c.capability == "install" for c in removed.concessions)
+
+
+async def test_a_refused_sudo_password_is_one_concession_and_no_sudoers_in_argv(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path, sudo_password=SUDO_PASSWORD)
+    report = await do_install(
+        agent_server,
+        agent_fleet,
+        node,
+        agent_bundle,
+        offer_sudoers=True,
+        sudo_password_prompt=password_prompt("wrong"),
+    )
+    assert report.connected
+    assert [c.capability for c in report.concessions].count("sudoers") == 1
+    (started,) = _installer_commands(node, "install")
+    assert "--sudoers" not in started["command"]
+    assert not node.exists("/etc/sudoers.d/spark-pulse-agent-nmcli")
+
+
+async def test_uninstall_removes_only_the_drop_ins_the_agent_recorded(
+    agent_server, agent_fleet, agent_bundle, tmp_path
+):
+    node = make_node(tmp_path, sudo=SudoPolicy(mode="nopasswd"))
+    await do_install(agent_server, agent_fleet, node, agent_bundle, offer_sudoers=True)
+    # A drop-in somebody else wrote under a name this agent also uses, but that
+    # it never recorded, is not its to remove once the record says otherwise.
+    state = node.path(f"/home/{USER}/.local/share/spark-pulse/sudoers-dropins", USER)
+    state.write_text("nmcli\n")
+    await uninstall_agent_keep_identity(
+        agent_server,
+        NodeAccess(host=node.host, username=USER),
+        connector=agent_fleet,
+        bundle=agent_bundle,
+    )
+    assert not node.exists("/etc/sudoers.d/spark-pulse-agent-nmcli")
+    assert node.exists("/etc/sudoers.d/spark-pulse-agent-memory")
+    assert node.exists("/etc/sudoers.d/spark-pulse-agent-tuning")

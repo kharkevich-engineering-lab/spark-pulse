@@ -2318,50 +2318,71 @@ fn uninstall_steps(
     // the agent's own record (written when it installed them) or, where the
     // directory happens to be readable, what is there; `unknown` is neither, and
     // is tried only with a passwordless sudo, never asked about.
-    let files: Vec<String> = render::DROPINS
-        .iter()
-        .map(|(_, file)| format!("{SUDOERS_DIR}/{file}"))
-        .collect();
     let state_path = PathBuf::from(layout.dropins_state_path());
-    let recorded = !read_dropins_state(&state_path).is_empty();
-    let states: Vec<Presence> = files
+    let recorded = read_dropins_state(&state_path);
+    let probed: Vec<(String, Presence)> = render::DROPINS
         .iter()
-        .map(|file| doer.runner.presence(Path::new(file)))
+        .map(|(kind, file)| {
+            let path = format!("{SUDOERS_DIR}/{file}");
+            let presence = doer.runner.presence(Path::new(&path));
+            let ours = recorded.iter().any(|r| r == kind) || presence == Presence::Present;
+            (path, if ours { Presence::Present } else { presence })
+        })
         .collect();
-    findings.dropins = if recorded || states.contains(&Presence::Present) {
+    // Only the drop-ins this agent recorded (or can see) are its to remove:
+    // `unknown` removes none, and says so.
+    let ours: Vec<String> = probed
+        .iter()
+        .filter(|(_, presence)| *presence == Presence::Present)
+        .map(|(path, _)| path.clone())
+        .collect();
+    let unknown = probed.iter().any(|(_, p)| *p == Presence::Unknown);
+    findings.dropins = if !ours.is_empty() {
         "present"
-    } else if states.contains(&Presence::Unknown) {
+    } else if unknown {
         "unknown"
     } else {
         "absent"
     }
     .to_string();
-    if findings.dropins == "absent" && !system {
+    if ours.is_empty() && !system {
+        if unknown {
+            doer.say(
+                "no sudoers drop-in is recorded for this agent; /etc/sudoers.d is left as it is",
+            );
+        }
         return Ok(());
     }
-    // Only a thing known to be there is worth a password.
-    let known = findings.dropins == "present" || system;
 
     if !doer.dry_run && !is_root {
         if let Err(why) = check_sudo(doer.runner, doer.sudo_password.as_deref()) {
-            if known {
-                findings.sudo_pending = true;
-                doer.warn(
-                    "sudoers",
-                    &format!(
-                        "{why}; the sudoers drop-ins under {SUDOERS_DIR}{} were left in place",
-                        if system { " and the system unit" } else { "" }
-                    ),
-                );
-            } else {
-                doer.say("sudo needs a password and no drop-in is recorded; leaving /etc/sudoers.d as it is");
-            }
+            findings.sudo_pending = true;
+            doer.warn(
+                "sudoers",
+                &format!(
+                    "{why}; {}{} were left in place",
+                    if ours.is_empty() {
+                        String::new()
+                    } else {
+                        format!("the sudoers drop-ins under {SUDOERS_DIR}")
+                    },
+                    if system {
+                        if ours.is_empty() {
+                            "the system unit"
+                        } else {
+                            " and the system unit"
+                        }
+                    } else {
+                        ""
+                    }
+                ),
+            );
             return Ok(());
         }
     }
-    if findings.dropins != "absent" {
+    if !ours.is_empty() {
         let mut command = doer.privileged(&["rm", "-f"]);
-        command.extend(files);
+        command.extend(ours);
         match doer.run(command) {
             Ok(done) if done.ok() || doer.dry_run => {
                 doer.say("removed the sudoers drop-ins");
@@ -3714,6 +3735,7 @@ mod tests {
         std::fs::create_dir_all(layout.unit_dir()).unwrap();
         std::fs::write(layout.unit_path(), b"unit").unwrap();
         held_identity(Path::new(&layout.identity_dir()), "node-7", "cGlu");
+        record_dropins(&layout); // nmcli and memory, not tuning
         let u = UninstallArgs {
             remove_identity: false,
             sudo_password_stdin: false,
@@ -3735,9 +3757,11 @@ mod tests {
         assert!(calls
             .iter()
             .any(|c| c.contains("systemctl --user disable --now spark-pulse-agent.service")));
+        // Only what the agent recorded: tuning was never written by it.
         assert!(calls.iter().any(|c| c.starts_with("sudo -n rm -f")
             && c.contains("/etc/sudoers.d/spark-pulse-agent-nmcli")
-            && c.contains("/etc/sudoers.d/spark-pulse-agent-tuning")));
+            && c.contains("/etc/sudoers.d/spark-pulse-agent-memory")
+            && !c.contains("/etc/sudoers.d/spark-pulse-agent-tuning")));
         // And again with the identity wiped.
         std::fs::create_dir_all(layout.install_root()).unwrap();
         let wipe = UninstallArgs {
@@ -3959,6 +3983,27 @@ mod tests {
         assert_eq!(report.dropins.as_deref(), Some("unknown"));
         assert_eq!(report.sudo_pending, Some(false));
         assert!(report.warnings.is_empty());
+    }
+
+    #[test]
+    fn unknown_drop_ins_are_not_removed_even_with_a_working_sudo() {
+        let home = tempfile::tempdir().unwrap();
+        let layout = UserLayout::new(&home.path().display().to_string());
+        std::fs::create_dir_all(layout.install_root()).unwrap();
+        let fake = Fake::new(&[]);
+        let report = uninstall(
+            &quiet_uninstall(false, false),
+            &account(home.path()),
+            &fake,
+            None,
+        );
+        assert!(report.ok);
+        assert_eq!(report.dropins.as_deref(), Some("unknown"));
+        assert!(
+            !fake.calls().iter().any(|c| c.contains("sudoers.d")),
+            "{:?}",
+            fake.calls()
+        );
     }
 
     #[test]

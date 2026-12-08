@@ -138,6 +138,9 @@ CONNECT_TIMEOUT = 90.0
 
 #: The agent's installer waits up to 30s for the user's systemd bus and runs
 #: several privileged steps; nothing about it is quick on a cold node.
+#: How long the listener stays up after the token is seen spent: the same
+#: allowance a join gives the answer to leave (``ControlPlaneServer.release_soon``).
+ENROL_ANSWER_GRACE = 1.5
 INSTALL_TIMEOUT = 300.0
 
 #: Stopping the unit and removing the tree.
@@ -1482,7 +1485,12 @@ async def _place_agent(
 
     installer = await _stage_installer(session, paths, bundle_binary(bundle), report)
     try:
-        sudo_stdin = await _sudo_for_agent(runner, report) if offer_sudoers else None
+        sudo_stdin, usable = (
+            await _sudo_for_agent(runner, report) if offer_sudoers else (None, True)
+        )
+        # A password sudo refused is conceded once, here: the drop-ins are not
+        # asked of the installer, which would only concede them a second time.
+        offer = offer_sudoers and usable
         argv = [
             installer,
             "install",
@@ -1494,7 +1502,7 @@ async def _place_agent(
             "--name",
             name,
         ]
-        if offer_sudoers:
+        if offer:
             argv += ["--sudoers", ",".join(d.name for d in SUDOERS_DROPINS)]
         if sudo_stdin is not None:
             argv.append("--sudo-password-stdin")
@@ -1650,13 +1658,13 @@ async def _remove_staged(session: NodeSession, *files: str) -> None:
 
 async def _sudo_for_agent(
     runner: PrivilegedRunner, report: InstallReport
-) -> str | None:
+) -> tuple[str | None, bool]:
     """The sudo password, as the line the agent's installer reads, once it has
     been tried: a refused one is asked for again here (sudo need not use the
     login password), and a node that cannot be elevated is told so before the
     installer is started rather than after."""
     if not runner.has_password:
-        return None
+        return None, True
     try:
         await runner.run("true", why="check the sudo password", timeout=30)
     except (SudoDeclined, BootstrapError) as exc:
@@ -1666,8 +1674,8 @@ async def _sudo_for_agent(
             "the agent's sudoers drop-ins are skipped; fabric, memory and the "
             "doctor's clean-ups will ask for a password until they are installed",
         )
-        return None
-    return runner.stdin_for_agent()
+        return None, False
+    return runner.stdin_for_agent(), True
 
 
 async def install_sudoers_dropins(
@@ -1699,7 +1707,7 @@ async def install_sudoers_dropins(
         binary = bundle_binary(bundle)
     installer = await _stage_installer(session, paths, binary, report)
     try:
-        sudo_stdin = await _sudo_for_agent(runner, report)
+        sudo_stdin, _usable = await _sudo_for_agent(runner, report)
         argv = [
             installer,
             "install",
@@ -1744,8 +1752,8 @@ async def _run_enrolling_install(
             token_file,
         ]
     )
-    await server.window_enter()
     closed = False
+    entered = False
 
     async def close() -> None:
         """End the token and the window, once. The revoke comes first: a node
@@ -1755,10 +1763,16 @@ async def _run_enrolling_install(
             return
         closed = True
         server.revoke_token(token)
-        await server.window_exit()
+        if entered:
+            await server.window_exit()
 
     running: asyncio.Future[RunResult] | None = None
+    spent_at: float | None = None
     try:
+        # Inside the try: whatever fails from here on, the token minted above
+        # is revoked on the way out.
+        await server.window_enter()
+        entered = True
         # A file, not an argument. `ps` on the node would show an argv.
         await session.upload(f"{token}\n".encode(), token_file, mode=0o600)
         running = asyncio.ensure_future(
@@ -1772,7 +1786,15 @@ async def _run_enrolling_install(
             # starts the unit: once the token is spent, the listener has done
             # its job, and stays open for nothing while the unit starts.
             grant = server.ledger.token_for(token)
-            if grant is None or grant.used_at:
+            if spent_at is None and (grant is None or grant.used_at):
+                spent_at = time.monotonic()
+            # The certificate is still on its way to the node when the token is
+            # first seen spent: the window stays up as long as a join's does
+            # after its token (``release_soon``), then closes.
+            if (
+                spent_at is not None
+                and time.monotonic() - spent_at >= ENROL_ANSWER_GRACE
+            ):
                 await close()
         result = running.result()
     finally:
@@ -1948,7 +1970,7 @@ async def _tear_down(
             destroy_identity=destroy_identity,
             bundle=bundle,
         )
-    except BootstrapError as exc:
+    except (BootstrapError, MissingAgentBinary, OSError) as exc:
         # A *remove* whose teardown was refused still has to end with the
         # control plane forgetting the node, when it knows which one: leaving
         # the ledger entry behind is how a removed node keeps being listed.
@@ -2042,7 +2064,7 @@ async def _tear_down_agent(
                     "(to remove the agent's root-owned files)"
                 )
                 runner.offer_password(typed or None)
-                sudo_stdin = await _sudo_for_agent(runner, report)
+                sudo_stdin, _usable = await _sudo_for_agent(runner, report)
                 if sudo_stdin is not None:
                     second = await session.run(
                         shlex.join(

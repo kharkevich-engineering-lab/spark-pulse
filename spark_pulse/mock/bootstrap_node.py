@@ -2523,26 +2523,23 @@ class _SimulatedInstaller:
         if not (found or flags["privileged_only"]):
             return done()
 
-        files = [
-            f"/etc/sudoers.d/spark-pulse-agent-{kind}"
-            for kind in ("nmcli", "memory", "tuning")
-        ]
         # /etc/sudoers.d is root's: this account knows only what the agent
-        # recorded when it wrote them.
+        # recorded when it wrote them, and removes only those.
         state = node.path(self.state_path, user.name)
-        recorded = state.exists() and bool(state.read_text().split())
-        dropins = "present" if recorded else "unknown"
-        if not (await self._sudo("true")).ok:
-            if recorded or system:
-                self._warn(
-                    "sudoers",
-                    "sudo needs a password and there is no terminal to ask on; "
-                    "the sudoers drop-ins under /etc/sudoers.d were left in place",
-                )
-                return done(dropins=dropins, sudo_pending=True)
+        kinds = state.read_text().split() if state.exists() else []
+        files = [f"/etc/sudoers.d/spark-pulse-agent-{kind}" for kind in kinds]
+        dropins = "present" if files else "unknown"
+        if not files and not system:
             return done(dropins=dropins, sudo_pending=False)
-        await self._sudo("rm", "-f", *files)
-        if state.exists():
+        if not (await self._sudo("true")).ok:
+            self._warn(
+                "sudoers",
+                "sudo needs a password and there is no terminal to ask on; "
+                "what needs root was left in place",
+            )
+            return done(dropins=dropins, sudo_pending=True)
+        if files:
+            await self._sudo("rm", "-f", *files)
             state.unlink()
         if system:
             sys_identity = node.path("/var/lib/spark-pulse/agent/identity.json", "root")
