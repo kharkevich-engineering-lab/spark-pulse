@@ -100,6 +100,9 @@ pub struct Env {
     /// The `nvidia-smi` the GPU persistence action runs when the node has no
     /// `nvidia-persistenced` unit (#406).
     pub nvidia_smi: PathBuf,
+    /// How long `SetGpuPersistence` waits for the persistence daemon to set
+    /// the mode after starting it.
+    pub persistence_settle: Duration,
     /// Where the kernel lists RDMA devices (`/sys/class/infiniband`).
     pub infiniband_dir: PathBuf,
     /// The `nmcli` the fabric action runs. A bare name is looked up on `PATH`.
@@ -135,6 +138,7 @@ impl Default for Env {
             sysctl: PathBuf::from("/usr/sbin/sysctl"),
             sysctl_dir: PathBuf::from("/etc/sysctl.d"),
             nvidia_smi: PathBuf::from("/usr/bin/nvidia-smi"),
+            persistence_settle: Duration::from_secs(8),
             infiniband_dir: PathBuf::from("/sys/class/infiniband"),
             nmcli: PathBuf::from("nmcli"),
             update: crate::update::UpdateEnv::default(),

@@ -239,9 +239,9 @@ REPAIRS: tuple[RepairAction, ...] = (
         reversible="sudo nvidia-smi -pm 0, or systemctl disable --now "
         "nvidia-persistenced.service",
         verify="gpu-persistence",
-        # Only a reading of "disabled" is a warning: a driver that does not
-        # report persistence mode (a GB10's N/A) is unknown, and offered nothing.
-        when=lambda finding: finding.status == "warn",
+        # Only a reading of "disabled": a driver that does not report
+        # persistence mode (a GB10's N/A) is unknown, and offered nothing.
+        when=lambda finding: finding.reading == "persistence_disabled",
     ),
     RepairAction(
         id="write-agent-sudoers",

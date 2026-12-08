@@ -625,21 +625,46 @@ def _set_gpu_persistence(request: Any, node: Any) -> Any:
     the node has one, else ``nvidia-smi -pm 1``, which a GPU that does not
     report persistence mode refuses."""
     if node is None:
-        return helper_pb2.GpuPersistenceSet(method="nvidia-persistenced")
+        return helper_pb2.GpuPersistenceSet(
+            method="nvidia-persistenced", observed="enabled"
+        )
+    signals = node.signals
+
+    def observed() -> str:
+        if signals.persistence is None:
+            return "not_reported"
+        return "enabled" if signals.persistence else "disabled"
+
+    def flag() -> Any | None:
+        if signals.persistence is None:
+            return _failure(
+                helper_pb2.FAILED,
+                "/usr/bin/nvidia-smi -pm 1 failed: Setting persistence mode is "
+                "not supported for GPU.",
+            )
+        signals.persistence = True
+        return None
+
     unit = node.system_units.get("nvidia-persistenced.service")
     if unit is not None:
         unit.enabled = unit.active = True
-        if node.signals.persistence is not None:
-            node.signals.persistence = True
-        return helper_pb2.GpuPersistenceSet(method="nvidia-persistenced")
-    if node.signals.persistence is None:
-        return _failure(
-            helper_pb2.FAILED,
-            "/usr/bin/nvidia-smi -pm 1 failed: Setting persistence mode is not "
-            "supported for GPU.",
+        if signals.persistence is not None and signals.daemon_sets_persistence:
+            signals.persistence = True
+        # Enabling the unit is not the mode being on: read it back, and set it
+        # with the flag as well when the daemon left it off.
+        flag_run = False
+        if observed() == "disabled":
+            flag_run = True
+            flag()
+        return helper_pb2.GpuPersistenceSet(
+            method="nvidia-persistenced", observed=observed(), flag_run=flag_run
         )
-    node.signals.persistence = True
-    return helper_pb2.GpuPersistenceSet(method="nvidia-smi")
+    refusal = flag()
+    if refusal is not None:
+        return refusal
+    return helper_pb2.GpuPersistenceSet(
+        method="nvidia-smi", observed=observed(), flag_run=True
+    )
 
 
 @simulated_action("ConfigureFabricPort")

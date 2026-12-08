@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import pytest
 
+from types import SimpleNamespace
+
 from spark_pulse.agent import doctor, doctor_repairs, helper_pb2
+from spark_pulse.agent.bootstrap_transport import RunResult
 from spark_pulse.agent.doctor import FIXABLE, treat
 from spark_pulse.agent.operations import NodeOperations
 from spark_pulse.mock import helper_sim, profiles
@@ -66,7 +69,11 @@ def test_only_a_disabled_reading_is_answered_by_the_row():
     from spark_pulse.agent.doctor_checks.model import Finding
 
     row = doctor_repairs.row_named("enable-gpu-persistence")
-    assert row.answers(Finding(CHECK, "warn", "disabled"))
+    assert row.answers(
+        Finding(CHECK, "warn", "disabled", reading="persistence_disabled")
+    )
+    # Not any warning, and not a sentence: the typed marker alone.
+    assert not row.answers(Finding(CHECK, "warn", "persistence mode is disabled"))
     assert not row.answers(Finding(CHECK, "unknown", "N/A"))
     assert not row.answers(Finding(CHECK, "ok", "enabled"))
 
@@ -119,7 +126,8 @@ async def test_a_disabled_mode_is_repaired_by_the_helper_with_no_login_and_re_re
     repair = next(r for r in treated.repairs if r.check == CHECK)
     assert repair.via == "helper" and repair.applied, repair.detail
     assert "SetGpuPersistence" in repair.action
-    assert "nvidia-smi -pm 1" in repair.detail
+    assert "read persistence mode back as enabled" in repair.detail
+    assert "until the next boot" in repair.detail
     assert treated.get(CHECK).status == "ok"
     assert mutations(node, mark) == [] and opened == []
     assert ("ACTIONS", "set_gpu_persistence") in helper_fleet.service.helper_calls
@@ -137,8 +145,51 @@ async def test_a_node_with_the_unit_gets_it_enabled_so_it_survives_a_reboot(
     treated = await treat(agent_server, node_id, access=None)
     repair = next(r for r in treated.repairs if r.check == CHECK)
     assert repair.applied and "survives a reboot" in repair.detail
+    assert "left persistence mode off" not in repair.detail
     assert node.system_units[UNIT].enabled
     assert treated.get(CHECK).status == "ok"
+
+
+@pytest.mark.asyncio
+async def test_a_daemon_that_leaves_the_mode_off_is_not_reported_as_a_lasting_fix(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    node, node_id = await enrolled(
+        agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+    )
+    node.with_persistence(False).with_persistence_daemon_off()
+    node.system_units[UNIT] = SystemUnit(UNIT, enabled=False, active=False)
+    treated = await treat(agent_server, node_id, access=None)
+    repair = next(r for r in treated.repairs if r.check == CHECK)
+    # The flag was run as well, and the report says the daemon did not set it.
+    assert repair.applied, repair.detail
+    assert "left persistence mode off" in repair.detail
+    assert "survives a reboot" not in repair.detail
+    assert node.signals.persistence is True
+    assert treated.get(CHECK).status == "ok"
+
+
+def test_the_simulated_helper_reports_what_it_observed_after_the_unit(tmp_path):
+    node, services = sim(tmp_path)
+    node.with_persistence(False).with_persistence_daemon_off()
+    node.system_units[UNIT] = SystemUnit(UNIT, enabled=False, active=False)
+    done = helper.invoke(object(), helper_pb2.SetGpuPersistence(), services=services)
+    assert done.method == "nvidia-persistenced"
+    assert done.flag_run and done.observed == "enabled"
+    assert (
+        doctor._persistence_outcome(
+            SimpleNamespace(
+                method="nvidia-persistenced", observed="disabled", flag_run=True
+            )
+        )[0]
+        is False
+    )
+    assert (
+        doctor._persistence_outcome(
+            SimpleNamespace(method="nvidia-smi", observed="not_reported", flag_run=True)
+        )[0]
+        is False
+    )
 
 
 @pytest.mark.asyncio
@@ -226,3 +277,91 @@ async def test_a_helper_that_fails_with_no_login_is_a_line_to_run_not_an_error(
     assert "nvidia-persistenced" in repair.detail
     assert "nvidia-smi -pm 1" in repair.detail
     assert node.signals.persistence is False
+
+
+# ── The SSH step makes the helper's choice ──────────────────────────────────
+
+
+class FakeStep:
+    """Just enough of an SSH step: commands answered from a table, every
+    privileged command recorded."""
+
+    def __init__(self, answers):
+        self.answers = answers
+        self.ran = []
+        self.session = SimpleNamespace(run=self.run_unprivileged)
+        self.runner = SimpleNamespace(run=self.run_privileged)
+
+    async def run_unprivileged(self, command, timeout=None):
+        for prefix, result in self.answers.items():
+            if command.startswith(prefix):
+                return result() if callable(result) else result
+        return RunResult(0, "", "")
+
+    async def run_privileged(self, command, why=""):
+        self.ran.append(command)
+        return await self.run_unprivileged(command)
+
+
+def disabled_finding():
+    from spark_pulse.agent.doctor_checks.model import Finding
+
+    return Finding(CHECK, "warn", "off", reading="persistence_disabled")
+
+
+@pytest.mark.asyncio
+async def test_ssh_without_systemctl_runs_the_flag(monkeypatch):
+    step = FakeStep(
+        {
+            "systemctl show": RunResult(127, "", "systemctl: command not found"),
+            "nvidia-smi --query": RunResult(0, "Enabled\n", ""),
+        }
+    )
+    repair = await doctor._ssh_enable_gpu_persistence(step, disabled_finding())
+    assert repair.applied and step.ran == ["nvidia-smi -pm 1"]
+
+
+@pytest.mark.asyncio
+async def test_ssh_enables_the_unit_only_when_it_is_loaded():
+    step = FakeStep(
+        {
+            "systemctl show": RunResult(0, "LoadState=not-found\n", ""),
+            "nvidia-smi --query": RunResult(0, "Enabled\n", ""),
+        }
+    )
+    await doctor._ssh_enable_gpu_persistence(step, disabled_finding())
+    assert step.ran == ["nvidia-smi -pm 1"]
+
+
+@pytest.mark.asyncio
+async def test_ssh_reports_a_masked_unit_and_runs_nothing():
+    step = FakeStep({"systemctl show": RunResult(0, "LoadState=masked\n", "")})
+    repair = await doctor._ssh_enable_gpu_persistence(step, disabled_finding())
+    assert not repair.applied and "masked" in repair.detail
+    assert step.ran == []
+
+
+@pytest.mark.asyncio
+async def test_ssh_runs_the_flag_too_when_the_daemon_leaves_the_mode_off(monkeypatch):
+    monkeypatch.setattr(doctor, "PERSISTENCE_SETTLE_SECONDS", 0.0)
+    modes = ["Disabled\n", "Enabled\n"]
+    step = FakeStep(
+        {
+            "systemctl show": RunResult(0, "LoadState=loaded\n", ""),
+            "nvidia-smi --query": lambda: RunResult(0, modes[0], ""),
+        }
+    )
+
+    async def run_privileged(command, why=""):
+        step.ran.append(command)
+        if command == "nvidia-smi -pm 1":
+            modes[0] = modes[1]
+        return RunResult(0, "", "")
+
+    step.runner = SimpleNamespace(run=run_privileged)
+    repair = await doctor._ssh_enable_gpu_persistence(step, disabled_finding())
+    assert step.ran == [
+        "systemctl enable --now nvidia-persistenced.service",
+        "nvidia-smi -pm 1",
+    ]
+    assert repair.applied and "left persistence mode off" in repair.detail

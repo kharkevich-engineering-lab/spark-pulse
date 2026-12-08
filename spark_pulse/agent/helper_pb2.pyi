@@ -408,10 +408,14 @@ class SetGpuPersistence(_message.Message):
     def __init__(self) -> None: ...
 
 class GpuPersistenceSet(_message.Message):
-    __slots__ = ("method",)
+    __slots__ = ("method", "observed", "flag_run")
     METHOD_FIELD_NUMBER: _ClassVar[int]
+    OBSERVED_FIELD_NUMBER: _ClassVar[int]
+    FLAG_RUN_FIELD_NUMBER: _ClassVar[int]
     method: str
-    def __init__(self, method: _Optional[str] = ...) -> None: ...
+    observed: str
+    flag_run: bool
+    def __init__(self, method: _Optional[str] = ..., observed: _Optional[str] = ..., flag_run: _Optional[bool] = ...) -> None: ...
 
 class ConfigureFabricPort(_message.Message):
     __slots__ = ("netdev", "cidr", "mtu", "validate_only")

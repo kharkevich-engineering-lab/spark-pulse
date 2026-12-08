@@ -64,6 +64,10 @@ class Finding:
     #: Set only on a helper finding (#303): a treat that names ``helper`` can
     #: install it here. The generic repair never does; the operator asks for it.
     install: bool = False
+    #: A stable, typed marker for what a check read, for a repair row to key on
+    #: instead of a status or a sentence (``persistence_disabled``). Empty for
+    #: every finding that has no repair keyed this way.
+    reading: str = ""
 
     @property
     def ok(self) -> bool:

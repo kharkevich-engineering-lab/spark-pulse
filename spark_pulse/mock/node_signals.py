@@ -40,7 +40,7 @@ adding a branch to :func:`answer`):
 Injectors (each changes the answers it names and nothing else, and returns the
 node so they chain): ``with_kernel``, ``with_cmdline``, ``with_cma_signature``,
 ``with_xid``, ``with_journal_line``, ``with_journal_unreadable``,
-``with_driver``, ``with_persistence``, ``with_toolkit``, ``with_cdi``,
+``with_driver``, ``with_persistence``, ``with_persistence_daemon_off``, ``with_toolkit``, ``with_cdi``,
 ``with_clock_unsynced``, ``with_port_down``, ``with_link_rate``,
 ``with_fabric_mtu``, ``with_mtu_mismatch``, ``with_link_errors``, ``with_rdma_counter``,
 ``with_swap``, ``with_swap_activity``, ``with_docker_storage``, ``with_nvme``,
@@ -115,6 +115,9 @@ class NodeSignals:
     cdi_spec_present: bool = True
     #: ``True`` and ``False`` are Enabled and Disabled; ``None`` is ``N/A``.
     persistence: bool | None = True
+    #: Whether starting ``nvidia-persistenced`` turns persistence mode on (a
+    #: daemon started with ``--no-persistence-mode`` does not).
+    daemon_sets_persistence: bool = True
     ctk_version: str = "1.18.0"
     cdi_specs: list[str] = field(default_factory=lambda: ["nvidia.com/gpu=all"])
     ntp_synchronized: bool = True
@@ -647,6 +650,11 @@ class FaultInjectors:
     def with_cdi_driver(self, version: str):
         """The CDI spec was generated for another driver than the loaded one."""
         self.signals.cdi_driver_version = version
+        return self
+
+    def with_persistence_daemon_off(self):
+        """The persistence daemon, once started, leaves the mode disabled."""
+        self.signals.daemon_sets_persistence = False
         return self
 
     def with_persistence_not_reported(self):

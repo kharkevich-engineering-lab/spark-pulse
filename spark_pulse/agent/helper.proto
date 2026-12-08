@@ -481,10 +481,24 @@ message TuningSet {
 // Turn GPU persistence mode on (#406). Takes no argument: the helper picks the
 // way. Where the node has `nvidia-persistenced.service` it runs
 // `systemctl enable --now` on it, so the mode survives a reboot; otherwise it
-// runs `nvidia-smi -pm 1`, which lasts until the next one. Both are fixed argv
-// under an empty environment. A GPU whose driver does not report persistence
-// mode (a GB10's `[N/A]`) is never sent here: the doctor offers no repair for
-// a reading that is not a "disabled".
+// runs `nvidia-smi -pm 1`, which lasts until the next boot. Both are fixed argv
+// under an empty environment. Enabling the unit is not the mode being on (a
+// daemon started with `--no-persistence-mode` leaves it off), so the helper
+// reads the mode back, waiting a few seconds for the daemon, and runs
+// `nvidia-smi -pm 1` as well when it is still disabled; the reply says what it
+// observed. A GPU whose driver does not report persistence mode (a GB10's
+// `[N/A]`) is never sent here: the doctor offers no repair for it.
+//
+// Sandbox (the `actions` unit): `nvidia-smi` runs as root with the unit's
+// capability set and opens `/dev/nvidiactl` and `/dev/nvidia*` (the unit sets no
+// `PrivateDevices`, and root passes their 0666 mode) and reads
+// `/proc/driver/nvidia`, which `ProtectSystem=strict` leaves readable. It writes
+// no path of its own. What the sandbox does not allow is creating a missing
+// device node (`nvidia-modprobe` is setuid, which `NoNewPrivileges` blocks) or
+// loading the module (`ProtectKernelModules`): on a node whose nodes are not
+// there the action fails (`FAILED`), and the doctor falls to SSH or the printed
+// line. The CI sandbox harness has no GPU, so the run itself is checked on
+// hardware, not there.
 message SetGpuPersistence {
   option (action) = {
     capability: "action.set_gpu_persistence"
@@ -498,6 +512,11 @@ message GpuPersistenceSet {
   // `nvidia-persistenced` (unit enabled and started: survives a reboot) or
   // `nvidia-smi` (the flag, until the next boot).
   string method = 1;
+  // The mode read back after the change: `enabled`, `disabled`,
+  // `not_reported` (the driver says N/A) or `unknown` (the read failed).
+  string observed = 2;
+  // The unit was enabled but the mode stayed off, so the flag was run too.
+  bool flag_run = 3;
 }
 
 // Give one ConnectX port its fabric address through NetworkManager (#306): quiet
