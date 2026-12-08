@@ -172,7 +172,7 @@ fn the_repair_declarations_match_what_the_doctor_relies_on() {
     );
     assert_eq!(
         spec("SetKernelCmdlineSnippet").write_paths,
-        &["/etc/default/grub.d", "/boot"]
+        &["/etc/default/grub.d", "/boot/grub"]
     );
     assert!(!spec("ChownEngineCaches").disruptive);
     assert!(!spec("EnableLinger").disruptive);

@@ -17,6 +17,7 @@ import jsonschema
 import pytest
 import yaml
 
+from spark_pulse.agent.bootstrap_probe import SudoAuthFailed
 from spark_pulse.agent import (
     doctor,
     doctor_repairs,
@@ -256,7 +257,11 @@ def test_the_signature_is_a_zero_pool_beside_a_gibibyte_or_more_free(
 
 
 def test_kho_off_or_a_cma_setting_on_the_command_line_is_ok():
-    on = reads(cmdline=["ro", "kho=off"])
+    on = reads(
+        cmdline=["ro", "kho=off"],
+        kho_snippet_present=True,
+        kho_snippet=known_issues.SNIPPET_FILE_TEXT["kho-off"],
+    )
     found = judge("cma-signature", on)
     assert found.status == "ok" and "kho=off" in found.detail
     found = judge("cma-signature", reads(cmdline=["ro", "cma=512M"]))
@@ -340,12 +345,19 @@ def test_the_row_is_a_disruptive_reversible_helper_first_decision_that_needs_a_r
         a for a in helper_registry.actions() if a.name == "SetKernelCmdlineSnippet"
     )
     assert decl.disruptive and decl.unit == "ACTIONS"
-    assert decl.write_paths == ("/etc/default/grub.d", "/boot")
+    assert decl.write_paths == ("/etc/default/grub.d", "/boot/grub")
     built = row.build(doctor_repairs.RepairFacts(choice="kho-off", enabled=False))
     assert built == {"id": helper_pb2.KERNEL_SNIPPET_ID_KHO_OFF, "enabled": False}
     # Only a finding that still offers the fix is the row's.
     assert doctor_repairs.row_for(offered()) is row
-    applied = judge("cma-signature", reads(cmdline=["kho=off"]))
+    applied = judge(
+        "cma-signature",
+        reads(
+            cmdline=["kho=off"],
+            kho_snippet_present=True,
+            kho_snippet=known_issues.SNIPPET_FILE_TEXT["kho-off"],
+        ),
+    )
     assert doctor_repairs.row_for(applied) is None
 
 
@@ -370,6 +382,7 @@ def test_the_decision_stays_one_while_a_transport_can_carry_it_and_is_lines_othe
     assert human.verdict == NEEDS_HUMAN
     for part in ("tee /etc/default/grub.d/99-zz-kho-off.cfg", "update-grub", "reboot"):
         assert part in human.remedy
+    assert "rm -f" not in human.remedy
     assert "kho=off" in human.remedy
     entry = doctor_repairs.plan_entry(human, bare)
     assert entry["transport"] == HUMAN and "update-grub" in entry["line"]
@@ -528,7 +541,7 @@ async def test_a_fix_that_nothing_offers_is_reported_not_done(
         agent_server, report.node_id, access=None, auth_enabled=True, fixes=["kho-off"]
     )
     note = next(r for r in treated.repairs if "kho-off" in r.detail)
-    assert not note.applied and "no finding on this node offers" in note.detail
+    assert not note.applied and "not offered" in note.detail
     assert not node.path(node_signals.KHO_SNIPPET_PATH, "root").exists()
 
 
@@ -602,7 +615,7 @@ async def test_a_failing_update_grub_over_ssh_puts_the_drop_in_back(
     )
     repair = next(r for r in treated.repairs if r.check in kernel_checks_ids())
     assert repair.via == "ssh" and not repair.applied
-    assert "no space left" in repair.detail and "removed again" in repair.detail
+    assert "no space left" in repair.detail and "put back as it was" in repair.detail
     assert not node.path(node_signals.KHO_SNIPPET_PATH, "root").exists()
 
 
@@ -687,3 +700,254 @@ def test_a_treat_is_told_which_fixes_by_the_router():
     with pytest.raises(Exception) as raised:
         nodes._tuning_ids({"apply": ["kho-off"]}, "apply")
     assert "Unknown node clean-up" in str(raised.value.detail)
+
+
+# ── What a person is told to type ───────────────────────────────────────────
+
+
+def _parses(command: str) -> bool:
+    import subprocess
+
+    return (
+        subprocess.run(
+            ["bash", "-n"], input=command, text=True, capture_output=True
+        ).returncode
+        == 0
+    )
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("control_node", [True, False])
+def test_the_printed_lines_paste_and_never_chain_a_reboot(enabled, control_node):
+    text = kernel_checks.human_lines("kho-off", enabled, control_node)
+    commands = kernel_checks.commands_in(text)
+    assert commands[-1] == "sudo reboot" and "sudo update-grub" in commands
+    path = known_issues.SNIPPET_FILES["kho-off"]
+    for command in commands:
+        assert _parses(command), command
+        # No parentheses outside the quoted line, no chain, no comment.
+        assert "&&" not in command and ";" not in command
+        assert "(" not in command.replace(known_issues.SNIPPET_LINES["kho-off"], "")
+        assert ("reboot" in command) == (command == "sudo reboot")
+    if enabled:
+        assert any(c.startswith("echo '") and f"sudo tee {path}" in c for c in commands)
+        assert not any(" rm " in c for c in commands)
+    else:
+        assert f"sudo rm -f {path}" in commands
+        assert not any("tee" in c for c in commands)
+    # The reboot is a warned, separate step, and on the control node it says
+    # the control plane goes down with it.
+    assert "separate step" in text and "interrupts" in text
+    assert ("takes the control plane down" in text) == control_node
+
+
+def test_a_restore_no_transport_can_carry_prints_the_removal_not_the_apply():
+    row = doctor_repairs.row_named("set-kernel-snippet")
+    pending = judge(
+        "cma-signature",
+        reads(
+            kho_snippet_present=True,
+            kho_snippet=known_issues.SNIPPET_FILE_TEXT["kho-off"],
+        ),
+    )
+    line = row.human_line(pending, enabled=False, control_node=True)
+    assert "sudo rm -f /etc/default/grub.d/99-zz-kho-off.cfg" in line
+    assert "tee" not in line and "takes the control plane down" in line
+    assert "tee" in row.human_line(offered(), enabled=True)
+    # The default stays the apply, and the control node's warning is the plan's.
+    from dataclasses import replace
+
+    bare = replace(
+        env_for(helper_up=False, agent_up=True, ssh=False, auth=True),
+        control_node=True,
+    )
+    entry = doctor_repairs.plan_entry(doctor_repairs.settle(offered(), bare), bare)
+    assert "takes the control plane down" in entry["line"]
+
+
+@pytest.mark.asyncio
+async def test_a_restore_with_no_transport_says_how_to_remove_it(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    node, report = await node_of(
+        agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+    )
+    node.with_kho_snippet()
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=None,
+        auth_enabled=False,
+        unfixes=["kho-off"],
+    )
+    note = next(r for r in treated.repairs if r.check in kernel_checks_ids())
+    assert note.via == "human" and not note.applied
+    assert "rm -f /etc/default/grub.d/99-zz-kho-off.cfg" in note.detail
+    assert "tee" not in note.detail
+    assert node.path(node_signals.KHO_SNIPPET_PATH, "root").exists()
+
+
+# ── A kho=off nobody here wrote ─────────────────────────────────────────────
+
+
+def test_kho_off_set_by_hand_is_ok_and_leaves_nothing_to_remove():
+    by_hand = reads(cmdline=["ro", "kho=off"])
+    for check in ("cma-signature", "kernel-known-issues"):
+        found = judge(check, by_hand)
+        assert found.status == "ok"
+        assert "outside Spark Pulse" in found.detail
+        assert kernel_checks.fix_of(found) == ("", "")
+        assert doctor_repairs.row_for(found) is None
+    # A drop-in of ours that does not carry the word is not the setting either.
+    stray = reads(
+        cmdline=["ro", "kho=off"], kho_snippet_present=True, kho_snippet="# empty\n"
+    )
+    assert kernel_checks.fix_of(judge("cma-signature", stray)) == ("", "")
+
+
+# ── Every row that matches ──────────────────────────────────────────────────
+
+
+def test_every_matching_row_is_reported_and_the_worst_leads(monkeypatch):
+    from dataclasses import replace
+
+    first = known_issues.matching(BAD, "aarch64")[0]
+    mild = replace(first, id="mild", title="A mild one", fix="", severity="warn")
+    bad = replace(first, id="bad", title="A bad one", fix="", severity="broken")
+    monkeypatch.setattr(known_issues, "matching", lambda r, a: [mild, bad, first])
+    found = judge("kernel-known-issues", reads())
+    assert found.status == "broken" and "A bad one" in found.detail
+    assert "Also matching" in found.detail and "A mild one" in found.detail
+    assert first.title in found.detail
+    # With nothing worse, the row that offers the fix leads and carries it.
+    monkeypatch.setattr(known_issues, "matching", lambda r, a: [mild, first])
+    found = judge("kernel-known-issues", reads())
+    assert kernel_checks.fix_of(found) == ("kernel_fix", "kho-off")
+    assert "A mild one" in found.detail
+
+
+# ── The SSH step's undo ─────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_failing_update_grub_over_ssh_restores_a_drop_in_that_was_there(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    node, report = await node_of(
+        agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+    )
+    prior = "# somebody's own drop-in\nGRUB_TIMEOUT=3\n"
+    path = node.path(node_signals.KHO_SNIPPET_PATH, "root")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(prior)
+    node.with_update_grub_failing("grub-mkconfig: no space left")
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=access(),
+        connector=agent_fleet,
+        sudo_password_prompt=Passwords(),
+        auth_enabled=False,
+        fixes=["kho-off"],
+    )
+    repair = next(r for r in treated.repairs if r.check in kernel_checks_ids())
+    assert not repair.applied and "put back as it was" in repair.detail
+    assert path.read_text() == prior
+
+
+class _Result:
+    def __init__(self, ok=True, stdout="", stderr="", returncode=None):
+        self.ok = ok
+        self.stdout = stdout
+        self.stderr = stderr
+        self.returncode = (0 if ok else 1) if returncode is None else returncode
+
+
+class _FakeSession:
+    def __init__(self, exists, content=""):
+        self.exists, self.content = exists, content
+
+    async def run(self, command, timeout=0):
+        if command.startswith("test -e"):
+            return _Result(ok=self.exists)
+        return _Result(stdout=self.content)
+
+
+class _FakeRunner:
+    """Succeeds at the write, fails ``update-grub``, and answers the undo with
+    whatever it is given."""
+
+    def __init__(self, undo):
+        self.undo, self.ran = undo, []
+
+    async def run(self, command, *, why, timeout=60.0, stdin=None):
+        self.ran.append(command)
+        if command == "update-grub":
+            return _Result(ok=False, stderr="no space left")
+        if "put the GRUB drop-in back" in why:
+            if isinstance(self.undo, Exception):
+                raise self.undo
+            return self.undo
+        return _Result()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "undo",
+    [
+        doctor.SudoDeclined("restore it", "no password was given"),
+        SudoAuthFailed("the password was refused"),
+        _Result(ok=False, stderr="read-only file system"),
+    ],
+)
+async def test_an_undo_that_cannot_run_is_a_partial_failure_naming_what_ran(undo):
+    runner = _FakeRunner(undo)
+    step = doctor._SshStep(
+        server=None, session=_FakeSession(False), runner=runner, caps=None, paths=None
+    )
+    finding = offered()
+    repair = await doctor._ssh_set_kernel_snippet(step, finding, "kho-off", True)
+    assert not repair.applied
+    assert repair.detail.startswith("partial: update-grub failed: no space left")
+    assert "back failed" in repair.detail and "ran: [wrote " in repair.detail
+
+
+@pytest.mark.asyncio
+async def test_a_removal_whose_update_grub_fails_puts_the_file_back_exactly():
+    runner = _FakeRunner(_Result())
+    step = doctor._SshStep(
+        server=None,
+        session=_FakeSession(True, known_issues.SNIPPET_FILE_TEXT["kho-off"]),
+        runner=runner,
+        caps=None,
+        paths=None,
+    )
+    repair = await doctor._ssh_set_kernel_snippet(step, offered(), "kho-off", False)
+    assert not repair.applied and "put back as it was" in repair.detail
+    assert runner.ran[0].startswith("rm -f ") and runner.ran[-1].startswith("tee ")
+
+
+# ── No finding offers it: nothing is opened ─────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_fix_nothing_offers_opens_no_session_and_asks_for_no_password(
+    agent_server, agent_fleet, agent_bundle, tmp_path, helper_fleet
+):
+    node = make_node(tmp_path)
+    report = await install(agent_server, agent_fleet, node, agent_bundle)
+    helper_fleet.node = node
+    passwords = Passwords()
+    treated = await treat(
+        agent_server,
+        report.node_id,
+        access=access(),
+        connector=agent_fleet,
+        sudo_password_prompt=passwords,
+        auth_enabled=False,
+        fixes=["kho-off"],
+        unfixes=["kho-off"],
+    )
+    notes = [r for r in treated.repairs if "kho-off" in r.detail]
+    assert len(notes) == 2 and all("not offered" in n.detail for n in notes)
+    assert passwords.asked == 0

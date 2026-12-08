@@ -104,6 +104,9 @@ pub struct Env {
     /// runs by constant argv (#267).
     pub grub_dir: PathBuf,
     pub update_grub: PathBuf,
+    /// Where `update-grub` writes `grub.cfg`: the one place under `/boot`
+    /// this action needs to write.
+    pub boot_grub: PathBuf,
     /// The `nvidia-smi` the GPU persistence action runs when the node has no
     /// `nvidia-persistenced` unit (#406).
     pub nvidia_smi: PathBuf,
@@ -147,6 +150,7 @@ impl Default for Env {
             timedatectl: PathBuf::from("/usr/bin/timedatectl"),
             grub_dir: PathBuf::from("/etc/default/grub.d"),
             update_grub: PathBuf::from("/usr/sbin/update-grub"),
+            boot_grub: PathBuf::from("/boot/grub"),
             nvidia_smi: PathBuf::from("/usr/bin/nvidia-smi"),
             persistence_settle: Duration::from_secs(8),
             infiniband_dir: PathBuf::from("/sys/class/infiniband"),

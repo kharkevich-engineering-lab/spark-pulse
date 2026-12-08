@@ -556,11 +556,15 @@ enum KernelSnippetId {
 // until a person restarts it, which is why it is `disruptive` (through the
 // helper only while sign-in is on). Reversible with `enabled: false`. A
 // failing `update-grub` puts the file back as it was and says so.
+// `/boot/grub` is where `update-grub` writes `grub.cfg`. Write paths are
+// granted per unit (`ReadWritePaths=` of the whole `actions` unit), so a path
+// scoped to this action alone would need a unit of its own; the grant is
+// narrowed to `/boot/grub` instead of `/boot`, and `dry_run` checks it.
 message SetKernelCmdlineSnippet {
   option (action) = {
     capability: "action.set_kernel_cmdline_snippet"
     unit: ACTIONS
-    write_paths: ["/etc/default/grub.d", "/boot"]
+    write_paths: ["/etc/default/grub.d", "/boot/grub"]
     disruptive: true
   };
   KernelSnippetId id = 1;

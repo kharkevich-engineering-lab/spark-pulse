@@ -27,6 +27,8 @@ on a sentence.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from spark_pulse.agent import known_issues
 from spark_pulse.agent.doctor_checks.model import (
     NEEDS_DECISION,
@@ -63,14 +65,38 @@ def fix_of(finding: Finding) -> tuple[str, str]:
     return "", ""
 
 
-def human_lines(fix: str) -> str:
-    """The three lines for a person, and the way back."""
+def human_lines(fix: str, enabled: bool = True, control_node: bool = False) -> str:
+    """What a person types, one direction at a time.
+
+    Every command is its own indented line that pastes into a shell on its own
+    (see :func:`commands_in`), the change and the reboot are separate steps, and
+    the reboot is never chained to anything: it interrupts what the node runs,
+    and on the control node it takes the control plane down with it.
+    """
     path = known_issues.SNIPPET_FILES[fix]
-    line = known_issues.SNIPPET_LINES[fix]
-    return (
-        f"echo '{line}' | sudo tee {path} && sudo update-grub && sudo reboot "
-        f"(to undo: sudo rm {path} && sudo update-grub, then reboot)"
+    if enabled:
+        line = known_issues.SNIPPET_LINES[fix]
+        steps = [f"echo '{line}' | sudo tee {path}", "sudo update-grub"]
+        head = "To apply, run on that machine:"
+    else:
+        steps = [f"sudo rm -f {path}", "sudo update-grub"]
+        head = "To remove it, run on that machine:"
+    warning = (
+        "Nothing changes until the node restarts, which is a separate step that "
+        "interrupts everything running on it"
     )
+    if control_node:
+        warning += (
+            ". This node runs the control plane: the reboot takes the control "
+            "plane down until it is back"
+        )
+    out = [head, *(f"  {s}" for s in steps), warning + ":", "  sudo reboot"]
+    return "\n".join(out)
+
+
+def commands_in(text: str) -> list[str]:
+    """The command lines of :func:`human_lines` (the indented ones)."""
+    return [line.strip() for line in text.splitlines() if line.startswith("  ")]
 
 
 def _words(reads: Reads) -> tuple[str, ...]:
@@ -82,11 +108,12 @@ def _state_of(reads: Reads, fix: str) -> str:
     kernel's command line), ``pending`` (the drop-in is written and the word is
     not on the command line yet) or ``none``."""
     word = known_issues.SNIPPET_WORDS[fix]
+    ours = reads.flag("kho_snippet_present") and word in reads.text("kho_snippet")
     if word in _words(reads):
-        return "active"
-    if reads.flag("kho_snippet_present") and word in reads.text("kho_snippet"):
-        return "pending"
-    return "none"
+        # Only this tool's own drop-in makes the fix ours to report or remove:
+        # a word set by hand (or by another tool) is nobody's to take away.
+        return "active" if ours else "outside"
+    return "pending" if ours else "none"
 
 
 def _hint(reads: Reads) -> str:
@@ -128,6 +155,15 @@ def _judge(
 ) -> Finding:
     """Settle one firing row against what the node says about its fix."""
     state = _state_of(reads, issue.fix) if issue.fix else "none"
+    if state == "outside":
+        word = known_issues.SNIPPET_WORDS[issue.fix]
+        return Finding(
+            check,
+            "ok",
+            f"{detail}; {word} is set outside Spark Pulse (on the kernel command "
+            "line, with no drop-in of ours), so there is nothing here to apply "
+            "or remove",
+        )
     if state == "active":
         word = known_issues.SNIPPET_WORDS[issue.fix]
         return Finding(
@@ -177,9 +213,23 @@ def evaluate_known_issues(reads: Reads, ctx: CheckContext) -> Finding:
             "ok",
             f"kernel {release}: no known issue in this release's table",
         )
-    issue = rows[0]
-    detail = f"kernel {release} is a known regression: {issue.title} (source: {issue.source})"
-    return _judge("kernel-known-issues", issue, detail, reads)
+    judged = []
+    for issue in rows:
+        detail = (
+            f"kernel {release} is a known regression: {issue.title} "
+            f"(source: {issue.source})"
+        )
+        judged.append((issue, _judge("kernel-known-issues", issue, detail, reads)))
+    # One finding for the check: the worst of what matched, a row with a fix
+    # before one without at the same level, and every other row named in it so
+    # none is lost.
+    worst = {"broken": 0, "warn": 1, "unknown": 2, "ok": 3}
+    judged.sort(key=lambda j: (worst[j[1].status], 0 if j[1].reading else 1))
+    first = judged[0][1]
+    if len(judged) == 1:
+        return first
+    others = "; ".join(f"{i.id}: {i.title} (source: {i.source})" for i, _ in judged[1:])
+    return replace(first, detail=f"{first.detail}. Also matching: {others}")
 
 
 # -- cma-signature -----------------------------------------------------------

@@ -108,6 +108,20 @@ fn put(path: &Path, text: Option<&[u8]>) -> Result<(), String> {
     }
 }
 
+fn writable(dir: &Path) -> Result<(), String> {
+    let c =
+        std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
+    // SAFETY: `access` reads a NUL-terminated path and nothing else.
+    if unsafe { libc::access(c.as_ptr(), libc::W_OK) } != 0 {
+        return Err(format!(
+            "{} is not writable by this unit: {}",
+            dir.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
 impl Action for SetKernelCmdlineSnippet {
     type Req = proto::SetKernelCmdlineSnippet;
     type Rep = proto::KernelCmdlineSnippetSet;
@@ -187,15 +201,10 @@ impl Action for SetKernelCmdlineSnippet {
         if !runnable {
             return Err(format!("{} is not executable", env.update_grub.display()));
         }
-        let dir = std::ffi::CString::new(env.grub_dir.as_os_str().as_encoded_bytes())
-            .map_err(|e| e.to_string())?;
-        // SAFETY: `access` reads a NUL-terminated path and nothing else.
-        if unsafe { libc::access(dir.as_ptr(), libc::W_OK) } != 0 {
-            return Err(format!(
-                "{} is not writable by this unit: {}",
-                env.grub_dir.display(),
-                std::io::Error::last_os_error()
-            ));
+        // The drop-in directory, and where `update-grub` writes `grub.cfg`:
+        // both are `access` checks, which a read-only mount answers.
+        for dir in [&env.grub_dir, &env.boot_grub] {
+            writable(dir)?;
         }
         match fs::read(env.grub_dir.join(snippet.file)) {
             Ok(_) => Ok(()),
@@ -245,8 +254,11 @@ mod tests {
     fn env_in(dir: &TempDir, grub_body: &str) -> Env {
         let grub_dir = dir.path().join("grub.d");
         fs::create_dir_all(&grub_dir).unwrap();
+        let boot_grub = dir.path().join("boot-grub");
+        fs::create_dir_all(&boot_grub).unwrap();
         Env {
             grub_dir,
+            boot_grub,
             update_grub: recorder(dir.path(), "update-grub", grub_body),
             ..Env::default()
         }

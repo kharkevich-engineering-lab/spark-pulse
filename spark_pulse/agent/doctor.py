@@ -2082,6 +2082,11 @@ async def treat(
         (f, "restore") for i in restore if (f := report.get(node_tuning.check_name(i)))
     ]
     kernel_jobs = _kernel_jobs(report, fixes, unfixes)
+    for finding, fix, enabled in kernel_jobs:
+        if finding is None:
+            report.repairs.append(_fix_not_offered(fix, enabled))
+    # Only a fix some finding offers can need a login or a prompt.
+    kernel_jobs = [job for job in kernel_jobs if job[0] is not None]
     offered = any(f.check in HELPER_IDS and f.install for f in report.findings)
     if install_helper and (not offered or access is None):
         # Decided before any session is opened: nothing to install, so no SSH
@@ -2196,6 +2201,8 @@ async def treat(
                     )
                 )
         for finding, fix, enabled in kernel_jobs:
+            if finding is None:
+                continue
             await _carry_out_fix(
                 server, node_id, finding, fix, enabled, env, gate, report
             )
@@ -2600,7 +2607,14 @@ async def _carry_out(
                     ).user
                 report.repairs.append(await _via_ssh(finding, row, step, choice))
                 return
-        line = row.line(finding) or finding.remedy
+        line = (
+            row.human_line(
+                finding,
+                enabled=choice[1] if choice else True,
+                control_node=env.control_node,
+            )
+            or finding.remedy
+        )
         if row.id == "reinstall-agent":
             detail = (
                 "shipping a new bundle is an install, not a repair; run "
@@ -3175,10 +3189,25 @@ def _kernel_jobs(
     return jobs
 
 
+def _fix_not_offered(fix: str, enabled: bool) -> Repair:
+    """A named fix that no finding on this node offers: said without opening a
+    login or asking for a password."""
+    verb = "apply" if enabled else "restore"
+    return Repair(
+        "kernel-known-issues",
+        "none",
+        False,
+        f"not offered: no finding on this node offers to {verb} {fix} "
+        "(it is not needed, or it is already "
+        + ("written" if enabled else "removed")
+        + ")",
+    )
+
+
 async def _carry_out_fix(
     server: ControlPlaneServer,
     node_id: str,
-    finding: Finding | None,
+    finding: Finding,
     fix: str,
     enabled: bool,
     env: doctor_repairs.RepairEnv,
@@ -3186,20 +3215,6 @@ async def _carry_out_fix(
     report: DoctorReport,
 ) -> None:
     """One named kernel fix, by the first transport that is available here."""
-    verb = "apply" if enabled else "restore"
-    if finding is None:
-        report.repairs.append(
-            Repair(
-                "kernel-known-issues",
-                "none",
-                False,
-                f"not attempted: no finding on this node offers to {verb} {fix} "
-                "(it is not needed, or it is already "
-                + ("written" if enabled else "removed")
-                + ")",
-            )
-        )
-        return
     row = doctor_repairs.row_named("set-kernel-snippet")
     try:
         await _carry_out(
@@ -3226,41 +3241,105 @@ async def _ssh_set_kernel_snippet(
     step: _SshStep, finding: Finding, fix: str, enabled: bool
 ) -> Repair:
     """The helper's change by login: the drop-in written (or removed) with its
-    fixed text, then ``update-grub``; a failing ``update-grub`` puts the file
-    back. Never a reboot."""
+    fixed text, then ``update-grub``. The drop-in's prior state is read first
+    (absent, or its exact bytes) and a failing ``update-grub`` puts that back,
+    whichever direction the change went. An undo that cannot run (sudo declined
+    or refused, a dropped session) is folded into a ``partial:`` message that
+    says what ran. Never a reboot."""
     path = known_issues.SNIPPET_FILES[fix]
     text = known_issues.SNIPPET_FILE_TEXT[fix]
     action = f"write {path}" if enabled else f"remove {path}"
-    if enabled:
-        wrote = await step.runner.run(
-            f"tee {path}", why=f"write the {fix} snippet", stdin=text
+    both = f"{action} && update-grub"
+    exists = await step.session.run(f"test -e {path}", timeout=30)
+    if exists.returncode not in (0, 1):
+        return Repair(
+            finding.check,
+            action,
+            False,
+            "the current drop-in could not be read: "
+            + (exists.stderr.strip()[:160] or f"exit {exists.returncode}"),
         )
-    else:
-        wrote = await step.runner.run(f"rm -f {path}", why=f"remove the {fix} snippet")
-    if not wrote.ok:
-        return Repair(finding.check, action, False, wrote.stderr.strip()[:200])
+    before: str | None = None
+    if exists.ok:
+        read = await step.session.run(f"cat {path}", timeout=30)
+        if not read.ok:
+            return Repair(
+                finding.check,
+                action,
+                False,
+                f"the current drop-in could not be read: {read.stderr.strip()[:160]}",
+            )
+        before = read.stdout
+    changed = before != (text if enabled else None)
+
+    async def put_back() -> str:
+        """Restore ``before``; ``""`` when done, else why it was not."""
+        try:
+            if before is None:
+                undo = await step.runner.run(
+                    f"rm -f {path}", why="put the GRUB drop-in back as it was"
+                )
+            else:
+                undo = await step.runner.run(
+                    f"tee {path}",
+                    why="put the GRUB drop-in back as it was",
+                    stdin=before,
+                )
+        except SudoDeclined as exc:
+            return exc.reason
+        except BootstrapError as exc:  # a refused password, a dropped session
+            return str(exc)
+        return "" if undo.ok else (undo.stderr.strip()[:160] or "the command failed")
+
+    if changed:
+        if enabled:
+            wrote = await step.runner.run(
+                f"tee {path}", why=f"write the {fix} snippet", stdin=text
+            )
+        else:
+            wrote = await step.runner.run(
+                f"rm -f {path}", why=f"remove the {fix} snippet"
+            )
+        if not wrote.ok:
+            # The write itself failed: whatever it left is put back too.
+            reason = wrote.stderr.strip()[:200]
+            failed = await put_back()
+            return Repair(
+                finding.check,
+                action,
+                False,
+                (
+                    reason
+                    if not failed
+                    else f"partial: {reason}; putting {path} back failed: {failed}"
+                ),
+            )
     grub = await step.runner.run("update-grub", why="regenerate the GRUB config")
     if grub.ok:
         return Repair(
             finding.check,
-            f"{action} && update-grub",
+            both,
             True,
             f"{'wrote' if enabled else 'removed'} {path} and ran update-grub; "
             "it takes effect at the next reboot, which the doctor never does",
         )
-    undo = f"rm -f {path}" if enabled else None
-    if undo is not None:
-        await step.runner.run(undo, why="put the GRUB drop-in back as it was")
+    why = grub.stderr.strip()[:160]
+    if not changed:
+        return Repair(finding.check, both, False, f"update-grub failed: {why}")
+    failed = await put_back()
+    if failed:
+        return Repair(
+            finding.check,
+            both,
+            False,
+            f"partial: update-grub failed: {why}; putting {path} back failed: "
+            f"{failed}; ran: [{'wrote' if enabled else 'removed'} {path}]",
+        )
     return Repair(
         finding.check,
-        f"{action} && update-grub",
+        both,
         False,
-        f"update-grub failed: {grub.stderr.strip()[:160]}"
-        + (
-            "; the drop-in was removed again"
-            if undo
-            else "; the drop-in is removed, so run sudo update-grub on that machine"
-        ),
+        f"update-grub failed: {why}; {path} was put back as it was",
     )
 
 

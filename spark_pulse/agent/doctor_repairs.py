@@ -122,6 +122,17 @@ class RepairAction:
     #: and verdict are still true to what can be done here (a line for a
     #: person when no transport can act).
     decision: bool = False
+    #: A line that depends on the direction of the change and on whether the
+    #: node is the control plane: ``(finding, enabled, control_node)``.
+    directed_line: Callable[[Finding, bool, bool], str] | None = None
+
+    def human_line(
+        self, finding: Finding, *, enabled: bool = True, control_node: bool = False
+    ) -> str:
+        """The line for a person, in the direction asked."""
+        if self.directed_line is not None:
+            return self.directed_line(finding, enabled, control_node)
+        return self.line(finding)
 
     def answers(self, finding: Finding) -> bool:
         return finding.check in self.checks and self.when(finding)
@@ -167,11 +178,15 @@ def _snippet_arguments(facts: RepairFacts) -> Mapping[str, Any]:
     }
 
 
-def _snippet_line(finding: Finding) -> str:
+def _snippet_line(
+    finding: Finding, enabled: bool = True, control_node: bool = False
+) -> str:
+    """The lines for a person, for the direction asked: the apply, or the
+    removal (a restore that no transport can carry must not print the apply)."""
     from spark_pulse.agent.doctor_checks.kernel import fix_of, human_lines
 
     fix = fix_of(finding)[1]
-    return human_lines(fix) if fix else finding.remedy
+    return human_lines(fix, enabled, control_node) if fix else finding.remedy
 
 
 def _daemon_down(finding: Finding) -> bool:
@@ -289,6 +304,7 @@ REPAIRS: tuple[RepairAction, ...] = (
         # for a reboot, or is in effect, has nothing left to decide.
         when=_fix_offered,
         line=_snippet_line,
+        directed_line=_snippet_line,
     ),
     RepairAction(
         id="chown-engine-caches",
@@ -611,7 +627,10 @@ def settle(finding: Finding, env: RepairEnv) -> Finding:
         # can, it is the exact lines for a person.
         if select(row, env) == HUMAN:
             return replace(
-                finding, verdict=NEEDS_HUMAN, remedy=row.line(finding) or finding.remedy
+                finding,
+                verdict=NEEDS_HUMAN,
+                remedy=row.human_line(finding, control_node=env.control_node)
+                or finding.remedy,
             )
         return finding
     if (
@@ -661,7 +680,11 @@ def plan_entry(finding: Finding, env: RepairEnv) -> dict[str, Any] | None:
         "disruptive": row.disruptive,
         "reversible": row.reversible,
         "needs_reboot": row.needs_reboot,
-        "line": row.line(finding) if transport == HUMAN else "",
+        "line": (
+            row.human_line(finding, control_node=env.control_node)
+            if transport == HUMAN
+            else ""
+        ),
     }
     if transport != HELPER and row.helper_action and HELPER in row.transports:
         entry["helper_unavailable"] = helper_blocked(row, env)

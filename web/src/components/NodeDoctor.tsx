@@ -69,7 +69,7 @@ function FindingRow({ f }: { f: DoctorFinding }) {
           <span className="min-w-0">{f.detail}</span>
           {problem && f.remedy && (
             <InfoTip label={t("nodesPage.howToFix")}>
-              <span className="break-words font-mono text-[12px]">{f.remedy}</span>
+              <span className="whitespace-pre-line break-words font-mono text-[12px]">{f.remedy}</span>
             </InfoTip>
           )}
         </span>
