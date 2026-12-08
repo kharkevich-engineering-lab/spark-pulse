@@ -92,6 +92,12 @@ pub struct InstallArgs {
     #[arg(long, value_name = "PATH")]
     pub token_file: Option<PathBuf>,
 
+    /// Read the token from stdin: asked for at a prompt, with no echo, when
+    /// stdin is a terminal; the first line when it is piped. What the printed
+    /// join command uses, so the token is never on a command line.
+    #[arg(long)]
+    pub token_stdin: bool,
+
     /// Refused: an argument is visible in ps(1).
     #[arg(long, hide = true)]
     pub token: Option<String>,
@@ -527,23 +533,70 @@ pub fn validate_account(account: &Account) -> Result<()> {
 }
 
 /// The token: the environment first, else a 0600 file. Never an argument.
+/// (`--token-stdin` is read before this and handed in as the environment's.)
 pub fn read_token(environment: Option<String>, file: Option<&Path>) -> Result<String> {
-    if let Some(path) = file {
-        let metadata = std::fs::metadata(path)
-            .with_context(|| format!("reading the token file {}", path.display()))?;
-        if metadata.permissions().mode() & 0o077 != 0 {
-            bail!(
-                "the token file {} is readable by others; it must be mode 0600",
-                path.display()
-            );
+    if let Some(token) = environment
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    {
+        return Ok(token);
+    }
+    let Some(path) = file else {
+        bail!("no join token: set {TOKEN_ENV}, pass --token-file, or --token-stdin (the token is never read from an argument)");
+    };
+    let metadata = std::fs::metadata(path)
+        .with_context(|| format!("reading the token file {}", path.display()))?;
+    if metadata.permissions().mode() & 0o077 != 0 {
+        bail!(
+            "the token file {} is readable by others; it must be mode 0600",
+            path.display()
+        );
+    }
+    Ok(std::fs::read_to_string(path)?.trim().to_string())
+}
+
+/// The first line of `reader`, trimmed, as a token.
+pub fn read_token_line(reader: &mut impl std::io::BufRead) -> Result<String> {
+    let mut line = String::new();
+    reader.read_line(&mut line).context("reading the token")?;
+    let token = line.trim().to_string();
+    if token.is_empty() {
+        bail!("no join token was given on stdin");
+    }
+    Ok(token)
+}
+
+/// The token from stdin: a prompt with echo off on a terminal (termios, no
+/// shell), the first line otherwise.
+pub fn prompt_token() -> Result<String> {
+    let stdin = std::io::stdin();
+    let tty = stdin.is_terminal();
+    let mut saved: Option<libc::termios> = None;
+    if tty {
+        eprint!("Join token: ");
+        let _ = std::io::Write::flush(&mut std::io::stderr());
+        // SAFETY: tcgetattr fills the zeroed struct; its result is checked.
+        unsafe {
+            let mut current: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(0, &mut current) == 0 {
+                saved = Some(current);
+                let mut quiet = current;
+                quiet.c_lflag &= !libc::ECHO;
+                libc::tcsetattr(0, libc::TCSANOW, &quiet);
+            }
         }
-        let raw = std::fs::read_to_string(path)?;
-        return Ok(raw.trim().to_string());
     }
-    match environment.map(|value| value.trim().to_string()) {
-        Some(token) if !token.is_empty() => Ok(token),
-        _ => bail!("{TOKEN_ENV} is not set (the token is never read from an argument)"),
+    let read = read_token_line(&mut stdin.lock());
+    if let Some(original) = saved {
+        // SAFETY: restores the attributes read above.
+        unsafe {
+            libc::tcsetattr(0, libc::TCSANOW, &original);
+        }
     }
+    if tty {
+        eprintln!();
+    }
+    read
 }
 
 /// `[helper] allow_unsigned_updates` of an existing config, carried into a
@@ -1070,11 +1123,15 @@ fn stage_dropin(doer: &mut Doer<'_>, work: &Work, kind: &str, user: &str) -> Res
     Ok(())
 }
 
-/// Move a staged, checked drop-in in, root-owned 0440.
+/// Put a drop-in in place. The bytes are copied to a root-owned temporary name
+/// beside the real one (a name sudo ignores: it has a dot), checked there with
+/// `visudo -cf` (the file the operator's account could still write is not what
+/// is checked), and only then moved into place.
 fn install_dropin(doer: &mut Doer<'_>, work: &Work, kind: &str) -> Result<()> {
     let file = render::dropin_file(kind).ok_or_else(|| anyhow!("no drop-in {kind}"))?;
     let staged = work.path.join(format!("sudoers-{kind}"));
     let destination = format!("{SUDOERS_DIR}/{file}");
+    let temporary = format!("{SUDOERS_DIR}/.{file}.new");
     let staged_text = staged.display().to_string();
     let place = doer.privileged(&[
         "install",
@@ -1085,9 +1142,22 @@ fn install_dropin(doer: &mut Doer<'_>, work: &Work, kind: &str) -> Result<()> {
         "-g",
         "root",
         &staged_text,
-        &destination,
+        &temporary,
     ]);
     doer.run_ok(place, &format!("could not install {destination}"))?;
+    let check = doer.privileged(&["visudo", "-cf", &temporary]);
+    let checked = doer.run(check)?;
+    if !checked.ok() {
+        let _ = doer.run(doer.privileged(&["rm", "-f", &temporary]));
+        bail!(
+            "the {kind} sudoers drop-in did not parse where it was installed ({}); it was removed",
+            checked.stderr.trim()
+        );
+    }
+    doer.run_ok(
+        doer.privileged(&["mv", "-T", &temporary, &destination]),
+        &format!("could not move {destination} into place"),
+    )?;
     doer.say(&format!("installed {destination}"));
     Ok(())
 }
@@ -1151,15 +1221,19 @@ async fn settle_identity(
             }
         }
     }
-    doer.mkdir(directory, 0o700, true)?;
-    doer.say(&format!("enrolling with {}", args.enroll_target));
-    doer.record("enrol", &args.enroll_target);
-    let enrolled = ctl.enrol(args, token, directory).await;
+    let enrolled: Result<String> = async {
+        doer.mkdir(directory, 0o700, true)?;
+        doer.say(&format!("enrolling with {}", args.enroll_target));
+        doer.record("enrol", &args.enroll_target);
+        ctl.enrol(args, token, directory).await
+    }
+    .await;
     match enrolled {
         Ok(id) => Ok(Some(id)),
         Err(error) => {
             if let Some(moved) = backup {
-                // Nothing is lost on a refusal: the identity moved aside goes back.
+                // Nothing is lost on a failure: the identity moved aside goes back,
+                // whether the directory could not be made or the token was refused.
                 let _ = std::fs::remove_dir_all(directory);
                 if std::fs::rename(&moved, directory).is_ok() {
                     doer.say(&format!(
@@ -1507,7 +1581,18 @@ pub async fn run_install(args: InstallArgs) -> i32 {
         }
     };
     let own_binary = std::env::current_exe().unwrap_or_default();
-    let token = std::env::var(TOKEN_ENV).ok();
+    let mut token = std::env::var(TOKEN_ENV)
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    if token.is_none() && args.token_file.is_none() && args.token_stdin && !args.dry_run {
+        match prompt_token() {
+            Ok(read) => token = Some(read),
+            Err(error) => {
+                eprintln!("spark-pulse-agent: {error:#}");
+                return 1;
+            }
+        }
+    }
     // The token is read once and leaves the environment: nothing the installer
     // starts afterwards inherits it.
     std::env::remove_var(TOKEN_ENV);
@@ -1875,6 +1960,8 @@ mod tests {
             .contains("0600"));
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(read_token(None, Some(&file)).unwrap(), "from-file");
+        // The environment comes first, as documented.
+        assert_eq!(read_token(Some("env".into()), Some(&file)).unwrap(), "env");
     }
 
     #[test]
@@ -2315,5 +2402,52 @@ mod tests {
             .position(|c| c.contains("mv -T") && c.contains(".stage"))
             .unwrap();
         assert!(stage < hash && hash < place);
+    }
+
+    #[test]
+    fn a_piped_token_is_the_first_line_and_an_empty_one_is_refused() {
+        let mut input = std::io::Cursor::new(b"sp-join-v1.p.s\nignored\n".to_vec());
+        assert_eq!(read_token_line(&mut input).unwrap(), "sp-join-v1.p.s");
+        let mut empty = std::io::Cursor::new(b"\n".to_vec());
+        assert!(read_token_line(&mut empty).is_err());
+        let mut none = std::io::Cursor::new(Vec::new());
+        assert!(read_token_line(&mut none).is_err());
+    }
+
+    #[test]
+    fn a_drop_in_is_checked_where_root_put_it_and_removed_when_it_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = Work {
+            path: dir.path().to_path_buf(),
+            made: false,
+        };
+        let fake = Fake::new(&["visudo -cf /etc/sudoers.d/.spark-pulse-agent-memory.new"]);
+        let mut doer = Doer {
+            dry_run: false,
+            json: true,
+            runner: &fake,
+            steps: vec![],
+        };
+        let error = install_dropin(&mut doer, &work, "memory").unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("did not parse where it was installed"));
+        let calls = fake.calls();
+        assert!(calls[0].contains("install -m 0440 -o root -g root") && calls[0].ends_with(".new"));
+        assert!(calls
+            .iter()
+            .any(|c| c.contains("rm -f /etc/sudoers.d/.spark-pulse-agent-memory.new")));
+        assert!(!calls.iter().any(|c| c.contains("mv -T")));
+        let fake = Fake::new(&[]);
+        let mut doer = Doer {
+            dry_run: false,
+            json: true,
+            runner: &fake,
+            steps: vec![],
+        };
+        install_dropin(&mut doer, &work, "memory").unwrap();
+        let calls = fake.calls();
+        assert!(calls[1].starts_with("sudo -n visudo -cf") && calls[2].contains("mv -T"));
+        assert!(calls[2].ends_with("/etc/sudoers.d/spark-pulse-agent-memory"));
     }
 }

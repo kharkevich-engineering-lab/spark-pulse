@@ -352,7 +352,6 @@ def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
         ).result(timeout=15)
         command = agent_join.join_command(
             web_url=_web_url(request, host, list(server.names)),
-            token=token,
             control=agent_join.host_port(host, server.session_port),
             enroll_targets=agent_join.host_port(host, server.enrollment_port),
             ca_pin=server.trust_bundle_pin,

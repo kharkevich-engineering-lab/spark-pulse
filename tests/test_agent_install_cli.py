@@ -100,6 +100,7 @@ def test_render_refuses_a_hostile_user_and_an_unknown_kind(agent):
     assert _run(agent, "render", "sudoers", "shell", "--user", "spark").returncode != 0
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="the installer refuses to run as root")
 def test_a_dry_run_reports_every_file_and_command_and_touches_nothing(agent, tmp_path):
     ran = _run(
         agent,
@@ -122,7 +123,11 @@ def test_a_dry_run_reports_every_file_and_command_and_touches_nothing(agent, tmp
     for kind in ("nmcli", "memory", "tuning"):
         assert any(
             "install -m 0440 -o root -g root" in c
-            and f"/etc/sudoers.d/spark-pulse-agent-{kind}" in c
+            and f"/etc/sudoers.d/.spark-pulse-agent-{kind}.new" in c
+            for c in commands
+        ), kind
+        assert any(
+            c.endswith(f"/etc/sudoers.d/spark-pulse-agent-{kind}") and "mv -T" in c
             for c in commands
         ), kind
     # The unit's hash is the hash of the Python unit for that home.
@@ -144,6 +149,7 @@ def test_a_token_is_never_taken_from_an_argument(agent):
     assert "SPARK_PULSE_JOIN_TOKEN" in ran.stderr
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="the installer refuses to run as root")
 def test_a_join_without_a_hash_for_this_platform_is_refused(agent):
     ran = _run(
         agent,
@@ -175,3 +181,32 @@ def test_the_shipped_binary_is_what_the_doctor_compares_against(agent):
     expected = node.expected_sudoers_commands()
     assert set(expected) == {"nmcli", "memory", "tuning"}
     assert "/usr/bin/tee /proc/sys/vm/drop_caches" in expected["memory"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="the installer refuses to run as root")
+def test_token_stdin_with_nothing_piped_is_refused_before_anything_is_fetched(agent):
+    ran = subprocess.run(
+        [
+            str(agent),
+            "install",
+            "--json",
+            "--token-stdin",
+            "--join",
+            "http://127.0.0.1:9",
+            "--control",
+            "a:1",
+            "--enroll-target",
+            "a:2",
+            "--pin",
+            "cGlu",
+            "--bundle-sha256",
+            "x=" + "a" * 64,
+        ],
+        input="",
+        capture_output=True,
+        text=True,
+        env={k: v for k, v in os.environ.items() if k != "SPARK_PULSE_JOIN_TOKEN"},
+        timeout=60,
+    )
+    assert ran.returncode != 0
+    assert "token" in ran.stderr

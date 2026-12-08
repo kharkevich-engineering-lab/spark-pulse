@@ -389,9 +389,9 @@ def test_a_minted_token_is_in_the_one_response_and_nowhere_else_on_the_web_port(
                         assert secret not in str(response.headers)
                         assert secret not in str(response.url)
                     command = minted.json()["command"]
-                    # In the command once, as the environment word; the URL the
+                    # Not in the command at all (the agent asks for it); the URL the
                     # binary is fetched from carries no token.
-                    assert command.count(secret) == 1
+                    assert secret not in command
                     fetched = command.split("curl -fsSL ")[1].split(" ")[0]
                     # The URL the binary is fetched from names the platform and
                     # nothing else: no token in it.

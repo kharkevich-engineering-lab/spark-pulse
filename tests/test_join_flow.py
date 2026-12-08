@@ -256,21 +256,19 @@ async def test_minting_returns_the_token_once_with_its_pin_and_command(client, r
     # argument; the binary and its hash are in the command, and there is no
     # script: the binary installs itself.
     command = body["command"]
-    assert f"SPARK_PULSE_JOIN_TOKEN={body['token']}" in command or (
-        "SPARK_PULSE_JOIN_TOKEN='" in command
-    )
-    assert "--token" not in command
+    assert body["token"] not in command  # an argument is readable through ps
+    assert body["token"].rsplit(".", 1)[1] not in command
+    assert "SPARK_PULSE_JOIN_TOKEN" not in command
+    assert command.rstrip("'").endswith(" --token-stdin")
+    assert "--token " not in command
     assert "install.sh" not in command and "sh spark-pulse-join" not in command
     assert "/agent/bin?platform=$T" in command
     assert "cd" * 32 in command  # the binary's hash, checked before it runs
     assert "sha256sum -c -" in command
     assert "aarch64-unknown-linux-musl=" + "ab" * 32 in command  # the bundle's
     assert "./spark-pulse-agent install --join" in command
-    assert command.count(body["token"]) == 1
-    # The hash check comes before the binary runs, and the token is in front
-    # of the run only as an environment word.
+    # The hash check comes before the binary runs.
     assert command.index("sha256sum -c -") < command.index("./spark-pulse-agent")
-    assert f"SPARK_PULSE_JOIN_TOKEN={body['token']} ./spark-pulse-agent" in command
     # A machine the command carries no hash for is refused by the command.
     assert "no agent is shipped for" in command
     # And the listener a join needs is open for it.
@@ -1144,7 +1142,6 @@ async def test_a_failed_prepare_releases_the_listener(client, running, monkeypat
 def _command(web_url="http://10.0.0.1:8100"):
     return join.join_command(
         web_url=web_url,
-        token="tok",
         control="10.0.0.1:8110",
         enroll_targets="10.0.0.1:8111",
         ca_pin="cGlu",
@@ -1197,7 +1194,6 @@ def test_the_pasted_command_is_one_sh_c_that_parses():
     # A value that needs quoting survives both layers.
     odd = join.join_command(
         web_url="http://10.0.0.1:8100",
-        token="a'b c",
         control="10.0.0.1:8110",
         enroll_targets="10.0.0.1:8111",
         ca_pin="cGlu",
@@ -1205,4 +1201,3 @@ def test_the_pasted_command_is_one_sh_c_that_parses():
         binaries={},
     )
     assert subprocess.run(["sh", "-n", "-c", odd], capture_output=True).returncode == 0
-    assert "SPARK_PULSE_JOIN_TOKEN='a'\"'\"'b c'" in shlex.split(odd)[2]

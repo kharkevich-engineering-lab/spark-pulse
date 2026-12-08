@@ -20,7 +20,7 @@ const TOKEN: JoinToken = {
   expires_at: "2030-01-01T00:00:00Z",
   preapproved: false,
   name: "spark-03",
-  command: "curl -fsSL http://cp/agent/bin?platform=$T -o a && SPARK_PULSE_JOIN_TOKEN=sp-join-v1.PIN.SECRET ./a install",
+  command: "curl -fsSL http://cp/agent/bin?platform=$T -o a && ./a install --token-stdin",
   bundles: { "aarch64-unknown-linux-musl": "abc" },
   warning: null,
 };
@@ -49,7 +49,10 @@ describe("JoinNodeDialog", () => {
     await user.click(screen.getByRole("button", { name: "Create command" }));
 
     expect(createJoinToken).toHaveBeenCalledWith({ name: "spark-03", ttl_seconds: 900, preapproved: true, sudoers: true, helper: false });
-    expect(await screen.findByTestId("join-command")).toHaveTextContent("SPARK_PULSE_JOIN_TOKEN=sp-join-v1.PIN.SECRET");
+    expect(await screen.findByTestId("join-command")).toHaveTextContent("--token-stdin");
+    // The command carries no token: it is shown on its own, to paste at the prompt.
+    expect(screen.getByTestId("join-command")).not.toHaveTextContent("SECRET");
+    expect(screen.getByTestId("join-token")).toHaveTextContent("sp-join-v1.PIN.SECRET");
     // Held in state only: nothing is written to browser storage.
     expect(JSON.stringify({ ...localStorage })).not.toContain("SECRET");
     expect(JSON.stringify({ ...sessionStorage })).not.toContain("SECRET");
@@ -69,6 +72,8 @@ describe("JoinNodeDialog", () => {
     await user.click(screen.getByRole("button", { name: "Copy" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(TOKEN.command));
     expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Copy token" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(TOKEN.token));
   });
 
   it("survives a clipboard that refuses", async () => {

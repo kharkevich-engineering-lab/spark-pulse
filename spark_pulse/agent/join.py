@@ -380,7 +380,6 @@ def host_port(host: str, port: int | str) -> str:
 def join_command(
     *,
     web_url: str,
-    token: str,
     control: str,
     enroll_targets: str,
     ca_pin: str,
@@ -393,10 +392,13 @@ def join_command(
 
     It is the bootstrap and nothing more: pick the agent binary for this
     machine's architecture, fetch it, check it against the SHA-256 the command
-    carries and run ``spark-pulse-agent install --join``. The token rides in the
-    environment, never in an argument; the binary and the bundle it then fetches
-    are pinned by hashes written into the command itself, so nothing the node
-    downloads over plain HTTP is trusted by anything else.
+    carries and run ``spark-pulse-agent install --join``. **The command carries no
+    token**: an argument is readable by every user through ``ps`` and
+    ``/proc``, and a command wrapped in ``sh -c`` is one. The agent is run with
+    ``--token-stdin`` and prompts for it, so the operator pastes the token (shown
+    beside the command) at the prompt, with no echo. The binary and the bundle it
+    then fetches are pinned by hashes written into the command itself, so nothing
+    the node downloads over plain HTTP is trusted by anything else.
     """
     base = web_url.rstrip("/")
     parsed = urlsplit(base)
@@ -423,7 +425,7 @@ def join_command(
         'echo "$H  spark-pulse-agent" | sha256sum -c -',
         "chmod +x spark-pulse-agent",
         (
-            f"{TOKEN_ENV}={shlex.quote(token)} ./spark-pulse-agent install"
+            "./spark-pulse-agent install"
             f" --join {shlex.quote(base)}"
             f" --control {shlex.quote(control)}"
             f" --enroll-target {shlex.quote(enroll_targets)}"
@@ -431,6 +433,7 @@ def join_command(
             + (f" --bundle-sha256 {shlex.quote(hashes)}" if hashes else "")
             + (" --sudoers nmcli,memory,tuning" if sudoers else "")
             + (" --helper" if helper else "")
+            + " --token-stdin"
         ),
     ]
     # One ``sh -c``: pasted into fish or csh, the operator's shell only has to

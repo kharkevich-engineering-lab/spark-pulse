@@ -590,6 +590,10 @@ def join_token(name, ttl, preapproved, sudoers, helper, url):
     click.echo("")
     click.echo(data["command"])
     click.echo("")
+    click.echo("It asks for the join token; paste this at the prompt:")
+    click.echo("")
+    click.echo(data["token"])
+    click.echo("")
     click.echo(
         "The node joins as preapproved."
         if data["preapproved"]
