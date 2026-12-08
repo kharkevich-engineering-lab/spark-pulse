@@ -1,0 +1,9 @@
+#!/bin/sh
+# The fake `nmcli` the catalogue tests drive. It is a checked-in file, reached
+# through a symlink in each test's scratch directory, so no test ever writes a
+# file it then executes (that races any fork in a parallel test: ETXTBSY, #373).
+# What it does is the test's `body.sh` beside the symlink; what it was asked is
+# appended to `argv.log` there.
+d="${0%/*}"
+echo "$@" >> "$d/argv.log"
+. "$d/body.sh"

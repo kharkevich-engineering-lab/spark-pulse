@@ -10,6 +10,7 @@ import pytest
 
 from spark_pulse.agent import agent_pb2 as pb
 from spark_pulse.agent import runtime as agent_runtime
+from spark_pulse.agent.helper_registry import UNITS
 from spark_pulse.agent.hub import AgentConnection
 from spark_pulse.agent.runtime import ControlPlaneRuntime
 from spark_pulse.app import create_app
@@ -545,7 +546,7 @@ class TestHelperUpdate:
                     state=pb.UnitStatus.RUNNING,
                     binary_sha256=digest,
                 )
-                for name in ("SERVE", "ACTIONS")
+                for name in UNITS
             ]
 
         connection = self.attach(running, state)
@@ -562,6 +563,23 @@ class TestHelperUpdate:
         assert au.helper_state_now(self.node()) == "unavailable: could not stage: x"
         au._helper_state[PEER_ID] = "pending"
         assert au.helper_state_now(self.node()) == "pending"
+
+    async def test_pending_names_the_unit_still_on_the_old_build(self, running, helper):
+        au, calls, state = helper
+        from spark_pulse.agent import helper_pb2
+
+        connection = self.attach(running, state)
+        connection.facts.helper_units.extend(
+            pb.UnitStatus(
+                unit=helper_pb2.Unit.Value(name),
+                state=pb.UnitStatus.RUNNING,
+                binary_sha256="old" if name == "CACHES" else self.PACKAGED,
+            )
+            for name in UNITS
+        )
+        # One unit behind is never current, and the listing names it.
+        assert au.helper_state_now(self.node()) == "pending"
+        assert au.helper_units_behind_now(self.node()) == ["CACHES"]
 
     async def test_a_removed_node_is_forgotten(self, running, helper):
         au, calls, state = helper
@@ -698,7 +716,7 @@ class TestHelperUpdate:
                     binary_sha256="old",
                     update_mode=mode,
                 )
-                for name in ("SERVE", "ACTIONS")
+                for name in UNITS
             ]
 
         connection = self.attach(running, state, helper_units=units("unsigned"))
@@ -791,7 +809,7 @@ class TestHelperUpdate:
                 binary_sha256="old",
                 update_mode="signed",
             )
-            for name in ("SERVE", "ACTIONS")
+            for name in UNITS
         ]
         self.attach(
             running,
@@ -899,7 +917,7 @@ class TestHelperUpdate:
         connection = self.attach(running, state)
         connection.facts.helper_units.extend(
             pb.UnitStatus(unit=helper_pb2.Unit.Value(name), state=pb.UnitStatus.RUNNING)
-            for name in ("SERVE", "ACTIONS")
+            for name in UNITS
         )
         au._helper_state[PEER_ID] = "current"
         assert au.helper_state_now(self.node()) == "current"  # recorded, not pending

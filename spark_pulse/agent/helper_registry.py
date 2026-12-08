@@ -18,6 +18,17 @@ from spark_pulse.agent import helper_pb2
 SERVE = "SERVE"
 ACTIONS = "ACTIONS"
 CACHES = "CACHES"
+
+#: Every unit, in the order they are walked, and the systemd service each runs
+#: as. The one list the control plane reads for "every unit": the currency
+#: check, the status report, the restart advice. Held to the helper's own
+#: (``helper/src/units.rs``) by ``tests/test_helper_units.py``.
+UNITS = (SERVE, ACTIONS, CACHES)
+SERVICES = {
+    SERVE: "spark-pulse-helper",
+    ACTIONS: "spark-pulse-actions",
+    CACHES: "spark-pulse-caches",
+}
 ANY = "UNIT_UNSPECIFIED"
 
 

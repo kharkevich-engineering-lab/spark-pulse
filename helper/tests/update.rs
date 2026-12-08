@@ -471,6 +471,48 @@ fn a_unit_on_another_build_restarts_even_when_nothing_changed() {
 }
 
 #[test]
+fn any_one_unit_behind_needs_a_restart_and_all_current_does_not() {
+    fn installed() -> [u8; 32] {
+        Sha256::digest(script("9.9.9")).into()
+    }
+    // One digest per unit in the registry, so the count follows it.
+    fn all_current() -> Vec<Option<[u8; 32]>> {
+        spark_pulse_helper::units::UNITS
+            .iter()
+            .map(|_| Some(installed()))
+            .collect()
+    }
+    fn one_behind(at: usize) -> Vec<Option<[u8; 32]>> {
+        let mut digests = all_current();
+        digests[at] = Some([7u8; 32]);
+        digests
+    }
+    fn one_unreadable() -> Vec<Option<[u8; 32]>> {
+        let mut digests = all_current();
+        digests[1] = None;
+        digests
+    }
+    let probes: [(fn() -> Vec<Option<[u8; 32]>>, bool); 6] = [
+        (all_current, false),
+        (|| one_behind(0), true),
+        (|| one_behind(1), true),
+        (|| one_behind(2), true),
+        (one_unreadable, true),
+        (Vec::new, false),
+    ];
+    for (probe, restart) in probes {
+        let mut f = fixture(Offer::default());
+        std::fs::write(
+            f.env.install_dir.join("spark-pulse-helper-000000000000"),
+            script("9.9.9"),
+        )
+        .unwrap();
+        f.env.running_digests = probe;
+        assert_eq!(update::apply(&f.env).unwrap().restart_needed, restart);
+    }
+}
+
+#[test]
 fn an_untrusted_state_directory_refuses_updates() {
     use std::os::unix::fs::PermissionsExt;
     let f = fixture(Offer::default());

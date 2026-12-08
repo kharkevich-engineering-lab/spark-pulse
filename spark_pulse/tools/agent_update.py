@@ -368,7 +368,7 @@ def _cannot_restage(reason: str) -> bool:
 def _units_verdict(
     node: Any, packaged: str, *, after_update: bool = False
 ) -> str | None:
-    """``current`` only when **both** units run the packaged helper; an
+    """``current`` only when **every** unit in the helper registry runs the packaged helper; an
     ``unavailable: …`` string when they cannot be brought to it by an update
     (a unit that is not running, or one still on another build); ``None`` when
     the actions unit is stale, which an update fixes. A stale ``serve`` unit
@@ -382,7 +382,11 @@ def _units_verdict(
 def _verdict_of(
     report: Any, packaged: str, *, after_update: bool = False
 ) -> str | None:
-    actions, serve = report.unit("ACTIONS"), report.unit("SERVE")
+    """Read every unit in the helper registry. ``actions`` first: it is the
+    unit that installs, so while it is stale an update is what fixes things."""
+    from spark_pulse.agent import helper_registry as registry
+
+    actions = report.unit(registry.ACTIONS)
     if actions.state != "RUNNING":
         return f"unavailable: the actions unit is {actions.state}: {actions.detail}".rstrip(
             ": "
@@ -392,17 +396,24 @@ def _verdict_of(
             if capability == "action.update_helper" and "no trust roots" in reason:
                 return "unavailable: unsigned release"
         return None
-    if serve.state != "RUNNING":
-        return f"unavailable: the serve unit is {serve.state}: {serve.detail}".rstrip(
-            ": "
-        )
-    if serve.binary_sha256 != packaged:
-        if not after_update:
-            return None
-        return (
-            "unavailable: the serve unit still runs the previous helper; "
-            "restart spark-pulse-helper.service"
-        )
+    for name in registry.UNITS:
+        if name == registry.ACTIONS:
+            continue
+        unit = report.unit(name)
+        label = name.lower()
+        if unit.state != "RUNNING":
+            return (
+                f"unavailable: the {label} unit is {unit.state}: {unit.detail}".rstrip(
+                    ": "
+                )
+            )
+        if unit.binary_sha256 != packaged:
+            if not after_update:
+                return None
+            return (
+                f"unavailable: the {label} unit still runs the previous helper; "
+                f"restart {registry.SERVICES[name]}.service"
+            )
     return "current"
 
 
@@ -436,6 +447,31 @@ class _HeartbeatUnits:
 
     def unit(self, name: str) -> Any:
         return self._by_name[name]
+
+
+def helper_units_behind_now(node: Any) -> list[str]:
+    """The helper units (registry names) the node's last heartbeat shows off the
+    shipped build; empty when they are all on it or nothing can be said."""
+    try:
+        plan = _packaged_helper(node)
+        facts = _facts(node)
+        units = list(getattr(facts, "helper_units", []) or []) if facts else []
+        if isinstance(plan, str) or not units:
+            return []
+        reported = {_unit_name(u): u for u in units}
+        return [
+            name
+            for name, unit in reported.items()
+            if unit.state == pb_running() and unit.binary_sha256 != plan[1]
+        ]
+    except Exception:
+        return []
+
+
+def pb_running() -> int:
+    from spark_pulse.agent import agent_pb2 as pb
+
+    return int(pb.UnitStatus.RUNNING)
 
 
 def helper_state_now(node: Any) -> str | None:
@@ -483,6 +519,8 @@ def _helper_state_now(node: Any) -> str | None:
         return "unavailable: could not stage: the staged helper carries no signature"
     if not units:
         return recorded
+    from spark_pulse.agent import helper_registry
+
     try:
         report = _HeartbeatUnits(units)
         if report.unit("ACTIONS").state == "UNKNOWN":
@@ -491,7 +529,7 @@ def _helper_state_now(node: Any) -> str | None:
         # filled yet) is unknown, not stale.
         if any(
             report.unit(name).state == "RUNNING" and not report.unit(name).binary_sha256
-            for name in ("ACTIONS", "SERVE")
+            for name in helper_registry.UNITS
             if name in report._by_name
         ):
             return recorded
@@ -527,9 +565,14 @@ def _settle(node: Any, packaged: str, *, restarting: bool) -> str:
         return verdict
     if restarting:
         return "pending"
+    from spark_pulse.agent import helper_registry
+
+    services = " ".join(
+        f"{helper_registry.SERVICES[u]}.service" for u in helper_registry.UNITS
+    )
     return (
         "unavailable: the packaged helper is installed but the units still "
-        "run the previous build; restart spark-pulse-actions.service"
+        f"run the previous build; restart {services}"
     )
 
 

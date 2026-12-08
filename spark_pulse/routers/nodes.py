@@ -116,6 +116,9 @@ def _node_payload(node: Any) -> dict[str, Any]:
         if connection is not None
         else tools.agent_update.helper_update_state(node_id)
     )
+    # With `pending`: which helper units are still on an older build (#374).
+    if data["helper_update"] == "pending" and connection is not None:
+        data["helper_units_behind"] = tools.agent_update.helper_units_behind_now(node)
     if enrolled:
         data["state"] = runtime.hub.liveness(node_id).value
     return data

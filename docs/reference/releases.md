@@ -66,7 +66,7 @@ reports how it would update as `update_mode` (`signed`, `unsigned` or
 reads `ok` with "updates unsigned (allowed by helper.toml)" rather than a
 warning. A node reports one of `current`, `pending` or
 `unavailable: <reason>` as `helper_update` on `/api/nodes`. It is `current` only
-when both helper units run the shipped build. If a release changes the helper
+when every helper unit (`spark-pulse-helper`, `-actions`, `-caches`) runs the shipped build; while one is behind it reads `pending` and `helper_units_behind` names it. An update restarts every service but the one running it, then that one last, never a socket. If a release changes the helper
 protocol, the old helper cannot be updated in place: the node reads
 `unavailable: needs a reinstall (protocol N→M)` and stays that way until
 `spark-pulse install-helper --force` is run on it (root, over SSH or sudo).
