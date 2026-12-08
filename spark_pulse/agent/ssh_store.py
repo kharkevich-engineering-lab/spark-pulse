@@ -227,8 +227,64 @@ def _write_key_files(bootstrap: Path, private: bytes, public: str) -> None:
         pass
     bootstrap.mkdir(parents=True, exist_ok=True)
     bootstrap.chmod(0o700)
+    _keep_local_key(private_path, pub_path, private, public)
     _write_private(private_path, private)
     pub_path.write_text(public + "\n")
+
+
+def fingerprint(public: str) -> str:
+    """``SHA256:...`` of an OpenSSH public key line, as ``ssh-keygen -l`` shows."""
+    import base64
+    import hashlib
+
+    try:
+        blob = base64.b64decode(public.split()[1])
+    except (IndexError, ValueError):
+        return "unknown"
+    digest = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+    return f"SHA256:{digest}"
+
+
+def _keep_local_key(
+    private_path: Path, pub_path: Path, shared_private: bytes, shared_public: str
+) -> None:
+    """Never overwrite a different local key without keeping it.
+
+    The nodes may trust the local one (it is the key an install made before
+    joining the cluster): it is moved to ``id_ed25519.local-<timestamp>``
+    (0600, with its ``.pub``) so an operator can restore it, and the error
+    names both fingerprints.
+    """
+    try:
+        if not private_path.exists() or private_path.read_bytes() == shared_private:
+            return
+        stamp = int(time.time())
+        kept = private_path.with_name(f"{private_path.name}.local-{stamp}")
+        kept_pub = pub_path.with_name(f"{kept.name}.pub")
+        try:
+            local_public = _derive_public(private_path.read_bytes())
+        except KeyMismatch:
+            local_public = (
+                pub_path.read_text().strip() if pub_path.exists() else "unknown"
+            )
+        os.replace(private_path, kept)
+        os.chmod(kept, 0o600)
+        kept_pub.write_text(local_public + "\n")
+        os.chmod(kept_pub, 0o600)
+    except OSError:
+        logger.error(
+            "could not set aside this replica's own bootstrap key before "
+            "replacing it with the cluster's",
+            exc_info=True,
+        )
+        raise
+    logger.error(
+        "this replica's bootstrap key (%s) differs from the cluster's (%s) and "
+        "was replaced; it is kept as %s, restore it if the nodes trust it",
+        fingerprint(local_public),
+        fingerprint(shared_public),
+        kept,
+    )
 
 
 # -- host keys -----------------------------------------------------------------
@@ -240,12 +296,24 @@ def trust_row(pattern: str, entry: str) -> bool:
     False when that exact key is recorded already. A different key for the same
     algorithm replaces it with a warning, as the file path does.
     """
-    try:
-        return _trust_row_once(pattern, entry)
-    except IntegrityError:
-        # Another replica recorded the same pattern at the same moment: read
-        # what is there now and treat an identical key as the duplicate it is.
-        return _trust_row_once(pattern, entry)
+    # Another replica may record the same pattern at the same moment: read
+    # what is there now (an identical key is a no-op, a different one is
+    # replaced) and try again, a bounded number of times.
+    return _retrying(lambda: _trust_row_once(pattern, entry))
+
+
+RACE_RETRIES = 5
+
+
+def _retrying(work):
+    """``work()``, repeated while a concurrent insert makes it lose the race."""
+    for attempt in range(RACE_RETRIES):
+        try:
+            return work()
+        except IntegrityError:
+            if attempt == RACE_RETRIES - 1:
+                raise
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def _trust_row_once(pattern: str, entry: str) -> bool:
@@ -333,10 +401,16 @@ def import_known_hosts(path: Path) -> int:
     empty table.
     """
     lines = _file_lines(path)
-    with db.session_scope() as session:
-        if not db.mark_done_within(session, HOSTS_IMPORTED_KEY, str(int(time.time()))):
-            return 0
-        return _add_missing(session, lines, time.time())
+
+    def run() -> int:
+        with db.session_scope() as session:
+            if not db.mark_done_within(
+                session, HOSTS_IMPORTED_KEY, str(int(time.time()))
+            ):
+                return 0
+            return _add_missing(session, lines, time.time())
+
+    return _retrying(run)
 
 
 def merge_file(path: Path) -> int:
@@ -420,24 +494,30 @@ def adopt_files(
     if private is None and not lines:
         return False  # nothing to import: no marker, so a later adopt can run
     now = time.time()
-    with db.session_scope() as session:
-        if not db.mark_done_within(session, ADOPTED_KEY, str(int(now))):
-            return False
-        if private is not None:
-            existing = session.get(SshKeyRow, _KEY_ROW)
-            if existing is not None and existing.public != public:
-                raise cluster.ClusterKeyError(_DIFFERENT_KEY)
-            if existing is None:
-                session.add(
-                    SshKeyRow(
-                        name=_KEY_ROW,
-                        public=public,
-                        private_sealed=cluster.seal(
-                            _PURPOSE, private, _key_aad(public), key=key
-                        ),
-                        created_at=now,
+
+    def run() -> bool:
+        with db.session_scope() as session:
+            if not db.mark_done_within(session, ADOPTED_KEY, str(int(now))):
+                return False
+            if private is not None:
+                existing = session.get(SshKeyRow, _KEY_ROW)
+                if existing is not None and existing.public != public:
+                    raise cluster.ClusterKeyError(_DIFFERENT_KEY)
+                if existing is None:
+                    session.add(
+                        SshKeyRow(
+                            name=_KEY_ROW,
+                            public=public,
+                            private_sealed=cluster.seal(
+                                _PURPOSE, private, _key_aad(public), key=key
+                            ),
+                            created_at=now,
+                        )
                     )
-                )
-        db.mark_done_within(session, HOSTS_IMPORTED_KEY, str(int(now)))
-        _add_missing(session, lines, now)
-    return True
+            db.mark_done_within(session, HOSTS_IMPORTED_KEY, str(int(now)))
+            _add_missing(session, lines, now)
+        return True
+
+    # A concurrent replica inserting the key rolls this transaction back; the
+    # retry re-reads, finds the same key (a no-op) or a different one (refused).
+    return _retrying(run)

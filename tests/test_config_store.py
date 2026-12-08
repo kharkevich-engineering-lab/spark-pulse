@@ -427,3 +427,12 @@ def test_deleting_an_absent_secret_does_not_bump_the_version(ha):
     assert store.version() == before
     store.modify_secrets(lambda d: d.pop("x", None))
     assert store.version() == before + 1
+
+
+def test_patching_config_data_still_works(files):
+    from unittest.mock import patch
+
+    original = config_module.config._data
+    with patch.object(config_module.config, "_data", {"thread_pool_size": 0}):
+        assert config_module.config._data == {"thread_pool_size": 0}
+    assert config_module.config._data == original

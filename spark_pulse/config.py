@@ -144,6 +144,17 @@ class _Config:
             self._refresh()
         return self._raw
 
+    @_data.setter
+    def _data(self, value: dict) -> None:
+        self._previous = self._raw
+        self._raw = value
+
+    @_data.deleter
+    def _data(self) -> None:
+        # What `patch.object(config, "_data", ...)` calls on exit: put back
+        # what the assignment replaced.
+        self._raw = getattr(self, "_previous", self._raw)
+
     def _refresh(self) -> None:
         from spark_pulse import cluster
 

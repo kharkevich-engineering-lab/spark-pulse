@@ -283,3 +283,85 @@ def test_a_stale_pub_file_is_rewritten(tmp_path, key):
     pub.write_text("ssh-ed25519 WRONG\n")
     ssh_store.materialise_key(tmp_path / "a", key=key)
     assert pub.read_text().strip() == public
+
+
+def test_a_different_local_key_is_kept_not_overwritten(tmp_path, key, caplog):
+    other = generate_keypair("local")
+    bootstrap = tmp_path / "bootstrap"
+    bootstrap.mkdir()
+    (bootstrap / "id_ed25519").write_bytes(other.private_openssh)
+    (bootstrap / "id_ed25519.pub").write_text(other.public_openssh + "\n")
+    # The database already holds another key.
+    shared = generate_keypair("shared")
+    ssh_store._store_key(shared.private_openssh, shared.public_openssh, key)
+    _, public = ssh_store.materialise_key(tmp_path, key=key)
+    assert public == shared.public_openssh
+    kept = [p for p in bootstrap.glob("id_ed25519.local-*") if p.suffix != ".pub"]
+    assert len(kept) == 1
+    assert kept[0].read_bytes() == other.private_openssh
+    assert kept[0].stat().st_mode & 0o777 == 0o600
+    kept_pub = (kept[0].parent / f"{kept[0].name}.pub").read_text().split()
+    assert kept_pub[:2] == other.public_openssh.split()[:2]
+    assert ssh_store.fingerprint(other.public_openssh) in caplog.text
+    assert ssh_store.fingerprint(shared.public_openssh) in caplog.text
+
+
+def _racing(real, once):
+    """``real``, but the first call raises as if another replica inserted first."""
+    from sqlalchemy.exc import IntegrityError
+
+    calls = []
+
+    def wrapper(*args, **kwargs):
+        if not calls:
+            calls.append(1)
+            once()
+            raise IntegrityError("x", {}, Exception("dup"))
+        return real(*args, **kwargs)
+
+    return wrapper
+
+
+def test_trust_row_retries_and_replaces_a_different_key(monkeypatch):
+    real = ssh_store._trust_row_once
+    monkeypatch.setattr(
+        ssh_store,
+        "_trust_row_once",
+        _racing(real, lambda: real("10.0.0.9", "ssh-ed25519 OLD")),
+    )
+    assert ssh_store.trust_row("10.0.0.9", "ssh-ed25519 NEW") is True
+    assert ssh_store.known_host_lines() == ["10.0.0.9 ssh-ed25519 NEW"]
+
+
+def test_import_known_hosts_survives_a_concurrent_insert(tmp_path, monkeypatch):
+    path = tmp_path / "known_hosts"
+    path.write_text("10.0.0.5 ssh-ed25519 AAAA\n")
+    real = ssh_store._add_missing
+    monkeypatch.setattr(
+        ssh_store,
+        "_add_missing",
+        _racing(
+            real, lambda: ssh_store._trust_row_once("10.0.0.5", "ssh-ed25519 AAAA")
+        ),
+    )
+    assert ssh_store.import_known_hosts(path) in (0, 1)
+    assert ssh_store.known_host_lines() == ["10.0.0.5 ssh-ed25519 AAAA"]
+
+
+def test_adopt_files_survives_a_concurrent_key_insert(tmp_path, key, monkeypatch):
+    pair = generate_keypair("local")
+    bootstrap = tmp_path / "agent" / "bootstrap"
+    bootstrap.mkdir(parents=True)
+    (bootstrap / "id_ed25519").write_bytes(pair.private_openssh)
+    (bootstrap / "id_ed25519.pub").write_text(pair.public_openssh + "\n")
+    real = ssh_store._add_missing
+    monkeypatch.setattr(
+        ssh_store,
+        "_add_missing",
+        _racing(real, lambda: None),
+    )
+    known = tmp_path / "known_hosts"
+    known.write_text("10.0.0.5 ssh-ed25519 AAAA\n")
+    assert ssh_store.adopt_files(tmp_path / "agent", known, key=key) in (True, False)
+    got = ssh_store.materialise_key(tmp_path / "x", key=key)[1]
+    assert got.split()[:2] == pair.public_openssh.split()[:2]
