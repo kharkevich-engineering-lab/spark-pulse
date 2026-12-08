@@ -298,3 +298,29 @@ async def test_the_group_repair_is_not_confirmed_nor_failed_when_unread():
         SimpleNamespace(changed=True), facts, SimpleNamespace(step=None), ask, env
     )
     assert ok and "not confirmed" in detail
+
+
+@pytest.mark.asyncio
+async def test_an_unread_cache_does_not_stop_the_foreign_one_being_chowned(monkeypatch):
+    from spark_pulse.agent.doctor_repairs import REPAIRS
+
+    row = next(r for r in REPAIRS if r.id == "chown-engine-caches")
+    dirs = ["~/.cache/a", "~/.cache/b"]
+    monkeypatch.setattr(doctor, "_engine_cache_dirs", lambda: dirs)
+
+    async def ask(request):
+        return {
+            "agent_identity": Reads(values={"user": "spark"}),
+            "engine_caches": Reads(
+                values={"user": "spark"},
+                rows=(
+                    Row("~/.cache/a", "dir", {"count": 3}),
+                    Row("~/.cache/b", "dir", status="unknown", reason="timeout"),
+                ),
+            ),
+        }
+
+    monkeypatch.setattr(doctor, "_asker", lambda server, node_id, lost=None: ask)
+    facts = await doctor._repair_facts(SimpleNamespace(), "n", row, None)
+    assert facts.foreign_dirs == ("~/.cache/a",)
+    assert not facts.error

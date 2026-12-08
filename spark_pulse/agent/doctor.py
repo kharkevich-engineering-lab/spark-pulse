@@ -2405,15 +2405,21 @@ async def _repair_facts(
     if chown:
         if not user:
             failed = read.error or "the agent's user could not be read"
-        elif (
-            not answered
-            or any(r.status != "ok" for r in read.rows_of("dir"))
-            or {r.subject for r in read.rows_of("dir")} != set(_engine_cache_dirs())
-        ):
+        elif not answered:
             failed = read.error or "the agent could not count the engine caches"
         else:
+            rows = read.rows_of("dir")
+            unread = [r.subject for r in rows if r.status != "ok"] + [
+                d for d in _engine_cache_dirs() if d not in {r.subject for r in rows}
+            ]
+            if unread:
+                # A directory that could not be counted is a warning, not a
+                # reason to leave the ones that were counted foreign alone.
+                logger.warning("doctor: engine caches not counted: %s", unread)
             foreign = tuple(
-                r.subject for r in read.rows_of("dir") if int(r.values.get("count", 0))
+                r.subject
+                for r in rows
+                if r.status == "ok" and int(r.values.get("count", 0))
             )
     return doctor_repairs.RepairFacts(user=user, foreign_dirs=foreign, error=failed)
 

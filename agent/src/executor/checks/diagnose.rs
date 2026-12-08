@@ -108,6 +108,8 @@ pub fn engine_bound(dir: &str, host: &Host, uid: u32) -> Result<(), &'static str
     }
     match fs::symlink_metadata(host.at(dir)) {
         Ok(meta) if meta.is_dir() && meta.uid() == uid => Ok(()),
+        // Not there is zero entries, as for a `~/` directory.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         _ => Err("not_owned"),
     }
 }
@@ -1188,6 +1190,10 @@ fn foreign_count(host: &Host, dir: &str, uid: u32, deadline: Instant) -> Result<
                 return Ok(counted);
             }
             if Instant::now() > deadline {
+                if counted.count > 0 {
+                    counted.lower_bound = true;
+                    return Ok(counted);
+                }
                 return Err(Unread::Time);
             }
             let entry = match entry {
@@ -2190,6 +2196,14 @@ mod tests {
         // And an expired deadline is met inside the listing, not after it.
         assert_eq!(
             foreign_count(&host, "/d", me + 1, Instant::now() - Duration::from_secs(1)),
+            Ok(Counted {
+                count: 1,
+                lower_bound: true
+            })
+        );
+        // Nothing seen before the time ran out is unread, not a floor of zero.
+        assert_eq!(
+            foreign_count(&host, "/d", me, Instant::now() - Duration::from_secs(1)),
             Err(Unread::Time)
         );
     }
@@ -2292,7 +2306,7 @@ mod tests {
             engine_bound("/mnt/nvme/hf", &host, me + 1),
             Err("not_owned")
         );
-        assert_eq!(engine_bound("/mnt/nvme/none", &host, me), Err("not_owned"));
+        assert_eq!(engine_bound("/mnt/nvme/none", &host, me), Ok(()));
         assert_eq!(engine_bound("/mnt/../etc", &host, me), Err("refused_path"));
         for system in [
             "/",
