@@ -25,6 +25,7 @@ from spark_pulse.tools.native_runtime import (
     create_deployment as create_deployment,
     delete_deployment as delete_deployment,
     engine_cache_dirs as engine_cache_dirs,
+    model_cache_dir as model_cache_dir,
     get_deployment as get_deployment,
     get_logs as get_logs,
     identity_labels as identity_labels,

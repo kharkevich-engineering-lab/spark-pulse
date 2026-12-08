@@ -74,11 +74,12 @@ message HelperRequest {
     RestartDocker restart_docker = 23;
     RestartUserManager restart_user_manager = 24;
     MoveAsideBuildkitDb move_aside_buildkit_db = 25;
-    // Node tunings as repairs (#308).
+    // Node tunings as repairs (#308), and time sync once its check exists (#270).
     SetTuning set_tuning = 26;
     SetConsequentialTuning set_consequential_tuning = 27;
     // GPU persistence mode as a repair (#406).
     SetGpuPersistence set_gpu_persistence = 28;
+    SetTimeSync set_time_sync = 29;
 
     ConfigureFabricPort configure_fabric_port = 7;
     // Reclaim and compaction stall histograms, per container (#256).
@@ -104,6 +105,7 @@ message HelperReply {
     BuildkitMoved buildkit_moved = 25;
     TuningSet tuning_set = 26;
     GpuPersistenceSet gpu_persistence_set = 27;
+    TimeSyncSet time_sync_set = 28;
 
     FabricPortConfigured fabric_port = 8;
     StallSummaries stalls = 9;
@@ -517,6 +519,23 @@ message GpuPersistenceSet {
   string observed = 2;
   // The unit was enabled but the mode stayed off, so the flag was run too.
   bool flag_run = 3;
+}
+
+// `timedatectl set-ntp true|false`, then a read of the answer back. Reversible;
+// not disruptive. The caller names a switch and nothing else. A failure after
+// the switch was set says so in its detail (`partial: ...`).
+message SetTimeSync {
+  option (action) = {
+    capability: "action.set_time_sync"
+    unit: ACTIONS
+    disruptive: false
+  };
+  bool enabled = 1;
+}
+
+message TimeSyncSet {
+  // What `timedatectl show -p NTP` reads after the change.
+  bool enabled = 1;
 }
 
 // Give one ConnectX port its fabric address through NetworkManager (#306): quiet

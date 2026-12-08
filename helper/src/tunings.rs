@@ -44,6 +44,7 @@ pub fn tuning_named(id: &str) -> Option<&'static TuningSpec> {
 }
 
 const NO_SYSCTL: &str = "sysctl is missing: ";
+const NO_TIMEDATECTL: &str = "timedatectl is missing: ";
 
 /// The catalogue entry a request names, refused unless it is of the class asked.
 fn lookup(id: &str, direction: &str, consequential: bool) -> Result<&'static TuningSpec, String> {
@@ -485,6 +486,128 @@ impl Action for SetConsequentialTuning {
     }
 }
 
+// ── SetTimeSync ─────────────────────────────────────────────────────────────
+
+pub struct SetTimeSync;
+
+/// Time services that, when active, are in charge of the clock: `timedatectl
+/// set-ntp true` would start `systemd-timesyncd` beside them and the two would
+/// fight. The same list the agent's `time_sync` read reports from.
+const OTHER_TIME_SERVICES: [&str; 5] = [
+    "chronyd.service",
+    "chrony.service",
+    "ntpd.service",
+    "ntp.service",
+    "ntpsec.service",
+];
+
+/// The first of those that is active. A unit that is not active exits non-zero,
+/// which is an error here and so is not it.
+fn active_time_service(env: &Env) -> Option<&'static str> {
+    OTHER_TIME_SERVICES.into_iter().find(|unit| {
+        run_bounded(
+            &env.systemctl,
+            &["is-active", "--", unit],
+            Duration::from_secs(5),
+        )
+        .is_ok_and(|said| said == "active")
+    })
+}
+
+fn need_timedatectl(env: &Env) -> Result<(), String> {
+    if env.timedatectl.exists() {
+        Ok(())
+    } else {
+        Err(format!("{NO_TIMEDATECTL}{}", env.timedatectl.display()))
+    }
+}
+
+/// What `timedatectl show -p NTP --value` says: `yes` or `no`.
+fn ntp_enabled(env: &Env, limit: Duration) -> Result<bool, String> {
+    let said = run_bounded(&env.timedatectl, &["show", "-p", "NTP", "--value"], limit)?;
+    match said.as_str() {
+        "yes" => Ok(true),
+        "no" => Ok(false),
+        other => Err(format!("timedatectl reported NTP={other:?}")),
+    }
+}
+
+impl Action for SetTimeSync {
+    type Req = proto::SetTimeSync;
+    type Rep = proto::TimeSyncSet;
+    const NAME: &'static str = "SetTimeSync";
+    // Two bounded steps (the switch, the read back) and a margin.
+    const TIMEOUT: Duration = Duration::from_secs(70);
+
+    fn available(env: &Env) -> Result<(), String> {
+        need_timedatectl(env)
+    }
+
+    fn lacks_hardware(reason: &str) -> bool {
+        reason.starts_with(NO_TIMEDATECTL)
+    }
+
+    fn validate(_req: &Self::Req) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// `timedatectl set-ntp true|false` by fixed argv, each step bounded by
+    /// what is left of the budget, then the switch is read back. A read-back
+    /// that fails or disagrees is a `partial:` failure naming the step that
+    /// ran, so the caller does not repeat a change that was made.
+    fn run(req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
+        if req.enabled {
+            if let Some(other) = active_time_service(env) {
+                return Err(Failure::new(
+                    crate::proto::FailureKind::Refused,
+                    format!(
+                        "{other} is in charge of the clock: not starting \
+                         systemd-timesyncd beside it"
+                    ),
+                ));
+            }
+        }
+        let word = if req.enabled { "true" } else { "false" };
+        let deadline = std::time::Instant::now() + budget(2);
+        let step = format!("timedatectl set-ntp {word}");
+        let first = remaining(deadline).map_err(failed)?.min(STEP_TIMEOUT);
+        run_bounded(&env.timedatectl, &["set-ntp", word], first)
+            .map_err(|why| failed(format!("{step}: {why}")))?;
+        let partial =
+            |why: String| failed(format!("partial: reading NTP back: {why}; ran: [{step}]"));
+        let left = remaining(deadline).map_err(partial)?.min(STEP_TIMEOUT);
+        let enabled = ntp_enabled(env, left).map_err(partial)?;
+        if enabled != req.enabled {
+            return Err(failed(format!(
+                "partial: timedatectl still reads NTP={}; ran: [{step}]",
+                if enabled { "yes" } else { "no" }
+            )));
+        }
+        Ok(proto::TimeSyncSet { enabled })
+    }
+
+    fn sample() -> Self::Req {
+        proto::SetTimeSync { enabled: true }
+    }
+
+    /// `timedatectl` answers (D-Bus reachable, polkit); nothing is set.
+    fn dry_run(_req: &Self::Req, env: &Env) -> Result<(), String> {
+        need_timedatectl(env)?;
+        ntp_enabled(env, STEP_TIMEOUT).map(|_| ())
+    }
+
+    fn pick(action: &helper_request::Action) -> Option<&Self::Req> {
+        match action {
+            helper_request::Action::SetTimeSync(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    fn outcome(rep: Self::Rep) -> Outcome {
+        Outcome::TimeSyncSet(rep)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -518,6 +641,7 @@ mod tests {
             systemctl: recorder(dir, "systemctl", "echo loaded"),
             sysctl: recorder(dir, "sysctl", "echo ok"),
             sysctl_dir,
+            timedatectl: recorder(dir, "timedatectl", "echo yes"),
             ..Env::default()
         }
     }
@@ -782,6 +906,7 @@ mod tests {
         assert_eq!(err.kind, FailureKind::Failed as i32);
         assert!(!err.detail.starts_with("partial: "), "{err:?}");
         assert_eq!(log(dir.path(), "sysctl"), "");
+        assert!(!log(dir.path(), "timedatectl").contains("set-ntp"));
     }
 
     #[test]
@@ -844,14 +969,79 @@ mod tests {
     }
 
     #[test]
+    fn time_sync_sets_the_switch_then_reads_it_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env_in(dir.path());
+        let done = SetTimeSync::run(&proto::SetTimeSync { enabled: true }, &env).unwrap();
+        assert!(done.enabled);
+        assert_eq!(
+            log(dir.path(), "timedatectl"),
+            "set-ntp true\nshow -p NTP --value\n"
+        );
+    }
+
+    #[test]
+    fn time_sync_is_refused_while_chrony_is_in_charge_and_nothing_is_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = env_in(dir.path());
+        env.systemctl = recorder(
+            dir.path(),
+            "systemctl",
+            "case \"$*\" in *chrony.service*) echo active;; *) exit 3;; esac",
+        );
+        let refused = SetTimeSync::run(&proto::SetTimeSync { enabled: true }, &env).unwrap_err();
+        assert_eq!(refused.kind, FailureKind::Refused as i32, "{refused:?}");
+        assert!(refused.detail.contains("chrony"), "{}", refused.detail);
+        assert_eq!(log(dir.path(), "timedatectl"), "");
+        // Switching the service off is never refused for that reason.
+        assert!(SetTimeSync::run(&proto::SetTimeSync { enabled: false }, &env).is_err());
+        assert_eq!(
+            log(dir.path(), "timedatectl"),
+            "set-ntp false\nshow -p NTP --value\n"
+        );
+    }
+
+    #[test]
+    fn time_sync_that_reads_back_the_other_way_is_a_partial_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = env_in(dir.path());
+        env.timedatectl = recorder(dir.path(), "timedatectl", "echo no");
+        let failure = SetTimeSync::run(&proto::SetTimeSync { enabled: true }, &env).unwrap_err();
+        assert!(failure.detail.starts_with("partial:"), "{}", failure.detail);
+        assert!(
+            failure.detail.contains("set-ntp true"),
+            "{}",
+            failure.detail
+        );
+    }
+
+    #[test]
+    fn time_sync_that_cannot_be_set_changes_nothing_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = env_in(dir.path());
+        env.timedatectl = recorder(dir.path(), "timedatectl", "echo nope >&2; exit 1");
+        let failure = SetTimeSync::run(&proto::SetTimeSync { enabled: true }, &env).unwrap_err();
+        assert!(
+            !failure.detail.starts_with("partial:"),
+            "{}",
+            failure.detail
+        );
+        assert!(failure.detail.contains("nope"), "{}", failure.detail);
+        // The read back never ran: nothing was set.
+        assert_eq!(log(dir.path(), "timedatectl"), "set-ntp true\n");
+    }
+
+    #[test]
     fn each_dry_run_passes_over_a_scratch_host_and_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let env = env_in(dir.path());
         assert!(SetTuning::dry_run(&SetTuning::sample(), &env).is_ok());
         assert!(SetConsequentialTuning::dry_run(&SetConsequentialTuning::sample(), &env).is_ok());
+        assert!(SetTimeSync::dry_run(&SetTimeSync::sample(), &env).is_ok());
         let text = log(dir.path(), "systemctl");
         assert!(!text.contains("disable") && !text.contains("set-default"));
         assert_eq!(log(dir.path(), "sysctl"), "");
+        assert!(!log(dir.path(), "timedatectl").contains("set-ntp"));
         assert_eq!(fs::read_dir(&env.sysctl_dir).unwrap().count(), 0);
     }
 
@@ -861,9 +1051,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut env = env_in(dir.path());
         env.systemctl = dir.path().join("no-systemctl");
+        env.timedatectl = dir.path().join("no-timedatectl");
         for skip in [
             (registered::<SetTuning>().dry_run_sample)(&env).unwrap_err(),
             (registered::<SetConsequentialTuning>().dry_run_sample)(&env).unwrap_err(),
+            (registered::<SetTimeSync>().dry_run_sample)(&env).unwrap_err(),
         ] {
             assert!(skip.starts_with(UNAVAILABLE_HERE), "{skip}");
         }

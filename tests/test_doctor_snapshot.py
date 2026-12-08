@@ -119,6 +119,54 @@ def _gpu_persistence_not_reported(tmp_path):
     return node
 
 
+def _host_ntp_off(tmp_path):
+    node = make_node(tmp_path)
+    node.with_ntp_off()
+    return node
+
+
+def _host_unsynced(tmp_path):
+    node = make_node(tmp_path)
+    node.with_clock_unsynced()
+    return node
+
+
+def _host_disks_full(tmp_path):
+    node = make_node(tmp_path)
+    node.with_model_disk_free(1024**3).with_engine_root_free(2 * 1024**3)
+    return node
+
+
+def _host_inodes_gone(tmp_path):
+    node = make_node(tmp_path)
+    node.with_inodes_free(120)
+    return node
+
+
+def _host_storage_and_swap(tmp_path):
+    node = make_node(tmp_path)
+    node.with_docker_storage("vfs").with_swap(8 * 1024 * 1024, 3 * 1024 * 1024)
+    return node
+
+
+def _host_nvme_hot(tmp_path):
+    node = make_node(tmp_path)
+    node.with_nvme_hot(81.0)
+    return node
+
+
+def _host_nvme_failing(tmp_path):
+    node = make_node(tmp_path)
+    node.with_nvme_failing()
+    return node
+
+
+def _host_sources_unreadable(tmp_path):
+    node = make_node(tmp_path, docker_running=False)
+    node.with_nvme("nvme0", state="")
+    return node
+
+
 SCENARIOS = {
     "spark": _spark,
     "workstation": _workstation,
@@ -135,6 +183,14 @@ SCENARIOS = {
     "gpu-log-unreadable": _gpu_log_unreadable,
     "gpu-stack-stale": _gpu_stack_stale,
     "gpu-persistence-not-reported": _gpu_persistence_not_reported,
+    "host-ntp-off": _host_ntp_off,
+    "host-unsynced": _host_unsynced,
+    "host-disks-full": _host_disks_full,
+    "host-inodes-gone": _host_inodes_gone,
+    "host-storage-and-swap": _host_storage_and_swap,
+    "host-nvme-hot": _host_nvme_hot,
+    "host-nvme-failing": _host_nvme_failing,
+    "host-sources-unreadable": _host_sources_unreadable,
 }
 
 KEYS = (

@@ -449,6 +449,10 @@ fn answer(check: &str, req: &Diagnose, env: &Env, deadline: Instant) -> Vec<Chec
         "versions" => vec![versions(env)],
         "gpu" => vec![gpu(env)],
         "gpu_xid" => vec![gpu_xid(env)],
+        "time_sync" => vec![time_sync(env)],
+        "storage" => storage(env, &req.model_dir),
+        "swap" => vec![swap(env)],
+        "nvme" => nvme(env),
         "fabric_peers" => fabric_peers(env, &req.peers),
         "engine_caches" => engine_caches(env, &req.cache_dirs, deadline),
         "tunings" => tunings(env, &req.tunings),
@@ -1412,6 +1416,420 @@ fn gpu_xid(env: &Env) -> CheckFinding {
     )
 }
 
+// -- the host (#270): time sync, the model disk, container storage, swap, NVMe --
+
+/// Time services other than `systemd-timesyncd` that may be in charge of the
+/// clock. The helper refuses `SetTimeSync` while one of these is active (the
+/// same list, `OTHER_TIME_SERVICES` in `helper/src/tunings.rs`).
+const OTHER_TIME_SERVICES: [&str; 5] = [
+    "chronyd.service",
+    "chrony.service",
+    "ntpd.service",
+    "ntp.service",
+    "ntpsec.service",
+];
+
+/// The first of those that is `active`, or empty.
+fn other_time_service(env: &Env) -> String {
+    for unit in OTHER_TIME_SERVICES {
+        let ran = systemctl_unit(env, &["is-active"], unit);
+        if ran.ok() && ran.stdout.trim() == "active" {
+            return unit.trim_end_matches(".service").to_string();
+        }
+    }
+    String::new()
+}
+
+/// Seconds since boot, from `/proc/uptime`.
+fn uptime_seconds(host: &Host) -> Option<u64> {
+    let text = host.read("/proc/uptime")?;
+    let first = text.split_whitespace().next()?;
+    Some(first.parse::<f64>().ok()? as u64)
+}
+
+/// How long `systemd-timesyncd` has been active: the uptime less the monotonic
+/// time it entered `active`. `None` when the unit never was (zero), or its
+/// state could not be read, or another time service is in use.
+fn time_service_age(env: &Env, uptime: Option<u64>) -> Option<u64> {
+    let ran = systemctl(
+        env,
+        &[
+            "show",
+            "-p",
+            "ActiveEnterTimestampMonotonic",
+            "--value",
+            "systemd-timesyncd.service",
+        ],
+    );
+    if !ran.ok() {
+        return None;
+    }
+    let entered = ran.stdout.trim().parse::<u64>().ok()? / 1_000_000;
+    if entered == 0 {
+        return None;
+    }
+    Some(uptime?.saturating_sub(entered))
+}
+
+/// What `timedatectl show -p NTPSynchronized -p NTP` printed, as `yes`/`no`
+/// each, or empty when the key is absent or says anything else.
+fn parse_time_show(output: &str) -> (String, String) {
+    let word = |key: &str| {
+        output
+            .lines()
+            .find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix('=')))
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| v == "yes" || v == "no")
+            .unwrap_or_default()
+    };
+    (word("NTPSynchronized"), word("NTP"))
+}
+
+/// Whether the kernel clock is disciplined by a time service, and whether the
+/// node's time service is switched on. `timedatectl` is the one thing that
+/// answers both (it asks `systemd-timedated` over D-Bus), so it runs directly
+/// as an argv; a node without it, or one it cannot reach, is *not read*.
+fn time_sync(env: &Env) -> CheckFinding {
+    let ran = env.exec.run(
+        "timedatectl",
+        &["show", "-p", "NTPSynchronized", "-p", "NTP"],
+        EXEC_TIMEOUT,
+    );
+    if ran.timed_out {
+        return unreadable("time_sync", "timeout");
+    }
+    let (synchronized, ntp) = if ran.ok() {
+        parse_time_show(&ran.stdout)
+    } else {
+        (String::new(), String::new())
+    };
+    let problem = if ran.ok() && !synchronized.is_empty() {
+        String::new()
+    } else if ran.not_found {
+        "timedatectl is not installed".to_string()
+    } else if ran.ok() {
+        "timedatectl did not report NTPSynchronized".to_string()
+    } else {
+        first(if ran.stderr.trim().is_empty() {
+            &ran.stdout
+        } else {
+            &ran.stderr
+        })
+    };
+    let uptime = uptime_seconds(env.host);
+    let mut readings = vec![
+        flag("read", !synchronized.is_empty()),
+        text("problem", problem),
+        text("synchronized", synchronized),
+        text("ntp", ntp),
+        text("other_service", other_time_service(env)),
+    ];
+    if let Some(up) = uptime {
+        readings.push(int("uptime_seconds", up));
+    }
+    if let Some(age) = time_service_age(env, uptime) {
+        readings.push(int("service_age_seconds", age));
+    }
+    read_ok("time_sync", readings)
+}
+
+/// `(driver, root)` out of `<driver> <root>`, the one line the runtime's
+/// `info --format` prints. The driver is one word; the root is the rest.
+fn parse_storage_line(output: &str) -> (String, String) {
+    let line = output.lines().next().unwrap_or("").trim();
+    match line.split_once(' ') {
+        Some((driver, root)) => (driver.trim().to_string(), root.trim().to_string()),
+        None => (line.to_string(), String::new()),
+    }
+}
+
+/// What the node's container runtime says it stores layers with and where:
+/// Docker first, Podman when there is no `docker` program. A runtime that is
+/// installed and does not answer (a daemon that is down) is a problem to
+/// report, never a reason to fall to the other.
+fn container_storage(env: &Env) -> (&'static str, String, String, String) {
+    let docker = env.exec.run(
+        "docker",
+        &["info", "--format", "{{.Driver}} {{.DockerRootDir}}"],
+        EXEC_TIMEOUT,
+    );
+    if !docker.not_found {
+        return if docker.ok() && !docker.stdout.trim().is_empty() {
+            let (driver, root) = parse_storage_line(&docker.stdout);
+            ("docker", driver, root, String::new())
+        } else if docker.timed_out {
+            (
+                "docker",
+                String::new(),
+                String::new(),
+                "docker info timed out".to_string(),
+            )
+        } else {
+            let said = if docker.stderr.trim().is_empty() {
+                &docker.stdout
+            } else {
+                &docker.stderr
+            };
+            ("docker", String::new(), String::new(), first(said))
+        };
+    }
+    let podman = env.exec.run(
+        "podman",
+        &[
+            "info",
+            "--format",
+            "{{.Store.GraphDriverName}} {{.Store.GraphRoot}}",
+        ],
+        EXEC_TIMEOUT,
+    );
+    if podman.not_found {
+        return (
+            "",
+            String::new(),
+            String::new(),
+            "neither docker nor podman is installed".to_string(),
+        );
+    }
+    if podman.ok() && !podman.stdout.trim().is_empty() {
+        let (driver, root) = parse_storage_line(&podman.stdout);
+        return ("podman", driver, root, String::new());
+    }
+    let said = if podman.stderr.trim().is_empty() {
+        &podman.stdout
+    } else {
+        &podman.stderr
+    };
+    ("podman", String::new(), String::new(), first(said))
+}
+
+/// One filesystem row: the free and total bytes and inodes of the filesystem
+/// holding `path`, measured at the nearest directory that exists (a cache not
+/// yet created sits on its parent's filesystem). A path that cannot be
+/// measured is an `unknown` row with its reason.
+fn fs_row(host: &Host, subject: &str, path: &str) -> CheckFinding {
+    let mut at = std::path::PathBuf::from(path);
+    while !host.at(&at).exists() {
+        if !at.pop() || at.as_os_str().is_empty() {
+            break;
+        }
+    }
+    let exact = at == std::path::Path::new(path);
+    let shown = at.to_string_lossy().into_owned();
+    match super::host::statvfs_inodes(&host.at(&at)) {
+        Some(s) => finding(
+            "storage",
+            "fs",
+            OK,
+            "read",
+            subject,
+            vec![
+                text("path", shown),
+                flag("exact", exact),
+                int("free_bytes", s.free_bytes),
+                int("total_bytes", s.total_bytes),
+                int("free_inodes", s.free_inodes),
+                int("total_inodes", s.total_inodes),
+            ],
+        ),
+        None => finding(
+            "storage",
+            "fs",
+            UNKNOWN,
+            "unmeasured",
+            subject,
+            vec![text("path", shown)],
+        ),
+    }
+}
+
+/// The container runtime's storage driver and root, and the free space and
+/// inodes on the filesystems a model and an engine image land on: the Hugging
+/// Face cache and the runtime's root. Both disk and driver checks read this.
+fn storage(env: &Env, model_dir: &str) -> Vec<CheckFinding> {
+    let (runtime, driver, root, problem) = container_storage(env);
+    let mut found = vec![read_ok(
+        "storage",
+        vec![
+            text("runtime", runtime),
+            text("driver", driver.clone()),
+            text("root", root.clone()),
+            flag("driver_read", !driver.is_empty()),
+            text("problem", problem),
+        ],
+    )];
+    // The directory the control plane says the engine binds, never one chosen
+    // here. One the agent will not read is an unknown row naming why.
+    if !model_dir.is_empty() {
+        match engine_bound(model_dir, env.host, env.host.uid) {
+            Ok(()) if !env.host.home.as_os_str().is_empty() || !confined(model_dir) => {
+                let path = expand_home(model_dir, &env.host.home);
+                found.push(fs_row(env.host, "hf-cache", &path));
+            }
+            Ok(()) => found.push(finding(
+                "storage",
+                "fs",
+                UNKNOWN,
+                "no_home",
+                "hf-cache",
+                vec![],
+            )),
+            Err(reason) => found.push(finding(
+                "storage",
+                "fs",
+                UNKNOWN,
+                reason,
+                "hf-cache",
+                vec![text("path", model_dir)],
+            )),
+        }
+    }
+    if root.starts_with('/') {
+        found.push(fs_row(env.host, "engine-root", &root));
+    }
+    found
+}
+
+/// `(name, size KiB, used KiB)` per swap area in `/proc/swaps`.
+fn parse_swaps(text: &str) -> Vec<(String, u64, u64)> {
+    text.lines()
+        .skip(1)
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let name = fields.next()?.to_string();
+            let _kind = fields.next()?;
+            let size = fields.next()?.parse().ok()?;
+            let used = fields.next()?.parse().ok()?;
+            Some((name, size, used))
+        })
+        .collect()
+}
+
+/// `(pswpin, pswpout)`: the pages swapped in and out since boot. Both or neither.
+fn parse_swap_counters(text: &str) -> Option<(u64, u64)> {
+    let counter = |key: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix(' ')))
+            .and_then(|v| v.trim().parse::<u64>().ok())
+    };
+    Some((counter("pswpin")?, counter("pswpout")?))
+}
+
+/// The swap areas and the kernel's swap counters. A file that could not be
+/// read leaves its readings out and its flag false: no areas read is not "no
+/// swap".
+fn swap(env: &Env) -> CheckFinding {
+    let swaps = env.host.read("/proc/swaps");
+    let counters = env
+        .host
+        .read("/proc/vmstat")
+        .and_then(|t| parse_swap_counters(&t));
+    let mut readings = vec![
+        flag("swaps_read", swaps.is_some()),
+        flag("counters_read", counters.is_some()),
+    ];
+    if let Some(text) = &swaps {
+        let areas = parse_swaps(text);
+        let described: Vec<String> = areas
+            .iter()
+            .map(|(name, size, used)| format!("{name}|{size}|{used}"))
+            .collect();
+        readings.push(int("total_kb", areas.iter().map(|a| a.1).sum::<u64>()));
+        readings.push(int("used_kb", areas.iter().map(|a| a.2).sum::<u64>()));
+        readings.push(list("areas", &described));
+    }
+    if let Some((swapped_in, swapped_out)) = counters {
+        readings.push(int("pswpin", swapped_in));
+        readings.push(int("pswpout", swapped_out));
+    }
+    read_ok("swap", readings)
+}
+
+const NVME_ROOT: &str = "/sys/class/nvme";
+
+/// A sysfs number, or `None` when the file is missing or not one.
+fn sysfs_number(host: &Host, path: &str) -> Option<f64> {
+    host.read(path)?.trim().parse::<f64>().ok()
+}
+
+/// Every NVMe controller's model, firmware, state and temperature, from the
+/// controller's own sysfs entry and its `hwmon` child (both readable by any
+/// user). The SMART log needs `CAP_SYS_ADMIN`, so it is left to a person. A
+/// node whose kernel has no `/sys/class/nvme` answers `present` false; one
+/// whose directory cannot be listed answers `listed` false.
+fn nvme(env: &Env) -> Vec<CheckFinding> {
+    let host = env.host;
+    let names = match fs::read_dir(host.at(NVME_ROOT)) {
+        Ok(entries) => {
+            let mut names: Vec<String> = entries
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| {
+                    n.strip_prefix("nvme")
+                        .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
+                })
+                .collect();
+            names.sort();
+            names
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return vec![read_ok(
+                "nvme",
+                vec![flag("present", false), flag("listed", true)],
+            )];
+        }
+        Err(error) => {
+            return vec![read_ok(
+                "nvme",
+                vec![
+                    flag("present", true),
+                    flag("listed", false),
+                    text("problem", first(&error.to_string())),
+                ],
+            )];
+        }
+    };
+    let mut found = vec![read_ok(
+        "nvme",
+        vec![flag("present", !names.is_empty()), flag("listed", true)],
+    )];
+    for name in names {
+        let base = format!("{NVME_ROOT}/{name}");
+        let word = |leaf: &str| read_trim(host, &format!("{base}/{leaf}"));
+        let state = word("state");
+        let mut hwmons: Vec<String> = fs::read_dir(host.at(&base))
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.starts_with("hwmon"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        hwmons.sort();
+        let mut readings = vec![
+            text("model", word("model")),
+            text("firmware_rev", word("firmware_rev")),
+            flag("state_read", !state.is_empty()),
+            text("state", state),
+        ];
+        if let Some(hwmon) = hwmons.first() {
+            let degrees = |leaf: &str| {
+                sysfs_number(host, &format!("{base}/{hwmon}/{leaf}")).map(|m| m / 1000.0)
+            };
+            if let Some(temp) = degrees("temp1_input") {
+                readings.push(num("temp_c", temp));
+            }
+            if let Some(crit) = degrees("temp1_crit") {
+                readings.push(num("crit_c", crit));
+            }
+            if let Some(alarm) = sysfs_number(host, &format!("{base}/{hwmon}/temp1_alarm")) {
+                readings.push(int("alarm", alarm as i64));
+            }
+        }
+        found.push(finding("nvme", "controller", OK, "read", &name, readings));
+    }
+    found
+}
+
 // -- engine caches -------------------------------------------------------------
 
 /// Why a directory could not be counted at all.
@@ -2346,6 +2764,258 @@ mod tests {
         let exec = Table::new(&[]);
         let found = ask(&root, &exec, "gpu_xid", |r| r.tier = "light".to_string());
         assert!(found.is_empty());
+    }
+
+    // -- the host (#270) ------------------------------------------------------
+
+    const TIME: &str = "timedatectl show -p NTPSynchronized -p NTP";
+    const DOCKER_INFO: &str = "docker info --format {{.Driver}} {{.DockerRootDir}}";
+    const PODMAN_INFO: &str =
+        "podman info --format {{.Store.GraphDriverName}} {{.Store.GraphRoot}}";
+
+    fn row<'a>(found: &'a [CheckFinding], subject: &str) -> &'a CheckFinding {
+        found
+            .iter()
+            .find(|f| f.subject == subject)
+            .unwrap_or_else(|| panic!("no row {subject}"))
+    }
+
+    fn num_of(f: &CheckFinding, name: &str) -> f64 {
+        match value(f, name) {
+            reading::Value::Number(n) => *n,
+            other => panic!("{name} is {other:?}"),
+        }
+    }
+
+    #[test]
+    fn time_sync_is_read_by_argv_and_each_word_is_yes_or_no() {
+        let root = scratch("time");
+        let exec = Table::new(&[(TIME, 0, "NTP=yes\nNTPSynchronized=no\n", "")]);
+        let found = ask(&root, &exec, "time_sync", |_| {});
+        assert!(flag_of(&found[0], "read"));
+        assert_eq!(text_of(&found[0], "synchronized"), "no");
+        assert_eq!(text_of(&found[0], "ntp"), "yes");
+        // A value that is neither word is not read.
+        let odd = Table::new(&[(TIME, 0, "NTPSynchronized=maybe\n", "")]);
+        let found = ask(&root, &odd, "time_sync", |_| {});
+        assert!(!flag_of(&found[0], "read"));
+        assert_eq!(text_of(&found[0], "synchronized"), "");
+    }
+
+    #[test]
+    fn time_sync_carries_the_uptime_and_how_long_the_service_has_run() {
+        let root = scratch("time-age");
+        write(&root, "/proc/uptime", "7200.55 14000.00\n");
+        let exec = Table::new(&[
+            (TIME, 0, "NTP=yes\nNTPSynchronized=no\n", ""),
+            (
+                "systemctl show -p ActiveEnterTimestampMonotonic --value systemd-timesyncd.service",
+                0,
+                "7190000000\n",
+                "",
+            ),
+        ]);
+        let found = ask(&root, &exec, "time_sync", |_| {});
+        assert_eq!(int_of(&found[0], "uptime_seconds"), 7200);
+        assert_eq!(int_of(&found[0], "service_age_seconds"), 10);
+        // Neither reading is made up when its source is missing.
+        let bare = scratch("time-age-none");
+        let none = Table::new(&[(TIME, 0, "NTP=yes\nNTPSynchronized=no\n", "")]);
+        let found = ask(&bare, &none, "time_sync", |_| {});
+        assert!(found[0].readings.iter().all(|r| r.name != "uptime_seconds"));
+        assert!(found[0]
+            .readings
+            .iter()
+            .all(|r| r.name != "service_age_seconds"));
+    }
+
+    #[test]
+    fn time_sync_names_another_time_service_that_is_active() {
+        let root = scratch("time-other");
+        let exec = Table::new(&[
+            (TIME, 0, "NTP=no\nNTPSynchronized=no\n", ""),
+            ("systemctl is-active -- chrony.service", 0, "active\n", ""),
+        ]);
+        let found = ask(&root, &exec, "time_sync", |_| {});
+        assert_eq!(text_of(&found[0], "other_service"), "chrony");
+        let quiet = Table::new(&[(TIME, 0, "NTP=no\nNTPSynchronized=no\n", "")]);
+        let found = ask(&root, &quiet, "time_sync", |_| {});
+        assert_eq!(text_of(&found[0], "other_service"), "");
+    }
+
+    #[test]
+    fn a_model_dir_the_agent_would_not_read_is_an_unknown_row_not_a_guess() {
+        let root = scratch("storage-refused");
+        let exec = Table::new(&[(DOCKER_INFO, 0, "overlay2 /var/lib/docker\n", "")]);
+        let found = ask(&root, &exec, "storage", |r| {
+            r.model_dir = "/etc".to_string()
+        });
+        let cache = row(&found, "hf-cache");
+        assert_eq!(cache.status, UNKNOWN);
+        assert_eq!(cache.reason_code, "refused_path");
+        // None named: no row at all, so the control plane says it was not asked.
+        let found = ask(&root, &exec, "storage", |_| {});
+        assert!(found.iter().all(|f| f.subject != "hf-cache"));
+    }
+
+    #[test]
+    fn time_sync_that_cannot_be_asked_is_not_read_and_says_why() {
+        let root = scratch("time-missing");
+        let found = ask(&root, &Table::new(&[]), "time_sync", |_| {});
+        assert!(!flag_of(&found[0], "read"));
+        assert!(text_of(&found[0], "problem").contains("not installed"));
+        let failing = Table::new(&[(TIME, 1, "", "Failed to connect to bus\n")]);
+        let found = ask(&root, &failing, "time_sync", |_| {});
+        assert!(!flag_of(&found[0], "read"));
+        assert!(text_of(&found[0], "problem").contains("Failed to connect"));
+    }
+
+    #[test]
+    fn storage_names_the_driver_and_measures_the_cache_and_the_runtime_root() {
+        let root = scratch("storage");
+        fs::create_dir_all(root.join("home/spark/.cache/huggingface")).unwrap();
+        fs::create_dir_all(root.join("var/lib/docker")).unwrap();
+        let exec = Table::new(&[(DOCKER_INFO, 0, "overlayfs /var/lib/docker\n", "")]);
+        let found = ask(&root, &exec, "storage", |r| {
+            r.model_dir = "~/.cache/huggingface".to_string()
+        });
+        assert_eq!(text_of(&found[0], "runtime"), "docker");
+        assert_eq!(text_of(&found[0], "driver"), "overlayfs");
+        assert_eq!(text_of(&found[0], "root"), "/var/lib/docker");
+        let cache = row(&found, "hf-cache");
+        assert_eq!(cache.status, OK);
+        assert!(flag_of(cache, "exact"));
+        assert!(int_of(cache, "total_bytes") > 0);
+        let engine = row(&found, "engine-root");
+        assert_eq!(engine.status, OK);
+        assert!(int_of(engine, "free_bytes") <= int_of(engine, "total_bytes"));
+    }
+
+    #[test]
+    fn a_cache_not_yet_created_is_measured_on_its_nearest_parent() {
+        let root = scratch("storage-parent");
+        fs::create_dir_all(root.join("home/spark")).unwrap();
+        let exec = Table::new(&[(DOCKER_INFO, 0, "overlay2 /var/lib/docker\n", "")]);
+        let found = ask(&root, &exec, "storage", |r| {
+            r.model_dir = "~/.cache/huggingface".to_string()
+        });
+        let cache = row(&found, "hf-cache");
+        assert_eq!(cache.status, OK);
+        assert!(!flag_of(cache, "exact"));
+        // A root that is not there is measured where it would be, and says so.
+        let engine = row(&found, "engine-root");
+        assert_eq!(engine.status, OK);
+        assert!(!flag_of(engine, "exact"));
+    }
+
+    #[test]
+    fn storage_falls_to_podman_only_when_there_is_no_docker_program() {
+        let root = scratch("storage-podman");
+        let exec = Table::new(&[(
+            PODMAN_INFO,
+            0,
+            "overlay /home/spark/.local/share/containers/storage\n",
+            "",
+        )]);
+        let found = ask(&root, &exec, "storage", |r| {
+            r.model_dir = "~/.cache/huggingface".to_string()
+        });
+        assert_eq!(text_of(&found[0], "runtime"), "podman");
+        assert_eq!(text_of(&found[0], "driver"), "overlay");
+        // Docker installed and not answering stays Docker's problem.
+        let down = Table::new(&[
+            (DOCKER_INFO, 1, "", "Cannot connect to the Docker daemon\n"),
+            (PODMAN_INFO, 0, "overlay /x\n", ""),
+        ]);
+        let found = ask(&root, &down, "storage", |_| {});
+        assert_eq!(text_of(&found[0], "runtime"), "docker");
+        assert!(!flag_of(&found[0], "driver_read"));
+        assert!(text_of(&found[0], "problem").contains("Cannot connect"));
+        // Neither installed.
+        let found = ask(&root, &Table::new(&[]), "storage", |_| {});
+        assert_eq!(text_of(&found[0], "runtime"), "");
+        assert!(text_of(&found[0], "problem").contains("neither docker nor podman"));
+    }
+
+    #[test]
+    fn swap_areas_and_counters_are_typed_and_a_missing_file_is_not_zero() {
+        let root = scratch("swap");
+        write(
+            &root,
+            "/proc/swaps",
+            "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/swap.img\t\t\t\tfile\t\t8388604\t\t1024\t\t-2\n",
+        );
+        write(
+            &root,
+            "/proc/vmstat",
+            "nr_free_pages 1\npswpin 7\npswpout 9\n",
+        );
+        let found = ask(&root, &Table::new(&[]), "swap", |_| {});
+        assert!(flag_of(&found[0], "swaps_read") && flag_of(&found[0], "counters_read"));
+        assert_eq!(int_of(&found[0], "total_kb"), 8_388_604);
+        assert_eq!(int_of(&found[0], "used_kb"), 1024);
+        assert_eq!(int_of(&found[0], "pswpin"), 7);
+        assert_eq!(int_of(&found[0], "pswpout"), 9);
+        assert_eq!(list_of(&found[0], "areas"), vec!["/swap.img|8388604|1024"]);
+
+        let bare = scratch("swap-bare");
+        let found = ask(&bare, &Table::new(&[]), "swap", |_| {});
+        assert!(!flag_of(&found[0], "swaps_read") && !flag_of(&found[0], "counters_read"));
+        assert!(found[0].readings.iter().all(|r| r.name != "total_kb"));
+        // One counter without the other is not a reading.
+        write(&bare, "/proc/vmstat", "pswpin 1\n");
+        let found = ask(&bare, &Table::new(&[]), "swap", |_| {});
+        assert!(!flag_of(&found[0], "counters_read"));
+    }
+
+    #[test]
+    fn an_nvme_controller_is_read_from_its_sysfs_entry_and_its_hwmon() {
+        let root = scratch("nvme");
+        let base = "/sys/class/nvme/nvme0";
+        write(&root, &format!("{base}/model"), "Samsung SSD 990 PRO 4TB\n");
+        write(&root, &format!("{base}/firmware_rev"), "4B2QJXD7\n");
+        write(&root, &format!("{base}/state"), "live\n");
+        write(&root, &format!("{base}/hwmon3/temp1_input"), "41850\n");
+        write(&root, &format!("{base}/hwmon3/temp1_crit"), "85000\n");
+        write(&root, &format!("{base}/hwmon3/temp1_alarm"), "0\n");
+        // Only a controller's own entries count.
+        write(&root, "/sys/class/nvme/nvme-subsys0/model", "x\n");
+        write(&root, "/sys/class/nvme/nvme/model", "x\n");
+        let found = ask(&root, &Table::new(&[]), "nvme", |_| {});
+        assert!(flag_of(&found[0], "present") && flag_of(&found[0], "listed"));
+        assert_eq!(found.len(), 2);
+        let drive = row(&found, "nvme0");
+        assert_eq!(text_of(drive, "state"), "live");
+        assert!(flag_of(drive, "state_read"));
+        assert_eq!(text_of(drive, "firmware_rev"), "4B2QJXD7");
+        assert!((num_of(drive, "temp_c") - 41.85).abs() < 1e-9);
+        assert_eq!(num_of(drive, "crit_c"), 85.0);
+        assert_eq!(int_of(drive, "alarm"), 0);
+    }
+
+    #[test]
+    fn an_unreadable_nvme_entry_is_left_out_not_zeroed() {
+        let root = scratch("nvme-gaps");
+        write(&root, "/sys/class/nvme/nvme0/model", "X\n");
+        let found = ask(&root, &Table::new(&[]), "nvme", |_| {});
+        let drive = row(&found, "nvme0");
+        assert!(!flag_of(drive, "state_read"));
+        assert!(drive.readings.iter().all(|r| r.name != "temp_c"));
+        // No /sys/class/nvme at all is no NVMe hardware, said as such.
+        let none = scratch("nvme-none");
+        let found = ask(&none, &Table::new(&[]), "nvme", |_| {});
+        assert!(!flag_of(&found[0], "present"));
+        assert!(flag_of(&found[0], "listed"));
+    }
+
+    #[test]
+    fn the_host_reads_are_light_tier() {
+        let root = scratch("host-tier");
+        let exec = Table::new(&[]);
+        for check in ["time_sync", "storage", "swap", "nvme"] {
+            let found = ask(&root, &exec, check, |r| r.tier = "light".to_string());
+            assert!(!found.is_empty(), "{check}");
+        }
     }
 
     #[test]

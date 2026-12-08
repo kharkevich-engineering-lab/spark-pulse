@@ -160,7 +160,13 @@ HELPER_RECHECK_SECONDS = 2.0
 AGENT_DROP_WAIT_SECONDS = 8.0
 AGENT_RECONNECT_WAIT_SECONDS = 90.0
 AGENT_POLL_SECONDS = 1.0
+#: A time service just switched on needs a moment to find its source: the
+#: re-check after the ``set-time-sync`` repair looks again this often, for up
+#: to this long, before it judges the clock.
+TIME_SYNC_VERIFY_SECONDS = 60.0
+TIME_SYNC_POLL_SECONDS = 5.0
 _sleep = asyncio.sleep
+_monotonic = time.monotonic
 
 #: How far the count is allowed to walk. A cache with 17,980 foreign entries
 #: is as broken as one with 20,000 and the operator does not read the
@@ -765,6 +771,7 @@ async def _check_catalogue(
         peers=list(fabric_checks.peers_of(base)),
         counters=list(fabric_checks.COUNTER_NAMES),
         cache_dirs=_engine_cache_dirs(),
+        model_dir=_model_dir(),
         tunings=diagnosis.tuning_request(tunings),
     )
     request.checks = [
@@ -1421,6 +1428,13 @@ def _engine_cache_dirs() -> list[str]:
     # for an ``HF_HOME`` elsewhere, which the agent accepts only when its own
     # environment names the same path.
     return list(tools.native_runtime.engine_cache_dirs())
+
+
+def _model_dir() -> str:
+    """The model cache the deploy binds, never restated here."""
+    from spark_pulse import tools
+
+    return str(tools.native_runtime.model_cache_dir())
 
 
 def _shell_path(path: str) -> str:
@@ -2241,6 +2255,8 @@ async def treat(
                 )
             )
             return report
+        if any(r.check == "time-sync" and r.applied for r in report.repairs):
+            await _verify_time_sync(server, node_id, fresh, report)
         if helper_status == "installed":
             # A unit the install started takes a moment to answer: look again
             # before judging it, and say what the install did and what the
@@ -2263,6 +2279,68 @@ async def treat(
     if skipped:
         _gate_helper(report, skipped)
     return report
+
+
+async def _verify_time_sync(
+    server: ControlPlaneServer,
+    node_id: str,
+    fresh: DoctorReport,
+    report: DoctorReport,
+) -> None:
+    """Look at the clock again after ``set-time-sync`` until it is synchronised.
+
+    A time service just switched on needs a moment to find its source, so the
+    one read the re-check made is not the verdict. Only the ``time-sync`` read is
+    repeated (not the whole catalogue), the whole wait has one monotonic
+    deadline of :data:`TIME_SYNC_VERIFY_SECONDS` that the reads themselves count
+    against, and an ``unknown`` answer (the agent is gone) ends it at once. When
+    the deadline passes the repair stands as applied and the re-check is said to
+    be pending: a first sync that is late is not a failed repair.
+    """
+    from spark_pulse.agent.doctor_checks import evaluate_reads
+
+    check = next(c for c in CHECKS if c.id == "time-sync")
+    ask = _asker(server, node_id)
+    deadline = _monotonic() + TIME_SYNC_VERIFY_SECONDS
+    while True:
+        current = fresh.get("time-sync")
+        if current is None or current.status in ("ok", "unknown"):
+            return
+        left = deadline - _monotonic()
+        if left <= 0:
+            break
+        await _sleep(min(TIME_SYNC_POLL_SECONDS, left))
+        request = diagnosis.DiagnoseRequest(tier="full", checks=[check.read])
+        try:
+            reads = await ask(request)
+            found = evaluate_reads(
+                check,
+                reads.get(check.read, Reads(reachable=False, error="not asked")),
+                CheckContext(),
+                channel="agent",
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - judged on what was read
+            logger.warning("doctor: the time-sync re-check failed: %s", exc)
+            return
+        if found is None or found.status == "unknown":
+            return
+        if found.status == "broken":
+            return
+        fresh.findings = [
+            found if f.check == "time-sync" else f for f in fresh.findings
+        ]
+    report.repairs.append(
+        Repair(
+            "time-sync",
+            "re-check",
+            True,
+            "the time service is switched on; the clock has not synchronised "
+            f"within {int(TIME_SYNC_VERIFY_SECONDS)}s, so the re-check is still "
+            "pending (the first sync can take longer): look again shortly",
+        )
+    )
 
 
 async def _await_agent_restart(server: ControlPlaneServer, node_id: str) -> None:
@@ -2529,6 +2607,10 @@ async def _via_ssh(
     return replace(repair, via="ssh")
 
 
+#: Row actions whose partial failure is reported here and never retried over
+#: SSH. A clean-up has its own handling (`_tuning_via_helper`).
+_REPORTS_PARTIAL = ("SetTimeSync",)
+
 #: The helper actions that restart Docker and so refuse, unforced, while they
 #: cannot tell nothing is running (#307).
 _GATED_RESTARTS = ("RestartDocker", "MoveAsideBuildkitDb")
@@ -2586,6 +2668,21 @@ async def _via_helper(
             via=doctor_repairs.HELPER,
         )
     except tools.helper.HelperRefused as exc:
+        if (
+            row.helper_action in _REPORTS_PARTIAL
+            and exc.kind == "FAILED"
+            and exc.detail.startswith("partial: ")
+        ):
+            # A step ran and a later one did not: running it all again over SSH
+            # would stack a second attempt on a node in an unknown state.
+            return Repair(
+                check,
+                shown,
+                False,
+                "the helper stopped part-way and the node may be half-changed "
+                f"(not retried over SSH): {exc.detail.removeprefix('partial: ')}",
+                via=doctor_repairs.HELPER,
+            )
         if exc.kind not in ("REFUSED", "INVALID_ARGUMENT"):
             # UNSUPPORTED (this helper lacks it) and FAILED (it tried and could
             # not) are not policy answers: the next transport may still do it.
@@ -2702,6 +2799,12 @@ async def _helper_detail(
         return _persistence_outcome(reply)
     if row.id == "chown-engine-caches":
         return await _caches_outcome(reply, facts, arguments, gate)
+    if row.id == "set-time-sync":
+        return True, (
+            "the node's time service is switched on"
+            if reply.enabled
+            else "the node's time service still reads off"
+        )
     return True, "done"
 
 
@@ -3001,6 +3104,21 @@ async def _ssh_enable_linger(step: _SshStep, finding: Finding) -> Repair:
     )
 
 
+async def _ssh_set_time_sync(step: _SshStep, finding: Finding) -> Repair:
+    action = "timedatectl set-ntp true"
+    result = await step.runner.run(action, why="switch the node's time service on")
+    return Repair(
+        finding.check,
+        action,
+        result.ok,
+        (
+            "the node's time service is switched on"
+            if result.ok
+            else result.stderr.strip()[:200]
+        ),
+    )
+
+
 #: How long the SSH step waits for the persistence daemon to set the mode, as
 #: the helper's own wait does.
 PERSISTENCE_SETTLE_SECONDS = 8.0
@@ -3260,6 +3378,7 @@ async def _ssh_repush_bundle(step: _SshStep, finding: Finding) -> Repair:
 _SSH_STEPS: dict[str, Any] = {
     "restart-agent": _ssh_restart_agent,
     "enable-linger": _ssh_enable_linger,
+    "set-time-sync": _ssh_set_time_sync,
     "enable-gpu-persistence": _ssh_enable_gpu_persistence,
     "add-docker-group": _ssh_add_docker_group,
     "move-buildkit-database": _ssh_move_buildkit,

@@ -1008,6 +1008,10 @@ message Diagnose {
   // plane owns which counters are judged and which only reported; the agent
   // reads exactly these and refuses a name that is not a plain leaf.
   repeated string counters = 8;
+  // The directory the engine binds as its model cache (`HF_HOME`), as the
+  // control plane's deploy names it; the `storage` read measures its
+  // filesystem. Empty leaves that place unmeasured.
+  string model_dir = 9;
 }
 
 message TuningRead {

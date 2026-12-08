@@ -619,6 +619,27 @@ def _set_consequential_tuning(request: Any, node: Any) -> Any:
     return _change_tuning(request, node, consequential=True)
 
 
+@simulated_action("SetTimeSync")
+def _set_time_sync(request: Any, node: Any) -> Any:
+    """What the real helper does (#270): ``timedatectl set-ntp``, read back. A
+    time service that is switched on finds its source, so the clock follows."""
+    if node is not None and request.enabled and node.signals.other_time_service:
+        return _failure(
+            helper_pb2.REFUSED,
+            f"{node.signals.other_time_service} is in charge of the clock: not "
+            "starting systemd-timesyncd beside it",
+        )
+    if node is not None:
+        node.signals.ntp_enabled = request.enabled
+        node.signals.ntp_synchronized = request.enabled
+        if request.enabled:
+            # Just switched on: it finds its source after a few reads.
+            node.signals.ntp_synchronized = False
+            node.signals.sync_in_reads = 3
+            node.signals.time_service_age = 2
+    return helper_pb2.TimeSyncSet(enabled=request.enabled)
+
+
 @simulated_action("SetGpuPersistence")
 def _set_gpu_persistence(request: Any, node: Any) -> Any:
     """What the real helper does (#406): the persistence daemon's unit where

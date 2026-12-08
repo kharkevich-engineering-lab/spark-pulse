@@ -10,7 +10,7 @@ use crate::gpu::SetGpuPersistence;
 use crate::proto::{self, helper_reply::Outcome, helper_request, Failure, FailureKind, Unit};
 use crate::repairs::{AddAgentUserToGroup, ChownEngineCaches, EnableLinger};
 use crate::services::{MoveAsideBuildkitDb, RestartDocker, RestartUserManager};
-use crate::tunings::{SetConsequentialTuning, SetTuning};
+use crate::tunings::{SetConsequentialTuning, SetTimeSync, SetTuning};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -97,6 +97,8 @@ pub struct Env {
     /// written to (#308).
     pub sysctl: PathBuf,
     pub sysctl_dir: PathBuf,
+    /// The `timedatectl` `SetTimeSync` runs, by fixed argv.
+    pub timedatectl: PathBuf,
     /// The `nvidia-smi` the GPU persistence action runs when the node has no
     /// `nvidia-persistenced` unit (#406).
     pub nvidia_smi: PathBuf,
@@ -137,6 +139,7 @@ impl Default for Env {
             docker_dir: PathBuf::from("/var/lib/docker"),
             sysctl: PathBuf::from("/usr/sbin/sysctl"),
             sysctl_dir: PathBuf::from("/etc/sysctl.d"),
+            timedatectl: PathBuf::from("/usr/bin/timedatectl"),
             nvidia_smi: PathBuf::from("/usr/bin/nvidia-smi"),
             persistence_settle: Duration::from_secs(8),
             infiniband_dir: PathBuf::from("/sys/class/infiniband"),
@@ -316,7 +319,8 @@ registry![
     MoveAsideBuildkitDb,
     SetTuning,
     SetConsequentialTuning,
-    SetGpuPersistence
+    SetGpuPersistence,
+    SetTimeSync
 ];
 
 /// Write `drop_caches`, then `compact_memory`. Writing `/proc/sys/vm/*` works
@@ -1010,6 +1014,7 @@ pub fn action_name(action: &helper_request::Action) -> &'static str {
         helper_request::Action::MoveAsideBuildkitDb(_) => "MoveAsideBuildkitDb",
         helper_request::Action::SetTuning(_) => "SetTuning",
         helper_request::Action::SetConsequentialTuning(_) => "SetConsequentialTuning",
+        helper_request::Action::SetTimeSync(_) => "SetTimeSync",
         helper_request::Action::SetGpuPersistence(_) => "SetGpuPersistence",
         helper_request::Action::ConfigureFabricPort(_) => "ConfigureFabricPort",
         helper_request::Action::UpdateHelper(_) => "UpdateHelper",
