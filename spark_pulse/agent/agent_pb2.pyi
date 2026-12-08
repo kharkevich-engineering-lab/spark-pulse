@@ -587,7 +587,7 @@ class SnapshotEntry(_message.Message):
     def __init__(self, path: _Optional[str] = ..., size_bytes: _Optional[int] = ..., sha256: _Optional[str] = ..., git_sha1: _Optional[str] = ...) -> None: ...
 
 class DownloadSnapshot(_message.Message):
-    __slots__ = ("repo_path", "model_id", "revision", "ref", "endpoint", "token", "files", "trees_json", "marker_json", "parallel_files", "want_progress", "peer")
+    __slots__ = ("repo_path", "model_id", "revision", "ref", "endpoint", "token", "files", "trees_json", "marker_json", "parallel_files", "want_progress", "peer", "force")
     REPO_PATH_FIELD_NUMBER: _ClassVar[int]
     MODEL_ID_FIELD_NUMBER: _ClassVar[int]
     REVISION_FIELD_NUMBER: _ClassVar[int]
@@ -600,6 +600,7 @@ class DownloadSnapshot(_message.Message):
     PARALLEL_FILES_FIELD_NUMBER: _ClassVar[int]
     WANT_PROGRESS_FIELD_NUMBER: _ClassVar[int]
     PEER_FIELD_NUMBER: _ClassVar[int]
+    FORCE_FIELD_NUMBER: _ClassVar[int]
     repo_path: str
     model_id: str
     revision: str
@@ -612,7 +613,8 @@ class DownloadSnapshot(_message.Message):
     parallel_files: int
     want_progress: bool
     peer: PeerSource
-    def __init__(self, repo_path: _Optional[str] = ..., model_id: _Optional[str] = ..., revision: _Optional[str] = ..., ref: _Optional[str] = ..., endpoint: _Optional[str] = ..., token: _Optional[str] = ..., files: _Optional[_Iterable[_Union[SnapshotEntry, _Mapping]]] = ..., trees_json: _Optional[str] = ..., marker_json: _Optional[str] = ..., parallel_files: _Optional[int] = ..., want_progress: _Optional[bool] = ..., peer: _Optional[_Union[PeerSource, _Mapping]] = ...) -> None: ...
+    force: bool
+    def __init__(self, repo_path: _Optional[str] = ..., model_id: _Optional[str] = ..., revision: _Optional[str] = ..., ref: _Optional[str] = ..., endpoint: _Optional[str] = ..., token: _Optional[str] = ..., files: _Optional[_Iterable[_Union[SnapshotEntry, _Mapping]]] = ..., trees_json: _Optional[str] = ..., marker_json: _Optional[str] = ..., parallel_files: _Optional[int] = ..., want_progress: _Optional[bool] = ..., peer: _Optional[_Union[PeerSource, _Mapping]] = ..., force: _Optional[bool] = ...) -> None: ...
 
 class PeerSource(_message.Message):
     __slots__ = ("source_node_id", "addresses", "port", "ticket")

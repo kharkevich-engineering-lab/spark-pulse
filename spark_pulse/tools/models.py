@@ -54,6 +54,7 @@ EVENT_REPLICATION_STARTED = EventType.MODEL_REPLICATION_STARTED
 EVENT_REPLICATION_PROGRESS = EventType.MODEL_REPLICATION_PROGRESS
 EVENT_REPLICATION_VERIFIED = EventType.MODEL_REPLICATION_VERIFIED
 EVENT_REPLICATION_FAILED = EventType.MODEL_REPLICATION_FAILED
+EVENT_REPLICATION_PULL_FAILED = EventType.MODEL_REPLICATION_PULL_FAILED
 
 _PROGRESS_INTERVAL = 1.0
 
@@ -2010,12 +2011,15 @@ def replicate_to_nodes(
     if via not in REPLICATE_VIA:
         raise ValueError(f"replicate via must be one of {', '.join(REPLICATE_VIA)}")
     ssh_holder: list[SSHClient] = []
+    ssh_lock = threading.Lock()
 
     def _ssh() -> SSHClient:
-        # Only a node that is copied to over SSH needs a client at all.
-        if not ssh_holder:
-            ssh_holder.append(client or _make_ssh_client(ssh_user))
-        return ssh_holder[0]
+        # Only a node that is copied to over SSH needs a client at all, and
+        # the nodes are copied to in parallel: one client, built once.
+        with ssh_lock:
+            if not ssh_holder:
+                ssh_holder.append(client or _make_ssh_client(ssh_user))
+            return ssh_holder[0]
 
     final_dir = f"{hub_dir()}/{repo_dir_name(model_id)}"
     staging_dir = f"{_staging_root()}/{repo_dir_name(model_id)}"
@@ -2059,9 +2063,10 @@ def replicate_to_nodes(
                     on_progress=on_progress,
                     services=services,
                 )
-            except (
-                Exception
-            ) as exc:  # noqa: BLE001 — a pull that could not start or finish
+            except (_PullTransferError, _PullUnavailable) as exc:
+                # Only a failure to serve or to transfer is the agents' route
+                # being unavailable; what is wrong with the node afterwards
+                # (a verdict that could not be had) is not cured by copying again.
                 reason = _scrub_error(exc)
                 if via == "pull":
                     entry = _node_result(
@@ -2078,7 +2083,23 @@ def replicate_to_nodes(
                         f"the agents could not copy {model_id} to {node} ({reason}); "
                         "SSH was used instead"
                     )
+                    publish_event(
+                        EVENT_REPLICATION_PULL_FAILED,
+                        model_id,
+                        {"model": model_id, "node": node, "error": reason},
+                    )
                     mode = "rsync"
+            except (
+                Exception
+            ) as exc:  # noqa: BLE001 — the copy may have landed; say what failed
+                entry = _node_result(
+                    node,
+                    revision=commit,
+                    bytes_total=bytes_total,
+                    transfer_via="pull",
+                    error=_scrub_error(exc),
+                    reason="the copy could not be checked",
+                )
         elif mode == "refused":
             entry = _node_result(
                 node,
@@ -2188,8 +2209,23 @@ class _PullUnavailable(Exception):
     """The agents cannot copy this snapshot (before a byte was asked for)."""
 
 
+class _PullTransferError(Exception):
+    """Serving or transferring through the agents failed."""
+
+
+_SECRET_SHAPES = re.compile(
+    r"v1\.[A-Za-z0-9_\-=]+\.[A-Za-z0-9_\-=]*|[Bb]earer\s+\S+", re.ASCII
+)
+
+
 def _scrub_error(exc: BaseException) -> str:
-    return (str(exc) or type(exc).__name__)[:500]
+    """An error's text without a ticket or a bearer credential, then truncated.
+
+    Redaction comes first: truncating a long ticket would leave a prefix of it
+    that no pattern recognises.
+    """
+    text = _SECRET_SHAPES.sub("[REDACTED]", str(exc) or type(exc).__name__)
+    return text[:500]
 
 
 def _record_for(node: str) -> Any | None:
@@ -2342,7 +2378,9 @@ def _replicate_pull(
         node, revision=commit, bytes_total=bytes_total, transfer_via="pull"
     )
     if not force:
-        row = presence(model_id, [node], revision=commit, services=services)["nodes"][0]
+        row = presence(model_id, [node], revision=commit, deep=deep, services=services)[
+            "nodes"
+        ][0]
         if row["state"] == hub_cache.STATE_VERIFIED:
             return _node_result(
                 node,
@@ -2380,49 +2418,59 @@ def _replicate_pull(
 
     done: Any = None
     served: dict[str, Any] = {}
-    for attempt in range(1, MAX_PULL_ATTEMPTS + 1):
-        served = snapshot_ticket.serve_to_peer(
-            source=source,
-            dest=dest,
-            repo_path=source_repo,
-            revision=commit,
-            files=paths,
-            ttl_seconds=PULL_TTL_SECONDS,
-            services=resolve,
-        )
-        began = time.monotonic()
-        try:
-            done = dest_service.download_snapshot(
-                dest_repo,
-                model_id,
-                commit,
-                files,
-                ref=ref,
-                trees_json=trees_json,
-                marker_json=json.dumps(marker, sort_keys=True),
-                parallel_files=NODE_PARALLEL_FILES,
-                progress=_progress,
-                peer={
-                    "source_node_id": snapshot_ticket.agent_id_of(source),
-                    "addresses": served["addresses"],
-                    "port": served["port"],
-                    "ticket": served["ticket"],
-                },
+    try:
+        for attempt in range(1, MAX_PULL_ATTEMPTS + 1):
+            served = snapshot_ticket.serve_to_peer(
+                source=source,
+                dest=dest,
+                repo_path=source_repo,
+                revision=commit,
+                files=paths,
+                ttl_seconds=PULL_TTL_SECONDS,
+                services=resolve,
             )
-            break
-        except NodeOperationError as exc:
-            # A serve that ran out its time mid-transfer is carried on by the
-            # next one: the destination resumes from what it already holds.
-            outlived = time.monotonic() - began >= PULL_TTL_SECONDS - 60
-            if exc.error_type in _FINAL_PULL_ERRORS or not outlived:
-                raise
-            if attempt == MAX_PULL_ATTEMPTS:
-                raise
-        finally:
+            began = time.monotonic()
             try:
-                snapshot_ticket.stop_serve(source, served["serve_id"], services=resolve)
-            except Exception as exc:  # noqa: BLE001 — closing is best effort
-                logger.debug("could not stop serve %s: %s", served.get("serve_id"), exc)
+                done = dest_service.download_snapshot(
+                    dest_repo,
+                    model_id,
+                    commit,
+                    files,
+                    ref=ref,
+                    trees_json=trees_json,
+                    marker_json=json.dumps(marker, sort_keys=True),
+                    parallel_files=NODE_PARALLEL_FILES,
+                    progress=_progress,
+                    force=force or deep,
+                    peer={
+                        "source_node_id": snapshot_ticket.agent_id_of(source),
+                        "addresses": served["addresses"],
+                        "port": served["port"],
+                        "ticket": served["ticket"],
+                    },
+                )
+                break
+            except NodeOperationError as exc:
+                # A serve that ran out its time mid-transfer is carried on by the
+                # next one: the destination resumes from what it already holds.
+                outlived = time.monotonic() - began >= PULL_TTL_SECONDS - 60
+                if exc.error_type in _FINAL_PULL_ERRORS or not outlived:
+                    raise
+                if attempt == MAX_PULL_ATTEMPTS:
+                    raise
+            finally:
+                try:
+                    snapshot_ticket.stop_serve(
+                        source, served["serve_id"], services=resolve
+                    )
+                except Exception as exc:  # noqa: BLE001 — closing is best effort
+                    logger.debug(
+                        "could not stop serve %s: %s", served.get("serve_id"), exc
+                    )
+    except Exception as exc:  # noqa: BLE001 — serving or transferring failed
+        # Only this part is "the agents could not copy it": what happens
+        # after (the verdict) is judged on its own and never re-copies.
+        raise _PullTransferError(_scrub_error(exc)) from exc
 
     address = str(getattr(done, "address_used", "") or "")
     result.update(

@@ -467,6 +467,7 @@ class NodeOperations:
         timeout: float | None = None,
         cancel: Callable[[], bool] | None = None,
         peer: dict[str, Any] | None = None,
+        force: bool = False,
     ) -> pb.SnapshotTransfer:
         """Download a model snapshot onto the node, from the Hub (#287).
 
@@ -498,6 +499,7 @@ class NodeOperations:
             marker_json=marker_json,
             parallel_files=parallel_files,
             want_progress=progress is not None,
+            force=force,
             peer=(
                 None
                 if peer is None

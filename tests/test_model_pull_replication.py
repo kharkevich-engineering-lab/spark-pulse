@@ -162,6 +162,7 @@ def world(tmp_path, monkeypatch):
         resolve=resolve,
         capable=capable,
         ssh=_RecordingSSHClient(),
+        monkeypatch=monkeypatch,
     )
 
 
@@ -321,3 +322,86 @@ def test_a_copy_with_no_manifest_cannot_be_pulled(world):
 def test_an_unknown_via_is_refused(world):
     with pytest.raises(ValueError, match="replicate via"):
         _replicate(world, ["n1"], via="carrier-pigeon")
+
+
+def test_force_and_deep_tell_the_agent_to_distrust_what_is_already_there(world):
+    _replicate(world, ["n1"], via="pull")
+    assert world.agents["n1"].pulls[0]["force"] is False
+
+    _replicate(world, ["n1"], via="pull", force=True)
+    assert world.agents["n1"].pulls[1]["force"] is True
+
+    # A deep copy re-hashes on the node as well, and its skip check is deep.
+    seen = []
+    real = models_tool.presence
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("deep"))
+        return real(*args, **kwargs)
+
+    world.monkeypatch.setattr(models_tool, "presence", spy)
+    _replicate(world, ["n2"], via="pull", deep=True)
+    assert world.agents["n2"].pulls[0]["force"] is True
+    assert seen and all(seen)
+
+
+def test_a_failed_verdict_is_reported_and_never_triggers_a_second_copy(world):
+    calls = []
+    real_presence = models_tool.presence
+
+    def flaky(*args, **kwargs):
+        calls.append(1)
+        if len(calls) > 1:
+            raise RuntimeError("the listing could not be read")
+        return real_presence(*args, **kwargs)
+
+    world.monkeypatch.setattr(models_tool, "presence", flaky)
+    copies = []
+    real = world.agents["n1"].download_snapshot
+    world.agents["n1"].download_snapshot = lambda *a, **k: (
+        copies.append(1) or real(*a, **k)
+    )
+    entry = _replicate(world, ["n1"])["results"][0]
+
+    assert entry["ok"] is False
+    assert entry["reason"] == "the copy could not be checked"
+    assert entry["transfer_via"] == "pull"
+    assert world.ssh.copy_dirs == []
+    assert len(copies) <= 1
+
+
+def test_a_fallback_publishes_a_pull_failed_event(world):
+    shutil.which("rsync") or pytest.skip("rsync is not installed")
+    events = []
+    world.monkeypatch.setattr(
+        models_tool, "publish_event", lambda kind, *a, **k: events.append(kind)
+    )
+
+    def broken(*args, **kwargs):
+        raise NodeOperationError("n1", "RuntimeError", "no address accepted")
+
+    world.agents["n1"].download_snapshot = broken
+    ssh = LoopbackSSHClient({"n1": world.roots["n1"]}, world.hub)
+    _replicate(world, ["n1"], client=ssh)
+    assert models_tool.EVENT_REPLICATION_PULL_FAILED in events
+
+
+def test_an_error_is_scrubbed_of_tickets_and_bearers_before_it_is_cut():
+    ticket = "v1." + "A" * 700 + "." + "f" * 64
+    text = models_tool._scrub_error(
+        RuntimeError(f"refused {ticket} with Authorization: Bearer abc123")
+    )
+    assert "AAAA" not in text and "abc123" not in text
+    assert text.count("[REDACTED]") == 2
+
+
+def test_parallel_nodes_share_one_ssh_client(world):
+    shutil.which("rsync") or pytest.skip("rsync is not installed")
+    world.capable["n1"] = world.capable["n2"] = False
+    built = []
+    ssh = LoopbackSSHClient(world.roots, world.hub)
+    world.monkeypatch.setattr(
+        models_tool, "_make_ssh_client", lambda user: built.append(user) or ssh
+    )
+    models_tool.replicate_to_nodes(SAMPLE_MODEL, ["n1", "n2"], services=world.resolve)
+    assert len(built) == 1

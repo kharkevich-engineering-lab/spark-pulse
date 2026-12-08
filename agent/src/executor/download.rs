@@ -186,16 +186,90 @@ async fn run_inner(
     // sent, and only now: a ref or a marker for a snapshot that is not there
     // would be a claim nothing backs.
     finish_layout(&plan, &request)?;
+    // Every file hashed to the manifest's and the layout is complete: swap the
+    // staged copy in. A failure before this leaves the old copy untouched.
+    let (repo_path, snapshot_path) = match &plan.publish_to {
+        Some(published) => {
+            publish(&plan.repo, published)?;
+            (
+                published.clone(),
+                published.join("snapshots").join(&plan.revision),
+            )
+        }
+        None => (plan.repo.clone(), plan.snapshot.clone()),
+    };
     shared.report(true, "");
 
     Ok(SnapshotTransfer {
         files_done: shared.files_done.load(Ordering::SeqCst) as u32,
         bytes_done: shared.bytes_done.load(Ordering::SeqCst),
-        repo_path: plan.repo.to_string_lossy().to_string(),
-        snapshot_path: plan.snapshot.to_string_lossy().to_string(),
+        repo_path: repo_path.to_string_lossy().to_string(),
+        snapshot_path: snapshot_path.to_string_lossy().to_string(),
         failed_paths: Vec::new(),
         address_used,
     })
+}
+
+/// `<hub>/.spark-pulse-staging/<repo name>`: beside the repository, on the same
+/// filesystem, so the swap is a rename. Stable, so a failed pull resumes.
+fn staging_of(repo: &Path) -> Result<PathBuf, OpError> {
+    let (Some(hub), Some(name)) = (repo.parent(), repo.file_name()) else {
+        return Err(value_error("repo_path has no hub directory to stage in"));
+    };
+    Ok(hub.join(".spark-pulse-staging").join(name))
+}
+
+/// Swap a whole staged repository into place: the previous copy is moved aside
+/// first and removed afterwards, so a reader sees the old one or the new one.
+fn publish(staging: &Path, published: &Path) -> Result<(), OpError> {
+    if let Some(parent) = published.parent() {
+        make_dir(parent)?;
+    }
+    let mut aside = published.as_os_str().to_owned();
+    aside.push(".sp-replaced");
+    let aside = PathBuf::from(aside);
+    let _ = std::fs::remove_dir_all(&aside);
+    let had_previous = std::fs::symlink_metadata(published).is_ok();
+    if had_previous {
+        std::fs::rename(published, &aside).map_err(|e| io_error(published, published, &e))?;
+    }
+    if let Err(error) = std::fs::rename(staging, published) {
+        if had_previous {
+            let _ = std::fs::rename(&aside, published);
+        }
+        return Err(io_error(published, published, &error));
+    }
+    let _ = std::fs::remove_dir_all(&aside);
+    Ok(())
+}
+
+/// Reuse a blob the published copy already holds, by hard link, when it is the
+/// right size and nothing is to be distrusted. Best effort: a miss fetches.
+async fn seed_from_published(plan: &Plan, entry: &Entry, blob: &Path) {
+    let Some(published) = &plan.publish_to else {
+        return;
+    };
+    if plan.force || tokio::fs::metadata(blob).await.is_ok() {
+        return;
+    }
+    let old = published.join("blobs").join(&entry.blob);
+    if let Ok(meta) = tokio::fs::metadata(&old).await {
+        if meta.is_file() && meta.len() == entry.size {
+            let _ = tokio::fs::hard_link(&old, blob).await;
+        }
+    }
+}
+
+/// Whether a blob that is there hashes to the manifest's; one that does not is
+/// removed so the file is fetched again.
+async fn rehash_matches(blob: &Path, entry: &Entry) -> Result<bool, OpError> {
+    let mut hasher = Hasher::new(&entry.check, entry.size);
+    let read = resume_point(blob, entry.size, &mut hasher).await?;
+    if read == entry.size && hasher.finish() == entry.expected() {
+        return Ok(true);
+    }
+    let _ = tokio::fs::remove_file(blob).await;
+    Ok(false)
 }
 
 fn cancelled() -> OpError {
@@ -215,7 +289,13 @@ pub fn scrub(message: &str, token: &str) -> String {
 
 /// What a request means once its paths are expanded and checked.
 struct Plan {
+    /// Where the bytes are written. For a pull from a peer this is a staging
+    /// directory beside the hub, not the published repository.
     repo: PathBuf,
+    /// The published repository a staged copy is swapped into once it is
+    /// whole; `None` for a Hub download, which writes in place.
+    publish_to: Option<PathBuf>,
+    force: bool,
     snapshot: PathBuf,
     model_id: String,
     revision: String,
@@ -269,6 +349,14 @@ impl Plan {
             "" => DEFAULT_ENDPOINT.to_string(),
             other => other.trim_end_matches('/').to_string(),
         };
+        // A pull is staged: the previous verified copy stays where it is,
+        // readable, until every file has landed and hashed, and one swap then
+        // puts the new one in its place (the rsync route does the same).
+        let (repo, publish_to) = if request.peer.is_some() {
+            (staging_of(&repo)?, Some(repo))
+        } else {
+            (repo, None)
+        };
         let snapshot = repo.join("snapshots").join(&revision);
         let mut groups: Vec<Vec<usize>> = Vec::new();
         let mut by_blob: std::collections::HashMap<String, usize> =
@@ -293,6 +381,8 @@ impl Plan {
         }
         Ok(Self {
             repo,
+            publish_to,
+            force: request.force,
             snapshot,
             model_id,
             revision,
@@ -469,10 +559,21 @@ async fn fetch(shared: &Shared, plan: &Plan, group: &[usize]) -> Result<(), OpEr
         return Err(cancelled());
     }
     let blob = plan.blob(entry);
+    seed_from_published(plan, entry, &blob).await;
     match tokio::fs::metadata(&blob).await {
         // A blob under its hash's name that is the right size already passed
-        // this check when it landed.
-        Ok(meta) if meta.is_file() && meta.len() == entry.size => {
+        // this check when it landed, unless the caller said to trust nothing.
+        Ok(meta) if meta.is_file() && meta.len() == entry.size && !plan.force => {
+            shared.bytes_done.fetch_add(entry.size, Ordering::SeqCst);
+            link_group(shared, plan, group)?;
+            shared.report(true, &entry.path);
+            return Ok(());
+        }
+        Ok(meta)
+            if meta.is_file()
+                && meta.len() == entry.size
+                && rehash_matches(&blob, entry).await? =>
+        {
             shared.bytes_done.fetch_add(entry.size, Ordering::SeqCst);
             link_group(shared, plan, group)?;
             shared.report(true, &entry.path);
@@ -1053,6 +1154,7 @@ mod tests {
             parallel_files: 2,
             want_progress: false,
             peer: None,
+            force: false,
         }
     }
 
@@ -1332,6 +1434,8 @@ mod tests {
     #[test]
     fn urls_encode_each_segment() {
         let plan = Plan {
+            publish_to: None,
+            force: false,
             repo: PathBuf::from("/r"),
             snapshot: PathBuf::from("/r/s"),
             model_id: "org/name".into(),

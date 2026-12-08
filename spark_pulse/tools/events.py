@@ -86,6 +86,8 @@ class EventType(str, Enum):
     MODEL_REPLICATION_PROGRESS = "model.replication.progress"
     MODEL_REPLICATION_VERIFIED = "model.replication.verified"
     MODEL_REPLICATION_FAILED = "model.replication.failed"
+    #: The agents' route could not copy a model and SSH took over (#313).
+    MODEL_REPLICATION_PULL_FAILED = "model.replication.pull_failed"
 
     # Engine image catalogue
     IMAGE_PULL_QUEUED = "image.pull.queued"
@@ -116,6 +118,7 @@ WARNING_EVENTS = frozenset(
     {
         EventType.MODEL_DOWNLOAD_CANCELLED,
         EventType.IMAGE_PULL_CANCELLED,
+        EventType.MODEL_REPLICATION_PULL_FAILED,
         EventType.DEPLOYMENT_MEMORY_WAIT,
         EventType.HOST_EVENT,
         EventType.HOST_OOM_KILL,

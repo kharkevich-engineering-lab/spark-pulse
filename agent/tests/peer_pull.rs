@@ -185,6 +185,7 @@ fn request(source: &Source, repo: &Path, expect: &str, addresses: &[&str]) -> Do
         marker_json: "{\"allow_patterns\":[\"*.json\",\"sub/*\"]}".into(),
         parallel_files: 2,
         want_progress: false,
+        force: false,
         peer: Some(PeerSource {
             source_node_id: expect.into(),
             addresses: addresses.iter().map(|a| a.to_string()).collect(),
@@ -245,10 +246,12 @@ async fn a_leftover_incomplete_is_resumed_with_a_ranged_read() {
     let source = source().await;
     let dest = tempfile::tempdir().unwrap();
     let repo = dest_repo(dest.path());
-    std::fs::create_dir_all(repo.join("blobs")).unwrap();
+    // A pull is staged beside the hub, and a failed one leaves what landed there.
+    let staging = dest.path().join("hub/.spark-pulse-staging/models--o--n");
+    std::fs::create_dir_all(staging.join("blobs")).unwrap();
     let blob = sha256_hex(&source.weights);
     std::fs::write(
-        repo.join("blobs").join(format!("{blob}.incomplete")),
+        staging.join("blobs").join(format!("{blob}.incomplete")),
         &source.weights[..1_000_000],
     )
     .unwrap();
@@ -383,4 +386,108 @@ async fn a_ticket_for_other_files_is_refused_by_the_source() {
         "{}",
         error.message
     );
+}
+
+/// A published copy of the revision whose big blob has the right size and the
+/// wrong bytes: what a size check accepts and a hash does not.
+fn corrupt_published(source: &Source, repo: &Path) -> PathBuf {
+    let blobs = repo.join("blobs");
+    std::fs::create_dir_all(&blobs).unwrap();
+    let blob = blobs.join(sha256_hex(&source.weights));
+    let mut bad = source.weights.clone();
+    bad[10] ^= 0xff;
+    std::fs::write(&blob, bad).unwrap();
+    blob
+}
+
+#[tokio::test]
+async fn a_forced_pull_replaces_a_same_size_corrupt_blob() {
+    let source = source().await;
+    let dest = tempfile::tempdir().unwrap();
+    let repo = dest_repo(dest.path());
+    corrupt_published(&source, &repo);
+    let mut req = request(&source, &repo, "src", &["127.0.0.1"]);
+    req.force = true;
+    download::run(
+        req,
+        not_cancelled(),
+        None,
+        Some(source.pki.identity("dest")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read(repo.join("blobs").join(sha256_hex(&source.weights))).unwrap(),
+        source.weights
+    );
+}
+
+#[tokio::test]
+async fn an_unforced_pull_reuses_a_published_blob_of_the_right_size() {
+    // The documented difference: without `force` a size match is trusted, which
+    // is why the control plane sends `force` for a forced or deep copy.
+    let source = source().await;
+    let dest = tempfile::tempdir().unwrap();
+    let repo = dest_repo(dest.path());
+    let blob = corrupt_published(&source, &repo);
+    let req = request(&source, &repo, "src", &["127.0.0.1"]);
+    download::run(
+        req,
+        not_cancelled(),
+        None,
+        Some(source.pki.identity("dest")),
+    )
+    .await
+    .unwrap();
+    assert_ne!(std::fs::read(blob).unwrap(), source.weights);
+}
+
+#[tokio::test]
+async fn a_failed_pull_leaves_the_previous_copy_in_place() {
+    let source = source().await;
+    let dest = tempfile::tempdir().unwrap();
+    let repo = dest_repo(dest.path());
+    std::fs::create_dir_all(repo.join("snapshots/old")).unwrap();
+    std::fs::write(repo.join("marker-of-old-copy"), b"x").unwrap();
+    let mut req = request(&source, &repo, "src", &["127.0.0.1"]);
+    req.files[1].sha256 = sha256_hex(b"something else");
+    download::run(
+        req,
+        not_cancelled(),
+        None,
+        Some(source.pki.identity("dest")),
+    )
+    .await
+    .unwrap_err();
+    assert!(repo.join("marker-of-old-copy").exists());
+    assert!(!repo.join("snapshots").join(REV).exists());
+}
+
+#[tokio::test]
+async fn a_good_pull_swaps_in_whole_and_leaves_no_staging() {
+    let source = source().await;
+    let dest = tempfile::tempdir().unwrap();
+    let repo = dest_repo(dest.path());
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("marker-of-old-copy"), b"x").unwrap();
+    let req = request(&source, &repo, "src", &["127.0.0.1"]);
+    let done = download::run(
+        req,
+        not_cancelled(),
+        None,
+        Some(source.pki.identity("dest")),
+    )
+    .await
+    .unwrap();
+    assert!(!repo.join("marker-of-old-copy").exists());
+    assert!(repo
+        .join("snapshots")
+        .join(REV)
+        .join("config.json")
+        .exists());
+    assert!(!dest
+        .path()
+        .join("hub/.spark-pulse-staging/models--o--n")
+        .exists());
+    assert!(done.snapshot_path.ends_with(&format!("snapshots/{REV}")));
 }

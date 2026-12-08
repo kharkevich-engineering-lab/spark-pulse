@@ -537,6 +537,10 @@ message DownloadSnapshot {
   // peer. The plan, the hashes, the layout and the marker are as for a Hub
   // download, so a pull verifies exactly as a download does.
   PeerSource peer = 12;
+  // Trust nothing already on this node (#313): a blob that is there is hashed
+  // again and replaced when it is not the manifest's, rather than accepted for
+  // having the right size, and nothing is reused from an earlier copy.
+  bool force = 13;
 }
 
 // Where a pull reads from: one source node's listener (ServeSnapshot), over
