@@ -594,7 +594,7 @@ def syncing(*kinds: str):
                 pushed: list[str] = []
                 try:
                     changed = [k for k, was in before.items() if _scan(k) != was]
-                    for kind in changed:
+                    for kind in sorted(changed):
                         push(kind)
                         pushed.append(kind)
                 except Exception as exc:
