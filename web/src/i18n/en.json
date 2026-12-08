@@ -1143,6 +1143,9 @@
     "copyCurlImage": "Copy a curl that asks this run for a picture",
     "copyCurlImageTitle": "Copy a ready-to-run curl: one image generation, saved as image.png (needs jq)",
     "imagePrompt": "A postcard illustration about {topic}",
+    "copyCurlVideo": "Copy a snippet that asks this run for a short clip",
+    "copyCurlVideoTitle": "Copy a ready-to-run snippet: one video job created, polled until it is done and saved as video.mp4 (needs jq; a clip takes minutes)",
+    "videoPrompt": "A short film scene about {topic}",
     "curlCopied": "curl copied",
     "funFact": {
       "prompt": "Tell me one surprising fun fact about {topic}, in two sentences.",

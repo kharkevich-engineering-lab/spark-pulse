@@ -1012,7 +1012,16 @@ def cluster_adopt_ca(directory):
                 err=True,
             )
             sys.exit(1)
+        from spark_pulse.agent import ssh_store
+        from spark_pulse.tools.ssh import known_hosts_path
+
+        # Check the SSH key first, so a broken one fails before the CA moves.
+        ssh_store.check_adoptable(base, known_hosts_path())
         adopted = ca_store.adopt_file_ca(base / "ca")
+
+        # The key every node trusts and the host keys confirmed at bootstrap
+        # travel with the CA (#310).
+        ssh_adopted = ssh_store.adopt_files(base, known_hosts_path())
     except (cluster_mod.ClusterKeyError, ca_store.AdoptRefused) as exc:
         click.echo(str(exc), err=True)
         sys.exit(1)
@@ -1020,6 +1029,73 @@ def cluster_adopt_ca(directory):
         click.echo("Adopted the CA into the database; its nodes stay enrolled.")
     else:
         click.echo("The CA was already adopted; nothing changed.")
+    if ssh_adopted:
+        click.echo("Adopted the SSH bootstrap key and known hosts as well.")
+
+
+@cluster.command("adopt-settings")
+@click.option(
+    "--settings",
+    "settings_file",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="A replica's settings.json (default: this machine's).",
+)
+@click.option(
+    "--secrets",
+    "secrets_file",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="A replica's secrets.json (default: this machine's).",
+)
+@click.option(
+    "--force",
+    is_flag=True,
+    help=(
+        "Replace the settings already in the database and merge these secrets "
+        "over the sealed ones. Needs --settings and --secrets."
+    ),
+)
+def cluster_adopt_settings(settings_file, secrets_file, force):
+    """Import settings.json and secrets.json into the shared database.
+
+    The first HA start does this on its own from this machine's files; run this
+    to take another replica's files instead (or again, with --force). The files
+    are read strictly and left as they are.
+    """
+    from spark_pulse import cluster as cluster_mod
+    from spark_pulse import config as config_mod
+    from spark_pulse import config_store
+
+    try:
+        cluster_mod.cluster_key()
+        if not cluster_mod.ha_mode():
+            click.echo(
+                "Refusing to adopt: the database is not PostgreSQL. Point "
+                "SPARK_PULSE_DATABASE_URL at the shared PostgreSQL first.",
+                err=True,
+            )
+            sys.exit(1)
+        if force and not (settings_file and secrets_file):
+            click.echo(
+                "--force needs both --settings and --secrets: it replaces what "
+                "is in the database, so say which files it comes from.",
+                err=True,
+            )
+            sys.exit(1)
+        explicit = settings_file or secrets_file
+        imported = config_store.DbConfigStore().import_files(
+            settings_file or (config_mod._SETTINGS_PATH if explicit else None),
+            secrets_file or (config_mod._SECRETS_PATH if explicit else None),
+            force=force,
+        )
+    except (cluster_mod.ClusterKeyError, config_store.ConfigImportError) as exc:
+        click.echo(str(exc), err=True)
+        sys.exit(1)
+    if imported:
+        click.echo("Imported the settings and secrets into the database.")
+    else:
+        click.echo("They were already imported; nothing changed (use --force).")
 
 
 if __name__ == "__main__":

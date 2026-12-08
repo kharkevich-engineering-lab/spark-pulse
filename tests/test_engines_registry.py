@@ -414,7 +414,7 @@ def test_outside_simulation_the_indexes_are_the_only_engines(tmp_path, monkeypat
     from spark_pulse.engines import registry as registry_module
 
     monkeypatch.setattr(registry_module, "_is_simulation", lambda: False)
-    monkeypatch.setattr(registry_module.config, "_data", {"engine_indexes": []})
+    monkeypatch.setattr(registry_module.config, "_raw", {"engine_indexes": []})
     empty = EngineRegistry(cache_dir=tmp_path / "cache")
     assert empty.list() == []
     with pytest.raises(EngineNotFound, match="no engine index has been fetched"):

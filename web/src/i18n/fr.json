@@ -1143,6 +1143,9 @@
     "copyCurlImage": "Copier un curl qui demande une image à cette exécution",
     "copyCurlImageTitle": "Copier un curl prêt à lancer : une génération d'image, enregistrée dans image.png (nécessite jq)",
     "imagePrompt": "Une illustration de carte postale sur {topic}",
+    "copyCurlVideo": "Copier un extrait de commande qui demande une courte vidéo à cette exécution",
+    "copyCurlVideoTitle": "Copier un extrait prêt à lancer : une tâche vidéo créée, suivie jusqu'à sa fin et enregistrée dans video.mp4 (nécessite jq ; une vidéo prend plusieurs minutes)",
+    "videoPrompt": "Une courte scène de film sur {topic}",
     "curlCopied": "curl copié",
     "funFact": {
       "prompt": "Donne-moi une anecdote surprenante sur {topic}, en deux phrases. Réponds en français.",

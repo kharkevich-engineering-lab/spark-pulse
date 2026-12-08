@@ -727,3 +727,14 @@ class TestControlOnly:
     def test_the_cluster_block_does_not_count_this_machine(self, client):
         body = client.get("/api/settings").json()
         assert body["cluster"]["node_count"] == len(client.get("/api/nodes").json())
+
+
+def test_the_environment_block_names_the_store_and_this_replicas_overrides(
+    client, monkeypatch
+):
+    from spark_pulse.config import config
+
+    monkeypatch.setattr(config, "_env_managed", {"webui_port"})
+    environment = client.get("/api/settings").json()["environment"]
+    assert environment["config_store"] == "files"
+    assert environment["env_overrides"] == ["webui_port"]
