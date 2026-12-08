@@ -203,10 +203,9 @@ def _agent_lacks_tilde(node: str | None) -> bool:
     from spark_pulse.tools import download_target
 
     try:
-        record = next(
-            (r for r in tools.node_registry.list_nodes() if node in (r.id, r.address)),
-            None,
-        )
+        # registry-all: looks up a node a path was already addressed to
+        records = tools.node_registry.list_nodes()
+        record = next((r for r in records if node in (r.id, r.address)), None)
         facts = tools.node_facts.facts_for(record.id if record else node)
     except Exception:  # noqa: BLE001 — never asked is unknown
         return False
