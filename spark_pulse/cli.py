@@ -1012,9 +1012,12 @@ def cluster_adopt_ca(directory):
                 err=True,
             )
             sys.exit(1)
-        adopted = ca_store.adopt_file_ca(base / "ca")
         from spark_pulse.agent import ssh_store
         from spark_pulse.tools.ssh import known_hosts_path
+
+        # Check the SSH key first, so a broken one fails before the CA moves.
+        ssh_store.check_adoptable(base, known_hosts_path())
+        adopted = ca_store.adopt_file_ca(base / "ca")
 
         # The key every node trusts and the host keys confirmed at bootstrap
         # travel with the CA (#310).

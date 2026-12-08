@@ -6,12 +6,14 @@ import ipaddress
 import json
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from spark_pulse import cluster as cluster_mod
 from spark_pulse import config_store
 
 _CONFIG_PATH = Path(__file__).resolve().parent / "config.yaml"
@@ -70,6 +72,13 @@ def _save_user_settings(data: dict) -> None:
 _UNREAD = object()
 
 
+#: Never swallowed as a transient database error.
+_FATAL = (
+    cluster_mod.ClusterKeyError,
+    config_store.ConfigImportError,
+)
+
+
 def _is_db_store(store: Any) -> bool:
     return isinstance(store, config_store.DbConfigStore)
 
@@ -115,6 +124,7 @@ class _Config:
         self._stored_version: object = _UNREAD
         self._checked_at = 0.0
         self._loading = False
+        self._lock = threading.RLock()
         # The files first, always: the database URL itself may be written in
         # settings.json, so the shared row can only be read after this.
         self._load(shared=False)
@@ -134,17 +144,6 @@ class _Config:
             self._refresh()
         return self._raw
 
-    @_data.setter
-    def _data(self, value: dict) -> None:
-        self._previous = self._raw
-        self._raw = value
-
-    @_data.deleter
-    def _data(self) -> None:
-        # What `patch.object(config, "_data", ...)` calls on exit: put back
-        # what the assignment replaced.
-        self._raw = getattr(self, "_previous", self._raw)
-
     def _refresh(self) -> None:
         from spark_pulse import cluster
 
@@ -154,6 +153,8 @@ class _Config:
                 return
             try:
                 version = config_store.store().version()
+            except _FATAL:
+                raise  # a wrong key or a bad import never serves stale settings
             except Exception:  # an unreachable database keeps what is loaded
                 return
         finally:
@@ -170,13 +171,22 @@ class _Config:
             data = {}
 
         # 2. User overrides (persistent across deploys): the files, or the
-        # shared database row in HA mode.
+        # shared database row in HA mode. Built locally, swapped in below.
+        version: object = self._stored_version
         self._loading = True
         try:
             store = config_store.store() if shared else config_store.FILES
             try:
                 data.update(store.load_settings())
-                self._stored_version = store.version()
+                if _is_db_store(store):
+                    # What is per replica stays in this replica's own file.
+                    local = config_store.FILES.load_settings()
+                    data.update(
+                        {k: local[k] for k in config_store.LOCAL_KEYS if k in local}
+                    )
+                version = store.version()
+            except _FATAL:
+                raise
             except Exception:
                 if not _is_db_store(store):
                     raise
@@ -186,15 +196,18 @@ class _Config:
                     return
         finally:
             self._loading = False
-        self._raw = data
 
         # 3. Env var overrides (highest priority — mark as externally managed)
-        self._env_managed = set()
+        env_managed: set[str] = set()
         for field, env_var in _ENV_MAP.items():
             val = os.getenv(env_var)
             if val is not None:
-                self._raw[field] = int(val) if field == "webui_port" else val
-                self._env_managed.add(field)
+                data[field] = int(val) if field == "webui_port" else val
+                env_managed.add(field)
+        with self._lock:
+            self._raw = data
+            self._env_managed = env_managed
+            self._stored_version = version
 
     @property
     def env_managed(self) -> list[str]:
@@ -593,9 +606,16 @@ class _Config:
             # overwritten.
             if v is not None and k not in self._env_managed
         }
+        applied = dict(changes)
+        store = config_store.store()
+        if _is_db_store(store):
+            # What is per replica (database_url) goes to this replica's file.
+            local = {k: changes.pop(k) for k in config_store.LOCAL_KEYS if k in changes}
+            if local:
+                config_store.FILES.modify_settings(lambda user: user.update(local))
         # In HA mode the store seals every secret-bearing setting itself.
-        config_store.store().modify_settings(lambda user: user.update(changes))
-        self._raw.update(changes)
+        store.modify_settings(lambda user: user.update(changes))
+        self._raw.update(applied)
 
     # ── Secrets ──────────────────────────────────────────────────────────────
 

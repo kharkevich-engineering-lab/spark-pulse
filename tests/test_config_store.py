@@ -104,14 +104,21 @@ def test_the_first_ha_start_imports_the_files_once_and_scrubs_them(files, key):
     assert db.is_done(config_store.IMPORTED_KEY)
 
 
-def test_a_database_url_is_sealed_not_in_the_clear_row(files, key):
-    store = config_store.DbConfigStore(key=key)
-    store.modify_settings(
-        lambda data: data.update(database_url="postgresql://u:pw123@h/db")
+def test_database_url_stays_per_replica_and_out_of_the_cluster_store(files, key):
+    (files / "settings.json").write_text(
+        json.dumps({"database_url": "postgresql://u:pw123@h/db", "webui_port": 9})
     )
+    store = config_store.DbConfigStore(key=key)
+    assert "database_url" not in store.load_settings()
+    store.modify_settings(lambda d: d.update(database_url="postgresql://x:pw999@h/db"))
     with db.session_scope() as session:
-        assert "pw123" not in session.get(config_store.ConfigRow, "settings").body
-    assert store.load_settings()["database_url"] == "postgresql://u:pw123@h/db"
+        assert "pw" not in session.get(config_store.ConfigRow, "settings").body
+        row = session.get(config_store.SecretRow, "secrets")
+        opened = store._open(row.sealed, row.version)
+    assert "database_url" not in json.dumps(opened)
+    assert "database_url" not in store.load_settings()
+    # The replica's own file keeps it, scrub or not.
+    assert "pw123" in (files / "settings.json").read_text()
 
 
 def test_an_unreadable_file_aborts_the_import_without_the_marker(files, key):
@@ -261,3 +268,38 @@ def test_a_secret_setting_is_sealed_not_written_to_the_clear_row(ha):
     with db.session_scope() as session:
         assert "shh" not in session.get(config_store.ConfigRow, "settings").body
     assert config_store.store().load_settings()["oidc_client_secret"] == "shh"
+
+
+def test_a_wrong_key_refuses_to_serve_stale_settings(ha, files, tmp_path, monkeypatch):
+    cfg = config_module._Config()
+    cfg.update(thread_pool_size=33)
+    assert cfg.thread_pool_size == 33
+    right = cluster.key_file()
+    other = cluster.generate_key_file(tmp_path / "other.key")
+    monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(other))
+    try:
+        with pytest.raises(cluster.ClusterKeyError):
+            cfg._refresh()
+    finally:
+        monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(right))
+
+
+def test_a_transient_error_keeps_the_loaded_settings(ha, files, monkeypatch):
+    cfg = config_module._Config()
+    cfg.update(thread_pool_size=34)
+    assert cfg.thread_pool_size == 34
+
+    def broken():
+        raise RuntimeError("connection reset")
+
+    monkeypatch.setattr(db, "session_scope", broken)
+    cfg._refresh()
+    assert cfg.thread_pool_size == 34
+
+
+def test_database_url_updates_go_to_this_replicas_file(ha, files):
+    cfg = config_module._Config()
+    cfg.update(database_url="postgresql://u@h/db")
+    assert json.loads((files / "settings.json").read_text())["database_url"]
+    assert cfg._data["database_url"] == "postgresql://u@h/db"
+    assert "database_url" not in config_store.store().load_settings()

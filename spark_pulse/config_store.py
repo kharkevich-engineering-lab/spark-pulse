@@ -63,6 +63,7 @@ __all__ = [
     "DbConfigStore",
     "ConfigImportError",
     "SECRET_SETTING_KEYS",
+    "LOCAL_KEYS",
     "SECRET_SOURCE_FIELDS",
     "IMPORTED_KEY",
     "REFRESH_SECONDS",
@@ -84,7 +85,11 @@ _MAX_RETRIES = 8
 REFRESH_SECONDS = 1.0
 
 #: Top-level settings keys whose value is sealed, never in the clear row.
-SECRET_SETTING_KEYS = ("oidc_client_secret", "database_url")
+SECRET_SETTING_KEYS = ("oidc_client_secret",)
+#: Settings that are per replica, not shared state: kept out of the shared row
+#: and the join, never sealed into the cluster store. ``database_url`` is how a
+#: replica finds the database at all, so it stays in its own 0600 file.
+LOCAL_KEYS = ("database_url",)
 #: Credential fields of a ``model_sources`` entry.
 SECRET_SOURCE_FIELDS = ("token", "api_key", "hf_token", "password", "secret")
 #: What the scrub removes from ``settings.json``: ``database_url`` stays, since
@@ -129,6 +134,8 @@ class SecretRow(db.Base):
 def split_settings(settings: dict) -> tuple[dict, dict]:
     """``(clean, secret_part)``: the settings with every secret moved out."""
     clean = copy.deepcopy(settings)
+    for name in LOCAL_KEYS:
+        clean.pop(name, None)
     secret: dict[str, Any] = {}
     for name in SECRET_SETTING_KEYS:
         if name in clean:
@@ -238,6 +245,7 @@ class DbConfigStore:
         self._snap: tuple[int, dict, dict] | None = None  # version, settings, secrets
         self._checked = 0.0
         self._refreshing = False
+        self._imported = False
 
     @property
     def key(self) -> bytes:
@@ -246,8 +254,11 @@ class DbConfigStore:
     # -- the one-time import ------------------------------------------------
 
     def _ensure(self) -> None:
+        if self._imported:
+            return
         if not db.is_done(IMPORTED_KEY):
             self.import_files()
+        self._imported = True  # a marker is never removed, so it stays true
 
     def import_files(
         self,
@@ -391,8 +402,6 @@ class DbConfigStore:
                 raise
             logger.warning("shared settings unreachable; using the last good value")
             return snap
-        finally:
-            self._refreshing = False
 
     def _snapshot(self) -> tuple[int, dict, dict]:
         with self._lock:
@@ -412,10 +421,13 @@ class DbConfigStore:
         return result
 
     def _refresh_quietly(self) -> None:
+        """The background refresh. It alone owns ``_refreshing``."""
         try:
             self._refresh()
         except Exception:
             logger.warning("could not refresh the shared settings", exc_info=True)
+        finally:
+            self._refreshing = False
 
     def load_settings(self) -> dict:
         return copy.deepcopy(self._snapshot()[1])

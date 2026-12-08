@@ -4224,7 +4224,7 @@ def golden_config(monkeypatch):
     with open(config_module._CONFIG_PATH) as handle:
         defaults = yaml.safe_load(handle) or {}
     defaults["auth_enabled"] = False
-    monkeypatch.setattr(config, "_data", defaults)
+    monkeypatch.setattr(config, "_raw", defaults)
     monkeypatch.setenv("HF_TOKEN", GOLDEN_HF_TOKEN)
 
 

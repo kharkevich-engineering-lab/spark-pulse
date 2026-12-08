@@ -176,9 +176,10 @@ def test_switching_an_install_with_known_hosts_into_ha_keeps_them(
 def test_a_file_with_keys_is_never_rendered_over_by_an_empty_table(ha, tmp_path):
     path = tmp_path / "known_hosts"
     path.write_text("10.0.0.5 ssh-ed25519 KEEP\n")
-    # The once-only import already ran elsewhere and left no rows.
+    # The once-only import already ran elsewhere and left no rows: the merge
+    # still takes the file's keys, so the render keeps them.
     db.mark_done(ssh_store.HOSTS_IMPORTED_KEY)
-    assert ssh_store.render_known_hosts(path) == 0
+    assert ssh_store.render_known_hosts(path) == 1
     assert path.read_text() == "10.0.0.5 ssh-ed25519 KEEP\n"
 
 
@@ -210,3 +211,25 @@ def test_the_public_half_is_derived_from_the_private_key(tmp_path, key):
     (bootstrap / "id_ed25519").write_bytes(pair.private_openssh)
     _, public = ssh_store.materialise_key(tmp_path / "agent", key=key)
     assert public.split()[:2] == pair.public_openssh.split()[:2]
+
+
+def test_a_standbys_extra_keys_survive_a_lease_gain(ha, tmp_path):
+    a = tmp_path / "a-known"
+    b = tmp_path / "b-known"
+    ssh_store.trust_row("10.0.0.5", "ssh-ed25519 FROMA")
+    ssh_store.sync_to_files(tmp_path / "ag-a", a)
+    ssh_store.sync_to_files(tmp_path / "ag-b", b)
+    # Replica B confirmed another node while it led, then lost the lease and
+    # was out of step with the rows.
+    b.write_text(b.read_text() + "10.0.0.7 ssh-ed25519 ONLYB\n")
+    ssh_store.sync_to_files(tmp_path / "ag-b", b)
+    assert "10.0.0.7 ssh-ed25519 ONLYB" in b.read_text().splitlines()
+    ssh_store.sync_to_files(tmp_path / "ag-a", a)
+    assert "10.0.0.7 ssh-ed25519 ONLYB" in a.read_text().splitlines()
+
+
+def test_adoption_with_nothing_to_import_sets_no_marker(tmp_path, key):
+    assert (
+        ssh_store.adopt_files(tmp_path / "agent", tmp_path / "none", key=key) is False
+    )
+    assert not db.is_done(ssh_store.ADOPTED_KEY)

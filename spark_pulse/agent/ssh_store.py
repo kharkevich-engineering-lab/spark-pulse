@@ -50,6 +50,7 @@ __all__ = [
     "known_host_lines",
     "render_known_hosts",
     "adopt_files",
+    "check_adoptable",
     "import_known_hosts",
     "merge_file",
 ]
@@ -312,6 +313,9 @@ def render_known_hosts(path: Path) -> int:
     replaced by an empty table.
     """
     import_known_hosts(path)
+    # Keys this replica's own file holds that the rows lack (another replica's
+    # confirmations made while it was a standby) survive a lease gain.
+    merge_file(path)
     lines = known_host_lines()
     if not lines and path.exists() and path.read_text().strip():
         logger.warning(
@@ -339,6 +343,23 @@ def sync_to_files(directory: Path, known_hosts: Path) -> None:
 # -- the one-time import -------------------------------------------------------
 
 
+def check_adoptable(
+    directory: Path, known_hosts: Path
+) -> tuple[bytes | None, str, list[tuple[str, str]]]:
+    """Read what adoption would import and refuse a bad key, writing nothing.
+
+    ``(private, public, known_host_lines)``; the private key is None when this
+    replica has none. The CLI runs it before adopting the CA, so a broken key
+    fails the whole command instead of leaving the CA half-adopted.
+    """
+    private_path = directory / "bootstrap" / "id_ed25519"
+    pub_path = directory / "bootstrap" / "id_ed25519.pub"
+    lines = _file_lines(known_hosts)
+    private = private_path.read_bytes() if private_path.exists() else None
+    public = _derive_public(private, pub_path) if private is not None else ""
+    return private, public, lines
+
+
 def adopt_files(
     directory: Path, known_hosts: Path, *, key: bytes | None = None
 ) -> bool:
@@ -347,11 +368,9 @@ def adopt_files(
     True when it imported; False when the marker says it already did. The key is
     refused when the database holds a *different* one (nodes trust only one).
     """
-    private_path = directory / "bootstrap" / "id_ed25519"
-    pub_path = directory / "bootstrap" / "id_ed25519.pub"
-    lines = _file_lines(known_hosts)
-    private = private_path.read_bytes() if private_path.exists() else None
-    public = _derive_public(private, pub_path) if private is not None else ""
+    private, public, lines = check_adoptable(directory, known_hosts)
+    if private is None and not lines:
+        return False  # nothing to import: no marker, so a later adopt can run
     now = time.time()
     with db.session_scope() as session:
         if not db.mark_done_within(session, ADOPTED_KEY, str(int(now))):

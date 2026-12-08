@@ -528,7 +528,7 @@ class TestConfirmation:
             session.add(
                 mcp_confirm.UsedNonce(digest="new", expires_at=time.time() + 60)
             )
-        mcp_confirm._sweep()
+        mcp_confirm._sweep(force=True)
         with db.session_scope() as session:
             assert session.get(mcp_confirm.UsedNonce, "old") is None
             assert session.get(mcp_confirm.UsedNonce, "new") is not None

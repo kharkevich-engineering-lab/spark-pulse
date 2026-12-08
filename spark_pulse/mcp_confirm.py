@@ -142,8 +142,17 @@ def read_state(
     return payload
 
 
-def _sweep(now: float | None = None) -> None:
+#: Expired rows are swept at most this often (a write path, so cheap enough).
+SWEEP_SECONDS = 60.0
+_last_sweep = 0.0
+
+
+def _sweep(now: float | None = None, *, force: bool = False) -> None:
+    global _last_sweep
     now = time.time() if now is None else now
+    if not force and now - _last_sweep < SWEEP_SECONDS:
+        return
+    _last_sweep = now
     with db.session_scope() as session:
         session.execute(delete(UsedNonce).where(UsedNonce.expires_at < now))
 
