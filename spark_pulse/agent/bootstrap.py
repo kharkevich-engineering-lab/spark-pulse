@@ -22,12 +22,16 @@ something specific:
    install.
 4. **Install the public key, then prove passwordless SSH works** on a fresh
    connection carrying no password at all, before anything else is attempted.
-5. **Probe, then choose the least-privilege install that works.** The default
-   on this hardware turns out to need no root whatsoever: the login user is in
-   ``docker`` and lingering is on, so a ``systemctl --user`` unit is a complete
-   installation with zero ``sudo`` calls. Root is the unusual case, not the
-   assumed one — and none of this is assumed, it is measured
-   (:mod:`spark_pulse.agent.bootstrap_probe`).
+5. **Probe, then install as the login user.** The default on this hardware
+   turns out to need no root whatsoever: the login user is in ``docker`` and
+   lingering is on, so a ``systemctl --user`` unit is a complete installation
+   with zero ``sudo`` calls. Root is the unusual case, not the assumed one —
+   and none of this is assumed, it is measured
+   (:mod:`spark_pulse.agent.bootstrap_probe`). The install itself is not done
+   from here: the agent binary is uploaded, held to its digest, and its own
+   ``install --json`` writes the release, the unit and any sudoers drop-ins
+   (``sudo`` only for those, the password on its stdin) and starts the unit;
+   this side reads the report. Nothing on the node is rendered in Python.
 6. **Detect an existing identity and converge, or refuse loudly.** k0s silently
    ignores the token when a config exists, which is why re-enrolment there
    needs a full reset. An identity this control plane already knows is kept and
@@ -46,6 +50,7 @@ says it will stop at logout instead of leaving someone to discover that.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -53,11 +58,13 @@ import re
 import shlex
 import subprocess
 import time
+import uuid
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
+from spark_pulse.agent import agent_render
 from spark_pulse.agent.bootstrap_probe import (
     NodeCapabilities,
     PrivilegedRunner,
@@ -73,6 +80,7 @@ from spark_pulse.agent.bootstrap_transport import (
     HostKeyDeclined,
     KeyPair,
     NodeSession,
+    RunResult,
     Prompt,
     ROOT_PASSWORD_MESSAGE,
     RootPasswordBootstrap,
@@ -84,7 +92,9 @@ from spark_pulse.agent.bundle import (
     VERIFY_COMMAND,
     AgentBundle,
     MissingAgentBinary,
+    agent_binary,
     build_bundle,
+    bundle_binary,
     helper_binary,
     target_for_machine,
 )
@@ -106,15 +116,14 @@ __all__ = [
     "open_node_session",
     "paths_for",
     "helper_unit_properties",
+    "install_sudoers_dropins",
     "reenroll_node",
     "remove_node_and_identity",
     "render_helper_config",
     "render_helper_units",
-    "render_sudoers",
     "SUDOERS_DROPINS",
     "write_agent_dropins",
     "remove_agent_dropins",
-    "render_unit",
     "render_helper_templates",
     "trust_host_key_for",
     "uninstall_agent_keep_identity",
@@ -126,6 +135,16 @@ UNIT_NAME = "spark-pulse-agent.service"
 
 #: How long to wait for the agent to appear in the hub after being started.
 CONNECT_TIMEOUT = 90.0
+
+#: The agent's installer waits up to 30s for the user's systemd bus and runs
+#: several privileged steps; nothing about it is quick on a cold node.
+#: How long the listener stays up after the token is seen spent: the same
+#: allowance a join gives the answer to leave (``ControlPlaneServer.release_soon``).
+ENROL_ANSWER_GRACE = 1.5
+INSTALL_TIMEOUT = 300.0
+
+#: Stopping the unit and removing the tree.
+UNINSTALL_TIMEOUT = 120.0
 
 
 class ExistingIdentity(BootstrapError):
@@ -181,14 +200,6 @@ class InstallPaths:
     @property
     def unit_path(self) -> str:
         return f"{self.unit_dir}/{self.unit_name}"
-
-    @property
-    def launcher(self) -> str:
-        return f"{self.install_root}/current/bin/spark-pulse-agent"
-
-    @property
-    def wanted_by(self) -> str:
-        return "default.target" if self.scope == "user" else "multi-user.target"
 
 
 def paths_for(scope: str, caps: NodeCapabilities) -> InstallPaths:
@@ -361,67 +372,6 @@ async def open_node_session(
 _POSIX_USERNAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}\$?")
 
 
-def _single_line(value: str, what: str) -> str:
-    """``value`` with no way to become a second directive.
-
-    A systemd unit and a sudoers file are both line-oriented, so a newline in
-    an interpolated value is not a formatting problem — it is a new directive,
-    or a new sudo rule, written by whoever supplied the value. Node names and
-    remote usernames both reach these renderers, so both are checked here
-    rather than trusted because of where they came from.
-    """
-    if any(character in value for character in "\r\n\x00"):
-        raise BootstrapError(
-            f"{what} may not contain a newline or a null byte: {value!r}"
-        )
-    return value
-
-
-def render_unit(
-    paths: InstallPaths, control_target: str, *, node_name: str = ""
-) -> str:
-    """The systemd unit. ``Restart=`` is a backstop, not the mechanism.
-
-    The agent already redials with backoff, so a control plane
-    that restarts does not need systemd's help and a flapping unit would only
-    hide that. ``Restart=on-failure`` is here for a process that actually died.
-
-    ``RestartPreventExitStatus=2`` is the important line. Exit 2 from the agent
-    means "already enrolled and handed a token" or "missing inputs" — a
-    configuration error a restart cannot fix. Without this, systemd would loop
-    on it forever and the operator would see a unit that is "activating"
-    instead of a unit that has told them what is wrong.
-    """
-    description = "spark-pulse node agent"
-    if node_name:
-        description += f" ({_single_line(node_name, 'a node name')})"
-    _single_line(control_target, "a control target")
-    _single_line(paths.identity_dir, "an identity directory")
-    _single_line(paths.launcher, "a launcher path")
-    return f"""[Unit]
-Description={description}
-Documentation=https://github.com/kharkevich-engineering-lab/spark-pulse
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-Environment=SPARK_PULSE_AGENT_DIR={paths.identity_dir}
-ExecStart={paths.launcher} --control {control_target}
-# A backstop, not the reconnection mechanism: the agent redials on its own.
-Restart=on-failure
-RestartSec=5
-# Exit 2 is a configuration error the agent has already explained. Looping on
-# it would replace that explanation with a unit stuck in 'activating'.
-RestartPreventExitStatus=2
-KillSignal=SIGTERM
-TimeoutStopSec=30
-
-[Install]
-WantedBy={paths.wanted_by}
-"""
-
-
 #: Stand-ins for the agent's uid, primary group and home in the helper
 #: templates a join bundle carries (#311); the script replaces them with
 #: ``sed`` and a test holds the result equal to ``render_helper_units``.
@@ -444,124 +394,6 @@ def render_helper_templates() -> dict[str, str]:
     }
 
 
-def render_network_sudoers(user: str) -> str:
-    """A drop-in granting the agent user passwordless ``nmcli``, scoped to the
-    four ``connection`` verbs the fabric applier actually issues.
-
-    Host network configuration needs root, and the agent runs rootless. Rather
-    than run the agent as root, or grant it ``nmcli`` outright — root ``nmcli``
-    with an arbitrary argument is a privilege-escalation surface in its own
-    right (``connection edit``'s shell, ``connection import`` of a VPN plugin,
-    ``general``, ``device``, ...) — it is given passwordless sudo for exactly
-    the sub-commands ``agent/src/executor/fabric.rs`` runs under ``sudo -n``:
-    ``connection add`` (a new port profile), ``connection modify`` (updating
-    an existing one, and quieting a competing profile's autoconnect),
-    ``connection up`` and ``connection down``. Everything after the verb —
-    connection name, addresses, MTU — is data the plan computes per port and
-    can't be pinned to a literal the way ``render_sudoers`` pins a unit name,
-    so the verb is the security boundary here; sudoers matches a command's
-    full argument vector with shell-style globbing where ``*`` also matches
-    spaces (see ``sudoers(5)``, WILDCARDS), so ``connection add *`` covers the
-    whole rest of that line without reopening any other ``nmcli`` subcommand.
-    The agent's own code refuses to run anything but these ``nmcli connection``
-    calls this way, so this is the OS-level half of a two-layer allowlist.
-    """
-    if not _POSIX_USERNAME.fullmatch(user):
-        raise BootstrapError(
-            f"{user!r} is not a username this can write a sudoers rule for; "
-            "expected letters, digits, and any of '_', '-', '.', '$'"
-        )
-    verbs = ", ".join(
-        f"/usr/bin/nmcli connection {verb} *"
-        for verb in ("add", "modify", "up", "down")
-    )
-    return (
-        "# Installed by spark-pulse. Covers connection add/modify/up/down —\n"
-        "# what agent/src/executor/fabric.rs issues under sudo -n — and\n"
-        "# nothing else: no other nmcli object, no shell, no arbitrary command.\n"
-        f"{user} ALL=(root) NOPASSWD: {verbs}\n"
-    )
-
-
-#: The two kernel knobs ``CompactMemory`` writes. Exact paths, never a glob.
-MEMORY_SYSCTL_PATHS = (
-    "/proc/sys/vm/drop_caches",
-    "/proc/sys/vm/compact_memory",
-)
-
-
-def render_memory_sudoers(user: str) -> str:
-    """A drop-in letting the agent user write the two kernel memory knobs.
-
-    ``CompactMemory`` folds free memory back into large blocks before a run
-    starts: ``echo 3 > /proc/sys/vm/drop_caches`` then
-    ``echo 1 > /proc/sys/vm/compact_memory``. Both files are root-writable only
-    and the agent is rootless, and a shell redirect cannot be granted to sudo
-    (it is the unprivileged shell that opens the file). ``tee`` can: the agent
-    runs ``sudo -n /usr/bin/tee <path>`` with the value on stdin and discards
-    stdout, the one idiom that puts root on the *open* of a single file.
-
-    The boundary is the argument vector. A sudoers command spec with arguments
-    and no wildcard matches that exact argv and nothing else, so the rule below
-    allows ``tee`` on exactly these two ``/proc/sys/vm`` paths and cannot be
-    turned into ``tee /etc/...``: there is deliberately no ``*`` here, unlike
-    the nmcli rule whose connection names are data.
-    """
-    if not _POSIX_USERNAME.fullmatch(user):
-        raise BootstrapError(
-            f"{user!r} is not a username this can write a sudoers rule for; "
-            "expected letters, digits, and any of '_', '-', '.', '$'"
-        )
-    commands = ", ".join(f"/usr/bin/tee {path}" for path in MEMORY_SYSCTL_PATHS)
-    return (
-        "# Installed by spark-pulse. Lets the agent compact memory before a run:\n"
-        "# tee on exactly these two /proc/sys/vm files, with no wildcard, so no\n"
-        "# other path, no shell and no other command.\n"
-        f"{user} ALL=(root) NOPASSWD: {commands}\n"
-    )
-
-
-def render_tuning_sudoers(user: str) -> str:
-    """A drop-in letting the doctor apply and undo the node clean-ups unprompted.
-
-    The doctor treats a peer over SSH with the sudo password it is given, so
-    nothing here is *required*; this makes the same commands passwordless, for
-    exactly the argv the catalogue in :mod:`spark_pulse.agent.node_tuning` can
-    run and nothing wider. Each line is one literal command — ``systemctl
-    disable --now bluetooth.service``, ``systemctl enable --now
-    bluetooth.service``, ``set-default multi-user.target`` and its undo,
-    ``tee`` on the one sysctl file, ``sysctl -w`` with the two values, ``rm -f``
-    of that file — with no wildcard. That is the opposite choice from the nmcli
-    rule, whose connection names are data: here every argument is known in
-    advance, so every argument is pinned. ``systemctl *`` would be root over
-    every unit on the machine, which is the one thing this must not be.
-
-    A sudoers command spec with arguments and no wildcard matches that exact
-    argument vector. Nothing in it can disable a unit this module does not name,
-    write another file under ``/etc``, or set another sysctl.
-
-    It grants the *ability*; it never runs anything. Applying a tuning is an
-    operator's click on the node page, per node and per item.
-    """
-    from spark_pulse.agent import node_tuning
-
-    if not _POSIX_USERNAME.fullmatch(user):
-        raise BootstrapError(
-            f"{user!r} is not a username this can write a sudoers rule for; "
-            "expected letters, digits, and any of '_', '-', '.', '$'"
-        )
-    lines = "".join(
-        f"{user} ALL=(root) NOPASSWD: {command}\n"
-        for command in node_tuning.sudoers_commands()
-    )
-    return (
-        "# Installed by spark-pulse. Lets the doctor apply and undo the node\n"
-        "# clean-ups an operator asks for: one literal command per line, with no\n"
-        "# wildcard, so no other unit, no other file and no other sysctl.\n"
-        f"{lines}"
-    )
-
-
 #: Where sudo reads its drop-ins.
 SUDOERS_DIR = "/etc/sudoers.d"
 
@@ -575,7 +407,6 @@ class SudoersDropin:
 
     name: str
     filename: str
-    render: Callable[[str], str]
     #: The concession's key, its noun in a sentence, what is lost without it
     #: (and, when it differs, what is lost until a declined one is accepted),
     #: why root is asked, and the note on success.
@@ -589,12 +420,29 @@ class SudoersDropin:
     #: write one.
     feature: str = ""
 
+    def text(self, user: str) -> str:
+        """The drop-in for ``user`` as the shipped agent renders it
+        (``spark-pulse-agent render sudoers``): the one copy of the rules."""
+        try:
+            text = agent_render.sudoers(self.name, user)
+        except agent_render.RenderFailed as exc:
+            raise BootstrapError(
+                f"the agent binary could not render the {self.label} sudoers "
+                f"drop-in: {exc}"
+            ) from exc
+        if text is None:
+            raise BootstrapError(
+                f"this machine has no agent binary to render the {self.label} "
+                "sudoers drop-in with; build or install one "
+                "(`./scripts/build-agent.sh`) and try again"
+            )
+        return text
+
 
 SUDOERS_DROPINS: tuple[SudoersDropin, ...] = (
     SudoersDropin(
         name="nmcli",
         filename="spark-pulse-agent-nmcli",
-        render=render_network_sudoers,
         concession="fabric-sudoers",
         label="nmcli",
         lost="the fabric cannot be configured through this node's agent",
@@ -606,7 +454,6 @@ SUDOERS_DROPINS: tuple[SudoersDropin, ...] = (
     SudoersDropin(
         name="memory",
         filename="spark-pulse-agent-memory",
-        render=render_memory_sudoers,
         concession="memory-sudoers",
         label="memory",
         lost="memory cannot be compacted before a run through this node's agent",
@@ -618,7 +465,6 @@ SUDOERS_DROPINS: tuple[SudoersDropin, ...] = (
     SudoersDropin(
         name="tuning",
         filename="spark-pulse-agent-tuning",
-        render=render_tuning_sudoers,
         concession="tuning-sudoers",
         label="node clean-up",
         lost="the doctor needs the sudo password to apply a node clean-up",
@@ -651,7 +497,8 @@ def write_agent_dropins(
     given one. The one function ``spark-pulse install`` calls, and the one the
     helper's install (#250) and the install roles (#289) call too.
 
-    Each file is rendered by the same ``render_*_sudoers`` a peer's install uses,
+    Each file's text is the shipped agent's (``spark-pulse-agent render sudoers``, the
+    same rules a peer's install writes),
     written beside its destination under a name sudo ignores, **validated with
     ``visudo -cf`` before it is moved into place**, then ``chmod 0440`` and, as
     root, ``chown root:root``: a file that does not parse locks everyone out of
@@ -679,7 +526,7 @@ def write_agent_dropins(
         final = target / dropin.filename
         stage = target / f".{dropin.filename}.new"
         try:
-            content = dropin.render(user)
+            content = dropin.text(user)
             stage.write_text(content)
             stage.chmod(0o440)
             check = runner(
@@ -1009,35 +856,6 @@ def helper_unit_properties(
     return properties
 
 
-def render_sudoers(user: str, *, unit: str = UNIT_NAME) -> str:
-    """A drop-in covering three verbs on one unit. Offered, never required.
-
-    Only useful for a *system* install: a user unit needs no elevation to
-    start or stop at all, which is why the user scope is preferred.
-    """
-    # ``user`` is whatever the node's own ``whoami`` said, so it is checked
-    # before it becomes a line in a file that grants root. A newline is the
-    # obvious escape and was blocked first; it is not the only one. sudoers
-    # gives meaning to a comma (another entry in the list), whitespace (the
-    # next field), ``%`` (a group), ``+`` (a netgroup), ``\`` (a line
-    # continuation) and ``=`` — so the rule is an allowlist of what a POSIX
-    # username may contain, not a denylist of what it may not.
-    if not _POSIX_USERNAME.fullmatch(user):
-        raise BootstrapError(
-            f"{user!r} is not a username this can write a sudoers rule for; "
-            "expected letters, digits, and any of '_', '-', '.', '$'"
-        )
-    _single_line(unit, "a unit name")
-    verbs = ", ".join(
-        f"/usr/bin/systemctl {verb} {unit}" for verb in ("start", "stop", "restart")
-    )
-    return (
-        "# Installed by spark-pulse. Covers start/stop/restart of one unit and\n"
-        "# nothing else — no shell, no arbitrary systemctl, no other unit.\n"
-        f"{user} ALL=(root) NOPASSWD: {verbs}\n"
-    )
-
-
 # ── The install ─────────────────────────────────────────────────────────────
 
 
@@ -1250,6 +1068,7 @@ async def _install_over(
     )
 
     chosen, reason = _choose_scope(caps, scope)
+    await _refuse_beside_system_install(session, caps, host)
     paths = paths_for(chosen, caps)
     report.scope = chosen
     report.scope_reason = reason
@@ -1267,12 +1086,7 @@ async def _install_over(
         ]
     # Only when there is a helper to install: a node that gets none must not be
     # asked for a password it would not use.
-    if (
-        install_helper
-        and paths.scope == "user"
-        and caps.uid != 0
-        and _helper_build(bundle, target, caps) is not None
-    ):
+    if install_helper and _helper_build(bundle, target, caps) is not None:
         needs = needs + [
             (
                 "install the privileged helper's root services",
@@ -1329,7 +1143,9 @@ async def _install_over(
         return report
     finally:
         runner.drop()
-        report.privileged_calls = [asdict(call) for call in runner.calls]
+        report.privileged_calls = [asdict(call) for call in runner.calls] + (
+            report.privileged_calls
+        )
 
 
 def _helper_build(
@@ -1379,11 +1195,6 @@ async def _install_helper(
                 f"{caps.machine or 'this architecture'}"
             )
             return
-        if caps.uid == 0 or paths.scope == "system":
-            # A system unit has no `User=`: the agent *is* root, and the helper
-            # answers exactly one agent uid, so it would hand root to the agent.
-            skipped("the agent runs as root (system unit)")
-            return
         got = await session.run("id -gn", timeout=15)
         group = got.stdout.strip() if got.ok else ""
         if not group:
@@ -1431,60 +1242,33 @@ async def _install_helper(
 
 
 def _choose_scope(caps: NodeCapabilities, requested: str) -> tuple[str, str]:
-    """The least-privilege install that works, or a named refusal.
+    """The user unit, or a named refusal.
 
-    Preference order, from §3.1's spirit rather than its letter: a user unit
-    needing no root at all; a user unit plus one privileged call to enable
-    lingering; a system unit. An explicitly requested scope is never silently
-    downgraded.
+    The agent's installer writes the login user's own unit and nothing else:
+    no root is needed to run it, and the helper answers exactly one agent uid,
+    which a system unit running as root would hand to root. A node with no
+    ``systemd --user`` manager (or a root login) is refused, with the reason,
+    rather than given a second kind of install nothing else understands.
     """
-    if requested not in ("auto", "user", "system"):
+    if requested not in ("auto", "user"):
+        if requested == "system":
+            raise BootstrapError(
+                "a system unit was asked for, but the agent is installed only as "
+                "the login user's own unit; nothing was installed"
+            )
         raise BootstrapError(f"unknown install scope {requested!r}")
-
-    user_possible = caps.user_manager and not caps.is_root
-    system_possible = caps.system_manager and (
-        caps.is_root or caps.sudo.permitted and not caps.sudo.requiretty
-    )
-
-    if requested == "user":
-        if not user_possible:
-            raise BootstrapError(
-                "a user unit was asked for, but "
-                + (
-                    "the login user is root, which has no user manager to run it"
-                    if caps.is_root
-                    else "no systemd --user manager is answering on this node"
-                )
-                + "; nothing was installed"
-            )
-        return "user", _user_scope_reason(caps)
-    if requested == "system":
-        if not system_possible:
-            raise BootstrapError(
-                "a system unit was asked for, but "
-                + (
-                    "the system manager is not answering"
-                    if not caps.system_manager
-                    else caps.sudo.detail or "this user cannot elevate"
-                )
-                + "; nothing was installed"
-            )
-        return "system", "the operator asked for a system unit"
-
-    if user_possible:
-        return "user", _user_scope_reason(caps)
-    if system_possible:
-        return "system", (
-            "the login user is root"
-            if caps.is_root
-            else "no systemd --user manager is answering, so a system unit it is"
+    if caps.is_root:
+        raise BootstrapError(
+            "the login user is root, which has no user manager to run the agent "
+            "under; log in as the user the agent should run as. Nothing was "
+            "installed"
         )
-    raise BootstrapError(
-        "this node can host neither a user unit (no systemd --user manager) nor "
-        "a system unit ("
-        + (caps.sudo.detail or "no way to elevate")
-        + "); nothing was installed"
-    )
+    if not caps.user_manager:
+        raise BootstrapError(
+            "no systemd --user manager is answering on this node, and the agent "
+            "is installed only as a user unit; nothing was installed"
+        )
+    return "user", _user_scope_reason(caps)
 
 
 def _user_scope_reason(caps: NodeCapabilities) -> str:
@@ -1518,8 +1302,6 @@ def _privileged_needs(
                     f"systemctl restart user@{caps.uid}.service",
                 )
             )
-    if paths.scope == "system":
-        needs.append(("write and start a system unit", "systemctl daemon-reload"))
     return needs
 
 
@@ -1644,6 +1426,32 @@ async def _apply_docker_group(
     return False
 
 
+async def _refuse_beside_system_install(
+    session: NodeSession, caps: NodeCapabilities, host: str
+) -> None:
+    """Never two agents on one node: a system unit an older control plane
+    installed is refused, with the way out, before anything is written.
+
+    The way out is removing the node, whose uninstaller stops and removes a
+    system unit through sudo (the identity it held goes with it: a system
+    install's identity is root's, not the login user's, so there is nothing to
+    carry over)."""
+    system = paths_for("system", caps)
+    found = await session.run(
+        f"test -e {shlex.quote(system.unit_path)} || "
+        f"test -e {shlex.quote(system.install_root)}",
+        timeout=20,
+    )
+    if found.ok:
+        raise BootstrapError(
+            f"{host} already runs the agent as a system unit "
+            f"({system.unit_path}), which an older control plane installed; "
+            "installing the user unit beside it would run two agents. Remove "
+            "the node first (its uninstaller stops and removes the system unit "
+            "through sudo), then install again. Nothing was installed"
+        )
+
+
 # ── Placing the agent ───────────────────────────────────────────────────────
 
 
@@ -1687,31 +1495,64 @@ async def _place_agent(
         # The agent installs; the helper is left out of the bundle, and why.
         report.bundle["helper_error"] = bundle.helper_error
         report.note(f"the bundle ships without the helper: {bundle.helper_error}")
-    await _ship_bundle(session, runner, paths, bundle, report)
 
-    if converge_on:
-        node_id = converge_on
-    else:
-        node_id = await _enrol(
-            server,
-            session,
-            paths=paths,
-            report=report,
-            control_host=control_host,
-            name=name,
-            node_id=node_id,
+    installer = await _stage_installer(session, paths, bundle_binary(bundle), report)
+    try:
+        sudo_stdin, usable = (
+            await _sudo_for_agent(runner, report) if offer_sudoers else (None, True)
         )
+        # A password sudo refused is conceded once, here: the drop-ins are not
+        # asked of the installer, which would only concede them a second time.
+        offer = offer_sudoers and usable
+        argv = [
+            installer,
+            "install",
+            "--json",
+            "--scope",
+            "user",
+            "--control",
+            f"{control_host}:{server.session_port}",
+            "--name",
+            name,
+        ]
+        if offer:
+            argv += ["--sudoers", ",".join(d.name for d in SUDOERS_DROPINS)]
+        if sudo_stdin is not None:
+            argv.append("--sudo-password-stdin")
 
-    await _write_unit(session, runner, paths, control_host, server, name, report)
-    if offer_sudoers and paths.scope == "system":
-        await _write_sudoers(session, runner, paths, caps, report)
-    # The fabric is configured through the agent, which needs root for nmcli;
-    # grant exactly that when the caller opted in (the browser onboarding does).
-    # Off by default so a node that needs no elevation still takes none.
-    if offer_sudoers:
-        for dropin in SUDOERS_DROPINS:
-            await _write_dropin(session, runner, paths, caps, report, dropin)
-    await _start_unit(session, runner, paths, report)
+        if converge_on:
+            result = await session.run(
+                shlex.join(argv), stdin=sudo_stdin, timeout=INSTALL_TIMEOUT
+            )
+        else:
+            result = await _run_enrolling_install(
+                server,
+                session,
+                paths=paths,
+                argv=argv,
+                sudo_stdin=sudo_stdin,
+                control_host=control_host,
+                name=name,
+                node_id=node_id,
+            )
+        outcome = _agent_report(
+            result, report, "the agent's installer", identity_dir=paths.identity_dir
+        )
+        report.note(f"the agent's installer ran on {report.host}")
+
+        node_id = converge_on or str(outcome.get("node_id") or "")
+        if not node_id:
+            identity = await _read_identity(session, paths.identity_dir)
+            node_id = str((identity or {}).get("node_id") or "")
+        if not node_id:
+            raise BootstrapError(
+                "the agent's installer reported success but left no identity in "
+                f"{paths.identity_dir}"
+            )
+        if not converge_on:
+            report.note(f"enrolled as {node_id}")
+    finally:
+        await _remove_staged(session, installer)
     return AgentInstallation(paths=paths, node_id=node_id, bundle_name=bundle.name)
 
 
@@ -1753,306 +1594,315 @@ def _converge_or_refuse(
     )
 
 
-async def _ship_bundle(
+async def _stage_installer(
     session: NodeSession,
-    runner: PrivilegedRunner,
     paths: InstallPaths,
-    bundle: AgentBundle,
+    binary: bytes,
     report: InstallReport,
-) -> None:
-    target = f"{paths.install_root}/{bundle.name}"
-    # Staging is always the login user's own: uploads go over SFTP as that
-    # user, and a root-owned staging directory would make them fail in a way
-    # that reads as a transport error rather than a permissions one.
-    staged = await session.run(
+) -> str:
+    """Upload the agent binary to the login user's staging directory, hold it
+    to the digest it was sent with, and check it runs. Returns its path.
+
+    SSH's whole job here is this: carry one file to the node and start it. The
+    binary is the new one by construction (the bundle being installed is always
+    the shipped one), so a node whose own agent is too old to know ``install``
+    is installed the same way as any other.
+    """
+    made = await session.run(
         f"mkdir -p -m 0700 {shlex.quote(paths.staging)}", timeout=30
     )
-    if not staged.ok:
+    if not made.ok:
         raise BootstrapError(
-            f"could not create {paths.staging}: {staged.stderr.strip()[:200]}"
+            f"could not create {paths.staging}: {made.stderr.strip()[:200]}"
         )
-    await _mkdir(session, runner, paths, [target], mode=0o755)
-    remote_tar = f"{paths.staging}/{bundle.name}.tar.gz"
-    await session.upload(bundle.data, remote_tar, mode=0o600)
-    extract = await _run_scoped(
-        session,
-        runner,
-        paths,
-        f"tar -xzf {shlex.quote(remote_tar)} -C {shlex.quote(target)}",
-        why="unpack the agent bundle",
-        timeout=180,
-    )
-    if not extract.ok:
-        raise BootstrapError(
-            f"unpacking the agent bundle failed: {extract.stderr.strip()[:400]}"
+    # A name of its own per run, written under a temporary name and moved in:
+    # an earlier run's copy may still be executing, and nothing here ever
+    # writes into a file somebody is running.
+    unique = uuid.uuid4().hex[:12]
+    staged = f"{paths.staging}/spark-pulse-agent-{unique}"
+    part = f"{staged}.part"
+    try:
+        await session.upload(binary, part, mode=0o700)
+        expected = hashlib.sha256(binary).hexdigest()
+        digest = await session.run(f"sha256sum {shlex.quote(part)}", timeout=60)
+        fields = digest.stdout.split()
+        if not digest.ok or not fields or fields[0] != expected:
+            raise BootstrapError(
+                "the agent binary on the node does not match the one that was "
+                f"sent (expected {expected[:12]}, the node says "
+                f"{fields[0][:12] if fields else 'nothing'}); nothing was run"
+            )
+        moved = await session.run(
+            f"mv -f {shlex.quote(part)} {shlex.quote(staged)}", timeout=30
         )
-    await _run_scoped(
-        session,
-        runner,
-        paths,
-        f"ln -sfn {shlex.quote(bundle.name)} {shlex.quote(paths.install_root)}/current",
-        why="point 'current' at the new bundle",
-    )
-    report.note(f"unpacked {bundle.name} ({bundle.size} bytes) into {target}")
-
-    verify = await _run_scoped(
-        session,
-        runner,
-        paths,
-        f"{shlex.quote(paths.launcher)} {VERIFY_COMMAND}",
-        why="verify the bundle imports on this node",
-        timeout=120,
-    )
-    if not verify.ok:
-        raise BootstrapError(
-            "the agent bundle does not import on this node — most often a "
-            "grpcio or cryptography extension built for a different CPython. "
-            "Nothing has been started. The node said: "
-            f"{(verify.stderr or verify.stdout).strip()[:400]}"
+        if not moved.ok:
+            raise BootstrapError(
+                f"could not put the agent binary in place: {moved.stderr.strip()[:200]}"
+            )
+        verify = await session.run(
+            f"{shlex.quote(staged)} {VERIFY_COMMAND}", timeout=120
         )
-    report.note("the bundle imports cleanly on the node")
+        if not verify.ok:
+            raise BootstrapError(
+                "the agent binary does not run on this node — most often one "
+                "built for a different architecture. Nothing has been installed. "
+                f"The node said: {(verify.stderr or verify.stdout).strip()[:400]}"
+            )
+    except BaseException:
+        await _remove_staged(session, staged, part)
+        raise
+    report.note(
+        f"uploaded the agent ({len(binary)} bytes, sha256 {expected[:12]}) "
+        "and it runs on the node"
+    )
+    return staged
 
 
-async def _enrol(
+async def _remove_staged(session: NodeSession, *files: str) -> None:
+    """Take the uploaded installer off the node. Never raises: it runs on the
+    way out of a failure."""
+    try:
+        await session.run(
+            "rm -f " + " ".join(shlex.quote(f) for f in files), timeout=30
+        )
+    except Exception:  # noqa: BLE001 - cleanup must not hide the real error
+        logger.warning("could not remove the staged installer", exc_info=True)
+
+
+async def _sudo_for_agent(
+    runner: PrivilegedRunner, report: InstallReport
+) -> tuple[str | None, bool]:
+    """The sudo password, as the line the agent's installer reads, once it has
+    been tried: a refused one is asked for again here (sudo need not use the
+    login password), and a node that cannot be elevated is told so before the
+    installer is started rather than after."""
+    if not runner.has_password:
+        return None, True
+    try:
+        await runner.run("true", why="check the sudo password", timeout=30)
+    except (SudoDeclined, BootstrapError) as exc:
+        report.concede(
+            "sudoers",
+            f"the sudo password was not accepted: {exc}",
+            "the agent's sudoers drop-ins are skipped; fabric, memory and the "
+            "doctor's clean-ups will ask for a password until they are installed",
+        )
+        return None, False
+    return runner.stdin_for_agent(), True
+
+
+async def install_sudoers_dropins(
+    session: NodeSession,
+    runner: PrivilegedRunner,
+    caps: NodeCapabilities,
+    paths: InstallPaths,
+    report: InstallReport,
+    *,
+    bundle: AgentBundle | None = None,
+) -> None:
+    """Write the node's three sudoers drop-ins again, through the agent.
+
+    The doctor's repair for a drop-in that is missing or has drifted: the
+    shipped binary is uploaded and run as ``install --sudoers-only``, which
+    stages, checks with ``visudo -cf`` and moves each into place — the same
+    code the install runs, with no release laid out, no unit written and no
+    enrolment. Raises :class:`BootstrapError` when it could not.
+    """
+    if bundle is None:
+        target = target_for_machine(caps.machine)
+        if not target:
+            raise MissingAgentBinary(
+                f"{caps.machine or 'an unknown architecture'} has no shipped agent "
+                "to write the drop-ins with"
+            )
+        binary = agent_binary(target).read_bytes()
+    else:
+        binary = bundle_binary(bundle)
+    installer = await _stage_installer(session, paths, binary, report)
+    try:
+        sudo_stdin, _usable = await _sudo_for_agent(runner, report)
+        argv = [
+            installer,
+            "install",
+            "--json",
+            "--sudoers-only",
+            "--sudoers",
+            ",".join(d.name for d in SUDOERS_DROPINS),
+        ]
+        if sudo_stdin is not None:
+            argv.append("--sudo-password-stdin")
+        result = await session.run(
+            shlex.join(argv), stdin=sudo_stdin, timeout=INSTALL_TIMEOUT
+        )
+        _agent_report(result, report, "the agent's installer")
+    finally:
+        await _remove_staged(session, installer)
+
+
+async def _run_enrolling_install(
     server: ControlPlaneServer,
     session: NodeSession,
     *,
     paths: InstallPaths,
-    report: InstallReport,
+    argv: list[str],
+    sudo_stdin: str | None,
     control_host: str,
     name: str,
-    node_id: str = "",
-) -> str:
-    """Mint, deliver, redeem, shred, invalidate. Steps 5, 7 and 8 of §3.1."""
+    node_id: str,
+) -> RunResult:
+    """Mint, deliver, run the installer (which enrols after every privileged
+    step and before the unit starts), shred, invalidate. §3.1 steps 5, 7, 8."""
     token = server.mint_token(name, node_id=node_id)
     token_file = f"{paths.staging}/token"
-    bundle_file = f"{paths.staging}/ca.pem"
-    try:
-        async with enrollment_window(server):
-            # A file, not an argument. `ps` on the node would show an argv.
-            await session.upload(f"{token}\n".encode(), token_file, mode=0o600)
-            await session.upload(server.trust_bundle_pem, bundle_file, mode=0o644)
-            result = await session.run(
-                " ".join(
-                    [
-                        shlex.quote(paths.launcher),
-                        "--enroll-only",
-                        "--control",
-                        shlex.quote(f"{control_host}:{server.session_port}"),
-                        "--enroll-target",
-                        shlex.quote(f"{control_host}:{server.enrollment_port}"),
-                        "--token-file",
-                        shlex.quote(token_file),
-                        "--trust-bundle",
-                        shlex.quote(bundle_file),
-                        "--pin",
-                        shlex.quote(server.trust_bundle_pin),
-                        "--dir",
-                        shlex.quote(paths.identity_dir),
-                        "--name",
-                        shlex.quote(name),
-                    ]
-                ),
-                timeout=120,
-            )
-            # Spent or not, this install's token ends before the window does.
-            server.revoke_token(token)
-    finally:
-        # Whatever happened, the token stops being usable and stops existing on
-        # the node. §3.1 step 8, and it runs on the failure path too. The
-        # revoke comes first: a node that cannot run the shred must not leave
-        # the token live.
+    command = shlex.join(
+        [
+            *argv,
+            "--enroll-target",
+            f"{control_host}:{server.enrollment_port}",
+            "--pin",
+            server.trust_bundle_pin,
+            "--token-file",
+            token_file,
+        ]
+    )
+    closed = False
+    entered = False
+
+    async def close() -> None:
+        """End the token and the window, once. The revoke comes first: a node
+        that cannot run the shred must not leave the token live."""
+        nonlocal closed
+        if closed:
+            return
+        closed = True
         server.revoke_token(token)
+        if entered:
+            await server.window_exit()
+
+    running: asyncio.Future[RunResult] | None = None
+    spent_at: float | None = None
+    try:
+        # Inside the try: whatever fails from here on, the token minted above
+        # is revoked on the way out.
+        await server.window_enter()
+        entered = True
+        # A file, not an argument. `ps` on the node would show an argv.
+        await session.upload(f"{token}\n".encode(), token_file, mode=0o600)
+        running = asyncio.ensure_future(
+            session.run(command, stdin=sudo_stdin, timeout=INSTALL_TIMEOUT)
+        )
+        while True:
+            finished, _ = await asyncio.wait({running}, timeout=0.2)
+            if finished:
+                break
+            # The installer enrols after every privileged step and before it
+            # starts the unit: once the token is spent, the listener has done
+            # its job, and stays open for nothing while the unit starts.
+            grant = server.ledger.token_for(token)
+            if spent_at is None and (grant is None or grant.used_at):
+                spent_at = time.monotonic()
+            # The certificate is still on its way to the node when the token is
+            # first seen spent: the window stays up as long as a join's does
+            # after its token (``release_soon``), then closes.
+            if (
+                spent_at is not None
+                and time.monotonic() - spent_at >= ENROL_ANSWER_GRACE
+            ):
+                await close()
+        result = running.result()
+    finally:
+        if running is not None and not running.done():
+            running.cancel()
+        # Whatever happened, the token stops being usable and stops existing on
+        # the node. §3.1 step 8, and it runs on the failure path too.
+        await close()
         await session.run(
             f"shred -u {shlex.quote(token_file)} 2>/dev/null || "
             f"rm -f {shlex.quote(token_file)}",
             timeout=30,
         )
-
-    if result.returncode == 2:
-        # The agent's own loud refusal, surfaced rather than retried.
-        raise ExistingIdentity(
-            f"the agent on {report.host} refused to enrol: "
-            f"{(result.stderr or result.stdout).strip()[:400]}",
-            directory=paths.identity_dir,
-        )
-    if not result.ok:
-        raise BootstrapError(
-            f"enrolment failed on {report.host}: "
-            f"{(result.stderr or result.stdout).strip()[:400]}"
-        )
-    identity = await _read_identity(session, paths.identity_dir)
-    node_id = str((identity or {}).get("node_id") or "")
-    if not node_id:
-        raise BootstrapError(
-            "enrolment reported success but wrote no identity to "
-            f"{paths.identity_dir}"
-        )
-    report.note(f"enrolled as {node_id}")
-    return node_id
+    return result
 
 
-async def _write_unit(
-    session: NodeSession,
-    runner: PrivilegedRunner,
-    paths: InstallPaths,
-    control_host: str,
-    server: ControlPlaneServer,
-    name: str,
+def _agent_report(
+    result: RunResult,
     report: InstallReport,
-) -> None:
-    unit = render_unit(paths, f"{control_host}:{server.session_port}", node_name=name)
-    await _mkdir(session, runner, paths, [paths.unit_dir], mode=0o755)
-    if paths.scope == "user":
-        await session.upload(unit.encode(), paths.unit_path, mode=0o644)
-    else:
-        staged = f"{paths.staging}/{paths.unit_name}"
-        await session.upload(unit.encode(), staged, mode=0o644)
-        await runner.run(
-            f"install -m 0644 {shlex.quote(staged)} {shlex.quote(paths.unit_path)}",
-            why="write the system unit",
-        )
-    report.note(f"wrote {paths.unit_path}")
+    what: str,
+    *,
+    identity_dir: str = "",
+    warnings: bool = True,
+) -> dict[str, Any]:
+    """The JSON the agent printed, or the reason there is none.
 
-
-async def _write_dropin(
-    session: NodeSession,
-    runner: PrivilegedRunner,
-    paths: InstallPaths,
-    caps: NodeCapabilities,
-    report: InstallReport,
-    dropin: "SudoersDropin",
-) -> None:
-    """One of the agent's scoped sudoers drop-ins, over the bootstrap session.
-
-    Staged, parsed with ``visudo -cf``, then installed with ``install`` — never
-    an ``echo`` and never an argument, exactly as the unit sudoers is. A node
-    where one cannot be installed still enrols and runs containers; only what
-    the drop-in grants is unavailable, which is said as a concession.
-    :func:`write_agent_dropins` is the same three files written on this machine
-    (the control node, which is not reached over SSH).
-    """
-    path = f"{SUDOERS_DIR}/{dropin.filename}"
-    staged = f"{paths.staging}/sudoers-{dropin.name}"
-    await session.upload(dropin.render(caps.user).encode(), staged, mode=0o600)
-    check = await session.run(f"visudo -cf {shlex.quote(staged)}", timeout=30)
-    if not check.ok:
-        report.concede(
-            dropin.concession,
-            f"the {dropin.label} sudoers drop-in did not parse: {(check.stderr or check.stdout).strip()[:200]}",
-            dropin.lost,
-        )
-        return
+    Exit status 2 is the installer's own refusal to replace an identity it
+    holds (another control plane's, or one it could not ask about): it raises
+    :class:`ExistingIdentity`, with the directory, so the router's specific
+    answer still applies. The agent's steps, sudo calls and (unless
+    ``warnings`` is false) warnings are recorded before any of that."""
     try:
-        result = await runner.run(
-            f"install -m 0440 -o root -g root {shlex.quote(staged)} {shlex.quote(path)}",
-            why=dropin.why,
-        )
-    except SudoDeclined as exc:
-        report.concede(
-            dropin.concession,
-            f"the {dropin.label} sudoers drop-in was not installed: {exc.reason}",
-            dropin.lost_declined or dropin.lost,
-        )
-        return
-    if result.ok:
-        report.note(f"installed {path} ({dropin.note})")
-    else:  # pragma: no cover - defensive
-        report.concede(
-            dropin.concession,
-            f"writing {path} failed: {result.stderr.strip()[:200]}",
-            dropin.lost,
-        )
-
-
-async def _write_sudoers(
-    session: NodeSession,
-    runner: PrivilegedRunner,
-    paths: InstallPaths,
-    caps: NodeCapabilities,
-    report: InstallReport,
-) -> None:
-    """Offer the narrow drop-in. Staged as a file, checked, then installed.
-
-    Never a remote ``echo`` and never an argument: the content is uploaded to
-    staging as the login user, ``visudo -cf`` is asked whether it parses, and
-    only then is it moved into place. A sudoers file that does not parse locks
-    the operator out of sudo entirely, so the check is not optional.
-    """
-    path = "/etc/sudoers.d/spark-pulse-agent"
-    staged = f"{paths.staging}/sudoers"
-    await session.upload(render_sudoers(caps.user).encode(), staged, mode=0o600)
-    check = await session.run(f"visudo -cf {shlex.quote(staged)}", timeout=30)
-    if not check.ok:
-        report.concede(
-            "sudoers",
-            f"the sudoers drop-in did not parse: {(check.stderr or check.stdout).strip()[:200]}",
-            "restarting the agent will keep asking for a password",
-        )
-        return
-    try:
-        result = await runner.run(
-            f"install -m 0440 -o root -g root {shlex.quote(staged)} {shlex.quote(path)}",
-            why="install the scoped sudoers drop-in",
-        )
-    except SudoDeclined as exc:
-        report.concede(
-            "sudoers",
-            f"the scoped sudoers drop-in was not installed: {exc.reason}",
-            "restarting the agent will keep asking for a password",
-        )
-        return
-    if result.ok:
-        report.note(f"installed {path} (systemctl start/stop/restart of one unit)")
-    else:  # pragma: no cover - defensive
-        report.concede(
-            "sudoers",
-            f"writing {path} failed: {result.stderr.strip()[:200]}",
-            "restarting the agent will keep asking for a password",
-        )
-
-
-async def _start_unit(
-    session: NodeSession,
-    runner: PrivilegedRunner,
-    paths: InstallPaths,
-    report: InstallReport,
-) -> None:
-    await _run_scoped(
-        session, runner, paths, f"{paths.systemctl} daemon-reload", why="reload systemd"
-    )
-    enabled = await _run_scoped(
-        session,
-        runner,
-        paths,
-        f"{paths.systemctl} enable {paths.unit_name}",
-        why="enable the agent to start at boot",
-        timeout=60,
-    )
-    if not enabled.ok:
+        outcome = json.loads(result.stdout)
+        if not isinstance(outcome, dict):
+            raise ValueError("not an object")
+    except ValueError:
         raise BootstrapError(
-            f"enabling {paths.unit_name} failed: "
-            f"{(enabled.stderr or enabled.stdout).strip()[:400]}"
+            f"{what} on {report.host} printed no report: "
+            f"{(result.stderr or result.stdout).strip()[:400] or 'no output'}"
+        ) from None
+    # What the agent did is recorded whether or not it finished: a run that
+    # failed on its fourth step still took three, and the report says which.
+    _record_agent_steps(report, outcome)
+    if warnings:
+        _record_agent_warnings(report, outcome)
+    if not outcome.get("ok"):
+        reason = str(outcome.get("error") or result.stderr).strip()[:400]
+        if result.returncode == 2:
+            raise ExistingIdentity(
+                f"the agent on {report.host} refused to enrol: {reason}",
+                directory=identity_dir,
+            )
+        raise BootstrapError(f"{what} failed on {report.host}: {reason}")
+    return outcome
+
+
+def _record_agent_steps(report: InstallReport, outcome: dict[str, Any]) -> None:
+    """The agent's own account of what it did, in the report's shape.
+
+    Each step it took that left something behind becomes a note; each ``sudo``
+    it ran is in the privileged calls beside the ones this side made, with the
+    exit status it had."""
+    for step in outcome.get("steps") or []:
+        action, target = str(step.get("action", "")), str(step.get("target", ""))
+        status = step.get("status")
+        failed = isinstance(status, int) and status != 0
+        if action in ("write", "symlink", "extract", "enrol"):
+            report.note(f"{action} {target}")
+        if (
+            action == "run"
+            and not failed
+            and " mv -T " in target
+            and "/etc/sudoers.d/" in target
+        ):
+            report.note(f"installed {target.rsplit(' ', 1)[-1]}")
+        if action == "run" and target.startswith("sudo "):
+            report.privileged_calls.append(
+                {
+                    "why": "run by the agent's installer",
+                    "command": target,
+                    "via": "agent sudo",
+                    "returncode": status if isinstance(status, int) else 0,
+                }
+            )
+
+
+def _record_agent_warnings(report: InstallReport, outcome: dict[str, Any]) -> None:
+    """Each warning is a concession, filed under the capability the agent named,
+    because it is something the operator gave up."""
+    for warning in outcome.get("warnings") or []:
+        report.concede(
+            str(warning.get("capability") or "install"),
+            str(warning.get("message") or ""),
+            "the agent's installer carried on without it: see the concession",
         )
-    # `restart`, not `enable --now`: on a reinstall over a *running* agent,
-    # `enable --now` is a no-op and the old binary keeps running — the newly
-    # unpacked bundle never takes effect until something restarts the unit.
-    # `restart` starts it if stopped and replaces it if running, so a reinstall
-    # actually swaps the binary.
-    result = await _run_scoped(
-        session,
-        runner,
-        paths,
-        f"{paths.systemctl} restart {paths.unit_name}",
-        why="start (or restart) the agent onto the installed bundle",
-        timeout=60,
-    )
-    if not result.ok:
-        raise BootstrapError(
-            f"starting {paths.unit_name} failed: "
-            f"{(result.stderr or result.stdout).strip()[:400]}"
-        )
-    report.note(f"started {paths.unit_name}")
 
 
 # ── Uninstall, remove, re-enrol ─────────────────────────────────────────────
@@ -2064,6 +1914,7 @@ async def uninstall_agent_keep_identity(
     *,
     connector: Connector | None = None,
     sudo_password_prompt: Prompt | None = None,
+    bundle: AgentBundle | None = None,
 ) -> InstallReport:
     """Stop and remove the agent, **keeping** the node's identity.
 
@@ -2081,6 +1932,7 @@ async def uninstall_agent_keep_identity(
         connector=connector,
         sudo_password_prompt=sudo_password_prompt,
         destroy_identity=False,
+        bundle=bundle,
     )
 
 
@@ -2090,6 +1942,7 @@ async def remove_node_and_identity(
     *,
     connector: Connector | None = None,
     sudo_password_prompt: Prompt | None = None,
+    bundle: AgentBundle | None = None,
 ) -> InstallReport:
     """Stop and remove the agent **and wipe its identity**. Re-enrolment required.
 
@@ -2104,6 +1957,7 @@ async def remove_node_and_identity(
         connector=connector,
         sudo_password_prompt=sudo_password_prompt,
         destroy_identity=True,
+        bundle=bundle,
     )
 
 
@@ -2114,88 +1968,207 @@ async def _tear_down(
     connector: Connector | None,
     sudo_password_prompt: Prompt | None,
     destroy_identity: bool,
+    bundle: AgentBundle | None = None,
+) -> InstallReport:
+    report = InstallReport(host=access.host, username=access.username)
+    held: dict[str, str] = {}
+    try:
+        return await _tear_down_agent(
+            server,
+            access,
+            report=report,
+            held=held,
+            connector=connector,
+            sudo_password_prompt=sudo_password_prompt,
+            destroy_identity=destroy_identity,
+            bundle=bundle,
+        )
+    except (BootstrapError, MissingAgentBinary, OSError) as exc:
+        # A *remove* whose teardown was refused still has to end with the
+        # control plane forgetting the node, when it knows which one: leaving
+        # the ledger entry behind is how a removed node keeps being listed.
+        node_id = held.get("node_id", "")
+        if not (destroy_identity and node_id):
+            raise
+        server.ledger.remove(node_id)
+        report.node_id = node_id
+        report.concede(
+            "install",
+            f"the agent on {access.host} could not be removed: {exc}",
+            "the node's ledger entry was removed anyway; stop and remove its "
+            "agent on the node by hand",
+        )
+        report.note(f"forgot {node_id} without removing the agent")
+        return report
+
+
+async def _tear_down_agent(
+    server: ControlPlaneServer,
+    access: NodeAccess,
+    *,
+    report: InstallReport,
+    held: dict[str, str],
+    connector: Connector | None,
+    sudo_password_prompt: Prompt | None,
+    destroy_identity: bool,
+    bundle: AgentBundle | None = None,
 ) -> InstallReport:
     session = await open_node_session(server, access, connector=connector)
-    report = InstallReport(host=access.host, username=access.username)
+    installer = ""
     try:
         caps = await probe_node(session, username=access.username)
         report.capabilities = caps.to_dict()
-        paths = await detect_installation(session, caps)
-        if paths is None:
-            report.note("no spark-pulse agent unit found on this node")
-            return report
+        user_paths = paths_for("user", caps)
+        if destroy_identity:
+            known = await _read_identity(session, user_paths.identity_dir)
+            if known and known.get("node_id"):
+                held["node_id"] = str(known["node_id"])
+        detected = await detect_installation(session, caps)
+        paths = detected or user_paths
+        if detected is None:
+            # Nothing to stop. A wipe is still owed when an identity is left.
+            left = await session.run(
+                f"test -e {shlex.quote(user_paths.identity_dir)}", timeout=20
+            )
+            if not (destroy_identity and left.ok):
+                report.note("no spark-pulse agent unit found on this node")
+                return report
         report.scope = paths.scope
         report.identity_dir = paths.identity_dir
         report.unit_path = paths.unit_path
-
-        runner = PrivilegedRunner(session, caps)
-        if paths.scope == "system" and not runner.can("true"):
-            supplied = (
-                await sudo_password_prompt(f"sudo password for {access.username}")
-                if sudo_password_prompt is not None
-                else None
-            )
-            runner.offer_password(supplied)
-
-        identity = await _read_identity(session, paths.identity_dir)
-        node_id = str((identity or {}).get("node_id") or "")
-        report.node_id = node_id
-
-        await _run_scoped(
-            session,
-            runner,
-            paths,
-            f"{paths.systemctl} disable --now {paths.unit_name}",
-            why="stop and disable the agent",
-            timeout=60,
-        )
-        await _run_scoped(
-            session,
-            runner,
-            paths,
-            f"rm -f {shlex.quote(paths.unit_path)}",
-            why="remove the unit file",
-        )
-        await _run_scoped(
-            session,
-            runner,
-            paths,
-            f"{paths.systemctl} daemon-reload",
-            why="reload systemd",
-        )
-        await _run_scoped(
-            session,
-            runner,
-            paths,
-            f"rm -rf {shlex.quote(paths.install_root)} {shlex.quote(paths.staging)}",
-            why="remove the agent bundle",
-        )
-        report.note(f"removed {paths.install_root} and {paths.unit_path}")
-
-        if destroy_identity:
-            await _run_scoped(
-                session,
-                runner,
-                paths,
-                f"rm -rf {shlex.quote(paths.identity_dir)}",
-                why="wipe the node identity",
-            )
-            if node_id:
-                server.ledger.remove(node_id)
+        if paths.scope != "user":
             report.note(
-                f"wiped {paths.identity_dir}"
-                + (f" and forgot {node_id}" if node_id else "")
-                + "; this node must be enrolled again to rejoin"
+                f"{paths.unit_path} is a system unit an older control plane "
+                "installed; the agent's uninstaller removes it through sudo"
             )
+
+        if bundle is None:
+            target = target_for_machine(caps.machine)
+            if not target:
+                raise MissingAgentBinary(
+                    f"{caps.hostname or 'this node'} is "
+                    f"{caps.machine or 'of an unknown architecture'}; there is no "
+                    "agent to run the uninstaller with"
+                )
+            binary = agent_binary(target).read_bytes()
+        else:
+            binary = bundle_binary(bundle)
+        installer = await _stage_installer(session, user_paths, binary, report)
+
+        argv = [installer, "uninstall", "--json"]
+        if destroy_identity:
+            argv.append("--remove-identity")
+        first = await session.run(shlex.join(argv), timeout=UNINSTALL_TIMEOUT)
+        outcome = _agent_report(
+            first, report, "the agent's uninstaller", warnings=False
+        )
+
+        # Whatever needs root is the agent's to remove, through sudo. It says
+        # when sudo wanted a password for something it knows is there (a
+        # drop-in it recorded, a system unit); a password is asked for only
+        # then, and never failing the rest: an empty one or a refused one
+        # leaves them and says so. Drop-ins nobody recorded are not asked for.
+        final = outcome
+        if outcome.get("sudo_pending") and sudo_password_prompt is not None:
+            runner = PrivilegedRunner(session, caps)
+            try:
+                typed = await sudo_password_prompt(
+                    f"sudo password for {access.username} "
+                    "(to remove the agent's root-owned files)"
+                )
+                runner.offer_password(typed or None)
+                sudo_stdin, _usable = await _sudo_for_agent(runner, report)
+                if sudo_stdin is not None:
+                    second = await session.run(
+                        shlex.join(
+                            [*argv, "--privileged-only", "--sudo-password-stdin"]
+                        ),
+                        stdin=sudo_stdin,
+                        timeout=UNINSTALL_TIMEOUT,
+                    )
+                    done = _agent_report(second, report, "the agent's uninstaller")
+                    final = {
+                        **done,
+                        "node_id": done.get("node_id") or outcome.get("node_id"),
+                        "removed_identity": bool(
+                            outcome.get("removed_identity")
+                            or done.get("removed_identity")
+                        ),
+                    }
+            except BootstrapError as exc:
+                report.concede(
+                    "sudoers",
+                    f"the root-owned part of the removal did not finish: {exc}",
+                    "the sudoers drop-ins stay until they are removed by hand",
+                )
+            finally:
+                runner.drop()
+        if final is outcome:
+            _record_agent_warnings(report, outcome)
+        node_id = str(
+            final.get("node_id") or outcome.get("node_id") or held.get("node_id") or ""
+        )
+        report.node_id = node_id
+        if outcome.get("found"):
+            removed = _removals(outcome) | _removals(final)
+            gone = [t for t in (paths.unit_path, paths.install_root) if t in removed]
+            if gone:
+                report.note("removed " + " and ".join(gone))
+            if paths.unit_path not in removed:
+                report.concede(
+                    "install",
+                    f"{paths.unit_path} was left in place: the agent's "
+                    "uninstaller did not report removing it",
+                    "stop and remove the unit by hand, or remove the node again "
+                    "with the sudo password",
+                )
+        await session.run(f"rm -rf {shlex.quote(user_paths.staging)}", timeout=30)
+        installer = ""
+
+        # The ledger is touched, and the identity called gone, only when the
+        # agent says it removed one.
+        if destroy_identity:
+            if final.get("removed_identity"):
+                if node_id:
+                    server.ledger.remove(node_id)
+                report.note(
+                    f"wiped {paths.identity_dir}"
+                    + (f" and forgot {node_id}" if node_id else "")
+                    + "; this node must be enrolled again to rejoin"
+                )
+            else:
+                report.note(
+                    "no identity was removed: the agent found none to wipe"
+                    + (f" at {paths.identity_dir}" if paths.identity_dir else "")
+                )
         else:
             report.note(
                 f"kept {paths.identity_dir}; installing again rejoins as "
                 f"{node_id or 'the same node'}"
             )
-        report.privileged_calls = [asdict(call) for call in runner.calls]
         return report
     finally:
+        if installer:
+            await _remove_staged(session, installer)
         await session.close()
+
+
+def _removals(outcome: dict[str, Any]) -> set[str]:
+    """What the agent's steps show it removed: its own ``remove`` steps and the
+    ``rm -rf`` it ran through sudo that exited cleanly."""
+    removed: set[str] = set()
+    for step in outcome.get("steps") or []:
+        action, target = str(step.get("action", "")), str(step.get("target", ""))
+        status = step.get("status")
+        if action == "remove":
+            removed.add(target)
+        elif (
+            action == "run"
+            and " rm -rf " in f" {target} "
+            and (status is None or status == 0)
+        ):
+            removed.add(target.rsplit(" ", 1)[-1])
+    return removed
 
 
 async def reenroll_node(
@@ -2299,44 +2272,6 @@ async def detect_installation(
         if found.ok:
             return paths
     return None
-
-
-async def _mkdir(
-    session: NodeSession,
-    runner: PrivilegedRunner,
-    paths: InstallPaths,
-    directories: list[str],
-    *,
-    mode: int,
-) -> None:
-    quoted = " ".join(shlex.quote(d) for d in directories)
-    await _run_scoped(
-        session,
-        runner,
-        paths,
-        f"mkdir -p -m {mode:04o} {quoted}",
-        why="create the agent directories",
-    )
-
-
-async def _run_scoped(
-    session: NodeSession,
-    runner: PrivilegedRunner,
-    paths: InstallPaths,
-    command: str,
-    *,
-    why: str,
-    timeout: float = 60.0,
-):
-    """Run a command with elevation only when the scope actually needs it.
-
-    A user-scope install runs everything as the login user, which is the whole
-    reason it is preferred: there is nothing here for a sudo prompt to attach
-    to.
-    """
-    if paths.scope == "user":
-        return await session.run(command, timeout=timeout)
-    return await runner.run(command, why=why, timeout=timeout)
 
 
 async def _wait_connected(

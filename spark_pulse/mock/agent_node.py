@@ -104,6 +104,18 @@ def answer_facts(command: pb.Command) -> pb.CommandResult:
     return result
 
 
+#: The trust bundle each simulated listener offers, by the SPKI pin an installer
+#: passes. What the real agent gets from the listener's ``GetTrustBundle``
+#: (unverified, then held to the pin); a simulated node has no network of its
+#: own to ask, so a test that runs a control plane registers its bundle here.
+TRUST_BUNDLES: dict[str, bytes] = {}
+
+
+def offer_trust_bundle(server) -> None:
+    """Make ``server``'s trust bundle fetchable by its pin."""
+    TRUST_BUNDLES[server.trust_bundle_pin] = server.trust_bundle_pem
+
+
 async def enroll_at(
     target: str,
     token: str,

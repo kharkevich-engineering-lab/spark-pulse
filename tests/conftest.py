@@ -391,9 +391,13 @@ async def agent_server(tmp_path):
         hub=AgentHub(cluster_id=ca.cluster_id, epoch=3),
     )
     await control.start()
+    from spark_pulse.mock import agent_node
+
+    agent_node.offer_trust_bundle(control)
     try:
         yield control
     finally:
+        agent_node.TRUST_BUNDLES.pop(control.trust_bundle_pin, None)
         await control.stop(grace=0)
 
 
@@ -528,3 +532,33 @@ def reset_agent_update_state():
     agent_update.reset()
     yield
     agent_update.reset()
+
+
+@pytest.fixture(autouse=True)
+def agent_rendering_from_goldens(monkeypatch):
+    """The agent's drop-in texts on a machine with no agent binary.
+
+    Production reads them only from ``spark-pulse-agent render``. Where there is
+    no binary to run (the PostgreSQL job has no Rust), the doctor tests are fed
+    the committed golden texts instead — the files ``agent/src/render.rs`` is
+    held to byte for byte by ``cargo test`` (``agent/tests/fixtures``), so the
+    two cannot drift. The goldens are rendered for the user ``spark``.
+    """
+    import re
+    from pathlib import Path
+
+    from spark_pulse.agent import agent_render
+
+    real = agent_render.sudoers
+    fixtures = Path(__file__).resolve().parent.parent / "agent" / "tests" / "fixtures"
+
+    def sudoers(kind: str, user: str):
+        rendered = real(kind, user)
+        if rendered is not None:
+            return rendered
+        golden = fixtures / f"sudoers-{kind}"
+        if not golden.is_file():
+            return None
+        return re.sub(r"(?m)^spark ", f"{user} ", golden.read_text())
+
+    monkeypatch.setattr(agent_render, "sudoers", sudoers)

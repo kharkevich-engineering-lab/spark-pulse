@@ -734,24 +734,19 @@ async def test_a_failed_ssh_install_leaves_the_listener_closed(agent_server):
 
     class Paths:
         staging = "/tmp/x"
-        launcher = "agent"
         identity_dir = "/tmp/id"
-
-    class Report:
-        host = "h"
-
-        def note(self, *_a):
-            pass
 
     await agent_server.stop_enrollment(grace=0)
     with pytest.raises(RuntimeError):
-        await bootstrap._enrol(
+        await bootstrap._run_enrolling_install(
             agent_server,
             Session(),
             paths=Paths(),
-            report=Report(),
+            argv=["/tmp/x/spark-pulse-agent", "install"],
+            sudo_stdin=None,
             control_host="127.0.0.1",
             name="n",
+            node_id="",
         )
     assert not agent_server.enrollment_open
     assert agent_server.ledger.live_tokens() == 0
