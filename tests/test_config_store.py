@@ -436,3 +436,29 @@ def test_patching_config_data_still_works(files):
     with patch.object(config_module.config, "_data", {"thread_pool_size": 0}):
         assert config_module.config._data == {"thread_pool_size": 0}
     assert config_module.config._data == original
+
+
+def test_a_database_outage_after_the_first_load_keeps_serving_settings(
+    ha, files, monkeypatch
+):
+    cfg = config_module._Config()
+    cfg.update(thread_pool_size=35)
+    assert cfg.thread_pool_size == 35
+
+    def down():
+        raise RuntimeError("database down")
+
+    # The engine behind store() is unreachable, not just one read.
+    monkeypatch.setattr(db, "engine", down)
+    cfg._refresh()
+    assert cfg.thread_pool_size == 35
+
+
+def test_a_vanished_key_file_keeps_the_loaded_settings_and_logs_once(ha, files, caplog):
+    cfg = config_module._Config()
+    cfg.update(thread_pool_size=36)
+    cluster.key_file().unlink()
+    for _ in range(3):
+        cfg._refresh()
+    assert cfg.thread_pool_size == 36
+    assert caplog.text.count("the cluster key is unusable") == 1
