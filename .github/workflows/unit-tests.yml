@@ -379,7 +379,7 @@ jobs:
       - name: Run the tests that need root, as root
         # The helper installer's probe must become the agent user (uid, gid and
         # groups); that is only observable from a root process (#361).
-        run: sudo -E env "PATH=$PATH" cargo test --lib as_root_
+        run: sudo env "PATH=$PATH" "HOME=$HOME" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" cargo test --lib as_root_
         working-directory: agent
 
   agent-release-build:
