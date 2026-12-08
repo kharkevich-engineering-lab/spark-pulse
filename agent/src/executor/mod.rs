@@ -564,14 +564,7 @@ impl Executor {
     /// runtime answered, and for Docker what `info` says (the data root and
     /// the registered runtimes). Podman is never asked `/info` (#211).
     async fn observe_runtime(&self, wanted: bool) -> checks::runtime::Observed {
-        let host = checks::host::Host::real();
         let cdi_devices = facts::cdi_devices();
-        let socket = self
-            .socket
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned());
-        let mut cheap = checks::runtime::cheap_observed(socket.as_deref(), &host);
-        cheap.cdi_devices = cdi_devices.clone();
         let daemon = async {
             let runtime = self.container_runtime().await;
             let docker = match (&self.docker, runtime.name.as_str()) {
@@ -591,11 +584,18 @@ impl Executor {
                 name: runtime.name,
                 version: runtime.version,
                 rootless: runtime.rootless,
-                cdi_devices,
+                cdi_devices: cdi_devices.clone(),
                 docker,
+                timed_out: false,
             }
         };
-        checks::runtime::observe(wanted, daemon, cheap, checks::runtime::DAEMON_TIMEOUT).await
+        checks::runtime::observe(
+            wanted,
+            daemon,
+            cdi_devices.clone(),
+            checks::runtime::DAEMON_TIMEOUT,
+        )
+        .await
     }
 
     /// Describe this machine, including whatever its daemon says about itself.

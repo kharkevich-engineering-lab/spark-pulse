@@ -801,6 +801,10 @@ message NodeChecks {
   // Whether the listening sockets could be read, and which ports they hold.
   bool listening_read = 7;
   repeated uint32 listening = 8;
+  // The `fabric` check: the RoCE devices, their netdev and port state, and
+  // the addresses, as the heartbeat carries them.
+  repeated RoceLink roce_links = 9;
+  repeated NetworkInterface interfaces = 10;
 }
 
 message RunHostProbe {

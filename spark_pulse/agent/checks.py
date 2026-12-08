@@ -34,6 +34,7 @@ MEMORY_SHAPE = "memory_shape"
 PORTS = "ports"
 INTERFACES = "interfaces"
 DISK = "disk"
+FABRIC = "fabric"
 
 #: ``WantedPath.role`` for "wherever the runtime keeps images".
 IMAGE_STORE = "image_store"
@@ -190,6 +191,10 @@ class NodeChecks:
     mem_available_bytes: int | None = None
     listening_read: bool = False
     listening: list[int] = field(default_factory=list)
+    #: The ``fabric`` check: ``RoceLink`` and ``NetworkInterface`` messages,
+    #: the shape ``NodeFacts`` carries them in.
+    roce_links: list[Any] = field(default_factory=list)
+    interfaces: list[Any] = field(default_factory=list)
 
     def of_check(self, check: str) -> list[Finding]:
         return [f for f in self.findings if f.check == check]
@@ -223,6 +228,8 @@ class NodeChecks:
             ),
             listening_read=message.listening_read,
             listening=list(message.listening),
+            roce_links=list(message.roce_links),
+            interfaces=list(message.interfaces),
         )
 
     def to_pb(self) -> pb.NodeChecks:
@@ -239,6 +246,8 @@ class NodeChecks:
                 entry.memory_total_mib = gpu.memory_total_mib
             if gpu.memory_free_mib is not None:
                 entry.memory_free_mib = gpu.memory_free_mib
+        reply.roce_links.extend(self.roce_links)
+        reply.interfaces.extend(self.interfaces)
         if self.mem_total_bytes is not None:
             reply.mem_total_bytes = self.mem_total_bytes
         if self.mem_available_bytes is not None:
@@ -256,8 +265,9 @@ class Checker(Protocol):
     def fabric(self, node_count: int = 1) -> Any | None:
         """The node's ConnectX fabric as its agent reports it, or ``None``.
 
-        Not a ``CheckNode`` reading: the agent reports its RoCE links and
-        addresses on every heartbeat (``NodeFacts.roce_links``), so this is the
-        same record ``/api/fabric`` plans from.
+        The agent reports its RoCE links and addresses on every heartbeat
+        (``NodeFacts.roce_links``), which is what ``/api/fabric`` plans from;
+        a node whose heartbeat carries none is asked for the same typed read
+        with the ``fabric`` check.
         """
         ...

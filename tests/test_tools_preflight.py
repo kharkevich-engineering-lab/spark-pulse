@@ -1850,3 +1850,140 @@ def test_an_hf_home_outside_the_home_goes_as_it_is(monkeypatch):
     run(probes={CONTROL.id: probe}, services={CONTROL.id: FakeService(None)})
     disk = [r for r in probe.requests if nc.DISK in r.checks][0]
     assert [p for p, role, _n in disk.paths if role == "weights"] == ["/data/hf/hub"]
+
+
+# ── An old agent still answers what it can ───────────────────────────────────
+
+
+def test_an_old_agent_with_the_image_and_weights_present_reads_ready_with_a_warn():
+    """It predates ``CheckNode``, not the container service or the catalogue."""
+    report = run(probes={CONTROL.id: OldAgent(CONTROL.address)})
+    assert report["verdict"] == VERDICT_READY
+    assert report["can_proceed"] is True
+    assert check_of(report, preflight.CHECK_IMAGE)["status"] == STATUS_PASS
+    assert check_of(report, preflight.CHECK_MODEL)["status"] == STATUS_PASS
+    assert check_of(report, preflight.CHECK_REACHABILITY)["status"] == STATUS_WARN
+    assert report["delays"] is False
+
+
+# ── The image store is measured where the runtime said it was ────────────────
+
+
+def test_the_image_store_path_is_the_root_the_first_reply_named():
+    probe = Probe(CONTROL.address, docker_root="/data/docker")
+    run(probes={CONTROL.id: probe}, services={CONTROL.id: FakeService(None)})
+    disk = [r for r in probe.requests if nc.DISK in r.checks][0]
+    assert [p for p, role, _n in disk.paths if role == nc.IMAGE_STORE] == [
+        "/data/docker"
+    ]
+
+
+def test_with_no_known_root_the_image_store_is_unmeasured_not_guessed():
+    probe = Probe(CONTROL.address, runtime="unknown")
+    report = run(probes={CONTROL.id: probe}, services={CONTROL.id: FakeService(None)})
+    disk = [r for r in probe.requests if nc.DISK in r.checks][0]
+    assert [p for p, role, _n in disk.paths if role == nc.IMAGE_STORE] == [""]
+    unmeasured = [
+        c
+        for c in report["checks"]
+        if c["id"] == preflight.CHECK_DISK and c["detail"].get("role") == "image"
+    ]
+    assert len(unmeasured) == 1 and unmeasured[0]["status"] == STATUS_WARN
+    assert "could not measure" in unmeasured[0]["observed"]
+
+
+# ── No reading returned is not a pass ────────────────────────────────────────
+
+
+class Mute(Probe):
+    """An agent that answers, with none of the findings asked for."""
+
+    def check(self, request: nc.CheckRequest) -> nc.NodeChecks:
+        self.requests.append(request)
+        return nc.NodeChecks()
+
+
+def test_ports_the_agent_returned_nothing_for_warn_that_they_could_not_be_asked():
+    report = run(probes={CONTROL.id: Mute(CONTROL.address)})
+    check = check_of(report, preflight.CHECK_PORTS)
+    assert check["status"] == STATUS_WARN
+    assert "could not list listening ports" in check["observed"]
+
+
+def test_interfaces_the_agent_returned_nothing_for_warn_that_they_could_not_be_asked():
+    report = run(
+        targets=[CONTROL, PEER],
+        plan=two_node_plan(),
+        probes={CONTROL.id: Mute(CONTROL.address), PEER.id: Probe(PEER.address)},
+        services=two_node_services(),
+    )
+    check = check_of(report, preflight.CHECK_INTERFACES, "spark-01")
+    assert check["status"] == STATUS_WARN
+    assert "could not list interfaces" in check["observed"]
+
+
+# ── The fabric: the heartbeat first, then the typed read ─────────────────────
+
+
+def test_a_heartbeat_with_no_roce_links_is_answered_by_the_typed_fabric_read(
+    monkeypatch,
+):
+    from spark_pulse.agent import agent_pb2 as pb
+
+    reply = nc.NodeChecks(
+        roce_links=[pb.RoceLink(hca="rocep1s0f1", netdev="enp1s0f1np1", is_up=True)],
+        interfaces=[
+            pb.NetworkInterface(
+                name="enp1s0f1np1", ip="192.168.177.11", prefix_length=24, is_up=True
+            )
+        ],
+    )
+    service = _FakeMachineService(reply)
+    monkeypatch.setattr(_real_preflight, "_fabric_from_agent", lambda *_a, **_k: None)
+    checker = _real_preflight.AgentNodeChecker(
+        lambda _n: service, node=object(), target=PEER
+    )
+    fabric = checker.fabric(2)
+    assert service.requests[0].checks == [nc.FABRIC]
+    assert [p.hca for p in fabric.ports] == ["rocep1s0f1"]
+    assert fabric.ports[0].is_up is True
+
+
+def test_the_heartbeats_fabric_is_used_without_asking_again(monkeypatch):
+    service = _FakeMachineService()
+    sentinel = object()
+    monkeypatch.setattr(_real_preflight, "_fabric_from_agent", lambda *_a: sentinel)
+    checker = _real_preflight.AgentNodeChecker(
+        lambda _n: service, node=object(), target=PEER
+    )
+    assert checker.fabric(2) is sentinel
+    assert service.requests == []
+
+
+def test_a_daemon_that_did_not_answer_in_time_is_unknown_not_absent():
+    from spark_pulse.tools.backends import runtime_report
+
+    reply = nc.NodeChecks(
+        findings=[
+            nc.Finding(
+                "container-runtime",
+                "daemon",
+                nc.STATUS_UNKNOWN,
+                "runtime.timeout",
+                "",
+                {"seconds": 20},
+            ),
+            nc.Finding(
+                "gpu-access",
+                "gpu",
+                nc.STATUS_UNKNOWN,
+                "gpu_access.runtime_timeout",
+            ),
+        ],
+        runtime="unknown",
+    )
+    found = {f.check: f for f in runtime_report.report_from(reply, "spark-01").findings}
+    assert found["container-runtime"].status == "unknown"
+    assert "did not answer in time" in found["container-runtime"].detail
+    assert "no daemon" not in found["container-runtime"].detail.lower()
+    assert found["gpu-access"].status == "unknown"

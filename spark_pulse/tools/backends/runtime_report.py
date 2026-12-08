@@ -350,6 +350,28 @@ def _gpu_unknown_runtime(f: node_checks.Finding, label: str) -> RuntimeFinding:
     )
 
 
+def _runtime_timeout(f: node_checks.Finding, label: str) -> RuntimeFinding:
+    seconds = f.get("seconds", "")
+    return _make(
+        f,
+        "Container runtime",
+        f"the container daemon on {label} did not answer in time"
+        + (f" ({seconds}s)" if seconds else "")
+        + "; it may be busy or hung, which is not the same as absent",
+        "Ask again; if it keeps timing out, check the daemon on that machine "
+        "(systemctl status docker, or podman.socket for rootless Podman).",
+    )
+
+
+def _gpu_runtime_timeout(f: node_checks.Finding, label: str) -> RuntimeFinding:
+    return _make(
+        f,
+        "GPU access",
+        f"could not tell how a container reaches the GPU on {label}: its "
+        "container daemon did not answer in time",
+    )
+
+
 _RENDERERS = {
     "docker.responding": _docker_responding,
     "podman.responding": _podman_responding,
@@ -366,5 +388,7 @@ _RENDERERS = {
     "subuid.ok": _subuid_ok,
     "subuid.missing": _subuid_missing,
     "runtime.none": _no_runtime,
+    "runtime.timeout": _runtime_timeout,
+    "gpu_access.runtime_timeout": _gpu_runtime_timeout,
     "gpu_access.unknown_runtime": _gpu_unknown_runtime,
 }

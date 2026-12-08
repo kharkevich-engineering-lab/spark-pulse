@@ -933,7 +933,7 @@ class GpuReading(_message.Message):
     def __init__(self, index: _Optional[int] = ..., name: _Optional[str] = ..., memory_total_mib: _Optional[int] = ..., memory_free_mib: _Optional[int] = ...) -> None: ...
 
 class NodeChecks(_message.Message):
-    __slots__ = ("findings", "runtime", "storage_root", "gpus", "mem_total_bytes", "mem_available_bytes", "listening_read", "listening")
+    __slots__ = ("findings", "runtime", "storage_root", "gpus", "mem_total_bytes", "mem_available_bytes", "listening_read", "listening", "roce_links", "interfaces")
     FINDINGS_FIELD_NUMBER: _ClassVar[int]
     RUNTIME_FIELD_NUMBER: _ClassVar[int]
     STORAGE_ROOT_FIELD_NUMBER: _ClassVar[int]
@@ -942,6 +942,8 @@ class NodeChecks(_message.Message):
     MEM_AVAILABLE_BYTES_FIELD_NUMBER: _ClassVar[int]
     LISTENING_READ_FIELD_NUMBER: _ClassVar[int]
     LISTENING_FIELD_NUMBER: _ClassVar[int]
+    ROCE_LINKS_FIELD_NUMBER: _ClassVar[int]
+    INTERFACES_FIELD_NUMBER: _ClassVar[int]
     findings: _containers.RepeatedCompositeFieldContainer[CheckFinding]
     runtime: str
     storage_root: str
@@ -950,7 +952,9 @@ class NodeChecks(_message.Message):
     mem_available_bytes: int
     listening_read: bool
     listening: _containers.RepeatedScalarFieldContainer[int]
-    def __init__(self, findings: _Optional[_Iterable[_Union[CheckFinding, _Mapping]]] = ..., runtime: _Optional[str] = ..., storage_root: _Optional[str] = ..., gpus: _Optional[_Iterable[_Union[GpuReading, _Mapping]]] = ..., mem_total_bytes: _Optional[int] = ..., mem_available_bytes: _Optional[int] = ..., listening_read: _Optional[bool] = ..., listening: _Optional[_Iterable[int]] = ...) -> None: ...
+    roce_links: _containers.RepeatedCompositeFieldContainer[RoceLink]
+    interfaces: _containers.RepeatedCompositeFieldContainer[NetworkInterface]
+    def __init__(self, findings: _Optional[_Iterable[_Union[CheckFinding, _Mapping]]] = ..., runtime: _Optional[str] = ..., storage_root: _Optional[str] = ..., gpus: _Optional[_Iterable[_Union[GpuReading, _Mapping]]] = ..., mem_total_bytes: _Optional[int] = ..., mem_available_bytes: _Optional[int] = ..., listening_read: _Optional[bool] = ..., listening: _Optional[_Iterable[int]] = ..., roce_links: _Optional[_Iterable[_Union[RoceLink, _Mapping]]] = ..., interfaces: _Optional[_Iterable[_Union[NetworkInterface, _Mapping]]] = ...) -> None: ...
 
 class RunHostProbe(_message.Message):
     __slots__ = ("command", "timeout_seconds")

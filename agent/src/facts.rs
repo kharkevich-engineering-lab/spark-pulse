@@ -211,7 +211,7 @@ pub fn classify_interface(name: &str) -> &'static str {
 /// therefore an empty hardware fingerprint on a control plane that is a
 /// developer's machine. A fact that is right on a node and absent everywhere
 /// it can be tested is a fact nobody can test.
-fn interfaces() -> (Vec<NetworkInterface>, Vec<String>) {
+pub fn interfaces() -> (Vec<NetworkInterface>, Vec<String>) {
     let mut found: Vec<NetworkInterface> = Vec::new();
     for name in interface_names() {
         let base = Path::new("/sys/class/net").join(&name);

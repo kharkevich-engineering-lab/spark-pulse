@@ -25,7 +25,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use super::host::Host;
-use super::{finding, flag, list, text, BROKEN, OK, UNKNOWN, WARN};
+use super::{finding, flag, int, list, text, BROKEN, OK, UNKNOWN, WARN};
 use crate::executor::bounded;
 use crate::proto::CheckFinding;
 
@@ -54,56 +54,38 @@ pub struct Observed {
     pub cdi_devices: Vec<String>,
     /// Docker's `info`; `None` when it did not answer or the runtime is not Docker.
     pub docker: Option<DockerInfo>,
+    /// The daemon did not answer in time: it may exist, so it is not "none".
+    pub timed_out: bool,
 }
 
 /// How long the daemon gets to describe itself when somebody asked for the
-/// runtime check. A daemon that accepts the connection and never answers must
-/// not hold up a request that did not ask about it.
-pub const DAEMON_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// The cheapest honest answer to "where does this node keep images", with no
-/// daemon call: the agent's own socket says which runtime it is configured for,
-/// and Docker's `daemon.json` names a moved data root. What it cannot know
-/// (registered runtimes, the version) is left empty; only the runtime check
-/// reads those, and it asks the daemon.
-pub fn cheap_observed(socket: Option<&str>, host: &Host) -> Observed {
-    let socket = socket.unwrap_or_default();
-    if socket.contains("podman") {
-        return Observed {
-            name: "podman".to_string(),
-            rootless: socket.starts_with("/run/user/"),
-            ..Observed::default()
-        };
-    }
-    let root_dir = host
-        .read("/etc/docker/daemon.json")
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|json| json.get("data-root")?.as_str().map(str::to_string))
-        .unwrap_or_default();
-    Observed {
-        name: "docker".to_string(),
-        docker: Some(DockerInfo {
-            root_dir,
-            ..DockerInfo::default()
-        }),
-        ..Observed::default()
-    }
-}
+/// runtime check: the budget the shell probe always had. A daemon that accepts
+/// the connection and never answers must not hold up a request that did not
+/// ask about it, and must not be reported as absent.
+pub const DAEMON_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// What the checks should be judged against: the daemon's own answer, bounded,
-/// when the runtime check was asked for, and the cheap lookup otherwise.
-pub async fn observe<F>(wanted: bool, daemon: F, cheap: Observed, limit: Duration) -> Observed
+/// when the runtime check was asked for, and nothing otherwise.
+pub async fn observe<F>(
+    wanted: bool,
+    daemon: F,
+    cdi_devices: Vec<String>,
+    limit: Duration,
+) -> Observed
 where
     F: std::future::Future<Output = Observed>,
 {
     if !wanted {
-        return cheap;
+        return Observed {
+            cdi_devices,
+            ..Observed::default()
+        };
     }
     match tokio::time::timeout(limit, daemon).await {
         Ok(observed) => observed,
-        // No answer in time reads as no daemon reached: the unknown set.
         Err(_) => Observed {
-            cdi_devices: cheap.cdi_devices,
+            cdi_devices,
+            timed_out: true,
             ..Observed::default()
         },
     }
@@ -149,6 +131,13 @@ pub fn judge_with(
     host: &Host,
     socket_state: &dyn Fn() -> Option<String>,
 ) -> Judged {
+    if observed.timed_out {
+        return Judged {
+            runtime: "unknown",
+            findings: timed_out(),
+            storage_root: String::new(),
+        };
+    }
     let storage = storage_root(observed, host);
     let (runtime, findings) = match kind_name(observed) {
         "docker" => ("docker", docker(observed, host, &storage)),
@@ -485,6 +474,29 @@ fn conf_key(conf: &str, key: &str) -> Option<String> {
 /// A connected agent whose daemon answered nothing. Not "Docker is down": on a
 /// rootless Podman desktop the default socket is rootful Podman's, which the
 /// operator cannot read, and the useful finding is which socket *does* exist.
+/// The daemon was asked and did not answer in time: unknown, which is not
+/// the same as no daemon, and not a failure to act on.
+fn timed_out() -> Vec<CheckFinding> {
+    vec![
+        finding(
+            "container-runtime",
+            "daemon",
+            UNKNOWN,
+            "runtime.timeout",
+            "",
+            vec![int("seconds", DAEMON_TIMEOUT.as_secs() as i64)],
+        ),
+        finding(
+            "gpu-access",
+            "gpu",
+            UNKNOWN,
+            "gpu_access.runtime_timeout",
+            "",
+            vec![],
+        ),
+    ]
+}
+
 fn unknown(host: &Host) -> Vec<CheckFinding> {
     let runtime_dir: PathBuf = host
         .xdg_runtime_dir
@@ -632,6 +644,7 @@ mod tests {
             rootless,
             cdi_devices: cdi.iter().map(|s| s.to_string()).collect(),
             docker: None,
+            timed_out: false,
         }
     }
 
@@ -791,48 +804,37 @@ mod tests {
 
     #[tokio::test]
     async fn a_hung_daemon_does_not_hold_up_a_request_that_did_not_ask_for_it() {
-        let root = tempfile::tempdir().unwrap();
-        let host = Host::for_tests(root.path());
-        let cheap = cheap_observed(None, &host);
         let started = std::time::Instant::now();
         let observed = observe(
             false,
             std::future::pending::<Observed>(),
-            cheap,
+            vec![],
             Duration::from_secs(30),
         )
         .await;
         assert!(started.elapsed() < Duration::from_secs(1));
-        assert_eq!(observed.name, "docker");
-        assert_eq!(storage_root(&observed, &host), "/var/lib/docker");
+        assert!(!observed.timed_out);
     }
 
     #[tokio::test]
-    async fn a_hung_daemon_is_bounded_when_the_runtime_was_asked_for() {
+    async fn a_daemon_that_does_not_answer_in_time_is_unknown_not_absent() {
+        let root = tempfile::tempdir().unwrap();
+        let host = Host::for_tests(root.path());
         let observed = observe(
             true,
             std::future::pending::<Observed>(),
-            Observed::default(),
+            vec![],
             Duration::from_millis(50),
         )
         .await;
-        assert_eq!(observed.name, "");
-    }
-
-    #[test]
-    fn the_cheap_lookup_reads_a_moved_docker_root_and_the_podman_socket() {
-        let root = tempfile::tempdir().unwrap();
-        let host = Host::for_tests(root.path());
-        std::fs::create_dir_all(root.path().join("etc/docker")).unwrap();
-        std::fs::write(
-            root.path().join("etc/docker/daemon.json"),
-            r#"{"data-root": "/data/docker"}"#,
-        )
-        .unwrap();
-        let docker = cheap_observed(Some("/var/run/docker.sock"), &host);
-        assert_eq!(storage_root(&docker, &host), "/data/docker");
-        let podman = cheap_observed(Some("/run/user/1000/podman/podman.sock"), &host);
-        assert_eq!(podman.name, "podman");
-        assert!(podman.rootless);
+        assert!(observed.timed_out);
+        let judged = judge_with(&observed, &host, &|| None);
+        assert_eq!(judged.runtime, "unknown");
+        assert_eq!(
+            codes(&judged),
+            ["runtime.timeout", "gpu_access.runtime_timeout"]
+        );
+        assert!(judged.findings.iter().all(|f| f.status == UNKNOWN));
+        assert_eq!(judged.storage_root, "");
     }
 }

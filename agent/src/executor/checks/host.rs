@@ -590,12 +590,7 @@ pub fn judge_interfaces(
 /// Room for the image and for the weights, on the filesystems that hold them,
 /// grouped by mount point: a node with one big filesystem needs room for both at
 /// once, and a node with two needs each separately.
-pub fn judge_disk(
-    host: &Host,
-    paths: &[WantedPath],
-    storage_root: &str,
-    headroom: f64,
-) -> Vec<CheckFinding> {
+pub fn judge_disk(host: &Host, paths: &[WantedPath], headroom: f64) -> Vec<CheckFinding> {
     let headroom = if headroom > 0.0 {
         headroom
     } else {
@@ -607,28 +602,37 @@ pub fn judge_disk(
         roles: Vec<String>,
         available: u64,
     }
-    let mut measured_any = false;
-    let mut total_need = 0_u64;
     let mut slots: Vec<Slot> = Vec::new();
+    let mut unmeasured: Vec<CheckFinding> = Vec::new();
     for wanted in paths {
-        let path = if wanted.role == "image_store" {
-            storage_root
-        } else {
-            wanted.path.as_str()
-        };
-        total_need += wanted.need_bytes;
-        let Some(found) = host.measure(path) else {
-            continue;
-        };
-        measured_any = true;
-        if wanted.need_bytes == 0 {
-            continue;
-        }
         let role = if wanted.role == "image_store" {
             "image"
         } else {
             wanted.role.as_str()
         };
+        // An empty path is a root nobody could name; it is never guessed.
+        let path = wanted.path.trim();
+        let found = if path.is_empty() {
+            None
+        } else {
+            host.measure(path)
+        };
+        let Some(found) = found else {
+            if wanted.need_bytes > 0 {
+                unmeasured.push(finding(
+                    "disk",
+                    "disk",
+                    WARN,
+                    "disk.unmeasured",
+                    path,
+                    vec![text("role", role), int("need_bytes", wanted.need_bytes)],
+                ));
+            }
+            continue;
+        };
+        if wanted.need_bytes == 0 {
+            continue;
+        }
         match slots.iter_mut().find(|s| s.mount == found.mount) {
             Some(slot) => {
                 slot.need += wanted.need_bytes;
@@ -642,17 +646,7 @@ pub fn judge_disk(
             }),
         }
     }
-    if !measured_any && total_need > 0 {
-        return vec![finding(
-            "disk",
-            "disk",
-            WARN,
-            "disk.unmeasured",
-            "",
-            vec![int("need_bytes", total_need)],
-        )];
-    }
-    if slots.is_empty() {
+    if slots.is_empty() && unmeasured.is_empty() {
         return vec![finding(
             "disk",
             "disk",
@@ -663,7 +657,7 @@ pub fn judge_disk(
         )];
     }
     slots.sort_by(|a, b| a.mount.cmp(&b.mount));
-    slots
+    let mut findings: Vec<CheckFinding> = slots
         .into_iter()
         .map(|slot| {
             let need = (slot.need as f64 * headroom) as u64;
@@ -690,7 +684,9 @@ pub fn judge_disk(
                 ],
             )
         })
-        .collect()
+        .collect();
+    findings.extend(unmeasured);
+    findings
 }
 
 // ── Memory shape ─────────────────────────────────────────────────────────────
@@ -1031,7 +1027,7 @@ mod tests {
         let host = Host::for_tests(root.path());
         let paths = [
             WantedPath {
-                path: String::new(),
+                path: "/var/lib/docker".into(),
                 role: "image_store".into(),
                 need_bytes: 1000,
             },
@@ -1041,7 +1037,7 @@ mod tests {
                 need_bytes: 2000,
             },
         ];
-        let findings = judge_disk(&host, &paths, "/var/lib/docker", 1.25);
+        let findings = judge_disk(&host, &paths, 1.25);
         assert_eq!(findings.len(), 2);
         assert_eq!(findings[0].subject, "/");
         assert_eq!(findings[1].subject, "/data");
@@ -1054,6 +1050,48 @@ mod tests {
         assert!(findings
             .iter()
             .all(|f| f.status == OK || f.status == BROKEN));
+    }
+
+    #[test]
+    fn an_empty_root_or_an_unreadable_path_is_unmeasured_never_a_silent_pass() {
+        let root = fixture();
+        fs::create_dir_all(root.path().join("data")).unwrap();
+        let host = Host::for_tests(root.path());
+        let paths = [
+            WantedPath {
+                path: String::new(),
+                role: "image_store".into(),
+                need_bytes: 1000,
+            },
+            WantedPath {
+                path: "/data/hub".into(),
+                role: "weights".into(),
+                need_bytes: 2000,
+            },
+        ];
+        let findings = judge_disk(&host, &paths, 1.25);
+        let unmeasured: Vec<_> = findings
+            .iter()
+            .filter(|f| f.reason_code == "disk.unmeasured")
+            .collect();
+        assert_eq!(unmeasured.len(), 1, "{findings:?}");
+        assert_eq!(unmeasured[0].status, WARN);
+        assert!(matches!(
+            reading_of(unmeasured[0], "role"),
+            Some(Value::Text(v)) if v == "image"
+        ));
+        // The path that could be read is still judged.
+        assert!(findings.iter().any(|f| f.reason_code == "disk.fits"));
+        // Nothing to write on an empty root is not a finding.
+        let idle = [WantedPath {
+            path: String::new(),
+            role: "image_store".into(),
+            need_bytes: 0,
+        }];
+        assert_eq!(
+            judge_disk(&host, &idle, 1.25)[0].reason_code,
+            "disk.nothing_to_write"
+        );
     }
 
     #[test]
@@ -1071,7 +1109,7 @@ mod tests {
             role: "weights".into(),
             need_bytes: 10,
         }];
-        let findings = judge_disk(&host, &paths, "", 1.25);
+        let findings = judge_disk(&host, &paths, 1.25);
         // This node's home is its own mount, not the control plane's path.
         assert_eq!(findings[0].subject, "/home/spark");
     }
@@ -1084,14 +1122,14 @@ mod tests {
             role: "weights".into(),
             need_bytes: 10,
         }];
-        let findings = judge_disk(&host, &need, "/var/lib/docker", 1.25);
+        let findings = judge_disk(&host, &need, 1.25);
         assert_eq!(findings[0].reason_code, "disk.unmeasured");
         let none = [WantedPath {
             path: "/x".into(),
             role: "weights".into(),
             need_bytes: 0,
         }];
-        let findings = judge_disk(&host, &none, "/var/lib/docker", 1.25);
+        let findings = judge_disk(&host, &none, 1.25);
         assert_eq!(findings[0].reason_code, "disk.nothing_to_write");
     }
 

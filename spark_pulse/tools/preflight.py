@@ -65,7 +65,6 @@ from spark_pulse import tools
 from spark_pulse.agent import checks as node_checks
 from spark_pulse.tools import backends, discovery
 from spark_pulse.tools.backends import runtime_report
-from spark_pulse.tools.backends.runtime_report import DOCKER_ROOT
 from spark_pulse.tools import memory_shape, vram
 
 logger = logging.getLogger(__name__)
@@ -277,7 +276,15 @@ class AgentNodeChecker:
     def fabric(self, node_count: int = 1) -> Any | None:
         if self._target is None:
             return None
-        return _fabric_from_agent(self._target, node_count)
+        from_heartbeat = _fabric_from_agent(self._target, node_count)
+        if from_heartbeat is not None:
+            return from_heartbeat
+        # A heartbeat with no RoCE links: ask for the same read directly.
+        try:
+            reply = self.check(node_checks.CheckRequest(checks=[node_checks.FABRIC]))
+        except node_checks.NodeChecksUnavailable:
+            return None
+        return discovery.fabric_from_facts(reply, node_count=node_count)
 
 
 def checker_for(
@@ -386,7 +393,7 @@ class _NodeFacts:
     #: daemon, how a container reaches the GPU, and what rootless Podman
     #: needs (#168). ``None`` until it has been asked.
     runtime: Any = None  # backends.runtime_report.RuntimeReport | None
-    docker_root: str = DOCKER_ROOT
+    docker_root: str = ""
     #: The agent's reply to the node-local request, or ``None``.
     reply: node_checks.NodeChecks | None = None
     #: The disk findings, asked once the bytes to land are known; ``None`` when
@@ -434,7 +441,7 @@ def _gather(
     facts.runtime = backends.backend_for().diagnose(
         _agent_node_id(target), target.label, check=lambda _request: reply
     )
-    facts.docker_root = facts.runtime.storage_root or DOCKER_ROOT
+    facts.docker_root = reply.storage_root
     facts.fabric = checker.fabric(node_count)
     return facts
 
@@ -451,7 +458,9 @@ def _measure_disk(
     request = node_checks.CheckRequest(
         checks=[node_checks.DISK],
         paths=[
-            ("", node_checks.IMAGE_STORE, image_needed),
+            # The root the first reply named; empty when the runtime did not
+            # say, which the agent reports as unmeasured rather than guessing.
+            (facts.docker_root, node_checks.IMAGE_STORE, image_needed),
             (_for_the_node(hub_dir), "weights", model_needed),
         ],
         disk_headroom=DISK_HEADROOM,
@@ -985,6 +994,20 @@ def _check_ports(target: NodeTarget, ctx: _Context) -> list[Check]:
                     role=label,
                 )
             )
+    if not checks:
+        return [
+            _check(
+                CHECK_PORTS,
+                "Ports",
+                target,
+                STATUS_WARN,
+                f"could not list listening ports on {target.label}: the agent "
+                "returned no reading for them",
+                "Nothing answered for the node's listening sockets, so a "
+                "conflict would only surface at start.",
+                api_port=api_port,
+            )
+        ]
     return checks
 
 
@@ -1079,6 +1102,19 @@ def _check_interfaces(target: NodeTarget, ctx: _Context) -> list[Check]:
                 interface=name,
             )
         )
+    if not facts.findings("interfaces"):
+        return [
+            _check(
+                CHECK_INTERFACES,
+                "Interfaces",
+                target,
+                STATUS_WARN,
+                f"could not list interfaces on {target.label}: the agent "
+                "returned no reading for them",
+                "The names cannot be confirmed, and a wrong one aborts the "
+                "collective at launch.",
+            )
+        ]
     return checks
 
 
@@ -1364,7 +1400,7 @@ def _check_disk(target: NodeTarget, ctx: _Context) -> list[Check]:
         ]
 
     found = facts.disk or []
-    if not found or found[0].reason == "disk.unmeasured":
+    if not found:
         if not image_needed and not model_needed:
             return [
                 _check(
@@ -1391,6 +1427,27 @@ def _check_disk(target: NodeTarget, ctx: _Context) -> list[Check]:
 
     checks: list[Check] = []
     for finding in found:
+        if finding.reason == "disk.unmeasured":
+            role = str(finding.get("role"))
+            checks.append(
+                _check(
+                    CHECK_DISK,
+                    "Disk",
+                    target,
+                    STATUS_WARN,
+                    f"could not measure free space for {_DISK_WHAT.get(role, role)} "
+                    f"on {target.label}"
+                    + (f" ({finding.subject})" if finding.subject else "")
+                    + f", and {_bytes(int(finding.get('need_bytes') or 0))} "
+                    "has to land there",
+                    "The agent could not read the filesystem, or does not know "
+                    "where the runtime keeps images. Check free space by hand "
+                    "before deploying: a transfer that fills the disk leaves a "
+                    "partial copy behind that has to be cleaned up.",
+                    role=role,
+                )
+            )
+            continue
         if finding.reason == "disk.nothing_to_write":
             checks.append(
                 _check(
@@ -2468,12 +2525,17 @@ def run(
         )
     facts = {t.id: f for t, f in zip(node_targets, gathered)}
 
+    # An agent that only predates ``CheckNode`` still answers the container
+    # service and the model catalogue, so it is asked for them.
+    answering = [
+        t for t in node_targets if facts[t.id].reachable or facts[t.id].agent_outdated
+    ]
     reachable = [t for t in node_targets if facts[t.id].reachable]
-    image_rows, wanted_digest, image_bytes = _image_rows(reachable, plan, services)
+    image_rows, wanted_digest, image_bytes = _image_rows(answering, plan, services)
     image_bytes_by_node = _registry_sizes(
-        reachable, str(plan.get("image_ref") or ""), image_rows
+        answering, str(plan.get("image_ref") or ""), image_rows
     )
-    model_rows, model_bytes = _model_rows(reachable, plan, model_presence)
+    model_rows, model_bytes = _model_rows(answering, plan, model_presence)
     read_config = model_config or _model_config
 
     ctx = _Context(

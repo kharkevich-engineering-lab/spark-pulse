@@ -107,16 +107,15 @@ pub fn run(req: &CheckNode, observed: &runtime::Observed, host: &host::Host) -> 
     let wants = |name: &str| req.checks.iter().any(|c| c == name);
     let mut reply = NodeChecks::default();
 
-    // The runtime comes first: the disk check measures where it keeps images.
-    let storage_root = if wants("runtime") {
+    // Only the runtime check asks about the runtime. Where it keeps images is
+    // reported with it, and the control plane sends that root back as the
+    // image-store path of a later disk request: nothing here guesses one.
+    if wants("runtime") {
         let judged = runtime::judge(observed, host);
         reply.runtime = judged.runtime.to_string();
         reply.findings.extend(judged.findings);
-        judged.storage_root
-    } else {
-        runtime::storage_root(observed, host)
-    };
-    reply.storage_root = storage_root.clone();
+        reply.storage_root = judged.storage_root;
+    }
 
     // `gpu` and `memory_shape` each need the other's reading (a GPU that
     // reports its own memory makes the host pool's shape beside the point), so
@@ -175,13 +174,18 @@ pub fn run(req: &CheckNode, observed: &runtime::Observed, host: &host::Host) -> 
         ));
     }
 
+    if wants("fabric") {
+        // The same reads the heartbeat carries, for a node whose heartbeat has
+        // none: the RoCE devices under /sys/class/infiniband with their netdev
+        // and port state, and the addresses. No shell.
+        reply.roce_links = crate::facts::roce_links();
+        reply.interfaces = crate::facts::interfaces().0;
+    }
+
     if wants("disk") {
-        reply.findings.extend(host::judge_disk(
-            host,
-            &req.paths,
-            &storage_root,
-            req.disk_headroom,
-        ));
+        reply
+            .findings
+            .extend(host::judge_disk(host, &req.paths, req.disk_headroom));
     }
 
     if wants("memory_shape") {

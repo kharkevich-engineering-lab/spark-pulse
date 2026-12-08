@@ -161,6 +161,8 @@ def answer(request: nc.CheckRequest, host: SimHost) -> nc.NodeChecks:
         reply.findings.extend(_ports(request, host))
     if request.wants(nc.INTERFACES) and (request.netdevs or request.ibdevs):
         reply.findings.extend(_interfaces(request, host))
+    if request.wants(nc.FABRIC) and host.fabric_output is not None:
+        reply.roce_links, reply.interfaces = _fabric_messages(host)
     if request.wants(nc.DISK):
         reply.findings.extend(_disk(request, host, reply.storage_root))
     if request.wants(nc.MEMORY_SHAPE) and not reports_gpu_memory:
@@ -428,47 +430,85 @@ def _interfaces(request: nc.CheckRequest, host: SimHost) -> list[nc.Finding]:
     return findings
 
 
+def _fabric_messages(host: SimHost) -> tuple[list[Any], list[Any]]:
+    """``ibdev2netdev`` and ``ip addr`` as the heartbeat's typed messages."""
+    from spark_pulse.agent import agent_pb2 as pb
+
+    ibdev, _, addrs = (host.fabric_output or "").partition("\n== addr\n")
+    links = []
+    for line in ibdev.splitlines():
+        parts = line.split()
+        if len(parts) >= 5:
+            links.append(
+                pb.RoceLink(
+                    hca=parts[0],
+                    netdev=parts[4],
+                    is_up="(Up)" in line,
+                )
+            )
+    interfaces = []
+    for line in addrs.splitlines():
+        parts = line.split()
+        if "inet" in parts:
+            name = parts[1].rstrip(":")
+            ip, _, prefix = parts[parts.index("inet") + 1].partition("/")
+            interfaces.append(
+                pb.NetworkInterface(
+                    name=name, ip=ip, prefix_length=int(prefix or 0), is_up=True
+                )
+            )
+    return links, interfaces
+
+
 def _disk(
     request: nc.CheckRequest, host: SimHost, storage_root: str
 ) -> list[nc.Finding]:
     headroom = request.disk_headroom or 1.25
-    total_need = sum(need for _, _, need in request.paths)
-    if host.disk_total_bytes is None:
-        if total_need:
-            return [
-                _f(
-                    "disk",
-                    "disk",
-                    nc.STATUS_WARN,
-                    "disk.unmeasured",
-                    need_bytes=total_need,
-                )
-            ]
-        return [_f("disk", "disk", nc.STATUS_OK, "disk.nothing_to_write")]
     need = 0
     roles: list[str] = []
-    for _, role, wanted in request.paths:
+    findings: list[nc.Finding] = []
+    for path, role, wanted in request.paths:
+        label = "image" if role == nc.IMAGE_STORE else role
+        # An empty root is never guessed, and a filesystem that cannot be
+        # measured is never a silent pass.
+        if not path.strip() or host.disk_total_bytes is None:
+            if wanted:
+                findings.append(
+                    _f(
+                        "disk",
+                        "disk",
+                        nc.STATUS_WARN,
+                        "disk.unmeasured",
+                        path.strip(),
+                        role=label,
+                        need_bytes=wanted,
+                    )
+                )
+            continue
         if wanted:
             need += wanted
-            roles.append("image" if role == nc.IMAGE_STORE else role)
-    if not need:
-        return [_f("disk", "disk", nc.STATUS_OK, "disk.nothing_to_write")]
-    needed = int(need * headroom)
-    fits = host.disk_free_bytes >= needed
-    return [
-        _f(
-            "disk",
-            "disk",
-            nc.STATUS_OK if fits else nc.STATUS_BROKEN,
-            "disk.fits" if fits else "disk.short",
-            host.mount,
-            mount=host.mount,
-            available_bytes=host.disk_free_bytes,
-            needed_bytes=needed,
-            **{"for": roles},
-            headroom_percent=round((headroom - 1.0) * 100),
+            roles.append(label)
+    if need:
+        needed = int(need * headroom)
+        fits = host.disk_free_bytes >= needed
+        findings.insert(
+            0,
+            _f(
+                "disk",
+                "disk",
+                nc.STATUS_OK if fits else nc.STATUS_BROKEN,
+                "disk.fits" if fits else "disk.short",
+                host.mount,
+                mount=host.mount,
+                available_bytes=host.disk_free_bytes,
+                needed_bytes=needed,
+                **{"for": roles},
+                headroom_percent=round((headroom - 1.0) * 100),
+            ),
         )
-    ]
+    if not findings:
+        return [_f("disk", "disk", nc.STATUS_OK, "disk.nothing_to_write")]
+    return findings
 
 
 def _shape(request: nc.CheckRequest, host: SimHost) -> nc.Finding | None:
