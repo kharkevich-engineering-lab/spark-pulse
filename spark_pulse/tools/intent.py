@@ -447,13 +447,33 @@ def _resolve_model(
             return resolved, True, []
         if held and lacking:
             warnings.append(_partial_message(resolved, lacking, nodes or [], held))
+            _note_pin(warnings, lacking)
             return resolved, False, lacking
         warnings.append(
             f"model '{resolved}' is not in the local catalogue and would have "
             "to be downloaded before this can run"
         )
+        _note_pin(warnings, list(nodes or []))
         return resolved, False, list(nodes or [])
     return resolved, True, []
+
+
+def _note_pin(warnings: list[str], lacking: list[str]) -> None:
+    """Say so when ``models.download_on`` pins a node the downloads will not use."""
+    from spark_pulse.config import config
+    from spark_pulse.tools import download_target
+
+    try:
+        mode, pinned = download_target.parse_mode(config.models_download_on)
+        note = (
+            download_target.pin_override_note(pinned, lacking)
+            if mode == "node" and lacking
+            else ""
+        )
+    except Exception:  # noqa: BLE001 — a note is never worth a failed plan
+        return
+    if note:
+        warnings.append(note)
 
 
 def _partial_message(

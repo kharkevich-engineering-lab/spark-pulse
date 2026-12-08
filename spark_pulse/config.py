@@ -656,9 +656,13 @@ class _Config:
         """Where a model download runs: ``control``, ``auto`` or ``node:<id>``.
 
         ``control`` is the default, so a control plane that never chose reads
-        no node's reachability (``outbound._in_use``). ``auto`` is the control node when it has an agent and
-        room, else the deploy's rank-0 node, else the node with the most free
-        disk that reaches the Hub (``tools/download_target.py``). A value that
+        no node's reachability (``outbound._in_use``). ``auto`` is the control
+        node when it has an agent and room; failing that, for a run across
+        several nodes, each node that lacks the model downloads its own copy,
+        and for a single node the deploy's rank-0 node, else the node with the
+        most free disk that reaches the Hub (``tools/download_target.py``). A
+        pinned ``node:<id>`` is a default, not a cage: nodes of the run it is
+        not among, and that lack the model, download for themselves. A value that
         is none of the three reads as ``control``, the default, so a settings
         file written by hand cannot make a download refuse to start.
         """

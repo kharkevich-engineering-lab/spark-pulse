@@ -802,6 +802,16 @@ def _active_download_for(
     return None
 
 
+def _active_downloads_for(model: str) -> list[dict[str, Any]]:
+    """Every unfinished job for this model, on any target."""
+    with _jobs_lock:
+        return [
+            dict(j)
+            for j in _jobs.values()
+            if j.get("status") in _ACTIVE_DOWNLOAD_STATES and j.get("model") == model
+        ]
+
+
 def _same_target(job: dict[str, Any], target: Any) -> bool:
     """Whether a job runs where ``target`` says: same kind, same node id."""
     return (job.get("target") or "control") == target.kind and (
@@ -870,10 +880,36 @@ def start_download(
             f"Source '{src.get('name')}' is a local path — nothing to download"
         )
 
-    plan = _plan_files(model, src, revision, allow_patterns)
-    estimated = _plan_bytes(plan)
     from spark_pulse.tools import download_target
 
+    # Already downloading? Looked up by the model *before* any target is
+    # decided: a retry must get the running job back whatever the target would
+    # resolve to now (the fleet's disk and reach move), and it costs no hub
+    # call. Two jobs for one model on one machine are not two downloads: they
+    # write into the same HuggingFace cache directory, so both fetch the same
+    # files, both report the size of that shared directory as their own
+    # progress, and cancelling one leaves the other running. A *different*
+    # request, or a different node *named* by the caller, gets a refusal
+    # instead: see ``DownloadInProgress``. A caller that hands in a ``target``
+    # (the per-node jobs of a multi-node run) is matched on that target alone.
+    if target is None:
+        existing = _active_download_for(model)
+        if existing is not None:
+            if not _same_request(
+                existing, src.get("name"), revision, allow_patterns
+            ) or (node and not download_target.names_job(node, existing)):
+                raise DownloadInProgress(existing)
+            logger.info(
+                "download of %s is already %s (job %s); returning it rather "
+                "than starting a second",
+                model,
+                existing.get("status"),
+                existing.get("id"),
+            )
+            return existing
+
+    plan = _plan_files(model, src, revision, allow_patterns)
+    estimated = _plan_bytes(plan)
     if target is None:
         target = download_target.resolve(
             mode=config.models_download_on,
@@ -881,28 +917,12 @@ def start_download(
             needed_bytes=estimated,
             deploy_node=deploy_node,
         )
-
-    # Already downloading *there*? Two jobs for one model on one machine are
-    # not two downloads: they write into the same HuggingFace cache directory,
-    # so both fetch the same files, both report the size of that shared
-    # directory as their own progress, and cancelling one leaves the other
-    # running. The same request gets the running job back — a deploy that
-    # offers to fetch a missing model has to be safe to retry. A *different*
-    # one gets a refusal instead: see ``DownloadInProgress``. The target is part
-    # of the key, so the one-job-per-node downloads of a multi-node run are
-    # not mistaken for duplicates of each other.
-    existing = _active_download_for(model, target)
-    if existing is not None:
-        if not _same_request(existing, src.get("name"), revision, allow_patterns):
-            raise DownloadInProgress(existing)
-        logger.info(
-            "download of %s is already %s (job %s); returning it rather than "
-            "starting a second",
-            model,
-            existing.get("status"),
-            existing.get("id"),
-        )
-        return existing
+    else:
+        existing = _active_download_for(model, target)
+        if existing is not None:
+            if not _same_request(existing, src.get("name"), revision, allow_patterns):
+                raise DownloadInProgress(existing)
+            return existing
     if not target.is_node:
         check_disk_space(estimated)
 
@@ -972,6 +992,16 @@ def start_downloads(
             f"Source '{src.get('name')}' is a local path — nothing to download"
         )
     from spark_pulse.tools import download_target
+
+    # A retry gets the running jobs back before anything is asked of the hub
+    # or the fleet.
+    running = _active_downloads_for(model)
+    if running and not node:
+        if not all(
+            _same_request(j, src.get("name"), revision, allow_patterns) for j in running
+        ):
+            raise DownloadInProgress(running[0])
+        return running
 
     nodes = download_target.nodes_lacking(model, run_nodes or [])
     needed = _plan_bytes(_plan_files(model, src, revision, allow_patterns))
@@ -1322,13 +1352,46 @@ def _node_record(node_id: str) -> Any:
     raise ValueError(f"node {node_id!r} is no longer registered")
 
 
-def _store_manifest(model: str, commit: str, ref: str, trees: dict[str, Any]) -> None:
-    """Keep the manifest, ref and marker the verifier will need, here.
+CONTROL_SCOPE = "control"
+
+
+def store_repo(model: str, scope: str = "") -> Path:
+    """Where the manifest and refs for ``model`` are kept for one copy.
+
+    A copy is one place: the control plane's or one node's, so two nodes
+    holding different revisions or different filters never share a file.
+    """
+    return manifest_store() / (scope or CONTROL_SCOPE) / repo_dir_name(model)
+
+
+def store_marker_repo(model: str, scope: str, commit: str) -> Path:
+    """The directory whose ``.spark-pulse`` marker belongs to (scope, revision)."""
+    return store_repo(model, scope) / "revisions" / commit
+
+
+def _scope_of(node: str) -> str:
+    """The store scope for a node named by id or address: its registry id."""
+    from spark_pulse import tools
+
+    try:
+        # registry-all: looks up a node a copy was already recorded against
+        records = tools.node_registry.list_nodes()
+        record = next((r for r in records if node in (r.id, r.address)), None)
+    except Exception:  # noqa: BLE001 — fall back to what was named
+        record = None
+    return record.id if record else node
+
+
+def _store_manifest(
+    model: str, commit: str, ref: str, trees: dict[str, Any], scope: str = ""
+) -> None:
+    """Keep the manifest and ref the verifier will need, here, for one copy.
 
     The control plane is the verifier and a node holds only bytes, so what a
-    control-only plane knows about the model is what it wrote here.
+    control-only plane knows about the model is what it wrote here, keyed by
+    the copy (``scope``: a node id, or the control plane) and the revision.
     """
-    repo = manifest_store() / repo_dir_name(model)
+    repo = store_repo(model, scope)
     (repo / "trees").mkdir(parents=True, exist_ok=True)
     (repo / "refs").mkdir(parents=True, exist_ok=True)
     (repo / "trees" / f"{commit}.json").write_text(
@@ -1369,47 +1432,36 @@ def _run_node_download(job_id: str, source: dict[str, Any], target: Any) -> None
         plan = manifest["plan"]
         revision = job.get("revision") or "main"
         ref = "" if hub_cache.is_commit_hash(str(revision)) else str(revision)
-        _store_manifest(model, commit, ref, manifest["trees"])
+        scope = target.node_id
+        _store_manifest(model, commit, ref, manifest["trees"], scope)
         total = _plan_bytes(plan)
         _set_job(
             job_id, bytes_total=total, files_total=len(plan), revision_commit=commit
         )
 
         marker = ""
-        stored_marker = (
-            manifest_store()
-            / repo_dir_name(model)
-            / hub_cache.MARKER_DIRNAME
-            / hub_cache.MARKER_FILENAME
-        )
+        marker_repo = str(store_marker_repo(model, scope, commit))
         if not patterns:
             # A full download has no filter: one an earlier filtered download
-            # recorded would make the verifier expect a subset of what is here.
-            stored_marker.unlink(missing_ok=True)
+            # of this revision on this node recorded would make the verifier
+            # expect a subset of what is here.
+            Path(hub_cache.marker_path(marker_repo)).unlink(missing_ok=True)
         if patterns:
-            marker = json.dumps(
-                hub_cache.marker_payload(
-                    model,
-                    commit,
-                    {
-                        "bytes_present": total,
-                        "files_present": len(plan),
-                        "evidence": hub_cache.EVIDENCE_DOWNLOAD,
-                    },
-                    source=str(source.get("name") or ""),
-                    allow_patterns=patterns,
-                ),
-                sort_keys=True,
+            payload = hub_cache.marker_payload(
+                model,
+                commit,
+                {
+                    "bytes_present": total,
+                    "files_present": len(plan),
+                    "evidence": hub_cache.EVIDENCE_DOWNLOAD,
+                },
+                source=str(source.get("name") or ""),
+                allow_patterns=patterns,
             )
+            marker = json.dumps(payload, sort_keys=True)
             # The control plane's own copy of the filter, so presence judges the
             # node's snapshot against the files that were asked for.
-            marker_dir = (
-                manifest_store() / repo_dir_name(model) / hub_cache.MARKER_DIRNAME
-            )
-            marker_dir.mkdir(parents=True, exist_ok=True)
-            (marker_dir / hub_cache.MARKER_FILENAME).write_text(
-                marker, encoding="utf-8"
-            )
+            hub_cache.write_marker(marker_repo, payload)
 
         from spark_pulse import tools
 
@@ -2256,6 +2308,41 @@ def _node_services(services: Any | None = None) -> Callable[[Any], Any]:
     return tools.node_service.NodeServices()
 
 
+def _stored_copy(
+    model: str, scope: str, revision: str | None
+) -> tuple[str, dict[str, Any], list[str] | None] | None:
+    """``(commit, manifest, patterns)`` kept for one node's copy, or ``None``.
+
+    When the store holds nothing (a standby that never ran the download: the
+    store is on the leader's disk) the manifest is fetched from the hub for the
+    revision and kept, rather than calling the node's copy unverifiable. The
+    filter a filtered download used lives only with the store, so a refetched
+    manifest judges against the whole revision.
+    """
+    repo = str(store_repo(model, scope))
+    commit = hub_cache.resolve_commit(repo, revision)
+    manifest = hub_cache.read_manifest(repo, commit) if commit else None
+    if commit is None or manifest is None:
+        try:
+            fetched = _hub_manifest(model, get_source(None), revision, None)
+            ref = (
+                ""
+                if not revision or hub_cache.is_commit_hash(str(revision))
+                else str(revision)
+            )
+            _store_manifest(model, fetched["commit"], ref, fetched["trees"], scope)
+        except Exception:  # noqa: BLE001 — the hub cannot be asked: unverifiable
+            return None
+        commit = fetched["commit"]
+        manifest = hub_cache.read_manifest(repo, commit)
+        if manifest is None:
+            return None
+    patterns = hub_cache.marker_patterns(
+        hub_cache.read_marker(str(store_marker_repo(model, scope, commit))), commit
+    )
+    return commit, manifest, patterns
+
+
 def presence(
     model_id: str,
     nodes: list[str],
@@ -2291,21 +2378,8 @@ def presence(
     # The node's own marker is not in the listing — it sits beside the
     # snapshot, not inside it — so the filter travels from this side.
     allow_patterns = local_report.get("allow_patterns")
-    if commit is None or manifest is None:
-        # No copy on this machine: a model downloaded onto a node (#287) leaves
-        # its manifest, ref and marker in the store the control plane keeps, so
-        # the node's listing is still judged against the hub's own file list.
-        stored = str(manifest_store() / repo_dir_name(model_id))
-        stored_commit = hub_cache.resolve_commit(stored, revision)
-        stored_manifest = (
-            hub_cache.read_manifest(stored, stored_commit) if stored_commit else None
-        )
-        if stored_commit and stored_manifest is not None:
-            commit, manifest = stored_commit, stored_manifest
-            require_manifest = True
-            allow_patterns = hub_cache.marker_patterns(
-                hub_cache.read_marker(stored), commit
-            )
+    local = (commit, manifest, require_manifest, allow_patterns)
+    seen: dict[str, str] = {}
     # Where the *node* keeps it: ``~/…`` when this machine's cache is under its
     # home, so a node with another home still finds what it downloaded.
     resolve = _node_services(services)
@@ -2313,6 +2387,16 @@ def presence(
     def _one(node: str) -> dict[str, Any]:
         from spark_pulse import tools
 
+        commit, manifest, require_manifest, allow_patterns = local
+        if commit is None or manifest is None:
+            # No copy on this machine: a model downloaded onto this node (#287)
+            # left its manifest and marker in the store, keyed by the node.
+            found = _stored_copy(model_id, _scope_of(node), revision)
+            if found is not None:
+                commit, manifest, allow_patterns = found
+                require_manifest = True
+        if commit:
+            seen[node] = str(commit)
         remote_dir = node_repo_dir(model_id, node)
         try:
             service = resolve(
@@ -2338,7 +2422,7 @@ def presence(
             results = list(pool.map(_one, nodes))
     return {
         "model": model_id,
-        "revision": commit,
+        "revision": local[0] or next(iter(seen.values()), None),
         # ``local`` stays a bool for callers that only ask "is it here", but it
         # is now the verified verdict rather than a directory listing.
         "local": local_report["state"] == hub_cache.STATE_VERIFIED,

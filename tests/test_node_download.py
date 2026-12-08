@@ -99,7 +99,7 @@ def test_the_node_path_is_home_relative_when_the_cache_is_under_home(
 def test_the_store_keeps_what_the_verifier_needs(hub):
     manifest = models_tool._hub_manifest("acme/m", SOURCE, None, None)
     models_tool._store_manifest("acme/m", COMMIT, "main", manifest["trees"])
-    repo = models_tool.manifest_store() / "models--acme--m"
+    repo = models_tool.manifest_store() / "control" / "models--acme--m"
     assert (repo / "refs" / "main").read_text() == COMMIT
     stored = json.loads((repo / "trees" / f"{COMMIT}.json").read_text())
     assert stored["files"]["m.gguf"]["lfs_sha256"] == SHA
@@ -153,7 +153,10 @@ def test_a_full_download_removes_the_marker_a_filtered_one_stored(hub, monkeypat
     target = SimpleNamespace(node_id="n1")
     stored = (
         models_tool.manifest_store()
+        / "n1"
         / "models--acme--m"
+        / "revisions"
+        / COMMIT
         / ".spark-pulse"
         / "replica.json"
     )
@@ -168,3 +171,28 @@ def test_a_full_download_removes_the_marker_a_filtered_one_stored(hub, monkeypat
     assert sent[-1] == "", "a full download sends none, so the node drops its own"
     assert not stored.exists()
     assert models_tool.get_download("full")["status"] == "completed"
+
+
+def test_two_nodes_keep_their_own_filter_for_one_revision(hub, monkeypatch):
+    for node, patterns in (("n1", ["*.gguf"]), ("n2", None)):
+        models_tool._store_manifest("acme/m", COMMIT, "main", {}, node)
+        if patterns:
+            models_tool.hub_cache.write_marker(
+                str(models_tool.store_marker_repo("acme/m", node, COMMIT)),
+                models_tool.hub_cache.marker_payload(
+                    "acme/m", COMMIT, {}, allow_patterns=patterns
+                ),
+            )
+    one = models_tool._stored_copy("acme/m", "n1", None)
+    two = models_tool._stored_copy("acme/m", "n2", None)
+    assert one[2] == ["*.gguf"] and two[2] is None
+
+
+def test_an_empty_store_refetches_the_manifest_before_giving_up(hub, monkeypatch):
+    monkeypatch.setattr(
+        models_tool, "get_source", lambda name=None: dict(SOURCE, type="hf_hub")
+    )
+    found = models_tool._stored_copy("acme/standby", "n9", None)
+    assert found is not None and found[0] == COMMIT
+    hub["info"] = RuntimeError("hub is down")
+    assert models_tool._stored_copy("acme/none", "n9", None) is None

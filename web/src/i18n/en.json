@@ -928,9 +928,9 @@
     "heading": "Models",
     "downloadModel": "Download model",
     "downloadOn": "Download on",
-    "downloadOnHint": "Where a model download runs. Automatic uses this machine when it has room, then the node the run starts on, then the node with the most free disk that reaches the Hub.",
+    "downloadOnHint": "Where a model download runs. Automatic uses the control plane when it has room; a multi-node run it cannot serve downloads on each node that lacks the model.",
     "downloadOnAuto": "Automatic",
-    "downloadOnControl": "This machine",
+    "downloadOnControl": "Control plane",
     "downloadOnUnknown": "{id} (unknown node)"
   },
   "mcp": {

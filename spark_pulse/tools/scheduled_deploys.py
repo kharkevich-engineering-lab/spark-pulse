@@ -122,6 +122,9 @@ class ScheduledDeploy(Base):
 #: table needs no column for them. ``download_job_id`` stays the first.
 JOBS_KEY = "_download_jobs"
 
+#: Where the terminal state of each of those jobs is kept as it lands.
+STATES_KEY = "_job_states"
+
 
 def jobs_of(entry: dict[str, Any]) -> list[str]:
     """Every download job an entry waits on: the first, then any others."""
@@ -312,12 +315,42 @@ def _spawn_deploy(entry: dict[str, Any]) -> None:
     ).start()
 
 
+def record_job_state(entry_id: str, job_id: str, status: str) -> dict[str, Any] | None:
+    """Keep a job's terminal state on the entry that waits for it.
+
+    The in-memory job table is cleared (Clear finished) and lost on restart;
+    what the entry decided on has to outlive it. The row is locked for the
+    read-modify-write so two jobs finishing together each keep their own.
+    """
+    with session_scope() as db:
+        row = db.get(ScheduledDeploy, entry_id, with_for_update=True)
+        if row is None:
+            return None
+        request = dict(row.request or {})
+        states = dict(request.get(STATES_KEY) or {})
+        states[job_id] = status
+        request[STATES_KEY] = states
+        row.request = request
+        return row.to_dict()
+
+
+def states_of(entry: dict[str, Any]) -> dict[str, str]:
+    """The terminal states recorded on an entry, by job id."""
+    return dict((entry.get("request") or {}).get(STATES_KEY) or {})
+
+
 def on_download_finished(job: dict[str, Any]) -> None:
     """Hook called by the download thread when a job reaches a terminal state.
 
     Runs on that thread on purpose: it is the thread that just finished the
     work, it is already a daemon doing something long, and doing the deploy
     inline means the model cannot be deleted between "arrived" and "used".
+
+    An entry acts only on **its own** jobs: a completed download of the same
+    model by another route does not deploy it from here (``reconcile`` still
+    notices a model that arrived any way at startup). Each job's terminal
+    state is written to the entry as it lands, and readiness is read from the
+    entry, never from the job table.
     """
     from spark_pulse.tools import leadership
 
@@ -326,42 +359,21 @@ def on_download_finished(job: dict[str, Any]) -> None:
         # standby), but only the leader deploys. What a standby skips is
         # settled by `reconcile()` when a replica takes the lease.
         return
-    model = str(job.get("model") or "")
+    job_id = str(job.get("id") or "")
     status = str(job.get("status") or "")
-    if not model:
+    if not job_id or status not in ("completed", "failed", "cancelled"):
         return
-    for entry in for_model(model):
-        jobs = jobs_of(entry)
-        if len(jobs) > 1:
-            if job.get("id") not in jobs:
-                continue
-            # One job per node: the deploy waits for every one of them, and
-            # any one failing settles the entry (the others are left running:
-            # a node that finished still holds a verified copy).
-            if status == "completed":
-                if all(_job_status(j, job) == "completed" for j in jobs):
-                    _deploy(entry)
-            elif status in ("failed", "cancelled"):
-                _finish(
-                    entry["id"],
-                    STATUS_FAILED if status == "failed" else STATUS_CANCELLED,
-                    error=str(job.get("error") or "")[:2000]
-                    or f"a node's download was {status}",
-                )
+    for entry in listing(active_only=True):
+        if job_id not in jobs_of(entry):
             continue
+        updated = record_job_state(entry["id"], job_id, status) or entry
         if status == "completed":
-            # Any completed download of this model will do, whichever job
-            # fetched it. What the entry is waiting for is the model, and
-            # refusing to notice it because it arrived by another route would
-            # leave a deployment queued behind a job that has already been
-            # superseded.
-            _deploy(entry)
-        elif status in ("failed", "cancelled"):
-            # A failure, in contrast, only settles the entries that were
-            # actually behind *this* job: another download's collapse says
-            # nothing about the one this deployment is waiting on.
-            if entry["download_job_id"] != job.get("id"):
-                continue
+            states = states_of(updated)
+            if all(states.get(j) == "completed" for j in jobs_of(updated)):
+                _deploy(updated)
+        else:
+            # One job failing or being cancelled settles the entry; a node
+            # that finished still holds a verified copy.
             _finish(
                 entry["id"],
                 STATUS_FAILED if status == "failed" else STATUS_CANCELLED,
@@ -370,17 +382,16 @@ def on_download_finished(job: dict[str, Any]) -> None:
             )
 
 
-def _job_status(job_id: str, current: dict[str, Any]) -> str:
-    """A job's status, taking the one that just finished as already settled."""
-    if job_id == current.get("id"):
-        return str(current.get("status") or "")
+def _terminal(job_id: str) -> str:
+    """A job's terminal status from the job table, or ``""`` if it is not one."""
     from spark_pulse import tools
 
     try:
         found = tools.models.get_download(job_id)
     except Exception:  # pragma: no cover
-        found = None
-    return str((found or {}).get("status") or "")
+        return ""
+    status = str((found or {}).get("status") or "")
+    return status if status in ("completed", "failed", "cancelled") else ""
 
 
 def reconcile() -> int:
@@ -412,12 +423,22 @@ def reconcile() -> int:
             settled += 1
             continue
         jobs = jobs_of(entry)
+        states = states_of(entry)
+        # A job that finished while the hook was not listening is read from
+        # the job table once and written to the entry.
+        for job_id in jobs:
+            if job_id not in states:
+                seen = _terminal(job_id)
+                if seen:
+                    entry = record_job_state(entry["id"], job_id, seen) or entry
+                    states = states_of(entry)
         if len(jobs) > 1:
-            states = [_job_status(j, {}) for j in jobs]
-            if all(st == "completed" for st in states):
+            if all(states.get(j) == "completed" for j in jobs):
                 _spawn_deploy(entry)
                 settled += 1
-            elif any(st in ("", "failed", "cancelled") for st in states):
+            elif any(states.get(j) in ("failed", "cancelled") for j in jobs) or any(
+                j not in states and tools.models.get_download(j) is None for j in jobs
+            ):
                 _finish(
                     entry["id"],
                     STATUS_FAILED,
@@ -429,7 +450,7 @@ def reconcile() -> int:
             present = tools.models.get_model(entry["model"]) is not None
         except Exception:  # pragma: no cover - catalogue is best effort
             continue
-        if present:
+        if present or (jobs and states.get(jobs[0]) == "completed"):
             _spawn_deploy(entry)
             settled += 1
             continue

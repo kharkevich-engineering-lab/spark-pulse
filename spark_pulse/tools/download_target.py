@@ -278,8 +278,8 @@ def resolve(
     if rank0 is not None:
         reach = _safe_reach(rank0, probes)
         free = _free(rank0, probes)
-        if reach == "unreachable":
-            skipped.append(f"{_label(rank0)} (rank 0) cannot reach the Hub")
+        if reach != "reachable":
+            skipped.append(f"{_label(rank0)} (rank 0) is {reach} to the Hub")
         elif needed_bytes and free is not None and free < needed_bytes:
             skipped.append(f"{_label(rank0)} (rank 0) has no room")
         else:
@@ -320,6 +320,16 @@ def resolve(
         if skipped
         else "no machine can download this model"
     )
+
+
+def names_job(token: str, job: dict[str, Any]) -> bool:
+    """Whether a node a caller named is where ``job`` runs."""
+    record = _find(token, _all_known())
+    if record is None:
+        return False
+    if record.is_control_plane:
+        return (job.get("target") or KIND_CONTROL) == KIND_CONTROL
+    return (job.get("node") or "") == record.id
 
 
 def nodes_lacking(model: str, run_nodes: list[str]) -> list[str]:
@@ -368,7 +378,12 @@ def resolve_run(
     """
     probes = probes or LiveProbes()
     nodes = [n for n in (run_nodes or []) if n]
-    chosen_mode, _ = parse_mode(mode)
+    chosen_mode, pinned = parse_mode(mode)
+    pin = requested_node or (pinned if chosen_mode == "node" else "")
+    if pin and nodes:
+        note = pin_override_note(pin, nodes)
+        if note:
+            return _per_node_targets(nodes, needed_bytes, probes, why=note)
     if requested_node or chosen_mode != MODE_AUTO or len(nodes) < 2:
         return [
             resolve(
@@ -391,6 +406,38 @@ def resolve_run(
         if not probes.control_has_agent()
         else "the control node has no room for the model"
     )
+    return _per_node_targets(nodes, needed_bytes, probes, why=why)
+
+
+def pin_override_note(pin: str, lacking: list[str]) -> str:
+    """Why a pinned or named node does not take a run's download, or ``""``.
+
+    The pin is a default, not a cage: nodes cannot copy to each other yet
+    (#313), so a pin that is not the only node lacking the model leaves the
+    others to download for themselves. A pin on the control node replicates
+    outwards and is always kept.
+    """
+    known = _all_known()
+    pinned = _find(pin, known)
+    if pinned is None or pinned.is_control_plane:
+        return ""
+    ids = {r.id for r in (_find(n, known) for n in lacking) if r is not None}
+    if ids == {pinned.id}:
+        return ""
+    names = ", ".join(sorted(n for n in lacking if n))
+    return (
+        f"{_label(pinned)} is pinned for downloads but does not lack the model "
+        f"alone; {names} download for themselves"
+        if pinned.id in ids
+        else f"{_label(pinned)} is pinned for downloads but is not among the nodes "
+        f"lacking the model; {names} download for themselves"
+    )
+
+
+def _per_node_targets(
+    nodes: list[str], needed_bytes: int, probes: Probes, *, why: str
+) -> list[Target]:
+    """One target per node of the run, each checked for room before any starts."""
     targets: list[Target] = []
     lacking: list[str] = []
     for token in nodes:

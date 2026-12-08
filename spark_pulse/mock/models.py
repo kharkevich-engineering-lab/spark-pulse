@@ -22,6 +22,8 @@ from spark_pulse.tools.models import (  # noqa: F401 — shared constants/helper
     DownloadInProgress,
     ManifestError,
     manifest_store,
+    store_marker_repo,
+    store_repo,
     node_repo_dir,
     gguf_quant,
     EVENT_CANCELLED,
@@ -583,6 +585,15 @@ def _active_download_for(
     return None
 
 
+def _active_downloads_for(model: str) -> list[dict[str, Any]]:
+    with _jobs_lock:
+        return [
+            dict(j)
+            for j in _jobs.values()
+            if j.get("status") in ("queued", "running") and j.get("model") == model
+        ]
+
+
 def start_downloads(
     model: str,
     source: str | None = None,
@@ -602,6 +613,14 @@ def start_downloads(
         )
     from spark_pulse.config import config
     from spark_pulse.tools import download_target
+
+    running = _active_downloads_for(model)
+    if running and not node:
+        if not all(
+            _same_request(j, src.get("name"), revision, allow_patterns) for j in running
+        ):
+            raise DownloadInProgress(running[0])
+        return running
 
     nodes = download_target.nodes_lacking(model, run_nodes or [])
     targets = download_target.resolve_run(
@@ -639,10 +658,21 @@ def start_download(
         raise ValueError(
             f"Source '{src.get('name')}' is a local path — nothing to download"
         )
-    estimated = estimate_size(model, src, revision, allow_patterns)
     from spark_pulse.config import config
     from spark_pulse.tools import download_target
 
+    # Same order as production: the running job for the model is looked up
+    # before any target is decided, so a retry gets it back whatever the fleet
+    # would resolve to now. See ``tools.models.start_download``.
+    if target is None:
+        existing = _active_download_for(model)
+        if existing is not None:
+            if not _same_request(
+                existing, src.get("name"), revision, allow_patterns
+            ) or (node and not download_target.names_job(node, existing)):
+                raise DownloadInProgress(existing)
+            return existing
+    estimated = estimate_size(model, src, revision, allow_patterns)
     # The same decision as production, over this simulated fleet.
     if target is None:
         target = download_target.resolve(
@@ -651,14 +681,12 @@ def start_download(
             needed_bytes=estimated,
             deploy_node=deploy_node,
         )
-    # Same rule as production: one active job per model *and target* — the
-    # same request gets the running job back, a different one gets a refusal.
-    # See ``tools.models.start_download`` for why two are never two downloads.
-    existing = _active_download_for(model, target)
-    if existing is not None:
-        if not _same_request(existing, src.get("name"), revision, allow_patterns):
-            raise DownloadInProgress(existing)
-        return existing
+    else:
+        existing = _active_download_for(model, target)
+        if existing is not None:
+            if not _same_request(existing, src.get("name"), revision, allow_patterns):
+                raise DownloadInProgress(existing)
+            return existing
     if not target.is_node:
         check_disk_space(estimated)
 
