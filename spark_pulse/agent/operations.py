@@ -398,20 +398,27 @@ class NodeOperations:
         command = self.hub.new_command(get_facts=pb.GetFacts())
         return await self._call(command, "facts")
 
-    async def get_node_stats(self, include: Sequence[str] = ()) -> pb.NodeStats:
+    async def get_node_stats(
+        self, include: Sequence[str] = (), stall_event_ms: int = 0
+    ) -> pb.NodeStats:
         """What the node is doing: utilisation, memory, disks, GPU processes.
 
         ``include`` names the sections to read (``gpus``, ``memory``,
-        ``buddy``, ``disks``, ``load``, ``proc_pressure``); empty is everything.
-        A sampler that wants ``proc_pressure`` alone makes the agent start no
-        process.
+        ``buddy``, ``disks``, ``load``, ``proc_pressure``, ``stalls``); empty is
+        everything but the last two. A sampler that wants ``proc_pressure``
+        alone makes the agent start no process. ``stalls`` asks the helper's
+        eBPF probe for the last minute of reclaim and compaction stalls (#256);
+        ``stall_event_ms`` is the length of a single stall that becomes a node
+        event (0 keeps the helper's own).
 
         The live half of ``get_facts``. Every node answers the same question,
         including the one this process runs on — the monitoring page asks all
         of them the same way.
         """
         command = self.hub.new_command(
-            get_node_stats=pb.GetNodeStats(include=list(include))
+            get_node_stats=pb.GetNodeStats(
+                include=list(include), stall_event_ms=stall_event_ms
+            )
         )
         return await self._call(command, "stats")
 

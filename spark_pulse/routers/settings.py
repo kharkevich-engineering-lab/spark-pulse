@@ -27,7 +27,11 @@ from fastapi import APIRouter, HTTPException
 
 from spark_pulse import cluster, tools
 from spark_pulse.agent.node_tuning import TUNING_IDS
-from spark_pulse.config import config
+from spark_pulse.config import (
+    STALL_EVENT_MS_MAX,
+    STALL_EVENT_MS_MIN,
+    config,
+)
 from spark_pulse.engines import reset_registry
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -107,6 +111,7 @@ _ALLOWED_MEMORY_KEYS = frozenset(
         "launch_wait_seconds",
         "lazy_nccl_communicators",
         "node_tuning",
+        "stall_event_ms",
     }
 )
 
@@ -329,6 +334,7 @@ def _settings_response() -> dict:
             "launch_wait_seconds": config.memory_launch_wait_seconds,
             "lazy_nccl_communicators": config.memory_lazy_nccl_communicators,
             "node_tuning": config.memory_node_tuning,
+            "stall_event_ms": config.memory_stall_event_ms,
         },
         "env_managed": config.env_managed,
         "environment": _environment_block(),
@@ -432,10 +438,22 @@ def update_settings(req: dict):
                     detail="memory.launch_wait_seconds must be whole seconds "
                     "from 0 to 3600",
                 )
+        if "stall_event_ms" in block:
+            stall = block["stall_event_ms"]
+            if (
+                isinstance(stall, bool)
+                or not isinstance(stall, int)
+                or not STALL_EVENT_MS_MIN <= stall <= STALL_EVENT_MS_MAX
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="memory.stall_event_ms must be whole milliseconds "
+                    f"from {STALL_EVENT_MS_MIN} to {STALL_EVENT_MS_MAX}",
+                )
         wrong = sorted(
             k
             for k, v in block.items()
-            if k not in ("node_tuning", "launch_wait_seconds")
+            if k not in ("node_tuning", "launch_wait_seconds", "stall_event_ms")
             and not isinstance(v, bool)
         )
         if wrong:

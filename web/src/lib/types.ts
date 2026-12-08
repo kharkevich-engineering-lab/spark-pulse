@@ -247,6 +247,9 @@ export interface NodeSignalSample {
   swap_in_per_second: number | null;
   swap_out_per_second: number | null;
   oom_kills_total: number | null;
+  /** Milliseconds in direct reclaim / compaction over the last minute, from the helper's probe; null when it is not attached. */
+  reclaim_stall_ms_per_min?: number | null;
+  compaction_stall_ms_per_min?: number | null;
   /** A counter went backwards (a reboot): the rates across it are null. */
   counter_reset: boolean;
   /** More than three intervals since the previous reading: no rates across it. */
@@ -265,6 +268,15 @@ export interface NodeSignalsWindow {
   volatile: boolean;
   /** Epoch seconds when this window began; it moves when the control plane restarts. */
   started_at: number;
+  /** The helper's stall probe, which has its own availability. */
+  stalls?: {
+    available: boolean;
+    reason: string | null;
+    /** Why compaction is not measured though reclaim is; null when it is. */
+    compaction?: string | null;
+    /** Set when the probe is attached but struggling. */
+    degraded?: string | null;
+  };
   series: NodeSignalSample[];
 }
 
@@ -547,6 +559,8 @@ export interface MemorySettings {
   check_before_launch?: boolean;
   /** How long the launch waits for memory, 0 to 3600. */
   launch_wait_seconds?: number;
+  /** A single reclaim or compaction stall at least this long (ms) becomes a node event. */
+  stall_event_ms?: number;
   /** Which node clean-ups the doctor checks. Checking changes nothing. */
   node_tuning?: NodeTuningId[];
 }
@@ -1544,7 +1558,7 @@ export interface InstallAgentRequest {
   passphrase?: string;
   sudo_password?: string;
   port?: number;
-  scope?: "auto" | "user" | "system";
+  scope?: "auto" | "user";
   control_host?: string;
 }
 

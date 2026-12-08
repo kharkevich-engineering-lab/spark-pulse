@@ -71,6 +71,16 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("NodeEvents", () => {
+  it("names the kinds an operator reads and keeps the raw id as a tooltip", async () => {
+    vi.mocked(fetchNodeEvents).mockResolvedValue(
+      win([event(1, { kind: "mem.oom_kill" }), event(2, { kind: "net.rdma_reg_mr_failed" })]),
+    );
+    renderList();
+    const chip = await screen.findByText("OOM kill");
+    expect(chip).toHaveAttribute("title", "mem.oom_kill");
+    expect(screen.getByText("RDMA registration failed")).toBeInTheDocument();
+  });
+
   it("lists events newest first with the kind, process and container", async () => {
     vi.mocked(fetchNodeEvents).mockResolvedValue(
       win([

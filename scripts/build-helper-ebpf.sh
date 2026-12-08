@@ -24,5 +24,7 @@ cargo "+${EBPF_TOOLCHAIN:-nightly-2026-12-07}" build --release --locked \
   --target bpfel-unknown-none -Z build-std=core
 
 mkdir -p prebuilt
-cp target/bpfel-unknown-none/release/oom prebuilt/oom.bpf.o
-echo "build-helper-ebpf: $(du -h prebuilt/oom.bpf.o | cut -f1) -> helper/ebpf/prebuilt/oom.bpf.o"
+for object in oom reclaim rdma; do
+  cp "target/bpfel-unknown-none/release/$object" "prebuilt/$object.bpf.o"
+  echo "build-helper-ebpf: $(du -h "prebuilt/$object.bpf.o" | cut -f1) -> helper/ebpf/prebuilt/$object.bpf.o"
+done

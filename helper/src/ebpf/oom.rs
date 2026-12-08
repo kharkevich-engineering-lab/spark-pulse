@@ -281,6 +281,14 @@ pub fn decode(
         f.and_then(|f| unsigned(data, f))
             .map(|n| n.saturating_mul(scale))
     };
+    // Best effort: the victim is usually gone by now. Pid 1 in its namespace is
+    // the container's keepalive, which is how a run's engine is told from it.
+    if let Some(ns) = std::fs::read_to_string(format!("/proc/{victim}/status"))
+        .ok()
+        .and_then(|status| ns_pid_of(&status))
+    {
+        detail.insert("ns_pid".to_string(), ns.to_string());
+    }
     if let Some(adj) = layout.oom_score_adj.and_then(|f| signed(data, f)) {
         detail.insert("oom_score_adj".to_string(), adj.to_string());
     }
@@ -325,6 +333,16 @@ pub fn decode(
         detail: detail.into_iter().collect(),
         seq: 0,
     })
+}
+
+/// The innermost pid of a process, from `/proc/<pid>/status`'s `NSpid:` line
+/// (`NSpid:\t4242\t1`: pid 4242 on the host, 1 in its own namespace).
+pub fn ns_pid_of(status: &str) -> Option<u32> {
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("NSpid:"))
+        .and_then(|rest| rest.split_whitespace().last())
+        .and_then(|n| n.parse().ok())
 }
 
 /// The probe.
@@ -873,6 +891,7 @@ print fmt: \"pid=%d\", REC->pid
             btf: dir.path().join("vmlinux"),
             tracefs: vec![dir.path().join("tracing")],
             proc_status: dir.path().join("status"),
+            infiniband: dir.path().join("infiniband"),
             page_size: 4096,
         };
         let seen = std::sync::Mutex::new(None);
@@ -888,5 +907,15 @@ print fmt: \"pid=%d\", REC->pid
         }
         let _ = OomProbe.attach(&env, &Seen(&seen));
         assert_eq!(*seen.lock().unwrap(), Some(false));
+    }
+
+    #[test]
+    fn the_namespace_pid_is_the_last_nspid_field() {
+        assert_eq!(
+            ns_pid_of("Name:\tx\nNSpid:\t4242\t1\nPid:\t4242\n"),
+            Some(1)
+        );
+        assert_eq!(ns_pid_of("NSpid:\t77\n"), Some(77));
+        assert_eq!(ns_pid_of("Name:\tx\n"), None);
     }
 }

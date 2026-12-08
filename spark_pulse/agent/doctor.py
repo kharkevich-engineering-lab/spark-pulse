@@ -2931,20 +2931,20 @@ async def _ssh_chown_caches(step: _SshStep, finding: Finding) -> Repair:
 
 
 async def _ssh_write_sudoers(step: _SshStep, finding: Finding) -> Repair:
-    """Write the three drop-ins again, the way the install does: staged, parsed
-    by ``visudo -cf``, then installed. Idempotent, so the ones already right
-    are written as they were."""
-    from spark_pulse.agent.bootstrap import (
-        SUDOERS_DROPINS,
-        InstallReport,
-        _write_dropin,
-    )
+    """Write the three drop-ins again with the agent's own installer
+    (``install --sudoers-only``): staged, parsed by ``visudo -cf``, then moved
+    into place. Idempotent, so the ones already right are written as they
+    were."""
+    from spark_pulse.agent.bootstrap import InstallReport, install_sudoers_dropins
 
     install = InstallReport(host="", username=step.caps.user)
-    await step.session.run(f"mkdir -p {shlex.quote(step.paths.staging)}", timeout=20)
-    for dropin in SUDOERS_DROPINS:
-        await _write_dropin(
-            step.session, step.runner, step.paths, step.caps, install, dropin
+    try:
+        await install_sudoers_dropins(
+            step.session, step.runner, step.caps, step.paths, install
+        )
+    except (BootstrapError, bundle.MissingAgentBinary) as exc:
+        return Repair(
+            finding.check, "write the sudoers drop-ins", False, str(exc)[:300]
         )
     if install.concessions:
         return Repair(

@@ -470,7 +470,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: helper-ebpf-object
-          path: helper/ebpf/prebuilt/oom.bpf.o
+          path: helper/ebpf/prebuilt/*.bpf.o
           if-no-files-found: error
 
   # Loads and attaches the object on a real kernel, as root with the
@@ -527,6 +527,12 @@ jobs:
           components: rustfmt, clippy
       - name: Check formatting
         run: cargo fmt --all --check
+        working-directory: helper
+      - name: Check the BPF crates' formatting
+        # helper/ebpf is outside the workspace (it builds for bpfel-unknown-none
+        # on nightly), so `cargo fmt --all` above never reached it. rustfmt
+        # only parses, so no target or dependency is needed.
+        run: rustfmt --edition 2021 --check ebpf/src/*.rs ebpf-common/src/lib.rs
         working-directory: helper
       - name: Lint
         run: cargo clippy --all-targets -- -D warnings

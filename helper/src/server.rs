@@ -8,7 +8,7 @@
 use crate::catalogue::{self, Env, Registered};
 use crate::proto::{
     helper_reply::Outcome, helper_request, Failure, FailureKind, HelloReply, HelperReply,
-    HelperRequest, Pong, Unavailable, Unit,
+    HelperRequest, Pong, StallSummaries, Unavailable, Unit,
 };
 use prost::Message;
 use std::io::{Read, Write};
@@ -24,8 +24,8 @@ use std::time::{Duration, Instant};
 pub const MAX_FRAME: usize = 1 << 20;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONNECTIONS: usize = 32;
-/// Actions running at once. `Hello`, `Ping` and `PollEvents` never take a slot,
-/// so a slow action cannot block them.
+/// Actions running at once. `Hello`, `Ping`, `PollEvents` and `ReadStallSummaries`
+/// never take a slot, so a slow action cannot block them.
 const MAX_ACTIONS: usize = 4;
 
 /// The directory override; the units use their own default and never set it.
@@ -459,11 +459,39 @@ impl Server {
             helper_request::Action::PollEvents(poll) => {
                 Outcome::Events(self.probes.poll(poll.after_cursor, poll.max))
             }
+            helper_request::Action::ReadStallSummaries(read) => {
+                Outcome::Stalls(self.stall_summaries(read.stall_event_ms))
+            }
             other => return self.run_action(id, name, other, peer, actions),
         };
         HelperReply {
             id,
             outcome: Some(outcome),
+        }
+    }
+
+    /// The reclaim and compaction stalls of the last minute (#256): the probe's
+    /// aggregates when it is attached, and otherwise no summaries and the reason
+    /// -- never an empty list that would read as a quiet node.
+    fn stall_summaries(&self, stall_event_ms: u32) -> StallSummaries {
+        match self.probes.stall_summaries(stall_event_ms) {
+            Ok(summaries) => {
+                let (compaction, degraded) = self.probes.stall_notes();
+                StallSummaries {
+                    summaries: summaries.iter().map(|s| s.to_proto()).collect(),
+                    window_seconds: crate::ebpf::reclaim::WINDOW.as_secs() as u32,
+                    unavailable: String::new(),
+                    compaction_unavailable: compaction.unwrap_or_default(),
+                    degraded: degraded.unwrap_or_default(),
+                }
+            }
+            Err(reason) => StallSummaries {
+                summaries: Vec::new(),
+                window_seconds: 0,
+                unavailable: reason,
+                compaction_unavailable: String::new(),
+                degraded: String::new(),
+            },
         }
     }
 
@@ -576,6 +604,10 @@ impl Server {
         for (capability, status) in self.probes.report() {
             match status {
                 Ok(()) => capabilities.push(capability.to_string()),
+                // A probe that does not apply to this node (no RoCE links) is
+                // absent, not faulted: it is neither offered nor listed as
+                // something that failed.
+                Err(reason) if reason.starts_with(crate::ebpf::NOT_APPLICABLE) => {}
                 Err(reason) => unavailable.push(Unavailable {
                     capability: capability.to_string(),
                     reason,

@@ -49,7 +49,7 @@ from sqlalchemy import Float, Index, Integer, String, Text, delete, func, select
 from sqlalchemy.orm import Mapped, mapped_column
 
 from spark_pulse.db import Base, session_scope
-from spark_pulse.tools.events import DeploymentEvent
+from spark_pulse.tools.events import HOST_KIND_OF_TYPE, DeploymentEvent
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +145,13 @@ def frame_of(row: DeploymentEventRow) -> dict[str, Any]:
         "resource_type": row.resource_type,
         "node": row.node,
         "severity": row.severity,
+        # What the live frame carries for a host event, from the type the row
+        # stores (each kind has its own), so a reload names it as the stream did.
+        **(
+            {"metadata": {"kind": HOST_KIND_OF_TYPE[row.event_type]}}
+            if row.event_type in HOST_KIND_OF_TYPE
+            else {}
+        ),
     }
 
 
@@ -197,16 +204,37 @@ def trim(resource: str) -> int:
         excess = held - MAX_PER_RESOURCE
         if excess <= 0:
             return 0
-        doomed = (
+        # Stall summaries go first, oldest first: a run that sat in reclaim for
+        # an hour must not push its own lifecycle, or the kill that ended it, off
+        # the timeline. Kills and registration failures are kept until the
+        # ordinary oldest-first pass reaches them.
+        doomed = list(
             db.execute(
                 select(DeploymentEventRow.seq)
-                .where(DeploymentEventRow.resource == resource)
+                .where(
+                    DeploymentEventRow.resource == resource,
+                    DeploymentEventRow.event_type == "host_stall",
+                )
                 .order_by(DeploymentEventRow.seq.asc())
                 .limit(excess)
             )
             .scalars()
             .all()
         )
+        if len(doomed) < excess:
+            doomed += list(
+                db.execute(
+                    select(DeploymentEventRow.seq)
+                    .where(
+                        DeploymentEventRow.resource == resource,
+                        DeploymentEventRow.event_type != "host_stall",
+                    )
+                    .order_by(DeploymentEventRow.seq.asc())
+                    .limit(excess - len(doomed))
+                )
+                .scalars()
+                .all()
+            )
         if not doomed:
             return 0
         db.execute(delete(DeploymentEventRow).where(DeploymentEventRow.seq.in_(doomed)))

@@ -51,7 +51,7 @@ class ActionSpec(_message.Message):
     def __init__(self, capability: _Optional[str] = ..., unit: _Optional[_Union[Unit, str]] = ..., capabilities: _Optional[_Iterable[str]] = ..., write_paths: _Optional[_Iterable[str]] = ..., disruptive: _Optional[bool] = ...) -> None: ...
 
 class HelperRequest(_message.Message):
-    __slots__ = ("id", "hello", "ping", "poll_events", "write_kernel_knobs", "update_helper", "chown_engine_caches", "enable_linger", "add_agent_user_to_group", "restart_docker", "restart_user_manager", "move_aside_buildkit_db", "configure_fabric_port")
+    __slots__ = ("id", "hello", "ping", "poll_events", "write_kernel_knobs", "update_helper", "chown_engine_caches", "enable_linger", "add_agent_user_to_group", "restart_docker", "restart_user_manager", "move_aside_buildkit_db", "configure_fabric_port", "read_stall_summaries")
     ID_FIELD_NUMBER: _ClassVar[int]
     HELLO_FIELD_NUMBER: _ClassVar[int]
     PING_FIELD_NUMBER: _ClassVar[int]
@@ -65,6 +65,7 @@ class HelperRequest(_message.Message):
     RESTART_USER_MANAGER_FIELD_NUMBER: _ClassVar[int]
     MOVE_ASIDE_BUILDKIT_DB_FIELD_NUMBER: _ClassVar[int]
     CONFIGURE_FABRIC_PORT_FIELD_NUMBER: _ClassVar[int]
+    READ_STALL_SUMMARIES_FIELD_NUMBER: _ClassVar[int]
     id: int
     hello: Hello
     ping: Ping
@@ -78,10 +79,11 @@ class HelperRequest(_message.Message):
     restart_user_manager: RestartUserManager
     move_aside_buildkit_db: MoveAsideBuildkitDb
     configure_fabric_port: ConfigureFabricPort
-    def __init__(self, id: _Optional[int] = ..., hello: _Optional[_Union[Hello, _Mapping]] = ..., ping: _Optional[_Union[Ping, _Mapping]] = ..., poll_events: _Optional[_Union[PollEvents, _Mapping]] = ..., write_kernel_knobs: _Optional[_Union[WriteKernelKnobs, _Mapping]] = ..., update_helper: _Optional[_Union[UpdateHelper, _Mapping]] = ..., chown_engine_caches: _Optional[_Union[ChownEngineCaches, _Mapping]] = ..., enable_linger: _Optional[_Union[EnableLinger, _Mapping]] = ..., add_agent_user_to_group: _Optional[_Union[AddAgentUserToGroup, _Mapping]] = ..., restart_docker: _Optional[_Union[RestartDocker, _Mapping]] = ..., restart_user_manager: _Optional[_Union[RestartUserManager, _Mapping]] = ..., move_aside_buildkit_db: _Optional[_Union[MoveAsideBuildkitDb, _Mapping]] = ..., configure_fabric_port: _Optional[_Union[ConfigureFabricPort, _Mapping]] = ...) -> None: ...
+    read_stall_summaries: ReadStallSummaries
+    def __init__(self, id: _Optional[int] = ..., hello: _Optional[_Union[Hello, _Mapping]] = ..., ping: _Optional[_Union[Ping, _Mapping]] = ..., poll_events: _Optional[_Union[PollEvents, _Mapping]] = ..., write_kernel_knobs: _Optional[_Union[WriteKernelKnobs, _Mapping]] = ..., update_helper: _Optional[_Union[UpdateHelper, _Mapping]] = ..., chown_engine_caches: _Optional[_Union[ChownEngineCaches, _Mapping]] = ..., enable_linger: _Optional[_Union[EnableLinger, _Mapping]] = ..., add_agent_user_to_group: _Optional[_Union[AddAgentUserToGroup, _Mapping]] = ..., restart_docker: _Optional[_Union[RestartDocker, _Mapping]] = ..., restart_user_manager: _Optional[_Union[RestartUserManager, _Mapping]] = ..., move_aside_buildkit_db: _Optional[_Union[MoveAsideBuildkitDb, _Mapping]] = ..., configure_fabric_port: _Optional[_Union[ConfigureFabricPort, _Mapping]] = ..., read_stall_summaries: _Optional[_Union[ReadStallSummaries, _Mapping]] = ...) -> None: ...
 
 class HelperReply(_message.Message):
-    __slots__ = ("id", "failure", "hello", "pong", "events", "knobs", "updated", "caches_chowned", "linger_enabled", "group_added", "docker_restarted", "user_manager_restarting", "buildkit_moved", "fabric_port")
+    __slots__ = ("id", "failure", "hello", "pong", "events", "knobs", "updated", "caches_chowned", "linger_enabled", "group_added", "docker_restarted", "user_manager_restarting", "buildkit_moved", "fabric_port", "stalls")
     ID_FIELD_NUMBER: _ClassVar[int]
     FAILURE_FIELD_NUMBER: _ClassVar[int]
     HELLO_FIELD_NUMBER: _ClassVar[int]
@@ -96,6 +98,7 @@ class HelperReply(_message.Message):
     USER_MANAGER_RESTARTING_FIELD_NUMBER: _ClassVar[int]
     BUILDKIT_MOVED_FIELD_NUMBER: _ClassVar[int]
     FABRIC_PORT_FIELD_NUMBER: _ClassVar[int]
+    STALLS_FIELD_NUMBER: _ClassVar[int]
     id: int
     failure: Failure
     hello: HelloReply
@@ -110,7 +113,8 @@ class HelperReply(_message.Message):
     user_manager_restarting: UserManagerRestarting
     buildkit_moved: BuildkitMoved
     fabric_port: FabricPortConfigured
-    def __init__(self, id: _Optional[int] = ..., failure: _Optional[_Union[Failure, _Mapping]] = ..., hello: _Optional[_Union[HelloReply, _Mapping]] = ..., pong: _Optional[_Union[Pong, _Mapping]] = ..., events: _Optional[_Union[HelperEvents, _Mapping]] = ..., knobs: _Optional[_Union[KnobsWritten, _Mapping]] = ..., updated: _Optional[_Union[HelperUpdated, _Mapping]] = ..., caches_chowned: _Optional[_Union[CachesChowned, _Mapping]] = ..., linger_enabled: _Optional[_Union[LingerEnabled, _Mapping]] = ..., group_added: _Optional[_Union[GroupAdded, _Mapping]] = ..., docker_restarted: _Optional[_Union[DockerRestarted, _Mapping]] = ..., user_manager_restarting: _Optional[_Union[UserManagerRestarting, _Mapping]] = ..., buildkit_moved: _Optional[_Union[BuildkitMoved, _Mapping]] = ..., fabric_port: _Optional[_Union[FabricPortConfigured, _Mapping]] = ...) -> None: ...
+    stalls: StallSummaries
+    def __init__(self, id: _Optional[int] = ..., failure: _Optional[_Union[Failure, _Mapping]] = ..., hello: _Optional[_Union[HelloReply, _Mapping]] = ..., pong: _Optional[_Union[Pong, _Mapping]] = ..., events: _Optional[_Union[HelperEvents, _Mapping]] = ..., knobs: _Optional[_Union[KnobsWritten, _Mapping]] = ..., updated: _Optional[_Union[HelperUpdated, _Mapping]] = ..., caches_chowned: _Optional[_Union[CachesChowned, _Mapping]] = ..., linger_enabled: _Optional[_Union[LingerEnabled, _Mapping]] = ..., group_added: _Optional[_Union[GroupAdded, _Mapping]] = ..., docker_restarted: _Optional[_Union[DockerRestarted, _Mapping]] = ..., user_manager_restarting: _Optional[_Union[UserManagerRestarting, _Mapping]] = ..., buildkit_moved: _Optional[_Union[BuildkitMoved, _Mapping]] = ..., fabric_port: _Optional[_Union[FabricPortConfigured, _Mapping]] = ..., stalls: _Optional[_Union[StallSummaries, _Mapping]] = ...) -> None: ...
 
 class Hello(_message.Message):
     __slots__ = ()
@@ -196,6 +200,40 @@ class PollEvents(_message.Message):
     after_cursor: int
     max: int
     def __init__(self, after_cursor: _Optional[int] = ..., max: _Optional[int] = ...) -> None: ...
+
+class ReadStallSummaries(_message.Message):
+    __slots__ = ("stall_event_ms",)
+    STALL_EVENT_MS_FIELD_NUMBER: _ClassVar[int]
+    stall_event_ms: int
+    def __init__(self, stall_event_ms: _Optional[int] = ...) -> None: ...
+
+class StallSummaries(_message.Message):
+    __slots__ = ("summaries", "window_seconds", "unavailable", "compaction_unavailable", "degraded")
+    SUMMARIES_FIELD_NUMBER: _ClassVar[int]
+    WINDOW_SECONDS_FIELD_NUMBER: _ClassVar[int]
+    UNAVAILABLE_FIELD_NUMBER: _ClassVar[int]
+    COMPACTION_UNAVAILABLE_FIELD_NUMBER: _ClassVar[int]
+    DEGRADED_FIELD_NUMBER: _ClassVar[int]
+    summaries: _containers.RepeatedCompositeFieldContainer[StallSummary]
+    window_seconds: int
+    unavailable: str
+    compaction_unavailable: str
+    degraded: str
+    def __init__(self, summaries: _Optional[_Iterable[_Union[StallSummary, _Mapping]]] = ..., window_seconds: _Optional[int] = ..., unavailable: _Optional[str] = ..., compaction_unavailable: _Optional[str] = ..., degraded: _Optional[str] = ...) -> None: ...
+
+class StallSummary(_message.Message):
+    __slots__ = ("container_id", "kind", "count", "total_ns", "buckets")
+    CONTAINER_ID_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    COUNT_FIELD_NUMBER: _ClassVar[int]
+    TOTAL_NS_FIELD_NUMBER: _ClassVar[int]
+    BUCKETS_FIELD_NUMBER: _ClassVar[int]
+    container_id: str
+    kind: str
+    count: int
+    total_ns: int
+    buckets: _containers.RepeatedScalarFieldContainer[int]
+    def __init__(self, container_id: _Optional[str] = ..., kind: _Optional[str] = ..., count: _Optional[int] = ..., total_ns: _Optional[int] = ..., buckets: _Optional[_Iterable[int]] = ...) -> None: ...
 
 class HelperEvents(_message.Message):
     __slots__ = ("events", "next_cursor", "epoch", "gap")

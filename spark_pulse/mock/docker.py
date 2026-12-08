@@ -580,7 +580,9 @@ class MockDockerService(DockerService):
 
     # ── Beyond containers: what the agent answers about its machine ──────
 
-    def get_node_stats(self, include: Sequence[str] = ()) -> Any:
+    def get_node_stats(
+        self, include: Sequence[str] = (), stall_event_ms: int = 0
+    ) -> Any:
         """This simulated node's live stats, in the protocol's own shape.
 
         The numbers are a DGX Spark's: one GB10 reporting ``[N/A]`` for GPU
@@ -666,7 +668,37 @@ class MockDockerService(DockerService):
             if "proc_pressure" not in include:
                 stats.ClearField("pressure")
                 stats.vm_counters.clear()
+        if "stalls" in include:
+            self._simulated_stalls(stats, profile)
         return stats
+
+    def _simulated_stalls(self, stats: Any, profile: Any) -> None:
+        """The agent's ``stalls`` section (#256): what the helper's reclaim probe
+        answered, or ``stalls: <reason>`` when it cannot. Never a zero."""
+        from spark_pulse.agent import agent_pb2 as pb
+        from spark_pulse.mock import helper_sim
+
+        state = self._helper_state("SERVE")
+        if state != "RUNNING":
+            stats.unavailable.append(
+                f"stalls: the helper's serve unit is {state.lower()}"
+            )
+            return
+        answer = helper_sim.stall_summaries_for(profile)
+        if answer.unavailable:
+            stats.unavailable.append(f"stalls: {answer.unavailable}")
+            return
+        for summary in answer.summaries:
+            stats.stalls.append(
+                pb.StallSummary(
+                    container_id=summary.container_id,
+                    kind=summary.kind,
+                    count=summary.count,
+                    total_ns=summary.total_ns,
+                    buckets=list(summary.buckets),
+                )
+            )
+        stats.stalls_window_seconds = answer.window_seconds
 
     def _simulated_gpu_processes(self) -> list[Any]:
         """One GPU process per running managed container, plus one stray.

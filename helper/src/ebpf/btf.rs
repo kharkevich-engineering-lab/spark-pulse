@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 const MAGIC: u16 = 0xEB9F;
 const KIND_STRUCT: u32 = 4;
+const KIND_FUNC: u32 = 12;
 
 /// The struct members the victim walk needs, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +118,61 @@ pub fn member_offsets(
     Ok(found)
 }
 
+/// The size of a BTF blob's string section: what a *split* (module) BTF has to
+/// skip to reach its own strings, because a name offset at or above the base's
+/// string length names a string of the module.
+pub fn string_section_len(btf: &[u8]) -> Result<u32, String> {
+    if u16_at(btf, 0) != Some(MAGIC) {
+        return Err("not a little-endian BTF blob".to_string());
+    }
+    u32_at(btf, 20).ok_or_else(|| "short BTF header".to_string())
+}
+
+/// Which of `wanted` are functions (`BTF_KIND_FUNC`) in this BTF blob.
+///
+/// `base_str_len` is the base BTF's string section length when `btf` is a
+/// module's (split) BTF, and 0 for vmlinux. A function's presence here is what
+/// says the kernel can attach a probe to it by name (#257): a symbol the BTF
+/// does not name is reported, not guessed at.
+pub fn functions_named(
+    btf: &[u8],
+    base_str_len: u32,
+    wanted: &[&str],
+) -> Result<Vec<String>, String> {
+    if u16_at(btf, 0) != Some(MAGIC) {
+        return Err("not a little-endian BTF blob".to_string());
+    }
+    let hdr_len = u32_at(btf, 4).ok_or("short BTF header")? as usize;
+    let type_off = u32_at(btf, 8).ok_or("short BTF header")? as usize;
+    let type_len = u32_at(btf, 12).ok_or("short BTF header")? as usize;
+    let str_off = u32_at(btf, 16).ok_or("short BTF header")? as usize;
+    let str_len = u32_at(btf, 20).ok_or("short BTF header")? as usize;
+    let types = btf
+        .get(hdr_len + type_off..hdr_len + type_off + type_len)
+        .ok_or("the BTF type section is out of range")?;
+    let strings = btf
+        .get(hdr_len + str_off..hdr_len + str_off + str_len)
+        .ok_or("the BTF string section is out of range")?;
+    let mut found: Vec<String> = Vec::new();
+    let mut at = 0;
+    while at + 12 <= types.len() {
+        let name_off = u32_at(types, at).ok_or("short type")?;
+        let info = u32_at(types, at + 4).ok_or("short type")?;
+        let kind = (info >> 24) & 0x1f;
+        let vlen = (info & 0xffff) as usize;
+        let extra = extra_len(kind, vlen).ok_or_else(|| format!("unknown BTF kind {kind}"))?;
+        if kind == KIND_FUNC && name_off >= base_str_len {
+            if let Some(name) = name_at(strings, name_off - base_str_len) {
+                if wanted.contains(&name) && !found.iter().any(|f| f == name) {
+                    found.push(name.to_string());
+                }
+            }
+        }
+        at += 12 + extra;
+    }
+    Ok(found)
+}
+
 /// The offsets the victim walk needs, or what is missing.
 pub fn victim_offsets(btf: &[u8]) -> Result<VictimOffsets, String> {
     let found = member_offsets(btf, &WANTED)?;
@@ -137,7 +193,7 @@ pub fn victim_offsets(btf: &[u8]) -> Result<VictimOffsets, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A tiny BTF blob: strings, then one `struct <name> { members }` per call.
@@ -179,6 +235,17 @@ mod tests {
                 self.types.extend_from_slice(&1u32.to_le_bytes());
                 self.types.extend_from_slice(&(off * 8).to_le_bytes());
             }
+            self
+        }
+
+        /// A `BTF_KIND_FUNC` named `name`. `base` is the base BTF's string
+        /// length for a split (module) blob: the name offset is shifted past it.
+        pub(crate) fn function(&mut self, name: &str, base: u32) -> &mut Blob {
+            let n = self.string(name) + base;
+            self.types.extend_from_slice(&n.to_le_bytes());
+            self.types
+                .extend_from_slice(&((KIND_FUNC << 24) | 1).to_le_bytes());
+            self.types.extend_from_slice(&0u32.to_le_bytes());
             self
         }
 
@@ -245,5 +312,46 @@ mod tests {
         let mut cut = kernel();
         cut.truncate(40);
         assert!(victim_offsets(&cut).is_err());
+    }
+
+    #[test]
+    fn a_function_is_found_by_name_and_only_a_function() {
+        let mut b = Blob::new();
+        b.structure("ib_umem_get", &[("x", 0)])
+            .function("ib_umem_release", 0)
+            .function("ib_umem_get", 0);
+        let found = functions_named(&b.bytes(), 0, &["ib_umem_get", "nope"]).unwrap();
+        assert_eq!(found, vec!["ib_umem_get".to_string()]);
+        // A struct that happens to share the name is not a function.
+        let mut only_struct = Blob::new();
+        only_struct.structure("ib_umem_get", &[("x", 0)]);
+        assert!(functions_named(&only_struct.bytes(), 0, &["ib_umem_get"])
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn a_module_btf_names_its_functions_past_the_base_strings() {
+        let base = {
+            let mut b = Blob::new();
+            b.structure("task_struct", &[("pid", 8)]);
+            b.bytes()
+        };
+        let base_len = string_section_len(&base).unwrap();
+        let mut module = Blob::new();
+        module.function("mlx5_ib_reg_user_mr", base_len);
+        let found = functions_named(
+            &module.bytes(),
+            base_len,
+            &["mlx5_ib_reg_user_mr", "mlx5_ib_reg_user_mr_dmabuf"],
+        )
+        .unwrap();
+        assert_eq!(found, vec!["mlx5_ib_reg_user_mr".to_string()]);
+    }
+
+    #[test]
+    fn a_blob_that_is_not_btf_has_no_functions_and_says_so() {
+        assert!(functions_named(b"nope", 0, &["x"]).is_err());
+        assert!(string_section_len(b"nope").is_err());
     }
 }
