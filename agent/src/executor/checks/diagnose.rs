@@ -158,6 +158,7 @@ pub struct Identity {
 }
 
 /// The name service's name for a group, or `None` for a gid it does not know.
+#[allow(clippy::unnecessary_cast)] // gid_t is u32 on Linux and not everywhere
 pub fn nss_group_name(gid: u32) -> Option<String> {
     let mut buffer = vec![0u8; 4096];
     loop {
@@ -195,6 +196,7 @@ type GroupSlot = libc::gid_t;
 
 /// The groups the name service says `user` belongs to, the primary one first:
 /// `getgrouplist` over the account's primary gid from `getpwnam_r`.
+#[allow(clippy::unnecessary_cast)] // gid_t and the slot type differ by platform
 pub fn nss_account_gids(user: &str) -> Vec<u32> {
     let Ok(name) = std::ffi::CString::new(user) else {
         return Vec::new();
