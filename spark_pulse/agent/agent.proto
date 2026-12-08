@@ -464,6 +464,10 @@ message GetNodeStats {
   // when named. A sampler that wants only the cheap /proc files names them
   // and the agent starts no process for it.
   repeated string include = 1;
+  // With `stalls` in `include`: a single reclaim or compaction stall at least
+  // this many milliseconds long is a node event (`memory.stall_event_ms`, #256).
+  // 0 leaves the helper's own threshold.
+  uint32 stall_event_ms = 2;
 }
 
 // The files of one HuggingFace snapshot, as they are on this node.
@@ -769,6 +773,11 @@ message NodeStats {
   // this node would land, which `disks` cannot say because it lists mounts.
   // Absent from an agent older than the field, and when it could not be read.
   HubSpace hub = 11;
+  // Direct-reclaim and compaction stalls over the last minute, per container,
+  // from the helper's eBPF probe (#256). Present only when `stalls` was asked
+  // for; why there are none is in `unavailable` (`stalls: <reason>`).
+  repeated StallSummary stalls = 12;
+  uint32 stalls_window_seconds = 13;
 }
 
 message HubSpace {
@@ -776,6 +785,16 @@ message HubSpace {
   string path = 1;
   uint64 total_bytes = 2;
   uint64 free_bytes = 3;
+}
+
+// The same shape the helper's `StallSummary` has: log2 microsecond buckets and
+// a total, no percentile.
+message StallSummary {
+  string container_id = 1;
+  string kind = 2;
+  uint64 count = 3;
+  uint64 total_ns = 4;
+  repeated uint64 buckets = 5;
 }
 
 // Memory pressure stall information: the share of time tasks were stalled on

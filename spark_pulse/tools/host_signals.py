@@ -24,6 +24,14 @@ breaks its line there rather than drawing a negative or a spike.
 **A node that cannot be asked contributes no sample, never a zero.** Its
 availability becomes ``unreachable`` and the ring keeps what it had.
 
+**Stalls ride the same call (#256).** The request also names ``stalls``: the
+agent then asks the helper's eBPF probe for the last minute of direct-reclaim
+and compaction stalls, aggregated in the kernel, and the reading carries them as
+``reclaim_stall_ms_per_min`` and ``compaction_stall_ms_per_min``. A node whose
+probe is not attached (no helper, no BTF, no capability) has ``None`` there and
+says why in ``snapshot()["stalls"]``; a node whose probe is attached and saw
+nothing has a real ``0.0``, because the probe was looking.
+
 Real-only, like :mod:`footprints`: a thread reaching every node through the
 agent switch is the same code in both modes.
 """
@@ -39,6 +47,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from spark_pulse import tools
+from spark_pulse.config import config
 
 logger = logging.getLogger(__name__)
 
@@ -56,13 +65,15 @@ RING_SIZE = 720
 
 #: The one section of ``GetNodeStats`` this sampler asks for. Asserted by the
 #: tests, because it is what keeps the agent from starting ``nvidia-smi``.
-INCLUDE = ("proc_pressure",)
+INCLUDE = ("proc_pressure", "stalls")
 
 REASON_UNREACHABLE = "unreachable"
 REASON_NO_PSI = "no_psi"
 REASON_NO_SAMPLE = "no_sample"
 REASON_AGENT_OLD = "agent_old"
 REASON_NO_DATA = "no_data"
+#: An agent that did not say why it has no stall summaries (an older one).
+STALLS_UNKNOWN = "this node's agent did not report stall summaries"
 SLOW_DETAIL = "slow to answer"
 
 #: Nodes asked at once, and how long one answer may take before the sweep
@@ -131,6 +142,12 @@ class Reading:
     swap_in_per_second: float | None = None
     swap_out_per_second: float | None = None
     oom_kills_total: float | None = None
+    #: Milliseconds the node's tasks spent in direct reclaim and in compaction
+    #: over the last minute, from the helper's probe (#256). ``None``: the probe
+    #: is not attached on this node (``snapshot()["stalls"]`` says why), which is
+    #: not the same as ``0.0``.
+    reclaim_stall_ms_per_min: float | None = None
+    compaction_stall_ms_per_min: float | None = None
     #: A counter went backwards since the previous reading: the node rebooted.
     counter_reset: bool = False
     #: More than ``GAP_FACTOR`` intervals passed since the previous reading, so
@@ -170,15 +187,65 @@ def _rate(
     return (current - previous) / dt * scale, False
 
 
+def stall_rates(stats: Any) -> tuple[float | None, float | None]:
+    """``(reclaim, compaction)`` stall milliseconds per minute from a
+    ``NodeStats``, or ``(None, None)`` when the helper's probe did not answer.
+
+    The helper reports a window (``stalls_window_seconds``) only when its probe
+    is attached, so an idle node's empty list with a window is a real zero and
+    a missing window is unknown.
+    """
+    window = int(getattr(stats, "stalls_window_seconds", 0) or 0)
+    if window <= 0:
+        return None, None
+    totals = {"reclaim": 0, "compaction": 0}
+    for summary in stats.stalls:
+        if summary.kind in totals:
+            totals[summary.kind] += int(summary.total_ns)
+    scale = 60.0 / window / 1e6
+    # Reclaim answered; compaction that is not measured is unknown, not zero.
+    compaction = (
+        None if stall_note(stats, "compaction") else totals["compaction"] * scale
+    )
+    return totals["reclaim"] * scale, compaction
+
+
+def stall_note(stats: Any, which: str) -> str | None:
+    """What the agent said about part of the stalls: ``stalls: <which>: <text>``
+    (``compaction`` is not measured, ``degraded`` is the probe struggling)."""
+    prefix = f"stalls: {which}:"
+    for line in stats.unavailable:
+        if line.startswith(prefix):
+            return line[len(prefix) :].strip() or STALLS_UNKNOWN
+    return None
+
+
+def stalls_unavailable(stats: Any) -> str | None:
+    """Why the node has no stall summaries (the agent's ``stalls: <reason>``
+    line), or ``None`` when it answered."""
+    if int(getattr(stats, "stalls_window_seconds", 0) or 0) > 0:
+        return None
+    for line in stats.unavailable:
+        if line.startswith("stalls:"):
+            return line[len("stalls:") :].strip() or STALLS_UNKNOWN
+    return STALLS_UNKNOWN
+
+
 def reading_from(
     t: float,
     counters: dict[str, int],
     pressure: Any | None,
     previous: Reading | None,
     max_gap: float | None = None,
+    stalls: tuple[float | None, float | None] = (None, None),
 ) -> Reading:
     """Build a reading from one node answer and the reading before it."""
-    fields: dict[str, Any] = {"t": t, "counters": dict(counters)}
+    fields: dict[str, Any] = {
+        "t": t,
+        "counters": dict(counters),
+        "reclaim_stall_ms_per_min": stalls[0],
+        "compaction_stall_ms_per_min": stalls[1],
+    }
     if pressure is not None:
         some, full = pressure
         fields["psi_some_avg10"] = some[0] if some else None
@@ -255,10 +322,11 @@ class SignalRing:
         counters: dict[str, int],
         pressure: Any,
         max_gap: float | None = None,
+        stalls: tuple[float | None, float | None] = (None, None),
     ) -> Reading:
         with self._lock:
             previous = self._readings[-1] if self._readings else None
-            reading = reading_from(t, counters, pressure, previous, max_gap)
+            reading = reading_from(t, counters, pressure, previous, max_gap, stalls)
             self._readings.append(reading)
             return reading
 
@@ -283,6 +351,11 @@ class SignalSampler:
         self._ring_size = ring_size
         self._rings: dict[str, SignalRing] = {}
         self._status: dict[str, tuple[str, str] | None] = {}
+        #: Why a node has no stall summaries (``None``: it has them).
+        self._stalls: dict[str, str | None] = {}
+        #: Beside the summaries: why compaction is not measured, and whether the
+        #: probe is degraded (each ``None`` when all is well).
+        self._stall_notes: dict[str, dict[str, str | None]] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -386,6 +459,9 @@ class SignalSampler:
                 del self._rings[gone]
             for gone in [k for k in self._status if k not in keep]:
                 del self._status[gone]
+            for gone in [k for k in self._stalls if k not in keep]:
+                del self._stalls[gone]
+                self._stall_notes.pop(gone, None)
             for gone in [k for k in self._backoff if k not in keep]:
                 del self._backoff[gone]
 
@@ -418,15 +494,19 @@ class SignalSampler:
         # reply that may have been slow: that is the t its rates difference by.
         issued = _now()
         try:
-            stats = resolve(node).get_node_stats(include=list(INCLUDE))
+            stats = resolve(node).get_node_stats(
+                include=list(INCLUDE), stall_event_ms=config.memory_stall_event_ms
+            )
         except Exception as exc:  # noqa: BLE001 — a silent node contributes nothing
             logger.debug("host signals: %s not asked: %s", node_id, exc)
             self._set_status(node_id, (REASON_UNREACHABLE, str(exc)[:200]))
+            self._set_stalls(node_id, f"the node could not be asked: {str(exc)[:200]}")
             return None
         if _ignored_the_mask(stats):
             # An agent that predates ``include`` answers in full, and a full
             # answer carries no pressure: that is not psi=0, and not a sample.
             self._set_status(node_id, (REASON_AGENT_OLD, ""))
+            self._set_stalls(node_id, STALLS_UNKNOWN)
             with self._lock:
                 self._backoff[node_id] = _now() + OLD_AGENT_BACKOFF_SECONDS
             return None
@@ -434,6 +514,12 @@ class SignalSampler:
             self._backoff.pop(node_id, None)
         pressure = _psi_pair(stats)
         counters = {k: int(v) for k, v in stats.vm_counters.items()}
+        self._set_stalls(node_id, stalls_unavailable(stats))
+        with self._lock:
+            self._stall_notes[node_id] = {
+                "compaction": stall_note(stats, "compaction"),
+                "degraded": stall_note(stats, "degraded"),
+            }
         if pressure is None and not counters:
             said = "; ".join(
                 u for u in stats.unavailable if u.startswith(("pressure", "reclaim"))
@@ -442,7 +528,11 @@ class SignalSampler:
             return None
         self._set_status(node_id, None if pressure is not None else (REASON_NO_PSI, ""))
         return self._ring(node_id).append(
-            issued, counters, pressure, GAP_FACTOR * self._interval
+            issued,
+            counters,
+            pressure,
+            GAP_FACTOR * self._interval,
+            stall_rates(stats),
         )
 
     def _ring(self, node_id: str) -> SignalRing:
@@ -452,6 +542,15 @@ class SignalSampler:
                 ring = SignalRing(self._ring_size)
                 self._rings[node_id] = ring
             return ring
+
+    def _set_stalls(self, node_id: str, reason: str | None) -> None:
+        """Why the node has no stall summaries now (``None``: it has them). A
+        failed or unanswered sample says so rather than keeping the last
+        answer's availability."""
+        with self._lock:
+            self._stalls[node_id] = reason
+            if reason is not None:
+                self._stall_notes.pop(node_id, None)
 
     def _set_status(self, node_id: str, status: tuple[str, str] | None) -> None:
         with self._lock:
@@ -468,6 +567,9 @@ class SignalSampler:
             known = node_id in self._status
             status = self._status.get(node_id)
             slow = node_id in self._slow
+            stalls_known = node_id in self._stalls
+            stalls_reason = self._stalls.get(node_id)
+            notes = dict(self._stall_notes.get(node_id) or {})
         readings = ring.readings() if ring is not None else []
         if window is not None and window > 0:
             floor = _now() - window
@@ -493,6 +595,15 @@ class SignalSampler:
             # In memory only: said out loud so the page can.
             "volatile": True,
             "started_at": self.started_at,
+            # The helper's reclaim probe, which has its own availability: a node
+            # can have pressure and no stall summaries (#256). Never a zero for
+            # a probe that is not there.
+            "stalls": {
+                "available": stalls_known and stalls_reason is None,
+                "reason": stalls_reason if stalls_known else REASON_NO_SAMPLE,
+                "compaction": notes.get("compaction"),
+                "degraded": notes.get("degraded"),
+            },
             "series": [r.to_dict() for r in readings],
         }
 

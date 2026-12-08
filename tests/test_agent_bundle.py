@@ -672,3 +672,18 @@ def test_a_verified_helper_is_in_the_bundle_and_carries_no_error(fake_binaries):
     base, roots = _signed_helper(fake_binaries, b"helper-arm")
     bundle = build_bundle(target="aarch64-unknown-linux-musl", roots=roots)
     assert "bin/spark-pulse-helper" in names(bundle) and bundle.helper_error == ""
+
+
+def test_a_bundle_without_the_binary_is_a_named_error_not_a_key_error():
+    from spark_pulse.agent.bundle import AgentBundle, MissingAgentBinary, bundle_binary
+
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:gz") as tar:
+        entry = tarfile.TarInfo("manifest.json")
+        entry.size = 2
+        tar.addfile(entry, io.BytesIO(b"{}"))
+    bundle = AgentBundle(
+        version="1", digest="d", data=raw.getvalue(), target="x86_64-unknown-linux-musl"
+    )
+    with pytest.raises(MissingAgentBinary, match="no bin/spark-pulse-agent"):
+        bundle_binary(bundle)

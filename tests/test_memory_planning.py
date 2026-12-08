@@ -477,9 +477,9 @@ def test_the_removable_pieces_are_still_here_until_the_fallback_goes():
     """#259 deletes nothing: the sudo path stays until #301."""
     from spark_pulse.agent import bootstrap
 
-    assert callable(bootstrap.render_memory_sudoers)
-    # The three drop-in writers are one table-driven writer now (#266).
-    assert callable(bootstrap._write_dropin)
+    # The drop-in texts are the agent's (#360); the table still names all three.
+    assert callable(bootstrap.SUDOERS_DROPINS[0].text)
+    assert callable(bootstrap.install_sudoers_dropins)
     assert "memory" in {d.name for d in bootstrap.SUDOERS_DROPINS}
 
 

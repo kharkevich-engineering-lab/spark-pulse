@@ -22,6 +22,7 @@
     "save": "Enregistrer",
     "saved": "Enregistré !",
     "saving": "Enregistrement…",
+    "milliseconds": "millisecondes",
     "seconds": "secondes",
     "uninstall": "Désinstaller",
     "unknownError": "Erreur inconnue",
@@ -423,6 +424,18 @@
     "noneYet": "Aucun échantillon de pression pour l'instant.",
     "unavailable": "Pression mémoire indisponible",
     "unreadable": "L'agent du nœud n'a pas répondu.",
+    "reclaimStallMs": "Temps de récupération directe (ms par minute)",
+    "compactionStallMs": "Temps de compaction (ms par minute)",
+    "stallsUnavailable": "Durées de blocage indisponibles : {reason}",
+    "compactionUnavailable": "Le temps de compaction n'est pas mesuré : {reason}",
+    "stallsDegraded": "Sonde de blocages dégradée : {reason}",
+    "reasons": {
+      "unreachable": "Le nœud n'a pas pu être interrogé.",
+      "no_psi": "Ce noyau ne publie aucune pression mémoire.",
+      "no_sample": "Aucun échantillon n'a encore été pris.",
+      "agent_old": "L'agent du nœud est trop ancien pour signaler la pression. Mettez-le à jour.",
+      "no_data": "Le nœud a répondu sans données de pression."
+    },
     "volatileCaption": "Lu dans le /proc du nœud et gardé uniquement en mémoire du plan de contrôle. Redémarrer Spark Pulse perd cette fenêtre."
   },
   "nodeEvents": {
@@ -433,6 +446,11 @@
     "storedBefore": "Ceux-ci ont été enregistrés avant que le nœud cesse de répondre.",
     "time": "Heure",
     "kind": "Type",
+    "kindLabel": {
+      "oomKill": "Arrêt par manque de mémoire",
+      "reclaimStall": "Blocage de récupération",
+      "rdmaRegistration": "Échec d'enregistrement RDMA"
+    },
     "where": "Conteneur",
     "detail": "Détail",
     "gap": "Des événements ont été manqués ici.",
@@ -1187,7 +1205,15 @@
     "notFoundHint": "Elle a peut-être été supprimée.",
     "recentEvents": "Derniers événements",
     "allEvents": "Tous les événements",
-    "noEvents": "Aucun événement pour l'instant."
+    "noEvents": "Aucun événement pour l'instant.",
+    "hostEvents": "Événements de l'hôte",
+    "noHostEvents": "Le noyau n'a rien fait au conteneur de cette exécution.",
+    "hostKind": {
+      "mem_oom_kill": "Arrêt par manque de mémoire",
+      "mem_reclaim_stall": "Blocage de récupération",
+      "net_rdma_reg_mr_failed": "Enregistrement RDMA",
+      "other": "Événement de l'hôte"
+    }
   },
   "library": {
     "cacheUnreachable": "Injoignable",
@@ -1520,7 +1546,9 @@
     "checkLaunch": "Vérifier la mémoire avant le lancement",
     "checkLaunchHelp": "Attend de la mémoire libre, en vidant les caches au besoin, avant le démarrage d'une exécution.",
     "launchWait": "Attente de mémoire",
-    "launchWaitHelp": "Secondes qu'un lancement attend la mémoire avant d'échouer. 0 vérifie une seule fois."
+    "launchWaitHelp": "Secondes qu'un lancement attend la mémoire avant d'échouer. 0 vérifie une seule fois.",
+    "stallEvent": "Seuil d'événement de blocage",
+    "stallEventHelp": "Un blocage de récupération ou de compaction d'au moins cette durée est enregistré comme événement du nœud. Les plus courts ne comptent que dans les totaux."
   },
   "nodeCleanup": {
     "title": "Nettoyage du nœud",

@@ -20,6 +20,7 @@
 #![no_std]
 #![no_main]
 
+use aya_ebpf::EbpfContext;
 use aya_ebpf::{
     helpers::{
         bpf_get_current_cgroup_id, bpf_get_current_pid_tgid, bpf_ktime_get_ns,
@@ -29,7 +30,6 @@ use aya_ebpf::{
     maps::RingBuf,
     programs::{RawTracePointContext, TracePointContext},
 };
-use aya_ebpf::EbpfContext;
 use core::ptr::read_volatile;
 use spark_pulse_ebpf_common::{OomRecord, DATA_LEN, KIND_RECORD, KIND_VICTIM};
 
@@ -89,8 +89,7 @@ fn try_victim(ctx: &RawTracePointContext) -> Result<(), i64> {
     let task = unsafe { *(ctx.as_ptr() as *const u64) };
     let pid: u32 = unsafe { bpf_probe_read_kernel((task + off(&TASK_PID)) as *const u32) }?;
     let tgid: u32 = unsafe { bpf_probe_read_kernel((task + off(&TASK_TGID)) as *const u32) }?;
-    let cgroups: u64 =
-        unsafe { bpf_probe_read_kernel((task + off(&TASK_CGROUPS)) as *const u64) }?;
+    let cgroups: u64 = unsafe { bpf_probe_read_kernel((task + off(&TASK_CGROUPS)) as *const u64) }?;
     let dfl: u64 =
         unsafe { bpf_probe_read_kernel((cgroups + off(&CSS_SET_DFL_CGRP)) as *const u64) }?;
     let kn: u64 = unsafe { bpf_probe_read_kernel((dfl + off(&CGROUP_KN)) as *const u64) }?;

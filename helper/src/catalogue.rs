@@ -35,6 +35,8 @@ pub fn plumbing_status(name: &str) -> Option<Result<(), String>> {
         // Always answered: the ring may be empty. Each probe that feeds it is a
         // capability of its own (`ebpf.oom`), reported by the server (#255).
         "PollEvents" => Some(Ok(())),
+        // Likewise: answers with the summaries, or with why there are none.
+        "ReadStallSummaries" => Some(Ok(())),
         _ => None,
     }
 }
@@ -963,6 +965,7 @@ pub fn action_name(action: &helper_request::Action) -> &'static str {
         helper_request::Action::Hello(_) => "Hello",
         helper_request::Action::Ping(_) => "Ping",
         helper_request::Action::PollEvents(_) => "PollEvents",
+        helper_request::Action::ReadStallSummaries(_) => "ReadStallSummaries",
         helper_request::Action::WriteKernelKnobs(_) => "WriteKernelKnobs",
         helper_request::Action::ChownEngineCaches(_) => "ChownEngineCaches",
         helper_request::Action::EnableLinger(_) => "EnableLinger",

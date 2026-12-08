@@ -146,6 +146,9 @@ enum InstallCommand {
     /// Install this agent for the current user: release, unit, sudoers
     /// drop-ins, enrolment. `--dry-run --json` reports what it would do.
     Install(Box<install::InstallArgs>),
+    /// Stop and remove the agent this user installed; the identity is kept
+    /// unless `--remove-identity`.
+    Uninstall(install::UninstallArgs),
     /// Print the text the installer would write, for the doctor to compare.
     Render {
         #[command(subcommand)]
@@ -171,6 +174,7 @@ fn run_subcommand(cli: InstallCli) -> ExitCode {
             }
             runtime.block_on(install::run_install(*args))
         }
+        InstallCommand::Uninstall(args) => install::run_uninstall(args),
         InstallCommand::Render { what } => install::run_render(what),
     };
     ExitCode::from(code as u8)
@@ -179,7 +183,7 @@ fn run_subcommand(cli: InstallCli) -> ExitCode {
 fn main() -> ExitCode {
     if matches!(
         std::env::args().nth(1).as_deref(),
-        Some("install") | Some("render")
+        Some("install") | Some("uninstall") | Some("render")
     ) {
         return run_subcommand(InstallCli::parse());
     }

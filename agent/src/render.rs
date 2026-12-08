@@ -121,8 +121,34 @@ impl UserLayout {
     pub fn unit_path(&self) -> String {
         format!("{}/{UNIT_NAME}", self.unit_dir())
     }
+    /// The drop-ins this installer wrote, one kind per line: the agent's own
+    /// record, since `/etc/sudoers.d` is not readable by the account that
+    /// removes them.
+    pub fn dropins_state_path(&self) -> String {
+        format!("{}/.local/share/spark-pulse/sudoers-dropins", self.home)
+    }
     pub fn launcher(&self) -> String {
         format!("{}/current/bin/spark-pulse-agent", self.install_root())
+    }
+}
+
+/// Whether `path` can be written into a unit: ASCII letters, digits, and
+/// `. _ / - @ + , = ~ :` and the space (which the unit quotes). Anything else
+/// (a control character, `%` which systemd expands, `$`, quotes, backslash) is
+/// refused rather than escaped, so no path can change what a line means.
+pub fn unit_path_safe(path: &str) -> bool {
+    path.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"._/-@+,=~: ".contains(&b))
+}
+
+/// `value` as one systemd word: bare when it needs nothing, double-quoted when
+/// it holds a space. (`unit_path_safe` has already refused the characters that
+/// would need escaping inside the quotes.)
+fn word(value: &str) -> String {
+    if value.contains(' ') {
+        format!("\"{value}\"")
+    } else {
+        value.to_string()
     }
 }
 
@@ -139,6 +165,13 @@ pub fn unit(layout: &UserLayout, control: &str, node_name: &str) -> Result<Strin
     single_line(&identity, "an identity directory")?;
     let launcher = layout.launcher();
     single_line(&launcher, "a launcher path")?;
+    if !unit_path_safe(&layout.home) {
+        anyhow::bail!(
+            "the home directory holds characters this installer will not write into a unit"
+        );
+    }
+    let environment = word(&format!("SPARK_PULSE_AGENT_DIR={identity}"));
+    let launcher = word(&launcher);
     Ok(format!(
         "[Unit]
 Description={description}
@@ -148,7 +181,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-Environment=SPARK_PULSE_AGENT_DIR={identity}
+Environment={environment}
 ExecStart={launcher} --control {control}
 # A backstop, not the reconnection mechanism: the agent redials on its own.
 Restart=on-failure
@@ -282,5 +315,32 @@ mod tests {
         assert!(unit(&layout, "a:1", "x\n[Service]").is_err());
         assert!(sudoers("shell", "spark").is_err());
         assert!(valid_username("svc$") && valid_username("a.b-c_d"));
+    }
+
+    #[test]
+    fn a_home_with_an_at_sign_or_a_space_is_written_into_a_unit_safely() {
+        let plain = unit(&UserLayout::new("/home/alice@corp.example"), "a:1", "").unwrap();
+        assert!(plain.contains(
+            "Environment=SPARK_PULSE_AGENT_DIR=/home/alice@corp.example/.local/share/spark-pulse/agent-identity\n"
+        ));
+        assert!(plain.contains("ExecStart=/home/alice@corp.example/.local/"));
+        let spaced = unit(&UserLayout::new("/home/a b"), "a:1", "").unwrap();
+        assert!(spaced.contains(
+            "Environment=\"SPARK_PULSE_AGENT_DIR=/home/a b/.local/share/spark-pulse/agent-identity\"\n"
+        ));
+        assert!(spaced.contains("ExecStart=\"/home/a b/.local/share/spark-pulse/agent/current/bin/spark-pulse-agent\" --control a:1"));
+        for hostile in [
+            "/home/a%h",
+            "/home/a$b",
+            "/home/a\"b",
+            "/home/a\\b",
+            "/home/a\nb",
+            "/home/a\tb",
+        ] {
+            assert!(
+                unit(&UserLayout::new(hostile), "a:1", "").is_err(),
+                "{hostile:?}"
+            );
+        }
     }
 }

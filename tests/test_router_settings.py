@@ -336,6 +336,7 @@ class TestTheMemoryBlock:
             "launch_wait_seconds": 90,
             "lazy_nccl_communicators": False,
             "node_tuning": [],
+            "stall_event_ms": 500,
         }
 
     def test_the_launch_wait_is_whole_seconds_in_range(self, client):
@@ -347,6 +348,18 @@ class TestTheMemoryBlock:
                 "/api/settings", json={"memory": {"launch_wait_seconds": bad}}
             )
             assert response.status_code == 400, bad
+
+    def test_the_stall_event_threshold_is_whole_milliseconds_in_range(self, client):
+        ok = client.put("/api/settings", json={"memory": {"stall_event_ms": 250}})
+        assert ok.status_code == 200
+        assert client.get("/api/settings").json()["memory"]["stall_event_ms"] == 250
+        assert config.memory_stall_event_ms == 250
+        for bad in (0, -5, 9, 99, 60_001, "500", True, 1.5):
+            response = client.put(
+                "/api/settings", json={"memory": {"stall_event_ms": bad}}
+            )
+            assert response.status_code == 400, bad
+        assert client.get("/api/settings").json()["memory"]["stall_event_ms"] == 250
 
     def test_both_switches_round_trip(self, client):
         body = client.put(
@@ -365,6 +378,7 @@ class TestTheMemoryBlock:
             "launch_wait_seconds": 90,
             "lazy_nccl_communicators": True,
             "node_tuning": [],
+            "stall_event_ms": 500,
         }
         assert config.memory_compact_before_launch is True
         assert config.memory_lazy_nccl_communicators is True

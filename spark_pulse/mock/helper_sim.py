@@ -46,6 +46,7 @@ __all__ = [
     "unit_status",
     "reset",
     "simulated_action",
+    "stall_summaries_for",
     "unit_facts",
 ]
 
@@ -289,6 +290,27 @@ def _poll_events(request: Any, node: Any) -> Any:
             event.detail[str(key)] = str(value)
         events.next_cursor = seq
     return events
+
+
+def stall_summaries_for(profile: Any) -> Any:
+    """What the simulated ``serve`` unit answers to ``ReadStallSummaries`` (#256):
+    the profile's aggregates when its reclaim probe is attached, and otherwise
+    no summaries and the reason (the probe's own, when the profile names one)."""
+    if "ebpf.reclaim" not in profile.helper_ebpf:
+        reason = next(
+            (r for c, r in profile.helper_unavailable if c == "ebpf.reclaim"),
+            "ebpf.reclaim is not one of this unit's probes",
+        )
+        return helper_pb2.StallSummaries(unavailable=reason)
+    answer = helper_pb2.StallSummaries(window_seconds=60)
+    for canned in profile.stall_summaries:
+        answer.summaries.add(**canned)
+    return answer
+
+
+@simulated_action("ReadStallSummaries")
+def _read_stall_summaries(request: Any, node: Any) -> Any:
+    return stall_summaries_for(current().profile)
 
 
 @simulated_action("UpdateHelper")

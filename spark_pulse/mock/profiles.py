@@ -149,6 +149,12 @@ class NodeProfile:
     #: ``kind`` and optionally ``source``, ``severity``, ``pid``, ``comm``,
     #: ``container_id``, ``detail`` and ``time_unix_ms``. Fed to ``GetHostEvents``.
     host_events: tuple[Mapping[str, Any], ...] = ()
+    #: What the helper's reclaim probe aggregated over the last minute (#256):
+    #: dicts with ``container_id``, ``kind`` (``reclaim`` / ``compaction``),
+    #: ``count``, ``total_ns`` and ``buckets``. Only a profile whose
+    #: ``helper_ebpf`` names ``ebpf.reclaim`` answers them; every other one says
+    #: why it has none.
+    stall_summaries: tuple[Mapping[str, Any], ...] = ()
 
     @property
     def discrete(self) -> bool:
@@ -313,7 +319,7 @@ SPARK_WITH_HELPER = replace(
     name="spark-with-helper",
     reports_facts=True,
     helper_units={"SERVE": "RUNNING", "ACTIONS": "RUNNING", "CACHES": "RUNNING"},
-    helper_ebpf=("ebpf.oom",),
+    helper_ebpf=("ebpf.oom", "ebpf.reclaim", "ebpf.rdma"),
     # What the OOM probe saw (#255): the kernel killed a process of a run's
     # container, and the allocation that triggered it was somebody else's.
     host_events=(
@@ -329,6 +335,46 @@ SPARK_WITH_HELPER = replace(
                 "total_vm_bytes": "125829120000",
                 "trigger_pid": "9150",
             },
+        },
+        # A direct-reclaim stall of 1.8 s in the same container (#256) ...
+        {
+            "kind": "mem.reclaim_stall",
+            "pid": 4242,
+            "comm": "VLLM::EngineCore",
+            "severity": 2,
+            "container_id": "5f0c1d2e3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d",
+            "detail": {"kind": "reclaim", "duration_ms": "1840"},
+        },
+        # ... and a memory registration the fabric could not pin (#257): the
+        # `reg_mr` ENOMEM that took a cluster down.
+        {
+            "kind": "net.rdma_reg_mr_failed",
+            "pid": 4300,
+            "comm": "python3",
+            "severity": 3,
+            "container_id": "5f0c1d2e3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d",
+            "detail": {
+                "errno": "12",
+                "errno_name": "ENOMEM",
+                "length_bytes": "2147483648",
+                "functions": "ib_umem_get,mlx5_ib_reg_user_mr",
+            },
+        },
+    ),
+    stall_summaries=(
+        {
+            "container_id": "5f0c1d2e3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d",
+            "kind": "reclaim",
+            "count": 5,
+            "total_ns": 2_450_000_000,
+            "buckets": [0] * 12 + [3, 1, 0, 1] + [0] * 16,
+        },
+        {
+            "container_id": "",
+            "kind": "compaction",
+            "count": 2,
+            "total_ns": 3_000_000,
+            "buckets": [0] * 10 + [2] + [0] * 21,
         },
     ),
 )

@@ -240,6 +240,11 @@ function EnvBadge() {
   );
 }
 
+/** A single stall long enough to be recorded: 100 ms to a minute. */
+function clampStallMs(n: number): number {
+  return Math.min(60000, Math.max(100, n));
+}
+
 export default function SettingsPage() {
   const { t } = useI18n();
   const location = useLocation();
@@ -249,6 +254,9 @@ export default function SettingsPage() {
   const [form, setForm] = useState<Record<string, unknown>>({});
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  // The stall threshold as typed: empty while the operator retypes it, clamped
+  // when they leave the field. `null` shows what the form holds.
+  const [stallText, setStallText] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   /** The tab, deep-linked by hash so `/settings#mcp` — and the redirect from
@@ -770,6 +778,38 @@ export default function SettingsPage() {
                     />
                   </div>
                   <span className="shrink-0 text-[14px] text-muted">{t("common.seconds")}</span>
+                </div>
+              )}
+            </SettingRow>
+            <SettingRow label={t("memorySettings.stallEvent")} hint={<Brief text={t("memorySettings.stallEventHelp")} />}>
+              {(control) => (
+                <div className="flex items-center gap-2">
+                  <div className="w-28 shrink-0">
+                    <Input
+                      {...control}
+                      mono
+                      type="number"
+                      min="100"
+                      max="60000"
+                      value={stallText ?? String(memoryCfg.stall_event_ms ?? 500)}
+                      onChange={(e) => {
+                        setStallText(e.target.value);
+                        // The form takes only a complete, in-range value; anything else
+                        // (empty, "5" on the way to "500") waits for the field to be left.
+                        const text = e.target.value.trim();
+                        const n = parseInt(text, 10);
+                        if (String(n) === text && n >= 100 && n <= 60000) setMemory({ stall_event_ms: n });
+                      }}
+                      onBlur={() => {
+                        const n = parseInt(stallText ?? "", 10);
+                        if (stallText !== null) {
+                          setMemory({ stall_event_ms: Number.isNaN(n) ? (memoryCfg.stall_event_ms ?? 500) : clampStallMs(n) });
+                        }
+                        setStallText(null);
+                      }}
+                    />
+                  </div>
+                  <span className="shrink-0 text-[14px] text-muted">{t("common.milliseconds")}</span>
                 </div>
               )}
             </SettingRow>

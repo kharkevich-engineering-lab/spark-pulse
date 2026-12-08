@@ -24,6 +24,12 @@ _SETTINGS_PATH = Path.home() / ".config" / "spark-pulse" / "settings.json"
 #: records carry the string, and because a second runtime would be added here.
 RUNTIME_NATIVE = "native"
 
+#: ``memory.stall_event_ms`` (#256): the default and the range the settings
+#: page and the validation share.
+STALL_EVENT_MS_DEFAULT = 500
+STALL_EVENT_MS_MIN = 100
+STALL_EVENT_MS_MAX = 60_000
+
 # Fields that can be overridden by environment variables.
 # key = settings field name, value = env var name
 _ENV_MAP: dict[str, str] = {
@@ -741,6 +747,16 @@ class _Config:
             return max(0, min(int(raw), 3600))
         except (TypeError, ValueError):
             return 90
+
+    @property
+    def memory_stall_event_ms(self) -> int:
+        """A single reclaim or compaction stall at least this long is an event
+        of its own (#256); shorter ones are only counted in the histogram."""
+        raw = self._data.get("memory", {}).get("stall_event_ms", STALL_EVENT_MS_DEFAULT)
+        try:
+            return max(STALL_EVENT_MS_MIN, min(int(raw), STALL_EVENT_MS_MAX))
+        except (TypeError, ValueError):
+            return STALL_EVENT_MS_DEFAULT
 
     @property
     def memory_lazy_nccl_communicators(self) -> bool:

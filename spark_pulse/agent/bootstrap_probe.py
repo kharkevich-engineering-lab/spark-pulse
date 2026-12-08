@@ -455,6 +455,18 @@ class PrivilegedRunner:
         """Forget the password. Called when the operation ends, always."""
         self._password = None
 
+    def stdin_for_agent(self) -> str | None:
+        """The password as the line the agent's installer reads on stdin
+        (``--sudo-password-stdin``), or ``None`` when sudo here needs none.
+
+        The installer runs the privileged steps itself, so it is handed what
+        :meth:`run` would have typed — on stdin, where ``ps`` cannot see it,
+        and only when this login is not root.
+        """
+        if self._password is None or self._caps.sudo.is_root:
+            return None
+        return f"{self._password}\n"
+
     def can(self, command: str) -> bool:
         """Whether :meth:`run` would be able to run ``command`` at all."""
         sudo = self._caps.sudo

@@ -80,7 +80,7 @@ describe("NodePressure", () => {
 
   it("falls back to a stock sentence when the node did not answer", () => {
     render(<NodePressure window={win({ available: false, reason: "unreachable", series: [] })} />);
-    expect(screen.getByText("The node's agent did not answer.")).toBeInTheDocument();
+    expect(screen.getByText("The node could not be asked.")).toBeInTheDocument();
   });
 
   it("breaks the reclaim line at a counter reset", () => {
@@ -127,5 +127,41 @@ describe("NodePressure", () => {
     it("asks for a fresh load when the control plane restarted", () => {
       expect(mergeSignals(win(), win({ started_at: T0 + 99 }))).toBeNull();
     });
+  });
+
+  it("draws the helper's stall times as their own series and says why when the probe is off", () => {
+    const w = win({
+      series: Array.from({ length: 3 }, (_, i) =>
+        sample(i, { reclaim_stall_ms_per_min: 100 * i, compaction_stall_ms_per_min: 5 }),
+      ),
+    });
+    const labels = pressureSeries(w, T).map((s) => s.label);
+    expect(labels).toContain("Direct reclaim time (ms per minute)");
+    expect(labels).toContain("Compaction time (ms per minute)");
+    // A node without the probe has no such series, and the page says why.
+    const off = win({ stalls: { available: false, reason: "this kernel has no BTF" } });
+    expect(pressureSeries(off, T).map((s) => s.label)).not.toContain("Compaction time (ms per minute)");
+    render(<NodePressure window={off} />);
+    expect(screen.getByTestId("node-stalls-unavailable")).toHaveTextContent(
+      "Stall times unavailable: this kernel has no BTF",
+    );
+  });
+
+  it("says a server reason code in the operator's language, and passes other text through", () => {
+    const off = win({ available: false, reason: "no_sample", detail: null, series: [] });
+    render(<NodePressure window={off} />);
+    expect(screen.getByTestId("node-pressure-unavailable")).toHaveTextContent("No sample has been taken yet.");
+    expect(screen.queryByText("no_sample")).toBeNull();
+  });
+
+  it("names a compaction that is not measured and a probe that is degraded without calling reclaim a zero", () => {
+    const w = win({
+      stalls: { available: true, reason: null, compaction: "it would not attach", degraded: "threshold refused" },
+    });
+    render(<NodePressure window={w} />);
+    expect(screen.getByTestId("node-compaction-unavailable")).toHaveTextContent(
+      "Compaction time is not measured: it would not attach",
+    );
+    expect(screen.getByTestId("node-stalls-degraded")).toHaveTextContent("Stall probe degraded: threshold refused");
   });
 });

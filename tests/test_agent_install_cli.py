@@ -15,12 +15,9 @@ from pathlib import Path
 
 import pytest
 
-from spark_pulse.agent import bootstrap
-from spark_pulse.agent.bootstrap_probe import NodeCapabilities
 from spark_pulse.agent.bundle import MissingAgentBinary, host_binary
 
 FIXTURES = Path(__file__).resolve().parent.parent / "agent" / "tests" / "fixtures"
-CAPS = NodeCapabilities(user="spark", uid=1000, home="/home/spark")
 
 
 def _fixture(name: str) -> str:
@@ -47,52 +44,32 @@ def _run(agent: Path, *args: str, env: dict | None = None):
     )
 
 
-def test_the_fixtures_are_what_the_python_renderers_write():
-    """The Rust renderers are pinned to these files, so these files are pinned
-    to the Python ones for as long as both exist."""
-    paths = bootstrap.paths_for("user", CAPS)
-    assert _fixture("unit-user.service") == bootstrap.render_unit(
-        paths, "10.0.0.1:8110"
-    )
-    assert _fixture("unit-user-named.service") == bootstrap.render_unit(
-        paths, "10.0.0.1:8110", node_name="spark-02"
-    )
-    for kind, render in (
-        ("nmcli", bootstrap.render_network_sudoers),
-        ("memory", bootstrap.render_memory_sudoers),
-        ("tuning", bootstrap.render_tuning_sudoers),
-    ):
-        assert _fixture(f"sudoers-{kind}") == render("spark"), kind
-
-
 @pytest.mark.parametrize("kind", ["nmcli", "memory", "tuning"])
-def test_render_sudoers_prints_what_the_python_renderer_writes(agent, kind):
-    rendered = _run(agent, "render", "sudoers", kind, "--user", "svc.user")
+def test_render_sudoers_prints_the_fixture(agent, kind):
+    rendered = _run(agent, "render", "sudoers", kind, "--user", "spark")
     assert rendered.returncode == 0, rendered.stderr
-    expected = {
-        "nmcli": bootstrap.render_network_sudoers,
-        "memory": bootstrap.render_memory_sudoers,
-        "tuning": bootstrap.render_tuning_sudoers,
-    }[kind]("svc.user")
-    assert rendered.stdout == expected
+    assert rendered.stdout == _fixture(f"sudoers-{kind}")
 
 
-def test_render_unit_prints_the_python_unit(agent):
+@pytest.mark.parametrize(
+    "name,fixture", [("", "unit-user.service"), ("spark-02", "unit-user-named.service")]
+)
+def test_render_unit_prints_the_fixture(agent, name, fixture):
     rendered = _run(
         agent,
         "render",
         "unit",
+        "--user",
+        "spark",
         "--home",
         "/home/spark",
         "--control",
         "10.0.0.1:8110",
         "--name",
-        "spark-02",
+        name,
     )
     assert rendered.returncode == 0, rendered.stderr
-    assert rendered.stdout == bootstrap.render_unit(
-        bootstrap.paths_for("user", CAPS), "10.0.0.1:8110", node_name="spark-02"
-    )
+    assert rendered.stdout == _fixture(fixture)
 
 
 def test_render_refuses_a_hostile_user_and_an_unknown_kind(agent):
@@ -130,14 +107,19 @@ def test_a_dry_run_reports_every_file_and_command_and_touches_nothing(agent, tmp
             c.endswith(f"/etc/sudoers.d/spark-pulse-agent-{kind}") and "mv -T" in c
             for c in commands
         ), kind
-    # The unit's hash is the hash of the Python unit for that home.
+    # The unit's hash is the hash of the unit the agent renders for that home.
     home = unit.split("/.config/")[0]
     import hashlib
 
-    expected = bootstrap.render_unit(
-        bootstrap.paths_for("user", NodeCapabilities(user="x", uid=1, home=home)),
+    expected = _run(
+        agent,
+        "render",
+        "unit",
+        "--home",
+        home,
+        "--control",
         "10.0.0.1:8110",
-    )
+    ).stdout
     assert writes[unit]["sha256"] == hashlib.sha256(expected.encode()).hexdigest()
 
 
@@ -203,3 +185,86 @@ def test_token_stdin_with_nothing_piped_is_refused_before_anything_is_fetched(ag
     )
     assert ran.returncode != 0
     assert "token" in ran.stderr
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="the installer refuses to run as root")
+def test_an_ssh_install_names_the_listener_without_a_join(agent):
+    """The SSH install's shape: lay out this binary and enrol, no bundle."""
+    ran = _run(
+        agent,
+        "install",
+        "--dry-run",
+        "--json",
+        "--control",
+        "10.0.0.1:8110",
+        "--enroll-target",
+        "10.0.0.1:8111",
+        "--pin",
+        "cGlu",
+        "--name",
+        "spark-02",
+        "--sudoers",
+        "nmcli",
+    )
+    assert ran.returncode == 0, ran.stderr
+    steps = json.loads(ran.stdout)["steps"]
+    actions = [s["action"] for s in steps]
+    assert "fetch" not in actions and "enrol" in actions
+    # The privileged steps come before the enrolment.
+    enrol = actions.index("enrol")
+    assert any(s["action"] == "run" and "mv -T" in s["target"] for s in steps[:enrol])
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="the installer refuses to run as root")
+def test_uninstall_on_a_home_with_no_agent_reports_nothing_found(agent, tmp_path):
+    ran = subprocess.run(
+        [str(agent), "uninstall", "--json", "--dry-run"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "HOME": str(tmp_path)},
+        timeout=60,
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert json.loads(ran.stdout)["ok"]
+
+
+def test_a_failed_render_is_an_error_with_its_reason_not_no_binary(
+    monkeypatch, tmp_path
+):
+    from spark_pulse.agent import agent_render
+    from spark_pulse.agent.bundle import MissingAgentBinary
+
+    def missing():
+        raise MissingAgentBinary("none")
+
+    monkeypatch.setattr(agent_render.agent_bundle, "host_binary", missing)
+    # (the suite's golden fallback wraps ``sudoers``; ask the renderer itself)
+    assert agent_render._render(["unit"], "the unit") is None, "no binary is None"
+
+    broken = tmp_path / "spark-pulse-agent"
+    broken.write_text("#!/bin/sh\necho 'no such kind' >&2\nexit 3\n")
+    broken.chmod(0o755)
+    monkeypatch.setattr(agent_render.agent_bundle, "host_binary", lambda: broken)
+    with pytest.raises(agent_render.RenderFailed, match="no such kind"):
+        agent_render._render(["sudoers", "nmcli", "--user", "spark"], "the drop-in")
+
+
+def test_a_home_with_an_at_sign_renders_into_the_unit(agent):
+    rendered = _run(
+        agent,
+        "render",
+        "unit",
+        "--home",
+        "/home/alice@corp.example",
+        "--control",
+        "10.0.0.1:8110",
+    )
+    assert rendered.returncode == 0, rendered.stderr
+    assert (
+        "Environment=SPARK_PULSE_AGENT_DIR=/home/alice@corp.example/.local/share/"
+        in rendered.stdout
+    )
+    hostile = _run(
+        agent, "render", "unit", "--home", "/home/a%h", "--control", "10.0.0.1:8110"
+    )
+    assert hostile.returncode != 0

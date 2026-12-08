@@ -36,6 +36,14 @@ export enum EventType {
   DEPLOYMENT_CANCELLED = "deployment_cancelled",
   DEPLOYMENT_ROLLBACK = "deployment_rollback",
   DEPLOYMENT_MEMORY_WAIT = "deployment_memory_wait",
+  /** The host's kernel did something to this run's container: an OOM kill, a stall, a failed RDMA registration. */
+  HOST_EVENT = "host_event",
+  /** A run's reclaim and compaction stalls, one entry per container per minute. */
+  HOST_STALL = "host_stall",
+  /** An OOM kill of a process in a run's container. */
+  HOST_OOM_KILL = "host_oom_kill",
+  /** A failed RDMA memory registration in a run's container. */
+  HOST_RDMA_FAILURE = "host_rdma_failure",
 
   // Container events
   CONTAINER_START = "container_start",
