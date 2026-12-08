@@ -603,6 +603,9 @@ class KubernetesBackend:
     def status(self, run_id: str):
         return self._refuse("read a run's status")
 
+    def check_liveness(self, run_id: str):
+        return self._refuse("check a run's engine")
+
     def stop(self, run_id: str):
         return self._refuse("stop a run")
 

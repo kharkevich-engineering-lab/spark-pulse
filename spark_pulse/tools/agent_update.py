@@ -368,7 +368,7 @@ def _cannot_restage(reason: str) -> bool:
 def _units_verdict(
     node: Any, packaged: str, *, after_update: bool = False
 ) -> str | None:
-    """``current`` only when **both** units run the packaged helper; an
+    """``current`` only when **every** unit in the helper registry runs the packaged helper; an
     ``unavailable: …`` string when they cannot be brought to it by an update
     (a unit that is not running, or one still on another build); ``None`` when
     the actions unit is stale, which an update fixes. A stale ``serve`` unit
@@ -379,10 +379,33 @@ def _units_verdict(
     return _verdict_of(tools.helper.status(node), packaged, after_update=after_update)
 
 
+def _behind(report: Any, packaged: str) -> list[str]:
+    """The units (registry names; ``actions`` is judged on its own, an update is
+    what fixes it) running a build other than ``packaged``. The one comparison
+    behind both the verdict and the listing's ``helper_units_behind``."""
+    from spark_pulse.agent import helper_registry as registry
+
+    behind = []
+    for name in registry.UNITS:
+        if name == registry.ACTIONS:
+            continue
+        try:
+            unit = report.unit(name)
+        except KeyError:
+            continue
+        if unit.state == "RUNNING" and unit.binary_sha256 != packaged:
+            behind.append(name)
+    return behind
+
+
 def _verdict_of(
     report: Any, packaged: str, *, after_update: bool = False
 ) -> str | None:
-    actions, serve = report.unit("ACTIONS"), report.unit("SERVE")
+    """Read every unit in the helper registry. ``actions`` first: it is the
+    unit that installs, so while it is stale an update is what fixes things."""
+    from spark_pulse.agent import helper_registry as registry
+
+    actions = report.unit(registry.ACTIONS)
     if actions.state != "RUNNING":
         return f"unavailable: the actions unit is {actions.state}: {actions.detail}".rstrip(
             ": "
@@ -392,18 +415,27 @@ def _verdict_of(
             if capability == "action.update_helper" and "no trust roots" in reason:
                 return "unavailable: unsigned release"
         return None
-    if serve.state != "RUNNING":
-        return f"unavailable: the serve unit is {serve.state}: {serve.detail}".rstrip(
-            ": "
-        )
-    if serve.binary_sha256 != packaged:
-        if not after_update:
-            return None
-        return (
-            "unavailable: the serve unit still runs the previous helper; "
-            "restart spark-pulse-helper.service"
-        )
-    return "current"
+    for name in registry.UNITS:
+        if name == registry.ACTIONS:
+            continue
+        unit = report.unit(name)
+        if unit.state == "STOPPED" and name in registry.ON_DEMAND:
+            # Idle between connections: it starts from the installed binary.
+            continue
+        if unit.state != "RUNNING":
+            return (
+                f"unavailable: the {name.lower()} unit is {unit.state}: "
+                f"{unit.detail}"
+            ).rstrip(": ")
+    behind = _behind(report, packaged)
+    if not behind:
+        return "current"
+    if not after_update:
+        return None
+    return (
+        f"unavailable: the {behind[0].lower()} unit still runs the previous helper; "
+        f"restart {registry.SERVICES[behind[0]]}.service"
+    )
 
 
 def _unit_name(unit: Any) -> str:
@@ -436,6 +468,22 @@ class _HeartbeatUnits:
 
     def unit(self, name: str) -> Any:
         return self._by_name[name]
+
+
+def helper_units_behind_now(node: Any) -> list[str]:
+    """The helper units the node's last heartbeat shows running off the shipped
+    build: the same comparison the verdict makes. Empty when they are all on it
+    or nothing can be said."""
+    try:
+        plan = _packaged_helper(node)
+        facts = _facts(node)
+        units = list(getattr(facts, "helper_units", []) or []) if facts else []
+        if isinstance(plan, str) or not units:
+            return []
+        return _behind(_HeartbeatUnits(units), plan[1])
+    except (AttributeError, KeyError, ValueError) as exc:
+        logger.debug("helper units of %s could not be read: %s", node.id, exc)
+        return []
 
 
 def helper_state_now(node: Any) -> str | None:
@@ -483,15 +531,19 @@ def _helper_state_now(node: Any) -> str | None:
         return "unavailable: could not stage: the staged helper carries no signature"
     if not units:
         return recorded
+    from spark_pulse.agent import helper_registry
+
     try:
         report = _HeartbeatUnits(units)
-        if report.unit("ACTIONS").state == "UNKNOWN":
+        # Only an `actions` that could not be asked is unknown; every other
+        # unit is judged on its own below.
+        if "ACTIONS" in report._by_name and report.unit("ACTIONS").state == "UNKNOWN":
             return recorded
         # A running unit that reported no digest (an older agent, a cache not
         # filled yet) is unknown, not stale.
         if any(
             report.unit(name).state == "RUNNING" and not report.unit(name).binary_sha256
-            for name in ("ACTIONS", "SERVE")
+            for name in helper_registry.UNITS
             if name in report._by_name
         ):
             return recorded
@@ -527,9 +579,14 @@ def _settle(node: Any, packaged: str, *, restarting: bool) -> str:
         return verdict
     if restarting:
         return "pending"
+    from spark_pulse.agent import helper_registry
+
+    services = " ".join(
+        f"{helper_registry.SERVICES[u]}.service" for u in helper_registry.UNITS
+    )
     return (
         "unavailable: the packaged helper is installed but the units still "
-        "run the previous build; restart spark-pulse-actions.service"
+        f"run the previous build; restart {services}"
     )
 
 
@@ -904,6 +961,35 @@ def stale_peers() -> list[Any]:
         if not is_current(digest, platform):
             stale.append(node)
     return stale
+
+
+def lacks_liveness_probe(node: str) -> bool:
+    """Whether a connected agent says it cannot answer ``ProbeServeProcess``.
+
+    Decided only from what the agent reports: its ``capabilities`` list (#354).
+    An agent that sends none predates the list, which is *can't tell*, not
+    "lacks it" — and a digest that differs from the shipped one says nothing
+    about which operations a build answers. There is no fallback for a node
+    that cannot answer (the control plane never sends it a shell), so this is
+    what lets a plan and a pre-flight say *update the agent* up front.
+    ``node`` is a registry id or an address.
+    """
+    from spark_pulse import tools
+    from spark_pulse.agent import runtime as agent_runtime
+
+    current = agent_runtime.current()
+    if current is None or not node:
+        return False
+    connection = current.hub.get(node)
+    if connection is None:
+        try:
+            connection = current.hub.get(tools.node_service.node_for(node).id)
+        except Exception:  # noqa: BLE001 — an address nothing here knows
+            connection = None
+    if connection is None:
+        return False
+    capabilities = list(getattr(connection.facts, "capabilities", None) or [])
+    return bool(capabilities) and "probe_serve_process" not in capabilities
 
 
 def _connected_peers() -> list[Any]:

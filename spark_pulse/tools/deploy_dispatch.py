@@ -117,6 +117,11 @@ def plan_deployment(
     )
 
 
+def check_liveness(deployment_id: str) -> dict[str, Any]:
+    """Ask the run's backend whether its engine is still there (#354)."""
+    return _backend(deployment_id).check_liveness(deployment_id)
+
+
 def stop_deployment(deployment_id: str) -> dict[str, Any] | None:
     return _backend(deployment_id).stop(deployment_id)
 

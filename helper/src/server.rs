@@ -34,19 +34,11 @@ pub const RUNTIME_DIR_ENV: &str = "SPARK_PULSE_HELPER_RUNTIME_DIR";
 /// Each unit has its own runtime directory: systemd removes a unit's runtime
 /// directory when it stops, so a shared one would delete the other's socket.
 pub fn default_runtime_dir(unit: Unit) -> PathBuf {
-    match unit {
-        Unit::Actions => PathBuf::from("/run/spark-pulse-actions"),
-        Unit::Caches => PathBuf::from("/run/spark-pulse-caches"),
-        _ => PathBuf::from("/run/spark-pulse-helper"),
-    }
+    crate::units::runtime_dir(unit)
 }
 
 pub fn socket_name(unit: Unit) -> &'static str {
-    match unit {
-        Unit::Actions => "actions.sock",
-        Unit::Caches => "caches.sock",
-        _ => "helper.sock",
-    }
+    crate::units::def(unit).socket
 }
 
 /// The caller check, on its own so it is testable without a second uid.
@@ -110,21 +102,27 @@ pub fn primary_gid(uid: u32) -> std::io::Result<u32> {
     Ok(pwd.pw_gid)
 }
 
-/// Name of the file `serve` leaves in its runtime directory: the digest of the
+/// Name of the file a unit leaves in its runtime directory: the digest of the
 /// binary it is running, for the update action to compare (that unit cannot
-/// read another process's `/proc/<pid>/exe`, and `serve`'s socket answers only
-/// the agent's uid).
-pub const DIGEST_FILE: &str = "serve.digest";
+/// read another process's `/proc/<pid>/exe`, and a socket answers only the
+/// agent's uid).
+pub fn digest_file(unit: Unit) -> &'static str {
+    crate::units::def(unit).digest_file
+}
 
-/// Write `serve`'s own digest into `dir`. Best effort: a failure is logged and
+/// Write `unit`'s own digest into `dir`. Best effort: a failure is logged and
 /// reads, to the update action, as an unreadable unit (restart needed).
-pub fn publish_digest(dir: &Path) {
-    let tmp = dir.join(format!(".{DIGEST_FILE}.new"));
+pub fn publish_digest(unit: Unit, dir: &Path) {
+    let file = digest_file(unit);
+    let tmp = dir.join(format!(".{file}.new"));
     let written = std::fs::write(&tmp, format!("{}\n", executable_sha256()))
         .and_then(|_| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)))
-        .and_then(|_| std::fs::rename(&tmp, dir.join(DIGEST_FILE)));
+        .and_then(|_| std::fs::rename(&tmp, dir.join(file)));
     if let Err(e) = written {
-        eprintln!("spark-pulse-helper: cannot publish the serve digest: {e}");
+        eprintln!(
+            "spark-pulse-helper: cannot publish the {} digest: {e}",
+            unit.as_str_name()
+        );
     }
 }
 

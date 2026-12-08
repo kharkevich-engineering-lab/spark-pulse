@@ -550,6 +550,21 @@ class NodeOperations:
         )
         return await self._call(command, "host_events")
 
+    async def probe_serve_process(
+        self, container: str, patterns: Sequence[str]
+    ) -> pb.ServeProcessProbe:
+        """Whether a run's serve process is still in ``container``.
+
+        The agent reads the daemon's process table; nothing is executed in the
+        container. ``answered`` false means it could not tell.
+        """
+        command = self.hub.new_command(
+            probe_serve_process=pb.ProbeServeProcess(
+                container=container, patterns=list(patterns)
+            )
+        )
+        return await self._call(command, "serve_probe")
+
     # ── Processes ────────────────────────────────────────────────────────
 
     async def install_bundle(

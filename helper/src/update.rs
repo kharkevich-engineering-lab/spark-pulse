@@ -125,23 +125,66 @@ impl Default for UpdateEnv {
     }
 }
 
-/// What the two units run: this process's own executable and the digest
-/// `serve` published about itself. A unit that cannot be read is `None`.
+/// Whether systemd says `service` is running: `Some(false)` is idle (a
+/// socket-activated unit with no connection, which starts from the installed
+/// binary), `None` is "could not tell". Direct exec, no shell.
+fn service_is_active(service: &str) -> Option<bool> {
+    let systemctl = if Path::new("/usr/bin/systemctl").exists() {
+        "/usr/bin/systemctl"
+    } else {
+        "systemctl"
+    };
+    let out = std::process::Command::new(systemctl)
+        .args(["is-active", &format!("{service}.service")])
+        .output()
+        .ok()?;
+    match String::from_utf8_lossy(&out.stdout).trim() {
+        "active" => Some(true),
+        // Only `inactive` is idle. `failed`, `activating` and `deactivating`
+        // are not: they are restarted.
+        "inactive" => Some(false),
+        _ => None,
+    }
+}
+
+/// The digest a unit published, if the file says one.
+fn read_digest(dir: &Path, file: &str) -> Option<[u8; 32]> {
+    let text = std::fs::read_to_string(dir.join(file)).ok()?;
+    let hex = text.split_whitespace().next()?;
+    <[u8; 32]>::try_from(trust::from_hex(hex).ok()?.as_slice()).ok()
+}
+
+/// What each unit in [`crate::units::UNITS`] runs, by systemd's word for
+/// whether it is running at all. An idle unit is left out: it starts from the
+/// installed binary. A running unit is its digest: this process's own
+/// executable for the unit running the update, the digest file for the rest
+/// (this unit cannot read another process's `/proc/<pid>/exe`). A running unit
+/// with no readable digest (an older build never published one) or one that
+/// cannot be confirmed is `None`: restart it.
+pub fn running_digests_with(
+    is_active: &dyn Fn(&str) -> Option<bool>,
+    runtime_dir: &dyn Fn(crate::proto::Unit) -> PathBuf,
+    own: Option<[u8; 32]>,
+) -> Vec<Option<[u8; 32]>> {
+    crate::units::UNITS
+        .iter()
+        .filter_map(|def| {
+            if def.unit == crate::units::UPDATER {
+                return Some(own);
+            }
+            if is_active(def.service) == Some(false) {
+                return None;
+            }
+            Some(read_digest(&runtime_dir(def.unit), def.digest_file))
+        })
+        .collect()
+}
+
 fn real_running_digests() -> Vec<Option<[u8; 32]>> {
-    let mut found = vec![std::fs::read("/proc/self/exe")
+    let own = std::fs::read("/proc/self/exe")
         .ok()
-        .map(|bytes| trust::sha256(&bytes))];
-    // `serve` says which binary it runs itself: this unit cannot read another
-    // process's `/proc/<pid>/exe`, and `serve`'s socket answers only the agent.
-    let published = crate::server::default_runtime_dir(crate::proto::Unit::Serve)
-        .join(crate::server::DIGEST_FILE);
-    found.push(
-        std::fs::read_to_string(published)
-            .ok()
-            .and_then(|text| trust::from_hex(text.trim()).ok())
-            .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok()),
-    );
-    found
+        .map(|bytes| trust::sha256(&bytes));
+    running_digests_with(&service_is_active, &crate::server::default_runtime_dir, own)
 }
 
 /// Run the verified bytes with `--version` and return what they print.
@@ -826,10 +869,12 @@ fn prune(dir: &Path, keep: &str, previous: Option<&str>) {
     }
 }
 
-/// Restart `serve` through systemd, then exit cleanly. The units are
+/// Restart every unit through systemd, then exit cleanly. The units are
 /// `Restart=on-failure` with socket activation, so systemd does not restart a
-/// clean exit: `actions` comes back on the new binary at the next connection
-/// to its socket. Detached, after the reply.
+/// clean exit; the explicit restarts are what put each on the new binary. The
+/// order is every service but the one running the update, then that one last
+/// (its own restart is queued, `--no-block`, before this process exits).
+/// Detached, after the reply.
 pub fn schedule_restart() {
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_millis(1000));
@@ -838,26 +883,46 @@ pub fn schedule_restart() {
         } else {
             "systemctl"
         };
-        // Only the service is restarted, never its socket: with the socket
-        // unit left active systemd hands the new process the descriptor it
-        // holds. (Restarting the service together with its socket is what
+        // Only the services are restarted, never their sockets: with the
+        // socket unit left active systemd hands the new process the descriptor
+        // it holds. (Restarting a service together with its socket is what
         // starts it with none, and the sandbox then refuses its own bind.)
-        // Logged, not fatal: whatever `serve` does, exiting is what brings
-        // `actions` back on the new binary, and the control plane reads both
-        // units' digests to see whether `serve` followed.
-        match std::process::Command::new(systemctl)
-            .args(["restart", "--no-block", "spark-pulse-helper.service"])
-            .status()
-        {
-            Ok(status) if status.success() => {
-                eprintln!("spark-pulse-helper: restart of spark-pulse-helper.service queued");
+        // Logged, not fatal: the control plane reads every unit's digest to
+        // see whether each followed.
+        let own = crate::units::def(crate::units::UPDATER).service;
+        let mut own_queued = false;
+        // `try-restart` for every unit but the updater: a unit that is not
+        // running is not started by an update. The updater is restarted last.
+        for service in crate::units::restart_order(crate::units::UPDATER) {
+            let unit = format!("{service}.service");
+            let verb = if service == own {
+                "restart"
+            } else {
+                "try-restart"
+            };
+            match std::process::Command::new(systemctl)
+                .args([verb, "--no-block", &unit])
+                .status()
+            {
+                Ok(status) if status.success() => {
+                    own_queued |= service == own;
+                    eprintln!("spark-pulse-helper: {verb} of {unit} queued");
+                }
+                Ok(status) => {
+                    eprintln!("spark-pulse-helper: `systemctl {verb} {unit}` failed: {status}")
+                }
+                Err(e) => eprintln!("spark-pulse-helper: cannot run systemctl: {e}"),
             }
-            Ok(status) => eprintln!(
-                "spark-pulse-helper: `systemctl restart spark-pulse-helper.service` failed: {status}"
-            ),
-            Err(e) => eprintln!("spark-pulse-helper: cannot run systemctl: {e}"),
+        }
+        if !own_queued {
+            eprintln!(
+                "spark-pulse-helper: ERROR: the restart of {own}.service was not queued; \
+                 this unit still runs the previous build until it is restarted by hand"
+            );
         }
         std::thread::sleep(Duration::from_millis(300));
+        // Always a clean exit: a non-zero one would count against the unit's
+        // start limit for no gain.
         std::process::exit(0);
     });
 }

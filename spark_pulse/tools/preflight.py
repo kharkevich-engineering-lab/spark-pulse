@@ -97,6 +97,7 @@ CHECK_DISK = "disk"
 CHECK_VRAM = "vram"
 CHECK_MEMORY = "memory"
 CHECK_MEMORY_SHAPE = "memory_shape"
+CHECK_AGENT = "agent"
 
 CHECK_ORDER = (
     CHECK_REACHABILITY,
@@ -112,6 +113,7 @@ CHECK_ORDER = (
     CHECK_MEMORY,
     CHECK_VRAM,
     CHECK_MEMORY_SHAPE,
+    CHECK_AGENT,
 )
 
 #: Headroom demanded beyond the bytes that must actually land, as a multiplier.
@@ -2089,6 +2091,32 @@ def _check_memory_shape(target: NodeTarget, ctx: _Context) -> list[Check]:
     ]
 
 
+def _check_agent(target: NodeTarget, ctx: _Context) -> list[Check]:
+    """Can the node's agent say whether the engine is still alive? (#354)
+
+    A run is watched after readiness by asking the agent for the container's
+    process table. An agent older than that operation cannot answer, and the
+    control plane never falls back to a shell on the node, so the run would
+    sit unverified: say so before it is started. A warning only; the run
+    still launches. Silent when the agent is current or says nothing.
+    """
+    from spark_pulse import tools
+
+    if not tools.agent_update.lacks_liveness_probe(target.id):
+        return []
+    return [
+        _check(
+            CHECK_AGENT,
+            "Node agent",
+            target,
+            STATUS_WARN,
+            f"the agent on {target.label} is too old to say whether the engine "
+            "is still alive after it is ready",
+            f"Update the agent on {target.label} (Nodes → Update agent).",
+        )
+    ]
+
+
 _CHECKS: tuple[tuple[str, Callable[[NodeTarget, _Context], Any]], ...] = (
     (CHECK_REACHABILITY, _check_reachability),
     (CHECK_DOCKER, _check_runtime),
@@ -2102,6 +2130,7 @@ _CHECKS: tuple[tuple[str, Callable[[NodeTarget, _Context], Any]], ...] = (
     (CHECK_MEMORY, _check_memory_budget),
     (CHECK_VRAM, _check_vram),
     (CHECK_MEMORY_SHAPE, _check_memory_shape),
+    (CHECK_AGENT, _check_agent),
 )
 
 
@@ -2624,6 +2653,7 @@ __all__ = [
     "CHECK_GPU",
     "CHECK_IMAGE",
     "CHECK_INTERFACES",
+    "CHECK_AGENT",
     "CHECK_MEMORY_SHAPE",
     "CHECK_MODEL",
     "CHECK_ORDER",

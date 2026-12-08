@@ -1995,3 +1995,21 @@ def test_no_ports_wanted_means_no_ports_line_at_all():
         plan=make_plan(port=0, rendezvous_port=0),
     )
     assert [c for c in report["checks"] if c["id"] == preflight.CHECK_PORTS] == []
+
+
+def test_an_agent_too_old_to_watch_the_engine_is_a_warning_not_a_block():
+    from unittest.mock import patch
+
+    from spark_pulse import tools
+    import importlib
+
+    pf = importlib.import_module("spark_pulse.tools.preflight")
+    target = pf.NodeTarget(id="n1", label="spark-a", address="10.0.0.1")
+
+    with patch.object(tools.agent_update, "lacks_liveness_probe", return_value=True):
+        checks = pf._check_agent(target, None)
+    assert [c.status for c in checks] == [pf.STATUS_WARN]
+    assert "spark-a" in checks[0].observed
+
+    with patch.object(tools.agent_update, "lacks_liveness_probe", return_value=False):
+        assert pf._check_agent(target, None) == []
