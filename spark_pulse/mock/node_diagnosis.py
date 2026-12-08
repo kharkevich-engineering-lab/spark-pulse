@@ -279,6 +279,33 @@ class _Reads:
             )
         ]
 
+    def kernel(self) -> list[Finding]:
+        """What ``diagnose.rs`` reads for ``kernel``: the release, the version
+        line, the architecture, the CMA lines (absent on a kernel without a
+        pool), the command line, the uptime and the KHO drop-in file."""
+        node, signals = self.node, self.node.signals
+        platform = getattr(node.profile, "platform", "")
+        arch = {"linux/arm64": "aarch64", "linux/amd64": "x86_64"}.get(
+            platform, node.machine
+        )
+        cmdline = node.path("/proc/cmdline", "root")
+        snippet = node.path(node_signals.KHO_SNIPPET_PATH, "root")
+        readings: dict[str, Any] = {
+            "release": signals.kernel_release,
+            "version": f"Linux version {signals.kernel_release} (buildd) #1 SMP",
+            "arch": arch,
+            "meminfo_read": True,
+            "cmdline_read": cmdline.exists(),
+            "kho_snippet_present": snippet.exists(),
+            "kho_snippet": snippet.read_text() if snippet.exists() else "",
+            "cmdline": cmdline.read_text().split() if cmdline.exists() else [],
+            "uptime_seconds": signals.uptime_seconds,
+        }
+        if signals.cma_reported:
+            readings["cma_total_kb"] = signals.cma_total_kb
+            readings["cma_free_kb"] = signals.cma_free_kb
+        return [_ok("kernel", readings)]
+
     # -- the GPU stack ---------------------------------------------------------
 
     def gpu(self) -> list[Finding]:

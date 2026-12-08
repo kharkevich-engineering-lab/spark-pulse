@@ -41,6 +41,7 @@ adding a branch to :func:`answer`):
 
 Injectors (each changes the answers it names and nothing else, and returns the
 node so they chain): ``with_kernel``, ``with_cmdline``, ``with_cma_signature``,
+``with_kho_cma_signature``, ``with_kho_snippet``,
 ``with_xid``, ``with_journal_line``, ``with_journal_unreadable``,
 ``with_driver``, ``with_persistence``, ``with_persistence_daemon_off``, ``with_toolkit``, ``with_cdi``,
 ``with_clock_unsynced``, ``with_ntp_off``, ``with_model_disk_free``,
@@ -59,6 +60,8 @@ from datetime import datetime, timedelta
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from spark_pulse.agent import known_issues
+
 if TYPE_CHECKING:  # pragma: no cover
     from spark_pulse.mock.bootstrap_node import SimulatedNode
 
@@ -73,6 +76,8 @@ DEFAULT_PORTS: dict[str, str] = {
     "rocep1s0f1": "enp1s0f1np1",
 }
 
+KHO_SNIPPET_PATH = "/etc/default/grub.d/99-zz-kho-off.cfg"
+KHO_SNIPPET_TEXT = known_issues.SNIPPET_FILE_TEXT["kho-off"]
 DEFAULT_CMDLINE = "BOOT_IMAGE=/boot/vmlinuz root=/dev/nvme0n1p2 ro quiet splash"
 
 
@@ -104,6 +109,12 @@ class NodeSignals:
     mem_available_kb: int = 122_000_000
     cma_total_kb: int = 1_048_576
     cma_free_kb: int = 1_048_576
+    #: Whether ``/proc/meminfo`` carries the CMA lines at all. A kernel with no
+    #: pool has none (not reported); one with ``CmaTotal: 0 kB`` has them.
+    cma_reported: bool = True
+    #: What ``update-grub`` fails with (empty: it succeeds), for the doctor's
+    #: kernel fix over SSH.
+    update_grub_error: str = ""
     #: ``(name, size_kb, used_kb)`` per swap area; none on a healthy Spark.
     swaps: list[tuple[str, int, int]] = field(default_factory=list)
     pswpin: int = 0
@@ -161,6 +172,7 @@ class NodeSignals:
         signals.kernel_release = getattr(profile, "kernel_release", "")
         signals.cma_total_kb = getattr(profile, "cma_total_kb", 0)
         signals.cma_free_kb = signals.cma_total_kb
+        signals.cma_reported = bool(signals.cma_total_kb)
         signals.driver_version = getattr(profile, "driver_version", "")
         signals.gpu_name = getattr(profile, "gpu_name", "") or signals.gpu_name
         signals.ctk_version = getattr(profile, "ctk_version", "")
@@ -199,7 +211,7 @@ class NodeSignals:
             "SwapTotal": swap_total,
             "SwapFree": swap_total - swap_used,
         }
-        if self.cma_total_kb:  # a kernel with no CMA pool has no such lines
+        if self.cma_reported:  # a kernel with no CMA pool has no such lines
             rows["CmaTotal"] = self.cma_total_kb
             rows["CmaFree"] = self.cma_free_kb
         return "".join(f"{k + ':':<16}{v:>10} kB\n" for k, v in rows.items())
@@ -303,6 +315,12 @@ def answer(
         # A time service that is switched on finds its source in a moment.
         signals.ntp_synchronized = signals.ntp_enabled
         return _OK, "", ""
+    if verb == "update-grub":
+        if not privileged:
+            return 1, "", "You must be root to run update-grub.\n"
+        if signals.update_grub_error:
+            return 1, "", signals.update_grub_error + "\n"
+        return _OK, "Sourcing file `/etc/default/grub'\nDone\n", ""
     if verb == "nvidia-smi":
         return _nvidia_smi(signals, args, privileged)
     if verb == "nvidia-ctk":
@@ -631,6 +649,28 @@ class FaultInjectors:
         path.parent.mkdir(parents=True, exist_ok=True)
         current = path.read_text().strip() if path.exists() else DEFAULT_CMDLINE
         path.write_text(f"{current} {extra}\n")
+        return self
+
+    def with_kho_cma_signature(self, free_gib: int = 9):
+        """What the 7.0.0-1019 regression reads as in ``/proc/meminfo``:
+        ``CmaTotal: 0 kB`` beside gigabytes of ``CmaFree`` (#267)."""
+        self.signals.cma_reported = True
+        self.signals.cma_total_kb = 0
+        self.signals.cma_free_kb = free_gib * 1024 * 1024
+        return self
+
+    def with_update_grub_failing(self, message: str = "grub-mkconfig: no space left"):
+        self.signals.update_grub_error = message
+        return self
+
+    def with_kho_snippet(self):
+        """The GRUB drop-in the helper's ``SetKernelCmdlineSnippet`` writes,
+        present on disk while ``/proc/cmdline`` still lacks the word (a
+        reboot is what makes the running kernel carry it)."""
+        node: "SimulatedNode" = self  # type: ignore[assignment]
+        path = node.path(KHO_SNIPPET_PATH, "root")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(KHO_SNIPPET_TEXT)
         return self
 
     def with_cma_signature(self):

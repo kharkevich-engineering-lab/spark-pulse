@@ -37,6 +37,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request
 from spark_pulse import tools
 from spark_pulse.tools import leadership
 from spark_pulse.agent import doctor as node_doctor
+from spark_pulse.agent import known_issues
 from spark_pulse.agent import node_tuning
 from spark_pulse.agent import join as agent_join
 from spark_pulse.agent import onboarding
@@ -966,7 +967,10 @@ async def treat_node(node_id: str, body: dict[str, Any] = Body(default={})):
     sign-in is on. ``force`` restarts Docker over whatever it still runs, after
     a repair came back ``needs-a-decision``. Node clean-ups named in ``apply``
     or ``restore`` ride the helper too, the consequential ones (desktop,
-    snapd) only while sign-in is on. ``sudo_password`` is used for this call, only for an SSH
+    snapd) only while sign-in is on. A fix of a known kernel problem
+    (``kho-off``) is named in ``apply`` (write it) or ``restore`` (take it
+    away) the same way; it needs a reboot, which the doctor never does, and
+    rides the helper only while sign-in is on. ``sudo_password`` is used for this call, only for an SSH
     step, and kept nowhere.
     """
     node = tools.node_registry.get_node(node_id)
@@ -988,10 +992,15 @@ async def treat_node(node_id: str, body: dict[str, Any] = Body(default={})):
             status_code=503, detail="the agent transport is not running"
         )
     sudo_password = str(body.get("sudo_password") or "") or None
-    apply = _tuning_ids(body, "apply", extra=(HELPER_INSTALL,))
+    apply = _tuning_ids(body, "apply", extra=(HELPER_INSTALL, *known_issues.FIXES))
     install_helper = HELPER_INSTALL in apply
-    apply = [i for i in apply if i != HELPER_INSTALL]
-    restore = _tuning_ids(body, "restore")
+    # A fix of a known kernel problem (kho-off) is named the same way a
+    # clean-up is, and carried out as the decision it is (#267).
+    fixes = [i for i in apply if i in known_issues.FIXES]
+    apply = [i for i in apply if i != HELPER_INSTALL and i not in known_issues.FIXES]
+    restore = _tuning_ids(body, "restore", extra=known_issues.FIXES)
+    unfixes = [i for i in restore if i in known_issues.FIXES]
+    restore = [i for i in restore if i not in known_issues.FIXES]
 
     async def sudo(_question: str) -> str | None:
         return sudo_password
@@ -1010,6 +1019,8 @@ async def treat_node(node_id: str, body: dict[str, Any] = Body(default={})):
             install_helper=install_helper,
             auth_enabled=config.auth_enabled,
             force=body.get("force") is True,
+            fixes=fixes,
+            unfixes=unfixes,
         )
     except BootstrapError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc

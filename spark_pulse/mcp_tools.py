@@ -1605,7 +1605,9 @@ TOOLS: list[Tool] = [
         "to run on that machine (repairs[].via says which). Works on the control "
         "node too. A disruptive helper repair runs only while sign-in is on. "
         "Tunings change only when named in apply or restore; the privileged "
-        'helper is installed only when apply names "helper"',
+        'helper is installed only when apply names "helper"; the kho-off fix of '
+        "a known kernel problem is written by naming it in apply and removed "
+        "by naming it in restore (it needs a reboot, which is never done here)",
         "POST",
         "/nodes/{node_id}/doctor",
         properties={
@@ -1615,9 +1617,12 @@ TOOLS: list[Tool] = [
                 "fallback step that needs root"
             ),
             "apply": _strings(
-                'Node tuning ids to apply, or "helper" to install the privileged helper'
+                'Node tuning ids to apply, "helper" to install the privileged '
+                'helper, or "kho-off" to write that kernel command-line setting'
             ),
-            "restore": _strings("Node tuning ids to restore"),
+            "restore": _strings(
+                'Node tuning ids to restore, or "kho-off" to remove it'
+            ),
             "force": {
                 "type": "boolean",
                 "description": "Restart Docker over whatever it is still running, "

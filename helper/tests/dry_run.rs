@@ -163,6 +163,17 @@ fn the_repair_declarations_match_what_the_doctor_relies_on() {
         spec("SetGpuPersistence").write_paths,
         &["/etc/systemd/system"]
     );
+    // A kernel command-line snippet (#267): a boot-configuration change, so
+    // disruptive; its write paths are the drop-in directory and `/boot`.
+    assert!(spec("SetKernelCmdlineSnippet").disruptive);
+    assert_eq!(
+        spec("SetKernelCmdlineSnippet").unit,
+        spark_pulse_helper::proto::Unit::Actions as i32
+    );
+    assert_eq!(
+        spec("SetKernelCmdlineSnippet").write_paths,
+        &["/etc/default/grub.d", "/boot/grub"]
+    );
     assert!(!spec("ChownEngineCaches").disruptive);
     assert!(!spec("EnableLinger").disruptive);
     assert_eq!(

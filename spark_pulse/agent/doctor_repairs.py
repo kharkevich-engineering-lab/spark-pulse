@@ -38,9 +38,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Mapping
 
-from spark_pulse.agent import helper_registry, helper_rules, node_tuning
+from spark_pulse.agent import helper_pb2, helper_registry, helper_rules, node_tuning
 from spark_pulse.agent.doctor_checks.model import (
     FIXABLE,
+    NEEDS_DECISION,
     NEEDS_HUMAN,
     Finding,
 )
@@ -71,6 +72,11 @@ class RepairFacts:
     #: The operator decided to restart Docker over whatever it still runs (the
     #: ``force`` of a treat). Never set by the doctor itself.
     force: bool = False
+    #: The fix an operator named for a decision (``kho-off``) and which way:
+    #: written (``enabled``) or taken away. Set by the treat, never by the
+    #: diagnosis.
+    choice: str = ""
+    enabled: bool = True
 
 
 @dataclass(frozen=True)
@@ -111,6 +117,22 @@ class RepairAction:
     #: reinstall that ``agent-version`` asks for is not something this module
     #: can promise either way.
     keeps_verdict: bool = False
+    #: The row answers a ``needs-a-decision`` finding: it is never the generic
+    #: repair's, and is carried out only when a treat names the fix. Its plan
+    #: and verdict are still true to what can be done here (a line for a
+    #: person when no transport can act).
+    decision: bool = False
+    #: A line that depends on the direction of the change and on whether the
+    #: node is the control plane: ``(finding, enabled, control_node)``.
+    directed_line: Callable[[Finding, bool, bool], str] | None = None
+
+    def human_line(
+        self, finding: Finding, *, enabled: bool = True, control_node: bool = False
+    ) -> str:
+        """The line for a person, in the direction asked."""
+        if self.directed_line is not None:
+            return self.directed_line(finding, enabled, control_node)
+        return self.line(finding)
 
     def answers(self, finding: Finding) -> bool:
         return finding.check in self.checks and self.when(finding)
@@ -139,6 +161,32 @@ def _time_sync_off(finding: Finding) -> bool:
     from spark_pulse.agent.doctor_checks import TIME_SYNC_REMEDY
 
     return finding.remedy == TIME_SYNC_REMEDY
+
+
+def _fix_offered(finding: Finding) -> bool:
+    from spark_pulse.agent.doctor_checks.kernel import OFFERED, fix_of
+
+    return fix_of(finding)[0] == OFFERED
+
+
+def _snippet_arguments(facts: RepairFacts) -> Mapping[str, Any]:
+    """The request's fields: the snippet as the helper's enum, and which way."""
+    fix = facts.choice or "kho-off"
+    return {
+        "id": getattr(helper_pb2, "KERNEL_SNIPPET_ID_" + fix.upper().replace("-", "_")),
+        "enabled": facts.enabled,
+    }
+
+
+def _snippet_line(
+    finding: Finding, enabled: bool = True, control_node: bool = False
+) -> str:
+    """The lines for a person, for the direction asked: the apply, or the
+    removal (a restore that no transport can carry must not print the apply)."""
+    from spark_pulse.agent.doctor_checks.kernel import fix_of, human_lines
+
+    fix = fix_of(finding)[1]
+    return human_lines(fix, enabled, control_node) if fix else finding.remedy
 
 
 def _daemon_down(finding: Finding) -> bool:
@@ -236,6 +284,27 @@ REPAIRS: tuple[RepairAction, ...] = (
         # Only a node whose time service is off: one that has it on and still
         # cannot reach a source is the network's, and a person's.
         when=_time_sync_off,
+    ),
+    RepairAction(
+        id="set-kernel-snippet",
+        checks=("kernel-known-issues", "cma-signature"),
+        transports=(HELPER, SSH, HUMAN),
+        # A boot-configuration change: through the helper only with sign-in on.
+        # It never reboots; the node keeps its command line until a person does.
+        disruptive=True,
+        needs_reboot=True,
+        decision=True,
+        helper_action="SetKernelCmdlineSnippet",
+        helper_args=("id", "enabled"),
+        build=_snippet_arguments,
+        ssh_privileged=True,
+        reversible="the same action with enabled false, then a reboot",
+        verify="kernel-known-issues",
+        # Only a finding that offers a fix: one whose fix is written and waits
+        # for a reboot, or is in effect, has nothing left to decide.
+        when=_fix_offered,
+        line=_snippet_line,
+        directed_line=_snippet_line,
     ),
     RepairAction(
         id="chown-engine-caches",
@@ -549,6 +618,22 @@ def settle(finding: Finding, env: RepairEnv) -> Finding:
     """
     row = row_for(finding)
     if (
+        row is not None
+        and row.decision
+        and finding.status in ("warn", "broken")
+        and finding.verdict == NEEDS_DECISION
+    ):
+        # A decision stays one while some transport can carry it out; when none
+        # can, it is the exact lines for a person.
+        if select(row, env) == HUMAN:
+            return replace(
+                finding,
+                verdict=NEEDS_HUMAN,
+                remedy=row.human_line(finding, control_node=env.control_node)
+                or finding.remedy,
+            )
+        return finding
+    if (
         row is None
         or row.keeps_verdict
         or finding.status not in ("warn", "broken")
@@ -570,7 +655,9 @@ def plan_entry(finding: Finding, env: RepairEnv) -> dict[str, Any] | None:
     row = row_for(finding)
     if row is None or finding.status not in ("warn", "broken"):
         return None
-    if finding.verdict not in (FIXABLE, NEEDS_HUMAN):
+    if finding.verdict not in (FIXABLE, NEEDS_HUMAN) and not (
+        row.decision and finding.verdict == NEEDS_DECISION
+    ):
         return None
     transport = select(row, env)
     # The helper writes the group, but the user manager must restart before it
@@ -593,7 +680,11 @@ def plan_entry(finding: Finding, env: RepairEnv) -> dict[str, Any] | None:
         "disruptive": row.disruptive,
         "reversible": row.reversible,
         "needs_reboot": row.needs_reboot,
-        "line": row.line(finding) if transport == HUMAN else "",
+        "line": (
+            row.human_line(finding, control_node=env.control_node)
+            if transport == HUMAN
+            else ""
+        ),
     }
     if transport != HELPER and row.helper_action and HELPER in row.transports:
         entry["helper_unavailable"] = helper_blocked(row, env)

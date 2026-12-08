@@ -168,6 +168,10 @@ def test_read_write_paths_are_exactly_the_union_the_actions_declare():
         "/etc/systemd/system",
         "/etc/sysctl.d",
         "/proc/sys/vm",
+        # SetKernelCmdlineSnippet (#267): the GRUB drop-in directory, and
+        # /boot/grub where update-grub writes the regenerated config.
+        "/etc/default/grub.d",
+        "/boot/grub",
         # UpdateHelper (#302): the installed binaries, the version file and
         # the min_serial state.
         "/usr/local/lib/spark-pulse",

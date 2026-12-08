@@ -80,6 +80,8 @@ message HelperRequest {
     // GPU persistence mode as a repair (#406).
     SetGpuPersistence set_gpu_persistence = 28;
     SetTimeSync set_time_sync = 29;
+    // A kernel command-line snippet for a known kernel problem (#267).
+    SetKernelCmdlineSnippet set_kernel_cmdline_snippet = 30;
 
     ConfigureFabricPort configure_fabric_port = 7;
     // Reclaim and compaction stall histograms, per container (#256).
@@ -106,6 +108,7 @@ message HelperReply {
     TuningSet tuning_set = 26;
     GpuPersistenceSet gpu_persistence_set = 27;
     TimeSyncSet time_sync_set = 28;
+    KernelCmdlineSnippetSet kernel_cmdline_snippet_set = 29;
 
     FabricPortConfigured fabric_port = 8;
     StallSummaries stalls = 9;
@@ -536,6 +539,45 @@ message SetTimeSync {
 message TimeSyncSet {
   // What `timedatectl show -p NTP` reads after the change.
   bool enabled = 1;
+}
+
+// The snippets the helper knows how to write. One today; the file name and the
+// text are fixed in the helper, never the caller's.
+enum KernelSnippetId {
+  KERNEL_SNIPPET_ID_UNSPECIFIED = 0;
+  // `kho=off` on the kernel command line, as
+  // `/etc/default/grub.d/99-zz-kho-off.cfg`.
+  KERNEL_SNIPPET_ID_KHO_OFF = 1;
+}
+
+// Write (`enabled`) or remove one fixed GRUB drop-in under
+// `/etc/default/grub.d`, then run `update-grub` by constant argv. It changes the
+// boot configuration and **never reboots**: the node keeps its old command line
+// until a person restarts it, which is why it is `disruptive` (through the
+// helper only while sign-in is on). Reversible with `enabled: false`. A
+// failing `update-grub` puts the file back as it was and says so.
+// `/boot/grub` is where `update-grub` writes `grub.cfg`. Write paths are
+// granted per unit (`ReadWritePaths=` of the whole `actions` unit), so a path
+// scoped to this action alone would need a unit of its own; the grant is
+// narrowed to `/boot/grub` instead of `/boot`, and `dry_run` checks it.
+message SetKernelCmdlineSnippet {
+  option (action) = {
+    capability: "action.set_kernel_cmdline_snippet"
+    unit: ACTIONS
+    write_paths: ["/etc/default/grub.d", "/boot/grub"]
+    disruptive: true
+  };
+  KernelSnippetId id = 1;
+  bool enabled = 2;
+}
+
+message KernelCmdlineSnippetSet {
+  KernelSnippetId id = 1;
+  bool enabled = 2;
+  // The drop-in was written or removed (false: it already was as asked).
+  bool changed = 3;
+  // The path of the drop-in, as the helper names it.
+  string path = 4;
 }
 
 // Give one ConnectX port its fabric address through NetworkManager (#306): quiet

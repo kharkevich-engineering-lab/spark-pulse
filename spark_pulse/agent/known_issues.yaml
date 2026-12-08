@@ -1,0 +1,45 @@
+# Known kernel and driver problems the doctor names (#267).
+#
+# Rows are data: a later release ships an update here without code, and the
+# product never fetches this file. A row says "known regression" and cites its
+# source; it never asserts a cause the source does not confirm. The loader
+# (spark_pulse/agent/known_issues.py) and its test hold every row to
+# spark_pulse/schemas/known_issues.schema.json.
+#
+#   match.kernel     regex searched in the kernel release (uname -r)
+#   match.arch       optional: the machine architecture (aarch64, x86_64)
+#   match.driver     optional: {min, max} inclusive NVIDIA driver version range
+#   signature        optional: a reading the row also needs (cma-total-zero)
+#   fix              optional: the repair the operator may choose (kho-off)
+version: 1
+issues:
+  - id: kernel-7.0.0-1019-regroce-enomem
+    title: Kernel 7.0.0-1019-nvidia, NCCL over RoCE fails to register memory
+    match:
+      kernel: '^7\.0\.0-1019-nvidia$'
+      arch: aarch64
+    severity: warn
+    source: https://forums.developer.nvidia.com/t/dgx-spark-regression-kernel-7-0-0-1019-nvidia-causes-nccl-roce-ibv-reg-mr-iova2-enomem-6-17-0-1032-works/383023
+    remedy: >-
+      Known regression: on this kernel NCCL over RoCE fails with
+      ibv_reg_mr_iova2 "Cannot allocate memory", on one node at a time, and
+      the forum thread reports 6.17.0-1031 and 6.17.0-1032 working. The thread
+      does not name a cause. Boot one of those kernels, or try the kho=off
+      command-line setting that cleared it on the cluster this check came from
+      (it needs a reboot).
+    fix: kho-off
+  - id: cma-total-zero-kho-signature
+    title: CmaTotal is 0 kB while CmaFree reports gigabytes
+    match:
+      kernel: '-nvidia$'
+      arch: aarch64
+    signature: cma-total-zero
+    severity: warn
+    source: https://forums.developer.nvidia.com/t/dgx-spark-regression-kernel-7-0-0-1019-nvidia-causes-nccl-roce-ibv-reg-mr-iova2-enomem-6-17-0-1032-works/383023
+    remedy: >-
+      Known regression: /proc/meminfo shows CmaTotal 0 kB with several GiB of
+      CmaFree, the reading seen on the node that hit NCCL over RoCE
+      ibv_reg_mr_iova2 "Cannot allocate memory" (see the thread). The thread
+      does not name a cause. kho=off on the kernel command line cleared it
+      there; it needs a reboot.
+    fix: kho-off

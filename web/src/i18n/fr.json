@@ -613,6 +613,18 @@
       "moreChecks": {
         "one": "{count} autre vérification, réussie ou non examinée",
         "other": "{count} autres vérifications, réussies ou non examinées"
+      },
+      "kernelFix": {
+        "title": "Réglage du noyau",
+        "state": {
+          "offered": "Un problème connu du noyau a un réglage qui l'a déjà résolu. Il demande un redémarrage, que le médecin ne fait jamais.",
+          "pending": "Le réglage est écrit et attend un redémarrage. Rien ne change tant que personne n'a redémarré le nœud.",
+          "applied": "Le réglage figure sur la ligne de commande du noyau en cours."
+        },
+        "apply": "Appliquer {fix} (demande un redémarrage)",
+        "remove": "Retirer {fix}",
+        "confirmTitle": "Appliquer {fix} sur {node} ?",
+        "confirmBody": "Cela écrit un réglage GRUB et lance update-grub. Le nœud n'est pas redémarré : le réglage prend effet au prochain redémarrage."
       }
     },
     "updating": "Mise à jour…",

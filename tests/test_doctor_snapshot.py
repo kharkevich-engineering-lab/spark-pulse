@@ -167,6 +167,26 @@ def _host_sources_unreadable(tmp_path):
     return node
 
 
+def _kernel_regression(tmp_path):
+    node = make_node(tmp_path)
+    node.with_kernel("7.0.0-1019-nvidia").with_kho_cma_signature()
+    return node
+
+
+def _kernel_fix_pending(tmp_path):
+    node = make_node(tmp_path)
+    node.with_kernel("7.0.0-1019-nvidia").with_kho_cma_signature()
+    node.with_kho_snippet().with_cmdline("ro quiet")
+    return node
+
+
+def _kernel_fix_applied(tmp_path):
+    node = make_node(tmp_path)
+    node.with_kernel("7.0.0-1019-nvidia").with_kho_cma_signature()
+    node.with_kho_snippet().with_cmdline("kho=off")
+    return node
+
+
 SCENARIOS = {
     "spark": _spark,
     "workstation": _workstation,
@@ -191,6 +211,9 @@ SCENARIOS = {
     "host-nvme-hot": _host_nvme_hot,
     "host-nvme-failing": _host_nvme_failing,
     "host-sources-unreadable": _host_sources_unreadable,
+    "kernel-regression": _kernel_regression,
+    "kernel-fix-pending": _kernel_fix_pending,
+    "kernel-fix-applied": _kernel_fix_applied,
 }
 
 KEYS = (
