@@ -1075,3 +1075,72 @@ def test_an_attribution_that_blows_up_never_fails_the_read(monkeypatch):
 
     monkeypatch.setattr(node_events, "_attribute", boom)
     assert node_events.history("n1")["events"][0]["kind"] == "mem.oom_kill"
+
+
+# ── OOM kills from the helper's eBPF probe (#255) ────────────────────────────
+
+
+def test_a_spark_with_the_helper_shows_a_canned_oom_kill_on_its_timeline():
+    profiles.use("10.9.9.8", profiles.SPARK_WITH_HELPER)
+    try:
+        answer = _service("10.9.9.8").get_host_events()
+    finally:
+        profiles.reset()
+    kills = [e.event for e in answer.events if e.event.kind == "mem.oom_kill"]
+    assert len(kills) == 1
+    kill = kills[0]
+    assert kill.container_id and kill.pid and kill.comm
+    # The victim's container, with the allocator named apart from it.
+    assert kill.detail["trigger_pid"] != str(kill.pid)
+    assert kill.detail["oom_score_adj"] == "-998"
+
+
+def test_the_simulated_serve_unit_answers_poll_events_with_the_same_kill():
+    from spark_pulse.mock import helper_sim
+
+    request = helper_pb2.HelperRequest(
+        id=3, poll_events=helper_pb2.PollEvents(after_cursor=0, max=10)
+    )
+    reply = helper_pb2.HelperReply.FromString(
+        helper_sim.dispatch(
+            helper_pb2.SERVE,
+            request.SerializeToString(),
+            profiles.SPARK_WITH_HELPER,
+            None,
+        )
+    )
+    assert [e.kind for e in reply.events.events] == ["mem.oom_kill"]
+    assert reply.events.next_cursor == 1 and reply.events.events[0].seq == 1
+    # Read from the cursor: nothing new.
+    again = helper_pb2.HelperReply.FromString(
+        helper_sim.dispatch(
+            helper_pb2.SERVE,
+            helper_pb2.HelperRequest(
+                id=4, poll_events=helper_pb2.PollEvents(after_cursor=1)
+            ).SerializeToString(),
+            profiles.SPARK_WITH_HELPER,
+            None,
+        )
+    )
+    assert not again.events.events and again.events.next_cursor == 1
+
+
+def test_the_ebpf_probe_is_a_capability_or_says_why_not():
+    from spark_pulse.mock import helper_sim
+
+    with_helper = profiles.SPARK_WITH_HELPER
+    assert "ebpf.oom" in helper_sim.capabilities_for(helper_pb2.SERVE, with_helper)
+    assert "ebpf.oom" not in helper_sim.capabilities_for(
+        helper_pb2.ACTIONS, with_helper
+    )
+    refused = profiles.replace(
+        with_helper,
+        helper_ebpf=(),
+        helper_unavailable=(("ebpf.oom", "this kernel has no BTF"),),
+    )
+    assert "ebpf.oom" not in helper_sim.capabilities_for(helper_pb2.SERVE, refused)
+    (missing,) = helper_sim.unavailable_for(refused)
+    assert (missing.capability, missing.reason) == (
+        "ebpf.oom",
+        "this kernel has no BTF",
+    )

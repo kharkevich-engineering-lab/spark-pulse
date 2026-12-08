@@ -136,10 +136,12 @@ def test_capabilities_are_exactly_the_union_the_hosted_actions_declare():
         for key in ("CapabilityBoundingSet", "AmbientCapabilities"):
             (value,) = directives(units()[name], key)
             assert set(value.split()) == want, (name, key)
-    # `serve` holds nothing until the probes declare their set (#255-#257);
-    # `actions` holds only what UpdateHelper (#302) needs to read the agent's
+    # `serve` holds the eBPF set `PollEvents` declares (#255): load and attach
+    # a program, and read tracefs; `actions` holds only what UpdateHelper (#302) needs to read the agent's
     # stage; the cache repair's three are the `caches` unit's alone (#265).
-    assert directives(units()[SERVE], "CapabilityBoundingSet") == [""]
+    assert directives(units()[SERVE], "CapabilityBoundingSet") == [
+        "CAP_BPF CAP_DAC_READ_SEARCH CAP_PERFMON"
+    ]
     assert directives(units()[ACTIONS], "CapabilityBoundingSet") == [
         "CAP_DAC_READ_SEARCH"
     ]

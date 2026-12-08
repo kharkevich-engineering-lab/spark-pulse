@@ -39,6 +39,12 @@ ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 # helper still needs no C toolchain.
 ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc"] }
 
+# The eBPF loader (#255). Linux only: the programs are Rust in `ebpf/`, built
+# by CI into `ebpf/prebuilt/` and embedded by `build.rs`, never compiled on a
+# node. Pure Rust, so the helper still has no libbpf NEEDED entry.
+[target.'cfg(target_os = "linux")'.dependencies]
+aya = "0.13"
+
 [build-dependencies]
 # Checks the Ed25519 half of every root in trust/roots.pub (#349).
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }

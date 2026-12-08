@@ -9,6 +9,7 @@
 pub mod catalogue;
 pub mod client;
 pub mod config;
+pub mod ebpf;
 pub mod proto;
 pub mod repairs;
 pub mod server;
@@ -105,6 +106,7 @@ fn serve(unit: Unit) -> i32 {
             catalogue::Env::for_config(&config),
         ) {
             Ok(s) => {
+                let s = with_probes(s, unit);
                 eprintln!(
                     "spark-pulse-helper: {} serving the activated socket",
                     unit.as_str_name()
@@ -136,6 +138,7 @@ fn serve(unit: Unit) -> i32 {
         catalogue::Env::for_config(&config),
     ) {
         Ok(s) => {
+            let s = with_probes(s, unit);
             if units::def(unit).publishes_digest {
                 server::publish_digest(unit, &dir);
             }
@@ -153,6 +156,15 @@ fn serve(unit: Unit) -> i32 {
             eprintln!("spark-pulse-helper: cannot bind: {e}");
             1
         }
+    }
+}
+
+/// The `serve` unit's probes (#255); the other units have none.
+fn with_probes(server: server::Server, unit: Unit) -> server::Server {
+    if unit == Unit::Serve {
+        server.with_probes(ebpf::ProbeSet::host())
+    } else {
+        server
     }
 }
 

@@ -168,6 +168,22 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+      # The helper's BPF object (#255): compiled here, embedded by build.rs.
+      - name: Install Rust (nightly, for the BPF programs)
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - name: Cache bpf-linker
+        id: bpf-linker
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/bpf-linker
+          key: bpf-linker-${{ runner.os }}-${{ runner.arch }}-v1
+      - name: Install bpf-linker
+        if: steps.bpf-linker.outputs.cache-hit != 'true'
+        run: cargo install bpf-linker --locked
+      - name: Build the BPF object
+        run: ./scripts/build-helper-ebpf.sh
       - name: Cache the helper build
         uses: actions/cache@v4
         with:

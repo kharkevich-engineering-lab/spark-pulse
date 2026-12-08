@@ -18,6 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::env::var("TARGET")?
     );
     trust_roots()?;
+    bpf_objects()?;
     protocol()
 }
 
@@ -189,4 +190,21 @@ fn spark_pulse_version() -> Result<String, Box<dyn std::error::Error>> {
         }
     }
     Err("no version under [project] in ../pyproject.toml".into())
+}
+
+/// Hand the prebuilt BPF object (`ebpf/prebuilt/oom.bpf.o`, built by
+/// `scripts/build-helper-ebpf.sh` in CI) to the crate, or an empty file while
+/// it is absent: a build with no object still builds, and every probe then
+/// reports "built without its BPF object" instead of attaching.
+fn bpf_objects() -> Result<(), Box<dyn std::error::Error>> {
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR")?);
+    let source = std::path::Path::new("ebpf/prebuilt/oom.bpf.o");
+    println!("cargo:rerun-if-changed=ebpf/prebuilt");
+    if source.exists() {
+        println!("cargo:rerun-if-changed=ebpf/prebuilt/oom.bpf.o");
+        std::fs::copy(source, out.join("oom.bpf.o"))?;
+    } else {
+        std::fs::write(out.join("oom.bpf.o"), [])?;
+    }
+    Ok(())
 }

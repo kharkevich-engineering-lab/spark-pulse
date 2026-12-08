@@ -111,11 +111,15 @@ def capabilities_for(unit: int, profile: Any) -> list[str]:
     if profile.helper_capabilities is not None:
         return list(profile.helper_capabilities)
     name = helper_pb2.Unit.Name(unit)
-    return [
+    capabilities = [
         a.capability
         for a in helper_registry.hosted_by(name)
         if a.name in _HANDLERS or a.name in ("Hello", "Ping")
     ]
+    # The probes are the serve unit's, and are capabilities of their own.
+    if name == "SERVE":
+        capabilities += list(profile.helper_ebpf)
+    return capabilities
 
 
 _DETAIL = {
@@ -265,8 +269,26 @@ def _ping(request: Any, node: Any) -> Any:
 
 @simulated_action("PollEvents")
 def _poll_events(request: Any, node: Any) -> Any:
-    # No probes yet (#254, #255 extend this): nothing has happened.
-    return helper_pb2.HelperEvents(next_cursor=request.after_cursor, epoch=1)
+    """The profile's canned events (#255: an OOM kill), numbered from 1."""
+    events = helper_pb2.HelperEvents(next_cursor=request.after_cursor, epoch=1)
+    fields = current().profile.host_events
+    for seq, canned in enumerate(fields, start=1):
+        if seq <= request.after_cursor or (
+            request.max and len(events.events) >= request.max
+        ):
+            continue
+        fields_ = dict(canned)
+        detail = fields_.pop("detail", None) or {}
+        event = events.events.add(
+            source="helper",
+            time_unix_ms=fields_.pop("time_unix_ms", 1_700_000_000_000 + seq),
+            seq=seq,
+            **fields_,
+        )
+        for key, value in detail.items():
+            event.detail[str(key)] = str(value)
+        events.next_cursor = seq
+    return events
 
 
 @simulated_action("UpdateHelper")

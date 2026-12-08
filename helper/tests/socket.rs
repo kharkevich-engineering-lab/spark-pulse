@@ -12,6 +12,10 @@ use spark_pulse_helper::proto::{
 use spark_pulse_helper::server::{peer_allowed, Server, MAX_FRAME};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use spark_pulse_helper::ebpf::cgroup::Resolver;
+use spark_pulse_helper::ebpf::{oom, wall_clock, Loader, ProbeEnv, ProbeSet, RingSource};
 
 struct Running {
     socket: PathBuf,
@@ -24,6 +28,10 @@ fn me() -> u32 {
 }
 
 fn start(unit: Unit, agent_uid: u32) -> Running {
+    start_with(unit, agent_uid, None)
+}
+
+fn start_with(unit: Unit, agent_uid: u32, probes: Option<Arc<ProbeSet>>) -> Running {
     let gid = if agent_uid == me() {
         spark_pulse_helper::server::primary_gid(agent_uid).unwrap()
     } else {
@@ -38,7 +46,10 @@ fn start(unit: Unit, agent_uid: u32) -> Running {
         vm_dir: vm.path().to_path_buf(),
         ..Env::default()
     };
-    let server = Server::bind_with_group(unit, dir.path(), agent_uid, gid, env).unwrap();
+    let mut server = Server::bind_with_group(unit, dir.path(), agent_uid, gid, env).unwrap();
+    if let Some(probes) = probes {
+        server = server.with_probes(probes);
+    }
     let socket = server.socket_path().unwrap().to_path_buf();
     std::thread::spawn(move || server.run());
     Running {
@@ -78,12 +89,12 @@ fn serve_answers_hello_and_ping() {
             assert_eq!(h.unit, Unit::Serve as i32);
             assert_eq!(h.protocol_version, spark_pulse_helper::PROTOCOL_VERSION);
             assert_eq!(h.helper_version, spark_pulse_helper::VERSION);
-            // Answered, but reported unavailable until a probe registers.
-            assert!(!h.capabilities.contains(&"events.poll".to_string()));
-            assert!(h
+            // Always answered; a server with no probes reports none of them.
+            assert!(h.capabilities.contains(&"events.poll".to_string()));
+            assert!(!h
                 .unavailable
                 .iter()
-                .any(|u| u.capability == "events.poll" && u.reason == "no probes registered"));
+                .any(|u| u.capability.starts_with("ebpf.")));
             assert!(h.capabilities.contains(&"protocol.ping".to_string()));
             assert!(!h
                 .capabilities
@@ -422,4 +433,131 @@ fn a_server_that_closes_before_reading_is_closed_without_a_reply_not_an_error() 
     for _ in 0..20 {
         assert!(call_raw(&path, &big).unwrap().is_none());
     }
+}
+
+// ── eBPF (#255) ──────────────────────────────────────────────────────────────
+
+/// A host with BTF, both capabilities and the tracepoint, in a scratch tree.
+fn ebpf_host(btf: bool) -> (tempfile::TempDir, ProbeEnv) {
+    let dir = tempfile::tempdir().unwrap();
+    if btf {
+        std::fs::write(dir.path().join("vmlinux"), b"BTF").unwrap();
+    }
+    let caps: u64 = (1 << 38) | (1 << 39);
+    std::fs::write(dir.path().join("status"), format!("CapEff:\t{caps:016x}\n")).unwrap();
+    let tp = dir.path().join("tracing/events/oom/mark_victim");
+    std::fs::create_dir_all(&tp).unwrap();
+    std::fs::write(
+        tp.join("format"),
+        "\tfield:int pid;\toffset:8;\tsize:4;\tsigned:1;\n\tfield:char comm[16];\toffset:12;\tsize:16;\tsigned:1;\n",
+    )
+    .unwrap();
+    let env = ProbeEnv {
+        btf: dir.path().join("vmlinux"),
+        tracefs: vec![dir.path().join("tracing")],
+        proc_status: dir.path().join("status"),
+        page_size: 4096,
+    };
+    (dir, env)
+}
+
+struct OneKill(Vec<Vec<u8>>);
+
+impl RingSource for OneKill {
+    fn next_record(&mut self) -> Option<Vec<u8>> {
+        self.0.pop()
+    }
+}
+
+struct Scripted(Vec<Vec<u8>>);
+
+impl Loader for Scripted {
+    fn load_oom(&self) -> Result<Box<dyn RingSource>, String> {
+        Ok(Box::new(OneKill(self.0.clone())))
+    }
+}
+
+fn kill_record(trigger: u32, victim: i32, comm: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&1u64.to_le_bytes());
+    out.extend_from_slice(&trigger.to_le_bytes());
+    out.extend_from_slice(&trigger.to_le_bytes());
+    out.extend_from_slice(&0u64.to_le_bytes());
+    let mut data = vec![0u8; oom::DATA_LEN];
+    data[8..12].copy_from_slice(&victim.to_le_bytes());
+    data[12..12 + comm.len()].copy_from_slice(comm.as_bytes());
+    out.extend_from_slice(&data);
+    out
+}
+
+fn probes_for(btf: bool, records: Vec<Vec<u8>>) -> (tempfile::TempDir, Arc<ProbeSet>) {
+    let (dir, env) = ebpf_host(btf);
+    let set = ProbeSet::attach(&[Box::new(oom::OomProbe)], &env, &Scripted(records), 200);
+    (dir, set)
+}
+
+#[test]
+fn a_kernel_without_btf_is_reported_unavailable_and_nothing_else_changes() {
+    let (_dir, set) = probes_for(false, vec![]);
+    let s = start_with(Unit::Serve, me(), Some(set));
+    let hello = call(&s.socket, &request(Action::Hello(Hello {})))
+        .unwrap()
+        .unwrap();
+    let Some(Outcome::Hello(h)) = hello.outcome else {
+        panic!("{hello:?}")
+    };
+    let reason = h
+        .unavailable
+        .iter()
+        .find(|u| u.capability == "ebpf.oom")
+        .map(|u| u.reason.clone())
+        .expect("ebpf.oom is reported");
+    assert!(reason.contains("no BTF"), "{reason}");
+    assert!(!h.capabilities.contains(&"ebpf.oom".to_string()));
+    // The rest of the unit answers as before.
+    assert!(h.capabilities.contains(&"events.poll".to_string()));
+    assert!(h.capabilities.contains(&"protocol.ping".to_string()));
+    let events = call(
+        &s.socket,
+        &request(Action::PollEvents(PollEvents::default())),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(matches!(events.outcome, Some(Outcome::Events(e)) if e.events.is_empty()));
+}
+
+#[test]
+fn an_attached_probe_is_a_capability_and_its_kill_is_served_by_poll_events() {
+    let (dir, set) = probes_for(true, vec![kill_record(777, 4242, "python3")]);
+    let s = start_with(Unit::Serve, me(), Some(set.clone()));
+    let hello = call(&s.socket, &request(Action::Hello(Hello {})))
+        .unwrap()
+        .unwrap();
+    let Some(Outcome::Hello(h)) = hello.outcome else {
+        panic!("{hello:?}")
+    };
+    assert!(h.capabilities.contains(&"ebpf.oom".to_string()));
+    assert!(!h.unavailable.iter().any(|u| u.capability == "ebpf.oom"));
+    // The drain thread is not running in a test: drive one pass.
+    let mut resolver = Resolver::new(dir.path().join("cg"), dir.path().join("proc"));
+    set.drain_once(&mut resolver, wall_clock());
+    let events = call(
+        &s.socket,
+        &request(Action::PollEvents(PollEvents {
+            after_cursor: 0,
+            max: 10,
+        })),
+    )
+    .unwrap()
+    .unwrap();
+    let Some(Outcome::Events(e)) = events.outcome else {
+        panic!("{events:?}")
+    };
+    assert_eq!(e.events.len(), 1);
+    let kill = &e.events[0];
+    assert_eq!((kill.kind.as_str(), kill.pid), ("mem.oom_kill", 4242));
+    assert_eq!(kill.comm, "python3");
+    assert_eq!(kill.seq, 1);
+    assert_eq!(e.next_cursor, 1);
+    assert!(e.epoch > 0);
 }

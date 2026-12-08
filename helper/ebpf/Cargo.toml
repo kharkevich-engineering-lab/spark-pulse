@@ -1,0 +1,35 @@
+[package]
+name = "spark-pulse-ebpf"
+version = "0.1.0"
+edition = "2021"
+description = "The helper's BPF programs (#255): Rust, compiled to a CO-RE object by CI and embedded in the helper. Never built on a node."
+license = "GPL-2.0-only OR MIT"
+publish = false
+
+# Its own workspace and lockfile, like `helper/` and `agent/`: this crate needs
+# nightly and `bpf-linker` and must never be part of an ordinary `cargo build`.
+[workspace]
+
+[dependencies]
+aya-ebpf = "0.1"
+
+# One binary per object the helper embeds; `build.rs` of the helper reads
+# `prebuilt/<name>.bpf.o`, which `scripts/build-helper-ebpf.sh` writes.
+[[bin]]
+name = "oom"
+path = "src/oom.rs"
+
+[profile.dev]
+opt-level = 3
+debug = 2
+lto = true
+panic = "abort"
+codegen-units = 1
+overflow-checks = false
+
+[profile.release]
+lto = true
+panic = "abort"
+codegen-units = 1
+# BTF: the object's own type information, which aya relocates.
+debug = 2

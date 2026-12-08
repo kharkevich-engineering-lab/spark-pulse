@@ -435,14 +435,67 @@ jobs:
           path: spark_pulse/agent/bin/spark-pulse-agent-${{ matrix.target }}
           if-no-files-found: error
 
-  rust-helper:
-    name: Run node helper tests
+  # The helper's BPF programs (#255), compiled once here (the object is the
+  # same for every architecture) and handed to the jobs that build the helper.
+  # The attach test needs root and a kernel with BTF: a runner VM has both.
+  helper-ebpf:
+    name: Build the helper's BPF object
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+      - name: Install protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
+      - name: Install Rust (nightly, for build-std)
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - name: Cache bpf-linker
+        id: bpf-linker
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/bpf-linker
+          key: bpf-linker-${{ runner.os }}-v1
+      - name: Install bpf-linker
+        if: steps.bpf-linker.outputs.cache-hit != 'true'
+        run: cargo install bpf-linker --locked
+      - name: Build the BPF object
+        run: ./scripts/build-helper-ebpf.sh
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: helper-ebpf-object
+          path: helper/ebpf/prebuilt/oom.bpf.o
+          if-no-files-found: error
+      - name: Install the stable toolchain the helper builds with
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+      # Load and attach it for real (as root, the capabilities the unit holds).
+      - name: Attach the object on this kernel
+        working-directory: helper
+        run: |
+          set -euo pipefail
+          bin=$(cargo +1.100.1 test --test ebpf --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .target.name == "ebpf") | .executable')
+          sudo SPARK_PULSE_BPF_TESTS=1 "$bin" --nocapture
+
+  rust-helper:
+    name: Run node helper tests
+    runs-on: ubuntu-latest
+    needs: helper-ebpf
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Fetch the BPF object
+        uses: actions/download-artifact@v4
+        with:
+          name: helper-ebpf-object
+          path: helper/ebpf/prebuilt
       - name: Install protoc
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
       - name: Install Rust
@@ -490,6 +543,7 @@ jobs:
 
   helper-release-build:
     name: Build the node helper (${{ matrix.target }})
+    needs: helper-ebpf
     # Native per architecture, like the agent's job: the build, `--version`
     # and the glibc 2.35 floor / NEEDED check all run here on every change,
     # so a break surfaces before a release rather than at one.
@@ -506,6 +560,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+      - name: Fetch the BPF object
+        uses: actions/download-artifact@v4
+        with:
+          name: helper-ebpf-object
+          path: helper/ebpf/prebuilt
       - name: Cache the helper build
         uses: actions/cache@v4
         with:
