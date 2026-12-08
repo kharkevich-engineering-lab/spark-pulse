@@ -185,11 +185,21 @@ V2_IMAGE = {
     "args": "--served-model-name flux2-klein",
 }
 
+#: A video recipe on the same engine: the launch is the one pictures use.
+V2_VIDEO = {
+    **V2_IMAGE,
+    "id": "clip-video",
+    "name": "A video model",
+    "serves": "video",
+    "args": "--served-model-name clip",
+}
+
 RECIPES = {
     r["id"]: r
     for r in (
         V2_EMBEDDING,
         V2_IMAGE,
+        V2_VIDEO,
         V1_RECIPE,
         V1_TP2,
         V1_TP3,
@@ -335,6 +345,22 @@ class TestServes:
             "--omni --log-stats --served-model-name flux2-klein"
         )
         assert plan.gpu_memory_utilization is None
+
+    def test_a_video_recipe_plans_as_an_image_one_does(self, native):
+        """Nothing is rendered for the kind: same serve line, same fixed
+        arguments. What the plan and the record carry is what it serves."""
+        plan = native.plan("clip-video")
+        assert plan.serves == "video"
+        assert native._record_from_plan(plan, "pending")["serves"] == "video"
+        assert plan.launch_command == (
+            f"vllm serve {IMAGE_MODEL} --host 0.0.0.0 --port 8000 "
+            "--omni --log-stats --served-model-name clip"
+        )
+
+    def test_a_video_recipe_is_refused_by_an_engine_that_claims_only_chat(self, native):
+        with pytest.raises(native.NativeRuntimeError) as exc:
+            native.plan("clip-video", engine="sglang")
+        assert "recipe serves video, and sglang here serves only chat" in str(exc.value)
 
     def test_an_image_recipe_is_refused_by_an_engine_that_claims_only_chat(
         self, native

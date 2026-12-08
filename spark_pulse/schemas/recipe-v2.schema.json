@@ -35,7 +35,7 @@
       "minLength": 1
     },
     "serves": {
-      "description": "What the recipe serves: the kind of endpoint its engine exposes. Absent means chat. vLLM renders `--runner pooling` for embedding; an engine that cannot serve the kind refuses the recipe at plan time. Benchmarks drive chat completions, so only a chat run can be benchmarked. image runs on an engine whose spec claims it (`capabilities.serves`); video and speech are reserved for engines that serve them.",
+      "description": "What the recipe serves: the kind of endpoint its engine exposes. Absent means chat. vLLM renders `--runner pooling` for embedding; an engine that cannot serve the kind refuses the recipe at plan time. Benchmarks drive chat completions, so only a chat run can be benchmarked. image and video run on an engine whose spec claims them (`capabilities.serves`); speech is reserved for an engine that serves it.",
       "enum": ["chat", "embedding", "image", "video", "speech"],
       "default": "chat"
     },
