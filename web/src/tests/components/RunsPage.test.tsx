@@ -519,13 +519,54 @@ describe("RunsPage row", () => {
     expect(curlExample("http://h/v1", "m", t, () => 0)).toContain("/v1/chat/completions ");
   });
 
-  it("has an example for chat, embedding and image, and none for a kind it cannot ask", () => {
+  /** A clip is a job: created with a form, polled, then fetched. */
+  it("asks a video run for a clip in the three calls its API takes", () => {
+    const { t } = translatorFor("en");
+    const video = curlExample("http://h/v1", "org/model", t, () => 0, "video");
+
+    const steps = video.split("; ");
+    expect(steps[0]).toBe("U=http://h/v1/videos");
+    // Create: a multipart form, with only fields both engines read alike.
+    expect(steps[1]).toBe(
+      `ID=$(curl -s "$U" --form-string 'model=org/model' ` +
+        `--form-string 'prompt=A short film scene about octopuses' ` +
+        `-F size=832x480 -F seconds=3 | jq -r .id)`,
+    );
+    // Poll while the job is queued or running, and stop on anything else.
+    expect(steps[2]).toBe(`while S=$(curl -s "$U/$ID" | jq -r .status)`);
+    expect(steps[3]).toBe(`[ "$S" = queued ] || [ "$S" = in_progress ]`);
+    expect(steps[4]).toBe("do sleep 10");
+    expect(steps[5]).toBe("done");
+    // Fetch only what completed, and say how it ended either way.
+    expect(steps[6]).toBe(`[ "$S" = completed ] && curl -s "$U/$ID/content" -o video.mp4`);
+    expect(steps[7]).toBe(`echo "$S"`);
+    expect(video).not.toContain("application/json");
+  });
+
+  it("writes a video prompt a shell reads back whole, in the page's language", () => {
+    for (const language of ["en", "fr"] as const) {
+      const { t } = translatorFor(language);
+      FUN_FACT_TOPICS.forEach((id, index) => {
+        const command = curlExample("http://h/v1", "m", t, () => index, "video");
+        const from = command.indexOf("--form-string 'prompt=") + "--form-string ".length;
+        const word = command.slice(from, command.indexOf(" -F size="));
+        expect(word.startsWith("'") && word.endsWith("'")).toBe(true);
+        const read = word.slice(1, -1).split("'\\''").join("'");
+        expect(read).toBe(`prompt=${t("runs.videoPrompt", { topic: t(`runs.funFact.topics.${id}`) })}`);
+      });
+    }
+    expect(curlExample("http://h/v1", "m", translatorFor("fr").t, () => 0, "video")).toContain(
+      "Une courte scène de film sur les pieuvres",
+    );
+  });
+
+  it("has an example for chat, embedding, image and video, and none for a kind it cannot ask", () => {
     expect(curlKind(undefined)).toBe("chat");
     expect(curlKind(null)).toBe("chat");
     expect(curlKind("chat")).toBe("chat");
     expect(curlKind("embedding")).toBe("embedding");
     expect(curlKind("image")).toBe("image");
-    expect(curlKind("video")).toBeNull();
+    expect(curlKind("video")).toBe("video");
     expect(curlKind("speech")).toBeNull();
     expect(curlKind("hologram")).toBeNull();
   });
@@ -533,6 +574,7 @@ describe("RunsPage row", () => {
   it.each([
     ["image", "Copy a curl that asks this run for a picture", "/v1/images/generations "],
     ["embedding", "Copy a curl that asks this run for an embedding", "/v1/embeddings "],
+    ["video", "Copy a snippet that asks this run for a short clip", "/v1/videos; "],
   ])("copies a curl for what an %s run serves", async (serves, label, path) => {
     const run = deployment({ id: `kind-${serves}`, name: `${serves} job`, port: 8000, model: "org/model", serves });
     vi.mocked(fetchDeployments).mockResolvedValue([run]);
@@ -544,16 +586,16 @@ describe("RunsPage row", () => {
     fireEvent.click(within(row).getByRole("button", { name: label }));
     const command = (writeText.mock.calls[0] as unknown as [string])[0];
     expect(command).toContain(`http://${window.location.hostname}:8000${path}`);
-    expect(command).toContain('"model":"org/model"');
+    expect(command).toContain(serves === "video" ? "'model=org/model'" : '"model":"org/model"');
     expect(command).not.toContain("chat/completions");
   });
 
   it("offers the endpoint and no curl for a kind it has no request for", async () => {
-    const run = deployment({ id: "kind-video", name: "video job", port: 8000, serves: "video" });
+    const run = deployment({ id: "kind-speech", name: "speech job", port: 8000, serves: "speech" });
     vi.mocked(fetchDeployments).mockResolvedValue([run]);
     show();
 
-    const row = await screen.findByTestId("deployment-kind-video");
+    const row = await screen.findByTestId("deployment-kind-speech");
     expect(within(row).getByTestId("run-endpoint")).toBeInTheDocument();
     expect(within(row).queryByTestId("run-curl")).toBeNull();
   });
