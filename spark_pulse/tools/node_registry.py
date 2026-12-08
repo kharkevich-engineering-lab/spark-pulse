@@ -35,10 +35,11 @@ operator has typed is never replaced by a discovered one.
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import sys
 import threading
 import uuid
-from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -323,9 +324,25 @@ def _row_of(node: NodeRecord) -> _NodeRow:
 _MUTATION_LOCK = threading.RLock()
 
 
-def _transaction() -> AbstractContextManager[None]:
-    """Serialise a look-then-write. See :data:`_MUTATION_LOCK`."""
-    return _MUTATION_LOCK
+@contextlib.contextmanager
+def _transaction():
+    """Serialise a look-then-write. See :data:`_MUTATION_LOCK`.
+
+    Every write (add, update, deny, revoke, remove, address change) runs in one,
+    so leaving it is where the registry's host-node memory is dropped: a node
+    that was just denied or removed stops being the registry host at once.
+    """
+    with _MUTATION_LOCK:
+        try:
+            yield
+        finally:
+            forget = getattr(
+                sys.modules.get("spark_pulse.tools.registry"),
+                "_forget_host_nodes",
+                None,
+            )
+            if forget is not None:
+                forget()
 
 
 def _get(db: Session, node_id: str) -> NodeRecord | None:

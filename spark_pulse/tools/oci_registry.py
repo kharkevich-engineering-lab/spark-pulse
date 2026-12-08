@@ -1553,6 +1553,27 @@ def _rename_pending() -> bool:
     )
 
 
+def _rows_rename_pending() -> bool:
+    """Whether the shared rows hold a recipe stem that is not a slug (HA)."""
+    try:
+        paths = library_store.row_paths(library_store.OCI_RECIPES)
+    except Exception as exc:  # noqa: BLE001 - a database that is down has no work
+        logger.warning("could not read the shared recipe rows: %s", exc)
+        return False
+    stems: set[str] = set()
+    for name in paths:
+        if "/" in name or name.startswith("."):
+            continue
+        stem, dot, suffix = name.rpartition(".")
+        if dot and suffix.lower() in {"yaml", "yml"}:
+            stems.add(stem)
+    # The sweep's own collision rule: a stem whose slug is taken is left alone.
+    return any(
+        (slug := recipe_slug(stem)) and slug != stem and slug not in stems
+        for stem in stems
+    )
+
+
 def normalize_installed_recipe_names(*, sync: bool = True) -> list[tuple[str, str]]:
     """Rename any installed recipe whose stem is not a slug. Idempotent.
 
@@ -1583,11 +1604,15 @@ def normalize_installed_recipe_names(*, sync: bool = True) -> list[tuple[str, st
     if library_store.frame_blocks(library_store.OCI_RECIPES):
         # Inside another kind's frame that sorts after this one: taking it now
         # would break the lock order. The next listing does the sweep.
+        logger.debug("recipe name sweep deferred: another kind's frame is open")
         return []
     if not cluster.ha_mode():
         return _sweep_names() if _rename_pending() else []
-    # In HA the rows may hold a stem this replica's files do not, so what has
-    # to be renamed is decided inside the lock, after the pull.
+    # In HA the rows may hold a stem this replica's files do not, so the rows
+    # are read too; the lock and the pull are taken only when either side has
+    # a rename pending, and what is renamed is decided inside it.
+    if not _rename_pending() and not _rows_rename_pending():
+        return []
     with library_store.syncing(library_store.OCI_RECIPES):
         return _sweep_names()
 

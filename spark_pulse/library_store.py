@@ -188,6 +188,17 @@ def _scan_full(kind: str) -> tuple[dict[str, bytes], set[str]]:
     return found, skipped
 
 
+def row_paths(kind: str) -> set[str]:
+    """The paths the shared rows hold for ``kind``: a read, with no lock and no
+    pull, for a caller that only wants to know whether it has work to do."""
+    with db.session_scope() as session:
+        return set(
+            session.scalars(
+                select(LibraryFileRow.path).where(LibraryFileRow.kind == kind)
+            ).all()
+        )
+
+
 def _scan(kind: str) -> dict[str, bytes]:
     return _scan_full(kind)[0]
 
@@ -579,14 +590,32 @@ def syncing(*kinds: str):
             # A kind whose files the body left as it found them (the pull made
             # them equal the rows) has nothing to push.
             if done:
+                changed: list[str] = []
+                pushed: list[str] = []
                 try:
                     changed = [k for k, was in before.items() if _scan(k) != was]
-                    if changed:
-                        push(*changed)
-                except Exception:
+                    for kind in sorted(changed):
+                        push(kind)
+                        pushed.append(kind)
+                except Exception as exc:
                     logger.exception(
                         "could not push %s to the cluster store", sorted(mine)
                     )
+                    # The caller is told the change was not shared, so this
+                    # replica's files must not stay ahead of the rows: put the
+                    # kinds that did not push back as they were. A kind that
+                    # already pushed stays (its rows have the change), and the
+                    # error says the change is partial.
+                    try:
+                        _restore({k: before[k] for k in changed if k not in pushed})
+                    except Exception:
+                        logger.exception("could not restore after a failed push")
+                    if pushed:
+                        raise RuntimeError(
+                            f"the change is partial: {sorted(pushed)} reached the "
+                            f"cluster store, {sorted(set(changed) - set(pushed))} "
+                            f"did not ({exc})"
+                        ) from exc
                     raise
 
 

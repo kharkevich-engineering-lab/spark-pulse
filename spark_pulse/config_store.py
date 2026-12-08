@@ -759,10 +759,28 @@ def store() -> ConfigStore:
 
 def check_ready() -> None:
     """Startup check (HA): the files can be imported, or already were."""
-    if not cluster.ha_mode():
+    try:
+        ha = cluster.ha_mode()
+        if ha:
+            warm()
+    except cluster.ClusterKeyError as exc:
+        # A configured key that is missing, unreadable or malformed is a start
+        # refusal with its reason, never a raw traceback.
+        raise ConfigImportError(
+            f"cannot start in HA mode: the cluster key is unusable ({exc})"
+        ) from exc
+    except ConfigImportError:
+        raise
+    except Exception as exc:
+        from spark_pulse.config import HaConfigError
+
+        if isinstance(exc, HaConfigError):
+            raise
+        raise ConfigImportError(
+            f"cannot start in HA mode: the shared settings could not be read ({exc})"
+        ) from exc
+    if not ha:
         check_not_orphaned()
-        return
-    warm()
 
 
 def warm() -> None:

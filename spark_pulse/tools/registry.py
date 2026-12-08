@@ -64,6 +64,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
@@ -344,10 +345,28 @@ def default_host() -> str:
     return HOST_CONTROL
 
 
+#: host id -> (monotonic time, record): an admitted node record read a moment
+#: ago. ``load_settings`` runs on hot paths (every status and pre-flight call)
+#: and each read of the node registry is a database round trip; a node that
+#: changes is seen within :data:`_HOST_NODE_TTL`. Only a record that was found
+#: is kept, so a node registered a moment after a miss is seen at once.
+_host_nodes: dict[str, tuple[float, Any]] = {}
+_HOST_NODE_TTL = 2.0
+
+
+def _forget_host_nodes() -> None:
+    """Drop the remembered node records (tests, and a change that must show now)."""
+    _host_nodes.clear()
+
+
 def _host_node(host: str) -> Any:
     """The registered node record ``host`` names, or None."""
     from spark_pulse import tools
 
+    now = time.monotonic()
+    kept = _host_nodes.get(host)
+    if kept is not None and now - kept[0] < _HOST_NODE_TTL:
+        return kept[1]
     try:
         record = tools.node_registry.get_node(host)
     except Exception as exc:  # pragma: no cover - the registry is best effort
@@ -356,7 +375,11 @@ def _host_node(host: str) -> Any:
     if record is None:
         return None
     # A node awaiting approval, or an inert control row, hosts nothing.
-    return record if tools.node_registry.admitted_of([record]) else None
+    if not tools.node_registry.admitted_of([record]):
+        _host_nodes.pop(host, None)
+        return None
+    _host_nodes[host] = (now, record)
+    return record
 
 
 def resolve_host(raw: Any = None) -> str:
@@ -625,8 +648,10 @@ class AgentRunner:
         if verb == "ps":
             return self._ps(argv)
         if verb == "start":
-            self.service.stop_container(argv[-1])
-            return CommandResult(0, argv[-1] + "\n", "")
+            # A node's agent has no start verb: failing here makes `start()`
+            # take its recreate path, which is how a stopped registry comes
+            # back on a node (the data is a volume, nothing is lost).
+            return CommandResult(1, "", "docker start is not offered on a node")
         if verb == "rm":
             self.service.stop_container(argv[-1])
             return CommandResult(0, argv[-1] + "\n", "")
@@ -1016,10 +1041,13 @@ def start(
         return status(settings, runner)
     if record is not None and not _is_running(record):
         result = run(["docker", "start", settings.container_name], 60)
-        if not result.ok:
+        if not result.ok and not settings.on_node:
             raise RegistryError(
                 f"could not start the registry container: {result.message}"
             )
+        # On a node the agent has no start verb, so the failure above is
+        # ignored: the status is read again and anything not serving is
+        # recreated below, never assumed started.
         record = _inspect_container(settings, runner)
         if _serving(record, settings):
             return status(settings, runner)

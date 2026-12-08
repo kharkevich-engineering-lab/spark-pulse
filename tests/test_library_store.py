@@ -575,3 +575,28 @@ def test_apply_updates_pushes_the_good_collection_and_not_the_one_that_failed_ha
     assert not (oci.RECIPES_DIR / "c2.yaml").exists()
     assert (oci.RECIPES_DIR / "c1.yaml").exists()
     assert rows(library_store.OCI_RECIPES) == ["c1.yaml", "c1.yaml.meta"]
+
+
+def test_a_two_kind_push_that_fails_on_the_second_says_it_is_partial(
+    ha, two, monkeypatch
+):
+    a, _ = two
+    a.use()
+    real_push = library_store.push
+
+    def push(*kinds):
+        if kinds == (library_store.REGISTRIES,):
+            raise RuntimeError("database went away")
+        return real_push(*kinds)
+
+    monkeypatch.setattr(library_store, "push", push)
+    oci.RECIPES_DIR.mkdir(parents=True, exist_ok=True)
+    with pytest.raises(RuntimeError, match="partial.*oci-recipes.*registries"):
+        with library_store.syncing(library_store.OCI_RECIPES, library_store.REGISTRIES):
+            (oci.RECIPES_DIR / "one.yaml").write_text("name: one\n")
+            oci.REGISTRIES_CONFIG.write_text("registries: []\n")
+    # the kind that pushed keeps its file and rows; the other is put back
+    assert (oci.RECIPES_DIR / "one.yaml").exists()
+    assert rows(library_store.OCI_RECIPES) == ["one.yaml"]
+    assert not oci.REGISTRIES_CONFIG.exists()
+    assert rows(library_store.REGISTRIES) == []

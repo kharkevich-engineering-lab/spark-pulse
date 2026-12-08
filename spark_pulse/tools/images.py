@@ -31,6 +31,7 @@ from typing import Any, Callable
 from spark_pulse.engines import get_registry
 from spark_pulse.tools.docker import PullCancelled, split_ref
 from spark_pulse.tools.events import DeploymentEvent, EventType
+from spark_pulse.tools.labels import is_infrastructure
 
 logger = logging.getLogger(__name__)
 
@@ -575,6 +576,10 @@ def images_in_use() -> dict[str, list[str]]:
         containers = []
     for container in containers:
         if container.status != "running":
+            continue
+        if is_infrastructure(getattr(container, "labels", None)):
+            # The registry and skopeo containers are not runs; `registry:3`
+            # is not held by one.
             continue
         holder = container.metadata.deployment or container.name
         _claim(container.metadata.image or container.image, holder)

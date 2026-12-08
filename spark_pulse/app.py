@@ -422,6 +422,21 @@ async def lifespan(app: FastAPI):
     try:
         await asyncio.to_thread(config_store.warm)
     except Exception as e:
+        from spark_pulse import cluster as _cluster
+        from spark_pulse.config import HaConfigError
+
+        try:
+            ha = _cluster.ha_mode()
+        except _cluster.ClusterKeyError:
+            ha = True
+        if ha:
+            # A replica that cannot read its shared settings would refresh them
+            # on the event loop at the first request and may serve the wrong
+            # ones: stop where an operator is watching.
+            raise HaConfigError(
+                f"cannot start in HA mode: the shared settings could not be "
+                f"read at startup ({e})"
+            ) from e
         print(f"Warning: could not read the shared settings at startup: {e}")
 
     mode = "SIMULATION" if is_simulation() else "PRODUCTION"
