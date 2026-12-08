@@ -2269,6 +2269,14 @@ class _SimulatedInstaller:
         )
 
     async def _sudo(self, *command: str) -> RunResult:
+        if self.user.uid == 0:
+            # A root login runs the command itself: there is no sudo to take.
+            step = {"action": "run", "target": " ".join(command)}
+            self.steps.append(step)
+            self._logged(shlex.join(command))
+            done = await self.session._sequence(shlex.join(command), None, as_root=True)
+            step["status"] = done.returncode
+            return done
         prefix = ["-S", "-p", ""] if self.password is not None else ["-n"]
         text = shlex.join(["sudo", *prefix, *command])
         step = {"action": "run", "target": " ".join(["sudo", *prefix, *command])}
@@ -2366,7 +2374,11 @@ class _SimulatedInstaller:
             return self._result(failure is None, failure)
         failure = await self._dropins(kinds)
         if failure:
-            return self._result(False, failure)
+            # Only the agent's own install goes on without a drop-in: the
+            # privileged steps that cost a capability are warnings.
+            self._warn(
+                "sudoers", f"{failure}; carrying on without that sudoers drop-in"
+            )
 
         node_id = None
         if flags["enroll_target"]:

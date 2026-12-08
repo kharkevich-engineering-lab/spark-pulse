@@ -351,6 +351,14 @@ impl Runner for SystemRunner {
     }
 }
 
+/// Whether `home` can be written into the helper's unit files: no whitespace,
+/// `:`, `%`, `$`, quotes or backslash (the same refusal as the control plane's
+/// `_unit_value`, and wider).
+fn helper_home_safe(home: &str) -> bool {
+    home.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"._/-@+,=~".contains(&b))
+}
+
 /// `sudo -n`, or `sudo -S -p ''` when the password arrives on stdin.
 fn sudo_prefix(with_password: bool) -> Vec<String> {
     if with_password {
@@ -445,6 +453,8 @@ struct Doer<'a> {
     warnings: Vec<Warning>,
     /// The sudo password read from stdin, when the node's sudo asks for one.
     sudo_password: Option<String>,
+    /// Running as root (an uninstall of a system unit): commands run directly.
+    is_root: bool,
 }
 
 impl Doer<'_> {
@@ -537,6 +547,9 @@ impl Doer<'_> {
     /// `argv` as root: always `sudo -n`. The installer refuses to run as root, so
     /// there is no second path to keep right.
     fn privileged(&self, parts: &[&str]) -> Vec<String> {
+        if self.is_root {
+            return argv(parts);
+        }
         let mut command = sudo_prefix(self.sudo_password.is_some());
         command.extend(argv(parts));
         command
@@ -1014,6 +1027,12 @@ pub fn validate_install(args: &InstallArgs, account: &Account) -> Result<Checked
         bail!("run this as the user the agent should run as, not as root (sudo -u <user> ...)");
     }
     validate_account(account)?;
+    if args.helper && !helper_home_safe(&account.home) {
+        bail!(
+            "--helper writes the home directory into the helper's units, which cannot hold whitespace, ':', '%', '$' or quotes: {}",
+            account.home
+        );
+    }
     for kind in &args.sudoers {
         if render::dropin_file(kind).is_none() {
             bail!("no sudoers drop-in named {kind:?}; one of nmcli, memory, tuning");
@@ -1097,6 +1116,7 @@ pub async fn install(request: Install<'_>) -> Report {
         steps: Vec::new(),
         warnings: Vec::new(),
         sudo_password: request.sudo_password.clone(),
+        is_root: false,
     };
     let mut node_id = None;
     let outcome = install_steps(&request, &mut doer, &mut node_id).await;
@@ -1167,7 +1187,7 @@ async fn install_steps(
     }
     let work = Work::create(args.dry_run)?;
     if args.sudoers_only {
-        place_dropins(doer, &work, &sudoers, account)?;
+        place_dropins(doer, &work, &sudoers, account, true)?;
         return Ok(());
     }
     let unpacked = work.path.join("unpacked");
@@ -1197,7 +1217,7 @@ async fn install_steps(
         // Everything that needs root is done *now*, before the token is spent:
         // the drop-ins staged, checked and installed, the helper's root-owned
         // copy staged and hashed. What follows the enrolment is the user's own.
-        place_dropins(doer, &work, &sudoers, account)?;
+        place_dropins(doer, &work, &sudoers, account, false)?;
         let mut prepared = None;
         if args.helper {
             doer.record(
@@ -1220,7 +1240,7 @@ async fn install_steps(
         .await?;
         helper_plan = prepared;
     } else {
-        place_dropins(doer, &work, &sudoers, account)?;
+        place_dropins(doer, &work, &sudoers, account, false)?;
         // Enrol before anything is installed or started, and after every
         // privileged step: the token is spent last.
         if enrolling {
@@ -1473,28 +1493,45 @@ fn place_dropins(
     work: &Work,
     kinds: &[String],
     account: &Account,
+    strict: bool,
 ) -> Result<()> {
+    let mut written: Vec<String> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
     for kind in kinds {
-        stage_dropin(doer, work, kind, &account.user)?;
-    }
-    for kind in kinds {
-        install_dropin(doer, work, kind)?;
-    }
-    if kinds.is_empty() {
-        return Ok(());
-    }
-    let layout = UserLayout::new(&account.home);
-    let state = PathBuf::from(layout.dropins_state_path());
-    let mut held = read_dropins_state(&state);
-    for kind in kinds {
-        if !held.contains(kind) {
-            held.push(kind.clone());
+        let placed = stage_dropin(doer, work, kind, &account.user)
+            .and_then(|()| install_dropin(doer, work, kind));
+        match placed {
+            Ok(()) => written.push(kind.clone()),
+            Err(error) => failures.push(format!("{error:#}")),
         }
     }
-    if let Some(parent) = state.parent() {
-        doer.mkdir(parent, 0o700, false)?;
+    if !written.is_empty() {
+        let layout = UserLayout::new(&account.home);
+        let state = PathBuf::from(layout.dropins_state_path());
+        let mut held = read_dropins_state(&state);
+        for kind in &written {
+            if !held.contains(kind) {
+                held.push(kind.clone());
+            }
+        }
+        if let Some(parent) = state.parent() {
+            doer.mkdir(parent, 0o700, false)?;
+        }
+        doer.write(&state, format!("{}\n", held.join("\n")).as_bytes(), 0o600)?;
     }
-    doer.write(&state, format!("{}\n", held.join("\n")).as_bytes(), 0o600)
+    // A drop-in that would not install costs the operator that drop-in, not the
+    // agent: the install goes on, and says so. The doctor's repair, whose whole
+    // job is the drop-ins, fails instead.
+    if strict && !failures.is_empty() {
+        bail!("{}", failures.join("; "));
+    }
+    for failure in failures {
+        doer.warn(
+            "sudoers",
+            &format!("{failure}; carrying on without that sudoers drop-in"),
+        );
+    }
+    Ok(())
 }
 
 /// The drop-in kinds the agent recorded as written; empty when it recorded none.
@@ -2182,6 +2219,7 @@ pub fn uninstall(
         steps: Vec::new(),
         warnings: Vec::new(),
         sudo_password,
+        is_root: account.uid == 0,
     };
     let mut findings = Findings::default();
     let outcome = uninstall_steps(args, account, &mut doer, &mut findings);
@@ -2206,22 +2244,26 @@ fn uninstall_steps(
     doer: &mut Doer<'_>,
     findings: &mut Findings,
 ) -> Result<()> {
-    if account.uid == 0 {
-        bail!("run this as the user the agent runs as, not as root (sudo -u <user> ...)");
+    // A root login removes what root installed (a system unit an older control
+    // plane wrote); it has no user-scope install of its own to look for.
+    let is_root = account.uid == 0;
+    if !is_root {
+        validate_account(account)?;
     }
-    validate_account(account)?;
     let layout = UserLayout::new(&account.home);
     let unit_path = PathBuf::from(layout.unit_path());
     let root = PathBuf::from(layout.install_root());
     let identity_dir = PathBuf::from(layout.identity_dir());
     let system = doer.runner.presence(Path::new(SYSTEM_UNIT)) == Presence::Present
         || doer.runner.presence(Path::new(SYSTEM_ROOT)) == Presence::Present;
-    let user_install = unit_path.exists() || root.exists();
+    let user_install = !is_root && (unit_path.exists() || root.exists());
     findings.found = user_install || system;
-    if let Ok(Some(held)) = identity::AgentIdentity::load(&identity_dir) {
-        findings.node_id = Some(held.meta.node_id.clone());
+    if !is_root {
+        if let Ok(Some(held)) = identity::AgentIdentity::load(&identity_dir) {
+            findings.node_id = Some(held.meta.node_id.clone());
+        }
     }
-    let identity_held = identity_dir.exists();
+    let identity_held = !is_root && identity_dir.exists();
 
     if !args.privileged_only {
         if !findings.found && !(args.remove_identity && identity_held) {
@@ -2300,7 +2342,7 @@ fn uninstall_steps(
     // Only a thing known to be there is worth a password.
     let known = findings.dropins == "present" || system;
 
-    if !doer.dry_run {
+    if !doer.dry_run && !is_root {
         if let Err(why) = check_sudo(doer.runner, doer.sudo_password.as_deref()) {
             if known {
                 findings.sudo_pending = true;
@@ -2728,18 +2770,131 @@ mod tests {
 
     #[tokio::test]
     async fn a_drop_in_visudo_refuses_is_never_installed() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let home = tempfile::tempdir().unwrap();
         let mut a = args(&["--control", "10.0.0.1:8110", "--sudoers", "memory"]);
         quiet(&mut a);
+        std::env::set_var("SPARK_PULSE_JOIN_BUS_WAIT", "0");
+        let runtime = home.path().join("run");
+        std::fs::create_dir_all(&runtime).unwrap();
+        std::fs::write(runtime.join("bus"), b"").unwrap();
+        std::env::set_var("XDG_RUNTIME_DIR", &runtime);
         let fake = Fake::new(&["visudo"]);
         let report = run(&a, home.path(), &fake, None).await;
-        assert!(!report.ok);
-        assert!(report.error.unwrap().contains("did not parse"));
+        // The agent installs; what it could not have is a warning under the
+        // capability it costs.
+        assert!(report.ok, "{:?}", report.error);
+        assert!(report
+            .warnings
+            .iter()
+            .any(|w| w.capability == "sudoers" && w.message.contains("did not parse")));
         assert!(
             !fake.calls().iter().any(|c| c.contains("install -m 0440")),
             "{:?}",
             fake.calls()
         );
+        assert!(!Path::new(
+            &UserLayout::new(&home.path().display().to_string()).dropins_state_path()
+        )
+        .exists());
+    }
+
+    #[tokio::test]
+    async fn a_drop_in_that_will_not_move_into_place_is_a_warning_and_the_install_goes_on() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let mut a = args(&["--control", "10.0.0.1:8110", "--sudoers", "nmcli,memory"]);
+        quiet(&mut a);
+        std::env::set_var("SPARK_PULSE_JOIN_BUS_WAIT", "0");
+        let runtime = home.path().join("run");
+        std::fs::create_dir_all(&runtime).unwrap();
+        std::fs::write(runtime.join("bus"), b"").unwrap();
+        std::env::set_var("XDG_RUNTIME_DIR", &runtime);
+        let fake = Fake::new(&["mv -T /etc/sudoers.d/.spark-pulse-agent-nmcli.new"]);
+        let report = run(&a, home.path(), &fake, None).await;
+        assert!(report.ok, "{:?}", report.error);
+        assert!(report
+            .warnings
+            .iter()
+            .any(|w| w.capability == "sudoers" && w.message.contains("nmcli")));
+        // The other drop-in was placed, and recorded; the failed one was not.
+        let layout = UserLayout::new(&home.path().display().to_string());
+        assert_eq!(
+            std::fs::read_to_string(layout.dropins_state_path()).unwrap(),
+            "memory\n"
+        );
+        assert!(fake
+            .calls()
+            .iter()
+            .any(|c| c.contains("systemctl --user restart")));
+    }
+
+    #[tokio::test]
+    async fn a_home_a_helper_unit_cannot_hold_is_refused_before_anything_is_written() {
+        let outer = tempfile::tempdir().unwrap();
+        let home = outer.path().join("alice smith");
+        std::fs::create_dir_all(&home).unwrap();
+        let pair = "a".repeat(64);
+        let hashes = format!("aarch64-unknown-linux-musl={pair},x86_64-unknown-linux-musl={pair}");
+        let mut a = args(&[
+            "--join",
+            "http://127.0.0.1:9",
+            "--control",
+            "a:1",
+            "--enroll-target",
+            "a:2",
+            "--pin",
+            "cGlu",
+            "--bundle-sha256",
+            &hashes,
+            "--helper",
+        ]);
+        quiet(&mut a);
+        let fake = Fake::new(&[]);
+        let report = run(&a, &home, &fake, None).await;
+        assert!(!report.ok);
+        assert!(report.error.unwrap().contains("--helper writes the home"));
+        assert!(fake.calls().is_empty());
+        assert!(report.steps.is_empty());
+        // Only the harness's own binary is there.
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1);
+        assert!(!home.join(".local").exists() && !home.join(".config").exists());
+    }
+
+    #[test]
+    fn a_root_login_removes_a_system_unit_directly_and_touches_no_user_install() {
+        struct System(Fake);
+        impl Runner for System {
+            fn run(&self, argv: &[String]) -> Result<Outcome> {
+                self.0.run(argv)
+            }
+            fn interactive(&self, argv: &[String]) -> Result<bool> {
+                self.0.interactive(argv)
+            }
+            fn presence(&self, path: &Path) -> Presence {
+                if path == Path::new(SYSTEM_UNIT) {
+                    Presence::Present
+                } else {
+                    Presence::Absent
+                }
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let mut root = account(home.path());
+        root.uid = 0;
+        root.user = "root".into();
+        let runner = System(Fake::new(&[]));
+        let report = uninstall(&quiet_uninstall(false, false), &root, &runner, None);
+        assert!(report.ok, "{:?}", report.error);
+        assert_eq!(report.found, Some(true));
+        let calls = runner.0.calls();
+        assert!(calls
+            .iter()
+            .any(|c| c == "systemctl disable --now spark-pulse-agent.service"));
+        assert!(calls
+            .iter()
+            .any(|c| c == "rm -rf /etc/systemd/system/spark-pulse-agent.service"));
+        assert!(!calls.iter().any(|c| c.contains("sudo")), "{calls:?}");
     }
 
     #[tokio::test]
@@ -2850,6 +3005,7 @@ mod tests {
             steps: vec![],
             warnings: vec![],
             sudo_password: None,
+            is_root: false,
         };
         assert_eq!(
             doer.privileged(&["visudo", "-c"]),
@@ -3040,6 +3196,7 @@ mod tests {
             steps: vec![],
             warnings: vec![],
             sudo_password: None,
+            is_root: false,
         };
         let result = settle_identity(&mut doer, &a, "c:1", "tok", directory, ctl).await;
         (
@@ -3124,6 +3281,7 @@ mod tests {
             steps: vec![],
             warnings: vec![],
             sudo_password: None,
+            is_root: false,
         };
         doer.mkdir(&existing, 0o755, false).unwrap();
         assert_eq!(
@@ -3280,6 +3438,7 @@ mod tests {
             steps: vec![],
             warnings: vec![],
             sudo_password: None,
+            is_root: false,
         };
         let error = prepare_helper(&mut doer, &unpacked, &info, &who)
             .err()
@@ -3301,6 +3460,7 @@ mod tests {
             steps: vec![],
             warnings: vec![],
             sudo_password: None,
+            is_root: false,
         };
         let plan = prepare_helper(&mut doer, &unpacked, &info, &who).unwrap();
         finish_helper(&mut doer, &plan, &who).unwrap();
@@ -3342,6 +3502,7 @@ mod tests {
             steps: vec![],
             warnings: vec![],
             sudo_password: None,
+            is_root: false,
         };
         let error = install_dropin(&mut doer, &work, "memory").unwrap_err();
         assert!(error
@@ -3361,6 +3522,7 @@ mod tests {
             steps: vec![],
             warnings: vec![],
             sudo_password: None,
+            is_root: false,
         };
         install_dropin(&mut doer, &work, "memory").unwrap();
         let calls = fake.calls();

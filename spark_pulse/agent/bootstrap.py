@@ -1052,6 +1052,7 @@ async def _install_over(
     )
 
     chosen, reason = _choose_scope(caps, scope)
+    await _refuse_beside_system_install(session, caps, host)
     paths = paths_for(chosen, caps)
     report.scope = chosen
     report.scope_reason = reason
@@ -1409,6 +1410,32 @@ async def _apply_docker_group(
     return False
 
 
+async def _refuse_beside_system_install(
+    session: NodeSession, caps: NodeCapabilities, host: str
+) -> None:
+    """Never two agents on one node: a system unit an older control plane
+    installed is refused, with the way out, before anything is written.
+
+    The way out is removing the node, whose uninstaller stops and removes a
+    system unit through sudo (the identity it held goes with it: a system
+    install's identity is root's, not the login user's, so there is nothing to
+    carry over)."""
+    system = paths_for("system", caps)
+    found = await session.run(
+        f"test -e {shlex.quote(system.unit_path)} || "
+        f"test -e {shlex.quote(system.install_root)}",
+        timeout=20,
+    )
+    if found.ok:
+        raise BootstrapError(
+            f"{host} already runs the agent as a system unit "
+            f"({system.unit_path}), which an older control plane installed; "
+            "installing the user unit beside it would run two agents. Remove "
+            "the node first (its uninstaller stops and removes the system unit "
+            "through sudo), then install again. Nothing was installed"
+        )
+
+
 # ── Placing the agent ───────────────────────────────────────────────────────
 
 
@@ -1717,21 +1744,43 @@ async def _run_enrolling_install(
             token_file,
         ]
     )
-    try:
-        async with enrollment_window(server):
-            # A file, not an argument. `ps` on the node would show an argv.
-            await session.upload(f"{token}\n".encode(), token_file, mode=0o600)
-            result = await session.run(
-                command, stdin=sudo_stdin, timeout=INSTALL_TIMEOUT
-            )
-            # Spent or not, this install's token ends before the window does.
-            server.revoke_token(token)
-    finally:
-        # Whatever happened, the token stops being usable and stops existing on
-        # the node. §3.1 step 8, and it runs on the failure path too. The
-        # revoke comes first: a node that cannot run the shred must not leave
-        # the token live.
+    await server.window_enter()
+    closed = False
+
+    async def close() -> None:
+        """End the token and the window, once. The revoke comes first: a node
+        that cannot run the shred must not leave the token live."""
+        nonlocal closed
+        if closed:
+            return
+        closed = True
         server.revoke_token(token)
+        await server.window_exit()
+
+    running: asyncio.Future[RunResult] | None = None
+    try:
+        # A file, not an argument. `ps` on the node would show an argv.
+        await session.upload(f"{token}\n".encode(), token_file, mode=0o600)
+        running = asyncio.ensure_future(
+            session.run(command, stdin=sudo_stdin, timeout=INSTALL_TIMEOUT)
+        )
+        while True:
+            finished, _ = await asyncio.wait({running}, timeout=0.2)
+            if finished:
+                break
+            # The installer enrols after every privileged step and before it
+            # starts the unit: once the token is spent, the listener has done
+            # its job, and stays open for nothing while the unit starts.
+            grant = server.ledger.token_for(token)
+            if grant is None or grant.used_at:
+                await close()
+        result = running.result()
+    finally:
+        if running is not None and not running.done():
+            running.cancel()
+        # Whatever happened, the token stops being usable and stops existing on
+        # the node. §3.1 step 8, and it runs on the failure path too.
+        await close()
         await session.run(
             f"shred -u {shlex.quote(token_file)} 2>/dev/null || "
             f"rm -f {shlex.quote(token_file)}",
@@ -1886,19 +1935,59 @@ async def _tear_down(
     destroy_identity: bool,
     bundle: AgentBundle | None = None,
 ) -> InstallReport:
-    session = await open_node_session(server, access, connector=connector)
     report = InstallReport(host=access.host, username=access.username)
+    held: dict[str, str] = {}
+    try:
+        return await _tear_down_agent(
+            server,
+            access,
+            report=report,
+            held=held,
+            connector=connector,
+            sudo_password_prompt=sudo_password_prompt,
+            destroy_identity=destroy_identity,
+            bundle=bundle,
+        )
+    except BootstrapError as exc:
+        # A *remove* whose teardown was refused still has to end with the
+        # control plane forgetting the node, when it knows which one: leaving
+        # the ledger entry behind is how a removed node keeps being listed.
+        node_id = held.get("node_id", "")
+        if not (destroy_identity and node_id):
+            raise
+        server.ledger.remove(node_id)
+        report.node_id = node_id
+        report.concede(
+            "install",
+            f"the agent on {access.host} could not be removed: {exc}",
+            "the node's ledger entry was removed anyway; stop and remove its "
+            "agent on the node by hand",
+        )
+        report.note(f"forgot {node_id} without removing the agent")
+        return report
+
+
+async def _tear_down_agent(
+    server: ControlPlaneServer,
+    access: NodeAccess,
+    *,
+    report: InstallReport,
+    held: dict[str, str],
+    connector: Connector | None,
+    sudo_password_prompt: Prompt | None,
+    destroy_identity: bool,
+    bundle: AgentBundle | None = None,
+) -> InstallReport:
+    session = await open_node_session(server, access, connector=connector)
     installer = ""
     try:
         caps = await probe_node(session, username=access.username)
         report.capabilities = caps.to_dict()
-        if caps.uid == 0:
-            raise BootstrapError(
-                f"the login user on {access.host} is root; the agent is installed "
-                "and removed as the user it runs as, never as root — log in as "
-                "that user"
-            )
         user_paths = paths_for("user", caps)
+        if destroy_identity:
+            known = await _read_identity(session, user_paths.identity_dir)
+            if known and known.get("node_id"):
+                held["node_id"] = str(known["node_id"])
         detected = await detect_installation(session, caps)
         paths = detected or user_paths
         if detected is None:
@@ -1984,7 +2073,18 @@ async def _tear_down(
         node_id = str(final.get("node_id") or outcome.get("node_id") or "")
         report.node_id = node_id
         if outcome.get("found"):
-            report.note(f"removed {paths.install_root} and {paths.unit_path}")
+            removed = _removals(outcome) | _removals(final)
+            gone = [t for t in (paths.unit_path, paths.install_root) if t in removed]
+            if gone:
+                report.note("removed " + " and ".join(gone))
+            if paths.unit_path not in removed:
+                report.concede(
+                    "install",
+                    f"{paths.unit_path} was left in place: the agent's "
+                    "uninstaller did not report removing it",
+                    "stop and remove the unit by hand, or remove the node again "
+                    "with the sudo password",
+                )
         await session.run(f"rm -rf {shlex.quote(user_paths.staging)}", timeout=30)
         installer = ""
 
@@ -2014,6 +2114,24 @@ async def _tear_down(
         if installer:
             await _remove_staged(session, installer)
         await session.close()
+
+
+def _removals(outcome: dict[str, Any]) -> set[str]:
+    """What the agent's steps show it removed: its own ``remove`` steps and the
+    ``rm -rf`` it ran through sudo that exited cleanly."""
+    removed: set[str] = set()
+    for step in outcome.get("steps") or []:
+        action, target = str(step.get("action", "")), str(step.get("target", ""))
+        status = step.get("status")
+        if action == "remove":
+            removed.add(target)
+        elif (
+            action == "run"
+            and " rm -rf " in f" {target} "
+            and (status is None or status == 0)
+        ):
+            removed.add(target.rsplit(" ", 1)[-1])
+    return removed
 
 
 async def reenroll_node(
