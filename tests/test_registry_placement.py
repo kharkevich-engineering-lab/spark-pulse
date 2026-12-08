@@ -108,7 +108,7 @@ class TestTheHost:
     ):
         from spark_pulse import cluster
 
-        monkeypatch.setattr(cluster, "ha_mode", lambda: True)
+        monkeypatch.setattr(cluster, "ha_configured", lambda: True)
         assert registry.resolve_host() == "off"
         _host("control")
         assert registry.resolve_host() == "control"
