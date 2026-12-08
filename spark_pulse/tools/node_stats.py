@@ -41,7 +41,7 @@ from typing import Any, Callable
 from spark_pulse import tools
 from spark_pulse.config import config
 from spark_pulse.tools import memory_shape
-from spark_pulse.tools.labels import DEPLOYMENT_LABEL
+from spark_pulse.tools.labels import DEPLOYMENT_LABEL, is_infrastructure
 
 logger = logging.getLogger(__name__)
 
@@ -212,6 +212,8 @@ def _owners(service: Any) -> dict[str, dict[str, str]]:
         return owners
     for container in containers:
         labels = getattr(container, "labels", {}) or {}
+        if is_infrastructure(labels):
+            continue  # the registry is the control plane's, not a run's
         owners[str(getattr(container, "id", ""))[:12]] = {
             "name": str(getattr(container, "name", "")),
             "deployment": str(labels.get(DEPLOYMENT_LABEL, "")),

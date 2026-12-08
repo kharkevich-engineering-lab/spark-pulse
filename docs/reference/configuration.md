@@ -60,13 +60,16 @@ docker:
 
 ```yaml
 image_registry:
+  host: ""             # control, off, or a node id; empty is control (off without a control agent, or under HA)
   mode: local          # or "proxy" for a pull-through cache
   port: 5000
   address: ""          # empty means detect; never bound to every interface
   upstream: https://ghcr.io
   ttl: "0"             # blob TTL in proxy mode; "0" never expires
-  data_dir: ""         # empty means ~/.local/share/spark-pulse/registry
+  data_dir: ""         # empty means ~/.local/share/spark-pulse/registry (a named volume on a node)
 ```
+
+`host` is the only editable key (Settings, Containers). `off` keeps no registry: every node pulls from upstream, and the pre-flight blocks a node that reports upstream unreachable. A node id runs the registry on that node through its agent (host networking, bound to the node's address) and seeds it there with a containerised `skopeo`; every node, that one included, pulls through its agent's loopback relay.
 
 ## OCI recipe collections
 

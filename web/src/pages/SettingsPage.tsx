@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import {
   deleteSecret,
+  fetchNodes,
   fetchSecrets,
   fetchSettings,
   saveSecrets,
@@ -251,6 +252,7 @@ export default function SettingsPage() {
   const navigate = useNavigate();
   const { data: settings, loading, error, refetch } = useQuery(fetchSettings);
   const { data: secrets, refetch: refetchSecrets } = useQuery(fetchSecrets);
+  const { data: nodes } = useQuery(fetchNodes);
   const [form, setForm] = useState<Record<string, unknown>>({});
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -302,6 +304,21 @@ export default function SettingsPage() {
     });
 
   const modCfg = (form.mod ?? {}) as { network_policy?: string };
+  const registryHost = ((form.image_registry ?? {}) as { host?: string }).host ?? "";
+  // Admitted nodes only, as the server accepts: one awaiting approval hosts nothing.
+  const registryPeers = (nodes ?? []).filter((n) => !n.is_control_plane && n.state !== "awaiting_approval");
+  // A saved node that has since been removed stays selectable, as what it is,
+  // rather than the select silently showing another value.
+  // Not judged until the nodes have loaded: before that every saved node would
+  // read as unregistered.
+  const registryHostUnknown =
+    nodes &&
+    registryHost &&
+    registryHost !== "control" &&
+    registryHost !== "off" &&
+    !registryPeers.some((n) => n.id === registryHost)
+      ? registryHost
+      : null;
   const environment = settings?.environment;
 
   // MCP is mounted by `app.py` only when `config.mcp_enabled`, which is what
@@ -702,6 +719,35 @@ export default function SettingsPage() {
             />
           </SettingsSection>
 
+          <SettingsSection title={t("settings.registrySection")} hint={<Brief text={t("settings.registrySectionHelp")} />}>
+            <SettingRow label={t("settings.registryHost")} hint={<Brief text={t("settings.registryHostHelp")} />}>
+              <Select
+                aria-label={t("settings.registryHost")}
+                value={registryHost}
+                onChange={(e) => setForm({ ...form, image_registry: { host: e.target.value } })}
+              >
+                <option value="">
+                  {t("settings.registryHostDefault", {
+                    host: settings?.environment?.image_registry?.host_default ?? "control",
+                  })}
+                </option>
+                <option value="control">{t("settings.registryHostControl")}</option>
+                <option value="off">{t("settings.registryHostOff")}</option>
+                {registryPeers.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.name || n.address}
+                  </option>
+                ))}
+                {registryHostUnknown && (
+                  <option value={registryHost}>{t("settings.registryHostUnknown", { id: registryHostUnknown })}</option>
+                )}
+              </Select>
+            </SettingRow>
+            {settings?.environment?.image_registry?.host_warning && (
+              <Brief text={t("settings.registryHaWarning")} />
+            )}
+          </SettingsSection>
+
           <SettingsSection title={t("settings.mods")}>
             <SettingRow label={t("settings.modPolicy")} hint={<Brief text={t("settings.modPolicyHelp")} />}>
               <Select
@@ -1033,7 +1079,9 @@ export default function SettingsPage() {
                       text={
                         environment.image_registry.reason === "control_only"
                           ? t("settings.registryControlOnly")
-                          : (environment.image_registry.reason ?? "")
+                          : environment.image_registry.reason === "off"
+                            ? t("settings.registryOff")
+                            : t("settings.registryHostUnavailable", { reason: environment.image_registry.reason ?? "" })
                       }
                     />
                   }

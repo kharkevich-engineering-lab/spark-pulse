@@ -867,13 +867,17 @@ def sync_to_nodes(
     seed_digest = str(seeded["digest"])
     node_ref = tools.registry.loopback_reference(pull_ref, seed_digest)
     relay = tools.registry.relay_target()
+    on_node_registry = bool(tools.registry.load_settings().on_node)
 
     resolve = _node_services(services)
 
     def _one(address: str) -> dict[str, Any]:
         started = time.monotonic()
         node = tools.node_service.node_for(address, ssh_user=ssh_user or "")
-        local = _is_local(address)
+        # Only the control node, hosting the registry itself, pulls with no
+        # relay; with the registry on a node every node, that one included,
+        # pulls through its own agent's relay (#288).
+        local = _is_local(address) and not on_node_registry
         via = None if local else relay
 
         def _result(ok: bool, skipped: bool, error: str | None) -> dict[str, Any]:
@@ -901,6 +905,7 @@ def sync_to_nodes(
         except (OSError, RuntimeError) as exc:
             return _result(False, False, str(exc))
         if not local and not relay:
+            # Reached only when the registry sits on a loopback no node shares.
             return _result(
                 False,
                 False,

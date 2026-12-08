@@ -139,9 +139,10 @@ def _relayed_source(node: str, ref: str) -> tuple[str, str | None] | None:
     if not copy:
         return None
     try:
+        on_node = bool(tools.registry.load_settings().on_node)
         if tools.registry.node_reference(ref) == ref:
             return None
-        if state._rank_is_here({"node": node}):
+        if not on_node and state._rank_is_here({"node": node}):
             return copy, None
         relay = str(tools.registry.relay_target() or "")
     except Exception as exc:  # noqa: BLE001 — an unreachable registry is a no-op

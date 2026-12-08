@@ -162,6 +162,12 @@ def _register_leader_loops() -> None:
         lambda: tools.node_events.start_sampler(),
         lambda: tools.node_events.stop_sampler(),
     )
+    # Its own thread, never the reconciler's sweep (#288).
+    register(
+        "registry-keeper",
+        lambda: tools.registry.start_keeper(),
+        lambda: tools.registry.stop_keeper(),
+    )
     # Last: the reconciler's first sweep sees a settled store.
     register(
         "reconciler",
