@@ -192,24 +192,30 @@ def hub_dir() -> Path:
     return hf_home() / "hub"
 
 
+def _facts_of(node: str | None) -> Any:
+    """What the node's agent reported about itself, or ``None`` when unknown."""
+    if not node:
+        return None
+    from spark_pulse import tools
+
+    try:
+        # registry-all: looks up a node a path was already addressed to
+        records = tools.node_registry.list_nodes()
+        record = next((r for r in records if node in (r.id, r.address)), None)
+        return tools.node_facts.facts_for(record.id if record else node)
+    except Exception:  # noqa: BLE001 — never asked is unknown
+        return None
+
+
 def _agent_lacks_tilde(node: str | None) -> bool:
     """Whether ``node``'s connected agent is one that cannot expand ``~/``.
 
     An agent that has reported its facts without the ``tilde_paths`` capability
     would take ``~/…`` literally. A node nothing is known about is not judged.
     """
-    if not node:
-        return False
-    from spark_pulse import tools
     from spark_pulse.tools import download_target
 
-    try:
-        # registry-all: looks up a node a path was already addressed to
-        records = tools.node_registry.list_nodes()
-        record = next((r for r in records if node in (r.id, r.address)), None)
-        facts = tools.node_facts.facts_for(record.id if record else node)
-    except Exception:  # noqa: BLE001 — never asked is unknown
-        return False
+    facts = _facts_of(node)
     if facts is None:
         return False
     return download_target.CAP_TILDE_PATHS not in list(
@@ -995,16 +1001,26 @@ def start_downloads(
     from spark_pulse.tools import download_target
 
     # A retry gets the running jobs back before anything is asked of the hub
-    # or the fleet.
+    # or the fleet. A different run of the same model asks only for what the
+    # running jobs do not already cover (#392).
     running = _active_downloads_for(model)
     if running and not node:
         if not all(
             _same_request(j, src.get("name"), revision, allow_patterns) for j in running
         ):
             raise DownloadInProgress(running[0])
-        return running
-
-    nodes = download_target.nodes_lacking(model, run_nodes or [])
+        if not run_nodes:
+            return running
+        lacking = download_target.nodes_lacking(model, run_nodes)
+        if all(any(download_target.names_job(n, j) for j in running) for n in lacking):
+            return [
+                j
+                for j in running
+                if any(download_target.names_job(n, j) for n in lacking)
+            ] or running
+        nodes = lacking
+    else:
+        nodes = download_target.nodes_lacking(model, run_nodes or [])
     needed = _plan_bytes(_plan_files(model, src, revision, allow_patterns))
     targets = download_target.resolve_run(
         mode=config.models_download_on,
@@ -1012,16 +1028,23 @@ def start_downloads(
         needed_bytes=needed,
         run_nodes=nodes,
     )
-    return [
-        start_download(
-            model,
-            source=source,
-            revision=revision,
-            allow_patterns=allow_patterns,
-            target=target,
+    # A running job already fetching for a target is that target's job; only
+    # the targets nobody is fetching for get a new one.
+    jobs: list[dict[str, Any]] = []
+    for target in targets:
+        reused = next((j for j in running if _same_target(j, target)), None)
+        jobs.append(
+            reused
+            if reused is not None
+            else start_download(
+                model,
+                source=source,
+                revision=revision,
+                allow_patterns=allow_patterns,
+                target=target,
+            )
         )
-        for target in targets
-    ]
+    return jobs
 
 
 class _DownloadCancelled(Exception):
@@ -1666,21 +1689,37 @@ def _node_hub(ssh: SSHClient, host: str, node: str) -> str:
 
     Replication used to write to the control plane's absolute hub path on the
     node, the wrong place on a node whose home differs. The same ``~``-relative
-    form the agent ops use is applied here, resolved once against the node's
-    own home. An agent without ``tilde_paths``, a hub that is not under this
-    machine's home and a node that will not say its home keep the absolute path.
+    form the agent ops use is applied here, resolved against the home the
+    node's agent reports in its facts (``NodeFacts.home``). An agent without
+    ``tilde_paths`` and a hub that is not under this machine's home keep the
+    absolute path. An agent older than the field is asked the old way, over
+    SSH, and that is logged; a node that will not say its home keeps the
+    absolute path.
     """
     hub = hub_dir()
     if _agent_lacks_tilde(node):
         return str(hub)
     try:
         relative = hub.relative_to(Path.home()).as_posix()
-        answer = ssh.exec(host, 'printf %s "$HOME"', timeout=CONTROL_COMMAND_TIMEOUT)
-    except Exception:  # noqa: BLE001 — keep the absolute path
+    except ValueError:
         return str(hub)
-    home = str(getattr(answer, "stdout", "") or "").strip()
-    if not getattr(answer, "ok", False) or not home.startswith("/"):
-        return str(hub)
+    facts = _facts_of(node)
+    home = str(getattr(facts, "home", "") or "").strip()
+    if not home.startswith("/"):
+        logger.warning(
+            "node %s's agent reports no home directory (an older agent): "
+            "asking over SSH instead",
+            node,
+        )
+        try:
+            answer = ssh.exec(
+                host, 'printf %s "$HOME"', timeout=CONTROL_COMMAND_TIMEOUT
+            )
+        except Exception:  # noqa: BLE001 — keep the absolute path
+            return str(hub)
+        home = str(getattr(answer, "stdout", "") or "").strip()
+        if not getattr(answer, "ok", False) or not home.startswith("/"):
+            return str(hub)
     return f"{home.rstrip('/')}/{relative}"
 
 
@@ -2243,6 +2282,12 @@ _FINAL_PULL_ERRORS = frozenset(
 _PULL_TTL_REFUSAL = "TicketExpired"
 _PULL_STREAM_CUT = "TransferInterrupted"
 
+#: How many cuts of a stream *before* the serve's lifetime are carried on by a
+#: new serve (#405). The destination resumes from what it staged, so a network
+#: blip costs a reconnect; a link that keeps cutting is still a failure, and
+#: falls back to rsync, after this many.
+MAX_EARLY_CUT_RETRIES = 3
+
 
 class _PullUnavailable(Exception):
     """The agents cannot copy this snapshot (before a byte was asked for)."""
@@ -2457,6 +2502,7 @@ def _replicate_pull(
 
     done: Any = None
     served: dict[str, Any] = {}
+    early_cuts = 0
     try:
         for attempt in range(1, MAX_PULL_ATTEMPTS + 1):
             served = snapshot_ticket.serve_to_peer(
@@ -2493,8 +2539,13 @@ def _replicate_pull(
                 # A serve that ran out its time mid-transfer is carried on by the
                 # next one: the destination resumes from what it already holds.
                 outlived = time.monotonic() - began >= PULL_TTL_SECONDS - 60
+                cut = exc.error_type == _PULL_STREAM_CUT
+                # A cut before the serve ran out (a network blip) is carried
+                # on too, a bounded number of times: the staged bytes resume.
+                if cut and not outlived:
+                    early_cuts += 1
                 resumable = exc.error_type == _PULL_TTL_REFUSAL or (
-                    exc.error_type == _PULL_STREAM_CUT and outlived
+                    cut and (outlived or early_cuts <= MAX_EARLY_CUT_RETRIES)
                 )
                 if exc.error_type in _FINAL_PULL_ERRORS or not resumable:
                     raise

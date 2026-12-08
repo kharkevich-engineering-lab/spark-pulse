@@ -208,18 +208,41 @@ def test_a_node_without_tilde_paths_is_given_the_absolute_path(monkeypatch):
     assert models.node_repo_dir("org/m", "a").startswith("~/")
 
 
-def test_replication_goes_to_the_nodes_own_home(monkeypatch):
+def _hub_setup(monkeypatch, facts):
     models = importlib.import_module("spark_pulse.tools.models")
     monkeypatch.setattr(models, "hub_dir", lambda: models.Path.home() / ".cache/h")
     monkeypatch.setattr(models, "_agent_lacks_tilde", lambda node: False)
+    monkeypatch.setattr(models, "_facts_of", lambda node: facts)
+    return models
 
-    class Ssh:
-        def exec(self, host, command, timeout=0):
-            return SimpleNamespace(ok=True, stdout="/home/peer", stderr="")
 
-    assert models._node_hub(Ssh(), "h", "n") == "/home/peer/.cache/h"
+class _Ssh:
+    def __init__(self):
+        self.asked = 0
+
+    def exec(self, host, command, timeout=0):
+        self.asked += 1
+        return SimpleNamespace(ok=True, stdout="/home/old", stderr="")
+
+
+def test_replication_goes_to_the_home_the_agent_reports(monkeypatch):
+    models = _hub_setup(monkeypatch, SimpleNamespace(home="/home/peer"))
+    ssh = _Ssh()
+    assert models._node_hub(ssh, "h", "n") == "/home/peer/.cache/h"
+    assert ssh.asked == 0, "an agent that reports its home is never logged in to"
     monkeypatch.setattr(models, "_agent_lacks_tilde", lambda node: True)
-    assert models._node_hub(Ssh(), "h", "n") == str(models.hub_dir())
+    assert models._node_hub(ssh, "h", "n") == str(models.hub_dir())
+
+
+def test_an_agent_without_the_home_field_is_asked_over_ssh_and_it_is_logged(
+    monkeypatch, caplog
+):
+    models = _hub_setup(monkeypatch, SimpleNamespace(home=""))
+    ssh = _Ssh()
+    with caplog.at_level("WARNING"):
+        assert models._node_hub(ssh, "h", "n") == "/home/old/.cache/h"
+    assert ssh.asked == 1
+    assert "reports no home" in caplog.text
 
 
 def test_the_mock_twin_offers_start_downloads():

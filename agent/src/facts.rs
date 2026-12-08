@@ -1052,6 +1052,7 @@ pub fn collect(docker_version: String, runtime: ContainerRuntime) -> NodeFacts {
         rootless: runtime.rootless,
         cdi_devices: cdi_devices(),
         platform: platform(),
+        home: std::env::var("HOME").unwrap_or_default(),
         // Set by the executor, which owns the last check (#295).
         outbound: None,
         helper_staged_sha256,

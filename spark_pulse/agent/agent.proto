@@ -1336,6 +1336,10 @@ message NodeFacts {
   // field names (`probe_serve_process`, ...). Empty means the agent predates
   // the list, which is unknown, never "answers none". Added with #354.
   repeated string capabilities = 30;
+  // The agent user's home directory (`$HOME`, else the passwd entry). What the
+  // control plane resolves a `~/`-relative path against for a rsync, so it no
+  // longer logs in to ask (#392). Empty from an agent older than the field.
+  string home = 31;
 }
 
 // ── The privileged helper (#249) ────────────────────────────────────────────

@@ -106,8 +106,7 @@ impl PeerVerifier {
 }
 
 /// Whether `ca` issued `leaf`: a CA certificate, in date, named as the
-/// leaf's issuer (by name, or by its key identifier when the names differ in
-/// encoding only), and the key that signed the leaf. The signature alone says
+/// leaf's issuer (by name: an identifier alone never stands in for it), and the key that signed the leaf. The signature alone says
 /// only that some key signed it.
 fn issued_by(
     leaf: &x509_parser::certificate::X509Certificate<'_>,
@@ -116,12 +115,13 @@ fn issued_by(
     if !ca.is_ca() || !ca.validity().is_valid() {
         return false;
     }
-    let named = leaf.issuer() == ca.subject() || key_identifiers_match(leaf, ca);
+    let named = leaf.issuer() == ca.subject() && key_identifiers_agree(leaf, ca);
     named && leaf.verify_signature(Some(ca.public_key())).is_ok()
 }
 
-/// The leaf's authority key identifier is the CA's subject key identifier.
-fn key_identifiers_match(
+/// The leaf's authority key identifier is the CA's subject key identifier,
+/// when both carry one: a further check, never a substitute for the name.
+fn key_identifiers_agree(
     leaf: &x509_parser::certificate::X509Certificate<'_>,
     ca: &x509_parser::certificate::X509Certificate<'_>,
 ) -> bool {
@@ -142,7 +142,10 @@ fn key_identifiers_match(
             ParsedExtension::SubjectKeyIdentifier(ski) => Some(ski.0.to_vec()),
             _ => None,
         });
-    matches!((authority, subject), (Some(a), Some(s)) if a == s)
+    match (authority, subject) {
+        (Some(a), Some(s)) => a == s,
+        _ => true,
+    }
 }
 
 impl ServerCertVerifier for PeerVerifier {
@@ -331,6 +334,28 @@ mod tests {
     fn a_ca_out_of_its_validity_window_is_refused() {
         let ca = ca("cluster", true);
         assert!(verifier(&ca.2).check(&leaf(&ca)).is_err());
+    }
+
+    #[test]
+    fn a_matching_key_identifier_does_not_stand_in_for_the_issuer_name() {
+        // The same key (so the same SKI and AKI) under a different subject
+        // name: the identifiers agree and the signature verifies, the issuer
+        // name does not, and that alone refuses it.
+        let trusted = ca("cluster", false);
+        let renamed = {
+            let mut p = trusted.0.clone();
+            p.distinguished_name = rcgen::DistinguishedName::new();
+            p.distinguished_name.push(DnType::CommonName, "renamed");
+            p.key_identifier_method = trusted.0.key_identifier_method.clone();
+            p
+        };
+        let impostor = (
+            renamed,
+            KeyPair::from_pem(&trusted.1.serialize_pem()).unwrap(),
+            String::new(),
+        );
+        let error = verifier(&trusted.2).check(&leaf(&impostor)).unwrap_err();
+        assert!(error.contains("not issued by the cluster CA"), "{error}");
     }
 
     #[test]

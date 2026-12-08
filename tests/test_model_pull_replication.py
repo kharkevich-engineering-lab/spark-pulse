@@ -430,12 +430,25 @@ def test_a_listener_ttl_refusal_is_carried_on_by_a_second_serve(world):
     assert len(calls) == 2
 
 
-@pytest.mark.parametrize("kind", ["RuntimeError", "TransferInterrupted"])
-def test_any_other_failure_is_not_retried_before_a_serve_ran_out(world, kind):
-    calls = _flaky_download(world, "n1", kind, failures=5)
+def test_any_other_failure_is_not_retried_before_a_serve_ran_out(world):
+    calls = _flaky_download(world, "n1", "RuntimeError", failures=5)
     entry = _replicate(world, ["n1"], via="pull")["results"][0]
     assert entry["ok"] is False
     assert len(calls) == 1
+
+
+def test_an_early_cut_is_carried_on_by_a_new_serve(world):
+    calls = _flaky_download(world, "n1", "TransferInterrupted", failures=2)
+    entry = _replicate(world, ["n1"], via="pull")["results"][0]
+    assert entry["ok"] is True
+    assert len(calls) == 3
+
+
+def test_early_cuts_are_bounded(world):
+    calls = _flaky_download(world, "n1", "TransferInterrupted", failures=50)
+    entry = _replicate(world, ["n1"], via="pull")["results"][0]
+    assert entry["ok"] is False
+    assert len(calls) == models_tool.MAX_EARLY_CUT_RETRIES + 1
 
 
 @pytest.mark.parametrize(

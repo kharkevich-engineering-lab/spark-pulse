@@ -577,34 +577,17 @@ pub(super) fn revision_ok(revision: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-/// The repository must be a real `models--*` directory directly inside its hub,
-/// not a link out of it: what is canonical must be what was named.
+/// The repository must be a `models--*` directory directly inside its hub: a
+/// link sitting in the hub is allowed (see `snapshots::confine`), nothing that
+/// escapes through deeper links. Answers the resolved directory.
 fn confined_repo(repo: &std::path::Path) -> Result<PathBuf, OpError> {
-    let name = repo
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|n| n.starts_with("models--") && n.len() > "models--".len())
-        .ok_or_else(|| refused("repo_path must name a models--* directory of the hub"))?
-        .to_string();
-    if !repo.is_absolute()
-        || repo
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return Err(refused("repo_path must be an absolute path with no .."));
-    }
-    let not_here = || {
+    super::snapshots::confine(repo, &repo.to_string_lossy())?;
+    std::fs::canonicalize(repo).map_err(|_| {
         OpError::new(
             "FileNotFoundError",
             "that snapshot is not on this node, so there is nothing to serve",
         )
-    };
-    let real = std::fs::canonicalize(repo).map_err(|_| not_here())?;
-    let hub = std::fs::canonicalize(repo.parent().ok_or_else(not_here)?).map_err(|_| not_here())?;
-    if real != hub.join(&name) {
-        return Err(refused("repo_path resolves outside its hub"));
-    }
-    Ok(real)
+    })
 }
 
 /// The addresses to bind: at least one, none unspecified, no duplicates.
@@ -1388,6 +1371,23 @@ mod tests {
             serve.authorize(&t, Some("dest"), "w.bin").unwrap_err(),
             Refusal::Replayed
         );
+    }
+
+    #[test]
+    fn a_repository_may_be_a_link_in_the_hub_but_not_a_chain_of_them() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let hub = tmp.path().join("hub");
+        std::fs::create_dir_all(&hub).unwrap();
+        let moved = tmp.path().join("disk2/models--o--n");
+        std::fs::create_dir_all(moved.join("snapshots")).unwrap();
+        symlink(&moved, hub.join("models--o--n")).unwrap();
+        let resolved = confined_repo(&hub.join("models--o--n")).unwrap();
+        assert_eq!(resolved, std::fs::canonicalize(&moved).unwrap());
+        symlink(hub.join("models--o--n"), hub.join("models--o--hop")).unwrap();
+        assert!(confined_repo(&hub.join("models--o--hop")).is_err());
+        // Outside any hub, a repository is refused whatever it is.
+        assert!(confined_repo(&moved).is_err());
     }
 
     #[test]
