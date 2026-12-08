@@ -588,3 +588,13 @@ def test_simulation_says_why_a_node_without_the_probe_has_no_stalls():
     # Without the mask the call is as it was: no stalls, no line about them.
     plain = bare.get_node_stats(["proc_pressure"])
     assert not any(u.startswith("stalls") for u in plain.unavailable)
+
+
+def test_a_failed_sample_sets_the_stalls_reason_to_unreachable(sampler, monkeypatch):
+    service = Service([_stalled(2_500_000_000), RuntimeError("agent gone")])
+    _sample(sampler, service, monkeypatch, at=0.0)
+    assert sampler.snapshot("n1")["stalls"]["available"] is True
+    assert _sample(sampler, service, monkeypatch, at=5.0) is None
+    shown = sampler.snapshot("n1")["stalls"]
+    assert shown["available"] is False
+    assert "could not be asked" in shown["reason"] and "agent gone" in shown["reason"]

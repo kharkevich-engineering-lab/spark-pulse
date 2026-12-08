@@ -29,9 +29,12 @@ use spark_pulse_ebpf_common::{
     SYM_MLX5_REG_USER_MR_DMABUF,
 };
 
-/// Thread to the length its registration was asked for, set at entry.
+/// `(thread, symbol)` to the length its registration was asked for, set at
+/// entry. The symbol is part of the key because the registration functions
+/// nest on one thread (`mlx5_ib_reg_user_mr` calls `ib_umem_get`), and one
+/// shared slot would hand the inner call the outer's length and then lose it.
 #[map]
-static LENGTHS: LruHashMap<u64, u64> = LruHashMap::with_max_entries(8192, 0);
+static LENGTHS: LruHashMap<[u64; 2], u64> = LruHashMap::with_max_entries(8192, 0);
 
 /// 64 KiB: failures only.
 #[map]
@@ -40,7 +43,7 @@ static EVENTS: RingBuf = RingBuf::with_byte_size(64 * 1024, 0);
 // `ib_umem_get(struct ib_device *dev, unsigned long addr, size_t size, int access)`
 #[kprobe]
 pub fn umem_get_enter(ctx: ProbeContext) -> u32 {
-    remember(ctx.arg::<u64>(2));
+    remember(SYM_IB_UMEM_GET, ctx.arg::<u64>(2));
     0
 }
 
@@ -53,7 +56,7 @@ pub fn umem_get_exit(ctx: RetProbeContext) -> u32 {
 // `mlx5_ib_reg_user_mr(struct ib_pd *pd, u64 start, u64 length, u64 virt_addr, ...)`
 #[kprobe]
 pub fn reg_user_mr_enter(ctx: ProbeContext) -> u32 {
-    remember(ctx.arg::<u64>(2));
+    remember(SYM_MLX5_REG_USER_MR, ctx.arg::<u64>(2));
     0
 }
 
@@ -66,7 +69,7 @@ pub fn reg_user_mr_exit(ctx: RetProbeContext) -> u32 {
 // `mlx5_ib_reg_user_mr_dmabuf(struct ib_pd *pd, u64 offset, u64 length, ...)`
 #[kprobe]
 pub fn reg_dmabuf_enter(ctx: ProbeContext) -> u32 {
-    remember(ctx.arg::<u64>(2));
+    remember(SYM_MLX5_REG_USER_MR_DMABUF, ctx.arg::<u64>(2));
     0
 }
 
@@ -77,19 +80,20 @@ pub fn reg_dmabuf_exit(ctx: RetProbeContext) -> u32 {
 }
 
 #[inline(always)]
-fn remember(length: Option<u64>) {
+fn remember(symbol: u32, length: Option<u64>) {
     let thread = unsafe { bpf_get_current_pid_tgid() };
-    let _ = LENGTHS.insert(&thread, &length.unwrap_or(0), 0);
+    let _ = LENGTHS.insert(&[thread, u64::from(symbol)], &length.unwrap_or(0), 0);
 }
 
 #[inline(always)]
 fn finish(symbol: u32, ret: Option<u64>) {
     let thread = unsafe { bpf_get_current_pid_tgid() };
-    let length = match unsafe { LENGTHS.get(&thread) } {
+    let key = [thread, u64::from(symbol)];
+    let length = match unsafe { LENGTHS.get(&key) } {
         Some(l) => *l,
         None => 0,
     };
-    let _ = LENGTHS.remove(&thread);
+    let _ = LENGTHS.remove(&key);
     let Some(ret) = ret else { return };
     // Success is the common case and costs nothing past this point.
     if !is_err_ptr(ret) {

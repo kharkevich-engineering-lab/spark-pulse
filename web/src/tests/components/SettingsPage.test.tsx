@@ -355,6 +355,39 @@ describe("SettingsPage features tab", () => {
 describe("SettingsPage memory tab", () => {
   beforeEach(seedApi);
 
+  it("lets the stall threshold be emptied while typing and clamps it when the field is left", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await openTab(/memory/i);
+
+    const field = await screen.findByLabelText("Stall event threshold");
+    expect(field).toHaveValue(500);
+    // Emptying it is allowed: it does not snap back to a number under the cursor.
+    await user.clear(field);
+    expect(field).toHaveValue(null);
+    await user.type(field, "5");
+    expect(field).toHaveValue(5);
+    // Leaving the field clamps it to the 10 ms floor and shows that.
+    await user.tab();
+    expect(screen.getByLabelText("Stall event threshold")).toHaveValue(10);
+    await user.click(saveButton());
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ memory: expect.objectContaining({ stall_event_ms: 10 }) }),
+      ),
+    );
+  });
+
+  it("puts a threshold left empty back to what it was", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await openTab(/memory/i);
+    const field = await screen.findByLabelText("Stall event threshold");
+    await user.clear(field);
+    await user.tab();
+    expect(screen.getByLabelText("Stall event threshold")).toHaveValue(500);
+  });
+
   it("saves the launch memory check and its wait, the wait disabled with the check off", async () => {
     const user = userEvent.setup();
     renderPage();

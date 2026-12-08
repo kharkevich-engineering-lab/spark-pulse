@@ -482,11 +482,13 @@ class SignalSampler:
         except Exception as exc:  # noqa: BLE001 — a silent node contributes nothing
             logger.debug("host signals: %s not asked: %s", node_id, exc)
             self._set_status(node_id, (REASON_UNREACHABLE, str(exc)[:200]))
+            self._set_stalls(node_id, f"the node could not be asked: {str(exc)[:200]}")
             return None
         if _ignored_the_mask(stats):
             # An agent that predates ``include`` answers in full, and a full
             # answer carries no pressure: that is not psi=0, and not a sample.
             self._set_status(node_id, (REASON_AGENT_OLD, ""))
+            self._set_stalls(node_id, STALLS_UNKNOWN)
             with self._lock:
                 self._backoff[node_id] = _now() + OLD_AGENT_BACKOFF_SECONDS
             return None
@@ -494,8 +496,7 @@ class SignalSampler:
             self._backoff.pop(node_id, None)
         pressure = _psi_pair(stats)
         counters = {k: int(v) for k, v in stats.vm_counters.items()}
-        with self._lock:
-            self._stalls[node_id] = stalls_unavailable(stats)
+        self._set_stalls(node_id, stalls_unavailable(stats))
         if pressure is None and not counters:
             said = "; ".join(
                 u for u in stats.unavailable if u.startswith(("pressure", "reclaim"))
@@ -518,6 +519,13 @@ class SignalSampler:
                 ring = SignalRing(self._ring_size)
                 self._rings[node_id] = ring
             return ring
+
+    def _set_stalls(self, node_id: str, reason: str | None) -> None:
+        """Why the node has no stall summaries now (``None``: it has them). A
+        failed or unanswered sample says so rather than keeping the last
+        answer's availability."""
+        with self._lock:
+            self._stalls[node_id] = reason
 
     def _set_status(self, node_id: str, status: tuple[str, str] | None) -> None:
         with self._lock:

@@ -157,6 +157,12 @@ class DeploymentEvent:
 
     @property
     def severity(self) -> str:
+        if self.event_type is EventType.HOST_EVENT:
+            # The node's own reading of the event (#258): 3 and up is an error
+            # (an OOM kill, a failed registration), 2 a warning (a stall).
+            level = self.metadata.get("severity")
+            if isinstance(level, int):
+                return "error" if level >= 3 else "warning" if level == 2 else "info"
         return severity_of(self.event_type)
 
     def to_dict(self) -> dict[str, Any]:

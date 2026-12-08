@@ -14,9 +14,13 @@
 //! `StallRecord`. The program touches map lookups and a ktime read.
 //!
 //! `mm_compaction_begin` carries no allocation order; `mm_compaction_try_to_
-//! compact_pages` (just before it, on the same thread) does, so that one
-//! program only remembers it. Where a kernel has no such tracepoint the order
-//! of a compaction stall is simply 0.
+//! compact_pages` (just before it, on the same thread) does, so that program
+//! remembers it, and **a compaction counts only when that entry exists**: it is
+//! what separates a task stalled in direct compaction from kcompactd,
+//! khugepaged or a `compact_memory` write, which compact without it. The entry
+//! is cleared at `mm_compaction_end`. Kernel threads (`PF_KTHREAD`, through the
+//! `task_struct.flags` offset the helper reads from BTF) are left out of both
+//! kinds.
 //!
 //! The reclaim `order` offset is read from the running kernel's tracefs
 //! `format` file by the helper and handed in as a global (`ORDER_OFFSET_*`);
@@ -25,14 +29,17 @@
 #![no_main]
 
 use aya_ebpf::{
-    helpers::{bpf_get_current_cgroup_id, bpf_get_current_pid_tgid, bpf_ktime_get_ns},
+    helpers::{
+        bpf_get_current_cgroup_id, bpf_get_current_pid_tgid, bpf_get_current_task,
+        bpf_ktime_get_ns, bpf_probe_read_kernel,
+    },
     macros::{map, tracepoint},
     maps::{Array, LruHashMap, LruPerCpuHashMap, RingBuf},
     programs::TracePointContext,
 };
 use core::ptr::read_volatile;
 use spark_pulse_ebpf_common::{
-    stall_bucket, stall_duration, StallKey, StallRecord, StallStart, BUCKET_TOTAL_NS,
+    is_kernel_thread as flags_are_kernel_thread, stall_bucket, stall_duration, StallKey, StallRecord, StallStart, BUCKET_TOTAL_NS,
     STALL_COMPACTION, STALL_RECLAIM,
 };
 
@@ -42,6 +49,11 @@ use spark_pulse_ebpf_common::{
 static ORDER_OFFSET_RECLAIM: u32 = 0;
 #[no_mangle]
 static ORDER_OFFSET_COMPACT: u32 = 0;
+/// Where `task_struct.flags` is; 0: not known.
+#[no_mangle]
+static TASK_FLAGS_OFFSET: u32 = 0;
+
+
 
 /// Thread (with the kind in the top bit) to when its stall began.
 #[map]
@@ -67,6 +79,9 @@ static EVENTS: RingBuf = RingBuf::with_byte_size(64 * 1024, 0);
 
 #[tracepoint(category = "vmscan", name = "mm_vmscan_direct_reclaim_begin")]
 pub fn reclaim_begin(ctx: TracePointContext) -> u32 {
+    if is_kernel_thread() {
+        return 0;
+    }
     let order = read_order(&ctx, &ORDER_OFFSET_RECLAIM);
     begin(STALL_RECLAIM, order);
     0
@@ -80,6 +95,13 @@ pub fn reclaim_end(_ctx: TracePointContext) -> u32 {
 
 #[tracepoint(category = "compaction", name = "mm_compaction_try_to_compact_pages")]
 pub fn compaction_order(ctx: TracePointContext) -> u32 {
+    // Only a task that entered through `try_to_compact_pages` has a direct
+    // compaction stall; kcompactd, khugepaged and a `compact_memory` write call
+    // `compact_zone` without passing here, and a kernel thread is left out even
+    // when it does.
+    if is_kernel_thread() {
+        return 0;
+    }
     let order = read_order(&ctx, &ORDER_OFFSET_COMPACT);
     let key = unsafe { bpf_get_current_pid_tgid() };
     let _ = ORDERS.insert(&key, &order, 0);
@@ -89,9 +111,10 @@ pub fn compaction_order(ctx: TracePointContext) -> u32 {
 #[tracepoint(category = "compaction", name = "mm_compaction_begin")]
 pub fn compaction_begin(_ctx: TracePointContext) -> u32 {
     let thread = unsafe { bpf_get_current_pid_tgid() };
+    // No entry: this thread did not come through `try_to_compact_pages`.
     let order = match unsafe { ORDERS.get(&thread) } {
         Some(o) => *o,
-        None => 0,
+        None => return 0,
     };
     begin(STALL_COMPACTION, order);
     0
@@ -100,7 +123,27 @@ pub fn compaction_begin(_ctx: TracePointContext) -> u32 {
 #[tracepoint(category = "compaction", name = "mm_compaction_end")]
 pub fn compaction_end(_ctx: TracePointContext) -> u32 {
     end(STALL_COMPACTION);
+    // The direct entry is over: the next compaction on this thread has to
+    // come through `try_to_compact_pages` again to count.
+    let thread = unsafe { bpf_get_current_pid_tgid() };
+    let _ = ORDERS.remove(&thread);
     0
+}
+
+/// Whether the current task is a kernel thread. Unknown (no offset, or a read
+/// that fails) is "no": the stall is counted rather than lost.
+#[inline(always)]
+fn is_kernel_thread() -> bool {
+    let offset = unsafe { read_volatile(&TASK_FLAGS_OFFSET) } as u64;
+    if offset == 0 {
+        return false;
+    }
+    let task = unsafe { bpf_get_current_task() };
+    let flags: u32 = match unsafe { bpf_probe_read_kernel((task + offset) as *const u32) } {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
+    flags_are_kernel_thread(flags)
 }
 
 /// The key of one thread's open stall of one kind. A tgid is under 2^22, so

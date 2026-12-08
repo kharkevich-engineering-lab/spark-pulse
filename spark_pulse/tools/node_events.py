@@ -387,6 +387,82 @@ def run_event_message(kind: str, comm: str, pid: int, detail: dict[str, str]) ->
     return f"{kind}: {who}"
 
 
+#: Stalls of one run in one container are one timeline entry a minute: a run
+#: that spends an hour in reclaim would otherwise write hundreds of lines.
+STALL_COLLAPSE_SECONDS = 60
+_stall_buckets: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+_stall_lock = threading.Lock()
+
+
+def _collect_stall(node_id: str, row: NodeEventRow, detail: dict[str, str]) -> None:
+    minute = int(row.time_unix_ms // 1000 // STALL_COLLAPSE_SECONDS)
+    key = (row.run_id, row.container_id[:12], node_id, detail.get("kind", "reclaim"))
+    try:
+        ms = int(detail.get("duration_ms") or 0)
+    except ValueError:
+        ms = 0
+    with _stall_lock:
+        bucket = _stall_buckets.get(key)
+        if bucket is None or bucket["minute"] != minute:
+            if bucket is not None:
+                _flush_bucket(key, bucket)
+            bucket = _stall_buckets[key] = {
+                "minute": minute,
+                "count": 0,
+                "max_ms": 0,
+                "comm": row.comm,
+                "pid": int(row.pid),
+                "severity": int(row.severity),
+                "time_unix_ms": int(row.time_unix_ms),
+            }
+        bucket["count"] += 1
+        if ms >= bucket["max_ms"]:
+            bucket["max_ms"] = ms
+            bucket["comm"], bucket["pid"] = row.comm, int(row.pid)
+
+
+def _flush_bucket(key: tuple[str, str, str, str], bucket: dict[str, Any]) -> None:
+    from spark_pulse import tools
+    from spark_pulse.tools.events import EventType
+
+    run_id, container, node_id, kind = key
+    what = "compaction" if kind == "compaction" else "direct reclaim"
+    who = bucket["comm"] or "a process"
+    times = "once" if bucket["count"] == 1 else f"{bucket['count']} times"
+    message = f"{who} stalled in {what} {times} (longest {bucket['max_ms']} ms)"
+    try:
+        tools.native_runtime.publish_event(
+            EventType.HOST_EVENT,
+            run_id,
+            message,
+            {
+                "node": node_id,
+                "kind": "mem.reclaim_stall",
+                "container_id": container,
+                "severity": bucket["severity"],
+                "count": bucket["count"],
+                "max_duration_ms": bucket["max_ms"],
+                "detail": {"kind": kind, "count": str(bucket["count"])},
+                "time_unix_ms": bucket["time_unix_ms"],
+            },
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("could not publish a stall summary: %s", exc)
+
+
+def flush_stalls(now: float | None = None) -> int:
+    """Publish the stall summaries whose minute is over. Returns how many."""
+    current = int((now if now is not None else time.time()) // STALL_COLLAPSE_SECONDS)
+    done: list[tuple[tuple[str, str, str, str], dict[str, Any]]] = []
+    with _stall_lock:
+        for key, bucket in list(_stall_buckets.items()):
+            if bucket["minute"] < current:
+                done.append((key, _stall_buckets.pop(key)))
+    for key, bucket in done:
+        _flush_bucket(key, bucket)
+    return len(done)
+
+
 def _publish_for_runs(node_id: str, attributed: list[NodeEventRow]) -> None:
     """Put each newly stored, run-attributed host event on its run's timeline.
 
@@ -400,6 +476,9 @@ def _publish_for_runs(node_id: str, attributed: list[NodeEventRow]) -> None:
     for row in attributed:
         try:
             detail = json.loads(row.detail or "{}")
+            if row.kind == "mem.reclaim_stall":
+                _collect_stall(node_id, row, detail)
+                continue
             tools.native_runtime.publish_event(
                 EventType.HOST_EVENT,
                 row.run_id,
@@ -463,6 +542,7 @@ def _store(node_id: str, answer: Any, owners: dict[str, str], now: float) -> int
     written, attributed = _store_rows(node_id, answer, owners, now)
     if attributed:
         _publish_for_runs(node_id, attributed)
+    flush_stalls(now)
     return written
 
 

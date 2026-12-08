@@ -313,3 +313,31 @@ def test_every_published_deployment_event_reaches_the_log():
         "deployment_planned",
     ]
     assert page["events"][1]["node"] == "node-b"
+
+
+def test_host_events_are_evicted_before_lifecycle_events(monkeypatch):
+    from spark_pulse.tools import event_log
+    from spark_pulse.tools.events import DeploymentEvent, EventType
+
+    monkeypatch.setattr(event_log, "MAX_PER_RESOURCE", 5)
+    for i in range(3):
+        event_log.record(
+            DeploymentEvent(
+                event_type=EventType.DEPLOYMENT_STARTED,
+                resource="r1",
+                resource_type="deployment",
+                message=f"life {i}",
+            )
+        )
+    for i in range(6):
+        event_log.record(
+            DeploymentEvent(
+                event_type=EventType.HOST_EVENT,
+                resource="r1",
+                resource_type="deployment",
+                message=f"stall {i}",
+            )
+        )
+    kept = [e["message"] for e in event_log.history("r1", limit=50)["events"]]
+    assert {"life 0", "life 1", "life 2"} <= set(kept)
+    assert len(kept) == 5

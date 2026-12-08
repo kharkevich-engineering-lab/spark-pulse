@@ -508,7 +508,7 @@ describe("RunDetailPage events", () => {
       resource: "d1",
       resource_type: "deployment",
       node: "spark-a",
-      severity: "warning",
+      severity: kind === "mem.oom_kill" ? "error" : "warning",
       metadata: { kind, node: "spark-a" },
     });
     vi.mocked(fetchDeploymentEvents).mockResolvedValue({
@@ -528,6 +528,9 @@ describe("RunDetailPage events", () => {
     expect(within(hosts).getByText("RDMA registration")).toBeInTheDocument();
     expect(within(hosts).getByText(/OOM killer killed VLLM/)).toBeInTheDocument();
     expect(within(hosts).getAllByText("spark-a")).toHaveLength(2);
+    // The node's own severity decides the colour: a kill is red, a stall is not.
+    expect(within(hosts).getByText(/OOM killer killed VLLM/)).toHaveClass("text-bad");
+    expect(within(hosts).getByText(/RDMA memory registration failed/)).toHaveClass("text-warn");
   });
 
   it("says the kernel did nothing when a run has no host events", async () => {

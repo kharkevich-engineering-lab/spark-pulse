@@ -633,12 +633,11 @@ fn read_stalls(s: &Running, stall_event_ms: u32) -> spark_pulse_helper::proto::S
 }
 
 fn reclaim_set(env: &ProbeEnv, cells: Vec<HistCell>) -> Arc<ProbeSet> {
-    let stalls = reclaim::StallShared::new();
     let probes: Vec<Box<dyn spark_pulse_helper::ebpf::Probe>> =
         vec![Box::new(reclaim::ReclaimProbe {
-            shared: Arc::clone(&stalls),
+            shared: reclaim::StallShared::new(),
         })];
-    ProbeSet::attach_with(&probes, env, &StallLoader(cells), 200, stalls)
+    ProbeSet::attach(&probes, env, &StallLoader(cells), 200)
 }
 
 #[test]
@@ -713,4 +712,37 @@ fn an_attached_probe_answers_its_summaries_per_container_and_an_idle_node_none()
     assert!(
         matches!(refused.outcome, Some(Outcome::Failure(f)) if f.kind == FailureKind::Unsupported as i32)
     );
+}
+
+#[test]
+fn a_probe_that_does_not_apply_is_absent_from_hello_not_listed_as_a_fault() {
+    use spark_pulse_helper::ebpf::rdma::RdmaProbe;
+    // Capabilities and BTF are there, the node has no RoCE links.
+    let (_dir, env) = ebpf_host(true);
+    let probes: Vec<Box<dyn spark_pulse_helper::ebpf::Probe>> = vec![Box::new(RdmaProbe)];
+    let set = ProbeSet::attach(&probes, &env, &StallLoader(vec![]), 200);
+    assert!(set.report()[0]
+        .1
+        .clone()
+        .unwrap_err()
+        .starts_with("not applicable:"));
+    let s = start_with(Unit::Serve, me(), Some(set));
+    let hello = call(&s.socket, &request(Action::Hello(Hello {})))
+        .unwrap()
+        .unwrap();
+    let Some(Outcome::Hello(h)) = hello.outcome else {
+        panic!("{hello:?}")
+    };
+    assert!(!h.unavailable.iter().any(|u| u.capability == "ebpf.rdma"));
+    assert!(!h.capabilities.contains(&"ebpf.rdma".to_string()));
+    // A fault still is one: without BTF the oom probe says why.
+    let (_dir2, set2) = probes_for(false, vec![]);
+    let s2 = start_with(Unit::Serve, me(), Some(set2));
+    let hello = call(&s2.socket, &request(Action::Hello(Hello {})))
+        .unwrap()
+        .unwrap();
+    let Some(Outcome::Hello(h)) = hello.outcome else {
+        panic!("{hello:?}")
+    };
+    assert!(h.unavailable.iter().any(|u| u.capability == "ebpf.oom"));
 }

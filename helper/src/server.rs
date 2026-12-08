@@ -597,6 +597,10 @@ impl Server {
         for (capability, status) in self.probes.report() {
             match status {
                 Ok(()) => capabilities.push(capability.to_string()),
+                // A probe that does not apply to this node (no RoCE links) is
+                // absent, not faulted: it is neither offered nor listed as
+                // something that failed.
+                Err(reason) if reason.starts_with(crate::ebpf::NOT_APPLICABLE) => {}
                 Err(reason) => unavailable.push(Unavailable {
                     capability: capability.to_string(),
                     reason,

@@ -135,6 +135,26 @@ pub const fn stall_duration(began: Option<u64>, now: u64) -> Option<u64> {
     }
 }
 
+/// `PF_KTHREAD` (`include/linux/sched.h`): the task is a kernel thread.
+pub const PF_KTHREAD: u32 = 0x0020_0000;
+
+/// Is a task with these `task_struct.flags` a kernel thread?
+#[inline(always)]
+pub const fn is_kernel_thread(flags: u32) -> bool {
+    flags & PF_KTHREAD != 0
+}
+
+/// Whether a compaction that has just begun on a thread is a stall to count.
+///
+/// Only a task that came in through `mm_compaction_try_to_compact_pages` (so a
+/// direct entry was recorded for it) is stalled by compaction; kcompactd,
+/// khugepaged and a `compact_memory` write run `compact_zone` without one, and
+/// a kernel thread is never counted whichever way it got there.
+#[inline(always)]
+pub const fn compaction_counts(direct_entry: bool, flags: u32) -> bool {
+    direct_entry && !is_kernel_thread(flags)
+}
+
 /// A single stall above the threshold: the only per-event record. Little-endian,
 /// no padding.
 #[repr(C)]

@@ -97,6 +97,7 @@ impl Loader for AyaLoader {
         let mut ebpf = EbpfLoader::new()
             .set_global("ORDER_OFFSET_RECLAIM", &plan.reclaim_order_offset, true)
             .set_global("ORDER_OFFSET_COMPACT", &plan.compact_order_offset, true)
+            .set_global("TASK_FLAGS_OFFSET", &plan.task_flags_offset, true)
             .load(RECLAIM_OBJECT)
             .map_err(|e| format!("loading the BPF object: {e}"))?;
         let (category, begin) = super::reclaim::RECLAIM_BEGIN;

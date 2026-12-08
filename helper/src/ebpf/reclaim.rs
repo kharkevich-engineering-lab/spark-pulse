@@ -61,6 +61,11 @@ pub struct Plan {
     pub compact_order_offset: u32,
     /// The initial single-stall threshold.
     pub threshold_ns: u64,
+    /// Where `task_struct.flags` is in the running kernel's BTF, so the program
+    /// can leave kernel threads (kcompactd, khugepaged, and whatever writes
+    /// `compact_memory`) out of the stalls. 0: not known, nothing is filtered by
+    /// it (compaction still needs the direct entry on the same thread).
+    pub task_flags_offset: u32,
 }
 
 /// One cell of the kernel's histogram, summed over CPUs.
@@ -118,7 +123,17 @@ pub fn plan(env: &ProbeEnv, threshold_ms: u32) -> Result<Plan, String> {
     } else {
         0
     };
+    let task_flags_offset = std::fs::read(&env.btf)
+        .ok()
+        .and_then(|btf| super::btf::member_offsets(&btf, &[("task_struct", "flags")]).ok())
+        .and_then(|found| {
+            found
+                .get(&("task_struct".to_string(), "flags".to_string()))
+                .copied()
+        })
+        .unwrap_or(0);
     Ok(Plan {
+        task_flags_offset,
         reclaim_order_offset: field_offset(&begin, "order").unwrap_or(0),
         compaction,
         compact_order_offset,
@@ -340,6 +355,10 @@ pub struct ReclaimProbe {
 }
 
 impl Probe for ReclaimProbe {
+    fn stall_state(&self) -> Option<Arc<StallShared>> {
+        Some(Arc::clone(&self.shared))
+    }
+
     fn name(&self) -> &'static str {
         NAME
     }
@@ -421,6 +440,59 @@ format:
 \tfield:int order;\toffset:8;\tsize:4;\tsigned:1;
 \tfield:unsigned long gfp_flags;\toffset:16;\tsize:8;\tsigned:0;
 ";
+
+    #[test]
+    fn only_a_direct_entry_on_a_user_task_is_a_compaction_stall() {
+        use common::{compaction_counts, is_kernel_thread, PF_KTHREAD};
+        // The direct path: a user task that came through try_to_compact_pages.
+        assert!(compaction_counts(true, 0));
+        // kcompactd, khugepaged and a compact_memory write have no entry.
+        assert!(!compaction_counts(false, 0));
+        // A kernel thread is excluded even with one.
+        assert!(!compaction_counts(true, PF_KTHREAD | 0x40));
+        assert!(is_kernel_thread(PF_KTHREAD) && !is_kernel_thread(0x40));
+    }
+
+    #[test]
+    fn the_programs_entry_rules_hold_over_a_threads_life() {
+        // The rules the BPF program applies, over a model of its map: the entry
+        // is made by try_to_compact_pages (never for a kernel thread), a begin
+        // counts only with one, and the end clears it, so a later compaction on
+        // the same thread that did not come in directly is not counted.
+        let mut orders = std::collections::HashSet::new();
+        let mut counted = 0;
+        let mut compaction = |tid: u64, direct: bool, flags: u32| {
+            if direct && !common::is_kernel_thread(flags) {
+                orders.insert(tid);
+            }
+            if common::compaction_counts(orders.contains(&tid), flags) {
+                counted += 1;
+            }
+            orders.remove(&tid);
+        };
+        compaction(1, true, 0); // a stalled allocation
+        compaction(1, false, 0); // the same thread again, by another path
+        compaction(2, false, 0); // a compact_memory write
+        compaction(3, true, common::PF_KTHREAD); // a kernel thread
+        assert_eq!(counted, 1);
+        assert!(orders.is_empty());
+    }
+
+    #[test]
+    fn the_task_flags_offset_comes_from_the_kernels_btf_and_is_zero_without_it() {
+        let s = crate::ebpf::tests::host((1 << 39) | (1 << 38), true, true);
+        for (category, name) in [RECLAIM_BEGIN, RECLAIM_END] {
+            let d = s.env.tracefs[0].join("events").join(category).join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("format"), BEGIN_FORMAT).unwrap();
+        }
+        // The scratch tree's "BTF" is not a BTF: nothing is filtered by it.
+        assert_eq!(plan(&s.env, 500).unwrap().task_flags_offset, 0);
+        let mut blob = crate::ebpf::btf::tests::Blob::new();
+        blob.structure("task_struct", &[("pid", 4), ("flags", 44)]);
+        std::fs::write(&s.env.btf, blob.bytes()).unwrap();
+        assert_eq!(plan(&s.env, 500).unwrap().task_flags_offset, 44);
+    }
 
     #[test]
     fn the_order_offset_is_read_from_the_format_file() {

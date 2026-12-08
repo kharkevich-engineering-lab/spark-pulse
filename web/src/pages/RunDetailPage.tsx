@@ -524,7 +524,10 @@ export default function RunDetailPage() {
                     {t(`runs.hostKind.${String(e.metadata?.kind ?? "other").replace(/[^a-z_]/g, "_")}`)}
                   </span>
                   {e.node ? <span className="shrink-0 font-mono text-muted">{e.node}</span> : null}
-                  <span title={e.message} className="min-w-0 truncate text-warn">
+                  <span
+                    title={e.message}
+                    className={cn("min-w-0 truncate", e.severity === "error" ? "text-bad" : e.severity === "warning" ? "text-warn" : "text-muted")}
+                  >
                     {e.message}
                   </span>
                 </li>

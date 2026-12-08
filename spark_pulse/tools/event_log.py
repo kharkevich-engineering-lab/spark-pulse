@@ -197,16 +197,35 @@ def trim(resource: str) -> int:
         excess = held - MAX_PER_RESOURCE
         if excess <= 0:
             return 0
-        doomed = (
+        # Host events (stalls, kills) go first, oldest first: a run that sat in
+        # reclaim for an hour must not push its own lifecycle off the timeline.
+        doomed = list(
             db.execute(
                 select(DeploymentEventRow.seq)
-                .where(DeploymentEventRow.resource == resource)
+                .where(
+                    DeploymentEventRow.resource == resource,
+                    DeploymentEventRow.event_type == "host_event",
+                )
                 .order_by(DeploymentEventRow.seq.asc())
                 .limit(excess)
             )
             .scalars()
             .all()
         )
+        if len(doomed) < excess:
+            doomed += list(
+                db.execute(
+                    select(DeploymentEventRow.seq)
+                    .where(
+                        DeploymentEventRow.resource == resource,
+                        DeploymentEventRow.event_type != "host_event",
+                    )
+                    .order_by(DeploymentEventRow.seq.asc())
+                    .limit(excess - len(doomed))
+                )
+                .scalars()
+                .all()
+            )
         if not doomed:
             return 0
         db.execute(delete(DeploymentEventRow).where(DeploymentEventRow.seq.in_(doomed)))

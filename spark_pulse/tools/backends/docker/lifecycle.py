@@ -469,6 +469,7 @@ def _liveness_dead(
         message = f"the engine exited after the run was ready: {headline}."
         if tail:
             message += f" Last log lines:\n{tail}"
+        message = state._with_host_cause(deployment_id, message)
         current = state.get_deployment(deployment_id)
         if current is None or not _judgeable(current):
             return {"verdict": SKIP, "reason": ""}
@@ -756,14 +757,27 @@ def _wait_ready(
                 continue
             if not status.get("running"):
                 raise NativeRuntimeError(
-                    _container_exit_message(docker, rank_plan, status)
+                    state._with_host_cause(
+                        plan_obj.deployment_id,
+                        _container_exit_message(docker, rank_plan, status),
+                    )
                 )
             if serve_process_alive(docker, name, rank_plan.command) is False:
-                raise NativeRuntimeError(_serve_process_gone_message(docker, rank_plan))
+                raise NativeRuntimeError(
+                    state._with_host_cause(
+                        plan_obj.deployment_id,
+                        _serve_process_gone_message(docker, rank_plan),
+                    )
+                )
         if probe_ready(plan_obj.readiness_url, model=plan_obj.served_model):
             return
         time.sleep(interval)
-    raise NativeRuntimeError(_readiness_deadline_message(services, plan_obj, timeout))
+    raise NativeRuntimeError(
+        state._with_host_cause(
+            plan_obj.deployment_id,
+            _readiness_deadline_message(services, plan_obj, timeout),
+        )
+    )
 
 
 # ── Reaping, confirmation and teardown ───────────────────────────────────────

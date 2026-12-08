@@ -40,6 +40,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const RING_CAPACITY: usize = 1000;
 /// Events one `PollEvents` answers when the caller names no `max`.
 pub const DEFAULT_PAGE: usize = 100;
+/// What a probe's reason starts with when it does not apply to this node at all
+/// (no RoCE links), which is not the same as failing to attach.
+pub const NOT_APPLICABLE: &str = "not applicable:";
+
 /// How often the drain thread looks at the probes' ring buffers.
 pub const DRAIN_EVERY: Duration = Duration::from_millis(250);
 
@@ -187,6 +191,12 @@ pub trait Probe: Send {
     fn capability(&self) -> &'static str;
     /// Attach, or say why not. Never panics and never stops the helper.
     fn attach(&self, env: &ProbeEnv, loader: &dyn Loader) -> Result<Box<dyn Handle>, String>;
+    /// The stall state this probe shares with the set, for the probe that has
+    /// one (the reclaim probe): the set takes it from the probes it is given,
+    /// so there is no second copy to keep in step.
+    fn stall_state(&self) -> Option<Arc<reclaim::StallShared>> {
+        None
+    }
 }
 
 /// The helper's own event ring: sequence numbers from 1 within an epoch.
@@ -297,11 +307,10 @@ impl ProbeSet {
     /// wakes when a ring buffer is readable.
     pub fn host() -> Arc<ProbeSet> {
         let env = ProbeEnv::host();
-        let stalls = reclaim::StallShared::new();
         let probes: Vec<Box<dyn Probe>> = vec![
             Box::new(oom::OomProbe),
             Box::new(reclaim::ReclaimProbe {
-                shared: Arc::clone(&stalls),
+                shared: reclaim::StallShared::new(),
             }),
             Box::new(rdma::RdmaProbe),
         ];
@@ -309,7 +318,7 @@ impl ProbeSet {
         let loader = loader::AyaLoader;
         #[cfg(not(target_os = "linux"))]
         let loader = NoLoader;
-        let set = Self::attach_with(&probes, &env, &loader, guard::DEFAULT_LIMIT, stalls);
+        let set = Self::attach(&probes, &env, &loader, guard::DEFAULT_LIMIT);
         // A probe the rate guard drops comes back after the cool-down.
         #[cfg(target_os = "linux")]
         for (index, probe) in probes.into_iter().enumerate() {
@@ -323,24 +332,19 @@ impl ProbeSet {
         set
     }
 
-    /// Attach each probe, keeping the reason for any that cannot.
+    /// Attach each probe, keeping the reason for any that cannot. The stall
+    /// state is the one the reclaim probe holds, so a caller cannot hand the set
+    /// a different one.
     pub fn attach(
         probes: &[Box<dyn Probe>],
         env: &ProbeEnv,
         loader: &dyn Loader,
         limit: u32,
     ) -> Arc<ProbeSet> {
-        Self::attach_with(probes, env, loader, limit, reclaim::StallShared::new())
-    }
-
-    /// [`ProbeSet::attach`], with the stall state the reclaim probe shares.
-    pub fn attach_with(
-        probes: &[Box<dyn Probe>],
-        env: &ProbeEnv,
-        loader: &dyn Loader,
-        limit: u32,
-        stalls: Arc<reclaim::StallShared>,
-    ) -> Arc<ProbeSet> {
+        let stalls = probes
+            .iter()
+            .find_map(|p| p.stall_state())
+            .unwrap_or_else(reclaim::StallShared::new);
         let mut status = Vec::new();
         let mut live = Vec::new();
         for p in probes {
@@ -423,11 +427,18 @@ impl ProbeSet {
     /// Wait on every attached ring buffer's descriptor and drain when one is
     /// readable (or, at most [`IDLE_WAKE`] later, so a quiet probe's guard and
     /// held records still move). Nothing is spawned with nothing attached.
-    fn spawn_drain(self: &Arc<Self>, mut resolver: Resolver) {
-        let fds = self.fds();
-        if fds.is_empty() {
+    pub(crate) fn spawn_drain(self: &Arc<Self>, mut resolver: Resolver) {
+        // A probe with no descriptor is polled on the timer, so it is the
+        // attached handles that decide, not the descriptors.
+        let attached = self
+            .live
+            .lock()
+            .map(|l| l.iter().any(|p| p.handle.is_some() || p.reattach.is_some()))
+            .unwrap_or(false);
+        if !attached {
             return;
         }
+        let fds = self.fds();
         // The cgroup index is walked once before the first kill can need it.
         resolver.warm(Instant::now());
         let set = Arc::clone(self);
@@ -577,7 +588,12 @@ impl ProbeSet {
 }
 
 /// How long the drain thread waits with nothing readable.
+///
+/// Never longer than [`reclaim::READ_EVERY`]: the histogram read, a changed
+/// threshold and a lone RDMA failure are all flushed by a pass that no ring
+/// descriptor asked for.
 pub const IDLE_WAKE: Duration = Duration::from_secs(1);
+const _: () = assert!(IDLE_WAKE.as_millis() <= reclaim::READ_EVERY.as_millis());
 /// What it sleeps for when epoll could not be set up.
 const FALLBACK_POLL: Duration = Duration::from_millis(250);
 
@@ -1028,5 +1044,130 @@ mod tests {
         let mut ring = EventRing::new(RING_CAPACITY);
         ring.push(HostEvent::default());
         assert!(ring.page(u64::MAX, 0).events.is_empty());
+    }
+
+    /// A handle with no descriptor: only the timer ever drains it.
+    struct Counting(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Handle for Counting {
+        fn drain(&mut self, _ctx: &mut DrainCtx) -> Vec<HostEvent> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Vec::new()
+        }
+    }
+
+    struct CountingProbe(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Probe for CountingProbe {
+        fn name(&self) -> &'static str {
+            "counting"
+        }
+        fn capability(&self) -> &'static str {
+            "ebpf.counting"
+        }
+        fn attach(&self, _: &ProbeEnv, _: &dyn Loader) -> Result<Box<dyn Handle>, String> {
+            Ok(Box::new(Counting(Arc::clone(&self.0))))
+        }
+    }
+
+    #[test]
+    fn the_drain_thread_wakes_on_a_timeout_even_with_empty_rings_and_no_descriptor() {
+        // Held to READ_EVERY at compile time as well (see IDLE_WAKE).
+        assert!(IDLE_WAKE <= reclaim::READ_EVERY);
+        let s = host(BOTH, true, true);
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let set = ProbeSet::attach(
+            &[Box::new(CountingProbe(Arc::clone(&count))) as Box<dyn Probe>],
+            &s.env,
+            &NoLoader,
+            200,
+        );
+        set.spawn_drain(Resolver::new(
+            s.dir.path().join("cg"),
+            s.dir.path().join("proc"),
+        ));
+        // Nothing is ever readable, and the thread still comes round again.
+        let began = Instant::now();
+        while count.load(Ordering::SeqCst) < 2 && began.elapsed() < Duration::from_secs(6) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(count.load(Ordering::SeqCst) >= 2, "the drain never woke");
+    }
+
+    struct Quiet(Vec<reclaim::HistCell>);
+
+    impl RingSource for Quiet {
+        fn next_record(&mut self) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    impl reclaim::StallSource for Quiet {
+        fn set_threshold_ns(&mut self, _: u64) -> Result<(), String> {
+            Ok(())
+        }
+        fn take_histograms(&mut self) -> Vec<reclaim::HistCell> {
+            std::mem::take(&mut self.0)
+        }
+    }
+
+    struct QuietLoader(Vec<reclaim::HistCell>);
+
+    impl Loader for QuietLoader {
+        fn load_oom(&self, _: Option<&btf::VictimOffsets>) -> Result<Box<dyn RingSource>, String> {
+            Err("not under test".to_string())
+        }
+        fn load_reclaim(&self, _: &reclaim::Plan) -> Result<Box<dyn reclaim::StallSource>, String> {
+            Ok(Box::new(Quiet(self.0.clone())))
+        }
+    }
+
+    #[test]
+    fn a_histogram_is_flushed_by_the_timer_with_nothing_in_the_ring() {
+        let s = host(BOTH, true, true);
+        for (category, name) in [reclaim::RECLAIM_BEGIN, reclaim::RECLAIM_END] {
+            let d = s.env.tracefs[0].join("events").join(category).join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(
+                d.join("format"),
+                "field:int order;\toffset:8;\tsize:4;\tsigned:1;\n",
+            )
+            .unwrap();
+        }
+        let cgroup = 77;
+        let cells = vec![reclaim::HistCell {
+            cgroup_id: cgroup,
+            kind: spark_pulse_ebpf_common::STALL_RECLAIM,
+            bucket: 3,
+            value: 2,
+        }];
+        let set = ProbeSet::attach(
+            &[Box::new(reclaim::ReclaimProbe {
+                shared: reclaim::StallShared::new(),
+            }) as Box<dyn Probe>],
+            &s.env,
+            &QuietLoader(cells),
+            200,
+        );
+        set.spawn_drain(Resolver::new(
+            s.dir.path().join("cg"),
+            s.dir.path().join("proc"),
+        ));
+        let began = Instant::now();
+        loop {
+            // The host's own cgroup (no container) is still a summary.
+            if set
+                .stall_summaries(0)
+                .map(|v| !v.is_empty())
+                .unwrap_or(false)
+            {
+                break;
+            }
+            assert!(
+                began.elapsed() < Duration::from_secs(6),
+                "the histogram was never read"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }

@@ -240,6 +240,11 @@ function EnvBadge() {
   );
 }
 
+/** A single stall long enough to be recorded: 10 ms to a minute. */
+function clampStallMs(n: number): number {
+  return Math.min(60000, Math.max(10, n));
+}
+
 export default function SettingsPage() {
   const { t } = useI18n();
   const location = useLocation();
@@ -249,6 +254,9 @@ export default function SettingsPage() {
   const [form, setForm] = useState<Record<string, unknown>>({});
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  // The stall threshold as typed: empty while the operator retypes it, clamped
+  // when they leave the field. `null` shows what the form holds.
+  const [stallText, setStallText] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   /** The tab, deep-linked by hash so `/settings#mcp` — and the redirect from
@@ -783,10 +791,19 @@ export default function SettingsPage() {
                       type="number"
                       min="10"
                       max="60000"
-                      value={memoryCfg.stall_event_ms ?? 500}
+                      value={stallText ?? String(memoryCfg.stall_event_ms ?? 500)}
                       onChange={(e) => {
+                        setStallText(e.target.value);
                         const n = parseInt(e.target.value, 10);
-                        setMemory({ stall_event_ms: Number.isNaN(n) ? 500 : Math.min(60000, Math.max(10, n)) });
+                        // Empty or not a number yet: keep the last good value in the form.
+                        if (!Number.isNaN(n)) setMemory({ stall_event_ms: clampStallMs(n) });
+                      }}
+                      onBlur={() => {
+                        const n = parseInt(stallText ?? "", 10);
+                        if (stallText !== null) {
+                          setMemory({ stall_event_ms: Number.isNaN(n) ? (memoryCfg.stall_event_ms ?? 500) : clampStallMs(n) });
+                        }
+                        setStallText(null);
                       }}
                     />
                   </div>

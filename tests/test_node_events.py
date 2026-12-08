@@ -1170,20 +1170,54 @@ def _attributed(kinds):
     return answer
 
 
-def test_a_run_attributed_host_event_lands_on_the_runs_timeline_once(monkeypatch):
+def test_kills_and_registration_failures_are_per_event_on_the_runs_timeline_once(
+    monkeypatch,
+):
     seen = _published(monkeypatch)
     owners = {"abcdef123456": "run-9"}
-    answer = _attributed(
-        ["mem.oom_kill", "mem.reclaim_stall", "net.rdma_reg_mr_failed"]
-    )
+    answer = _attributed(["mem.oom_kill", "net.rdma_reg_mr_failed"])
     node_events.record("n1", answer, owners)
-    assert [(e[0].value, e[1]) for e in seen] == [("host_event", "run-9")] * 3
+    assert [(e[0].value, e[1]) for e in seen] == [("host_event", "run-9")] * 2
     assert "OOM killer" in seen[0][2]
-    assert "direct reclaim for 1840 ms" in seen[1][2]
-    assert seen[2][3]["kind"] == "net.rdma_reg_mr_failed" and seen[2][3]["node"] == "n1"
+    assert seen[1][3]["kind"] == "net.rdma_reg_mr_failed" and seen[1][3]["node"] == "n1"
     # Read again from the same source: stored once, published once.
     node_events.record("n1", answer, owners)
-    assert len(seen) == 3
+    assert len(seen) == 2
+
+
+def test_stalls_collapse_to_one_entry_per_container_per_minute(monkeypatch):
+    seen = _published(monkeypatch)
+    owners = {"abcdef123456": "run-9"}
+    node_events._stall_buckets.clear()
+    answer = _attributed(["mem.reclaim_stall"] * 5)
+    for i, stamped in enumerate(answer.events):
+        stamped.event.time_unix_ms = 1_800_000_000_000 + i * 1000  # one minute
+        stamped.event.detail["duration_ms"] = str(100 * (i + 1))
+    node_events.record("n1", answer, owners)
+    # Nothing yet: the minute is still open.
+    stalls = [e for e in seen if e[3]["kind"] == "mem.reclaim_stall"]
+    assert stalls == []
+    assert node_events.flush_stalls(now=1_800_000_000 + 30) == 0
+    assert node_events.flush_stalls(now=1_800_000_000 + 120) == 1
+    stalls = [e for e in seen if e[3]["kind"] == "mem.reclaim_stall"]
+    assert len(stalls) == 1
+    meta = stalls[0][3]
+    assert meta["count"] == 5 and meta["max_duration_ms"] == 500
+    assert "5 times" in stalls[0][2] and "500 ms" in stalls[0][2]
+    # A kill in the same minute is not folded into it.
+    node_events.record("n2", _attributed(["mem.oom_kill"]), owners)
+    assert any(e[3]["kind"] == "mem.oom_kill" for e in seen)
+
+
+def test_a_new_minute_flushes_the_one_before_it(monkeypatch):
+    seen = _published(monkeypatch)
+    node_events._stall_buckets.clear()
+    answer = _attributed(["mem.reclaim_stall", "mem.reclaim_stall"])
+    answer.events[0].event.time_unix_ms = 1_800_000_000_000
+    answer.events[1].event.time_unix_ms = 1_800_000_000_000 + 61_000
+    node_events.record("n1", answer, {"abcdef123456": "run-9"})
+    counts = [e[3]["count"] for e in seen if e[3]["kind"] == "mem.reclaim_stall"]
+    assert counts == [1]
 
 
 def test_an_event_with_no_run_or_of_another_kind_is_not_published(monkeypatch):
@@ -1233,7 +1267,7 @@ def test_a_failed_run_names_the_host_event_that_killed_it(monkeypatch):
     assert node_events.failure_cause("run-8") == ""
 
 
-def test_record_error_puts_the_root_cause_above_the_log_excerpt(monkeypatch):
+def test_a_host_event_is_labelled_as_one_above_the_engine_exit_message(monkeypatch):
     from spark_pulse.tools.backends.docker import state
 
     _published(monkeypatch)
@@ -1241,8 +1275,35 @@ def test_record_error_puts_the_root_cause_above_the_log_excerpt(monkeypatch):
         "n1", _attributed(["net.rdma_reg_mr_failed"]), {"abcdef123456": "run-9"}
     )
     text = state._with_host_cause("run-9", "engine exited\nTraceback")
-    assert text.startswith("Root cause: RDMA memory registration failed")
+    assert text.startswith("Host event: RDMA memory registration failed")
+    assert "Root cause:" not in text
     assert text.endswith("engine exited\nTraceback")
     # Nothing attributed: the text is untouched, and said once only.
     assert state._with_host_cause("run-none", "plain") == "plain"
     assert state._with_host_cause("run-9", text) == text
+
+
+def test_a_plan_or_pull_error_does_not_name_a_kill(monkeypatch):
+    """Only the engine-exit and readiness messages ask for the host cause."""
+    from spark_pulse.tools.backends.docker import state
+
+    _published(monkeypatch)
+    node_events.record("n1", _attributed(["mem.oom_kill"]), {"abcdef123456": "run-9"})
+    written = {}
+    monkeypatch.setattr(
+        state, "_update_record", lambda *_a, **kw: written.update(kw) or {}
+    )
+    state._record_error("run-9", "pull failed: no matching manifest")
+    assert written["error_message"] == "pull failed: no matching manifest"
+
+
+def test_an_oom_kill_reads_as_an_error_and_a_stall_as_a_warning():
+    from spark_pulse.tools.events import DeploymentEvent, EventType
+
+    def of(level):
+        return DeploymentEvent(
+            event_type=EventType.HOST_EVENT, metadata={"severity": level}
+        ).severity
+
+    assert (of(3), of(2), of(1)) == ("error", "warning", "info")
+    assert DeploymentEvent(event_type=EventType.HOST_EVENT).severity == "warning"
