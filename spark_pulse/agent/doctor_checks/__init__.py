@@ -46,6 +46,7 @@ from spark_pulse.agent.doctor_checks.helper import (
 )
 from spark_pulse.agent.doctor_checks.node import (
     BUILDKIT_INVALID_DATABASE_REMEDY,
+    DAEMON_DOWN_REMEDY,
     NODE_CHECKS,
     evaluate_clock,
     evaluate_disk,
@@ -53,6 +54,7 @@ from spark_pulse.agent.doctor_checks.node import (
 
 __all__ = [
     "BUILDKIT_INVALID_DATABASE_REMEDY",
+    "DAEMON_DOWN_REMEDY",
     "CATEGORIES",
     "CHECKS",
     "FABRIC_CHECKS",

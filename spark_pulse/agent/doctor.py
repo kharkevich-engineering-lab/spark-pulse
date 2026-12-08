@@ -1856,8 +1856,14 @@ async def treat(
     restore: Sequence[str] = (),
     install_helper: bool = False,
     auth_enabled: bool = False,
+    force: bool = False,
 ) -> DoctorReport:
     """Diagnose, repair what is safely repairable, and check again.
+
+    ``force`` is the operator's decision to restart Docker over whatever it is
+    still running: a restart the helper refused (a managed container is running,
+    or Docker could not be asked) is reported ``needs-a-decision`` and goes
+    ahead only when the treat is sent again with it. The doctor never sets it.
 
     **How each repair is carried out is decided per repair**
     (:mod:`spark_pulse.agent.doctor_repairs`): the node's helper when it offers
@@ -1938,6 +1944,11 @@ async def treat(
     # The SSH login is for the repairs that need it: not for a helper repair
     # and not for a line.
     plans = {f.check: _transport_for(f, env) for f in actionable}
+    # The group repair, whose user-manager restart takes the agent down, goes
+    # last: nothing after it has an agent to ask.
+    actionable.sort(
+        key=lambda f: getattr(plans[f.check][0], "id", "") == "add-docker-group"
+    )
     needs_ssh = (
         bool(changes)
         or install_helper
@@ -1962,7 +1973,15 @@ async def treat(
             row, transport = plans[finding.check]
             try:
                 await _carry_out(
-                    server, node_id, finding, row, transport, env, gate, report
+                    server,
+                    node_id,
+                    finding,
+                    row,
+                    transport,
+                    env,
+                    gate,
+                    report,
+                    force=force,
                 )
             except asyncio.CancelledError:
                 raise
@@ -2281,6 +2300,8 @@ async def _carry_out(
     env: doctor_repairs.RepairEnv,
     gate: _SshGate,
     report: DoctorReport,
+    *,
+    force: bool = False,
 ) -> None:
     """One named repair, by the transport chosen for it, falling to the next
     when the first turns out not to be usable (the helper says it is
@@ -2293,7 +2314,9 @@ async def _carry_out(
         return
     while True:
         if transport == doctor_repairs.HELPER:
-            repair = await _via_helper(server, node_id, finding, row, gate, env)
+            repair = await _via_helper(
+                server, node_id, finding, row, gate, env, force=force
+            )
             if repair is not None:
                 report.repairs.append(repair)
                 return
@@ -2334,6 +2357,11 @@ async def _via_ssh(
     return replace(repair, via="ssh")
 
 
+#: The helper actions that restart Docker and so refuse, unforced, while they
+#: cannot tell nothing is running (#307).
+_GATED_RESTARTS = ("RestartDocker", "MoveAsideBuildkitDb")
+
+
 async def _via_helper(
     server: ControlPlaneServer,
     node_id: str,
@@ -2341,6 +2369,8 @@ async def _via_helper(
     row: doctor_repairs.RepairAction,
     gate: _SshGate,
     env: doctor_repairs.RepairEnv,
+    *,
+    force: bool = False,
 ) -> Repair | None:
     """The row's request to the node's helper. ``None`` says nothing was done
     and the next transport may be tried; anything else is the answer, and a
@@ -2348,7 +2378,7 @@ async def _via_helper(
     check = finding.check
     ops = NodeOperations(server.hub, node_id)
     step = gate.step
-    facts = await _repair_facts(server, node_id, row, step)
+    facts = replace(await _repair_facts(server, node_id, row, step), force=force)
     arguments = dict(row.build(facts)) if row.build else {}
     if row.id == "chown-engine-caches" and facts.error:
         # Unknown is not clean: say nothing was done and let the next
@@ -2388,6 +2418,15 @@ async def _via_helper(
             # UNSUPPORTED (this helper lacks it) and FAILED (it tried and could
             # not) are not policy answers: the next transport may still do it.
             return None
+        if exc.kind == "REFUSED" and row.helper_action in _GATED_RESTARTS:
+            return Repair(
+                check,
+                shown,
+                False,
+                f"{NEEDS_DECISION}: {exc.detail}; treat again with force to restart "
+                "it over whatever it is still running",
+                via=doctor_repairs.HELPER,
+            )
         return Repair(
             check,
             shown,
@@ -2475,8 +2514,10 @@ async def _helper_detail(
     if row.id == "move-buildkit-database":
         return True, (
             f"moved buildkit's database aside to {reply.moved_to} and restarted "
-            "docker; only the build cache was lost"
+            "docker; only the build cache was lost" + _stopped(reply)
         )
+    if row.id == "restart-docker":
+        return True, "restarted docker" + _stopped(reply)
     if row.id == "chown-engine-caches":
         return await _caches_outcome(reply, facts, arguments, gate)
     return True, "done"
@@ -2534,6 +2575,16 @@ async def _group_outcome(
     if env.manager_restart:
         step = gate.step or await gate.open(elevate=True)
     return True, added + "; " + await _apply_group(step, facts)
+
+
+def _stopped(reply: Any) -> str:
+    """What a Docker restart stopped, as the helper counted it: a count it could
+    not take is unknown, never none."""
+    if not reply.managed_running_known:
+        return "; how many managed containers it stopped is unknown"
+    if reply.managed_running:
+        return f"; {reply.managed_running} managed container(s) were stopped by it"
+    return ""
 
 
 async def _helper_restart_manager(ops: Any, gate: _SshGate) -> str:
@@ -2672,82 +2723,6 @@ async def _finish_caches(
             f"sudo chown -hR $USER {' '.join(partial)}"
         )
     return ". ".join(parts), done
-
-
-async def restart_docker_repair(
-    server: ControlPlaneServer,
-    node_id: str,
-    *,
-    auth_enabled: bool,
-    force: bool = False,
-) -> Repair:
-    """Restart Docker through the node's helper, re-verified (#307).
-
-    The helper refuses while a managed container is running, or when it cannot
-    ask Docker, unless ``force``; that refusal is a decision for a person and is
-    reported as ``needs-a-decision`` (never retried, never sent forced on its
-    own). Nothing here is reachable without the helper: a node without it
-    answers with the line to run. It is disruptive, so with sign-in off nothing
-    is sent: the line stays a decision for a person.
-    """
-    ops = NodeOperations(server.hub, node_id)
-    action = f"helper RestartDocker(force={force!r})"
-    if not auth_enabled:
-        return Repair(
-            "docker-socket",
-            "none",
-            False,
-            f"not attempted ({NEEDS_HUMAN}): sign-in is off, so a disruptive "
-            "helper repair is a decision for a person: run "
-            "sudo systemctl restart docker on that machine",
-            via="human",
-        )
-    try:
-        reply = await tools.helper.ainvoke(ops, helper_pb2.RestartDocker(force=force))
-    except tools.helper.HelperRefused as exc:
-        if exc.kind == "REFUSED":
-            return Repair(
-                "docker-socket",
-                action,
-                False,
-                f"{NEEDS_DECISION}: {exc.detail}",
-                via=doctor_repairs.HELPER,
-            )
-        return Repair(
-            "docker-socket",
-            action,
-            False,
-            f"the helper refused ({exc.kind}): {exc.detail}",
-            via=doctor_repairs.HELPER,
-        )
-    except tools.helper.HelperUnavailable as exc:
-        return Repair(
-            "docker-socket",
-            action,
-            False,
-            f"the helper is not available ({exc}): run sudo systemctl restart docker",
-            via="human",
-        )
-    verified = (
-        await _asker(server, node_id)(
-            diagnosis.DiagnoseRequest(checks=["docker_socket"])
-        )
-    )["docker_socket"]
-    answers = verified.reachable and verified.status == "ok"
-    stopped = (
-        f"; {reply.managed_running} managed container(s) were stopped by it"
-        if reply.managed_running
-        else ""
-    )
-    return Repair(
-        "docker-socket",
-        action,
-        True,
-        "restarted docker"
-        + stopped
-        + ("" if answers else " (the daemon did not answer yet)"),
-        via=doctor_repairs.HELPER,
-    )
 
 
 async def _apply_group(step: _SshStep | None, facts: doctor_repairs.RepairFacts) -> str:

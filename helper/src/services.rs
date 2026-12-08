@@ -134,6 +134,27 @@ fn need_systemctl(env: &Env) -> Result<(), String> {
 
 // ── RestartDocker ───────────────────────────────────────────────────────────
 
+/// Whether Docker may be restarted now. `Ok(Some(n))`: `n` managed containers
+/// run (only ever non-zero when forced); `Ok(None)`: Docker could not be asked
+/// and the caller forced it anyway (unknown, not none). Unforced, a running
+/// container or a Docker that cannot be asked is a refusal: unknown is not
+/// "none running".
+fn restart_gate(env: &Env, force: bool) -> Result<Option<u32>, Failure> {
+    match managed_running(&env.docker_socket) {
+        Ok(0) => Ok(Some(0)),
+        Ok(n) if force => Ok(Some(n)),
+        Ok(n) => Err(refused(format!(
+            "not restarting Docker: {n} managed container(s) are running and a \
+             restart stops them; decide, then send it forced"
+        ))),
+        Err(_) if force => Ok(None),
+        Err(why) => Err(refused(format!(
+            "not restarting Docker: it could not be asked whether a managed \
+             container is running ({why}); decide, then send it forced"
+        ))),
+    }
+}
+
 pub struct RestartDocker;
 
 impl Action for RestartDocker {
@@ -155,26 +176,11 @@ impl Action for RestartDocker {
     }
 
     fn run(req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
-        let running = match managed_running(&env.docker_socket) {
-            Ok(n) => n,
-            // Unknown is not "none running": only an explicit force goes on.
-            Err(why) if !req.force => {
-                return Err(refused(format!(
-                    "not restarting Docker: it could not be asked whether a managed \
-                     container is running ({why}); decide, then send it forced"
-                )));
-            }
-            Err(_) => 0,
-        };
-        if running > 0 && !req.force {
-            return Err(refused(format!(
-                "not restarting Docker: {running} managed container(s) are running \
-                 and a restart stops them; decide, then send it forced"
-            )));
-        }
+        let running = restart_gate(env, req.force)?;
         systemctl(env, &["restart", DOCKER_UNIT]).map_err(failed)?;
         Ok(proto::DockerRestarted {
-            managed_running: running,
+            managed_running: running.unwrap_or(0),
+            managed_running_known: running.is_some(),
         })
     }
 
@@ -326,7 +332,10 @@ impl Action for MoveAsideBuildkitDb {
         Ok(())
     }
 
-    fn run(_req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
+    fn run(req: &Self::Req, env: &Env) -> Result<Self::Rep, Failure> {
+        // Before anything is moved: the restart that follows stops whatever
+        // the daemon still runs.
+        let running = restart_gate(env, req.force)?;
         let source = env.docker_dir.join("buildkit");
         let meta = std::fs::symlink_metadata(&source)
             .map_err(|e| failed(format!("cannot read {}: {e}", source.display())))?;
@@ -353,11 +362,15 @@ impl Action for MoveAsideBuildkitDb {
                 "the database was moved to {moved_to}, but restarting Docker failed: {e}"
             ))
         })?;
-        Ok(proto::BuildkitMoved { moved_to })
+        Ok(proto::BuildkitMoved {
+            moved_to,
+            managed_running: running.unwrap_or(0),
+            managed_running_known: running.is_some(),
+        })
     }
 
     fn sample() -> Self::Req {
-        proto::MoveAsideBuildkitDb {}
+        proto::MoveAsideBuildkitDb { force: false }
     }
 
     /// The directory is writable from this unit, and Docker's unit is loaded;
@@ -497,7 +510,43 @@ mod tests {
         docker_answering(&env.docker_socket, "500 Internal Server Error", "boom");
         let err = RestartDocker::run(&proto::RestartDocker { force: false }, &env).unwrap_err();
         assert_eq!(err.kind, FailureKind::Refused as i32, "{err:?}");
-        assert!(RestartDocker::run(&proto::RestartDocker { force: true }, &env).is_ok());
+        let forced = RestartDocker::run(&proto::RestartDocker { force: true }, &env).unwrap();
+        // Forced over a Docker that could not be asked: the count is unknown, not 0.
+        assert!(!forced.managed_running_known && forced.managed_running == 0);
+    }
+
+    #[test]
+    fn the_buildkit_move_is_gated_like_the_restart_and_moves_nothing_when_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env_in(dir.path());
+        fs::create_dir_all(env.docker_dir.join("buildkit")).unwrap();
+        let unforced = proto::MoveAsideBuildkitDb { force: false };
+        // Docker cannot be asked (no socket): unknown is a refusal.
+        let err = MoveAsideBuildkitDb::run(&unforced, &env).unwrap_err();
+        assert_eq!(err.kind, FailureKind::Refused as i32, "{err:?}");
+        assert!(env.docker_dir.join("buildkit").exists());
+        assert_eq!(log(dir.path(), "systemctl"), "");
+        // A running managed container refuses it too.
+        docker_answering(&env.docker_socket, "200 OK", r#"[{"Id":"abc"}]"#);
+        let err = MoveAsideBuildkitDb::run(&unforced, &env).unwrap_err();
+        assert_eq!(err.kind, FailureKind::Refused as i32, "{err:?}");
+        assert!(env.docker_dir.join("buildkit").exists());
+        // Forced, it goes ahead and says how many it stopped.
+        let done =
+            MoveAsideBuildkitDb::run(&proto::MoveAsideBuildkitDb { force: true }, &env).unwrap();
+        assert!(done.managed_running_known && done.managed_running == 1);
+        assert!(!env.docker_dir.join("buildkit").exists());
+    }
+
+    #[test]
+    fn with_none_running_the_buildkit_move_goes_ahead_unforced() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = env_in(dir.path());
+        fs::create_dir_all(env.docker_dir.join("buildkit")).unwrap();
+        docker_answering(&env.docker_socket, "200 OK", "[]");
+        let done =
+            MoveAsideBuildkitDb::run(&proto::MoveAsideBuildkitDb { force: false }, &env).unwrap();
+        assert!(done.managed_running_known && done.managed_running == 0);
     }
 
     #[test]
@@ -541,7 +590,8 @@ mod tests {
         let env = env_in(dir.path());
         fs::create_dir_all(env.docker_dir.join("buildkit")).unwrap();
         fs::write(env.docker_dir.join("buildkit/cache.db"), "x").unwrap();
-        let done = MoveAsideBuildkitDb::run(&proto::MoveAsideBuildkitDb {}, &env).unwrap();
+        let done =
+            MoveAsideBuildkitDb::run(&proto::MoveAsideBuildkitDb { force: true }, &env).unwrap();
         assert!(!env.docker_dir.join("buildkit").exists());
         let moved = PathBuf::from(&done.moved_to);
         assert_eq!(moved.parent().unwrap(), env.docker_dir);
@@ -563,11 +613,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let env = env_in(dir.path());
         fs::create_dir_all(&env.docker_dir).unwrap();
-        assert!(MoveAsideBuildkitDb::run(&proto::MoveAsideBuildkitDb {}, &env).is_err());
+        assert!(
+            MoveAsideBuildkitDb::run(&proto::MoveAsideBuildkitDb { force: true }, &env).is_err()
+        );
         let elsewhere = dir.path().join("elsewhere");
         fs::create_dir_all(&elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, env.docker_dir.join("buildkit")).unwrap();
-        let err = MoveAsideBuildkitDb::run(&proto::MoveAsideBuildkitDb {}, &env).unwrap_err();
+        let err = MoveAsideBuildkitDb::run(&proto::MoveAsideBuildkitDb { force: true }, &env)
+            .unwrap_err();
         assert_eq!(err.kind, FailureKind::Refused as i32, "{err:?}");
         assert!(elsewhere.exists());
         assert_eq!(log(dir.path(), "systemctl"), "");

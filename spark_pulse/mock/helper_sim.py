@@ -438,31 +438,49 @@ def _add_agent_user_to_group(request: Any, node: Any) -> Any:
     return helper_pb2.GroupAdded(changed=True)
 
 
+def _restart_gate(node: Any, force: bool) -> tuple[Any, int | None]:
+    """The real helper's gate: ``(failure, None)`` when it refuses, else
+    ``(None, running)`` where ``running`` is ``None`` for a Docker that could not
+    be asked and was forced anyway (unknown, not none)."""
+    running = node.managed_running if node.docker_running else None
+    if running == 0 or (running is not None and force):
+        return None, running
+    if running is None and force:
+        return None, None
+    if running is None:
+        return (
+            _failure(
+                helper_pb2.REFUSED,
+                "not restarting Docker: it could not be asked whether a managed "
+                "container is running; decide, then send it forced",
+            ),
+            None,
+        )
+    return (
+        _failure(
+            helper_pb2.REFUSED,
+            f"not restarting Docker: {running} managed container(s) are "
+            "running and a restart stops them; decide, then send it forced",
+        ),
+        None,
+    )
+
+
 @simulated_action("RestartDocker")
 def _restart_docker(request: Any, node: Any) -> Any:
     """What the real helper does: ask Docker which managed containers run, and
     refuse (unknown is not "none") unless forced; then restart the daemon."""
     if node is None:
-        return helper_pb2.DockerRestarted()
-    running = node.managed_running if node.docker_running else None
-    if not request.force:
-        if running is None:
-            return _failure(
-                helper_pb2.REFUSED,
-                "not restarting Docker: it could not be asked whether a managed "
-                "container is running; decide, then send it forced",
-            )
-        if running:
-            return _failure(
-                helper_pb2.REFUSED,
-                f"not restarting Docker: {running} managed container(s) are "
-                "running and a restart stops them; decide, then send it forced",
-            )
-    stopped = running or 0
+        return helper_pb2.DockerRestarted(managed_running_known=True)
+    refusal, running = _restart_gate(node, request.force)
+    if refusal is not None:
+        return refusal
     node.managed_running = 0
     node.docker_running = True
     node.docker_restarts += 1
-    return helper_pb2.DockerRestarted(managed_running=stopped)
+    return helper_pb2.DockerRestarted(
+        managed_running=running or 0, managed_running_known=running is not None
+    )
 
 
 @simulated_action("RestartUserManager")
@@ -488,7 +506,10 @@ def _move_aside_buildkit_db(request: Any, node: Any) -> Any:
     import time
 
     if node is None:
-        return helper_pb2.BuildkitMoved()
+        return helper_pb2.BuildkitMoved(managed_running_known=True)
+    refusal, running = _restart_gate(node, request.force)
+    if refusal is not None:
+        return refusal
     source = node.root / "var/lib/docker/buildkit"
     if not source.is_dir() or source.is_symlink():
         return _failure(helper_pb2.FAILED, f"cannot read {source.name}")
@@ -497,7 +518,11 @@ def _move_aside_buildkit_db(request: Any, node: Any) -> Any:
     node.managed_running = 0
     node.docker_running = True
     node.docker_restarts += 1
-    return helper_pb2.BuildkitMoved(moved_to="/var/lib/docker/" + target.name)
+    return helper_pb2.BuildkitMoved(
+        moved_to="/var/lib/docker/" + target.name,
+        managed_running=running or 0,
+        managed_running_known=running is not None,
+    )
 
 
 @simulated_action("ConfigureFabricPort")

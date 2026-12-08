@@ -326,10 +326,12 @@ class RestartDocker(_message.Message):
     def __init__(self, force: _Optional[bool] = ...) -> None: ...
 
 class DockerRestarted(_message.Message):
-    __slots__ = ("managed_running",)
+    __slots__ = ("managed_running", "managed_running_known")
     MANAGED_RUNNING_FIELD_NUMBER: _ClassVar[int]
+    MANAGED_RUNNING_KNOWN_FIELD_NUMBER: _ClassVar[int]
     managed_running: int
-    def __init__(self, managed_running: _Optional[int] = ...) -> None: ...
+    managed_running_known: bool
+    def __init__(self, managed_running: _Optional[int] = ..., managed_running_known: _Optional[bool] = ...) -> None: ...
 
 class RestartUserManager(_message.Message):
     __slots__ = ("uid",)
@@ -344,14 +346,20 @@ class UserManagerRestarting(_message.Message):
     def __init__(self, unit: _Optional[str] = ...) -> None: ...
 
 class MoveAsideBuildkitDb(_message.Message):
-    __slots__ = ()
-    def __init__(self) -> None: ...
+    __slots__ = ("force",)
+    FORCE_FIELD_NUMBER: _ClassVar[int]
+    force: bool
+    def __init__(self, force: _Optional[bool] = ...) -> None: ...
 
 class BuildkitMoved(_message.Message):
-    __slots__ = ("moved_to",)
+    __slots__ = ("moved_to", "managed_running", "managed_running_known")
     MOVED_TO_FIELD_NUMBER: _ClassVar[int]
+    MANAGED_RUNNING_FIELD_NUMBER: _ClassVar[int]
+    MANAGED_RUNNING_KNOWN_FIELD_NUMBER: _ClassVar[int]
     moved_to: str
-    def __init__(self, moved_to: _Optional[str] = ...) -> None: ...
+    managed_running: int
+    managed_running_known: bool
+    def __init__(self, moved_to: _Optional[str] = ..., managed_running: _Optional[int] = ..., managed_running_known: _Optional[bool] = ...) -> None: ...
 
 class ConfigureFabricPort(_message.Message):
     __slots__ = ("netdev", "cidr", "mtu", "validate_only")

@@ -376,8 +376,10 @@ message RestartDocker {
 
 message DockerRestarted {
   // Managed containers that were running and the restart stopped (only ever
-  // non-zero with `force`).
+  // non-zero with `force`). 0 and `managed_running_known` false when Docker
+  // could not be asked: unknown, not none.
   uint32 managed_running = 1;
+  bool managed_running_known = 2;
 }
 
 // Restart `user@<agent uid>.service`, so a group the agent was just given is
@@ -402,8 +404,10 @@ message UserManagerRestarting {
 
 // Move Docker's BuildKit database (`/var/lib/docker/buildkit`, a fixed path)
 // aside to `buildkit.bak-<unix time>` beside it, then restart `docker.service`
-// so it opens a fresh one. Only the build cache is lost. No argument: the
-// caller names no path. Disruptive: the daemon restarts.
+// so it opens a fresh one. Only the build cache is lost. The caller names no
+// path. The restart is gated like `RestartDocker`: refused (`REFUSED`) while a
+// managed container is running or when Docker cannot be asked (a daemon that is
+// down is the usual case here), unless `force`. Disruptive: the daemon restarts.
 message MoveAsideBuildkitDb {
   option (action) = {
     capability: "action.move_aside_buildkit_db"
@@ -411,11 +415,14 @@ message MoveAsideBuildkitDb {
     write_paths: ["/var/lib/docker"]
     disruptive: true
   };
+  bool force = 1;
 }
 
 message BuildkitMoved {
   // Where the database went.
   string moved_to = 1;
+  uint32 managed_running = 2;
+  bool managed_running_known = 3;
 }
 
 // Give one ConnectX port its fabric address through NetworkManager (#306): quiet

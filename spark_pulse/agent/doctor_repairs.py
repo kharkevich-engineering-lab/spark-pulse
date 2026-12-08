@@ -68,6 +68,9 @@ class RepairFacts:
     #: Why the node could not be read (a scan that failed, no user): unknown,
     #: which is never the same as clean.
     error: str = ""
+    #: The operator decided to restart Docker over whatever it still runs (the
+    #: ``force`` of a treat). Never set by the doctor itself.
+    force: bool = False
 
 
 @dataclass(frozen=True)
@@ -132,6 +135,12 @@ def _buildkit(finding: Finding) -> bool:
     return finding.remedy == BUILDKIT_INVALID_DATABASE_REMEDY
 
 
+def _daemon_down(finding: Finding) -> bool:
+    from spark_pulse.agent.doctor_checks import DAEMON_DOWN_REMEDY
+
+    return finding.remedy == DAEMON_DOWN_REMEDY
+
+
 REPAIRS: tuple[RepairAction, ...] = (
     RepairAction(
         id="restart-agent",
@@ -170,7 +179,11 @@ REPAIRS: tuple[RepairAction, ...] = (
         verify="docker-socket",
         # Only the case the check found fixable: a daemon that is down for
         # another reason is a person's, whatever the helper offers.
-        when=lambda finding: finding.verdict == FIXABLE and not _buildkit(finding),
+        when=lambda finding: (
+            finding.verdict == FIXABLE
+            and not _buildkit(finding)
+            and not _daemon_down(finding)
+        ),
     ),
     RepairAction(
         id="move-buildkit-database",
@@ -179,14 +192,33 @@ REPAIRS: tuple[RepairAction, ...] = (
         # Restarts the daemon: whatever it runs stops.
         disruptive=True,
         # The helper moves the fixed path aside and restarts Docker (#307); it
-        # takes no argument, so nothing is built.
+        # refuses while it cannot tell that nothing is running, unless forced.
         helper_action="MoveAsideBuildkitDb",
-        helper_args=(),
-        build=lambda facts: {},
+        helper_args=("force",),
+        build=lambda facts: {"force": facts.force},
         ssh_privileged=True,
         reversible="mv /var/lib/docker/buildkit.bak-<time> /var/lib/docker/buildkit",
         verify="docker-socket",
         when=_buildkit,
+    ),
+    RepairAction(
+        id="restart-docker",
+        checks=("docker-socket",),
+        transports=(HELPER, HUMAN),
+        # Whatever the daemon runs stops.
+        disruptive=True,
+        helper_action="RestartDocker",
+        helper_args=("force",),
+        build=lambda facts: {"force": facts.force},
+        verify="docker-socket",
+        # A daemon that is down for a reason the doctor does not recognise: the
+        # helper restarts it unless it cannot tell nothing is running, which is
+        # a decision for a person (`force`).
+        when=_daemon_down,
+        line=lambda finding: (
+            "sudo systemctl restart docker (it stops whatever the daemon "
+            "is still running)"
+        ),
     ),
     RepairAction(
         id="chown-engine-caches",
@@ -295,9 +327,15 @@ class RepairEnv:
     @property
     def helper_restarts_manager(self) -> bool:
         """The user manager a new group needs restarted is restarted by the
-        helper (#307): it is offered, and the restart is disruptive, so sign-in
+        helper (#307): the agent is a user unit of a non-root user (the same
+        ``manager_restart`` the SSH step needs, so a system-unit agent keeps its
+        line), the helper offers it, and the restart is disruptive, so sign-in
         has to be on."""
-        return self.auth_enabled and self.offers_action("RestartUserManager")
+        return (
+            self.manager_restart
+            and self.auth_enabled
+            and self.offers_action("RestartUserManager")
+        )
 
 
 def _declaration(name: str) -> Any:
