@@ -5,7 +5,7 @@ replicated outwards. A control plane with no GPU or disk, and nodes joined
 without SSH, cannot work that way, so the download can run on a node, through
 its own agent. This module is the one decision: *which machine*.
 
-``models.download_on`` is ``control``, ``auto`` (the default) or ``node:<id>``,
+``models.download_on`` is ``control`` (the default), ``auto`` or ``node:<id>``,
 and a request may name a node of its own. ``auto`` is three steps, in order:
 
 1. **The control node**, when it has an agent and room for the model. This is

@@ -659,8 +659,8 @@ class _Config:
         no node's reachability (``outbound._in_use``). ``auto`` is the control node when it has an agent and
         room, else the deploy's rank-0 node, else the node with the most free
         disk that reaches the Hub (``tools/download_target.py``). A value that
-        is none of the three reads as ``auto``, so a settings file written by
-        hand cannot make a download refuse to start.
+        is none of the three reads as ``control``, the default, so a settings
+        file written by hand cannot make a download refuse to start.
         """
         from spark_pulse.tools.download_target import parse_mode
 

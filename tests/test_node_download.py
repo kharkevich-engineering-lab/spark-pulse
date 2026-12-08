@@ -103,3 +103,68 @@ def test_the_store_keeps_what_the_verifier_needs(hub):
     assert (repo / "refs" / "main").read_text() == COMMIT
     stored = json.loads((repo / "trees" / f"{COMMIT}.json").read_text())
     assert stored["files"]["m.gguf"]["lfs_sha256"] == SHA
+
+
+def _job(job_id, **over):
+    job = {
+        "id": job_id,
+        "model": "acme/m",
+        "source": "hf",
+        "endpoint": "https://huggingface.co",
+        "revision": None,
+        "allow_patterns": None,
+        "status": "queued",
+        "target": "node",
+        "node": "n1",
+        "bytes_done": 0,
+        "bytes_total": 0,
+        "files_total": 0,
+    }
+    job.update(over)
+    with models_tool._jobs_lock:
+        models_tool._jobs[job_id] = job
+    return job
+
+
+def test_a_full_download_removes_the_marker_a_filtered_one_stored(hub, monkeypatch):
+    from spark_pulse import tools
+
+    sent = []
+
+    class Service:
+        def download_snapshot(self, *args, **kwargs):
+            sent.append(kwargs["marker_json"])
+            return SimpleNamespace(snapshot_path="/s", repo_path="/r", bytes_done=100)
+
+    monkeypatch.setattr(
+        models_tool, "_node_record", lambda node_id: SimpleNamespace(address="a")
+    )
+    monkeypatch.setattr(
+        tools.node_service, "NodeServices", lambda: (lambda ref: Service())
+    )
+    import spark_pulse.tools.download_target as dt
+
+    monkeypatch.setattr(dt, "node_ref", lambda record: record)
+    monkeypatch.setattr(
+        models_tool,
+        "presence",
+        lambda *a, **k: {"nodes": [{"state": "verified"}]},
+    )
+    target = SimpleNamespace(node_id="n1")
+    stored = (
+        models_tool.manifest_store()
+        / "models--acme--m"
+        / ".spark-pulse"
+        / "replica.json"
+    )
+
+    _job("filtered", allow_patterns=["*.gguf"])
+    models_tool._run_node_download("filtered", SOURCE, target)
+    assert sent[-1], "a filtered download sends its filter"
+    assert stored.is_file()
+
+    _job("full")
+    models_tool._run_node_download("full", SOURCE, target)
+    assert sent[-1] == "", "a full download sends none, so the node drops its own"
+    assert not stored.exists()
+    assert models_tool.get_download("full")["status"] == "completed"

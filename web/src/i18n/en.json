@@ -930,7 +930,8 @@
     "downloadOn": "Download on",
     "downloadOnHint": "Where a model download runs. Automatic uses this machine when it has room, then the node the run starts on, then the node with the most free disk that reaches the Hub.",
     "downloadOnAuto": "Automatic",
-    "downloadOnControl": "This machine"
+    "downloadOnControl": "This machine",
+    "downloadOnUnknown": "{id} (unknown node)"
   },
   "mcp": {
     "status": "Server status",

@@ -302,6 +302,13 @@ class TestDownloadsOnANode:
             "/api/settings", json={"models": {"download_on": "node:ghost"}}
         )
         assert ghost.status_code == 400
+        padded = client.put(
+            "/api/settings", json={"models": {"download_on": "  auto "}}
+        )
+        assert padded.json()["models"]["download_on"] == "auto"
+        cleared = client.put("/api/settings", json={"models": {"download_on": None}})
+        assert cleared.status_code == 200
+        assert cleared.json()["models"]["download_on"] == "control"
         ok = client.put("/api/settings", json={"models": {"download_on": "auto"}})
         assert ok.status_code == 200
         assert client.get("/api/settings").json()["models"]["download_on"] == "auto"

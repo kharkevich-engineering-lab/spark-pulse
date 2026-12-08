@@ -276,6 +276,9 @@ def _checked_download_on(value: Any) -> str:
     """``models.download_on``: ``control``, ``auto`` or a registered ``node:<id>``."""
     from spark_pulse.tools import download_target
 
+    if value is None:
+        # null clears the field back to its default.
+        return download_target.MODE_CONTROL
     try:
         mode, node_id = download_target.parse_mode(value)
     except ValueError as exc:
@@ -292,7 +295,7 @@ def _checked_download_on(value: Any) -> str:
                 "registered node; use control, auto or node:<id> of a node on "
                 "the Nodes page",
             )
-    return str(value).strip()
+    return f"node:{node_id}" if mode == "node" else mode
 
 
 def _settings_response() -> dict:

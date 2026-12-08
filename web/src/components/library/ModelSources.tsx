@@ -60,6 +60,12 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
   const sourcesDirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(saved);
   const dirty = sourcesDirty || (downloadDraft !== null && downloadDraft !== savedDownloadOn);
   const peers = (nodes ?? []).filter((n) => !n.is_control_plane);
+  // A saved `node:<id>` whose node has since been removed stays selectable, as
+  // what it is, rather than the select silently showing another value.
+  const unknownNode =
+    downloadOn.startsWith("node:") && !peers.some((n) => `node:${n.id}` === downloadOn)
+      ? downloadOn.slice("node:".length)
+      : null;
   const patch = (i: number, change: Partial<ModelSource>) =>
     setDraft(sources.map((s, idx) => (idx === i ? { ...s, ...change } : s)));
 
@@ -155,6 +161,9 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
                 {n.name || n.address}
               </option>
             ))}
+            {unknownNode && (
+              <option value={downloadOn}>{t("models.downloadOnUnknown", { id: unknownNode })}</option>
+            )}
           </Select>
         </SettingRow>
       </SettingsSection>

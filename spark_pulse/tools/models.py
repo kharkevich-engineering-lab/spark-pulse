@@ -1286,6 +1286,16 @@ def _run_node_download(job_id: str, source: dict[str, Any], target: Any) -> None
         )
 
         marker = ""
+        stored_marker = (
+            manifest_store()
+            / repo_dir_name(model)
+            / hub_cache.MARKER_DIRNAME
+            / hub_cache.MARKER_FILENAME
+        )
+        if not patterns:
+            # A full download has no filter: one an earlier filtered download
+            # recorded would make the verifier expect a subset of what is here.
+            stored_marker.unlink(missing_ok=True)
         if patterns:
             marker = json.dumps(
                 hub_cache.marker_payload(

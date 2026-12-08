@@ -765,6 +765,8 @@ def presence(
         state = _PRESENCE_CYCLE[i % len(_PRESENCE_CYCLE)]
         if node in _node_downloads.get(model_id, {}):
             state = VERIFIED
+        elif entry is None:
+            state = ABSENT
         if state == VERIFIED:
             files_present, bytes_present, missing = 42, bytes_expected, []
             reason = f"42 files match the manifest for {commit}"

@@ -198,6 +198,14 @@ describe("ModelSources", () => {
     expect(saveModelSources).not.toHaveBeenCalled();
   });
 
+  it("keeps a saved node that has been removed, labelled unknown", async () => {
+    vi.mocked(fetchSettings).mockResolvedValue({ models: { download_on: "node:gone" } } as never);
+    render(<ModelSources />);
+    const select = await screen.findByLabelText("Download on");
+    await screen.findByRole("option", { name: "gone (unknown node)" });
+    expect(select).toHaveValue("node:gone");
+  });
+
   it("shows each source by its type and saves an edit through the sources endpoint", async () => {
     const user = userEvent.setup();
     render(<ModelSources />);

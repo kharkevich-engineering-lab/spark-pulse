@@ -558,7 +558,7 @@ fn random_id() -> String {
 }
 
 /// A commit id, or at least one plain name: never `.`, `..` or a path.
-fn revision_ok(revision: &str) -> bool {
+pub(super) fn revision_ok(revision: &str) -> bool {
     !revision.is_empty()
         && revision != "."
         && revision != ".."

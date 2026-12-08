@@ -54,6 +54,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a body may stay silent before the file fails (and can be resumed).
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// How long the Hub may take to answer a request for a file.
+const SEND_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Progress is offered at most this often per download.
 const PROGRESS_EVERY: Duration = Duration::from_millis(500);
 
@@ -98,7 +101,8 @@ async fn run_inner(
         client,
         token: request.token.clone(),
         cancel,
-        total_bytes: plan.entries.iter().map(|e| e.size).sum(),
+        // Unique bytes: a blob two paths share is fetched, and counted, once.
+        total_bytes: plan.groups.iter().map(|g| plan.entries[g[0]].size).sum(),
         total_files: plan.entries.len() as u32,
         bytes_done: AtomicU64::new(0),
         files_done: AtomicUsize::new(0),
@@ -108,14 +112,14 @@ async fn run_inner(
 
     let parallel = (request.parallel_files as usize).clamp(1, MAX_PARALLEL);
     let plan = Arc::new(plan);
-    let mut queue = (0..plan.entries.len()).collect::<Vec<_>>().into_iter();
+    let mut queue = (0..plan.groups.len()).collect::<Vec<_>>().into_iter();
     let mut running = tokio::task::JoinSet::new();
     let mut failed: Option<(String, OpError)> = None;
     loop {
         while running.len() < parallel {
             let Some(index) = queue.next() else { break };
             let (shared, plan) = (Arc::clone(&shared), Arc::clone(&plan));
-            running.spawn(async move { fetch_file(&shared, &plan, &plan.entries[index]).await });
+            running.spawn(async move { fetch_file(&shared, &plan, &plan.groups[index]).await });
         }
         let Some(joined) = running.join_next().await else {
             break;
@@ -191,6 +195,9 @@ struct Plan {
     revision: String,
     endpoint: String,
     entries: Vec<Entry>,
+    /// Entry indices that share one blob, the first being the one fetched: a
+    /// blob is downloaded once and every path that names it is linked.
+    groups: Vec<Vec<usize>>,
 }
 
 struct Entry {
@@ -237,6 +244,27 @@ impl Plan {
             other => other.trim_end_matches('/').to_string(),
         };
         let snapshot = repo.join("snapshots").join(&revision);
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        let mut by_blob: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for (index, entry) in entries.iter().enumerate() {
+            match by_blob.get(&entry.blob) {
+                Some(&group) => {
+                    let first = &entries[groups[group][0]];
+                    if first.size != entry.size {
+                        return Err(value_error(&format!(
+                            "{} and {} name one blob with two sizes",
+                            first.path, entry.path
+                        )));
+                    }
+                    groups[group].push(index);
+                }
+                None => {
+                    by_blob.insert(entry.blob.clone(), groups.len());
+                    groups.push(vec![index]);
+                }
+            }
+        }
         Ok(Self {
             repo,
             snapshot,
@@ -244,6 +272,7 @@ impl Plan {
             revision,
             endpoint,
             entries,
+            groups,
         })
     }
 
@@ -370,13 +399,24 @@ impl Shared {
 
 type FileResult = Result<(), (String, OpError)>;
 
-async fn fetch_file(shared: &Shared, plan: &Plan, entry: &Entry) -> FileResult {
-    fetch(shared, plan, entry)
+async fn fetch_file(shared: &Shared, plan: &Plan, group: &[usize]) -> FileResult {
+    let entry = &plan.entries[group[0]];
+    fetch(shared, plan, group)
         .await
         .map_err(|error| (entry.path.clone(), error))
 }
 
-async fn fetch(shared: &Shared, plan: &Plan, entry: &Entry) -> Result<(), OpError> {
+/// Link every path of a group to its blob, counting each as a file done.
+fn link_group(shared: &Shared, plan: &Plan, group: &[usize]) -> Result<(), OpError> {
+    for &index in group {
+        link(plan, &plan.entries[index])?;
+        shared.files_done.fetch_add(1, Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+async fn fetch(shared: &Shared, plan: &Plan, group: &[usize]) -> Result<(), OpError> {
+    let entry = &plan.entries[group[0]];
     if shared.cancel.load(Ordering::SeqCst) {
         return Err(cancelled());
     }
@@ -386,8 +426,7 @@ async fn fetch(shared: &Shared, plan: &Plan, entry: &Entry) -> Result<(), OpErro
         // this check when it landed.
         Ok(meta) if meta.is_file() && meta.len() == entry.size => {
             shared.bytes_done.fetch_add(entry.size, Ordering::SeqCst);
-            link(plan, entry)?;
-            shared.files_done.fetch_add(1, Ordering::SeqCst);
+            link_group(shared, plan, group)?;
             shared.report(true, &entry.path);
             return Ok(());
         }
@@ -403,6 +442,9 @@ async fn fetch(shared: &Shared, plan: &Plan, entry: &Entry) -> Result<(), OpErro
 
     if have < entry.size || entry.size == 0 {
         have = download_into(shared, plan, entry, &incomplete, &mut hasher, have).await?;
+    } else {
+        // The leftover is the whole file: what it holds counts as done.
+        shared.bytes_done.fetch_add(have, Ordering::SeqCst);
     }
     if have != entry.size {
         return Err(OpError::new(
@@ -427,8 +469,7 @@ async fn fetch(shared: &Shared, plan: &Plan, entry: &Entry) -> Result<(), OpErro
     tokio::fs::rename(&incomplete, &blob)
         .await
         .map_err(|e| io_error(&blob, &plan.repo, &e))?;
-    link(plan, entry)?;
-    shared.files_done.fetch_add(1, Ordering::SeqCst);
+    link_group(shared, plan, group)?;
     shared.report(true, &entry.path);
     Ok(())
 }
@@ -487,12 +528,14 @@ async fn download_into(
     if have > 0 {
         request = request.header("Range", format!("bytes={have}-"));
     }
-    let mut response = request.send().await.map_err(|error| {
-        OpError::new(
-            "RuntimeError",
-            format!("requesting the file: {}", describe(&error)),
-        )
-    })?;
+    let mut response = send_cancellable(&shared.cancel, request)
+        .await?
+        .map_err(|error| {
+            OpError::new(
+                "RuntimeError",
+                format!("requesting the file: {}", describe(&error)),
+            )
+        })?;
     let status = response.status();
     let mut have = have;
     match status.as_u16() {
@@ -578,6 +621,35 @@ async fn download_into(
         .await
         .map_err(|e| io_error(incomplete, &plan.repo, &e))?;
     Ok(have)
+}
+
+/// Send a request, giving up after [`SEND_TIMEOUT`] and the moment the job is
+/// cancelled: a Hub that accepts the connection and says nothing must not hold
+/// a cancel hostage until the connect and read timeouts run out.
+async fn send_cancellable(
+    cancel: &AtomicBool,
+    request: reqwest::RequestBuilder,
+) -> Result<Result<reqwest::Response, reqwest::Error>, OpError> {
+    let send = request.send();
+    tokio::pin!(send);
+    let deadline = tokio::time::sleep(SEND_TIMEOUT);
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            result = &mut send => return Ok(result),
+            _ = &mut deadline => {
+                return Err(OpError::new(
+                    "RuntimeError",
+                    "the Hub did not answer in time (timed out)",
+                ))
+            }
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(cancelled());
+                }
+            }
+        }
+    }
 }
 
 /// A reqwest error without the chain's URL query or any header.
@@ -695,12 +767,17 @@ fn finish_layout(plan: &Plan, request: &DownloadSnapshot) -> Result<(), OpError>
             &plan.repo,
         )?;
     }
+    let marker = plan.repo.join(".spark-pulse").join("replica.json");
     if !request.marker_json.trim().is_empty() {
-        write_atomic(
-            &plan.repo.join(".spark-pulse").join("replica.json"),
-            &request.marker_json,
-            &plan.repo,
-        )?;
+        write_atomic(&marker, &request.marker_json, &plan.repo)?;
+    } else {
+        // A full download has no filter. A marker an earlier filtered one left
+        // would keep telling the verifier to expect only a subset, so it goes.
+        match std::fs::remove_file(&marker) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error(&marker, &plan.repo, &error)),
+        }
     }
     Ok(())
 }
@@ -1178,6 +1255,7 @@ mod tests {
             revision: "abc".into(),
             endpoint: "https://hub".into(),
             entries: Vec::new(),
+            groups: Vec::new(),
         };
         let entry = Entry {
             path: "dir/a b+c.gguf".into(),
@@ -1189,5 +1267,96 @@ mod tests {
             plan.url(&entry),
             "https://hub/org/name/resolve/abc/dir/a%20b%2Bc.gguf"
         );
+    }
+
+    #[tokio::test]
+    async fn two_paths_naming_one_blob_download_it_once_and_both_link() {
+        let same = big();
+        let hub = hub(
+            files(&[("a/one.bin", &same), ("b/two.bin", &same)]),
+            false,
+            true,
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("hub/models--org--name");
+        let mut req = request(
+            &hub,
+            &repo,
+            &[("a/one.bin", &same, true), ("b/two.bin", &same, true)],
+        );
+        req.parallel_files = 2;
+        let done = run(req, not_cancelled(), None).await.unwrap();
+        assert_eq!(hub.seen.lock().unwrap().len(), 1, "one GET for one blob");
+        assert_eq!(done.files_done, 2);
+        assert_eq!(done.bytes_done, same.len() as u64);
+        for path in ["a/one.bin", "b/two.bin"] {
+            let at = repo.join("snapshots").join(REV).join(path);
+            assert_eq!(std::fs::read(&at).unwrap(), same);
+            assert!(resolves_inside(&at, &repo.join("blobs")));
+        }
+    }
+
+    #[tokio::test]
+    async fn two_empty_files_are_one_blob_with_two_links() {
+        let hub = hub(files(&[("a.txt", b""), ("b.txt", b"")]), false, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("hub/models--org--name");
+        let mut req = request(&hub, &repo, &[("a.txt", b"", false), ("b.txt", b"", false)]);
+        req.parallel_files = 2;
+        let done = run(req, not_cancelled(), None).await.unwrap();
+        assert_eq!(done.files_done, 2);
+        for path in ["a.txt", "b.txt"] {
+            let at = repo.join("snapshots").join(REV).join(path);
+            assert_eq!(std::fs::read(&at).unwrap(), b"");
+        }
+        assert!(hub.seen.lock().unwrap().len() <= 1);
+    }
+
+    #[tokio::test]
+    async fn one_blob_with_two_sizes_is_refused() {
+        let hub = hub(HashMap::new(), false, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = request(&hub, &dir.path().join("r"), &[("a", b"xx", true)]);
+        let mut other = req.files[0].clone();
+        other.path = "b".into();
+        other.size_bytes = 3;
+        req.files.push(other);
+        let error = run(req, not_cancelled(), None).await.unwrap_err();
+        assert!(error.message.contains("two sizes"), "{}", error.message);
+    }
+
+    #[tokio::test]
+    async fn a_full_download_removes_the_marker_a_filtered_one_left() {
+        let a = b"{\"a\":1}".to_vec();
+        let hub = hub(files(&[("a.json", &a)]), false, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("hub/models--org--name");
+        let mut req = request(&hub, &repo, &[("a.json", &a, false)]);
+        run(req.clone(), not_cancelled(), None).await.unwrap();
+        let marker = repo.join(".spark-pulse/replica.json");
+        assert!(marker.is_file(), "the filtered download wrote its filter");
+        req.marker_json = String::new();
+        run(req, not_cancelled(), None).await.unwrap();
+        assert!(!marker.exists(), "an unfiltered download has no filter");
+    }
+
+    #[tokio::test]
+    async fn a_leftover_that_is_the_whole_file_counts_as_done() {
+        let weights = big();
+        let hub = hub(files(&[("m.bin", &weights)]), false, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("hub/models--org--name");
+        let req = request(&hub, &repo, &[("m.bin", &weights, true)]);
+        std::fs::create_dir_all(repo.join("blobs")).unwrap();
+        std::fs::write(
+            repo.join("blobs")
+                .join(format!("{}.incomplete", sha256_hex(&weights))),
+            &weights,
+        )
+        .unwrap();
+        let done = run(req, not_cancelled(), None).await.unwrap();
+        assert_eq!(done.bytes_done, weights.len() as u64);
+        assert!(hub.seen.lock().unwrap().is_empty());
     }
 }

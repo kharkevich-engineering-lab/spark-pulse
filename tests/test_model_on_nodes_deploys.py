@@ -1,0 +1,110 @@
+"""A model held only on nodes counts for a deploy (#287)."""
+
+from __future__ import annotations
+
+import importlib
+
+import pytest
+from fastapi.testclient import TestClient
+
+from spark_pulse import tools
+from spark_pulse.app import create_app
+
+RECIPE = "bundled/qwen2.5-0.5b-instruct"
+MODEL = "nobody/node-only-model"
+
+mock_models = importlib.import_module("spark_pulse.mock.models")
+
+
+@pytest.fixture
+def client():
+    return TestClient(create_app())
+
+
+@pytest.fixture
+def peers(client):
+    nodes = client.get("/api/nodes").json()
+    nodes = nodes.get("nodes", nodes) if isinstance(nodes, dict) else nodes
+    # A peer and the control node: two nodes a run can span.
+    peer = next(n["address"] for n in nodes if not n.get("is_control_plane"))
+    control = next(n["address"] for n in nodes if n.get("is_control_plane"))
+    return [peer, control]
+
+
+@pytest.fixture(autouse=True)
+def _clean():
+    mock_models._node_downloads.clear()
+    yield
+    mock_models._node_downloads.clear()
+
+
+def _hold(model, *addresses):
+    mock_models._node_downloads[model] = {a: "simulated" for a in addresses}
+
+
+def _plan(nodes):
+    return tools.deploy_dispatch.plan_deployment(
+        recipe_id=RECIPE,
+        model=MODEL,
+        nodes=nodes,
+        params={"tensor_parallel": len(nodes)},
+        allow_missing_model=True,
+    )
+
+
+def test_a_model_on_the_only_node_of_the_run_is_present(peers):
+    _hold(MODEL, peers[0])
+    assert _plan([peers[0]])["model_present"] is True
+
+
+def test_a_model_on_every_node_of_the_run_is_present(peers):
+    _hold(MODEL, peers[0], peers[1])
+    assert _plan(peers[:2])["model_present"] is True
+
+
+def test_a_model_on_some_nodes_only_names_the_lacking_ones_and_the_remedy(peers):
+    _hold(MODEL, peers[0])
+    with pytest.raises(tools.native_runtime.NativeRuntimeError) as caught:
+        _plan(peers[:2])
+    message = str(caught.value)
+    assert peers[1] in message and "download it on each node" in message
+
+
+def test_a_model_nobody_holds_is_still_missing(peers):
+    assert _plan([peers[0]])["model_present"] is False
+
+
+def test_the_scheduled_deploy_does_not_offer_what_the_node_has(client, peers):
+    _hold(MODEL, peers[0])
+    response = client.post(
+        "/api/scheduled-deploys",
+        json={"recipe_id": RECIPE, "model": MODEL, "nodes": [peers[0]]},
+    )
+    assert response.status_code == 409
+    assert "already here" in response.text
+
+
+def test_a_partial_hold_is_a_refusal_not_an_offer(client, peers):
+    _hold(MODEL, peers[0])
+    response = client.post(
+        "/api/scheduled-deploys",
+        json={"recipe_id": RECIPE, "model": MODEL, "nodes": peers[:2]},
+    )
+    assert response.status_code == 400
+    assert "download it on each node" in response.text
+
+
+def test_the_download_is_told_the_runs_first_node(client, peers, monkeypatch):
+    asked = {}
+
+    def start_download(model, **kwargs):
+        asked.update(kwargs)
+        return {"id": "job-1", "model": model}
+
+    monkeypatch.setattr(tools.models, "start_download", start_download)
+    response = client.post(
+        "/api/scheduled-deploys",
+        json={"recipe_id": RECIPE, "model": MODEL, "nodes": [peers[1]]},
+    )
+    assert response.status_code == 200, response.text
+    assert asked["deploy_node"] == peers[1]

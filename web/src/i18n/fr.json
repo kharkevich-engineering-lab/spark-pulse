@@ -930,7 +930,8 @@
     "downloadOn": "Télécharger sur",
     "downloadOnHint": "Où s'exécute un téléchargement de modèle. Automatique utilise cette machine si elle a la place, puis le nœud où l'exécution démarre, puis le nœud avec le plus d'espace libre qui joint le Hub.",
     "downloadOnAuto": "Automatique",
-    "downloadOnControl": "Cette machine"
+    "downloadOnControl": "Cette machine",
+    "downloadOnUnknown": "{id} (nœud inconnu)"
   },
   "mcp": {
     "status": "État du serveur",

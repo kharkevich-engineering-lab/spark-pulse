@@ -277,7 +277,7 @@ def resolve_intent(
         warnings.append(version_reason)
 
     resolved_model, model_present = _resolve_model(
-        recipe, model, allow_missing_model, warnings
+        recipe, model, allow_missing_model, warnings, node_list
     )
 
     mods = engine_obj.block_mods(recipe)
@@ -404,8 +404,9 @@ def _resolve_model(
     model: str | None,
     allow_missing_model: bool,
     warnings: list[str],
+    nodes: list[str] | None = None,
 ) -> tuple[str, bool]:
-    """Resolve the model and say whether it is on this machine.
+    """Resolve the model and say whether the run can have it.
 
     The presence check runs even when ``allow_missing_model`` is set, because
     the two questions are different: *may* this proceed without the model, and
@@ -413,6 +414,14 @@ def _resolve_model(
     model, which meant the preview could not tell the operator what the deploy
     was about to refuse — they found out from a 400 after pressing Deploy.
     The answer now travels on the plan as ``model_present``.
+
+    A model downloaded *on a node* (#287) is not in this machine's catalogue,
+    so the nodes the run occupies are asked too (each through its own agent,
+    verified). It is present when the control plane holds it (so it can be
+    replicated) or every node of the run does. Held on some of the run's nodes
+    and not on the control plane, there is nothing to replicate from until
+    #313, so the plan names the nodes that lack it and refuses with the remedy
+    rather than offering a download that would land on the wrong node.
     """
     resolved = str(model or recipe.get("model") or "").strip()
     if not resolved or resolved == "unknown":
@@ -427,6 +436,16 @@ def _resolve_model(
         # already here.
         return resolved, True
     if entry is None:
+        held, lacking = _held_on_nodes(resolved, nodes or [])
+        if held and not lacking:
+            return resolved, True
+        if held and lacking:
+            raise NativeRuntimeError(
+                f"model '{resolved}' is on {', '.join(held)} but not on "
+                f"{', '.join(lacking)}, and this control plane does not hold a "
+                "copy to replicate from; download it on each node, or on the "
+                "control plane"
+            )
         if not allow_missing_model:
             raise MissingModelError(resolved)
         warnings.append(
@@ -435,6 +454,22 @@ def _resolve_model(
         )
         return resolved, False
     return resolved, True
+
+
+def _held_on_nodes(model: str, nodes: list[str]) -> tuple[list[str], list[str]]:
+    """``(holding, lacking)`` among the run's own nodes, by verified presence.
+
+    A node that cannot be asked lacks it: unknown is not held. With no node
+    named the run is on this machine, which the catalogue already answered.
+    """
+    if not nodes:
+        return [], []
+    try:
+        rows = tools.models.presence(model, list(nodes))["nodes"]
+    except Exception:  # noqa: BLE001 — a presence that cannot be had is absence
+        return [], list(nodes)
+    held = [r["node"] for r in rows if r.get("present")]
+    return held, [n for n in nodes if n not in held]
 
 
 def _check_constraints(recipe_id: str, recipe: dict[str, Any], nodes: int) -> None:
