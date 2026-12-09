@@ -1393,16 +1393,13 @@ mod tests {
 
     #[test]
     fn linger_runs_loginctl_with_a_fixed_argv_and_says_whether_it_changed() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("argv");
         let stub = dir.path().join("loginctl");
-        fs::write(
+        crate::testutil::write_executable(
             &stub,
             format!("#!/bin/sh\necho \"$@\" > {}\n", log.display()),
-        )
-        .unwrap();
-        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let linger = dir.path().join("linger");
         fs::create_dir(&linger).unwrap();
         let mut env = env_in(dir.path());

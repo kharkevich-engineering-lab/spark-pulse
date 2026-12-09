@@ -353,3 +353,51 @@ fn hello(socket: &str) -> i32 {
         }
     }
 }
+
+#[cfg(test)]
+mod testutil {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Path;
+
+    /// Write an executable script a test is about to run.
+    ///
+    /// Tests run on parallel threads, and another thread's `fork` holds every
+    /// descriptor open until its child `exec`s: a script this thread has just
+    /// written can still be open for writing in that child, and executing it
+    /// fails with ETXTBSY ("Text file busy"). The file is written under a temp
+    /// name, closed and renamed, and then run once with the probe variable set
+    /// (the script's first line exits when it is) until the exec is accepted,
+    /// so by the time the test runs it, no writer is left.
+    pub(crate) fn write_executable(path: &Path, script: impl AsRef<str>) {
+        let script = script.as_ref();
+        let temp = path.with_extension("tmp-write");
+        let body = match script.split_once('\n') {
+            Some((shebang, rest)) if shebang.starts_with("#!") => {
+                format!("{shebang}\n[ -z \"$SPARK_FIXTURE_PROBE\" ] || exit 0\n{rest}")
+            }
+            _ => script.to_string(),
+        };
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(&temp)
+            .unwrap();
+        file.write_all(body.as_bytes()).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        std::fs::rename(&temp, path).unwrap();
+        loop {
+            match std::process::Command::new(path)
+                .env("SPARK_FIXTURE_PROBE", "1")
+                .output()
+            {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::yield_now()
+                }
+                _ => break,
+            }
+        }
+    }
+}
