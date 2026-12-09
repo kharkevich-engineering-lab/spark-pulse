@@ -181,27 +181,63 @@ class TestNames:
         assert em.names_for("vllm-omni")[0] is em.VLLM_OMNI_METRICS
 
     def test_an_sglang_diffusion_body_becomes_the_numbers_it_publishes(self):
-        """Requests, not tokens: running, queued and finished, the last summed
-        over status and warm-up. Nothing is read off the language server's
-        names, and nothing about tokens or a KV cache is invented."""
+        """Requests, not tokens: running, queued and finished. Nothing is read
+        off the language server's names, and nothing about tokens or a KV
+        cache is invented. The body is what v1.0.0 served on a GB10 after its
+        warm-up and two pictures."""
         text = (
-            'sglang:diffusion_num_running_reqs{role="monolithic",replica="0"} 1\n'
-            'sglang:diffusion_num_queue_reqs{role="monolithic",replica="0"} 2\n'
-            'sglang:diffusion_requests_total{role="monolithic",replica="0",'
-            'status="ok",is_warmup="false"} 5\n'
-            'sglang:diffusion_requests_total{role="monolithic",replica="0",'
-            'status="ok",is_warmup="true"} 1\n'
-            'sglang:diffusion_request_latency_seconds_count{status="ok"} 6\n'
+            'sglang:diffusion_num_queue_reqs{replica="tcp://127.0.0.1:5575",role="monolithic"} 2.0\n'
+            'sglang:diffusion_num_running_reqs{replica="tcp://127.0.0.1:5575",role="monolithic"} 1.0\n'
+            'sglang:diffusion_requests_total{is_warmup="true",replica="tcp://127.0.0.1:5575",'
+            'role="monolithic",status="success"} 1.0\n'
+            'sglang:diffusion_requests_total{is_warmup="false",replica="tcp://127.0.0.1:5575",'
+            'role="monolithic",status="success"} 2.0\n'
+            'sglang:diffusion_request_latency_seconds_count{status="success"} 3\n'
         )
 
         reading = em.read_families(em.parse_prometheus_text(text), "sglang-diffusion")
 
         assert (reading.running, reading.waiting) == (1.0, 2.0)
-        assert reading.completed_total == 6.0
+        assert reading.completed_total == 2.0
         assert reading.kv_fraction is None
         assert reading.prompt_tokens_total is None
         assert reading.generation_tokens_total is None
         assert reading.preemptions_total is None
+
+    def test_the_warm_up_is_not_a_finished_request(self):
+        """The server sends itself one request at start. Counted, a run nobody
+        had used read "Finished 1"."""
+        text = (
+            'sglang:diffusion_num_running_reqs{role="monolithic"} 0\n'
+            'sglang:diffusion_requests_total{is_warmup="true",role="monolithic",status="success"} 1\n'
+        )
+        reading = em.read_families(em.parse_prometheus_text(text), "sglang-diffusion")
+        assert reading.completed_total == 0.0
+
+    def test_a_failed_request_has_finished(self):
+        text = (
+            'sglang:diffusion_num_running_reqs{role="monolithic"} 0\n'
+            'sglang:diffusion_requests_total{is_warmup="false",role="monolithic",status="success"} 3\n'
+            'sglang:diffusion_requests_total{is_warmup="false",role="monolithic",status="error"} 1\n'
+            'sglang:diffusion_requests_total{is_warmup="true",role="monolithic",status="error"} 1\n'
+        )
+        reading = em.read_families(em.parse_prometheus_text(text), "sglang-diffusion")
+        assert reading.completed_total == 4.0
+
+    def test_a_series_without_the_warm_up_label_is_counted(self):
+        """A build from before the label is read as it always was."""
+        text = (
+            'sglang:diffusion_num_running_reqs{role="monolithic"} 0\n'
+            'sglang:diffusion_requests_total{role="monolithic",status="success"} 5\n'
+        )
+        reading = em.read_families(em.parse_prometheus_text(text), "sglang-diffusion")
+        assert reading.completed_total == 5.0
+
+    def test_only_the_engines_that_warm_up_skip_anything(self):
+        assert em.SGLANG_DIFFUSION_METRICS.completed_skip == (("is_warmup", "true"),)
+        for names in em.ALL_METRICS:
+            if names is not em.SGLANG_DIFFUSION_METRICS:
+                assert names.completed_skip == ()
 
     def test_a_vllm_omni_body_becomes_the_numbers_it_publishes(self):
         text = (
