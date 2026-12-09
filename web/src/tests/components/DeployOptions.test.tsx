@@ -23,6 +23,7 @@ import DeployOptions, {
   recipeFraction,
   recipePort,
   sharedNodes,
+  takesLlmParams,
   type DeployOptionsValue,
 } from "@/components/DeployOptions";
 import type { ClusterNode, EngineSummary, MemoryBudget, RecipeDetail } from "@/lib/types";
@@ -1954,5 +1955,56 @@ describe("DeployOptions memory bar and fit values", () => {
     expect(screen.getByTestId("preflight-vram-fit")).toHaveTextContent("Longest context that fits: 131,072 tokens.");
     await user.click(screen.getByTestId("preflight-use-min"));
     expect(screen.getByLabelText(/GPU memory/i)).toHaveValue("0.34");
+  });
+});
+
+describe("a recipe that serves pictures or video", () => {
+  const IMAGE_RECIPE = { ...V1_RECIPE, id: "flux", serves: "image" } as RecipeDetail;
+  const VIDEO_RECIPE = { ...V1_RECIPE, id: "wan", serves: "video" } as RecipeDetail;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(fetchEngines).mockResolvedValue({ engines: [engine("vllm")] } as never);
+    vi.mocked(fetchModels).mockResolvedValue([] as never);
+    vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, PEER_NODE]);
+    vi.mocked(planDeployment).mockResolvedValue(PLAN as never);
+    vi.mocked(runPreflight).mockResolvedValue(REPORT as never);
+  });
+
+  it("reads the language-model knobs only for chat and embedding", () => {
+    expect(takesLlmParams({})).toBe(true);
+    expect(takesLlmParams({ serves: "chat" })).toBe(true);
+    expect(takesLlmParams({ serves: "embedding" })).toBe(true);
+    expect(takesLlmParams({ serves: "image" })).toBe(false);
+    expect(takesLlmParams({ serves: "video" })).toBe(false);
+    expect(takesLlmParams({ serves: "speech" })).toBe(false);
+  });
+
+  it("sends no parallelism and no fraction, only a typed port", () => {
+    expect(deployParams(IMAGE_RECIPE, {})).toEqual({});
+    expect(
+      deployParams(VIDEO_RECIPE, { tensor_parallel: 2, pipeline_parallel: 1, gpu_memory_utilization: 0.5, port: 8123 }),
+    ).toEqual({ port: 8123 });
+  });
+
+  it("shows the port and the extra arguments, and neither parallelism nor a memory fraction", async () => {
+    render(<ControlledDeployOptions recipe={IMAGE_RECIPE} />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-port")).toBeInTheDocument());
+
+    expect(screen.getByTestId("deploy-extra-args")).toBeInTheDocument();
+    expect(screen.queryByTestId("deploy-parallelism")).toBeNull();
+    expect(screen.queryByTestId("deploy-gpu-memory")).toBeNull();
+  });
+
+  it("previews with the params it shows", async () => {
+    render(<ControlledDeployOptions recipe={VIDEO_RECIPE} />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /deploy options/i }));
+    await user.click(await screen.findByRole("button", { name: /preview/i }));
+
+    await waitFor(() => expect(planDeployment).toHaveBeenCalled());
+    expect(vi.mocked(planDeployment).mock.calls[0][0]).toMatchObject({ recipe_id: "wan", params: {} });
   });
 });
