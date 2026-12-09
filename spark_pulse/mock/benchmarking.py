@@ -16,8 +16,10 @@ from spark_pulse.tools.benchmarking import (  # noqa: F401 — re-exported, not 
     ENERGY_ITEM,
     MEDIA_DEFAULTS,
     MEDIA_KINDS,
+    MIN_HOST_SAMPLES,
     _media_speeds,
     benchmark_kind,
+    latest_rows,
     mixed_kinds_reason,
     no_driver_reason,
 )
@@ -77,7 +79,7 @@ def _host_results(kind: str, seconds: float) -> dict[str, Any]:
         "gpu_power_mean_w": round(power, 1),
         "gpu_energy_wh_per_item": float(f"{power * seconds / 3600:.3g}"),
         "gpu_energy_item": ENERGY_ITEM.get(kind, "run"),
-        "host_samples": max(1, int(seconds)),
+        "host_samples": max(MIN_HOST_SAMPLES, int(seconds)),
         "ready_seconds": 95.0,
     }
 
@@ -163,6 +165,7 @@ def run_benchmark(
             **_host_results("chat", 120.0),
         },
     }
+    _name_engine(benchmark_record["results"], deployment_id)
 
     with _atomic_benchmarks() as benchmarks:
         benchmarks.append(benchmark_record)
@@ -206,16 +209,33 @@ def create_benchmark(
 _MEDIA_SECONDS = {"image": 2.1, "video": 68.0}
 
 
-def _canned_kind(deployment_id: str) -> str | None:
-    """The kind when the run serves one with canned results here, else ``None``."""
+def _deployment(deployment_id: str) -> dict:
+    """The simulated run a benchmark names, or nothing."""
     from spark_pulse import tools  # noqa: PLC0415 — the switched package
 
     try:
-        deployment = tools.deploy_dispatch.get_deployment(deployment_id) or {}
-    except Exception:  # noqa: BLE001 — unknown is chat
-        return None
-    kind = str(deployment.get("serves") or "")
+        return tools.deploy_dispatch.get_deployment(deployment_id) or {}
+    except Exception:  # noqa: BLE001 — unknown is chat on no engine
+        return {}
+
+
+def _canned_kind(deployment_id: str) -> str | None:
+    """The kind when the run serves one with canned results here, else ``None``."""
+    kind = str(_deployment(deployment_id).get("serves") or "")
     return kind if kind in MEDIA_KINDS or kind == "embedding" else None
+
+
+def _name_engine(results: dict, deployment_id: str) -> dict:
+    """``results`` with the run's engine in it, as the real module records it."""
+    engine = str(_deployment(deployment_id).get("engine") or "")
+    if engine:
+        results.setdefault("engine", engine)
+    return results
+
+
+#: What a simulated clip says of itself, as `_clip_facts` reads a real one:
+#: three seconds asked for is 73 frames at 24 a second on a GB10's engines.
+_CLIP_SAID = {"size": "1280x704", "fps": 24.0}
 
 
 def _media_results(kind: str, params: dict) -> dict:
@@ -233,10 +253,16 @@ def _media_results(kind: str, params: dict) -> dict:
     for key in ("size", "seconds"):
         if key in defaults and "num_frames" not in settings:
             settings.setdefault(key, defaults[key])
-    tests = [
+    tests: list[dict[str, Any]] = [
         {"seconds": s, "at": round(i * base, 2), "bytes": 150000}
         for i, s in enumerate(seconds)
     ]
+    if kind == "video":
+        # A clip names its own frame size and rate; the request does not.
+        frames = int(settings.get("num_frames") or int(settings["seconds"]) * 24 + 1)
+        said = {**_CLIP_SAID, "num_frames": frames, "seconds": frames / 24}
+        for test in tests:
+            test["clip"] = said
     return {
         "tool": "spark-pulse",
         "kind": kind,
@@ -305,10 +331,13 @@ def execute_benchmark(benchmark_id: str) -> None:
                 if canned:
                     b["status"] = "completed"
                     b["completed_at"] = datetime.now(timezone.utc).isoformat()
-                    b["results"] = (
-                        _embedding_results(params)
-                        if canned == "embedding"
-                        else _media_results(canned, params)
+                    b["results"] = _name_engine(
+                        (
+                            _embedding_results(params)
+                            if canned == "embedding"
+                            else _media_results(canned, params)
+                        ),
+                        b.get("deployment_id", ""),
                     )
                     return
                 try:
@@ -330,7 +359,9 @@ def execute_benchmark(benchmark_id: str) -> None:
                     now = datetime.now(timezone.utc).isoformat()
                     b["status"] = "completed"
                     b["completed_at"] = now
-                    b["results"] = bench_results
+                    b["results"] = _name_engine(
+                        bench_results, b.get("deployment_id", "")
+                    )
                 except (KeyboardInterrupt, SystemExit):
                     raise
                 except Exception as e:
@@ -400,18 +431,8 @@ def get_recipe_latest(recipe_id: str) -> dict | None:
 
 
 def get_latest_by_recipe() -> dict[str, dict]:
-    """Return the latest completed benchmark for each recipe."""
-    benchmarks = list_benchmarks()
-    latest: dict[str, dict] = {}
-    for b in benchmarks:
-        rid = b.get("recipe_id")
-        if not rid or not b.get("results"):
-            continue
-        if b.get("status") != "completed":
-            continue
-        if rid not in latest:
-            latest[rid] = b
-    return latest
+    """The summary's rows, by the real module's rule (`latest_rows`)."""
+    return latest_rows(list_benchmarks())
 
 
 def compare_runs(ids: list[str]) -> dict | None:

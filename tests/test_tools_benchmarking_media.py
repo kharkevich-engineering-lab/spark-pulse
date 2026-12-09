@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import struct
 
 import httpx
 import pytest
@@ -61,7 +62,9 @@ class _Engine:
         picture_status=200,
         usage=True,
         said=None,
+        clip=b"m" * 1234,
     ):
+        self.clip = clip
         self.usage = usage
         self.said = said or {}
         self.requests: list[httpx.Request] = []
@@ -90,7 +93,7 @@ class _Engine:
                 body["error"] = {"message": "out of memory"}
             return httpx.Response(200, json=body)
         if path == "/v1/videos/job-1/content":
-            return httpx.Response(200, content=b"m" * 1234)
+            return httpx.Response(200, content=self.clip)
         if path == "/v1/embeddings":
             if self.picture_status != 200:
                 return httpx.Response(self.picture_status, text="input too long")
@@ -180,7 +183,8 @@ class TestEmbeddings:
         fake = engine()
         _run_of(monkeypatch, serves="embedding", served_model="org/embed")
         record = benchmarking.create_benchmark(
-            "dep-1", params={"requests": 3, "batch_size": 4, "words": 12}
+            "dep-1",
+            params={"requests": 3, "batch_size": 4, "words": 12, "min_seconds": 0},
         )
 
         benchmarking.execute_benchmark(record["benchmark_id"])
@@ -214,11 +218,54 @@ class TestEmbeddings:
     ):
         fake = engine()
         _run_of(monkeypatch, serves="embedding", served_model="org/embed")
+        # Each look at the clock is half a second on: twenty requests are
+        # past the ten seconds, so the count is what ends the benchmark.
+        clock = iter(n * 0.5 for n in range(10_000))
+        monkeypatch.setattr(benchmarking.time, "monotonic", lambda: next(clock))
         record = benchmarking.create_benchmark("dep-1")
         benchmarking.execute_benchmark(record["benchmark_id"])
         results = _finished(record["benchmark_id"])["results"]
         assert len(fake.sent("/v1/embeddings")) == 21
         assert results["settings"] == {"batch_size": 16, "words": 128}
+        assert benchmarking.EMBEDDING_DEFAULTS["min_seconds"] == 10
+
+    def test_a_fast_model_is_asked_until_the_node_has_been_read(
+        self, store, engine, monkeypatch
+    ):
+        """bge-m3 answered twenty requests in a second on a GB10: one reading
+        of the node, 0% busy and 12 W. Requests go on until ``min_seconds``."""
+        fake = engine()
+        _run_of(monkeypatch, serves="embedding", served_model="org/embed")
+        # A clock that moves 10 ms each time it is read: three reads a request.
+        clock = iter(n * 0.01 for n in range(100_000))
+        monkeypatch.setattr(benchmarking.time, "monotonic", lambda: next(clock))
+        record = benchmarking.create_benchmark(
+            "dep-1", params={"requests": 2, "min_seconds": 1, "warmup": False}
+        )
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        results = _finished(record["benchmark_id"])["results"]
+        sent = len(fake.sent("/v1/embeddings"))
+        # Far more than the two asked for, and it ended: about a second's worth.
+        assert 20 < sent < 60
+        assert results["requests"] == sent
+
+    def test_a_server_that_answers_in_no_time_still_ends(
+        self, store, engine, monkeypatch
+    ):
+        fake = engine()
+        _run_of(monkeypatch, serves="embedding", served_model="org/embed")
+        monkeypatch.setattr(benchmarking, "EMBEDDING_MAX_REQUESTS", 30)
+        monkeypatch.setattr(benchmarking.time, "monotonic", lambda: 5.0)
+        record = benchmarking.create_benchmark(
+            "dep-1", params={"requests": 2, "warmup": False}
+        )
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        # The clock never moves, so only the cap ends it.
+        assert len(fake.sent("/v1/embeddings")) == 30
 
     def test_tokens_a_second_is_not_guessed_when_the_server_counts_none(
         self, store, engine, monkeypatch
@@ -226,7 +273,7 @@ class TestEmbeddings:
         engine(usage=False)
         _run_of(monkeypatch, serves="embedding", served_model="org/embed")
         record = benchmarking.create_benchmark(
-            "dep-1", params={"requests": 2, "warmup": False}
+            "dep-1", params={"requests": 2, "warmup": False, "min_seconds": 0}
         )
         benchmarking.execute_benchmark(record["benchmark_id"])
         results = _finished(record["benchmark_id"])["results"]
@@ -584,7 +631,9 @@ class TestHostFigures:
         host = _Sampled(
             [
                 {"t": 101.0, **_reading(memory=51_200.0, busy=80.0, power=40.0)},
+                {"t": 105.0, **_reading(memory=51_200.0, busy=80.0, power=40.0)},
                 {"t": 111.0, **_reading(memory=61_440.0, busy=100.0, power=80.0)},
+                {"t": 115.0, **_reading(memory=61_440.0, busy=100.0, power=80.0)},
             ],
             before=_reading(memory=40_960.0),
         )
@@ -606,7 +655,7 @@ class TestHostFigures:
             # (40 W + 80 W) / 2 for 9 s each = 0.15 Wh a picture.
             "gpu_energy_wh_per_item": 0.15,
             "gpu_energy_item": "picture",
-            "host_samples": 2,
+            "host_samples": 4,
         }
         # The driver's clock is not kept: seconds since the benchmark began.
         assert [t["at"] for t in results["tests"]] == [0.5, 10.5]
@@ -623,7 +672,9 @@ class TestHostFigures:
         )
 
     def test_a_request_between_two_readings_takes_the_runs_mean_power(self):
-        host = _Sampled([{"t": 101.0, **_reading(power=36.0)}])
+        host = _Sampled(
+            [{"t": t, **_reading(power=36.0)} for t in (101.0, 102.0, 103.0)]
+        )
         results = {"tests": [{"seconds": 0.1, "at": 105.0, "tokens": 16}]}
 
         figures = benchmarking._host_figures(host, results, "embedding")
@@ -632,13 +683,42 @@ class TestHostFigures:
         assert figures["gpu_energy_item"] == "request"
 
     def test_a_chat_benchmark_is_one_item_the_run(self):
-        host = _Sampled([{"t": 101.0, **_reading(power=60.0)}], ended=160.0)
+        host = _Sampled(
+            [{"t": t, **_reading(power=60.0)} for t in (101.0, 120.0, 140.0)],
+            ended=160.0,
+        )
 
         figures = benchmarking._host_figures(host, {"tests": [{}]}, "chat")
 
         # 60 W for the minute the tool ran.
         assert figures["gpu_energy_wh_per_item"] == 1.0
         assert figures["gpu_energy_item"] == "run"
+
+    def test_too_few_readings_say_nothing_of_the_gpu(self):
+        """One reading of a benchmark that was over in a second: the summary
+        read 0% busy and 12 W for bge-m3. Memory is a level and stands."""
+        host = _Sampled(
+            [
+                {"t": 101.0, **_reading(busy=0.0, power=12.0, gpu_memory=2_048.0)},
+                {"t": 102.0, **_reading(busy=0.0, power=12.0, gpu_memory=2_048.0)},
+            ],
+            before=_reading(memory=49_000.0),
+        )
+        results = {"tests": [{"seconds": 0.05, "at": 101.2}]}
+
+        figures = benchmarking._host_figures(host, results, "embedding")
+
+        assert benchmarking.MIN_HOST_SAMPLES == 3
+        assert figures["host_samples"] == 2
+        for key in (
+            "gpu_utilization_mean",
+            "gpu_utilization_peak",
+            "gpu_power_mean_w",
+            "gpu_energy_wh_per_item",
+        ):
+            assert figures[key] is None, key
+        assert figures["node_memory_peak_gb"] == 48.83
+        assert figures["gpu_memory_peak_gb"] == 2.0
 
     def test_gpu_memory_is_a_figure_where_a_card_reports_it(self):
         host = _Sampled([{"t": 101.0, **_reading(gpu_memory=20_480.0)}])
@@ -770,6 +850,8 @@ class TestMeasuredWhileItRuns:
             "_read_host",
             lambda address: asked.append(address) or _reading(),
         )
+        # The stand-in engine answers in no time; one reading is taken as said.
+        monkeypatch.setattr(benchmarking, "MIN_HOST_SAMPLES", 1)
         record = benchmarking.create_benchmark("dep-1", params={"steps": 4})
 
         benchmarking.execute_benchmark(record["benchmark_id"])
@@ -831,6 +913,7 @@ class TestDerivedSpeeds:
     ):
         assert benchmarking._media_speeds("video", {"seconds": 3}, [{}], 60.0) == {
             "seconds_per_step": None,
+            "clip_size": None,
             "clip_seconds": 3,
             "clip_frames": None,
             "compute_seconds_per_clip_second": 20.0,
@@ -848,6 +931,159 @@ class TestDerivedSpeeds:
         results = _finished(record["benchmark_id"])["results"]
         assert results["tests"][0]["clip"] == {"seconds": 3.0, "fps": 16.0}
         assert results["clip_frames"] == 48 and results["clip_seconds"] == 3
+
+
+def _box(kind: bytes, body: bytes) -> bytes:
+    return struct.pack(">I4s", 8 + len(body), kind) + body
+
+
+def _mp4(width=832, height=480, frames=65, timescale=12288, per_frame=512) -> bytes:
+    """The boxes `_clip_facts` reads, laid out as an encoder lays them: a
+    sound track first, then the video track, the sample table last."""
+
+    def track(handler: bytes, w: int, h: int, count: int) -> bytes:
+        tkhd = _box(b"tkhd", bytes(76) + struct.pack(">II", w << 16, h << 16))
+        mdhd = _box(
+            b"mdhd", bytes(12) + struct.pack(">II", timescale, count * per_frame)
+        )
+        hdlr = _box(b"hdlr", bytes(8) + handler + bytes(12))
+        stts = _box(b"stts", bytes(4) + struct.pack(">III", 1, count, per_frame))
+        stbl = _box(b"stbl", _box(b"stsd", bytes(8)) + stts)
+        return _box(b"trak", tkhd + _box(b"mdia", mdhd + hdlr + _box(b"minf", stbl)))
+
+    moov = _box(
+        b"moov",
+        _box(b"mvhd", bytes(100))
+        + track(b"soun", 0, 0, 999)
+        + track(b"vide", width, height, frames),
+    )
+    return _box(b"ftyp", b"isom" + bytes(4)) + _box(b"mdat", bytes(64)) + moov
+
+
+class TestWhatTheClipSays:
+    def test_frame_size_frames_seconds_and_rate_are_read_off_the_video_track(self):
+        # LTX-2.5 on SGLang, three seconds asked for: 65 frames at 24 a second.
+        assert benchmarking._clip_facts(_mp4()) == {
+            "size": "832x480",
+            "seconds": pytest.approx(65 / 24),
+            "num_frames": 65,
+            "fps": 24.0,
+        }
+
+    @pytest.mark.parametrize(
+        "data",
+        [b"", b"m" * 1234, _mp4()[:200], _box(b"moov", _box(b"trak", b"\x00" * 5))],
+    )
+    def test_what_is_not_a_clip_it_follows_says_nothing(self, data):
+        assert benchmarking._clip_facts(data) == {}
+
+    def test_a_clip_asked_for_in_seconds_is_measured_by_what_was_made(
+        self, store, engine, monkeypatch
+    ):
+        """The summary's Size, frames and frames a second were dashes for a
+        clip asked for in seconds; the file says what the engine chose."""
+        # The job repeats the three seconds asked for; the file has 2.7.
+        engine(said={"seconds": "3"}, clip=_mp4())
+        _run_of(monkeypatch, serves="video", served_model="org/video")
+        record = benchmarking.create_benchmark("dep-1")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        results = _finished(record["benchmark_id"])["results"]
+        assert results["settings"] == {"seconds": 3}  # what was asked, as asked
+        assert results["clip_size"] == "832x480"
+        assert results["clip_frames"] == 65
+        assert results["clip_seconds"] == 2.71
+        assert results["tests"][0]["clip"]["fps"] == 24.0
+
+    def test_a_size_that_was_asked_for_stands_when_the_clip_names_none(self):
+        speeds = benchmarking._media_speeds(
+            "video", {"seconds": 3, "size": "1280x704"}, [{}], 60.0
+        )
+
+        assert speeds["clip_size"] == "1280x704"
+
+
+def _done(benchmark_id, recipe_id, started_at, engine=None, status="completed"):
+    results = {"kind": "image", "seconds_per_item": 4.0}
+    if engine:
+        results["engine"] = engine
+    return {
+        "benchmark_id": benchmark_id,
+        "recipe_id": recipe_id,
+        "status": status,
+        "started_at": started_at,
+        "results": results,
+    }
+
+
+class TestSummaryRows:
+    def test_a_recipe_measured_on_two_engines_is_two_rows(self):
+        """FLUX.2 klein 9B ran on SGLang and then on vLLM-Omni; the summary
+        showed the second and the first was gone."""
+        rows = benchmarking.latest_rows(
+            [
+                _done("a", "oci-klein", "2026-12-08T10:00", "sglang-diffusion"),
+                _done("b", "oci-klein", "2026-12-08T11:00", "vllm-omni"),
+                _done("c", "oci-klein", "2026-12-08T09:00", "vllm-omni"),
+                _done("d", "oci-other", "2026-12-08T08:00", "vllm-omni"),
+            ]
+        )
+
+        assert {key: b["benchmark_id"] for key, b in rows.items()} == {
+            # The newest of a recipe keeps the recipe's id as its key.
+            "oci-klein": "b",
+            "oci-klein@sglang-diffusion": "a",
+            "oci-other": "d",
+        }
+
+    def test_a_result_from_before_engines_were_named_stands_alone_only(self):
+        old = _done("old", "oci-klein", "2026-12-07T10:00")
+
+        assert list(benchmarking.latest_rows([old])) == ["oci-klein"]
+        rows = benchmarking.latest_rows(
+            [old, _done("new", "oci-klein", "2026-12-08T10:00", "vllm-omni")]
+        )
+        assert {key: b["benchmark_id"] for key, b in rows.items()} == {
+            "oci-klein": "new"
+        }
+
+    def test_only_completed_results_of_a_named_recipe_are_rows(self):
+        rows = benchmarking.latest_rows(
+            [
+                _done("x", "", "2026-12-08T10:00", "vllm"),
+                _done("y", "r", "2026-12-08T10:00", "vllm", status="error"),
+                {"benchmark_id": "z", "recipe_id": "r", "status": "completed"},
+            ]
+        )
+
+        assert rows == {}
+
+    def test_the_result_names_the_engine_the_run_is_on(
+        self, store, engine, monkeypatch
+    ):
+        engine()
+        _run_of(
+            monkeypatch, serves="image", served_model="org/repo", engine="vllm-omni"
+        )
+        record = benchmarking.create_benchmark("dep-1", recipe_id="oci-klein")
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        assert _finished(record["benchmark_id"])["results"]["engine"] == "vllm-omni"
+        assert list(benchmarking.get_latest_by_recipe()) == ["oci-klein"]
+
+    def test_a_run_whose_record_names_no_engine_leaves_it_out(
+        self, store, engine, monkeypatch
+    ):
+        engine()
+        _run_of(monkeypatch, serves="image", served_model="org/repo")
+        record = benchmarking.create_benchmark("dep-1")
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        assert "engine" not in _finished(record["benchmark_id"])["results"]
+
+    def test_the_simulation_rows_follow_the_same_rule(self):
+        assert _SIM_BENCHMARKING.latest_rows is benchmarking.latest_rows
 
 
 class TestTheSimulationAnswersTheSameKeys:
