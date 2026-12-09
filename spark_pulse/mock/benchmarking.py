@@ -129,6 +129,20 @@ def _pick_model_name(recipe_id: str, recipe_name: str) -> dict:
     return _BENCHMARK_MODELS["qwen"]
 
 
+def _chat_results(recipe_id: str, recipe_name: str) -> dict:
+    """Canned figures of a chat benchmark, by the recipe's model family."""
+    model_results = _pick_model_name(recipe_id, recipe_name)
+    variation = 0.95 + random.random() * 0.1
+    return {
+        "throughput": round(model_results["throughput"] * variation, 2),
+        "latency_ms": round(model_results["latency_ms"] * variation, 2),
+        "decode_latency_ms": round(model_results["decode_latency_ms"] * variation, 2),
+        "prefill_speed": round(model_results["prefill_speed"] * variation, 1),
+        "kind": "chat",
+        **_host_results("chat", 120.0),
+    }
+
+
 def run_benchmark(
     deployment_id: str,
     baseline_id: str | None = None,
@@ -141,9 +155,6 @@ def run_benchmark(
     benchmark_id = str(uuid.uuid4())
     now = datetime.now(timezone.utc).isoformat()
 
-    model_results = _pick_model_name(recipe_id, recipe_name)
-    variation = 0.95 + random.random() * 0.1
-
     benchmark_record: dict = {
         "benchmark_id": benchmark_id,
         "deployment_id": deployment_id,
@@ -154,16 +165,7 @@ def run_benchmark(
         "started_at": now,
         "completed_at": now,
         "params": params,
-        "results": {
-            "throughput": round(model_results["throughput"] * variation, 2),
-            "latency_ms": round(model_results["latency_ms"] * variation, 2),
-            "decode_latency_ms": round(
-                model_results["decode_latency_ms"] * variation, 2
-            ),
-            "prefill_speed": round(model_results["prefill_speed"] * variation, 1),
-            "kind": "chat",
-            **_host_results("chat", 120.0),
-        },
+        "results": _chat_results(recipe_id, recipe_name),
     }
     _name_engine(benchmark_record["results"], deployment_id)
 
@@ -345,10 +347,20 @@ def execute_benchmark(benchmark_id: str) -> None:
                         # Try to use llama_benchy if available (mimics real behavior)
                         import llama_benchy  # noqa: F401
                     except ImportError:
-                        raise RuntimeError(
-                            "llama-benchy is not installed. Install it with: "
-                            "pip install spark-pulse[benchmarking]"
+                        # `tool_status` says the tool is never missing in
+                        # simulation, and the router believed it: a chat
+                        # benchmark that then failed as "not installed" left
+                        # a simulated Summary with no chat row at all. The
+                        # canned figures instead, as for every other kind.
+                        b["status"] = "completed"
+                        b["completed_at"] = datetime.now(timezone.utc).isoformat()
+                        b["results"] = _name_engine(
+                            _chat_results(
+                                b.get("recipe_id", ""), b.get("recipe_name", "")
+                            ),
+                            b.get("deployment_id", ""),
                         )
+                        return
 
                     bench_results = llama_benchy.run(
                         target=f"http://localhost:{params.get('port', 8000)}",

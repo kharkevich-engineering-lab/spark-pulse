@@ -181,6 +181,60 @@ class TestExecuteBenchmark:
         assert results["seconds_per_item"] <= results["seconds_max"]
         assert "throughput" not in results
 
+    @pytest.mark.parametrize(
+        ("serves", "engine"),
+        [("image", "vllm-omni"), ("embedding", "vllm"), ("chat", "sglang")],
+    )
+    def test_a_simulated_result_names_the_engine_its_run_is_on(
+        self, monkeypatch, _bench_path, serves, engine
+    ):
+        """The summary has a row per engine, in simulation as on a cluster:
+        one recipe benchmarked on two simulated engines is two rows."""
+        from spark_pulse import tools
+        from spark_pulse.tools import benchmarking
+
+        monkeypatch.setitem(sys.modules, "llama_benchy", None)
+        runs = {
+            "dep-1": {"id": "dep-1", "serves": serves, "engine": engine},
+            "dep-2": {"id": "dep-2", "serves": serves, "engine": "other-engine"},
+        }
+        monkeypatch.setattr(tools.deploy_dispatch, "get_deployment", runs.get)
+        for deployment_id in runs:
+            record = benchmarking.create_benchmark(deployment_id, recipe_id="r")
+            benchmarking.execute_benchmark(record["benchmark_id"])
+            done = benchmarking.get_benchmark(record["benchmark_id"])
+            assert done["results"]["engine"] == runs[deployment_id]["engine"]
+
+        rows = benchmarking.get_latest_by_recipe()
+        assert {b["results"]["engine"] for b in rows.values()} == {
+            engine,
+            "other-engine",
+        }
+        assert set(rows) in ({"r", f"r@{engine}"}, {"r", "r@other-engine"})
+
+    def test_a_simulated_clip_says_its_own_size_and_frames(
+        self, monkeypatch, _bench_path
+    ):
+        """A clip asked for in seconds names no frame size; the real driver
+        reads it off the file, and the simulation answers the same keys so
+        the summary's Size and frames are drawn from something."""
+        from spark_pulse import tools
+        from spark_pulse.tools import benchmarking
+
+        monkeypatch.setattr(
+            tools.deploy_dispatch,
+            "get_deployment",
+            lambda _id: {"id": "dep-1", "serves": "video"},
+        )
+        record = benchmarking.create_benchmark("dep-1")
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        results = benchmarking.get_benchmark(record["benchmark_id"])["results"]
+        assert results["settings"] == {"seconds": 3}
+        assert results["clip_size"] == "1280x704"
+        assert results["clip_frames"] == 73
+        assert results["frames_per_second"] > 0
+
     def test_an_embedding_run_gets_texts_a_second_in_the_real_shape(
         self, monkeypatch, _bench_path
     ):
@@ -247,20 +301,28 @@ class TestExecuteBenchmark:
         assert updated["status"] == "error"
         assert "connection refused" in updated["results"]["error"]
 
-    def test_execute_missing_llama_benchy_stores_error(self, monkeypatch, _bench_path):
-        """execute_benchmark stores error status when llama_benchy is not installed."""
+    def test_a_chat_benchmark_completes_in_simulation_without_the_tool(
+        self, monkeypatch, _bench_path
+    ):
+        """Simulation's `tool_status` says the tool is never missing, and the
+        router believes it. A chat benchmark that then failed as "llama-benchy
+        is not installed" left the simulated Summary with no chat table."""
         # ``None`` in sys.modules makes the import fail whether or not the
         # package is installed; deleting the entry only works where it is not.
         monkeypatch.setitem(sys.modules, "llama_benchy", None)
 
         from spark_pulse.tools import benchmarking
 
-        record = benchmarking.create_benchmark("dep-1")
+        assert benchmarking.tool_status()["available"] is True
+        record = benchmarking.create_benchmark("dep-1", recipe_id="bundled/qwen3")
         benchmarking.execute_benchmark(record["benchmark_id"])
 
         updated = benchmarking.get_benchmark(record["benchmark_id"])
-        assert updated["status"] == "error"
-        assert "llama-benchy is not installed" in updated["results"]["error"]
+        assert updated["status"] == "completed", updated["results"]
+        results = updated["results"]
+        assert results["kind"] == "chat" and results["throughput"] > 0
+        assert {"latency_ms", "decode_latency_ms", "prefill_speed"} <= set(results)
+        assert "bundled/qwen3" in benchmarking.get_latest_by_recipe()
 
 
 # ── list_benchmarks ──────────────────────────────────────────────────────────

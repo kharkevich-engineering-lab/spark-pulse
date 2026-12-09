@@ -98,5 +98,15 @@ test("lists what has been measured, and starts a run from the run itself", async
   await page.getByRole("tab", { name: /^Benchmarks/ }).click();
   await expect(page.getByRole("tab", { name: /^History/ })).toBeVisible();
   await expect(page.getByText(RECIPE_NAME).first()).toBeVisible();
+
+  // And it finished: the recipe has a row of figures in the chat table. A
+  // simulated chat benchmark used to end as "llama-benchy is not installed",
+  // which the history showed under the recipe's name all the same.
+  await page.getByRole("tab", { name: /^Summary/ }).click();
+  const summary = page.locator(
+    `[data-testid="summary-row-${RECIPE_ID}"]:visible, [data-testid="summary-card-${RECIPE_ID}"]:visible`,
+  );
+  await expect(summary).toContainText(RECIPE_NAME);
+  await expect(summary).toContainText(/\d+\.\d/);
   await expectNoCrash(page);
 });
