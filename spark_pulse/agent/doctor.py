@@ -199,6 +199,17 @@ class Repair:
     via: str = ""
 
 
+def _stamp(report: "DoctorReport", start: int, via: str) -> None:
+    """Say how the repairs a step appended were carried out, where the step
+    itself did not (an error, a declined step, a refusal). A repair that
+    already names its transport keeps it."""
+    if not via:
+        return
+    for i in range(start, len(report.repairs)):
+        if not report.repairs[i].via:
+            report.repairs[i] = replace(report.repairs[i], via=via)
+
+
 @dataclass
 class DoctorReport:
     """What is wrong with one node, and what was done about it."""
@@ -2209,6 +2220,7 @@ async def treat(
     try:
         # Clean-ups first: a repair after them may restart the agent's manager.
         for finding, direction in helper_changes:
+            mark = len(report.repairs)
             try:
                 answered = await _tuning_via_helper(
                     server, node_id, finding, direction, report
@@ -2219,7 +2231,9 @@ async def treat(
                 report.repairs.append(
                     Repair(finding.check, "none", False, f"stopped on an error: {exc}")
                 )
+                _stamp(report, mark, doctor_repairs.HELPER)
                 continue
+            _stamp(report, mark, doctor_repairs.HELPER)
             if not answered:
                 # The helper could not do it: SSH with sudo still may.
                 ssh_changes.append((finding, direction))
@@ -2227,6 +2241,7 @@ async def treat(
             await gate.open(elevate=needs_elevation)
         for finding in actionable:
             row, transport = plans[finding.check]
+            mark = len(report.repairs)
             try:
                 await _carry_out(
                     server,
@@ -2251,17 +2266,27 @@ async def treat(
                         f"the repair stopped on an error: {exc}",
                     )
                 )
+            _stamp(report, mark, transport)
         for finding, fix, enabled in kernel_jobs:
             if finding is None:
                 continue
+            mark = len(report.repairs)
             await _carry_out_fix(
                 server, node_id, finding, fix, enabled, env, gate, report
+            )
+            _stamp(
+                report,
+                mark,
+                doctor_repairs.select(
+                    doctor_repairs.row_named("set-kernel-snippet"), env
+                ),
             )
         # A clean-up runs privileged commands: the gate is asked with the
         # password offered, never read for whatever step an earlier repair
         # left (which may have been opened without it).
         tuning_step = await gate.open(elevate=True) if ssh_changes else None
         for finding, direction in ssh_changes:
+            mark = len(report.repairs)
             try:
                 await _change_tuning(
                     tuning_step.runner if tuning_step else None,
@@ -2276,7 +2301,9 @@ async def treat(
                 report.repairs.append(
                     Repair(finding.check, "none", False, f"stopped on an error: {exc}")
                 )
+            _stamp(report, mark, doctor_repairs.SSH)
         install_step = await gate.open(elevate=True) if install_helper else None
+        mark = len(report.repairs)
         if install_helper:
             if install_step is None:
                 report.repairs.append(
@@ -2303,6 +2330,7 @@ async def treat(
                     report.repairs.append(
                         Repair("helper", "install the helper", False, str(exc))
                     )
+            _stamp(report, mark, doctor_repairs.SSH)
     finally:
         await gate.close()
 

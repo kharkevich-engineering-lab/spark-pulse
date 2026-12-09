@@ -360,6 +360,10 @@ def record_treat_failure(
         return False
 
 
+#: A check going to or from this is a missed answer, not a change.
+UNKNOWN = "unknown"
+
+
 def record_changes(
     node_id: str, before: list[dict[str, Any]], after: list[dict[str, Any]]
 ) -> int:
@@ -369,7 +373,8 @@ def record_changes(
         written = 0
         for f in after:
             old = was.get(str(f.get("check")))
-            if old is not None and old.get("status") != f.get("status"):
+            was_s, now_s = old.get("status") if old else None, f.get("status")
+            if old is not None and was_s != now_s and UNKNOWN not in (was_s, now_s):
                 written += record_transition(
                     node_id,
                     str(f.get("check")),
@@ -429,35 +434,33 @@ def trim(node_id: str) -> int:
         excess = held - MAX_PER_NODE
         if excess <= 0:
             return 0
-        # Reads go first, oldest first: a treat and its repairs are what the
-        # history is for and must outlive a page's worth of repeated reads.
-        doomed = list(
-            db.execute(
+        # By rank, oldest first within each: reads, then transitions, then
+        # treats and repairs, which are what the history is for. The newest
+        # read is never dropped: it is what the next read is compared with.
+        newest_read = db.execute(
+            select(func.max(DoctorEventRow.seq)).where(
+                DoctorEventRow.node_id == node_id, DoctorEventRow.kind == "diagnose"
+            )
+        ).scalar()
+        doomed: list[int] = []
+        for kinds in (("diagnose",), ("transition",), ("treat", "repair")):
+            need = excess - len(doomed)
+            if need <= 0:
+                break
+            query = (
                 select(DoctorEventRow.seq)
                 .where(
                     DoctorEventRow.node_id == node_id,
-                    DoctorEventRow.kind == "diagnose",
+                    DoctorEventRow.kind.in_(kinds),
                 )
                 .order_by(DoctorEventRow.seq.asc())
-                .limit(excess)
+                .limit(need)
             )
-            .scalars()
-            .all()
-        )
-        if len(doomed) < excess:
-            doomed += list(
-                db.execute(
-                    select(DoctorEventRow.seq)
-                    .where(
-                        DoctorEventRow.node_id == node_id,
-                        DoctorEventRow.kind != "diagnose",
-                    )
-                    .order_by(DoctorEventRow.seq.asc())
-                    .limit(excess - len(doomed))
-                )
-                .scalars()
-                .all()
-            )
+            if newest_read is not None and kinds == ("diagnose",):
+                query = query.where(DoctorEventRow.seq != newest_read)
+            doomed += list(db.execute(query).scalars().all())
+        if not doomed:
+            return 0
         db.execute(delete(DoctorEventRow).where(DoctorEventRow.seq.in_(doomed)))
         return len(doomed)
 

@@ -247,3 +247,57 @@ def test_status_changes_of_the_sweep_become_transition_rows():
         "ok",
         "broken",
     )
+
+
+def test_a_step_that_names_no_transport_is_stamped_with_the_one_it_ran_on():
+    from spark_pulse.agent import doctor
+
+    rep = doctor.DoctorReport(node_id="n1")
+    rep.repairs.append(doctor.Repair("old", "x", True, "kept", via="ssh"))
+    rep.repairs.append(doctor.Repair("a", "none", False, "stopped on an error"))
+    rep.repairs.append(doctor.Repair("b", "line", False, "printed"))
+    doctor._stamp(rep, 1, "helper")
+    assert [r.via for r in rep.repairs] == ["ssh", "helper", "helper"]
+    doctor._stamp(rep, 0, "")
+    assert [r.via for r in rep.repairs] == ["ssh", "helper", "helper"]
+
+
+def test_a_helper_repair_and_a_printed_one_keep_their_via():
+    dh.record_treat(
+        "n1",
+        report(
+            ("a", "ok"),
+            repairs=[repair("a", True, "helper"), repair("b", False, "human")],
+        ),
+    )
+    vias = {
+        r["check"]: r["via"]
+        for r in dh.history("n1")["events"]
+        if r["kind"] == "repair"
+    }
+    assert vias == {"a": "helper", "b": "human"}
+
+
+def test_unknown_is_not_a_transition():
+    before = [{"check": "a", "status": "ok"}, {"check": "b", "status": "unknown"}]
+    after = [{"check": "a", "status": "unknown"}, {"check": "b", "status": "broken"}]
+    assert dh.record_changes("n1", before, after) == 0
+    assert dh.history("n1")["total"] == 0
+
+
+def test_transitions_never_push_a_treat_out(monkeypatch):
+    monkeypatch.setattr(dh, "MAX_PER_NODE", 10)
+    dh.record_treat("n1", report(("a", "ok"), repairs=[repair()]))
+    for i in range(600):
+        dh.record_transition("n1", "a", "ok", "warn", str(i))
+    kinds = [r["kind"] for r in dh.history("n1")["events"]]
+    assert "treat" in kinds and "repair" in kinds and len(kinds) == 10
+
+
+def test_the_newest_read_is_never_trimmed(monkeypatch):
+    monkeypatch.setattr(dh, "MAX_PER_NODE", 3)
+    dh.record_diagnose("n1", report(("a", "warn")))
+    for i in range(5):
+        dh.record_transition("n1", "a", "ok", "warn", str(i))
+    kinds = [r["kind"] for r in dh.history("n1")["events"]]
+    assert kinds.count("diagnose") == 1
