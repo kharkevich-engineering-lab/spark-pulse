@@ -715,6 +715,22 @@ class TestReadingTheNode:
         assert reading["gpu_memory_mib"] == 4096.0
         assert reading["gpu_utilization"] is None and reading["gpu_power_w"] is None
 
+    def test_a_card_that_reports_no_memory_is_read_off_its_processes(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(tools_pkg.node_service, "control_node", lambda: "control")
+        monkeypatch.setattr(
+            tools_pkg.node_stats,
+            "for_node",
+            lambda node: self._block(
+                processes=[{"used_memory": 52_612}, {"used_memory": 1_000}]
+            ),
+        )
+
+        reading = benchmarking._read_host("")
+
+        assert reading["gpu_memory_mib"] == 53_612.0
+
     def test_an_unreachable_node_is_no_reading(self, monkeypatch):
         monkeypatch.setattr(tools_pkg.node_service, "control_node", lambda: "control")
         monkeypatch.setattr(

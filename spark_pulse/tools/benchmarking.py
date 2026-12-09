@@ -473,6 +473,14 @@ def _read_host(address: str) -> dict[str, float | None] | None:
     busy = [g["utilization"] for g in gpus if g.get("utilization") is not None]
     power = [g["power_draw"] for g in gpus if g.get("power_draw") is not None]
     held = [g["memory_used"] for g in gpus if g.get("memory_supported")]
+    if not held:
+        # A GB10's card reports no memory of its own (the pool is unified);
+        # what its processes hold is the GPU memory there is to read.
+        held = [
+            p["used_memory"]
+            for p in block.get("processes") or []
+            if p.get("used_memory") is not None
+        ]
     total = cpu.get("total") or 0
     return {
         "memory_mib": float(total - (cpu.get("available") or 0)) if total else None,
