@@ -147,6 +147,11 @@ describe("the live gauges", () => {
 
     expect(screen.getByText("Finished").parentElement).toHaveTextContent("8");
     expect(screen.getByText("Running").parentElement).toHaveTextContent("2");
+    // Not "decoding": a request counter may count the jobs waiting their turn.
+    expect(screen.getByText("Running").parentElement).toHaveAttribute(
+      "title",
+      expect.stringContaining("taken and not finished"),
+    );
     expect(screen.queryByText("KV cache")).toBeNull();
     expect(screen.queryByText("Preemptions")).toBeNull();
     // The charts follow what was published: requests and queue, no tokens.
@@ -159,6 +164,10 @@ describe("the live gauges", () => {
     expect(screen.getByText("KV cache")).toBeInTheDocument();
     expect(screen.getByText("Preemptions")).toBeInTheDocument();
     expect(screen.queryByText("Finished")).toBeNull();
+    expect(screen.getByText("Running").parentElement).toHaveAttribute(
+      "title",
+      expect.stringContaining("decoding right now"),
+    );
   });
 
   it("shows an em dash rather than a zero for a number the engine did not give", () => {

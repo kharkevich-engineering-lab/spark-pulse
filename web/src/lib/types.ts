@@ -1059,7 +1059,8 @@ export interface MemoryBudget {
   claim_fraction: number | null;
   claim_bytes: number | null;
   /** Where the claim came from; empty when there is none. */
-  claim_source?: "fraction" | "observed" | "estimate" | "";
+  /** `recipe`: what the recipe says a run on its engine takes (`memory_gib`). */
+  claim_source?: "fraction" | "observed" | "recipe" | "";
   /** Memory in use on a unified node that no run accounts for. */
   unattributed_bytes?: number | null;
   fits: boolean | null;

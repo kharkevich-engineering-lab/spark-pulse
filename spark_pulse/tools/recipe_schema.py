@@ -222,6 +222,12 @@ class EngineSpec(BaseModel):
     env: dict[str, Any] = Field(default_factory=dict)
     args: str | list[str] | None = None
     command: str | None = None
+    #: What a run of this recipe on this engine takes from a node while it
+    #: serves, in GiB: the claim the memory budget uses for an engine that maps
+    #: no memory fraction, until (and unless) a run of it is seen holding more.
+    #: Per engine, because two engines hold very different amounts for the same
+    #: model. Not part of what the run *is*: it is left out of the intent.
+    memory_gib: float | None = Field(default=None, gt=0)
 
     @model_validator(mode="before")
     @classmethod

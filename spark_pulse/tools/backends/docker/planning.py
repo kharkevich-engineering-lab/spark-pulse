@@ -570,7 +570,16 @@ def realise(
         served_model = _served_model_name(ranks[0].command) or intent.model
 
     fraction = _claimed_fraction(engine_obj, ranks[0].command, merged)
-    budget = _memory_budget(node_list, fraction, dep_id, services, intent.intent_hash())
+    budget = _memory_budget(
+        node_list,
+        fraction,
+        dep_id,
+        services,
+        intent.intent_hash(),
+        # What the recipe says a run holds, for an engine with no fraction to
+        # read: without it a first run has no claim and cannot be refused.
+        claim_bytes=engine_obj.block_memory_bytes(recipe),
+    )
     return state.DeployPlan(
         deployment_id=dep_id,
         recipe_id=str(recipe.get("id") or recipe_id),

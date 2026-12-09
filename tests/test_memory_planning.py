@@ -174,6 +174,27 @@ def test_a_footprint_seen_before_is_the_claim_of_a_run_with_no_fraction():
     assert "it asks 30.0 GiB (what it held last time)" in result
 
 
+def test_a_recipes_figure_is_the_claim_of_a_first_run_with_no_fraction():
+    plan = _plan(None)
+    plan.memory_budget = [
+        {"key": "", "claim_bytes": 30 * GIB, "claim_source": "recipe"}
+    ]
+    result, _events, _clock = _run(Node([10 * GIB]), plan, timeout=0)
+    assert "it asks 30.0 GiB (what its recipe says it takes)" in result
+
+
+def test_a_small_footprint_does_not_lower_a_recipes_figure():
+    """SGLang Diffusion holds a Wan 14B's weights in host memory: the GPU
+    process was seen at 12 GiB while the node lost 90."""
+    footprints.observe("h", TOTAL, 12 * GIB, "earlier")
+    plan = _plan(None, intent_hash="h")
+    plan.memory_budget = [
+        {"key": "", "claim_bytes": 90 * GIB, "claim_source": "recipe"}
+    ]
+    result, _events, _clock = _run(Node([40 * GIB]), plan, timeout=0)
+    assert "it asks 90.0 GiB (what its recipe says it takes)" in result
+
+
 def test_a_teardown_ends_the_wait():
     node = Node([1 * GIB])
     with (

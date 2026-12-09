@@ -20,7 +20,8 @@ The verdict is one of three:
   platforms.
 
 * ``tight`` — it runs, but its weights and the engine's overhead come within
-  10% of a node's memory (#173).
+  10% of a node's memory (#173). A recipe that states what a run takes
+  (``memory_gib``) is held to that figure instead of the estimate.
 
 Memory is the last input (#173): a recipe that runs by platform is held
 against each node's memory — VRAM on a discrete card, the unified pool less
@@ -425,7 +426,21 @@ def recipe_need(recipe: dict[str, Any]) -> int | None:
     own :meth:`model_patterns`, as a download does since #208); any other
     counts one format of weight files in the repository. The hub's file list
     is the source, so a model that is not downloaded yet is sized too.
+
+    A recipe that says what a run takes (``engines.<name>.memory_gib``, for
+    the engine the recipe defaults to) is believed over the estimate, and
+    nothing is added to it: the figure is the whole of what a node loses,
+    and it is the claim the plan and the pre-flight hold the same run to. A
+    repository of a picture or clip model carries text encoders, a VAE and
+    often the same transformer twice (one file and a diffusers folder), so
+    the sum of its weight files said "won't run" of models that were
+    running. Without the figure the estimate stands, as it did.
     """
+    stated = _stated_need(recipe)
+    if stated:
+        # A node's worth, as the plan's budget reads it; `memory_fit` splits a
+        # total over the nodes a cluster recipe spans.
+        return stated * nodes_needed(recipe)
     model = str(recipe.get("model") or "")
     if not model:
         return None
@@ -445,15 +460,34 @@ def recipe_need(recipe: dict[str, Any]) -> int | None:
     return weights + RUNTIME_OVERHEAD_BYTES if weights else None
 
 
-def _engine_patterns(recipe: dict[str, Any]) -> list[str]:
+def _engine_of(recipe: dict[str, Any]) -> Any:
+    """The engine the recipe defaults to, as the registry builds it."""
     from spark_pulse.engines import get_registry
 
+    registry = get_registry()
+    name = str(recipe.get("engine") or "")
+    return registry.engine(name, registry.variant_for(name, recipe.get("variant")))
+
+
+def _engine_patterns(recipe: dict[str, Any]) -> list[str]:
     try:
-        registry = get_registry()
-        name = str(recipe.get("engine") or "")
-        engine = registry.engine(
-            name, registry.variant_for(name, recipe.get("variant"))
-        )
-        return list(engine.model_patterns(recipe))
+        return list(_engine_of(recipe).model_patterns(recipe))
     except Exception:  # noqa: BLE001 — no patterns is "the whole repository"
         return []
+
+
+def _stated_need(recipe: dict[str, Any]) -> int | None:
+    """What the recipe says a run on its engine takes from a node, in bytes."""
+    try:
+        stated = _engine_of(recipe).block_memory_bytes(recipe)
+    except Exception:  # noqa: BLE001 — no figure is "estimate it"
+        stated = None
+    if stated:
+        return stated
+    # A listing entry has no engine blocks; it carries the default engine's
+    # figure at the top (`recipe_sources.summarize`).
+    try:
+        gib = float(recipe.get("memory_gib"))
+    except (TypeError, ValueError):
+        return None
+    return int(gib * 2**30) if gib > 0 else None
