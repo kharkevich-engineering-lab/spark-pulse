@@ -375,6 +375,9 @@ function Findings({ report }: { report: DoctorReport }) {
   );
 }
 
+/** Two boot times this far apart are one boot, read twice. */
+const BOOT_TOLERANCE_SECONDS = 120;
+
 interface Props {
   node: ClusterNode;
   /** A repair changes the machine, so whoever holds the node list reloads it. */
@@ -394,7 +397,14 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   // The checks a repair just fixed that only take effect after a reboot. The
   // plan that said so is gone once the finding is, so it is kept from the
   // report the repair started on.
-  const [owesReboot, setOwesReboot] = useState<string[]>([]);
+  const [owesReboot, setOwesReboot] = useState<{ checks: string[]; bootedAt: number | null }>({
+    checks: [],
+    bootedAt: null,
+  });
+  // Whether the password field has ever been wanted: it stays mounted across
+  // the treat's answer, which may have an empty plan, so what was typed is
+  // not lost and the field does not jump away under the cursor.
+  const passwordWanted = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   // One action at a time: each of them diagnoses again when it is done.
@@ -405,11 +415,27 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   const diagnosed = useRef(onDiagnosed);
   diagnosed.current = onDiagnosed;
 
+  /** A fresh answer settles what is still owed a reboot: nothing once the node
+   *  has booted since, and after a plain diagnosis only the checks that still
+   *  read as waiting. A treat's own answer keeps what it has just made owed. */
+  const reconcile = (next: DoctorReport, fromTreat: boolean) => {
+    setOwesReboot((held) => {
+      const booted = next.booted_at ?? null;
+      const rebooted = booted !== null && held.bootedAt !== null && booted > held.bootedAt + BOOT_TOLERANCE_SECONDS;
+      if (rebooted) return { checks: [], bootedAt: booted };
+      if (fromTreat) return held;
+      const waiting = new Set(next.findings.filter((f) => kernelFixOf(f)?.state === "pending").map((f) => f.check));
+      return { ...held, checks: held.checks.filter((c) => waiting.has(c)) };
+    });
+  };
+
   const diagnose = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      setReport(await fetchNodeDoctor(node.id));
+      const next = await fetchNodeDoctor(node.id);
+      reconcile(next, false);
+      setReport(next);
       diagnosed.current?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : t("nodes.doctor.diagnoseFailed"));
@@ -427,7 +453,13 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   const taken = (next: DoctorReport) => {
     const needing = new Set((report?.repairs_plan ?? []).filter((p) => p.needs_reboot).map((p) => p.check));
     const done = next.repairs.filter((r) => r.applied && needing.has(r.check)).map((r) => r.check);
-    if (done.length > 0) setOwesReboot((held) => [...new Set([...held, ...done])]);
+    if (done.length > 0) {
+      setOwesReboot((held) => ({
+        checks: [...new Set([...held.checks, ...done])],
+        bootedAt: held.bootedAt ?? report?.booted_at ?? next.booted_at ?? null,
+      }));
+    }
+    reconcile(next, true);
     setReport(next);
   };
 
@@ -490,11 +522,19 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
   // one (installing the helper is SSH by nature: nothing else can reach root
   // before it is there). A control plane too old to send a plan asks as it did.
   const plan = report?.repairs_plan;
-  const needsPassword = plan === undefined ? true : plan.some((p) => p.needs_password) || canInstall;
+  // A clean-up or a kernel setting named by a click rides the same call, so
+  // either being on offer asks too: its plan entry is not in `repairs_plan`.
+  const kernelOffered = faults.some((f) => {
+    const fix = kernelFixOf(f);
+    return fix !== null && (fix.state !== "offered" || f.verdict === "needs-a-decision");
+  });
+  const needsPassword =
+    (plan === undefined ? canRepair : plan.some((p) => p.needs_password)) || canInstall || canChange || kernelOffered;
+  if (report && needsPassword) passwordWanted.current = true;
   // A reboot is owed for what was just fixed and for a setting written and waiting.
   const pendingReboot = [
     ...new Set([
-      ...owesReboot,
+      ...owesReboot.checks,
       ...faults.filter((f) => kernelFixOf(f)?.state === "pending").map((f) => f.check),
     ]),
   ];
@@ -562,10 +602,9 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
             </div>
           )}
 
-          {(canRepair || canChange || canInstall) && (
+          {passwordWanted.current && (
             <div className="space-y-3">
-              {needsPassword && (
-                <Field label={t("nodes.doctor.sudoPassword")} hint={t("nodes.doctor.sudoNote")}>
+              <Field label={t("nodes.doctor.sudoPassword")} hint={t("nodes.doctor.sudoNote")}>
                   {(control) => (
                     <Input
                       {...control}
@@ -576,8 +615,12 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
                       disabled={busy}
                     />
                   )}
-                </Field>
-              )}
+              </Field>
+            </div>
+          )}
+
+          {(canRepair || canChange || canInstall) && (
+            <div className="space-y-3">
               {canRepair && (
               <Button
                 size="sm"

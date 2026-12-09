@@ -323,5 +323,10 @@ def test_two_concurrent_readers_of_the_same_answer_write_one_row():
 
 
 def test_a_treat_that_never_reached_the_node_says_nothing_was_changed():
-    assert dh.record_treat_failure("n1", "refused", reached=False)
+    assert dh.record_treat_failure("n1", "refused", touched=False)
     assert "nothing was changed" in dh.history("n1")["events"][0]["detail"]
+
+
+def test_a_treat_that_failed_after_repairs_began_says_it_may_have_changed_the_node():
+    assert dh.record_treat_failure("n1", "dropped", touched=True)
+    assert "may have been changed" in dh.history("n1")["events"][0]["detail"]

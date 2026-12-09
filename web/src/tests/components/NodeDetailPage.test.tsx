@@ -191,6 +191,24 @@ describe("NodeDetailPage", () => {
     expect(stale).toHaveTextContent(/Last answer .+ ago\./);
   });
 
+  it("reads the sweep's age exactly, from unix seconds or an ISO time", async () => {
+    const twoHoursAgo = Date.now() / 1000 - 7200;
+    vi.mocked(fetchNodeHealth).mockResolvedValue({
+      node_id: "peer", checked_at: twoHoursAgo, stale: true, reason: "no answer", swept: true, findings: [],
+    });
+    const first = renderAt("/cluster/peer");
+    expect(await screen.findByTestId("node-sweep-stale-peer")).toHaveTextContent("Last answer 2h 0m ago.");
+    first.unmount();
+
+    vi.mocked(fetchNodeHealth).mockResolvedValue({
+      node_id: "peer", checked_at: new Date(twoHoursAgo * 1000).toISOString(), stale: true, reason: "no answer", swept: true, findings: [],
+    });
+    renderAt("/cluster/peer");
+    const stale = await screen.findByTestId("node-sweep-stale-peer");
+    expect(stale).toHaveTextContent("Last answer 2h 0m ago.");
+    expect(stale).not.toHaveTextContent("NaN");
+  });
+
   it("keeps the doctor's history behind a disclosure and reads it only when opened", async () => {
     const user = userEvent.setup();
     vi.mocked(fetchNodeDoctorHistory).mockResolvedValue({

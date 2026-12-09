@@ -204,9 +204,18 @@ def compact(report: dict[str, Any], scrub: Iterable[str] = ()) -> dict[str, Any]
 # ── Writing ──────────────────────────────────────────────────────────────────
 
 
-#: Held across "is this read new?" and the write that records it, so two
-#: readers that saw the same last statuses cannot both write.
-_DIAGNOSE_LOCK = threading.Lock()
+#: One lock per node, held across "is this read new?" and the write that
+#: records it, so two readers that saw the same last statuses cannot both
+#: write, and a slow node never holds another's. It is per process: with
+#: several replicas two can still both write one row, which only costs a
+#: repeated row, never a lost one.
+_DIAGNOSE_LOCKS: dict[str, threading.Lock] = {}
+_DIAGNOSE_LOCKS_GUARD = threading.Lock()
+
+
+def _diagnose_lock(node_id: str) -> threading.Lock:
+    with _DIAGNOSE_LOCKS_GUARD:
+        return _DIAGNOSE_LOCKS.setdefault(node_id, threading.Lock())
 
 
 def _write(node_id: str, rows: list[dict[str, Any]], now: float | None = None) -> bool:
@@ -284,7 +293,7 @@ def record_diagnose(
             "detail": detail,
             "report": compact(report, scrub),
         }
-        with _DIAGNOSE_LOCK:
+        with _diagnose_lock(node_id):
             if last_statuses(node_id) == current:
                 return False
             return _write(node_id, [row])
@@ -341,16 +350,16 @@ def record_treat_failure(
     trigger: str = "manual",
     principal: str = "",
     scrub: Iterable[str] = (),
-    reached: bool = True,
+    touched: bool = True,
 ) -> bool:
     """Keep a treat that raised. It may have changed the node before it did,
-    unless ``reached`` is false: it failed before the node was touched (no
-    connection), and the row says nothing was changed."""
+    unless ``touched`` is false: it failed before any repair step started (only
+    reads had run), and the row says nothing was changed."""
     try:
         text = (
-            f"the treat failed: {error}"
-            if reached
-            else f"the treat failed before reaching the node, nothing was changed: {error}"
+            f"the treat failed, and the node may have been changed: {error}"
+            if touched
+            else f"the treat failed before any repair began, nothing was changed: {error}"
         )
         return _write(
             node_id,

@@ -1575,6 +1575,9 @@ export interface DoctorReport {
   repairs: DoctorRepair[];
   /** Absent from a control plane older than the plan. */
   repairs_plan?: DoctorRepairPlan[];
+  /** When the node booted, unix seconds good to a few seconds; null when no
+   *  read carried an uptime. */
+  booted_at?: number | null;
   healthy: boolean;
 }
 
@@ -1666,7 +1669,7 @@ export interface NodeHealth {
   node_id: string;
   findings: DoctorFinding[];
   /** Unix seconds of the last answer; null before the node has ever answered. */
-  checked_at: number | null;
+  checked_at: number | string | null;
   stale: boolean;
   /** Why the node could not be asked, when `stale`. */
   reason: string;

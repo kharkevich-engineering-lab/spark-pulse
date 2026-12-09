@@ -27,6 +27,18 @@ export function sweepSpeaks(health: NodeHealth | null): boolean {
   return !!health && (health.stale || sweepProblems(health).length + sweepUnknowns(health).length > 0);
 }
 
+/** When the sweep last heard from the node, in seconds since the epoch. The
+ *  API sends unix seconds; an ISO string is read too, so a server that ever
+ *  says so does not show NaN. */
+export function checkedAtSeconds(value: number | string | null | undefined): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  const asNumber = Number(value);
+  if (Number.isFinite(asNumber)) return asNumber;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? null : parsed / 1000;
+}
+
 const TONE: Record<DoctorFinding["status"], string> = {
   ok: "text-muted",
   unknown: "text-muted",
@@ -46,7 +58,8 @@ export default function NodeSweep({
   const { t } = useI18n();
   if (!health || !sweepSpeaks(health)) return null;
   const listed = [...sweepProblems(health), ...sweepUnknowns(health)];
-  const checked = health.checked_at ? new Date(health.checked_at * 1000).toLocaleString() : null;
+  const checkedAt = checkedAtSeconds(health.checked_at);
+  const checked = checkedAt !== null ? new Date(checkedAt * 1000).toLocaleString() : null;
   return (
     <div className="space-y-1.5" data-testid={`node-sweep-${nodeId}`}>
       {health.stale && (
@@ -55,9 +68,9 @@ export default function NodeSweep({
             ? t("nodesPage.sweepOff")
             : t("nodesPage.sweepStale", { reason: health.reason || t("nodesPage.sweepNoReason") })}
           {checked ? ` ${t("nodesPage.sweepKept", { when: checked })}` : ""}
-          {health.checked_at
+          {checkedAt !== null
             ? ` ${t("nodesPage.sweepAge", {
-                age: formatDuration(Math.max(0, Math.floor(Date.now() / 1000 - health.checked_at))),
+                age: formatDuration(Math.max(0, Math.floor(Date.now() / 1000 - checkedAt))),
               })}`
             : ""}
         </p>

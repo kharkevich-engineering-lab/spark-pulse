@@ -14,13 +14,12 @@ Every finding says who can fix it:
 
 Two things are known before anything is clicked, from the plan the diagnosis returns (`repairs_plan`, one entry per actionable finding):
 
-- **The sudo password is asked for only when it will be used.** The field appears when the plan has an SSH step that needs one, and when the helper itself has to be installed over SSH. A node whose repairs all ride the helper never sees it.
-- **A reboot is a banner.** A setting that is written and waiting for a reboot, and a repair that was applied and only takes effect after one, are a single line above the findings. The doctor never reboots a node.
+- **The sudo password is asked for only when it will be used.** The field appears when the plan has an SSH step that needs one, and when the helper itself has to be installed over SSH, or a node clean-up or a kernel setting is on offer (those are named by a click and have no plan entry). Once shown it stays, with what was typed, across a repair's answer. A node whose repairs all ride the helper never sees it.
+- **A reboot is a banner.** A setting that is written and waiting for a reboot, and a repair that was applied and only takes effect after one, are a single line above the findings. It clears when a later read puts the node's boot time after the one it was waiting on. The doctor never reboots a node.
 
 After a repair, **What was done** lists each step with *how* it was carried out: **by the helper**, **over SSH**, or **run this yourself** (the line is in the step's detail). A step that is only a re-check names none. The node page's **Doctor history** is a disclosure under the findings; it is read only when opened.
 
 ## Where the answers come from
-
 
 Opening a node's row runs the doctor and shows what it found under that row, beside what the machine's ConnectX ports are doing. A diagnosis changes nothing, so it needs no second button, and it no longer covers the list of machines it is about.
 
@@ -49,15 +48,13 @@ The doctor knows **kernels with a reported regression**. `spark_pulse/agent/know
 
 ## Repairs, and how one picks its way in
 
-**Repair what is fixable** acts only on `fixable-here` findings and checks again afterwards; it never touches a node clean-up, a kernel setting or the helper install, which are each named by a click of their own. Each repair has an ordered list of transports and takes the first one available on that node:
+**Repair what is fixable** acts only on `fixable-here` findings and checks again afterwards; it never touches a node clean-up, a kernel setting or the helper install, which are each named by a click of their own. Each repair has an ordered list of transports and takes the first one available on that node: It is the one button that changes anything, and and each repair says what it did — a docker-group add now restarts the user's service manager so the group is in effect, rather than sending you to log in again. The control node is diagnosed the same way over its own agent, but not repaired over SSH: upgrade and restart the control plane instead.
 
 1. **The helper.** The node's privileged helper does the root step itself (`EnableLinger`, `AddAgentUserToGroup`, `MoveAsideBuildkitDb`, `RestartDocker`, `SetTimeSync`, `SetKernelCmdlineSnippet`, `ChownEngineCaches`, `SetGpuPersistence`, `SetTuning` and `SetConsequentialTuning`). It needs no password and no SSH login. It is used only when the node's helper offers the action. **A disruptive repair** (one that restarts Docker or the user manager, rewrites group membership, moves a database aside or writes a kernel setting) rides the helper **only while sign-in is on**: with it off, anyone who can reach the API counts as the operator, so such a repair stays a decision, and the finding says so.
 2. **SSH with sudo.** The control plane's key logs in as the registry's SSH user and runs the same step under `sudo`, with the password typed into the dialog or none when the agent's sudoers drop-in is installed. It needs an SSH user, and a sudo path when the step needs root.
 3. **A line for a person.** When neither is available, the finding becomes `needs-a-human-on-that-machine` and carries the exact line to run there.
 
-**With no helper** installed (or one that does not offer the action) the order is simply SSH, then the line: the repairs are the ones this page has always described. **The control node** is never logged into over SSH: it takes the helper when it has one, and otherwise hands you the `sudo` lines. A transport that turns out unusable at the moment of the step (the helper says it is unavailable, the login drops) falls through to the next one, and the step's `via` records the one that actually ran.
-
-**Repair what is fixable** acts only on the first kind and checks again afterward. It is the one button that changes anything, and each repair says what it did — a docker-group add now restarts the user's service manager so the group is in effect, rather than sending you to log in again. The control node is diagnosed the same way over its own agent, but not repaired over SSH: upgrade and restart the control plane instead.
+**With no helper** installed (or one that does not offer the action) the order is simply SSH, then the line: **The control node** is never logged into over SSH: it takes the helper when it has one, and otherwise hands you the `sudo` lines. A transport that turns out unusable at the moment of the step (the helper says it is unavailable, the login drops) falls through to the next one, and the step's `via` records the one that actually ran.
 
 ## The sweep and the history
 
@@ -68,6 +65,5 @@ The **Doctor history** keeps, per node, a read that found something or whose res
 ## API
 
 The API is `GET /api/nodes/{id}/doctor` (diagnose) and `POST /api/nodes/{id}/doctor` (treat). A treat names the clean-ups to change in `apply` and `restore`; without them it never touches one. `apply` may also name `helper`, which installs the privileged helper and is the only way it is installed.
-
 
 `GET /api/nodes/{id}/doctor/history` returns the kept history, newest first (`limit`, `before_seq`); the MCP tools are `diagnose_node`, `treat_node` and `get_node_doctor_history`. The text of a finding's `detail` and `remedy` is written by the control plane in English and is not translated; the dialog's own words are.

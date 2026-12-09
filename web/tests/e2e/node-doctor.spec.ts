@@ -45,7 +45,7 @@ async function firstNodeId(request: import("@playwright/test").APIRequestContext
   return peer.id;
 }
 
-test("the doctor groups findings, shows how a repair ran and asks for no password it will not use", async ({
+test("the doctor groups findings, shows how a repair ran and offers the password only where it may be used", async ({
   page,
   request,
 }) => {
@@ -95,8 +95,8 @@ test("the doctor groups findings, shows how a repair ran and asks for no passwor
   // What passed stays folded, under no header of its own.
   await expect(page.getByTestId("doctor-group-agent")).toHaveCount(0);
   await expect(page.getByTestId("doctor-reboot-banner")).toContainText("cma-signature");
-  // Every step in the plan rides the helper: nothing here needs a password.
-  await expect(page.getByLabel("sudo password")).toHaveCount(0);
+  // The kernel setting can be taken away by a click, which may need SSH.
+  await expect(page.getByLabel("sudo password")).toHaveCount(1);
 
   await page.getByRole("button", { name: "Repair what is fixable" }).click();
   await expect(page.getByTestId("doctor-via-docker-socket")).toContainText("by the helper");
@@ -126,5 +126,27 @@ test("the sudo password is asked for when the plan has an SSH step that needs on
   await gotoPage(page, `/cluster/${id}`);
   await page.getByRole("button", { name: "Run checks" }).click();
   await expect(page.getByLabel("sudo password")).toBeVisible();
+  await expectNoCrash(page);
+});
+
+test("a node whose repairs all ride the helper is asked for no password", async ({ page, request }) => {
+  const id = await firstNodeId(request);
+  await page.route(`**/api/nodes/${id}/doctor`, (route) =>
+    route.fulfill({
+      json: {
+        node_id: id,
+        host: "10.0.0.11",
+        channels: ["agent"],
+        healthy: false,
+        findings: [finding("docker-socket", "broken", "runtime")],
+        repairs: [],
+        repairs_plan: [plan("docker-socket")],
+      },
+    }),
+  );
+  await gotoPage(page, `/cluster/${id}`);
+  await page.getByRole("button", { name: "Run checks" }).click();
+  await expect(page.getByRole("button", { name: "Repair what is fixable" })).toBeVisible();
+  await expect(page.getByLabel("sudo password")).toHaveCount(0);
   await expectNoCrash(page);
 });

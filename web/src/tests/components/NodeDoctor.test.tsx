@@ -593,6 +593,118 @@ describe("NodeDoctor", () => {
       await waitFor(() => expect(screen.getByTestId("doctor-reboot-banner")).toHaveTextContent("docker-socket"));
     });
 
+    it("clears the reboot banner once the node has booted since", async () => {
+      const user = userEvent.setup();
+      const clean = (id: NodeTuningId): DoctorFinding => ({
+        check: `tuning-${id}`,
+        status: "warn",
+        detail: "",
+        channel: "agent",
+        verdict: "fixable-here",
+        remedy: "",
+        tuning: {
+          id,
+          present: true,
+          applied: false,
+          consequential: false,
+          can_treat: true,
+          memory_bytes: null,
+          apply_commands: [],
+          restore_commands: [],
+        },
+      });
+      vi.mocked(fetchNodeDoctor).mockResolvedValue(
+        report({
+          findings: [f("docker-socket", "broken", "runtime"), clean("bluetooth")],
+          repairs_plan: [plan("docker-socket", { needs_reboot: true })],
+          booted_at: 1_000_000,
+        }),
+      );
+      vi.mocked(treatNode)
+        .mockResolvedValueOnce(
+          report({
+            findings: [clean("bluetooth")],
+            repairs: [{ check: "docker-socket", action: "a", applied: true, detail: "ok", via: "helper" }],
+            booted_at: 1_000_005,
+          }),
+        )
+        .mockResolvedValueOnce(report({ findings: [], booted_at: 1_005_000 }));
+      render(<NodeDoctor node={node()} onChanged={() => {}} />);
+      await screen.findByTestId("doctor-findings");
+      await user.click(screen.getByRole("button", { name: "Repair what is fixable" }));
+      // Read twice a few seconds apart is one boot: the banner stays.
+      await waitFor(() => expect(screen.getByTestId("doctor-reboot-banner")).toHaveTextContent("docker-socket"));
+      await user.click(screen.getByRole("button", { name: "Apply" }));
+      // A later boot time is a reboot: nothing is owed any more.
+      await waitFor(() => expect(screen.queryByTestId("doctor-reboot-banner")).toBeNull());
+    });
+
+    it("keeps a pending kernel setting in the banner only while the node still reads it as pending", async () => {
+      vi.mocked(fetchNodeDoctor).mockResolvedValue(
+        report({ findings: [f("cma-signature", "ok", "kernel")], booted_at: 5 }),
+      );
+      render(<NodeDoctor node={node()} onChanged={() => {}} />);
+      await screen.findByTestId("doctor-findings");
+      expect(screen.queryByTestId("doctor-reboot-banner")).toBeNull();
+    });
+
+    it("still asks for the password when a clean-up or a kernel setting is on offer, with an empty plan", async () => {
+      vi.mocked(fetchNodeDoctor).mockResolvedValue(
+        report({
+          findings: [
+            {
+              check: "tuning-bluetooth",
+              status: "warn",
+              detail: "",
+              channel: "agent",
+              verdict: "fixable-here",
+              remedy: "",
+              tuning: {
+                id: "bluetooth",
+                present: true,
+                applied: false,
+                consequential: false,
+                can_treat: true,
+                memory_bytes: null,
+                apply_commands: [],
+                restore_commands: [],
+              },
+            },
+          ],
+          repairs_plan: [],
+        }),
+      );
+      const { unmount } = render(<NodeDoctor node={node()} onChanged={() => {}} />);
+      await screen.findByTestId("doctor-tuning");
+      expect(screen.getByLabelText("sudo password")).toBeInTheDocument();
+      unmount();
+
+      vi.mocked(fetchNodeDoctor).mockResolvedValue(
+        report({
+          findings: [f("cma-signature", "warn", "kernel", { verdict: "needs-a-decision", reading: "kernel_fix:kho-off" })],
+          repairs_plan: [],
+        }),
+      );
+      render(<NodeDoctor node={node()} onChanged={() => {}} />);
+      await screen.findByTestId("doctor-kernel-fix");
+      expect(screen.getByLabelText("sudo password")).toBeInTheDocument();
+    });
+
+    it("keeps the password field mounted, with what was typed, across a treat that leaves an empty plan", async () => {
+      const user = userEvent.setup();
+      vi.mocked(fetchNodeDoctor).mockResolvedValue(
+        report({ repairs_plan: [plan("docker-socket", { transport: "ssh", needs_ssh: true, needs_password: true })] }),
+      );
+      vi.mocked(treatNode).mockResolvedValue(report({ findings: [], repairs: [], repairs_plan: [] }));
+      render(<NodeDoctor node={node()} onChanged={() => {}} />);
+      await screen.findByTestId("doctor-findings");
+      await user.type(screen.getByLabelText("sudo password"), "pw");
+      await user.click(screen.getByRole("button", { name: "Repair what is fixable" }));
+      await waitFor(() => expect(treatNode).toHaveBeenCalledWith("peer", "pw"));
+      await screen.findByText("Nothing wrong that the doctor can see.");
+      expect(screen.getByLabelText("sudo password")).toHaveValue("pw");
+    });
+
     it("shows no banner when nothing waits on a reboot", async () => {
       render(<NodeDoctor node={node()} onChanged={() => {}} />);
       await screen.findByTestId("doctor-findings");

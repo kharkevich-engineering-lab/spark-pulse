@@ -767,6 +767,7 @@ class TestDoctor:
             install_helper=False,
             auth_enabled=False,
             force=False,
+            progress=None,
         ):
             seen["node_id"] = node_id
             seen["named"] = (list(apply), list(restore))
@@ -1260,3 +1261,23 @@ async def test_a_doctor_call_over_mcp_with_auth_on_is_attributed(
     assert response.json()["result"]["isError"] is False
     row = doctor_history.history(PEER_ID)["events"][0]
     assert row["trigger"] == "mcp" and row["principal"] == "op-1@example.test"
+
+
+async def test_a_treat_dropped_after_its_first_step_may_have_changed_the_node(
+    client, running, monkeypatch
+):
+    from spark_pulse.agent import doctor as node_doctor
+    from spark_pulse.agent.bootstrap_transport import Unreachable
+    from spark_pulse.tools import doctor_history
+
+    async def fake_treat(server, node_id, *, progress=None, **kwargs):
+        progress["steps_started"] = True
+        raise Unreachable("connection dropped")
+
+    monkeypatch.setattr(node_doctor, "treat", fake_treat)
+    assert (
+        await client.post(f"/api/nodes/{PEER_ID}/doctor", json={})
+    ).status_code == 502
+    row = doctor_history.history(PEER_ID)["events"][0]
+    assert "may have been changed" in row["detail"]
+    assert "nothing was changed" not in row["detail"]
