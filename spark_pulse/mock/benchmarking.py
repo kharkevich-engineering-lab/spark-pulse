@@ -11,6 +11,12 @@ from typing import Any
 
 from filelock import FileLock
 
+from spark_pulse.tools.benchmarking import (  # noqa: F401 — re-exported, not re-implemented
+    MEDIA_DEFAULTS,
+    MEDIA_KINDS,
+    benchmark_kind,
+)
+
 logger = logging.getLogger(__name__)
 
 # ── Constants (must match real module for monkeypatching to work) ────────────
@@ -176,12 +182,69 @@ def create_benchmark(
     return record
 
 
+#: Seconds for one picture or clip in simulation: the order of what a GB10
+#: measured (a klein picture, a short LTX clip), so a page drawn from it reads
+#: like the real thing.
+_MEDIA_SECONDS = {"image": 2.1, "video": 68.0}
+
+
+def _media_kind(deployment_id: str) -> str | None:
+    """``image`` or ``video`` when the run serves one of them, else ``None``."""
+    from spark_pulse import tools  # noqa: PLC0415 — the switched package
+
+    try:
+        deployment = tools.deploy_dispatch.get_deployment(deployment_id) or {}
+    except Exception:  # noqa: BLE001 — unknown is chat
+        return None
+    kind = str(deployment.get("serves") or "")
+    return kind if kind in MEDIA_KINDS else None
+
+
+def _media_results(kind: str, params: dict) -> dict:
+    """Canned figures in the shape the real driver answers."""
+    defaults = MEDIA_DEFAULTS[kind]
+    count = max(1, min(int(params.get("requests") or defaults["requests"]), 20))
+    base = _MEDIA_SECONDS[kind]
+    seconds = [round(base * (0.95 + random.random() * 0.1), 2) for _ in range(count)]
+    mean = sum(seconds) / len(seconds)
+    settings = {
+        k: params[k]
+        for k in ("size", "steps", "seconds", "num_frames", "fps", "guidance_scale")
+        if params.get(k) is not None
+    }
+    for key in ("size", "seconds"):
+        if key in defaults and "num_frames" not in settings:
+            settings.setdefault(key, defaults[key])
+    return {
+        "tool": "spark-pulse",
+        "kind": kind,
+        "model": "simulated",
+        "seconds_per_item": round(mean, 2),
+        "seconds_min": min(seconds),
+        "seconds_max": max(seconds),
+        "items_per_minute": round(60.0 / mean, 2),
+        "items": count,
+        "warmup_seconds": (
+            round(base * 1.4, 2) if params.get("warmup", defaults["warmup"]) else None
+        ),
+        "settings": settings,
+        "prompt": str(params.get("prompt") or defaults["prompt"]),
+        "tests": [{"seconds": s, "bytes": 150000} for s in seconds],
+    }
+
+
 def execute_benchmark(benchmark_id: str) -> None:
     """Mock: completes a running benchmark, mimicking llama_benchy behavior."""
     with _atomic_benchmarks() as benchmarks:
         for b in benchmarks:
             if b["benchmark_id"] == benchmark_id and b.get("status") == "running":
                 params = b.get("params", {})
+                media = _media_kind(b.get("deployment_id", ""))
+                if media:
+                    b["status"] = "completed"
+                    b["completed_at"] = datetime.now(timezone.utc).isoformat()
+                    b["results"] = _media_results(media, params)
+                    return
                 try:
                     try:
                         # Try to use llama_benchy if available (mimics real behavior)

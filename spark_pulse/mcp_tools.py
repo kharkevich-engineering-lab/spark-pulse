@@ -1046,15 +1046,20 @@ TOOLS: list[Tool] = [
     Tool(
         "run_benchmark",
         "Benchmark a run",
-        "Benchmark a running chat run with llama-benchy. Returns at once with "
-        "status running; poll get_benchmark. Needs benchmarking turned on "
-        "(get_config)",
+        "Benchmark a running run: a chat run with llama-benchy, a run that "
+        "serves pictures or clips by timing them (seconds for one). Returns "
+        "at once with status running; poll get_benchmark. Needs benchmarking "
+        "turned on (get_config)",
         "POST",
         "/benchmarks",
         properties={
             "deployment_id": RUN_ID,
             "baseline_id": _s("A benchmark id to compare against"),
-            "params": _o("llama-benchy parameters"),
+            "params": _o(
+                "llama-benchy parameters for a chat run; for pictures or clips: "
+                "requests, size, steps, guidance_scale, warmup, prompt, timeout, "
+                "and for clips seconds or num_frames with fps"
+            ),
         },
         required=("deployment_id",),
     ),

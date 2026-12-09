@@ -151,11 +151,13 @@ def compare_runs(req: CompareRunsRequest):
 def run_benchmark(req: RunBenchmarkRequest, background_tasks: BackgroundTasks):
     """Start a new benchmark. Returns immediately with status='running'.
 
-    409 for a run that does not serve chat: llama-benchy drives chat
-    completions, so against an embeddings endpoint it would record a failure
-    that says nothing about the run. The kind is read off the deployment
-    record, which kept it from the recipe when the run started. An id with no
-    record is left to the benchmark itself, as it always was.
+    What is measured follows what the run serves: a chat run is driven by
+    llama-benchy, a run that serves pictures or clips is timed over its own
+    API. 409 for a kind with no driver (embedding, speech): llama-benchy
+    against an embeddings endpoint would record a failure that says nothing
+    about the run. The kind is read off the deployment record, which kept it
+    from the recipe when the run started. An id with no record is left to the
+    benchmark itself, as it always was.
     """
     if not config.benchmarking_enabled:
         # The Runs page reads no benchmarks while this is off, so one started
@@ -164,22 +166,28 @@ def run_benchmark(req: RunBenchmarkRequest, background_tasks: BackgroundTasks):
             status_code=409,
             detail="benchmarking is disabled; turn it on in Settings → Features",
         )
-    tool = tools.benchmarking.tool_status()
-    if not tool["available"]:
-        raise HTTPException(
-            status_code=503,
-            detail=f"{tool['reason']}. Install it: {tool['install']}",
-        )
+    kind = tools.recipe_schema.DEFAULT_SERVES
     deployment = tools.deployment_records.get(req.deployment_id)
     if deployment is not None:
         serves = tools.recipe_schema.serves_of(deployment)
-        if serves != tools.recipe_schema.DEFAULT_SERVES:
+        kind = tools.benchmarking.benchmark_kind(serves)
+        if kind is None:
             raise HTTPException(
                 status_code=409,
                 detail=(
-                    f"run {req.deployment_id} serves {serves}; benchmarks drive "
-                    "chat completions, so only a chat run can be benchmarked"
+                    f"run {req.deployment_id} serves {serves}; a benchmark "
+                    "measures chat completions, pictures or clips, and nothing "
+                    "here measures that"
                 ),
+            )
+    if kind == tools.recipe_schema.DEFAULT_SERVES:
+        # Only a chat run needs the tool: pictures and clips are timed by the
+        # control plane itself.
+        tool = tools.benchmarking.tool_status()
+        if not tool["available"]:
+            raise HTTPException(
+                status_code=503,
+                detail=f"{tool['reason']}. Install it: {tool['install']}",
             )
     record = tools.benchmarking.create_benchmark(
         deployment_id=req.deployment_id,

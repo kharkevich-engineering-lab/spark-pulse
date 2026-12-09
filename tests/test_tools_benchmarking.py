@@ -155,6 +155,32 @@ class TestExecuteBenchmark:
         assert updated["completed_at"] is not None
         assert updated["results"] == {"throughput": 42.0, "latency_ms": 10.0}
 
+    @pytest.mark.parametrize("kind", ["image", "video"])
+    def test_a_picture_or_clip_run_gets_seconds_in_the_real_shape(
+        self, monkeypatch, _bench_path, kind
+    ):
+        """Simulation answers what the real driver does: seconds for one, the
+        settings asked, and no token figures. No llama-benchy is needed."""
+        from spark_pulse import tools
+        from spark_pulse.tools import benchmarking
+
+        monkeypatch.setattr(
+            tools.deploy_dispatch,
+            "get_deployment",
+            lambda _id: {"id": "dep-1", "serves": kind},
+        )
+        record = benchmarking.create_benchmark("dep-1", params={"requests": 2})
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        updated = benchmarking.get_benchmark(record["benchmark_id"])
+        assert updated["status"] == "completed"
+        results = updated["results"]
+        assert results["kind"] == kind and results["items"] == 2
+        assert results["seconds_min"] <= results["seconds_per_item"]
+        assert results["seconds_per_item"] <= results["seconds_max"]
+        assert "throughput" not in results
+
     def test_execute_missing_benchmark_id(self, monkeypatch, _bench_path):
         """execute_benchmark silently does nothing for missing ID."""
         from spark_pulse.tools import benchmarking

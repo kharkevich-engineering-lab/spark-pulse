@@ -1,4 +1,8 @@
-"""Benchmarking tools — run llama-benchy against model deployments and store results.
+"""Benchmarking tools — measure a deployment and store the result.
+
+A chat run is driven by llama-benchy. A run that serves pictures or clips is
+driven here, over its own HTTP API: the question for those is how long one
+takes at stated settings, which no token-counting tool answers.
 
 Benchmarks are tracked per recipe/model, enabling historical comparison
 across different configurations and runs.
@@ -14,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime, timezone
@@ -371,7 +376,11 @@ def execute_benchmark(benchmark_id: str) -> None:
         params = record.get("params", {})
 
         try:
-            bench_results = _run_llama_benchy(record, params)
+            kind = _kind_of(record)
+            if kind in MEDIA_KINDS:
+                bench_results = _run_media(record, params, kind)
+            else:
+                bench_results = _run_llama_benchy(record, params)
 
             record["status"] = "completed"
             record["completed_at"] = datetime.now(timezone.utc).isoformat()
@@ -527,6 +536,263 @@ def _summarize_benchy(raw: dict) -> dict:
         },
     }
     return summary
+
+
+# ── Pictures and clips ───────────────────────────────────────────────────────
+
+#: The kinds measured here rather than by llama-benchy. A kind in neither set
+#: (embedding, speech) has no driver, and the router refuses it.
+MEDIA_KINDS = frozenset({"image", "video"})
+
+#: What a media benchmark asks for when the request names nothing.
+#:
+#: Pictures: three at 1024x1024 after one that is thrown away, because the
+#: first request after a start pays for whatever the engine loads lazily.
+#: Clips: one, short, and no warm-up — a clip takes minutes on a GB10 (three
+#: seconds of Wan 2.2 TI2V-5B took five to seven), so a second one doubles the
+#: wait to learn little. ``steps`` is left to the server unless asked for: the
+#: right count is the model's, and a recipe's notes say what it is.
+MEDIA_DEFAULTS: dict[str, dict[str, Any]] = {
+    "image": {
+        "requests": 3,
+        "warmup": True,
+        "size": "1024x1024",
+        "timeout": 900,
+        "prompt": "A lighthouse on a cliff at dawn, waves below, photograph",
+    },
+    "video": {
+        "requests": 1,
+        "warmup": False,
+        "seconds": 3,
+        "timeout": 3600,
+        "prompt": "A red fox runs through a snowy park toward the camera",
+    },
+}
+
+#: How often a clip's job is asked whether it is done. A clip's time is read
+#: to this precision, which is nothing beside the minutes it takes.
+VIDEO_POLL_SECONDS = 2.0
+
+#: A job in one of these is still being made; anything else has ended.
+_VIDEO_PENDING = frozenset({"queued", "in_progress"})
+
+
+def benchmark_kind(serves: str | None) -> str | None:
+    """Which driver measures a run that serves ``serves``, or ``None``.
+
+    ``chat`` for llama-benchy, ``image`` or ``video`` for the driver here.
+    Asked by the router before a record is made, so a kind with no driver is
+    refused at the click rather than failing in the background.
+    """
+    kind = serves or "chat"
+    if kind == "chat" or kind in MEDIA_KINDS:
+        return kind
+    return None
+
+
+def _kind_of(record: dict) -> str:
+    """What the run a benchmark names serves, read where the run is recorded.
+
+    The benchmark record does not carry it: the deployment does, and kept it
+    from its recipe when it started. A run that cannot be found is chat, as it
+    was before there was anything else to be.
+    """
+    from spark_pulse import tools  # noqa: PLC0415 — the switched package
+
+    try:
+        deployment = tools.deploy_dispatch.get_deployment(
+            record.get("deployment_id", "")
+        )
+    except Exception:  # noqa: BLE001 — unknown is chat, never a failed benchmark
+        return "chat"
+    return str((deployment or {}).get("serves") or "chat")
+
+
+def _media_settings(kind: str, params: dict) -> dict[str, Any]:
+    """What one request asks for: the caller's values over the kind's defaults."""
+    defaults = MEDIA_DEFAULTS[kind]
+    settings: dict[str, Any] = {
+        "prompt": str(params.get("prompt") or defaults["prompt"]),
+    }
+    size = params.get("size") or defaults.get("size")
+    if size:
+        settings["size"] = str(size)
+    if params.get("steps") is not None:
+        settings["steps"] = int(params["steps"])
+    if params.get("guidance_scale") is not None:
+        settings["guidance_scale"] = float(params["guidance_scale"])
+    if kind == "video":
+        # Frames and a frame rate say a length too, and say it the same way on
+        # both engines; `seconds` means 24 frames each on vLLM-Omni whatever
+        # the model was made for. When frames are named, seconds are not sent.
+        if params.get("num_frames") is not None:
+            settings["num_frames"] = int(params["num_frames"])
+            if params.get("fps") is not None:
+                settings["fps"] = int(params["fps"])
+        else:
+            settings["seconds"] = int(params.get("seconds") or defaults["seconds"])
+    return settings
+
+
+def _served_name(client: Any, base_url: str, deployment: dict) -> str:
+    """The name the server answers to: the record's, else what it lists."""
+    served = str(deployment.get("served_model") or "").strip()
+    if served:
+        return served
+    try:
+        listed = client.get(f"{base_url}/models", timeout=20).json()
+        return str(listed["data"][0]["id"])
+    except Exception:  # noqa: BLE001 — a server with no listing still takes a name
+        return str(deployment.get("model") or "")
+
+
+def _refusal(response: Any) -> str:
+    return f"{response.status_code} {str(response.text)[:400]}"
+
+
+def _one_picture(
+    client: Any, base_url: str, model: str, s: dict, timeout: float
+) -> int:
+    """Ask for one picture; the size of the answer in bytes. Raises on a refusal."""
+    body: dict[str, Any] = {
+        "model": model,
+        "prompt": s["prompt"],
+        "n": 1,
+        "response_format": "b64_json",
+    }
+    if "size" in s:
+        body["size"] = s["size"]
+    if "steps" in s:
+        body["num_inference_steps"] = s["steps"]
+    if "guidance_scale" in s:
+        body["guidance_scale"] = s["guidance_scale"]
+    response = client.post(f"{base_url}/images/generations", json=body, timeout=timeout)
+    if response.status_code != 200:
+        raise RuntimeError(f"the engine refused the picture: {_refusal(response)}")
+    return len(response.content)
+
+
+def _one_clip(client: Any, base_url: str, model: str, s: dict, timeout: float) -> int:
+    """Make one clip — create the job, wait for it, fetch it; its size in bytes.
+
+    A multipart form, which is what both engines read. The job is polled until
+    it leaves ``queued``/``in_progress``; anything but ``completed`` is a
+    failure with the engine's own words.
+    """
+    form: dict[str, str] = {"model": model, "prompt": s["prompt"]}
+    for field, key in (
+        ("size", "size"),
+        ("seconds", "seconds"),
+        ("num_frames", "num_frames"),
+        ("fps", "fps"),
+        ("num_inference_steps", "steps"),
+        ("guidance_scale", "guidance_scale"),
+    ):
+        if key in s:
+            form[field] = str(s[key])
+    deadline = time.monotonic() + timeout
+    # `files` with no file name is how httpx sends plain multipart fields.
+    response = client.post(
+        f"{base_url}/videos",
+        files={name: (None, value) for name, value in form.items()},
+        timeout=60,
+    )
+    if response.status_code != 200:
+        raise RuntimeError(f"the engine refused the clip: {_refusal(response)}")
+    job = str(response.json().get("id") or "")
+    if not job:
+        raise RuntimeError("the engine accepted the clip but named no job")
+    while True:
+        state = client.get(f"{base_url}/videos/{job}", timeout=30).json()
+        status = str(state.get("status") or "")
+        if status not in _VIDEO_PENDING:
+            break
+        if time.monotonic() > deadline:
+            raise RuntimeError(
+                f"the clip was still {status} after {timeout:.0f}s (job {job})"
+            )
+        time.sleep(VIDEO_POLL_SECONDS)
+    if status != "completed":
+        reason = state.get("error") or "no reason given"
+        raise RuntimeError(f"the clip ended as {status}: {str(reason)[:400]}")
+    content = client.get(f"{base_url}/videos/{job}/content", timeout=300)
+    if content.status_code != 200:
+        raise RuntimeError(f"the clip could not be fetched: {_refusal(content)}")
+    return len(content.content)
+
+
+def _summarize_media(
+    kind: str, model: str, settings: dict, tests: list[dict], warmup: float | None
+) -> dict:
+    """The figures the page and compare read for a picture or clip benchmark.
+
+    Seconds for one, not tokens a second: ``throughput`` and ``ttft_ms`` are
+    left out rather than filled with something that is not tokens, so a column
+    that reads them shows a dash and a comparison never sets a picture's
+    seconds beside a model's tokens.
+    """
+    seconds = [t["seconds"] for t in tests]
+    mean = sum(seconds) / len(seconds)
+    return {
+        "tool": "spark-pulse",
+        "kind": kind,
+        "model": model,
+        "seconds_per_item": round(mean, 2),
+        "seconds_min": round(min(seconds), 2),
+        "seconds_max": round(max(seconds), 2),
+        "items_per_minute": round(60.0 / mean, 2) if mean else None,
+        "items": len(seconds),
+        "warmup_seconds": round(warmup, 2) if warmup is not None else None,
+        "settings": {k: v for k, v in settings.items() if k != "prompt"},
+        "prompt": settings["prompt"],
+        "tests": tests,
+    }
+
+
+def _run_media(record: dict, params: dict, kind: str) -> dict:
+    """Time pictures or clips on the deployment the record names.
+
+    A client of the run's own HTTP endpoint, as the chat benchmark is: on the
+    node rank zero runs on, by the name the server answers to. One request
+    after another — both engines serve one at a time, so several at once would
+    measure the queue.
+    """
+    import httpx  # noqa: PLC0415 — as `readiness` imports it
+
+    from spark_pulse import tools  # noqa: PLC0415 — the switched package
+
+    deployment = tools.deploy_dispatch.get_deployment(record.get("deployment_id", ""))
+    deployment = deployment or {}
+    port = int(params.get("port") or deployment.get("port") or 8000)
+    base_url = f"http://{tools.readiness.api_host_of(deployment)}:{port}/v1"
+    defaults = MEDIA_DEFAULTS[kind]
+    settings = _media_settings(kind, params)
+    count = max(1, min(int(params.get("requests") or defaults["requests"]), 20))
+    warm = bool(params.get("warmup", defaults["warmup"]))
+    timeout = float(params.get("timeout") or defaults["timeout"])
+    one = _one_picture if kind == "image" else _one_clip
+
+    def timed(client: Any, model: str) -> dict:
+        started = time.monotonic()
+        size = one(client, base_url, model, settings, timeout)
+        return {"seconds": round(time.monotonic() - started, 2), "bytes": size}
+
+    try:
+        with httpx.Client() as client:
+            model = _served_name(client, base_url, deployment)
+            logger.info(
+                "Running %s benchmark: %d request(s) to %s as %s, %s",
+                kind,
+                count,
+                base_url,
+                model,
+                {k: v for k, v in settings.items() if k != "prompt"},
+            )
+            warmup = timed(client, model)["seconds"] if warm else None
+            tests = [timed(client, model) for _ in range(count)]
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f"the engine at {base_url} did not answer: {exc}") from exc
+    return _summarize_media(kind, model, settings, tests, warmup)
 
 
 #: What an operator runs to get the tool, said everywhere it is missing.

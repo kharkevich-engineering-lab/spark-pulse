@@ -319,14 +319,32 @@ class TestBenchmarkRefusal:
         assert "serves embedding" in resp.json()["detail"]
         create.assert_not_called()
 
-    @pytest.mark.parametrize("kind", ["image", "video", "speech"])
-    def test_every_run_that_does_not_serve_chat_is_refused(self, client, kind):
-        """The rule is "not chat", not a list of kinds: a clip is no more a
-        chat completion than an embedding is."""
-        resp, create = self._post(client, {"id": "dep-1", "serves": kind})
+    def test_a_kind_nothing_measures_is_refused(self, client):
+        """Speech has no driver, as embedding has none: refused at the click
+        rather than failed in the background."""
+        resp, create = self._post(client, {"id": "dep-1", "serves": "speech"})
         assert resp.status_code == 409
-        assert f"serves {kind}" in resp.json()["detail"]
+        assert "serves speech" in resp.json()["detail"]
         create.assert_not_called()
+
+    @pytest.mark.parametrize("kind", ["image", "video"])
+    def test_a_run_that_serves_pictures_or_clips_is_benchmarked(self, client, kind):
+        """Timed over its own API: seconds for one, not tokens a second."""
+        resp, create = self._post(client, {"id": "dep-1", "serves": kind})
+        assert resp.status_code == 200
+        create.assert_called_once()
+
+    @pytest.mark.parametrize("kind", ["image", "video"])
+    def test_pictures_and_clips_do_not_need_llama_benchy(self, client, kind):
+        """The control plane times those itself, so a missing llama-benchy
+        refuses a chat benchmark and nothing else."""
+        missing = {"available": False, "reason": "not installed", "install": "pip"}
+        with patch.object(tools.benchmarking, "tool_status", return_value=missing):
+            media, create = self._post(client, {"id": "dep-1", "serves": kind})
+            chat, _ = self._post(client, {"id": "dep-1", "serves": "chat"})
+        assert media.status_code == 200
+        create.assert_called_once()
+        assert chat.status_code == 503
 
     def test_a_chat_run_is_benchmarked(self, client):
         resp, create = self._post(client, {"id": "dep-1", "serves": "chat"})
