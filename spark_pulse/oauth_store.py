@@ -218,7 +218,9 @@ def redeem_code(code: str) -> dict[str, Any] | None:
 
     One atomic delete-and-return (:func:`_take`): of two replicas redeeming the
     same code at once exactly one gets the grant, which a read followed by a
-    delete does not promise on PostgreSQL.
+    delete does not promise on PostgreSQL. A code that is expired (or was taken
+    by the other caller) is not returned, but its row is still deleted, so an
+    expired code presented once is cleared as it always was.
     """
     with session_scope() as db:
         row = _take(
@@ -238,6 +240,8 @@ def redeem_code(code: str) -> dict[str, Any] | None:
             time.time(),
         )
     if row is None:
+        with session_scope() as db:
+            db.execute(delete(OAuthCode).where(OAuthCode.code_hash == digest(code)))
         return None
     return {
         "client_id": row[0],

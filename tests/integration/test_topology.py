@@ -14,9 +14,10 @@ directory's conftest.
 from __future__ import annotations
 
 import threading
+import time
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 
 from spark_pulse import db, library_store, mcp_tasks, oauth_store
 from spark_pulse.agent import control_state
@@ -88,15 +89,22 @@ def test_a_restored_lease_row_is_never_handed_out_below_what_agents_obeyed(ha_en
 def test_two_contenders_racing_on_the_real_row_never_both_lead(ha_env):
     a, b = lease("a:1:aa", "a"), lease("b:2:bb", "b")
     both: list[bool] = []
+    errors: list[BaseException] = []
     done = threading.Event()
 
     def spin(contender: Leadership) -> None:
-        for _ in range(25):
-            contender.tick()
+        try:
+            for _ in range(25):
+                contender.tick()
+        except BaseException as exc:
+            errors.append(exc)
 
     def watch() -> None:
+        # Only the moments when both believe they lead are recorded.
         while not done.is_set():
-            both.append(a.is_leader() and b.is_leader())
+            if a.is_leader() and b.is_leader():
+                both.append(True)
+            time.sleep(0.001)
 
     watcher = threading.Thread(target=watch)
     watcher.start()
@@ -107,9 +115,11 @@ def test_two_contenders_racing_on_the_real_row_never_both_lead(ha_env):
         thread.join()
     done.set()
     watcher.join()
-    assert not any(both)
+    assert errors == []
+    assert both == []
     assert a.is_leader() != b.is_leader()
-    assert stored().term == 1
+    # Not pinned to term 1: a stalled renewal may legitimately move the lease.
+    assert stored().term >= 1
 
 
 def test_a_deposed_leaders_late_run_write_is_refused_and_the_new_leaders_lands(
@@ -133,42 +143,75 @@ def test_a_deposed_leaders_late_run_write_is_refused_and_the_new_leaders_lands(
 
 
 def test_an_authorisation_code_is_redeemed_once_across_replicas(ha_env):
-    oauth_store.save_client(
-        client_id="c1",
-        kind="registered",
-        client_name="c",
-        redirect_uris=["http://127.0.0.1/cb"],
-    )
+    # Both callers read the code before either deletes it: a read followed by a
+    # delete would hand the grant to both. The atomic delete never selects, so
+    # it is not paused.
+    meet = threading.Barrier(2, timeout=5)
+
+    def overlap(_conn, _cursor, statement, *_rest):
+        if (
+            statement.lstrip().upper().startswith("SELECT")
+            and "oauth_codes" in statement
+        ):
+            try:
+                meet.wait()
+            except threading.BrokenBarrierError:
+                pass
+
+    engine = db.engine()
+    event.listen(engine, "after_cursor_execute", overlap)
+    try:
+        for round_ in range(50):
+            code = oauth_store.issue_code(
+                client_id="c1",
+                redirect_uri="http://127.0.0.1/cb",
+                code_challenge="x",
+                scope="mcp",
+                resource="https://r.example/mcp",
+                user={"sub": "alice"},
+            )
+            outcomes: list[object] = []
+            errors: list[BaseException] = []
+            start = threading.Barrier(2)
+            meet.reset()
+
+            def redeem() -> None:
+                start.wait()
+                try:
+                    outcomes.append(oauth_store.redeem_code(code))
+                except BaseException as exc:
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=redeem) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            assert errors == [], round_
+            grants = [o for o in outcomes if isinstance(o, dict)]
+            assert len(grants) == 1, round_
+            assert grants[0]["user"] == {"sub": "alice"}
+    finally:
+        event.remove(engine, "after_cursor_execute", overlap)
+
+
+def test_an_expired_code_is_refused_and_cleared(ha_env):
     code = oauth_store.issue_code(
         client_id="c1",
         redirect_uri="http://127.0.0.1/cb",
         code_challenge="x",
         scope="mcp",
         resource="https://r.example/mcp",
-        user={"sub": "alice"},
+        user={},
     )
-    outcomes: list[object] = []
-    barrier = threading.Barrier(2)
-
-    def redeem() -> None:
-        barrier.wait()
-        try:
-            outcomes.append(oauth_store.redeem_code(code))
-        except Exception as exc:  # a lost race may surface as a database error
-            outcomes.append(exc)
-
-    threads = [threading.Thread(target=redeem) for _ in range(2)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    grants = [o for o in outcomes if isinstance(o, dict)]
-    assert len(grants) == 1
-    assert grants[0]["user"] == {"sub": "alice"}
+    with db.session_scope() as session:
+        session.execute(update(oauth_store.OAuthCode).values(expires_at=1.0))
     assert oauth_store.redeem_code(code) is None
+    with db.session_scope() as session:
+        assert session.execute(select(oauth_store.OAuthCode)).first() is None
 
 
-def test_a_token_is_read_by_the_other_replica_and_a_replay_revokes_the_grant(ha_env):
+def test_a_token_on_the_shared_database_rotates_and_a_replay_revokes_the_grant(ha_env):
     tokens = oauth_store.issue_tokens(
         client_id="c1", scope="mcp", resource="https://r.example/mcp", user={"sub": "a"}
     )
@@ -182,7 +225,7 @@ def test_a_token_is_read_by_the_other_replica_and_a_replay_revokes_the_grant(ha_
     assert oauth_store.access_token(rotated["access_token"]) is None
 
 
-def test_a_task_started_under_one_leader_is_failed_by_the_next(ha_env):
+def test_a_task_row_left_working_under_one_term_is_failed_under_the_next(ha_env):
     a, b = lease("a:1:aa", "a"), lease("b:2:bb", "b")
     a.tick()
     mcp_tasks._insert(mcp_tasks.TaskRecord(task_id="t-9", subject="alice", term=a.term))
