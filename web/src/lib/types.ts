@@ -1516,6 +1516,10 @@ export interface DoctorFinding {
    *  `kernel_fix_pending:kho-off` (written, waiting for a reboot) or
    *  `kernel_fix_applied:kho-off` (in effect). */
   reading?: string;
+  /** The catalogue's group: `agent`, `runtime`, `gpu`, `fabric`, `host`,
+   *  `kernel` or `identity`. Empty on a check the catalogue does not hold. */
+  category?: string;
+  tier?: string;
 }
 
 /** What one node clean-up reads as on one node. */
@@ -1544,6 +1548,23 @@ export interface DoctorRepair {
   action: string;
   applied: boolean;
   detail: string;
+  /** How it was carried out: `helper`, `ssh` or `human`; empty for a re-check. */
+  via?: "helper" | "ssh" | "human" | "";
+}
+
+/** How a treat would carry out one actionable finding, known before the click. */
+export interface DoctorRepairPlan {
+  check: string;
+  repair: string;
+  transport: "helper" | "ssh" | "human";
+  needs_ssh: boolean;
+  /** An SSH step that needs the operator's sudo password. */
+  needs_password: boolean;
+  disruptive: boolean;
+  reversible: boolean;
+  needs_reboot: boolean;
+  /** The line to run on the node, when the transport is `human`. */
+  line: string;
 }
 
 export interface DoctorReport {
@@ -1552,6 +1573,8 @@ export interface DoctorReport {
   channels: string[];
   findings: DoctorFinding[];
   repairs: DoctorRepair[];
+  /** Absent from a control plane older than the plan. */
+  repairs_plan?: DoctorRepairPlan[];
   healthy: boolean;
 }
 

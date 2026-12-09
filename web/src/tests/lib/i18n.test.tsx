@@ -92,6 +92,8 @@ describe("the dictionaries", () => {
     "fleet.labelMtu",
     "fleet.peerSparkPulse",
     "nodes.doctor.applied",
+    "nodes.doctor.category.agent",
+    "nodes.doctor.category.gpu",
     "fabric.showPlan",
     "nodes.agentVersion",
     "nodes.runtime",

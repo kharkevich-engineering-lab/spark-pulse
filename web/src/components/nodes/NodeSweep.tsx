@@ -8,6 +8,7 @@
 
 import { useI18n } from "@/lib/i18n";
 import type { DoctorFinding, NodeHealth } from "@/lib/types";
+import { formatDuration } from "@/lib/utils";
 import { Button, InfoTip } from "@/ui";
 
 /** The problems: a warning or a broken check. These are what the count and the
@@ -54,6 +55,11 @@ export default function NodeSweep({
             ? t("nodesPage.sweepOff")
             : t("nodesPage.sweepStale", { reason: health.reason || t("nodesPage.sweepNoReason") })}
           {checked ? ` ${t("nodesPage.sweepKept", { when: checked })}` : ""}
+          {health.checked_at
+            ? ` ${t("nodesPage.sweepAge", {
+                age: formatDuration(Math.max(0, Math.floor(Date.now() / 1000 - health.checked_at))),
+              })}`
+            : ""}
         </p>
       )}
       {listed.map((finding) => (

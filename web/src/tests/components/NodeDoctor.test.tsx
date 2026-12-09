@@ -67,15 +67,16 @@ describe("NodeDoctor", () => {
     render(<NodeDoctor node={node()} onChanged={() => {}} />);
     const findings = await screen.findByTestId("doctor-findings");
     const rows = within(findings).getAllByRole("row");
-    // Header, the broken one, the warning, then the fold for the rest.
-    expect(rows[1]).toHaveTextContent("docker-socket");
-    expect(rows[1]).toHaveTextContent("Fixable from here");
-    expect(rows[2]).toHaveTextContent("disk");
-    expect(rows[2]).toHaveTextContent("Needs someone on that node");
+    // Header, a group header, the broken one, the warning, then the fold.
+    expect(rows[1]).toHaveTextContent("Other");
+    expect(rows[2]).toHaveTextContent("docker-socket");
+    expect(rows[2]).toHaveTextContent("Fixable from here");
+    expect(rows[3]).toHaveTextContent("disk");
+    expect(rows[3]).toHaveTextContent("Needs someone on that node");
     expect(screen.getByText("2 to look at")).toBeInTheDocument();
     // The remedy is one hover away, not a paragraph under every check.
     expect(findings).not.toHaveTextContent("usermod -aG docker spark");
-    await user.click(within(rows[1]).getByRole("button", { name: "How to fix" }));
+    await user.click(within(rows[2]).getByRole("button", { name: "How to fix" }));
     expect(screen.getByRole("tooltip")).toHaveTextContent("usermod -aG docker spark");
     expect(fetchNodeDoctor).toHaveBeenCalledWith("peer");
     // Diagnosis alone never repairs.
@@ -474,6 +475,128 @@ describe("NodeDoctor", () => {
       render(<NodeDoctor node={node()} onChanged={() => {}} />);
       await screen.findByTestId("doctor-findings");
       expect(screen.queryByTestId("doctor-kernel-fix")).toBeNull();
+    });
+  });
+
+  describe("categories, how a repair ran, and the password", () => {
+    const f = (check: string, status: DoctorFinding["status"], category: string, over: Partial<DoctorFinding> = {}): DoctorFinding => ({
+      check,
+      status,
+      detail: `${check} detail`,
+      channel: "agent",
+      verdict: "fixable-here",
+      remedy: "",
+      category,
+      ...over,
+    });
+    const plan = (check: string, over: Record<string, unknown> = {}) => ({
+      check,
+      repair: check,
+      transport: "helper" as const,
+      needs_ssh: false,
+      needs_password: false,
+      disruptive: false,
+      reversible: true,
+      needs_reboot: false,
+      line: "",
+      ...over,
+    });
+
+    it("groups by category, the worst group first and the worst finding first inside it", async () => {
+      vi.mocked(fetchNodeDoctor).mockResolvedValue(
+        report({
+          findings: [
+            f("clock", "warn", "host"),
+            f("persistence", "warn", "gpu"),
+            f("docker-socket", "broken", "runtime"),
+            f("disk", "broken", "host"),
+            f("fabric-mtu", "ok", "fabric"),
+          ],
+        }),
+      );
+      render(<NodeDoctor node={node()} onChanged={() => {}} />);
+      const findings = await screen.findByTestId("doctor-findings");
+      const rows = within(findings).getAllByRole("row");
+      const order = rows.map((r) => r.getAttribute("data-testid"));
+      // Broken groups first (host before runtime by the catalogue's order), inside host the broken one first.
+      expect(order.slice(1, 8)).toEqual([
+        "doctor-group-runtime",
+        "doctor-check-docker-socket",
+        "doctor-group-host",
+        "doctor-check-disk",
+        "doctor-check-clock",
+        "doctor-group-gpu",
+        "doctor-check-persistence",
+      ]);
+      expect(within(screen.getByTestId("doctor-group-host")).getByText("(2)")).toBeInTheDocument();
+      // What passed stays folded, and is grouped when opened.
+      expect(within(findings).queryByTestId("doctor-group-fabric")).toBeNull();
+      await userEvent.setup().click(within(findings).getByRole("button", { name: /more check/ }));
+      expect(within(findings).getByTestId("doctor-group-fabric")).toHaveTextContent("Fabric");
+    });
+
+    it("says how each repair was carried out", async () => {
+      const user = userEvent.setup();
+      vi.mocked(treatNode).mockResolvedValue(
+        report({
+          findings: [],
+          repairs: [
+            { check: "docker-socket", action: "a", applied: true, detail: "done", via: "helper" },
+            { check: "linger", action: "b", applied: true, detail: "enabled", via: "ssh" },
+            { check: "disk", action: "c", applied: false, detail: "free space", via: "human" },
+            { check: "unit", action: "d", applied: true, detail: "re-read", via: "" },
+          ],
+        }),
+      );
+      render(<NodeDoctor node={node()} onChanged={() => {}} />);
+      await screen.findByTestId("doctor-findings");
+      await user.click(screen.getByRole("button", { name: "Repair what is fixable" }));
+      const repairs = await screen.findByTestId("doctor-repairs");
+      expect(within(repairs).getByTestId("doctor-via-docker-socket")).toHaveTextContent("by the helper");
+      expect(within(repairs).getByTestId("doctor-via-linger")).toHaveTextContent("over SSH");
+      expect(within(repairs).getByTestId("doctor-via-disk")).toHaveTextContent("run this yourself");
+      expect(within(repairs).queryByTestId("doctor-via-unit")).toBeNull();
+    });
+
+    it("asks for the sudo password only when the plan has an SSH step that needs one", async () => {
+      vi.mocked(fetchNodeDoctor).mockResolvedValue(report({ repairs_plan: [plan("docker-socket")] }));
+      const { unmount } = render(<NodeDoctor node={node()} onChanged={() => {}} />);
+      await screen.findByTestId("doctor-findings");
+      expect(screen.getByRole("button", { name: "Repair what is fixable" })).toBeInTheDocument();
+      expect(screen.queryByLabelText("sudo password")).toBeNull();
+      unmount();
+
+      vi.mocked(fetchNodeDoctor).mockResolvedValue(
+        report({ repairs_plan: [plan("docker-socket", { transport: "ssh", needs_ssh: true, needs_password: true })] }),
+      );
+      render(<NodeDoctor node={node()} onChanged={() => {}} />);
+      await screen.findByTestId("doctor-findings");
+      expect(screen.getByLabelText("sudo password")).toBeInTheDocument();
+    });
+
+    it("shows a banner for a setting waiting on a reboot, and for a repair that needs one", async () => {
+      const user = userEvent.setup();
+      vi.mocked(fetchNodeDoctor).mockResolvedValue(
+        report({
+          findings: [f("docker-socket", "broken", "runtime"), f("cma-signature", "warn", "kernel", { reading: "kernel_fix_pending:kho-off" })],
+          repairs_plan: [plan("docker-socket", { needs_reboot: true })],
+        }),
+      );
+      vi.mocked(treatNode).mockResolvedValue(
+        report({ findings: [], repairs: [{ check: "docker-socket", action: "a", applied: true, detail: "ok", via: "helper" }] }),
+      );
+      render(<NodeDoctor node={node()} onChanged={() => {}} />);
+      await screen.findByTestId("doctor-findings");
+      expect(screen.getByTestId("doctor-reboot-banner")).toHaveTextContent("cma-signature");
+      expect(screen.getByTestId("doctor-reboot-banner")).not.toHaveTextContent("docker-socket");
+      await user.click(screen.getByRole("button", { name: "Repair what is fixable" }));
+      await waitFor(() => expect(screen.getByTestId("doctor-reboot-banner")).toHaveTextContent("docker-socket"));
+    });
+
+    it("shows no banner when nothing waits on a reboot", async () => {
+      render(<NodeDoctor node={node()} onChanged={() => {}} />);
+      await screen.findByTestId("doctor-findings");
+      expect(screen.queryByTestId("doctor-reboot-banner")).toBeNull();
     });
   });
 });

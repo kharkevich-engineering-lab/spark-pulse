@@ -3015,6 +3015,18 @@ async def _group_outcome(
     answered = (
         read.reachable and read.status == "ok" and read.flag("account_groups_read")
     )
+    if not answered:
+        # An older agent's identity read carries no account groups: its
+        # docker_socket read may, so ask that before saying "not confirmed".
+        fallback = (await ask(diagnosis.DiagnoseRequest(checks=["docker_socket"]))).get(
+            "docker_socket"
+        )
+        if (
+            fallback is not None
+            and fallback.reachable
+            and fallback.flag("account_groups_read")
+        ):
+            read, answered = fallback, True
     listed = read.listing("account_groups")
     if answered and facts.user and "docker" not in listed:
         return False, (

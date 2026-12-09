@@ -56,6 +56,9 @@ from spark_pulse.agent.bootstrap_transport import (
 
 logger = logging.getLogger(__name__)
 
+#: Seconds the dialog waits on the history write of a read before answering.
+HISTORY_WRITE_SECONDS = 2.0
+
 router = APIRouter(prefix="/api/nodes", tags=["nodes"])
 
 
@@ -986,9 +989,22 @@ async def diagnose_node(node_id: str, request: Request):
         auth_enabled=config.auth_enabled,
     )
     payload = {**report.to_dict(), "node_id": node.id}
-    await asyncio.to_thread(
-        tools.doctor_history.record_diagnose, node.id, payload, **_caller(request)
-    )
+    # The history is kept off the request: a locked database must not stall
+    # the dialog, so the write is bounded and a late one finishes by itself.
+    try:
+        await asyncio.wait_for(
+            asyncio.shield(
+                asyncio.to_thread(
+                    tools.doctor_history.record_diagnose,
+                    node.id,
+                    payload,
+                    **_caller(request),
+                )
+            ),
+            HISTORY_WRITE_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("the doctor's history write for %s is still pending", node.id)
     return payload
 
 
@@ -1096,6 +1112,7 @@ async def treat_node(
             node.id,
             str(exc) or exc.__class__.__name__,
             scrub=[sudo_password or ""],
+            reached=not isinstance(exc, (Unreachable, ConnectionError)),
             **_caller(request),
         )
         tools.doctor_history.publish(node.id, "treat failed")

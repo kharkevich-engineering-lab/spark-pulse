@@ -301,3 +301,27 @@ def test_the_newest_read_is_never_trimmed(monkeypatch):
         dh.record_transition("n1", "a", "ok", "warn", str(i))
     kinds = [r["kind"] for r in dh.history("n1")["events"]]
     assert kinds.count("diagnose") == 1
+
+
+def test_two_concurrent_readers_of_the_same_answer_write_one_row():
+    import threading
+
+    gate = threading.Barrier(8)
+    wrote = []
+
+    def read():
+        gate.wait()
+        wrote.append(dh.record_diagnose("n1", report(("a", "warn"))))
+
+    threads = [threading.Thread(target=read) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert wrote.count(True) == 1
+    assert dh.history("n1")["total"] == 1
+
+
+def test_a_treat_that_never_reached_the_node_says_nothing_was_changed():
+    assert dh.record_treat_failure("n1", "refused", reached=False)
+    assert "nothing was changed" in dh.history("n1")["events"][0]["detail"]

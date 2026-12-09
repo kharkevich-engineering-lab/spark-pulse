@@ -600,12 +600,13 @@ def test_a_baseline_older_than_three_intervals_is_not_handed_to_a_check(fleet):
     node.with_swap(8 * 1024 * 1024, 300_000).with_swap_activity(1000, 2000)
     sweep(fleet, clock=lambda: 1000.0, interval=600)
     node.with_swap_activity(900_000, 900_000)
-    # Inside three intervals the jump is swapping; beyond them it has no baseline.
-    sweep(fleet, clock=lambda: 1000.0 + 3 * 600, interval=600)
+    # Inside a sweep and a half the jump is swapping; beyond that the swap
+    # baseline is too old to say "now" (the other checks keep three intervals).
+    sweep(fleet, clock=lambda: 1000.0 + 600, interval=600)
     found = {f["check"]: f for f in node_health.health_of("a")["findings"]}
     assert found["swap"]["status"] == "warn"
     node.with_swap_activity(1_800_000, 1_800_000)
-    sweep(fleet, clock=lambda: 1000.0 + 6 * 600 + 1, interval=600)
+    sweep(fleet, clock=lambda: 1000.0 + 600 + 901, interval=600)
     found = {f["check"]: f for f in node_health.health_of("a")["findings"]}
     assert found["swap"]["status"] == "ok"
     assert "no earlier reading" in found["swap"]["detail"]

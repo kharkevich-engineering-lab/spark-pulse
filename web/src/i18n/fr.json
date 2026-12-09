@@ -607,6 +607,22 @@
       "installHelper": "Installer l'assistant",
       "installingHelper": "Installation de l'assistant, puis nouvelle vérification…",
       "repairFailed": "La réparation a échoué",
+      "rebootBanner": "En attente d'un redémarrage : {checks}. Le médecin ne redémarre jamais un nœud.",
+      "via": {
+        "helper": "par l'assistant",
+        "ssh": "par SSH",
+        "human": "à faire vous-même"
+      },
+      "category": {
+        "agent": "Agent",
+        "runtime": "Moteur de conteneurs",
+        "gpu": "GPU",
+        "fabric": "Réseau",
+        "host": "Machine",
+        "kernel": "Noyau",
+        "identity": "Identité",
+        "other": "Autres"
+      },
       "colCheck": "Vérification",
       "colWho": "Qui corrige",
       "colFound": "Constat",
@@ -1538,6 +1554,7 @@
     "sweepNoReason": "aucune réponse",
     "sweepOff": "Le balayage de santé est désactivé : ces constats peuvent être périmés.",
     "sweepKept": "Ce sont ses constats du {when}.",
+    "sweepAge": "Dernière réponse il y a {age}.",
     "sweepOpenDoctor": "Ouvrir le docteur",
     "healthDot": "Le balayage de santé a trouvé quelque chose sur ce nœud.",
     "runChecks": "Lancer les vérifications",
@@ -1676,6 +1693,8 @@
   },
   "doctorHistory": {
     "heading": "Historique du médecin",
+    "show": "Afficher l'historique",
+    "hide": "Masquer l'historique",
     "reading": "Lecture de l'historique du médecin…",
     "none": "Le médecin n'a encore rien trouvé à conserver.",
     "time": "Heure",

@@ -204,6 +204,11 @@ def compact(report: dict[str, Any], scrub: Iterable[str] = ()) -> dict[str, Any]
 # ── Writing ──────────────────────────────────────────────────────────────────
 
 
+#: Held across "is this read new?" and the write that records it, so two
+#: readers that saw the same last statuses cannot both write.
+_DIAGNOSE_LOCK = threading.Lock()
+
+
 def _write(node_id: str, rows: list[dict[str, Any]], now: float | None = None) -> bool:
     """Add ``rows`` for a node and apply retention. ``False`` if it failed."""
     if not node_id or not rows:
@@ -270,22 +275,19 @@ def record_diagnose(
         # The same answer as the last read kept says nothing new, whether it is
         # all ok or the same fault again: a page left open must not push the
         # treats and repairs out of the cap.
-        if last_statuses(node_id) == current:
-            return False
         detail = f"{len(bad)} not ok: {', '.join(bad)}" if bad else "every check is ok"
-        return _write(
-            node_id,
-            [
-                {
-                    "kind": "diagnose",
-                    "trigger": trigger,
-                    "principal": principal[:255],
-                    "status_to": worst(current.values()),
-                    "detail": detail,
-                    "report": compact(report, scrub),
-                }
-            ],
-        )
+        row = {
+            "kind": "diagnose",
+            "trigger": trigger,
+            "principal": principal[:255],
+            "status_to": worst(current.values()),
+            "detail": detail,
+            "report": compact(report, scrub),
+        }
+        with _DIAGNOSE_LOCK:
+            if last_statuses(node_id) == current:
+                return False
+            return _write(node_id, [row])
     except Exception as exc:  # noqa: BLE001
         logger.warning("could not record a doctor read of %s: %s", node_id, exc)
         return False
@@ -339,9 +341,17 @@ def record_treat_failure(
     trigger: str = "manual",
     principal: str = "",
     scrub: Iterable[str] = (),
+    reached: bool = True,
 ) -> bool:
-    """Keep a treat that raised: it may have changed the node before it did."""
+    """Keep a treat that raised. It may have changed the node before it did,
+    unless ``reached`` is false: it failed before the node was touched (no
+    connection), and the row says nothing was changed."""
     try:
+        text = (
+            f"the treat failed: {error}"
+            if reached
+            else f"the treat failed before reaching the node, nothing was changed: {error}"
+        )
         return _write(
             node_id,
             [
@@ -351,7 +361,7 @@ def record_treat_failure(
                     "principal": principal[:255],
                     "status_to": "unknown",
                     "applied": False,
-                    "detail": _text(f"the treat failed: {error}", scrub),
+                    "detail": _text(text, scrub),
                 }
             ],
         )
