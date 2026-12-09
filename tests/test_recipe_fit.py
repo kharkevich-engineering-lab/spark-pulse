@@ -277,6 +277,28 @@ class TestARecipeThatSaysWhatItTakes:
         assert need == 96 * 2**30
         assert asked == [] and not recipe_fit._cache
 
+    def test_a_listing_entry_carries_the_figure_without_the_engine_blocks(
+        self, monkeypatch, tmp_path
+    ):
+        from spark_pulse.tools import recipe_sources
+
+        recipe_fit._cache.clear()
+        asked = self._no_hub(monkeypatch)
+        path = tmp_path / "x.yaml"
+        path.write_text(
+            "recipe_version: '2'\nname: X\nmodel: org/x\nengine: vllm\n"
+            "engines:\n  vllm:\n    memory_gib: 96\n"
+        )
+        parsed = recipe_sources.parse_file(path, "oci-x")
+        assert parsed is not None
+        entry = recipe_sources.summarize(
+            recipe_sources.to_payload(parsed, "oci-x", "x"), False
+        )
+
+        assert "engine_specs" not in entry
+        assert recipe_fit.recipe_need(entry) == 96 * 2**30
+        assert asked == []
+
     def test_it_runs_where_the_weights_estimate_said_it_would_not(self):
         need = recipe_fit.recipe_need(self._stated())
         spark = FleetNode("n-a", "spark-a", "linux/arm64", 113 * 2**30)

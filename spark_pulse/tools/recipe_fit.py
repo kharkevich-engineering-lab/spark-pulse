@@ -479,6 +479,15 @@ def _engine_patterns(recipe: dict[str, Any]) -> list[str]:
 def _stated_need(recipe: dict[str, Any]) -> int | None:
     """What the recipe says a run on its engine takes from a node, in bytes."""
     try:
-        return _engine_of(recipe).block_memory_bytes(recipe)
+        stated = _engine_of(recipe).block_memory_bytes(recipe)
     except Exception:  # noqa: BLE001 — no figure is "estimate it"
+        stated = None
+    if stated:
+        return stated
+    # A listing entry has no engine blocks; it carries the default engine's
+    # figure at the top (`recipe_sources.summarize`).
+    try:
+        gib = float(recipe.get("memory_gib"))
+    except (TypeError, ValueError):
         return None
+    return int(gib * 2**30) if gib > 0 else None
