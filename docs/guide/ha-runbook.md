@@ -41,7 +41,10 @@ Load balancer:
 |---|---|---|
 | Web port | Any replica; a standby proxies to the leader | `GET /health` |
 | Agents, 8110 | Any replica; a standby names the leader | TCP |
+| Enrolment, 8111 | The leader only, or list several replicas in `--enroll-target` | `GET /health?role=leader` |
 | To send only to the leader | The leader | `GET /health?role=leader` (503 on a standby) |
+
+A standby refuses `Enroll` with `not the leader`, so a balancer that spreads 8111 over standbys fails joins at random. Send 8111 to the leader, or give the join's `--enroll-target` a comma-separated list of replicas: the agent tries them in order and skips a standby.
 
 Point agents at the balancer's address, or give them several: `--control` takes a comma-separated list, and an agent learns the replicas from the leader.
 
@@ -55,13 +58,13 @@ No command copies a SQLite database into PostgreSQL, so an HA cluster starts wit
 spark-pulse cluster adopt-ca
 ```
 
-It imports the file CA, the SSH bootstrap key and the known hosts, once, so nodes keep trusting the cluster. Then install the replica as above; it imports the settings on its first start. To take another machine's files instead, or to replace what is in the database:
+It imports the file CA, the SSH bootstrap key and the known hosts, once. The CA and the cluster id stay the same, so every node's certificate stays valid. Then install the replica as above; it imports the settings on its first start. To take another machine's files instead, or to replace what is in the database:
 
 ```bash
 spark-pulse cluster adopt-settings [--settings FILE --secrets FILE [--force]]
 ```
 
-Both refuse unless the database is PostgreSQL and the key opens. Plan on joining your nodes again; the old machine's own agent joins like any other.
+Both refuse unless the database is PostgreSQL and the key opens. The fresh database has no ledger rows, so each node is refused as `not enrolled` until it enrols again: mint a token (`spark-pulse node join-token`) and re-run the join command on it. An admit does not apply, because there is no row to admit. The installer sees the unknown identity, sets it aside and enrols anew; the old machine's own agent joins like any other.
 
 ## Adding a replica
 

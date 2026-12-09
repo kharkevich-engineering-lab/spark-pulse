@@ -14,7 +14,7 @@ For how the machines are arranged, see [Topologies](topologies.md); for what eac
 
 ## Schedulable
 
-A node is **schedulable** unless you say otherwise. Set it off on a node's row (or `PATCH /api/nodes/{id}` with `{"schedulable": false}`) to keep new runs, the planner and recipe fit off it, the way a dedicated control machine is kept clear. A run already there is left alone, and the change is refused (409) if it would leave no schedulable node. A node that is awaiting approval, or not yet enrolled, is never schedulable.
+A node is **schedulable** unless you say otherwise. Set it off on the node's page (or `PATCH /api/nodes/{id}` with `{"schedulable": false}`) to keep new runs, the planner and recipe fit off it, the way a dedicated control machine is kept clear. A run already there is left alone, and the change is refused (409) if it would leave no schedulable node. A node that is awaiting approval, or not yet enrolled, is never schedulable.
 
 ## Bootstrap: SSH once, then never
 

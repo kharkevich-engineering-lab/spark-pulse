@@ -82,7 +82,7 @@ Pick it when the control plane being down for the length of a restart is not acc
 | Survives losing the database | no | no | no |
 | Extra to run | nothing | nothing | PostgreSQL, a load balancer, TLS |
 
-Start on a single box. Moving to agent-only nodes means joining them; moving to HA means a PostgreSQL database and a new cluster identity (see [the runbook](ha-runbook.md#moving-from-a-single-control-plane)).
+Start on a single box. Moving to agent-only nodes means joining them; moving to HA means a PostgreSQL database; the CA and cluster id carry over, the run history and node ledger do not (see [the runbook](ha-runbook.md#moving-from-a-single-control-plane)).
 
 ## What fails
 

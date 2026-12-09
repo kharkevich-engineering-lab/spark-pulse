@@ -39,6 +39,6 @@ Why this order:
 - A replica on older code than the database refuses to start. So never leave a replica un-upgraded after an upgraded one has led.
 - A standby serves its own copy of the UI and proxies API calls to the leader, which may still be a release behind. Across a minor release the API and the UI therefore only add: a new field or route, never a removal or a changed meaning.
 
-Schema steps are additive (new tables, new nullable columns) and idempotent, and each runs in its own transaction with its version stamp. At the time of writing the schema is at version 1 and no migration is pending, so a release today needs none.
+Schema steps are additive (new tables, new nullable columns) and idempotent, and each runs in its own transaction with its version stamp.
 
 Agents redial the new leader on their own and update after it does.
