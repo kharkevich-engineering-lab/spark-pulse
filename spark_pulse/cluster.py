@@ -21,6 +21,9 @@ from __future__ import annotations
 
 import base64
 import binascii
+import datetime as dt
+import hashlib
+import json
 import logging
 import os
 import secrets
@@ -52,8 +55,10 @@ __all__ = [
     "ha_key",
     "generate_key_file",
     "subkey",
+    "key_id",
     "seal",
     "unseal",
+    "ROTATION_KEY",
 ]
 
 CLUSTER_KEY_FILE_ENV = "SPARK_PULSE_CLUSTER_KEY_FILE"
@@ -68,7 +73,13 @@ PURPOSES = (
     "confirmation",  # #316
     "config-secrets",  # #292
     "ssh-seal",  # #310
+    "key-id",  # #442: names a key in the rotation marker, never seals anything
 )
+
+#: ``meta`` key naming the key the sealed values are under now (#442): a JSON
+#: object ``{"key_id", "rotated_at", "key_file"}`` written in the rotation's
+#: own transaction, so a replica still reading with the old key can say so.
+ROTATION_KEY = "cluster.key_rotation"
 
 _INFO_PREFIX = b"spark-pulse/cluster-key/v1/"
 _SEAL_VERSION = "c1"
@@ -268,6 +279,41 @@ def subkey(purpose: str, *, key: bytes | None = None) -> bytes:
     ).derive(key if key is not None else cluster_key())
 
 
+def key_id(key: bytes | None = None) -> str:
+    """A short public name for a key, from its own ``key-id`` subkey.
+
+    Recorded in the rotation marker so a replica can tell whether the key it
+    holds is the one the cluster rotated to. It reveals nothing of the key or
+    of any sealing subkey.
+    """
+    return hashlib.sha256(subkey("key-id", key=key)).hexdigest()[:16]
+
+
+def _rotation_hint(key: bytes | None) -> str:
+    """What to say when a sealed value fails and the cluster was rotated.
+
+    Best effort: any failure to read the marker (no database, no table) yields
+    nothing, so the plain wrong-key message stands.
+    """
+    try:
+        with db.session_scope() as session:
+            raw = session.get(db.Meta, ROTATION_KEY)
+            marker = json.loads(raw.value) if raw is not None else None
+        if not marker or marker.get("key_id") == key_id(key):
+            return ""
+        when = dt.datetime.fromtimestamp(
+            float(marker.get("rotated_at", 0)), dt.timezone.utc
+        ).strftime("%Y-%m-%d %H:%M UTC")
+        target = marker.get("key_file") or "the new key file"
+        return (
+            f" The cluster key was rotated on {when}: this process still reads "
+            f"with the old key. Point {CLUSTER_KEY_FILE_ENV} at the new key "
+            f"({target}) and restart this control plane."
+        )
+    except Exception:  # noqa: BLE001 - a hint must never mask the real error
+        return ""
+
+
 def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
 
@@ -311,5 +357,5 @@ def unseal(
     except InvalidTag as exc:
         raise SealError(
             "a sealed value failed authentication: this is not the cluster key "
-            "it was sealed with, or the row was altered"
+            "it was sealed with, or the row was altered." + _rotation_hint(key)
         ) from exc

@@ -1373,6 +1373,71 @@ def cluster_key_generate(path, force):
     )
 
 
+@cluster_key_group.command("rotate")
+@click.option(
+    "--new",
+    "new_path",
+    required=True,
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="The new key file. Created (0600) when it does not exist.",
+)
+@click.option(
+    "--offline",
+    is_flag=True,
+    help="Rotate with every replica stopped (no leader to run on).",
+)
+def cluster_key_rotate(new_path, offline):
+    """Re-seal everything under a new cluster key; run on the leader's machine.
+
+    The CA and every node certificate stay exactly as they are, so no node
+    re-enrols. Replicas still reading with the old key answer with an error
+    naming the new key until each is pointed at it and restarted.
+    """
+    from spark_pulse import cluster as cluster_mod
+    from spark_pulse import key_rotation, service
+
+    new_path = new_path.expanduser().absolute()
+    try:
+        old_key = cluster_mod.cluster_key()
+        current = cluster_mod.key_file()
+        if current is not None and new_path == current.absolute():
+            raise key_rotation.RotationError(
+                "--new is the file in use; name a different path."
+            )
+        if cluster_mod.ha_configured():
+            key_rotation.require_leader_host(offline=offline)
+        created = not new_path.exists()
+        if created:
+            cluster_mod.generate_key_file(new_path)
+        new_key = cluster_mod._read_key(new_path)
+        report = key_rotation.rotate(old_key, new_key, new_key_file=str(new_path))
+    except (cluster_mod.ClusterKeyError, key_rotation.RotationError) as exc:
+        click.echo(str(exc), err=True)
+        sys.exit(1)
+    if created:
+        click.echo(f"Wrote the new cluster key to {new_path}.")
+    for column, count in report.resealed.items():
+        click.echo(f"  {column}: {count} re-sealed")
+    click.echo(
+        f"Re-sealed {report.total} values under key {report.new_key_id} and "
+        "verified each. The CA and the node certificates were not touched."
+    )
+    changed, failed = service.point_cluster_key(str(current), str(new_path))
+    for path in changed:
+        click.echo(
+            f"Pointed {cluster_mod.CLUSTER_KEY_FILE_ENV} in {path} at the new key."
+        )
+    for path in failed:
+        click.echo(f"Could not write {path}; edit it by hand.", err=True)
+    click.echo(
+        f"Now give {new_path} to every other replica, set "
+        f"{cluster_mod.CLUSTER_KEY_FILE_ENV} to it and restart each one (this "
+        "one too). Until a replica does, it reads with the old key and refuses "
+        "with an error naming the new one. Back the new key up; keep the old "
+        "one until every replica is on the new."
+    )
+
+
 @cluster.command("adopt-ca")
 @click.option(
     "--directory",
@@ -1490,6 +1555,46 @@ def cluster_adopt_settings(settings_file, secrets_file, force):
         click.echo("Imported the settings and secrets into the database.")
     else:
         click.echo("They were already imported; nothing changed (use --force).")
+
+
+@main.group("db")
+def db_group():
+    """The control plane's database."""
+
+
+@db_group.command("copy")
+@click.option(
+    "--to",
+    "target",
+    required=True,
+    help="The empty target database URL, e.g. postgresql+psycopg://user:pw@host/db.",
+)
+def db_copy(target):
+    """Copy every table of the current database into an empty one.
+
+    Moves a single control plane to PostgreSQL keeping its node ledger, run
+    history, benchmarks, customisations and OAuth grants, so nodes stay
+    enrolled. Stop the control plane first. Sealed values are copied as they
+    are: the cluster key stays the same.
+    """
+    from spark_pulse import db as db_mod
+    from spark_pulse import db_copy as copier
+
+    source = db_mod.database_url()
+    try:
+        report = copier.copy_database(source, target)
+    except copier.CopyError as exc:
+        click.echo(f"Refusing: {exc}", err=True)
+        sys.exit(1)
+    click.echo(
+        f"Copied {report.source} to {report.target} (schema {report.schema_version})."
+    )
+    for name, count in report.copied.items():
+        click.echo(f"  {name}: {count} rows (target holds {report.verified[name]})")
+    click.echo(
+        f"{report.total} rows in all, counts verified. Now set "
+        "SPARK_PULSE_DATABASE_URL to the target."
+    )
 
 
 if __name__ == "__main__":

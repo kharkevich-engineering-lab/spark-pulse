@@ -64,11 +64,18 @@ Mints a single-use join token and prints the command to run on the new node. The
 
 ```bash
 spark-pulse cluster key generate [--file PATH] [--force]
+spark-pulse cluster key rotate --new FILE [--offline]
 spark-pulse cluster adopt-ca [--directory DIR]
 spark-pulse cluster adopt-settings [--settings FILE] [--secrets FILE] [--force]
 ```
 
-`key generate` writes the 32-byte [cluster key](../guide/ha-runbook.md#the-cluster-key), mode 0600, to `--file` (default `$SPARK_PULSE_CLUSTER_KEY_FILE`, else `~/.config/spark-pulse/cluster.key`). It refuses to overwrite one: `--force` does, and makes every sealed row unreadable. `adopt-ca` imports this machine's file CA, SSH bootstrap key and known hosts into the shared database, once. `adopt-settings` imports `settings.json` and `secrets.json`; the first HA start does it by itself, so use it to take another replica's files (`--force` needs both `--settings` and `--secrets`). The two `adopt` commands need the PostgreSQL database and the key configured, and refuse otherwise.
+`key generate` writes the 32-byte [cluster key](../guide/ha-runbook.md#the-cluster-key), mode 0600, to `--file` (default `$SPARK_PULSE_CLUSTER_KEY_FILE`, else `~/.config/spark-pulse/cluster.key`). It refuses to overwrite one: `--force` does, and makes every sealed row unreadable. `key rotate` re-seals every sealed value under the key in `--new` (created, mode 0600, when the file does not exist), on the leader's machine only; see [Rotating the key](../guide/ha-runbook.md#rotating-the-key). `adopt-ca` imports this machine's file CA, SSH bootstrap key and known hosts into the shared database, once. `adopt-settings` imports `settings.json` and `secrets.json`; the first HA start does it by itself, so use it to take another replica's files (`--force` needs both `--settings` and `--secrets`). The two `adopt` commands need the PostgreSQL database and the key configured, and refuse otherwise.
+
+```bash
+spark-pulse db copy --to postgresql+psycopg://USER:PASSWORD@HOST/DB
+```
+
+`db copy` copies every table of the configured database into an empty one of the same schema version, for moving a single control plane to PostgreSQL ([how](../guide/ha-runbook.md#moving-from-a-single-control-plane)). It refuses a target that holds any row, a schema version that differs, and the same database on both sides; it prints the rows per table and checks the counts in the target before it commits. Stop the control plane first. Sealed values are copied as they are, so the cluster key is the same on both sides.
 
 ## The privileged helper
 

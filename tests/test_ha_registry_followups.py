@@ -284,26 +284,33 @@ def test_check_ready_does_not_word_a_key_fault_as_ha_when_no_key_is_configured(
 
 
 def test_a_host_node_read_before_a_commit_is_not_remembered_after_it(monkeypatch):
-    """The read and the remembering happen under the registry's mutation lock,
-    so a write that commits and forgets cannot be followed by a stale fill."""
+    """A write that commits and forgets while a read is in flight leaves that
+    read's answer unremembered, and the read holds no registry lock meanwhile."""
     registry._forget_host_nodes()
     node_registry = importlib.import_module("spark_pulse.tools.node_registry")
     held = []
 
     def get(host):
         held.append(node_registry._MUTATION_LOCK._is_owned())
+        registry._forget_host_nodes()  # a write commits and leaves, mid-read
         return SimpleNamespace(id="n", address="10.0.0.2")
 
     monkeypatch.setattr(tools.node_registry, "get_node", get)
     monkeypatch.setattr(tools.node_registry, "admitted_of", lambda rows: rows)
+    assert registry._host_node("n") is not None  # answered, not remembered
+    assert held == [False]
+    assert registry._host_nodes == {}
+    registry._forget_host_nodes()
+
+
+def test_a_host_node_read_with_no_write_meanwhile_is_remembered(monkeypatch):
+    registry._forget_host_nodes()
     monkeypatch.setattr(
-        tools.node_registry,
-        "_mutation_lock",
-        node_registry._mutation_lock,
-        raising=False,
+        tools.node_registry, "get_node", lambda host: SimpleNamespace(id="n")
     )
+    monkeypatch.setattr(tools.node_registry, "admitted_of", lambda rows: rows)
     registry._host_node("n")
-    assert held == [True]
+    assert "n" in registry._host_nodes
     registry._forget_host_nodes()
 
 
@@ -459,3 +466,22 @@ def test_a_transport_error_on_start_on_a_node_is_followed_by_a_recreate(monkeypa
 
     state = registry.start(settings, runner)
     assert state["running"] is True and len(service.runs) == 1
+
+
+@pytest.mark.parametrize("fault", ["missing", "directory", "not-base64"])
+def test_a_configured_key_with_postgres_and_an_unreadable_path_refuses_to_start(
+    monkeypatch, tmp_path, fault
+):
+    """PostgreSQL and a key *path* is HA: a path that cannot be read stops the
+    start with the reason, instead of falling back to this machine's files."""
+    from spark_pulse.config import HaConfigError, assert_safe_startup
+
+    path = tmp_path / "cluster.key"
+    if fault == "directory":
+        path.mkdir()
+    elif fault == "not-base64":
+        path.write_text("%%% not a key %%%")
+    monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(path))
+    monkeypatch.setattr(cluster, "postgres_configured", lambda: True)
+    with pytest.raises(HaConfigError, match="cluster key is unusable"):
+        assert_safe_startup()

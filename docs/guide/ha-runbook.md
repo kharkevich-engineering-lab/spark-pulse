@@ -52,11 +52,27 @@ To see who leads, `GET /health` on a replica answers `{"role": "leader"}` or `"s
 
 ### Moving from a single control plane
 
-No command copies a SQLite database into PostgreSQL, so an HA cluster starts with an empty database: run history and the node ledger do not move. The identity does. With the PostgreSQL URL and the key file set in the environment, on the machine that holds the old CA:
+A single control plane moves to HA with its history. Nothing about the nodes changes: the ledger, the run history, benchmarks, recipe customisations and OAuth grants all move, so no node joins again.
 
-```bash
-spark-pulse cluster adopt-ca
-```
+1. Create an empty PostgreSQL database and install the driver: `pip install 'spark-pulse[postgres]'`.
+2. Stop the control plane (`spark-pulse stop-service`). A write after the copy is not in the copy.
+3. Copy the database. On the machine that holds the SQLite file:
+
+   ```bash
+   spark-pulse db copy --to postgresql+psycopg://spark@db.example/spark_pulse
+   ```
+
+   It prints the rows copied per table and checks the counts in the target. It refuses a target that is not empty and a schema version that differs from this release's (start the control plane once on this release first, so it migrates, then stop it). A refused or failed copy leaves the target empty.
+4. Generate the [cluster key](#the-cluster-key), then install this machine as the first replica with the PostgreSQL URL (see Setting it up). With the URL and the key file set in the environment, import the CA, the SSH key and the settings once:
+
+   ```bash
+   spark-pulse cluster adopt-ca
+   ```
+
+   The CA is the same one, so the cluster id carries over and every node stays enrolled. The first start imports `settings.json` and `secrets.json` by itself.
+5. Start it, then add the other replicas.
+
+The SQLite file stays where it was. Keep it until the HA cluster has run for a while: it is the way back.
 
 It imports the file CA, the SSH bootstrap key and the known hosts, once. The CA and the cluster id stay the same, so every node's certificate stays valid. Then install the replica as above; it imports the settings on its first start. To take another machine's files instead, or to replace what is in the database:
 
@@ -112,6 +128,25 @@ If you have a copy of the key, put it back and start. If you have none:
 
 ## Rotating the key
 
-There is no in-place rotation. `spark-pulse cluster key generate --force` replaces the file and makes every sealed row unreadable, which is the lost-key case above: a new CA and every node enrols again. Rotate only when the key may have leaked together with a database dump, and treat it as rebuilding the cluster.
+Rotate when the key may have leaked, or on a schedule. The CA and every node certificate stay as they are, so no node enrols again.
+
+```bash
+spark-pulse cluster key rotate --new /etc/spark-pulse/cluster-2.key
+```
+
+Run it on the machine of the replica that leads (`GET /health` says which); anywhere else it refuses and names the leader. `--new` is a file: it is created, mode 0600, when it does not exist. With every replica stopped, `--offline` rotates without a leader.
+
+What it does, in one database transaction:
+
+1. Opens every sealed value with the current key and seals it again under the new one. The values are the CA's key, the issued-certificate records, the shared secrets, the SSH bootstrap key, and the registry credentials in the shared library. Nothing is left under the old key.
+2. Opens each result with the new key before it commits. A value that does not open with the current key (a damaged row, the wrong key file) stops the rotation with nothing changed.
+3. Records which key the cluster now uses, in the same commit.
+4. Points `SPARK_PULSE_CLUSTER_KEY_FILE` in this machine's service environment file at the new key, when it names the old one. Restart the service.
+
+Then give the new key file to every other replica, point `SPARK_PULSE_CLUSTER_KEY_FILE` at it and restart each. Until a replica does, it reads with the old key and what it cannot open fails with an error that says the key was rotated and names the new key file: a message, never wrong data. A replica already running fails its next read of a sealed value that way, until it is restarted. Requests a standby proxies to a leader on the other key are refused until both are on the same one.
+
+Keep the old key until every replica is on the new one, then retire it; the new key goes into [backups](backups.md) at once. A database backup taken before the rotation needs the old key.
+
+`spark-pulse cluster key generate --force` is not a rotation: it replaces the file and makes every sealed row unreadable, which is the lost-key case above.
 
 See [Backups and restore](backups.md) and [Upgrades](upgrades.md).
