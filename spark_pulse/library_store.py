@@ -484,7 +484,7 @@ def _advisory(kind: str):
                 conn.invalidate()
 
 
-class PartialPush(RuntimeError):
+class PartialPush(Exception):
     """A change reached the cluster store for some kinds and not for others.
 
     The kinds that pushed keep the change (their rows have it); the rest were
@@ -495,9 +495,14 @@ class PartialPush(RuntimeError):
     def __init__(self, pushed: list[str], failed: list[str], cause: BaseException):
         self.pushed = sorted(pushed)
         self.failed = sorted(failed)
-        super().__init__(
+        self.cause = cause
+        # args carry the constructor's arguments, so a copy or a pickle rebuilds it
+        super().__init__(self.pushed, self.failed, cause)
+
+    def __str__(self) -> str:
+        return (
             f"the change is partial: {self.pushed} reached the cluster store, "
-            f"{self.failed} did not ({cause})"
+            f"{self.failed} did not ({self.cause})"
         )
 
 

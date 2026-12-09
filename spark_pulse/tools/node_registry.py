@@ -324,6 +324,14 @@ def _row_of(node: NodeRecord) -> _NodeRow:
 _MUTATION_LOCK = threading.RLock()
 
 
+def _mutation_lock() -> threading.RLock:
+    """The lock every registry write holds from its look to its commit and
+    leaves after forgetting the registry host's node memory (see
+    :func:`_transaction`), so a reader that remembers under it sees only
+    committed rows."""
+    return _MUTATION_LOCK
+
+
 @contextlib.contextmanager
 def _transaction():
     """Serialise a look-then-write. See :data:`_MUTATION_LOCK`.

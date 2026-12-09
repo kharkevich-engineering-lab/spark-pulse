@@ -1,6 +1,7 @@
 """FastAPI application factory for Spark Pulse."""
 
 import asyncio
+import logging
 import os
 import threading
 from contextlib import asynccontextmanager
@@ -799,9 +800,15 @@ def create_app() -> FastAPI:
     async def partial_push_handler(request: Request, exc: library_store.PartialPush):
         # Some kinds are shared and some are not: neither a success nor a
         # plain failure, so the answer says "partial" and names both sides.
+        # The cause (a driver error) stays in the server's log, not the body.
+        logging.getLogger(__name__).error(
+            "partial library push: %s", exc, exc_info=exc.__cause__
+        )
         return JSONResponse(
             {
-                "detail": str(exc),
+                "detail": (
+                    f"the change is partial: {exc.pushed} saved, {exc.failed} not"
+                ),
                 "partial": True,
                 "pushed": exc.pushed,
                 "failed": exc.failed,

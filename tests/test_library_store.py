@@ -597,7 +597,12 @@ def test_a_two_kind_push_that_fails_on_the_second_says_it_is_partial(
         with library_store.syncing(library_store.OCI_RECIPES, library_store.REGISTRIES):
             (oci.RECIPES_DIR / "one.yaml").write_text("name: one\n")
             oci.REGISTRIES_CONFIG.write_text("registries: []\n")
-    assert isinstance(err.value, RuntimeError)
+    assert not isinstance(err.value, RuntimeError)
+    import copy
+    import pickle
+
+    for clone in (copy.copy(err.value), pickle.loads(pickle.dumps(err.value))):
+        assert clone.pushed == err.value.pushed and clone.failed == err.value.failed
     assert err.value.pushed == [library_store.OCI_RECIPES]
     assert err.value.failed == [library_store.REGISTRIES]
     assert "database went away" in str(err.value.__cause__)
@@ -643,9 +648,11 @@ def test_a_partial_push_is_answered_as_partial_by_the_app():
     from spark_pulse.app import create_app
 
     handler = create_app().exception_handlers[library_store.PartialPush]
-    exc = library_store.PartialPush(["a"], ["b"], RuntimeError("down"))
+    exc = library_store.PartialPush(["a"], ["b"], RuntimeError("psycopg: down"))
+    exc.__cause__ = RuntimeError("psycopg: password authentication failed")
     response = asyncio.run(handler(None, exc))
     body = json.loads(response.body)
     assert response.status_code == 502
     assert body["partial"] is True and "partial" in body["detail"]
+    assert "psycopg" not in response.body.decode()
     assert body["pushed"] == ["a"] and body["failed"] == ["b"]

@@ -172,14 +172,42 @@ def test_the_registry_container_does_not_hold_an_image(monkeypatch):
     assert images.images_in_use() == {}
 
 
-def test_a_docker_start_on_a_node_removes_the_container_for_every_caller():
-    removed = []
+def test_a_docker_start_on_a_node_is_refused_without_touching_the_container():
     service = SimpleNamespace(
-        stop_container=lambda name, timeout=30: removed.append(name)
+        stop_container=lambda name, timeout=30: pytest.fail("start must not remove")
     )
     runner = registry.AgentRunner(SimpleNamespace(), service)
     result = runner(["docker", "start", "spark-pulse-registry"], 5)
-    assert result.ok and removed == ["spark-pulse-registry"]
+    assert not result.ok and result.message == registry.NO_START_ON_A_NODE
+
+
+def test_a_failing_removal_on_a_node_is_a_result_and_start_looks_again(monkeypatch):
+    from spark_pulse.config import config
+    from tests.test_registry_placement import FakeService, _host
+
+    monkeypatch.setattr(
+        registry,
+        "_host_node",
+        lambda host: SimpleNamespace(
+            id="node-b", address="10.0.0.2", is_control_plane=False
+        ),
+    )
+    monkeypatch.setitem(config._data, "image_registry", {})
+    _host("node-b")
+    settings = registry.load_settings()
+    service = FakeService()
+    service.containers[settings.container_name] = "exited"
+    real = service.stop_container
+
+    def flaky(name, timeout=30):
+        real(name, timeout)  # the node did remove it ...
+        raise RuntimeError("agent dropped the reply")  # ... but the reply is lost
+
+    service.stop_container = flaky
+    runner = registry.AgentRunner(settings, service)
+    assert not runner(["docker", "rm", "-f", settings.container_name]).ok
+    state = registry.start(settings, runner)
+    assert state["running"] is True
 
 
 def test_ensure_running_on_a_node_recreates_a_stopped_registry(monkeypatch):
@@ -234,6 +262,11 @@ def test_startup_with_an_unusable_key_but_no_ha_is_not_an_ha_refusal(monkeypatch
     asyncio.run(run())  # no HaConfigError: a warning, and the app starts
 
 
+def test_ha_configured_does_not_read_the_key(monkeypatch, tmp_path):
+    monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(tmp_path / "stale.key"))
+    cluster.ha_configured()  # a stale path must not raise
+
+
 def test_check_ready_does_not_word_a_key_fault_as_ha_when_no_key_is_configured(
     monkeypatch,
 ):
@@ -265,8 +298,8 @@ def test_a_host_node_read_before_a_commit_is_not_remembered_after_it(monkeypatch
     monkeypatch.setattr(tools.node_registry, "admitted_of", lambda rows: rows)
     monkeypatch.setattr(
         tools.node_registry,
-        "_MUTATION_LOCK",
-        node_registry._MUTATION_LOCK,
+        "_mutation_lock",
+        node_registry._mutation_lock,
         raising=False,
     )
     registry._host_node("n")

@@ -372,9 +372,8 @@ def _host_node(host: str) -> Any:
     # until its commit and drops this memory on leaving, so a read taken before
     # a commit can never be remembered after that drop. In HA a deny on another
     # replica is still seen up to _HOST_NODE_TTL late; that is accepted.
-    lock = (
-        getattr(tools.node_registry, "_MUTATION_LOCK", None) or contextlib.nullcontext()
-    )
+    accessor = getattr(tools.node_registry, "_mutation_lock", None)
+    lock = accessor() if accessor else contextlib.nullcontext()
     with lock:
         try:
             record = tools.node_registry.get_node(host)
@@ -601,6 +600,10 @@ def seed_tag(digest: str, reference: str = "") -> str:
 # ── Running Docker on a node, through its agent ─────────────────────────────
 
 
+#: The runner's answer to ``docker start`` on a node (see :func:`start`).
+NO_START_ON_A_NODE = "docker start is not offered on a node"
+
+
 class AgentRunner:
     """A :class:`CommandRunner` that carries out the registry's Docker verbs
     on a node, through that node's agent (#288).
@@ -657,12 +660,10 @@ class AgentRunner:
         if verb == "ps":
             return self._ps(argv)
         if verb == "start":
-            # A node's agent has no start verb, so a start is a removal: the
-            # caller then finds no container and recreates it, which is how a
-            # stopped registry comes back on a node (the data is a volume,
-            # nothing is lost). Every caller gets this, not only `start()`.
-            self.service.stop_container(argv[-1])
-            return CommandResult(0, argv[-1] + "\n", "")
+            # A node's agent has no start verb. Answer so, distinctly: removing
+            # the container is not what a start means, so it is not done here;
+            # `start()` replaces the container itself on a node.
+            return CommandResult(1, "", NO_START_ON_A_NODE)
         if verb == "rm":
             self.service.stop_container(argv[-1])
             return CommandResult(0, argv[-1] + "\n", "")
@@ -1052,13 +1053,15 @@ def start(
         return status(settings, runner)
     if record is not None and not _is_running(record):
         result = run(["docker", "start", settings.container_name], 60)
-        if not result.ok:
+        if not result.ok and not (
+            settings.on_node and result.message.strip() == NO_START_ON_A_NODE
+        ):
             raise RegistryError(
                 f"could not start the registry container: {result.message}"
             )
         # The status is read again and anything not serving is recreated
-        # below, never assumed started (on a node the runner's `start` removes
-        # the container, so there is nothing left and it is created afresh).
+        # below, never assumed started. On a node there is no start verb, so
+        # the stopped container is removed there and created afresh.
         record = _inspect_container(settings, runner)
         if _serving(record, settings):
             return status(settings, runner)
@@ -1071,9 +1074,12 @@ def start(
         )
         result = run(["docker", "rm", "-f", settings.container_name], 120)
         if not result.ok:
-            raise RegistryError(
-                f"could not replace the registry container: {result.message}"
-            )
+            # An agent that flapped, or a container already gone: look again.
+            # Only one still there is a failure.
+            if not settings.on_node or _inspect_container(settings, runner):
+                raise RegistryError(
+                    f"could not replace the registry container: {result.message}"
+                )
 
     if settings.on_node:
         # On a node the data is a named volume (or a path the operator chose)
