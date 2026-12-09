@@ -113,6 +113,25 @@ describe("NodeDoctor", () => {
     expect(screen.getByText("Nothing wrong that the doctor can see.")).toBeInTheDocument();
   });
 
+  it("announces up front that a helper clean-up's SSH fallback needs the password", async () => {
+    vi.mocked(fetchNodeDoctor).mockResolvedValue(
+      report({
+        repairs_plan: [
+          { check: "tuning-bluetooth", repair: "set-tuning", transport: "helper", fallback_needs_password: true },
+        ],
+      }),
+    );
+    render(<NodeDoctor node={node()} onChanged={() => {}} />);
+    await screen.findByTestId("doctor-findings");
+    expect(screen.getByText(/SSH fallback needs this password/)).toBeInTheDocument();
+  });
+
+  it("says nothing of a fallback password when the plan names none", async () => {
+    render(<NodeDoctor node={node()} onChanged={() => {}} />);
+    await screen.findByTestId("doctor-findings");
+    expect(screen.queryByText(/SSH fallback needs this password/)).toBeNull();
+  });
+
   it("shows no repair button when nothing is fixable here", async () => {
     vi.mocked(fetchNodeDoctor).mockResolvedValue(
       report({

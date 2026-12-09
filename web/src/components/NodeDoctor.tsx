@@ -469,7 +469,14 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed }: Props) {
 
           {(canRepair || canChange || canInstall) && (
             <div className="space-y-3">
-              <Field label={t("nodes.doctor.sudoPassword")} hint={t("nodes.doctor.sudoNote")}>
+              <Field
+                label={t("nodes.doctor.sudoPassword")}
+                hint={
+                  (report.repairs_plan ?? []).some((p) => p.fallback_needs_password)
+                    ? `${t("nodes.doctor.sudoNote")} ${t("nodes.doctor.sudoFallbackNote")}`
+                    : t("nodes.doctor.sudoNote")
+                }
+              >
                 {(control) => (
                   <Input
                     {...control}

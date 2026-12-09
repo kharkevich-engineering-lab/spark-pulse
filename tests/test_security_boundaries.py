@@ -498,11 +498,6 @@ def test_a_standby_serves_health_itself(replicas):
 
 # ── The helper's consequential tunings (#308) ───────────────────────────────
 
-from tests import test_doctor_repairs as _doctor_repairs  # noqa: E402
-
-_clean = _doctor_repairs._clean
-helper_fleet = _doctor_repairs.helper_fleet
-
 
 @pytest.mark.asyncio
 async def test_a_consequential_tuning_never_rides_the_helper_with_sign_in_off(

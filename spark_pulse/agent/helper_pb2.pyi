@@ -23,6 +23,7 @@ class FailureKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     UNSUPPORTED: _ClassVar[FailureKind]
     FAILED: _ClassVar[FailureKind]
     PARTIAL: _ClassVar[FailureKind]
+    NEEDS_DECISION: _ClassVar[FailureKind]
 
 class KernelSnippetId(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -38,6 +39,7 @@ REFUSED: FailureKind
 UNSUPPORTED: FailureKind
 FAILED: FailureKind
 PARTIAL: FailureKind
+NEEDS_DECISION: FailureKind
 KERNEL_SNIPPET_ID_UNSPECIFIED: KernelSnippetId
 KERNEL_SNIPPET_ID_KHO_OFF: KernelSnippetId
 ACTION_FIELD_NUMBER: _ClassVar[int]

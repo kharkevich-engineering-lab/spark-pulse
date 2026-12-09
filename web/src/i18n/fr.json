@@ -603,6 +603,7 @@
       "notApplied": "non fait",
       "sudoPassword": "Mot de passe sudo",
       "sudoNote": "Seulement si une réparation demande root, comme ajouter le groupe docker. Conservé nulle part.",
+      "sudoFallbackNote": "Un nettoyage passe d'abord par l'assistant. Si l'assistant ne peut pas le faire, le repli SSH a besoin de ce mot de passe.",
       "diagnoseFailed": "Impossible de diagnostiquer le nœud",
       "installHelper": "Installer l'assistant",
       "installingHelper": "Installation de l'assistant, puis nouvelle vérification…",

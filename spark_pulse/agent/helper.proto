@@ -163,6 +163,10 @@ enum FailureKind {
   // done, so the caller can treat the target as half-configured rather than
   // as untouched.
   PARTIAL = 5;
+  // The action goes ahead only on a person's decision, and sending it again
+  // with `force` is that decision (a Docker restart over containers it would
+  // stop). Never used for a refusal `force` cannot change.
+  NEEDS_DECISION = 6;
 }
 
 message Failure {

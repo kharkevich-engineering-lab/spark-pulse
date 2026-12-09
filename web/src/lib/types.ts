@@ -1552,7 +1552,19 @@ export interface DoctorReport {
   channels: string[];
   findings: DoctorFinding[];
   repairs: DoctorRepair[];
+  /** How a treat would carry out each repair, before anything is clicked. */
+  repairs_plan?: DoctorRepairPlan[];
   healthy: boolean;
+}
+
+/** One entry of `repairs_plan`. `fallback_needs_password` is set on a helper
+ *  clean-up whose SSH fallback would need a sudo password. */
+export interface DoctorRepairPlan {
+  check: string;
+  repair: string;
+  transport: string;
+  needs_password?: boolean;
+  fallback_needs_password?: boolean;
 }
 
 // ── Installing an agent from the browser ────────────────────────────────────

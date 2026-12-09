@@ -598,3 +598,44 @@ def _fresh_cluster_key_cache():
     yield
     cluster._cache.clear()
     cluster._warned.clear()
+
+
+@pytest.fixture
+def helper_fleet(monkeypatch):
+    """The node's helper, as its agent would relay it: the simulated table.
+
+    Both ops are patched on ``NodeOperations`` (what the doctor reaches a node
+    through), so a repair travels exactly the path a real one does. Shared by
+    every module that drives a repair through it; the profile and the simulated
+    handlers are put back afterwards.
+    """
+    from types import SimpleNamespace
+
+    from spark_pulse.agent.operations import NodeOperations
+    from spark_pulse.mock import helper_sim, profiles
+    from spark_pulse.mock.docker import MockDockerService
+    from tests.agent_bootstrap_fixtures import HELPER_ADDRESS as address
+
+    state = SimpleNamespace(profile=profiles.SPARK_WITH_HELPER, node=None, service=None)
+
+    def service():
+        profiles.use(address, state.profile)
+        if state.node is not None:
+            helper_sim.bind_node(address, state.node)
+        if state.service is None:
+            state.service = MockDockerService()
+            state.service.address = address
+        return state.service
+
+    async def get_helper_status(self):
+        return service().get_helper_status()
+
+    async def invoke_helper(self, unit, request, timeout=None):
+        return service().invoke_helper(unit, request, timeout)
+
+    monkeypatch.setattr(NodeOperations, "get_helper_status", get_helper_status)
+    monkeypatch.setattr(NodeOperations, "invoke_helper", invoke_helper)
+    state.service_of = service
+    yield state
+    profiles.reset()
+    helper_sim.reset()
