@@ -10,6 +10,7 @@ Base URL: `http://<host>:8100`.
 |---|---|
 | `GET /api/deployments` | Every deployment, reconciled against what the nodes are running. |
 | `POST /api/deployments/plan` | Dry run: resolve engine, image, model, mods, port, ranks. Starts nothing. |
+| *Library writes* (custom recipes and mods, registries, OCI installs) | In HA a change that reached only some of the shared kinds answers `409` with `partial: true` and the `pushed` and `failed` kinds. It is not "already running": read the state before repeating the write. |
 | `POST /api/deployments` | Create. Runs the pre-flight first; `409` with the report when it blocks, `400` with `detail.missing_model` when the model is not downloaded. |
 | `GET /api/deployments/{id}` | One deployment, with live status. |
 | `DELETE /api/deployments/{id}` | Records the intent and returns. `{"accepted": true, "sync": "in_progress"⎮"deleting", "intent": "stop"⎮"delete"}`. |

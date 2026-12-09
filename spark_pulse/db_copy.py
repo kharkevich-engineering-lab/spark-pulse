@@ -8,22 +8,41 @@ both sides, so nothing is opened or re-sealed here. The node ledger, run
 history, benchmarks, customisations and OAuth grants therefore arrive intact
 and the nodes stay enrolled.
 
+Values travel as the database holds them. A JSON column is read as text and
+written back with ``none_as_null`` so a SQL ``NULL`` stays ``NULL`` and a JSON
+``null`` stays JSON ``null`` (the ORM's JSON type turns the first into the
+second). Each table is then checked by a content digest, not only a count.
+
 Stop the control plane being copied first: a write after the copy is not in
 the target. Refusals (a non-empty target, a version mismatch, the same
 database on both sides) change nothing; a failed copy is one rolled-back
-transaction on the target, which stays empty.
+transaction on the target, which keeps its (empty) schema and can be reused.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
-from sqlalchemy import Table, func, insert, select, text
+from sqlalchemy import (
+    JSON,
+    MetaData,
+    Table,
+    Text,
+    cast,
+    delete,
+    func,
+    insert,
+    select,
+    text,
+)
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.engine.url import make_url
+from sqlalchemy.exc import SQLAlchemyError
 
 from spark_pulse import db
 
@@ -32,6 +51,7 @@ logger = logging.getLogger(__name__)
 __all__ = ["CopyError", "CopyReport", "copy_database"]
 
 CHUNK = 500
+_STAMP = "schema_version"
 
 
 class CopyError(RuntimeError):
@@ -45,9 +65,10 @@ class CopyReport:
     schema_version: int
     #: table -> rows copied.
     copied: dict[str, int] = field(default_factory=dict)
-    #: table -> rows the target holds afterwards (equal to ``copied`` or the
-    #: copy raised).
+    #: table -> rows the target holds afterwards.
     verified: dict[str, int] = field(default_factory=dict)
+    #: table -> content digest, equal on both sides or the copy raised.
+    digests: dict[str, str] = field(default_factory=dict)
 
     @property
     def total(self) -> int:
@@ -63,15 +84,42 @@ def _tables() -> list[Table]:
     return list(db.Base.metadata.sorted_tables)
 
 
+def _json_columns(table: Table) -> set[str]:
+    return {c.name for c in table.columns if isinstance(c.type, JSON)}
+
+
+def _write_table(table: Table) -> Table:
+    """The table as the target writes it: JSON ``None`` is SQL ``NULL``."""
+    copy = table.to_metadata(MetaData())
+    for column in copy.columns:
+        if isinstance(column.type, JSON):
+            column.type = JSON(none_as_null=True)
+    return copy
+
+
+def _read_select(table: Table):
+    """Every column, JSON ones as the text the database holds."""
+    json_cols = _json_columns(table)
+    return select(
+        *(
+            cast(c, Text).label(c.name) if c.name in json_cols else c
+            for c in table.columns
+        )
+    )
+
+
 def _count(conn: Connection, table: Table) -> int:
     return int(conn.execute(select(func.count()).select_from(table)).scalar_one())
 
 
-def _schema_version(conn: Connection) -> int | None:
+def _stored_version(conn: Connection) -> int | None:
     raw = conn.execute(
-        text("SELECT value FROM meta WHERE key = :k"), {"k": "schema_version"}
+        text("SELECT value FROM meta WHERE key = :k"), {"k": _STAMP}
     ).scalar()
-    return int(raw) if raw is not None else None
+    try:
+        return int(raw) if raw is not None else None
+    except ValueError:
+        return None
 
 
 def _existing_tables(engine: Engine) -> set[str]:
@@ -80,12 +128,23 @@ def _existing_tables(engine: Engine) -> set[str]:
     return set(inspect(engine).get_table_names())
 
 
-def _refuse_non_empty(engine: Engine, tables: list[Table]) -> None:
+def _refuse_non_empty(engine: Engine, tables: list[Table]) -> bool:
+    """Refuse a target that holds data. True when only the version stamp is
+    there (a schema-only target a start left), which the copy then replaces."""
     present = _existing_tables(engine)
     filled = []
+    stamp_only = False
     with engine.connect() as conn:
         for table in tables:
-            if table.name in present and _count(conn, table):
+            if table.name not in present:
+                continue
+            if table.name == "meta":
+                keys = {r[0] for r in conn.execute(text("SELECT key FROM meta"))}
+                if keys == {_STAMP}:
+                    stamp_only = True
+                elif keys:
+                    filled.append("meta")
+            elif _count(conn, table):
                 filled.append(table.name)
     if filled:
         raise CopyError(
@@ -101,15 +160,61 @@ def _refuse_non_empty(engine: Engine, tables: list[Table]) -> None:
             + ", ".join(foreign[:6])
             + "). Copy into a new, empty database."
         )
+    return stamp_only
 
 
-def _chunks(conn: Connection, table: Table) -> Iterator[list[dict]]:
-    result = conn.execution_options(stream_results=True).execute(select(table))
+def _chunks(
+    conn: Connection, table: Table, *, parse_json: bool = False
+) -> Iterator[list[dict]]:
+    """Rows in chunks. ``parse_json`` turns each JSON text into the value to
+    write: SQL NULL stays None, a stored JSON ``null`` becomes ``JSON.NULL``."""
+    json_cols = _json_columns(table) if parse_json else set()
+    result = conn.execution_options(stream_results=True).execute(_read_select(table))
     while True:
         rows = result.mappings().fetchmany(CHUNK)
         if not rows:
             return
-        yield [dict(r) for r in rows]
+        out = []
+        for row in rows:
+            item = dict(row)
+            for name in json_cols:
+                raw = item[name]
+                if raw is not None:
+                    value = json.loads(raw)
+                    item[name] = JSON.NULL if value is None else value
+            out.append(item)
+        yield out
+
+
+def _canonical(value: Any, is_json: bool) -> str:
+    if value is None:
+        return "NULL"
+    if is_json:
+        # PostgreSQL re-spaces JSON text, so compare what it means.
+        return "J" + json.dumps(
+            json.loads(value), sort_keys=True, separators=(",", ":")
+        )
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return "B" + bytes(value).hex()
+    return "V" + repr(value)
+
+
+def _digest(conn: Connection, table: Table) -> str:
+    """Order-independent digest of every row's key and raw values.
+
+    Each row is hashed on its own and the hashes are sorted before the final
+    one: the two databases may order strings differently, so row order cannot
+    be part of the comparison, while the keys and every value are.
+    """
+    json_cols = _json_columns(table)
+    names = [c.name for c in table.columns]
+    rows = []
+    for batch in _chunks(conn, table):
+        for row in batch:
+            body = "\x1f".join(_canonical(row[n], n in json_cols) for n in names)
+            rows.append(hashlib.sha256(body.encode()).hexdigest())
+    rows.sort()
+    return hashlib.sha256("\n".join(rows).encode()).hexdigest()
 
 
 def _reset_sequences(conn: Connection, tables: list[Table]) -> None:
@@ -129,9 +234,23 @@ def _reset_sequences(conn: Connection, tables: list[Table]) -> None:
         )
 
 
+def _engine(url: str) -> Engine:
+    try:
+        return db._create_engine(url)
+    except (SQLAlchemyError, ImportError, ValueError) as exc:
+        raise CopyError(
+            f"cannot use {_redacted(url) if '://' in url else 'the URL'}: "
+            f"{type(exc).__name__}: {str(exc).splitlines()[0]}"
+        ) from None
+
+
 def copy_database(source_url: str, target_url: str) -> CopyReport:
     """Copy every table of ``source_url`` into the empty ``target_url``."""
-    if make_url(source_url) == make_url(target_url):
+    try:
+        same = make_url(source_url) == make_url(target_url)
+    except (SQLAlchemyError, ValueError) as exc:
+        raise CopyError(f"not a database URL: {type(exc).__name__}") from None
+    if same:
         raise CopyError("the source and the target are the same database")
     tables = _tables()
     src = make_url(source_url)
@@ -142,55 +261,83 @@ def copy_database(source_url: str, target_url: str) -> CopyReport:
     ):
         if not Path(src.database).exists():
             raise CopyError(f"the source database {src.database} does not exist")
-    source = db._create_engine(source_url)
-    target = db._create_engine(target_url)
+    source = _engine(source_url)
+    target = None
     try:
-        with source.connect() as conn:
-            stored = (
-                _schema_version(conn) if "meta" in _existing_tables(source) else None
-            )
-        if stored is None:
-            raise CopyError(
-                "the source database has no schema version: start the control "
-                "plane against it once, so it is stamped, then stop it and copy"
-            )
-        if stored != db.SCHEMA_VERSION:
-            raise CopyError(
-                f"the source is at schema version {stored} and this build is at "
-                f"{db.SCHEMA_VERSION}: start the control plane on this build "
-                "once so it migrates, stop it, then copy"
-            )
-        _refuse_non_empty(target, tables)
-        # The schema comes from this build, so the target is at SCHEMA_VERSION;
-        # the copied ``meta`` row says the same, which is verified below.
-        db._create_schema(target)
-        report = CopyReport(
-            _redacted(source_url), _redacted(target_url), db.SCHEMA_VERSION
-        )
-        with source.connect() as reader, target.begin() as writer:
-            for table in tables:
-                n = 0
-                for rows in _chunks(reader, table):
-                    writer.execute(insert(table), rows)
-                    n += len(rows)
-                report.copied[table.name] = n
-            _reset_sequences(writer, tables)
-            # Verified inside the same transaction: a mismatch rolls it back.
-            wrote = _schema_version(writer)
-            if wrote != db.SCHEMA_VERSION:
-                raise CopyError(
-                    f"the copy would leave schema version {wrote} in the target, "
-                    f"not {db.SCHEMA_VERSION}"
-                )
-            for table in tables:
-                have, want = _count(writer, table), _count(reader, table)
-                report.verified[table.name] = have
-                if have != want:
-                    raise CopyError(
-                        f"{table.name}: the target holds {have} rows and the "
-                        f"source {want}; nothing was copied"
-                    )
-        return report
+        target = _engine(target_url)
+        return _copy(source, target, source_url, target_url, tables)
+    except CopyError:
+        raise
+    except SQLAlchemyError as exc:
+        # Driver and connection errors: the message minus anything that could
+        # carry the password (SQLAlchemy's own text names the statement, not the
+        # URL, but the first line is all an operator needs).
+        raise CopyError(
+            f"the database refused or dropped the copy ({type(exc).__name__}): "
+            f"{str(exc.orig if getattr(exc, 'orig', None) else exc).splitlines()[0]}"
+        ) from None
     finally:
         source.dispose()
-        target.dispose()
+        if target is not None:
+            target.dispose()
+
+
+def _copy(
+    source: Engine,
+    target: Engine,
+    source_url: str,
+    target_url: str,
+    tables: list[Table],
+) -> CopyReport:
+    with source.connect() as conn:
+        stored = _stored_version(conn) if "meta" in _existing_tables(source) else None
+    if stored is None:
+        raise CopyError(
+            "the source database has no schema version: start the control "
+            "plane against it once, so it is stamped, then stop it and copy"
+        )
+    if stored != db.SCHEMA_VERSION:
+        raise CopyError(
+            f"the source is at schema version {stored} and this build is at "
+            f"{db.SCHEMA_VERSION}: start the control plane on this build "
+            "once so it migrates, stop it, then copy"
+        )
+    stamp_only = _refuse_non_empty(target, tables)
+    # Creating a table that exists is a no-op, so a retry on the schema a failed
+    # copy left behind goes straight to the rows.
+    db._create_schema(target)
+    report = CopyReport(_redacted(source_url), _redacted(target_url), db.SCHEMA_VERSION)
+    with source.connect() as reader, target.begin() as writer:
+        if stamp_only:
+            writer.execute(delete(db.Meta.__table__))
+        for table in tables:
+            out = _write_table(table)
+            n = 0
+            for rows in _chunks(reader, table, parse_json=True):
+                writer.execute(insert(out), rows)
+                n += len(rows)
+            report.copied[table.name] = n
+        _reset_sequences(writer, tables)
+        # Verified inside the same transaction: a mismatch rolls it back.
+        wrote = _stored_version(writer)
+        if wrote != db.SCHEMA_VERSION:
+            raise CopyError(
+                f"the copy would leave schema version {wrote} in the target, "
+                f"not {db.SCHEMA_VERSION}"
+            )
+        for table in tables:
+            have, want = _count(writer, table), _count(reader, table)
+            report.verified[table.name] = have
+            if have != want:
+                raise CopyError(
+                    f"{table.name}: the target holds {have} rows and the "
+                    f"source {want}; nothing was copied"
+                )
+            mine, theirs = _digest(writer, table), _digest(reader, table)
+            report.digests[table.name] = mine
+            if mine != theirs:
+                raise CopyError(
+                    f"{table.name}: the rows in the target differ from the "
+                    "source's; nothing was copied"
+                )
+    return report

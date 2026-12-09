@@ -25,7 +25,6 @@ import hmac
 import importlib
 import json
 import logging
-import socket
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -71,8 +70,9 @@ class SealedColumn:
     aad: Callable[[Any], bytes]
     #: Columns that depend on the key or the plaintext, rewritten with the value.
     companions: Callable[[Any, bytes, bytes], dict] | None = None
-    #: Rows that are not sealed at all (a library kind kept in the clear).
-    applies: Callable[[Any], bool] | None = None
+    #: Rows that are not sealed at all (a library kind kept in the clear);
+    #: None means unknown: try to open it.
+    applies: Callable[[Any], bool | None] | None = None
     #: How the row is named in a report and in an error.
     label: Callable[[Any], str] = field(default=lambda row: "")
     #: Whether the stored value is bytes (``LargeBinary``) rather than text.
@@ -91,28 +91,32 @@ def _ssh_aad(row) -> bytes:
     return ssh_store._key_aad(row.public)
 
 
+_kinds_once: dict | None = None
+
+
 def _library_kinds() -> dict:
-    from spark_pulse import library_store
+    """The registered library kinds, resolved once per rotation or sweep."""
+    global _kinds_once
+    if _kinds_once is None:
+        from spark_pulse import library_store
 
-    # Importing a tools module by name rebinds the package attribute to the real
-    # module, which in simulation undoes the mock switch: put it back (what
-    # ``db._load_models`` does for the same reason).
-    package = importlib.import_module("spark_pulse.tools")
-    bound = getattr(package, "oci_registry", None)
-    importlib.import_module("spark_pulse.tools.oci_registry")
-    if bound is not None:
-        package.oci_registry = bound
-    return library_store._KINDS
+        # Importing a tools module by name rebinds the package attribute to the
+        # real module, which in simulation undoes the mock switch: put it back
+        # (what ``db._load_models`` does for the same reason).
+        package = importlib.import_module("spark_pulse.tools")
+        bound = getattr(package, "oci_registry", None)
+        importlib.import_module("spark_pulse.tools.oci_registry")
+        if bound is not None:
+            package.oci_registry = bound
+        _kinds_once = dict(library_store._KINDS)
+    return _kinds_once
 
 
-def _library_sealed(row) -> bool:
-    kinds = _library_kinds()
-    if row.kind not in kinds:
-        raise RotationError(
-            f"library rows of kind {row.kind!r} are not registered, so it cannot "
-            "be known whether they are sealed; nothing was changed"
-        )
-    return bool(kinds[row.kind].sealed)
+def _library_sealed(row) -> bool | None:
+    """True or False for a registered kind; None for one nobody registered,
+    which :func:`_reseal_all` then judges by trying to open it."""
+    kind = _library_kinds().get(row.kind)
+    return None if kind is None else bool(kind.sealed)
 
 
 def _library_aad(row) -> bytes:
@@ -190,6 +194,9 @@ class RotationReport:
     resealed: dict[str, int]
     old_key_id: str
     new_key_id: str
+    #: Rows left exactly as they were because they are not sealed or do not
+    #: open with the current key (an unregistered library kind).
+    skipped: list[str] = field(default_factory=list)
 
     @property
     def total(self) -> int:
@@ -226,7 +233,11 @@ def _lock(session: Session) -> None:
         session.execute(text(f'LOCK TABLE "{entry.table}" IN SHARE ROW EXCLUSIVE MODE'))
 
 
-def _reseal_all(session: Session, old: bytes, new: bytes) -> dict[str, int]:
+def _reseal_all(
+    session: Session, old: bytes, new: bytes, skipped: list[str]
+) -> dict[str, int]:
+    global _kinds_once
+    _kinds_once = None
     counts: dict[str, int] = {}
     pending: list[tuple[SealedColumn, tuple, bytes, bytes]] = []
     for entry in SEALED_COLUMNS:
@@ -234,12 +245,23 @@ def _reseal_all(session: Session, old: bytes, new: bytes) -> dict[str, int]:
         done = 0
         for row in session.execute(select(table)).mappings().all():
             ns = _Row(row)
-            if entry.applies is not None and not entry.applies(ns):
+            verdict = True if entry.applies is None else entry.applies(ns)
+            if verdict is False:
                 continue
             current = row[entry.column]
             if current is None or len(current) == 0:
                 continue  # an empty cell holds nothing sealed
             aad = entry.aad(ns)
+            if verdict is None:
+                # A kind nobody registered: re-seal it if it opens under the
+                # current key, otherwise leave it exactly as it is and say so.
+                try:
+                    cluster.unseal(
+                        entry.purpose, _text(current, entry.binary), aad, key=old
+                    )
+                except cluster.SealError:
+                    skipped.append(entry.label(ns))
+                    continue
             try:
                 plaintext = cluster.unseal(
                     entry.purpose, _text(current, entry.binary), aad, key=old
@@ -249,7 +271,7 @@ def _reseal_all(session: Session, old: bytes, new: bytes) -> dict[str, int]:
                     f"{entry.label(ns)} ({entry.table}.{entry.column}) does not "
                     f"open with the current key: {exc} Nothing was changed."
                 ) from exc
-            sealed = cluster.seal(entry.purpose, plaintext, aad, key=new)
+            sealed = cluster.seal(entry.purpose, plaintext, aad, key=new, guard=False)
             if cluster.unseal(entry.purpose, sealed, aad, key=new) != plaintext:
                 raise RotationError(f"{entry.label(ns)} did not round-trip")
             values = {entry.column: _stored(sealed, entry.binary)}
@@ -309,21 +331,62 @@ def rotate(old: bytes, new: bytes, *, new_key_file: str = "") -> RotationReport:
             "key_file": new_key_file,
         }
     )
+    skipped: list[str] = []
     with db.session_scope() as session:
         _lock(session)
-        counts = _reseal_all(session, old, new)
+        counts = _reseal_all(session, old, new, skipped)
         session.merge(db.Meta(key=cluster.ROTATION_KEY, value=marker))
     logger.info("rotated the cluster key: %s", counts)
-    return RotationReport(counts, cluster.key_id(old), cluster.key_id(new))
+    return RotationReport(counts, cluster.key_id(old), cluster.key_id(new), skipped)
+
+
+def sweep(key: bytes) -> list[str]:
+    """Every sealed row that does not open under ``key`` (a startup report).
+
+    Run at the first start on a rotated or restored key: a row the rotation
+    could not reach, or sealed under another key since, is named here instead
+    of failing on first use. Unregistered library kinds are not judged.
+    """
+    global _kinds_once
+    _kinds_once = None
+    bad: list[str] = []
+    with db.session_scope() as session:
+        for entry in SEALED_COLUMNS:
+            table = _table(entry.table)
+            for row in session.execute(select(table)).mappings().all():
+                ns = _Row(row)
+                if entry.applies is not None and not entry.applies(ns):
+                    continue
+                current = row[entry.column]
+                if current is None or len(current) == 0:
+                    continue
+                try:
+                    cluster.unseal(
+                        entry.purpose,
+                        _text(current, entry.binary),
+                        entry.aad(ns),
+                        key=key,
+                    )
+                except cluster.SealError:
+                    bad.append(entry.label(ns))
+    return bad
+
+
+def _same_url(a: str, b: str) -> bool:
+    return a.strip().rstrip("/").lower() == b.strip().rstrip("/").lower()
 
 
 def require_leader_host(*, offline: bool = False) -> None:
-    """Refuse unless this machine hosts the replica that leads (#442).
+    """Refuse unless this machine is the replica that leads (#442).
 
-    The CLI is its own process, so it cannot hold the lease; it checks that the
-    live lease names this host. With no live lease (every replica stopped) a
+    The CLI is its own process, so it cannot hold the lease. It compares the
+    live lease's ``url`` with this machine's ``advertise_url`` (the address the
+    replica advertised, which is what the lease carries): never a hostname cut
+    out of the holder id, which two replicas on one host share and an FQDN or
+    an IPv6 address breaks. With no live lease (every replica stopped) a
     rotation is safe only if the operator says so with ``offline``.
     """
+    from spark_pulse.config import config
     from spark_pulse.tools import leadership
 
     table = leadership.ControlLease.__table__
@@ -346,12 +409,18 @@ def require_leader_host(*, offline: bool = False) -> None:
         )
     if offline:
         raise RotationError(
-            f"--offline, but {row[0]} holds the lease: stop every replica first."
+            f"--offline, but {row[1] or row[0]} holds the lease: stop every "
+            "replica first."
         )
-    host = str(row[0]).split(":")[0]
-    if host != socket.gethostname():
+    mine = config.advertise_url or ""
+    if not mine:
         raise RotationError(
-            f"this machine ({socket.gethostname()}) is not the leader: {row[0]} "
-            f"holds the lease{' at ' + row[1] if row[1] else ''}. Run the "
-            f"rotation on {host}."
+            "this machine's advertise address is not set, so it cannot be "
+            f"matched with the leader ({row[1]}). Run with the replica's own "
+            "environment (SPARK_PULSE_ADVERTISE_URL)."
+        )
+    if not _same_url(mine, row[1] or ""):
+        raise RotationError(
+            f"this replica ({mine}) is not the leader: {row[1]} holds the lease. "
+            "Run the rotation on that replica's machine."
         )

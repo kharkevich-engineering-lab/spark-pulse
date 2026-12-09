@@ -75,7 +75,7 @@ spark-pulse cluster adopt-settings [--settings FILE] [--secrets FILE] [--force]
 spark-pulse db copy --to postgresql+psycopg://USER:PASSWORD@HOST/DB
 ```
 
-`db copy` copies every table of the configured database into an empty one of the same schema version, for moving a single control plane to PostgreSQL ([how](../guide/ha-runbook.md#moving-from-a-single-control-plane)). It refuses a target that holds any row, a schema version that differs, and the same database on both sides; it prints the rows per table and checks the counts in the target before it commits. Stop the control plane first. Sealed values are copied as they are, so the cluster key is the same on both sides.
+`db copy` copies every table of the configured database into an empty one of the same schema version, for moving a single control plane to PostgreSQL ([how](../guide/ha-runbook.md#moving-from-a-single-control-plane)). The URL can come from `--to`, from `SPARK_PULSE_COPY_TO`, or from stdin with `--to -`, so a password need not be on the command line. It refuses a target that holds any row (a schema a failed copy left behind is reused), a schema version that differs, and the same database on both sides; it prints the rows per table and checks, before it commits, both the counts and a digest of each table's contents (a SQL NULL stays NULL, a JSON null stays JSON null). Stop the control plane first. Sealed values are copied as they are, so the cluster key is the same on both sides.
 
 ## The privileged helper
 

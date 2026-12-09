@@ -3,7 +3,6 @@ on PostgreSQL: the suite's database is whichever backend is configured."""
 
 from __future__ import annotations
 
-import socket
 import time
 from pathlib import Path
 
@@ -129,13 +128,13 @@ def test_rotating_to_the_same_key_is_refused(keys):
         key_rotation.rotate(old, old)
 
 
-def _hold_lease(holder: str) -> None:
+def _hold_lease(holder: str, url: str) -> None:
     with db.session_scope() as session:
         session.merge(
             leadership.ControlLease(
                 name=leadership.LEASE_NAME,
                 holder=holder,
-                url="https://x.example",
+                url=url,
                 term=1,
                 expires_at=time.time() + 600,
                 agent_port=0,
@@ -143,39 +142,189 @@ def _hold_lease(holder: str) -> None:
         )
 
 
-def test_the_leader_check(keys):
+@pytest.mark.parametrize(
+    "holder",
+    [
+        "cp1.internal.example.com:12:aa:bb",  # an FQDN
+        "fe80::1%eth0:12:aa:bb",  # an IPv6 address, colons and all
+        "same-host:12:aa:bb",
+    ],
+)
+def test_the_leader_is_found_by_its_advertise_address_not_its_holder_id(
+    keys, monkeypatch, holder
+):
+    monkeypatch.setenv("SPARK_PULSE_ADVERTISE_URL", "https://r1.example")
     with pytest.raises(key_rotation.RotationError, match="no replica holds"):
         key_rotation.require_leader_host()
     key_rotation.require_leader_host(offline=True)
-    _hold_lease("elsewhere-host:1:aa:bb")
+    _hold_lease(holder, "https://r2.example")
     with pytest.raises(key_rotation.RotationError, match="not the leader"):
         key_rotation.require_leader_host()
     with pytest.raises(key_rotation.RotationError, match="--offline"):
         key_rotation.require_leader_host(offline=True)
-    _hold_lease(f"{socket.gethostname()}:1:aa:bb")
+    _hold_lease(holder, "https://R1.example/")
     key_rotation.require_leader_host()
+
+
+def test_two_replicas_on_one_host_are_told_apart(keys, monkeypatch):
+    """Same hostname in the holder id, different addresses: only the replica
+    whose advertise address is the lease's may rotate."""
+    _hold_lease("same-host:1:aa:bb", "https://r1.example")
+    monkeypatch.setenv("SPARK_PULSE_ADVERTISE_URL", "https://r2.example")
+    with pytest.raises(key_rotation.RotationError, match="not the leader"):
+        key_rotation.require_leader_host()
+    monkeypatch.setenv("SPARK_PULSE_ADVERTISE_URL", "https://r1.example")
+    key_rotation.require_leader_host()
+
+
+def test_without_an_advertise_address_the_leader_cannot_be_matched(keys, monkeypatch):
+    monkeypatch.delenv("SPARK_PULSE_ADVERTISE_URL", raising=False)
+    _hold_lease("h:1:aa:bb", "https://r1.example")
+    with pytest.raises(key_rotation.RotationError, match="advertise address"):
+        key_rotation.require_leader_host()
 
 
 def test_the_command_rotates_on_the_leader_and_refuses_elsewhere(keys, monkeypatch):
     old_path, new_path = keys
     seeded = seed(cluster.cluster_key())
-    ha = cluster.ha_configured()
+    monkeypatch.setenv("SPARK_PULSE_ADVERTISE_URL", "https://r1.example")
     runner = CliRunner()
-    if ha:
-        _hold_lease("elsewhere-host:1:aa:bb")
+    if cluster.ha_configured():
+        _hold_lease("h:1:aa:bb", "https://r2.example")
         refused = runner.invoke(
             main, ["cluster", "key", "rotate", "--new", str(new_path)]
         )
         assert refused.exit_code == 1
         assert "not the leader" in refused.output
-        assert not new_path.exists()
-        _hold_lease(f"{socket.gethostname()}:1:aa:bb")
+        assert not new_path.exists()  # a refusal leaves no key behind
+        _hold_lease("h:1:aa:bb", "https://r1.example")
     result = runner.invoke(main, ["cluster", "key", "rotate", "--new", str(new_path)])
     assert result.exit_code == 0, result.output
     assert "5 values" in result.output
+    # What the operator must do is said before the details.
+    assert result.output.index("restart each one") < result.output.index("re-sealed")
     assert new_path.exists()
     assert new_path.stat().st_mode & 0o777 == 0o600
     check_under(cluster._read_key(new_path), seeded)
+
+
+def test_a_failed_rotation_removes_the_key_file_it_created(keys, monkeypatch):
+    old_path, new_path = keys
+    seed(cluster.cluster_key())
+    monkeypatch.setenv("SPARK_PULSE_ADVERTISE_URL", "https://r1.example")
+    if cluster.ha_configured():
+        _hold_lease("h:1:aa:bb", "https://r1.example")
+    with db.session_scope() as session:
+        row = session.get(config_store.SecretRow, "secrets")
+        row.sealed = row.sealed[:-4] + "AAAA"
+    result = CliRunner().invoke(
+        main, ["cluster", "key", "rotate", "--new", str(new_path)]
+    )
+    assert result.exit_code == 1 and "Refusing" in result.output
+    assert not new_path.exists()
+
+
+def test_a_database_error_is_a_clean_refusal(keys, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    old_path, new_path = keys
+    monkeypatch.setattr(
+        key_rotation,
+        "rotate",
+        lambda *a, **k: (_ for _ in ()).throw(
+            OperationalError("x", {}, Exception("down"))
+        ),
+    )
+    monkeypatch.setattr(cluster, "ha_configured", lambda: False)
+    result = CliRunner().invoke(
+        main, ["cluster", "key", "rotate", "--new", str(new_path)]
+    )
+    assert result.exit_code == 1 and "Refusing" in result.output
+    assert "Traceback" not in result.output
+    assert not new_path.exists()
+
+
+def test_after_the_commit_a_write_under_the_old_key_is_refused(keys):
+    """A replica that has not restarted cannot seal under the old key and lose
+    the write: it is refused, naming the new key."""
+    old_path, new_path = keys
+    old = cluster.cluster_key()
+    seeded = seed(old)
+    new_path = cluster.generate_key_file(new_path)
+    new = cluster._read_key(new_path)
+    key_rotation.rotate(old, new, new_key_file=str(new_path))
+
+    with pytest.raises(cluster.ClusterKeyError, match="refusing to seal") as caught:
+        cluster.seal("config-secrets", b"late write", b"aad", key=old)
+    assert str(new_path) in str(caught.value)
+    with pytest.raises(cluster.ClusterKeyError, match="rotated"):
+        config_store.DbConfigStore(key=old).modify_secrets(
+            lambda secrets: secrets.update(hf_token="lost")
+        )
+    # The new key still seals, and nothing the old key tried landed.
+    cluster.seal("config-secrets", b"ok", b"aad", key=new)
+    check_under(new, seeded)
+
+
+def test_a_second_rotation_is_not_blocked_by_the_first_marker(keys, tmp_path):
+    old_path, new_path = keys
+    old = cluster.cluster_key()
+    seeded = seed(old)
+    second = cluster._read_key(cluster.generate_key_file(new_path))
+    key_rotation.rotate(old, second, new_key_file=str(new_path))
+    third = cluster._read_key(cluster.generate_key_file(tmp_path / "third.key"))
+    key_rotation.rotate(second, third, new_key_file=str(tmp_path / "third.key"))
+    check_under(third, seeded)
+
+
+def test_the_startup_sweep_names_a_row_the_key_cannot_open(keys):
+    old = cluster.cluster_key()
+    seed(old)
+    assert key_rotation.sweep(old) == []
+    other = b"\x07" * 32
+    bad = key_rotation.sweep(other)
+    assert any("cluster CA" in label for label in bad)
+    assert any("SSH key" in label for label in bad)
+
+
+def test_an_unregistered_library_kind_is_resealed_if_it_opens_and_kept_if_not(keys):
+    old = cluster.cluster_key()
+    seed(old)
+    sealed = cluster.seal(
+        "config-secrets", b"mystery", library_store._aad("mystery", "a.yaml"), key=old
+    )
+    with db.session_scope() as session:
+        for path, content in (
+            ("a.yaml", sealed.encode()),
+            ("b.yaml", b"not sealed at all"),
+        ):
+            session.add(
+                library_store.LibraryFileRow(
+                    kind="mystery",
+                    path=path,
+                    content=content,
+                    sha256="x",
+                    updated_at=1.0,
+                )
+            )
+    new_path = keys[1]
+    new = cluster._read_key(cluster.generate_key_file(new_path))
+    report = key_rotation.rotate(old, new, new_key_file=str(new_path))
+    assert report.resealed["cluster_library_files.content"] == 2  # registries + a.yaml
+    assert report.skipped == ["library file mystery/b.yaml"]
+    with db.session_scope() as session:
+        a = session.get(library_store.LibraryFileRow, ("mystery", "a.yaml"))
+        b = session.get(library_store.LibraryFileRow, ("mystery", "b.yaml"))
+        assert (
+            cluster.unseal(
+                "config-secrets",
+                bytes(a.content).decode(),
+                library_store._aad("mystery", "a.yaml"),
+                key=new,
+            )
+            == b"mystery"
+        )
+        assert bytes(b.content) == b"not sealed at all"
 
 
 def test_the_command_refuses_the_key_in_use(keys):

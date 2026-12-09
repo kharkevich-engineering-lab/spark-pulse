@@ -92,3 +92,38 @@ def test_a_populated_postgres_is_refused_and_keeps_what_it_held(
     with pytest.raises(db_copy.CopyError, match="not empty"):
         db_copy.copy_database(url, postgres)
     assert counts(postgres) == before
+
+
+def test_json_nulls_survive_the_copy_to_postgres(sqlite_source):
+    from sqlalchemy import text
+
+    url, postgres, _key, _ = sqlite_source
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO mcp_tasks (task_id, subject, status, status_message, "
+                "created_at, last_updated_at, result, error, term) VALUES "
+                "('a', 's', 'w', '', 'x', 'x', NULL, NULL, 0), "
+                "('b', 's', 'w', '', 'x', 'x', 'null', '{\"k\": 1}', 0)"
+            )
+        )
+    engine.dispose()
+    db_copy.copy_database(url, postgres)
+    engine = create_engine(postgres)
+    try:
+        with engine.connect() as conn:
+            got = {
+                r[0]: r[1:]
+                for r in conn.execute(
+                    text(
+                        "SELECT task_id, result IS NULL, error IS NULL, "
+                        "result::text, error::text FROM mcp_tasks"
+                    )
+                )
+            }
+    finally:
+        engine.dispose()
+    assert got["a"][:2] == (True, True)
+    assert got["b"][0] is False and got["b"][2] == "null"
+    assert got["b"][1] is False and "k" in got["b"][3]

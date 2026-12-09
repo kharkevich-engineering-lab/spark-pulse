@@ -1396,7 +1396,10 @@ def cluster_key_rotate(new_path, offline):
     from spark_pulse import cluster as cluster_mod
     from spark_pulse import key_rotation, service
 
+    from sqlalchemy.exc import SQLAlchemyError
+
     new_path = new_path.expanduser().absolute()
+    created = False
     try:
         old_key = cluster_mod.cluster_key()
         current = cluster_mod.key_file()
@@ -1411,31 +1414,50 @@ def cluster_key_rotate(new_path, offline):
             cluster_mod.generate_key_file(new_path)
         new_key = cluster_mod._read_key(new_path)
         report = key_rotation.rotate(old_key, new_key, new_key_file=str(new_path))
-    except (cluster_mod.ClusterKeyError, key_rotation.RotationError) as exc:
-        click.echo(str(exc), err=True)
+    except (
+        cluster_mod.ClusterKeyError,
+        key_rotation.RotationError,
+        SQLAlchemyError,
+    ) as exc:
+        if created:
+            new_path.unlink(missing_ok=True)  # nothing was sealed under it
+        click.echo(f"Refusing: {exc}", err=True)
         sys.exit(1)
+    # Committed. What the operator must do comes first, before anything that
+    # can fail: from here the old key no longer opens the database.
+    click.echo(
+        f"Rotated. Now give {new_path} to every replica, set "
+        f"{cluster_mod.CLUSTER_KEY_FILE_ENV} to it and restart each one, this "
+        "one too. Until a replica restarts it reads with the old key, and what "
+        "it seals is refused with an error naming the new one. Back the new key "
+        "up; keep the old one until every replica is on the new."
+    )
     if created:
         click.echo(f"Wrote the new cluster key to {new_path}.")
     for column, count in report.resealed.items():
         click.echo(f"  {column}: {count} re-sealed")
+    for label in report.skipped:
+        click.echo(f"  left as it was (not sealed under the current key): {label}")
     click.echo(
         f"Re-sealed {report.total} values under key {report.new_key_id} and "
         "verified each. The CA and the node certificates were not touched."
     )
-    changed, failed = service.point_cluster_key(str(current), str(new_path))
-    for path in changed:
+    try:
+        if current is not None:
+            changed, failed = service.point_cluster_key(str(current), str(new_path))
+            for path in changed:
+                click.echo(
+                    f"Pointed {cluster_mod.CLUSTER_KEY_FILE_ENV} in {path} at the "
+                    "new key."
+                )
+            for path in failed:
+                click.echo(f"Could not write {path}; edit it by hand.", err=True)
+    except Exception as exc:  # noqa: BLE001 - the rotation itself is done
         click.echo(
-            f"Pointed {cluster_mod.CLUSTER_KEY_FILE_ENV} in {path} at the new key."
+            f"Could not update the service environment file ({exc}); set "
+            f"{cluster_mod.CLUSTER_KEY_FILE_ENV}={new_path} by hand.",
+            err=True,
         )
-    for path in failed:
-        click.echo(f"Could not write {path}; edit it by hand.", err=True)
-    click.echo(
-        f"Now give {new_path} to every other replica, set "
-        f"{cluster_mod.CLUSTER_KEY_FILE_ENV} to it and restart each one (this "
-        "one too). Until a replica does, it reads with the old key and refuses "
-        "with an error naming the new one. Back the new key up; keep the old "
-        "one until every replica is on the new."
-    )
 
 
 @cluster.command("adopt-ca")
@@ -1566,8 +1588,10 @@ def db_group():
 @click.option(
     "--to",
     "target",
-    required=True,
-    help="The empty target database URL, e.g. postgresql+psycopg://user:pw@host/db.",
+    default=None,
+    help="The empty target database URL, e.g. postgresql+psycopg://user:pw@host/db. "
+    "Or set SPARK_PULSE_COPY_TO, or pass - to read it from stdin: the password "
+    "then stays off the command line.",
 )
 def db_copy(target):
     """Copy every table of the current database into an empty one.
@@ -1580,6 +1604,15 @@ def db_copy(target):
     from spark_pulse import db as db_mod
     from spark_pulse import db_copy as copier
 
+    if target == "-":
+        target = sys.stdin.readline().strip()
+    target = target or os.environ.get("SPARK_PULSE_COPY_TO", "").strip()
+    if not target:
+        click.echo(
+            "Refusing: name the target with --to, SPARK_PULSE_COPY_TO or - (stdin).",
+            err=True,
+        )
+        sys.exit(1)
     source = db_mod.database_url()
     try:
         report = copier.copy_database(source, target)
@@ -1590,9 +1623,12 @@ def db_copy(target):
         f"Copied {report.source} to {report.target} (schema {report.schema_version})."
     )
     for name, count in report.copied.items():
-        click.echo(f"  {name}: {count} rows (target holds {report.verified[name]})")
+        click.echo(
+            f"  {name}: {count} rows (target holds {report.verified[name]}, "
+            f"content {report.digests[name][:12]})"
+        )
     click.echo(
-        f"{report.total} rows in all, counts verified. Now set "
+        f"{report.total} rows in all; counts and contents verified. Now set "
         "SPARK_PULSE_DATABASE_URL to the target."
     )
 

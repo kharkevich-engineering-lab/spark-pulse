@@ -106,8 +106,8 @@ def test_the_command_reports_counts_per_table(source, tmp_path):
     target = f"sqlite:///{tmp_path / 'target.db'}"
     result = CliRunner().invoke(main, ["db", "copy", "--to", target])
     assert result.exit_code == 0, result.output
-    assert "deployment_events: 1 rows (target holds 1)" in result.output
-    assert "counts verified" in result.output
+    assert "deployment_events: 1 rows (target holds 1," in result.output
+    assert "contents verified" in result.output
     again = CliRunner().invoke(main, ["db", "copy", "--to", target])
     assert again.exit_code == 1
     assert "not empty" in again.output
@@ -126,3 +126,145 @@ def test_the_stamp_is_copied_so_the_target_starts_without_migrating(source, tmp_
     finally:
         engine.dispose()
     assert int(stored) == db.SCHEMA_VERSION
+
+
+def test_a_sql_null_in_a_json_column_stays_null_and_a_json_null_stays_json_null(
+    source, tmp_path
+):
+    """The ORM's JSON type would write SQL NULL as the JSON text ``null``."""
+    from spark_pulse import mcp_tasks
+
+    url, _key, _ = source
+    with db.session_scope() as session:
+        for task_id, result, error in (("t-set", {"ok": True}, [1, 2]),):
+            session.add(
+                mcp_tasks.McpTask(
+                    task_id=task_id,
+                    subject="s",
+                    created_at="x",
+                    last_updated_at="x",
+                    result=result,
+                    error=error,
+                )
+            )
+    # A JSON ``null`` (not SQL NULL), written below the ORM.
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO mcp_tasks (task_id, subject, status, status_message, "
+                "created_at, last_updated_at, result, error, term) VALUES "
+                "('t-jsonnull', 's', 'working', '', 'x', 'x', 'null', NULL, 0), "
+                "('t-null', 's', 'working', '', 'x', 'x', NULL, NULL, 0)"
+            )
+        )
+    engine.dispose()
+    target = f"sqlite:///{tmp_path / 'target.db'}"
+
+    report = db_copy.copy_database(url, target)
+
+    assert report.digests["mcp_tasks"]
+    engine = create_engine(target)
+    try:
+        with engine.connect() as conn:
+            rows = {
+                r[0]: (r[1], r[2], r[3], r[4])
+                for r in conn.execute(
+                    text(
+                        "SELECT task_id, result IS NULL, error IS NULL, result, error "
+                        "FROM mcp_tasks"
+                    )
+                )
+            }
+    finally:
+        engine.dispose()
+    assert rows["t-null"][:2] == (1, 1)  # SQL NULL, not the text "null"
+    assert rows["t-jsonnull"][0] == 0 and rows["t-jsonnull"][2] == "null"
+    assert rows["t-jsonnull"][1] == 1
+    assert rows["t-set"][:2] == (0, 0)
+
+
+def test_a_changed_row_fails_the_content_check(source, tmp_path, monkeypatch):
+    url, _key, _ = source
+    target = f"sqlite:///{tmp_path / 'target.db'}"
+    real = db_copy._write_table
+
+    def altering(table):
+        out = real(table)
+        return out
+
+    original_insert = db_copy.insert
+
+    def corrupting(table):
+        stmt = original_insert(table)
+        return stmt
+
+    # Change one value on the way in: the count still matches, the content not.
+    real_chunks = db_copy._chunks
+
+    def tampered(conn, table, *, parse_json=False):
+        for rows in real_chunks(conn, table, parse_json=parse_json):
+            if parse_json and table.name == "deployment_events":
+                rows[0]["message"] = "changed"
+            yield rows
+
+    monkeypatch.setattr(db_copy, "_chunks", tampered)
+    with pytest.raises(db_copy.CopyError, match="differ"):
+        db_copy.copy_database(url, target)
+
+
+def test_a_retry_after_a_failure_reuses_the_schema_the_failure_left(
+    source, tmp_path, monkeypatch
+):
+    url, _key, _ = source
+    target = f"sqlite:///{tmp_path / 'target.db'}"
+    real = db_copy._reset_sequences
+
+    def fail(conn, tables):
+        raise db_copy.CopyError("boom")
+
+    monkeypatch.setattr(db_copy, "_reset_sequences", fail)
+    with pytest.raises(db_copy.CopyError, match="boom"):
+        db_copy.copy_database(url, target)
+    assert not any(counts(target).values())  # rolled back, schema left
+    monkeypatch.setattr(db_copy, "_reset_sequences", real)
+    assert db_copy.copy_database(url, target).total > 0
+
+
+def test_a_target_with_only_the_version_stamp_is_accepted(source, tmp_path):
+    url, _key, _ = source
+    target = f"sqlite:///{tmp_path / 'target.db'}"
+    db._create_schema(db._create_engine(target))
+    engine = create_engine(target)
+    with engine.begin() as conn:
+        conn.execute(
+            text("INSERT INTO meta (key, value) VALUES ('schema_version', '1')")
+        )
+    engine.dispose()
+    assert db_copy.copy_database(url, target).total > 0
+
+
+def test_a_bad_driver_or_unreachable_server_is_a_copy_error(source, tmp_path):
+    url, _key, _ = source
+    with pytest.raises(db_copy.CopyError):
+        db_copy.copy_database(url, "postgresql+nonexistentdriver://u:secret@h/d")
+    with pytest.raises(db_copy.CopyError) as caught:
+        db_copy.copy_database(url, "not a url")
+    assert "secret" not in str(caught.value)
+
+
+def test_the_target_url_may_come_from_the_environment_or_stdin(
+    source, tmp_path, monkeypatch
+):
+    env_target = f"sqlite:///{tmp_path / 'env.db'}"
+    monkeypatch.setenv("SPARK_PULSE_COPY_TO", env_target)
+    assert CliRunner().invoke(main, ["db", "copy"]).exit_code == 0
+    monkeypatch.delenv("SPARK_PULSE_COPY_TO")
+    piped = CliRunner().invoke(
+        main,
+        ["db", "copy", "--to", "-"],
+        input=f"sqlite:///{tmp_path / 'stdin.db'}\n",
+    )
+    assert piped.exit_code == 0, piped.output
+    none = CliRunner().invoke(main, ["db", "copy"])
+    assert none.exit_code == 1 and "SPARK_PULSE_COPY_TO" in none.output

@@ -134,7 +134,7 @@ Rotate when the key may have leaked, or on a schedule. The CA and every node cer
 spark-pulse cluster key rotate --new /etc/spark-pulse/cluster-2.key
 ```
 
-Run it on the machine of the replica that leads (`GET /health` says which); anywhere else it refuses and names the leader. `--new` is a file: it is created, mode 0600, when it does not exist. With every replica stopped, `--offline` rotates without a leader.
+Run it on the replica that leads (`GET /health` says which), with that replica's environment: the command matches the lease's address with this replica's `SPARK_PULSE_ADVERTISE_URL`, so two replicas on one host are told apart. Anywhere else it refuses and names the leader. `--new` is a file: it is created, mode 0600, when it does not exist. With every replica stopped, `--offline` rotates without a leader.
 
 What it does, in one database transaction:
 
@@ -143,7 +143,11 @@ What it does, in one database transaction:
 3. Records which key the cluster now uses, in the same commit.
 4. Points `SPARK_PULSE_CLUSTER_KEY_FILE` in this machine's service environment file at the new key, when it names the old one. Restart the service.
 
+A library kind nobody registered is re-sealed if it opens with the current key and otherwise left as it is and listed. The command prints what to do next before it prints anything else, and removes a key file it created if the rotation fails.
+
 Then give the new key file to every other replica, point `SPARK_PULSE_CLUSTER_KEY_FILE` at it and restart each. Until a replica does, it reads with the old key and what it cannot open fails with an error that says the key was rotated and names the new key file: a message, never wrong data. A replica already running fails its next read of a sealed value that way, until it is restarted. Requests a standby proxies to a leader on the other key are refused until both are on the same one.
+
+A replica that has not restarted cannot write under the old key: after the rotation, sealing a certificate renewal or a saved secret with it is refused with the same message, so nothing lands unreadable. On every start in HA mode a replica also checks that each sealed row opens with its key, and logs the ones that do not.
 
 Keep the old key until every replica is on the new one, then retire it; the new key goes into [backups](backups.md) at once. A database backup taken before the rotation needs the old key.
 
