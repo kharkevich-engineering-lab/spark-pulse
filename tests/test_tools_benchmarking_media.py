@@ -715,9 +715,7 @@ class TestReadingTheNode:
         assert reading["gpu_memory_mib"] == 4096.0
         assert reading["gpu_utilization"] is None and reading["gpu_power_w"] is None
 
-    def test_a_card_that_reports_no_memory_is_read_off_its_processes(
-        self, monkeypatch
-    ):
+    def test_a_card_that_reports_no_memory_is_read_off_its_processes(self, monkeypatch):
         monkeypatch.setattr(tools_pkg.node_service, "control_node", lambda: "control")
         monkeypatch.setattr(
             tools_pkg.node_stats,
