@@ -288,6 +288,49 @@ describe("BenchmarksPanel", () => {
       expect(screen.getAllByRole("checkbox")[0]).not.toBeChecked();
     });
 
+    /** Seconds for a picture beside tokens a second is not a comparison. */
+    it("refuses to compare runs of different kinds, and says why", async () => {
+      vi.mocked(fetchBenchmarks).mockResolvedValue([
+        RUNS[0],
+        run({
+          benchmark_id: "bench-0002",
+          recipe_name: "FLUX.2 klein",
+          results: { kind: "image", seconds_per_item: 2.1 },
+        }),
+      ]);
+      render(<Harness />);
+      await screen.findByText("Qwen3 8B");
+
+      await userEvent.click(screen.getAllByRole("checkbox")[0]);
+      await userEvent.click(screen.getAllByRole("checkbox")[1]);
+      await userEvent.click(screen.getByRole("button", { name: /Compare selected/ }));
+
+      expect(await screen.findByText(/measured different kinds of work/)).toBeInTheDocument();
+      expect(compareRuns).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("comparison")).not.toBeInTheDocument();
+    });
+
+    it("names a picture, clip or embedding figure in words", async () => {
+      vi.mocked(compareRuns).mockResolvedValue({
+        ...COMPARISON,
+        comparison: {
+          seconds_per_item: { values: { "bench-0001": { value: 2.1 } }, differences: {} },
+          texts_per_second: { values: { "bench-0001": { value: 212 } }, differences: {} },
+        },
+      } as never);
+      render(<Harness />);
+      await screen.findByText("Qwen3 8B");
+
+      await userEvent.click(screen.getAllByRole("checkbox")[0]);
+      await userEvent.click(screen.getAllByRole("checkbox")[1]);
+      await userEvent.click(screen.getByRole("button", { name: /Compare selected/ }));
+
+      const panel = within(await screen.findByTestId("comparison"));
+      expect(panel.getByText("Seconds for one")).toBeInTheDocument();
+      expect(panel.getByText("Texts a second")).toBeInTheDocument();
+      expect(panel.queryByText("seconds per item")).toBeNull();
+    });
+
     it("puts the comparison away again from its own close", async () => {
       render(<Harness />);
       await screen.findByText("Qwen3 8B");
@@ -306,38 +349,147 @@ describe("BenchmarksPanel", () => {
   });
 
   describe("summary", () => {
+    const HOST = {
+      node_memory_peak_gb: 60.2,
+      gpu_utilization_mean: 88.6,
+      gpu_power_mean_w: 61.4,
+      gpu_energy_wh_per_item: 2.04,
+      ready_seconds: 95.5,
+    };
     const LATEST = {
       "bundled/qwen3-8b": run({
         results: {
           throughput: 1234.5,
           latency_ms: 42.25,
           decode_latency_ms: 12.5,
-          gpu_memory_gb: 60.2,
-          gpu_utilization: 88.6,
           prefill_speed: 900.1,
+          ...HOST,
+        },
+      }),
+    };
+    const MIXED = {
+      ...LATEST,
+      "custom-flux": run({
+        recipe_name: "FLUX.2 klein",
+        results: {
+          kind: "image",
+          seconds_per_item: 2.13,
+          seconds_min: 2.0,
+          seconds_max: 2.31,
+          items_per_minute: 28.2,
+          megapixels_per_second: 0.492,
+          seconds_per_step: 0.533,
+          settings: { size: "1024x1024", steps: 4 },
+          ...HOST,
+          gpu_energy_wh_per_item: 0.036,
+        },
+      }),
+      "oci-ltx": run({
+        recipe_name: "LTX-2.5",
+        results: {
+          kind: "video",
+          seconds_per_item: 68.04,
+          clip_seconds: 3,
+          clip_frames: 72,
+          compute_seconds_per_clip_second: 22.68,
+          frames_per_second: 1.058,
+          settings: { seconds: 3 },
+          ...HOST,
+          gpu_energy_wh_per_item: 12.4,
+        },
+      }),
+      "oci-embed": run({
+        recipe_name: "Qwen3 Embedding",
+        results: {
+          kind: "embedding",
+          requests_per_second: 13.27,
+          texts_per_second: 212.34,
+          tokens_per_second: 35312.4,
+          seconds_per_request: 0.0754,
+          settings: { batch_size: 16, words: 128 },
+          ...HOST,
+          gpu_energy_wh_per_item: 0.00128,
         },
       }),
     };
 
-    it("lays every recipe's latest numbers out in one table", async () => {
+    it("lays a chat recipe's latest numbers out in the chat table", async () => {
       vi.mocked(fetchLatestByRecipe).mockResolvedValue(LATEST);
       render(<Harness />);
 
       await userEvent.click(await screen.findByRole("tab", { name: /Summary/ }));
 
-      const table = within(screen.getByTestId("summary-table"));
-      expect(screen.getByRole("columnheader", { name: "Throughput" })).toBeInTheDocument();
+      const table = within(screen.getByTestId("summary-chat"));
+      expect(table.getByRole("columnheader", { name: "Throughput" })).toBeInTheDocument();
       expect(table.getByText("1234.5")).toBeInTheDocument();
       expect(table.getByText("42.3")).toBeInTheDocument();
+      // What the node did meanwhile, which every kind's table ends with.
+      expect(table.getByText("60.2 GB")).toBeInTheDocument();
       expect(table.getByText("89%")).toBeInTheDocument();
+      expect(table.getByText("61 W")).toBeInTheDocument();
+      expect(table.getByText("2.04 Wh")).toBeInTheDocument();
+      expect(table.getByText("96 s")).toBeInTheDocument();
+      expect(table.getByRole("columnheader", { name: "GPU energy / run" })).toBeInTheDocument();
     });
 
-    /** Nine columns do not survive 390px however they are scrolled: the model
-     *  name goes off screen with the numbers, so the reader is swiping a table
-     *  with no row labels. Under 900 each recipe is a card, with the same
-     *  numbers named. */
-    it("repeats the same numbers as cards for a narrow screen", async () => {
+    /** One wide table of every kind's columns was a row of dashes for every
+     *  run but chat. Each kind has its own table with its own figures, and a
+     *  kind nobody measured has none. */
+    it("gives each kind its own table, with its own columns", async () => {
+      vi.mocked(fetchLatestByRecipe).mockResolvedValue(MIXED);
+      render(<Harness />);
+
+      await userEvent.click(await screen.findByRole("tab", { name: /Summary/ }));
+
+      const pictures = within(screen.getByTestId("summary-image"));
+      expect(pictures.getByText("FLUX.2 klein")).toBeInTheDocument();
+      expect(pictures.getByText("2.1 s")).toBeInTheDocument();
+      expect(pictures.getByText("2.0–2.3 s")).toBeInTheDocument();
+      expect(pictures.getByText("1024x1024")).toBeInTheDocument();
+      expect(pictures.getByText("0.49")).toBeInTheDocument();
+      expect(pictures.getByText("0.036 Wh")).toBeInTheDocument();
+      expect(pictures.queryByText("Throughput")).toBeNull();
+      expect(pictures.queryByText("—")).toBeNull();
+
+      const video = within(screen.getByTestId("summary-video"));
+      expect(video.getByText("68.0 s")).toBeInTheDocument();
+      expect(video.getByText("3.0 s · 72 f")).toBeInTheDocument();
+      expect(video.getByText("22.7 s")).toBeInTheDocument();
+      expect(video.getByText("1.06")).toBeInTheDocument();
+      expect(video.getByText("12 Wh")).toBeInTheDocument();
+      // Steps were left to the server, so there is no count to show.
+      expect(video.getAllByText("—").length).toBe(2);
+
+      const embedding = within(screen.getByTestId("summary-embedding"));
+      expect(embedding.getByText("212.3")).toBeInTheDocument();
+      expect(embedding.getByText("35312")).toBeInTheDocument();
+      expect(embedding.getByText("0.075 s")).toBeInTheDocument();
+      expect(embedding.getByText("0.0013 Wh")).toBeInTheDocument();
+      expect(embedding.getByRole("columnheader", { name: "GPU energy / request" })).toBeInTheDocument();
+
+      const chat = within(screen.getByTestId("summary-chat"));
+      expect(chat.getByText("Qwen3 8B")).toBeInTheDocument();
+      expect(chat.queryByText("FLUX.2 klein")).toBeNull();
+    });
+
+    it("draws no table for a kind with no rows", async () => {
       vi.mocked(fetchLatestByRecipe).mockResolvedValue(LATEST);
+      render(<Harness />);
+
+      await userEvent.click(await screen.findByRole("tab", { name: /Summary/ }));
+
+      expect(screen.getByTestId("summary-chat")).toBeInTheDocument();
+      for (const kind of ["image", "video", "embedding"]) {
+        expect(screen.queryByTestId(`summary-${kind}`)).toBeNull();
+      }
+    });
+
+    /** A dozen columns do not survive 390px however they are scrolled: the
+     *  model name goes off screen with the numbers, so the reader is swiping a
+     *  table with no row labels. Under 900 each recipe is a card, with the
+     *  same numbers named. */
+    it("repeats the same numbers as cards for a narrow screen", async () => {
+      vi.mocked(fetchLatestByRecipe).mockResolvedValue(MIXED);
       render(<Harness />);
 
       await userEvent.click(await screen.findByRole("tab", { name: /Summary/ }));
@@ -346,11 +498,14 @@ describe("BenchmarksPanel", () => {
       expect(cards.getByText("Qwen3 8B")).toBeInTheDocument();
       expect(cards.getByText("Throughput")).toBeInTheDocument();
       expect(cards.getByText("1234.5")).toBeInTheDocument();
-      expect(cards.getByText("89%")).toBeInTheDocument();
+      expect(cards.getByText("Per picture")).toBeInTheDocument();
+      expect(cards.getByText("2.1 s")).toBeInTheDocument();
+      expect(cards.getByText("Pictures")).toBeInTheDocument();
     });
 
     /** A recipe benchmarked before a metric existed has no value for it, and
-     *  an em dash is the honest rendering of that — not a zero. */
+     *  an em dash is the honest rendering of that — not a zero. A result from
+     *  before a benchmark named its kind is chat. */
     it("writes an em dash for a metric a run never measured", async () => {
       vi.mocked(fetchLatestByRecipe).mockResolvedValue({
         "bundled/qwen3-8b": run({ results: null, recipe_name: "" }),
@@ -359,9 +514,9 @@ describe("BenchmarksPanel", () => {
 
       await userEvent.click(await screen.findByRole("tab", { name: /Summary/ }));
 
-      const table = within(screen.getByTestId("summary-table"));
+      const table = within(screen.getByTestId("summary-chat"));
       expect(table.getByText("bundled/qwen3-8b")).toBeInTheDocument();
-      expect(table.getAllByText("—").length).toBe(6);
+      expect(table.getAllByText("—").length).toBe(9);
     });
 
     it("says the summary is empty rather than showing an empty table", async () => {

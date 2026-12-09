@@ -176,7 +176,7 @@ export interface Deployment {
   image_ref?: string;
   model?: string;
   /** What the run was started to serve, kept from its recipe. Chat when
-   *  absent; only a chat run can be benchmarked. */
+   *  absent; a chat, image or video run can be benchmarked. */
   serves?: string;
   container_name?: string;
   node_count?: number;

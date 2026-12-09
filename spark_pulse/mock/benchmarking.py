@@ -11,6 +11,17 @@ from typing import Any
 
 from filelock import FileLock
 
+from spark_pulse.tools.benchmarking import (  # noqa: F401 — re-exported, not re-implemented
+    EMBEDDING_DEFAULTS,
+    ENERGY_ITEM,
+    MEDIA_DEFAULTS,
+    MEDIA_KINDS,
+    _media_speeds,
+    benchmark_kind,
+    mixed_kinds_reason,
+    no_driver_reason,
+)
+
 logger = logging.getLogger(__name__)
 
 # ── Constants (must match real module for monkeypatching to work) ────────────
@@ -27,35 +38,48 @@ _BENCHMARK_MODELS: dict[str, dict] = {
         "throughput": 45.2,
         "latency_ms": 12.3,
         "decode_latency_ms": 7.1,
-        "gpu_memory_gb": 67.4,
-        "gpu_utilization": 94.2,
         "prefill_speed": 320.5,
     },
     "gpt": {
         "throughput": 52.8,
         "latency_ms": 10.1,
         "decode_latency_ms": 5.9,
-        "gpu_memory_gb": 58.1,
-        "gpu_utilization": 91.7,
         "prefill_speed": 385.2,
     },
     "minimax": {
         "throughput": 38.5,
         "latency_ms": 14.7,
         "decode_latency_ms": 8.3,
-        "gpu_memory_gb": 72.3,
-        "gpu_utilization": 88.9,
         "prefill_speed": 290.1,
     },
     "glm": {
         "throughput": 41.3,
         "latency_ms": 13.2,
         "decode_latency_ms": 7.8,
-        "gpu_memory_gb": 62.8,
-        "gpu_utilization": 90.5,
         "prefill_speed": 310.4,
     },
 }
+
+
+def _host_results(kind: str, seconds: float) -> dict[str, Any]:
+    """What a GB10 would have read while ``seconds`` of one item ran.
+
+    The keys the real `_host_figures` and `_ready_seconds` add, with the
+    figures a unified-memory node gives: no GPU memory, node memory instead.
+    """
+    power = 62.0 * (0.95 + random.random() * 0.1)
+    return {
+        "node_memory_peak_gb": 67.4,
+        "node_memory_rise_gb": 1.2,
+        "gpu_memory_peak_gb": None,
+        "gpu_utilization_mean": 91.0,
+        "gpu_utilization_peak": 99.0,
+        "gpu_power_mean_w": round(power, 1),
+        "gpu_energy_wh_per_item": float(f"{power * seconds / 3600:.3g}"),
+        "gpu_energy_item": ENERGY_ITEM.get(kind, "run"),
+        "host_samples": max(1, int(seconds)),
+        "ready_seconds": 95.0,
+    }
 
 
 def tool_status() -> dict[str, Any]:
@@ -134,9 +158,9 @@ def run_benchmark(
             "decode_latency_ms": round(
                 model_results["decode_latency_ms"] * variation, 2
             ),
-            "gpu_memory_gb": round(model_results["gpu_memory_gb"] * variation, 1),
-            "gpu_utilization": round(model_results["gpu_utilization"] * variation, 1),
             "prefill_speed": round(model_results["prefill_speed"] * variation, 1),
+            "kind": "chat",
+            **_host_results("chat", 120.0),
         },
     }
 
@@ -176,12 +200,117 @@ def create_benchmark(
     return record
 
 
+#: Seconds for one picture or clip in simulation: the order of what a GB10
+#: measured (a klein picture, a short LTX clip), so a page drawn from it reads
+#: like the real thing.
+_MEDIA_SECONDS = {"image": 2.1, "video": 68.0}
+
+
+def _canned_kind(deployment_id: str) -> str | None:
+    """The kind when the run serves one with canned results here, else ``None``."""
+    from spark_pulse import tools  # noqa: PLC0415 — the switched package
+
+    try:
+        deployment = tools.deploy_dispatch.get_deployment(deployment_id) or {}
+    except Exception:  # noqa: BLE001 — unknown is chat
+        return None
+    kind = str(deployment.get("serves") or "")
+    return kind if kind in MEDIA_KINDS or kind == "embedding" else None
+
+
+def _media_results(kind: str, params: dict) -> dict:
+    """Canned figures in the shape the real driver answers."""
+    defaults = MEDIA_DEFAULTS[kind]
+    count = max(1, min(int(params.get("requests") or defaults["requests"]), 20))
+    base = _MEDIA_SECONDS[kind]
+    seconds = [round(base * (0.95 + random.random() * 0.1), 2) for _ in range(count)]
+    mean = sum(seconds) / len(seconds)
+    settings = {
+        k: params[k]
+        for k in ("size", "steps", "seconds", "num_frames", "fps", "guidance_scale")
+        if params.get(k) is not None
+    }
+    for key in ("size", "seconds"):
+        if key in defaults and "num_frames" not in settings:
+            settings.setdefault(key, defaults[key])
+    tests = [
+        {"seconds": s, "at": round(i * base, 2), "bytes": 150000}
+        for i, s in enumerate(seconds)
+    ]
+    return {
+        "tool": "spark-pulse",
+        "kind": kind,
+        "model": "simulated",
+        "seconds_per_item": round(mean, 2),
+        "seconds_min": min(seconds),
+        "seconds_max": max(seconds),
+        "items_per_minute": round(60.0 / mean, 2),
+        "items": count,
+        "warmup_seconds": (
+            round(base * 1.4, 2) if params.get("warmup", defaults["warmup"]) else None
+        ),
+        **_media_speeds(kind, settings, tests, mean),
+        "settings": settings,
+        "prompt": str(params.get("prompt") or defaults["prompt"]),
+        "tests": tests,
+        **_host_results(kind, mean),
+    }
+
+
+def _embedding_results(params: dict) -> dict:
+    """Canned figures in the shape the real embedding driver answers."""
+    d = EMBEDDING_DEFAULTS
+    count = max(1, min(int(params.get("requests") or d["requests"]), 1000))
+    batch = max(1, int(params.get("batch_size") or d["batch_size"]))
+    words = max(1, int(params.get("words") or d["words"]))
+    per_text_tokens = round(words * 1.3)
+    seconds = [
+        round(0.004 * batch * (0.95 + random.random() * 0.1), 3) for _ in range(count)
+    ]
+    total = sum(seconds)
+    tokens = per_text_tokens * batch * count
+    return {
+        "tool": "spark-pulse",
+        "kind": "embedding",
+        "model": "simulated",
+        "requests_per_second": round(count / total, 2),
+        "texts_per_second": round(batch * count / total, 2),
+        "tokens_per_second": round(tokens / total, 1),
+        "seconds_per_request": round(total / count, 3),
+        "seconds_min": min(seconds),
+        "seconds_max": max(seconds),
+        "requests": count,
+        "texts": batch * count,
+        "tokens": tokens,
+        "dimensions": 2560,
+        "warmup_seconds": (
+            round(0.006 * batch, 3) if params.get("warmup", d["warmup"]) else None
+        ),
+        "settings": {"batch_size": batch, "words": words},
+        "tests": [
+            {"seconds": s, "at": round(i * 0.07, 2), "tokens": per_text_tokens * batch}
+            for i, s in enumerate(seconds)
+        ],
+        **_host_results("embedding", total / count),
+    }
+
+
 def execute_benchmark(benchmark_id: str) -> None:
     """Mock: completes a running benchmark, mimicking llama_benchy behavior."""
     with _atomic_benchmarks() as benchmarks:
         for b in benchmarks:
             if b["benchmark_id"] == benchmark_id and b.get("status") == "running":
                 params = b.get("params", {})
+                canned = _canned_kind(b.get("deployment_id", ""))
+                if canned:
+                    b["status"] = "completed"
+                    b["completed_at"] = datetime.now(timezone.utc).isoformat()
+                    b["results"] = (
+                        _embedding_results(params)
+                        if canned == "embedding"
+                        else _media_results(canned, params)
+                    )
+                    return
                 try:
                     try:
                         # Try to use llama_benchy if available (mimics real behavior)
@@ -296,6 +425,9 @@ def compare_runs(ids: list[str]) -> dict | None:
 
     if len(runs) < 2:
         return None
+    reason = mixed_kinds_reason(runs.values())
+    if reason:
+        raise ValueError(reason)
 
     comparison: dict[str, dict[str, Any]] = {}
     all_metric_keys: set[str] = set()

@@ -32,9 +32,9 @@ A row is two lines and a column. The name and *one* status badge; then the engin
 
 ![The Benchmarks tab of Runs](../assets/screenshots/benchmarking.png)
 
-A tab of Runs rather than a page of its own, because a benchmark is something you do to a run. **History** is every measurement with its recipe and status; tick two and the comparison renders under them, metric by metric, with which way each moved. **Summary** is the latest numbers per recipe — a table on a laptop, one card per recipe on a phone.
+A tab of Runs rather than a page of its own, because a benchmark is something you do to a run. **History** is every measurement with its recipe and status; tick two and the comparison renders under them, metric by metric, with which way each moved; two runs that measured different kinds of work are not compared, and the page says so. **Summary** is the latest numbers per recipe, one table for each kind that was measured — chat, pictures, video, embedding — each with its own columns and, at the end, what the node did while it ran: peak memory, how busy the GPU was, what it drew, its energy for one item, and how long the run took to become ready. Tables on a laptop, one card per recipe on a phone.
 
-**Benchmark**, on a live run, is the only launcher. It opens with that run already the target, so there is no run id to type and nothing to point at something that does not exist; what it still asks is what to measure, at what context length, and which earlier run to diff against. `/benchmarking` opens this tab.
+**Benchmark**, on a live run, is the only launcher. It opens with that run already the target, so there is no run id to type and nothing to point at something that does not exist; what it still asks is what to measure, at what context length, and which earlier run to diff against. For a run that serves pictures or clips it asks instead how many to make and at what size and step count, and the figure it leaves on the row is seconds for one; for a run that serves embeddings it asks how many requests, of how many texts of what length, and leaves texts a second. `/benchmarking` opens this tab.
 
 The tab is there when `benchmarking_enabled` is on, and absent when it is not.
 

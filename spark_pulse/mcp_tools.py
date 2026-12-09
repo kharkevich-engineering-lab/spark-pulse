@@ -1046,7 +1046,10 @@ TOOLS: list[Tool] = [
     Tool(
         "run_benchmark",
         "Benchmark a run",
-        "Benchmark a running chat run with llama-benchy. Returns at once with "
+        "Benchmark a running run: a chat run with llama-benchy, a run that "
+        "serves pictures or clips by timing them (seconds for one), a run "
+        "that serves embeddings by timing batches of texts (texts a second). "
+        "A kind with no driver (speech) is refused. Returns at once with "
         "status running; poll get_benchmark. Needs benchmarking turned on "
         "(get_config)",
         "POST",
@@ -1054,14 +1057,20 @@ TOOLS: list[Tool] = [
         properties={
             "deployment_id": RUN_ID,
             "baseline_id": _s("A benchmark id to compare against"),
-            "params": _o("llama-benchy parameters"),
+            "params": _o(
+                "llama-benchy parameters for a chat run; for pictures or clips: "
+                "requests, size, steps, guidance_scale, warmup, prompt, timeout, "
+                "and for clips seconds or num_frames with fps; for embeddings: "
+                "requests, batch_size, words, warmup, timeout"
+            ),
         },
         required=("deployment_id",),
     ),
     Tool(
         "compare_benchmarks",
         "Compare benchmarks",
-        "Compare benchmark runs against each other",
+        "Compare benchmark runs of one kind against each other; runs that "
+        "measured different kinds (chat, image, video, embedding) are refused",
         "POST",
         "/benchmarks/compare",
         properties={"run_ids": _strings("Benchmark ids to compare")},
