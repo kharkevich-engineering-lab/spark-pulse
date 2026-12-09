@@ -274,6 +274,9 @@ def _engine_specs(recipe: RecipeV2) -> dict[str, dict[str, Any]]:
             "env": dict(spec.env),
             "args": spec.args_string(),
             "command": spec.command,
+            # Only when the recipe says it: a payload without the claim is the
+            # payload it always was.
+            **({"memory_gib": spec.memory_gib} if spec.memory_gib else {}),
         }
         for name, spec in recipe.engines.items()
     }

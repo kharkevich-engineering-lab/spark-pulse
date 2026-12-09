@@ -637,6 +637,94 @@ class TestPreflightVerdict:
         assert "gpu_memory_utilization" not in check["remedy"]
         assert "no memory fraction" in check["remedy"]
 
+    def test_a_recipes_figure_is_the_claim_before_anything_was_observed(self):
+        """`engines.<name>.memory_gib`: a first run that cannot fit is refused,
+        where without it there was no claim to judge."""
+        entry = mb.budget_for_node(
+            "",
+            "",
+            "spark-01",
+            [],
+            TOTAL,
+            {},
+            None,
+            claim_bytes=112 * GIB,
+            free_bytes=60 * GIB,
+            memory_model="unified",
+        ).to_dict()
+        assert entry["claim_source"] == "recipe" and entry["fits"] is False
+
+        report = _report([entry], serves="image")
+
+        (check,) = _memory(report)
+        assert report["verdict"] == "blocked"
+        assert "the recipe says a run of this takes 112.0 GiB" in check["observed"]
+        assert "gpu_memory_utilization" not in check["remedy"]
+
+    def test_a_recipes_figure_that_fits_passes_without_a_line(self):
+        entry = mb.budget_for_node(
+            "",
+            "",
+            "spark-01",
+            [],
+            TOTAL,
+            {},
+            None,
+            claim_bytes=10 * GIB,
+            free_bytes=100 * GIB,
+            memory_model="unified",
+        ).to_dict()
+        assert entry["claim_source"] == "recipe" and entry["fits"] is True
+        assert _memory(_report([entry], serves="image")) == []
+
+    def test_what_was_observed_raises_a_recipes_figure_and_never_lowers_it(self):
+        """An engine that keeps its weights in host memory is observed holding a
+        few GiB of GPU memory while the node loses ten times that; the recipe
+        is where the larger figure is written, so the larger one stands."""
+        more = mb.budget_for_node(
+            "",
+            "",
+            "n",
+            [],
+            TOTAL,
+            {},
+            None,
+            claim_bytes=20 * GIB,
+            observed_claim_bytes=30 * GIB,
+        )
+        assert (more.claim_bytes, more.claim_source) == (30 * GIB, "observed")
+        less = mb.budget_for_node(
+            "",
+            "",
+            "n",
+            [],
+            TOTAL,
+            {},
+            None,
+            claim_bytes=90 * GIB,
+            observed_claim_bytes=12 * GIB,
+        )
+        assert (less.claim_bytes, less.claim_source) == (90 * GIB, "recipe")
+
+    def test_a_recipes_figure_beside_another_run_says_where_it_came_from(self):
+        entry = mb.budget_for_node(
+            "",
+            "",
+            "spark-01",
+            [("q", "qwen", 0.8)],
+            TOTAL,
+            {},
+            None,
+            claim_bytes=40 * GIB,
+        ).to_dict()
+
+        (check,) = _memory(_report([entry], serves="video"))
+
+        assert check["status"] == "fail"
+        assert (
+            "needs about 40.0 GiB (what its recipe says it takes)" in check["observed"]
+        )
+
     def test_a_fraction_engine_alone_is_still_told_its_fraction(self):
         entry = mb.budget_for_node(
             "", "", "spark-01", [], TOTAL, {}, 0.9, free_bytes=60 * GIB

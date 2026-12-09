@@ -182,6 +182,7 @@ def _memory_budget(
     exclude: str,
     services: Callable[[str], Any],
     intent_hash: str = "",
+    claim_bytes: int | None = None,
 ) -> list[dict[str, Any]]:
     """Each node's memory budget, beside the runs already on it.
 
@@ -194,7 +195,9 @@ def _memory_budget(
     records cannot see. A co-tenant counts at the largest of what its fraction
     entitles it to, what the node measures it holding and what a run of its
     intent was seen holding (:mod:`footprints`); this run's own claim is
-    raised the same way by ``intent_hash``.
+    raised the same way by ``intent_hash``. ``claim_bytes`` is what the recipe
+    says a run holds, for an engine that maps no fraction: the claim until a
+    run of the same intent has been seen holding more.
     """
     tenants: dict[str, list[tuple[str, str, float | None, str]]] = {}
     for record in _load_records():
@@ -247,6 +250,7 @@ def _memory_budget(
                 total,
                 memory.held if memory is not None else None,
                 fraction,
+                claim_bytes=claim_bytes if fraction is None else None,
                 reason=reason,
                 # The host reserve is a unified pool's: a card's VRAM is not
                 # where the kernel and the services live.

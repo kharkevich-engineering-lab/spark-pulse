@@ -1945,8 +1945,12 @@ def _check_memory_budget(target: NodeTarget, ctx: _Context) -> list[Check]:
                     title,
                     target,
                     STATUS_FAIL,
-                    f"{outside}; {_gib(left)} is free and a run of this was "
-                    f"seen holding {_gib(claim)}",
+                    f"{outside}; {_gib(left)} is free and "
+                    + (
+                        f"the recipe says a run of this takes {_gib(claim)}"
+                        if entry.get("claim_source") == "recipe"
+                        else f"a run of this was seen holding {_gib(claim)}"
+                    ),
                     "Free the memory on the node — a download, a container "
                     "started by hand, the desktop — or run a smaller or more "
                     "tightly quantised build of the model. This engine takes "
@@ -1997,6 +2001,11 @@ def _check_memory_budget(target: NodeTarget, ctx: _Context) -> list[Check]:
             claim = int(estimate.total_bytes)
             estimated = True
 
+    # Where a no-fraction run's figure came from, so a refusal can be checked.
+    said = {
+        "recipe": " (what its recipe says it takes)",
+        "observed": " (what a run of it was seen holding)",
+    }.get(str(entry.get("claim_source") or ""), "")
     if claim is not None and claim > left:
         if claim_fraction is not None:
             observed = (
@@ -2010,7 +2019,7 @@ def _check_memory_budget(target: NodeTarget, ctx: _Context) -> list[Check]:
         else:
             observed = (
                 f"{held}; {_gib(left)} is left and this run needs about "
-                f"{_gib(claim)}"
+                f"{_gib(claim)}{said}"
             )
             # A context length and a batch are a language model's knobs; a
             # run that serves pictures or video has neither.
@@ -2057,7 +2066,7 @@ def _check_memory_budget(target: NodeTarget, ctx: _Context) -> list[Check]:
     asks = (
         f"{float(claim_fraction):.2f} ({_gib(claim)})"
         if claim_fraction is not None
-        else f"about {_gib(claim)}{' (estimated)' if estimated else ''}"
+        else f"about {_gib(claim)}{' (estimated)' if estimated else said}"
     )
     # Whether the model fits *inside* the fraction is the GPU memory line's
     # question (``_check_inside_fraction``), asked whether or not anybody else

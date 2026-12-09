@@ -138,6 +138,11 @@
           "command": {
             "type": "string",
             "description": "Full command template for this engine, bypassing rendering."
+          },
+          "memory_gib": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "What a run on this engine takes from a node while it serves, in GiB (2^30 bytes), at its peak. The memory budget claims this much for an engine that maps no memory fraction (an image or video server), so a first run that cannot fit is refused before it starts; once a run of the same thing has been seen holding more, that figure is used instead. Write what the NODE loses, not only what the GPU process reports: on a unified-memory machine weights an engine keeps in host memory come out of the same pool. Ignored for an engine that takes a memory fraction."
           }
         },
         "additionalProperties": true
