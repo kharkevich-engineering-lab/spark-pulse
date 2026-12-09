@@ -23,7 +23,15 @@ REPO = Path(__file__).resolve().parents[1]
 def keys(tmp_path, monkeypatch):
     old = cluster.generate_key_file(tmp_path / "old.key")
     monkeypatch.setenv(cluster.CLUSTER_KEY_FILE_ENV, str(old))
-    return old, tmp_path / "new.key"
+    yield old, tmp_path / "new.key"
+    # A shared PostgreSQL outlives the test: leave no row sealed under a key
+    # that is about to go, for the fixtures that tear down after this one.
+    from sqlalchemy import delete
+
+    with db.session_scope() as session:
+        for entry in key_rotation.SEALED_COLUMNS:
+            session.execute(delete(db.Base.metadata.tables[entry.table]))
+        session.execute(delete(db.Meta).where(db.Meta.key == cluster.ROTATION_KEY))
 
 
 def test_every_sealed_column_is_in_the_inventory():
