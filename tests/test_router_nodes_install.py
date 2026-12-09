@@ -766,7 +766,7 @@ class TestDoctor:
             unfixes=(),
             install_helper=False,
             auth_enabled=False,
-            force=False,
+            force=(),
         ):
             seen["node_id"] = node_id
             seen["named"] = (list(apply), list(restore))
@@ -830,12 +830,14 @@ class TestDoctor:
         monkeypatch.setattr(node_doctor, "treat", fake_treat)
         await client.post(f"/api/nodes/{PEER_ID}/doctor", json={})
         assert seen["install_helper"] is False
-        # `force` is the operator's word and defaults to no.
-        assert seen["force"] is False
-        await client.post(f"/api/nodes/{PEER_ID}/doctor", json={"force": True})
-        assert seen["force"] is True
-        await client.post(f"/api/nodes/{PEER_ID}/doctor", json={"force": "yes"})
-        assert seen["force"] is False
+        # `force` names the checks the operator decides about, none by default.
+        assert seen["force"] == []
+        await client.post(
+            f"/api/nodes/{PEER_ID}/doctor", json={"force": ["docker-socket"]}
+        )
+        assert seen["force"] == ["docker-socket"]
+        bad = await client.post(f"/api/nodes/{PEER_ID}/doctor", json={"force": True})
+        assert bad.status_code == 400
         response = await client.post(
             f"/api/nodes/{PEER_ID}/doctor", json={"apply": ["helper"]}
         )
