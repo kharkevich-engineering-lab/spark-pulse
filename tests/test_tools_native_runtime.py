@@ -346,6 +346,91 @@ class TestServes:
         )
         assert plan.gpu_memory_utilization is None
 
+    def test_a_recipes_memory_figure_is_the_claim_and_not_the_intent(self, native):
+        """`engines.<name>.memory_gib` gives a no-fraction run its claim before
+        anything was measured. It is not what the run is: the same recipe with
+        and without the figure is the same intent, so footprints measured
+        before the figure was written still belong to it."""
+        block = {"env": {}, "mods": []}
+        silent = {**V2_IMAGE, "engine_specs": {"vllm-omni": block}}
+        with patch.dict(RECIPES, {"flux2-klein-image": silent}):
+            bare = native.plan("flux2-klein-image")
+        assert bare.memory_budget[0]["claim_bytes"] is None
+
+        claimed = {
+            **V2_IMAGE,
+            "engine_specs": {"vllm-omni": {**block, "memory_gib": 19.5}},
+        }
+        with patch.dict(RECIPES, {"flux2-klein-image": claimed}):
+            plan = native.plan("flux2-klein-image")
+
+        (entry,) = plan.memory_budget
+        assert entry["claim_bytes"] == int(19.5 * 2**30)
+        assert entry["claim_source"] == "recipe"
+        assert plan.intent_hash == bare.intent_hash
+        assert plan.launch_command == bare.launch_command
+
+    def test_a_request_with_no_params_is_refused_by_the_recipes_figure(
+        self, native, monkeypatch
+    ):
+        """The console's picture and clip form sends `params: {}`. With nothing
+        measured under that intent there was no claim and the answer was
+        "ready"; the recipe's figure is read off the recipe, whatever the
+        request names, so the same model on the same full node is refused."""
+        from spark_pulse import tools
+        from spark_pulse.tools import preflight
+
+        gib = 2**30
+        monkeypatch.setattr(
+            tools.node_stats,
+            "node_memory",
+            lambda _service: tools.node_stats.NodeMemory(
+                model="unified", total_bytes=128 * gib, free_bytes=60 * gib, held={}
+            ),
+        )
+        block = {"env": {}, "mods": [], "memory_gib": 104}
+        claimed = {**V2_IMAGE, "engine_specs": {"vllm-omni": block}}
+        with patch.dict(RECIPES, {"flux2-klein-image": claimed}):
+            empty = native.plan("flux2-klein-image", params={})
+            pinned = native.plan("flux2-klein-image", params={"port": 8123})
+
+        for plan in (empty, pinned):
+            (entry,) = plan.memory_budget
+            assert entry["claim_bytes"] == 104 * gib
+            assert entry["claim_source"] == "recipe"
+            assert entry["fits"] is False
+        # The port is part of the intent, so what one request was seen holding
+        # is not found by the other; the recipe's figure does not depend on it.
+        assert empty.intent_hash != pinned.intent_hash
+
+        report = preflight.run(
+            plan={
+                "model": "",
+                "image_ref": "",
+                "serves": "image",
+                "memory_budget": empty.memory_budget,
+            },
+            targets=[
+                preflight.NodeTarget(
+                    id="control", label="spark-01", address="", is_control_plane=True
+                )
+            ],
+            checker_factory=tools.preflight.checker_for,
+            model_config=lambda _m: None,
+        )
+        assert report["verdict"] == "blocked"
+        (check,) = [c for c in report["checks"] if c["id"] == preflight.CHECK_MEMORY]
+        assert "the recipe says a run of this takes 104.0 GiB" in check["observed"]
+
+    def test_a_memory_figure_is_ignored_for_an_engine_that_takes_a_fraction(
+        self, native
+    ):
+        claimed = {**V2_RECIPE, "engine_specs": {"vllm": {"memory_gib": 5}}}
+        with patch.dict(RECIPES, {V2_RECIPE["id"]: claimed}):
+            plan = native.plan(V2_RECIPE["id"])
+        (entry,) = plan.memory_budget
+        assert entry["claim_source"] == "fraction"
+
     def test_a_video_recipe_plans_as_an_image_one_does(self, native):
         """Nothing is rendered for the kind: same serve line, same fixed
         arguments. What the plan and the record carry is what it serves."""

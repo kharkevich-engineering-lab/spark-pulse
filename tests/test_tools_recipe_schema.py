@@ -8,6 +8,7 @@ import yaml
 from referencing import Registry, Resource
 
 from spark_pulse.mock import recipes as mock_recipes
+from spark_pulse.tools.recipe_sources import to_payload
 from spark_pulse.tools.recipe_schema import (
     EngineSpec,
     RecipeV1,
@@ -75,6 +76,28 @@ class TestPublishedSchemas:
     def test_v2_document_needs_a_model(self, validator):
         errors = list(validator.iter_errors({"recipe_version": "2", "name": "a"}))
         assert errors
+
+    def test_an_engine_block_may_say_what_a_run_takes(self, validator):
+        """`engines.<name>.memory_gib`: optional, a positive number of GiB, kept
+        per engine on the payload and absent from it when the recipe is silent."""
+        doc = {
+            "recipe_version": "2",
+            "name": "klein",
+            "model": "org/klein",
+            "serves": "image",
+            "engine": "vllm-omni",
+            "engines": {"vllm-omni": {"memory_gib": 19.5}, "sglang-diffusion": {}},
+        }
+        assert list(validator.iter_errors(doc)) == []
+        payload = to_payload(parse_recipe(doc), "klein", "klein")
+        assert payload["engine_specs"]["vllm-omni"]["memory_gib"] == 19.5
+        assert "memory_gib" not in payload["engine_specs"]["sglang-diffusion"]
+
+        for bad in (0, -4, "a lot"):
+            doc["engines"]["vllm-omni"]["memory_gib"] = bad
+            assert list(validator.iter_errors(doc))
+            with pytest.raises(RecipeValidationError):
+                parse_recipe(doc)
 
 
 # ── Version dispatch ─────────────────────────────────────────────────────────

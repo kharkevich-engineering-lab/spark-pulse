@@ -45,6 +45,19 @@ What is left is the total, less those claims, less 4 GiB for the host itself (th
 
 ### Does the model fit inside its fraction?
 
+An engine that maps no fraction has no claim to read before it has run: an image or video server (SGLang Diffusion, vLLM-Omni) loads what the model needs and says nothing in advance, and the size of the weights on disk does not predict it (a repository holds variants and encoders the engine never loads, and 32-bit files are loaded as 16-bit: measured footprints ran from a third of the bytes on disk to a little over all of them). So the recipe may say it: `engines.<name>.memory_gib` is what a run on that engine takes from a node while it serves, in GiB, and it is the run's claim from the first plan (`claim_source: recipe`), so a run that cannot fit is refused before the pull. It is per engine because two engines hold very different amounts for the same model, and it is what the **node** loses, not only what the GPU process reports: an engine that keeps the weights in host memory shows a few GiB on the GPU while the unified pool loses ten times that.
+
+```yaml
+engines:
+  sglang-diffusion:
+    args: --served-model-name Wan-AI/Wan2.2-T2V-A14B-Diffusers
+    memory_gib: 90
+```
+
+The footprint sampler still records what each run held, and a plan carries the larger of the two (`claim_source: observed` when the measurement is the larger): a measurement can raise the recipe's figure and never lowers it. Without the field a **first** run is not judged, and every later plan of the same thing is held to what that run was seen holding. The figure is not part of what a run is: writing it into a recipe does not change the run's `intent_hash`, so footprints measured before still belong to it. An engine that takes a memory fraction ignores it. The refusal says where its figure came from, and does not suggest a fraction, a context length or a batch the engine does not have.
+
+The recipe list's fit reads the same figure. Without it a recipe is sized by the weight files in its repository plus the engine's overhead, which for a picture or clip model counts encoders and duplicates the engine never loads, and called models *won't run* that were running; with it, the figure for the engine the recipe defaults to is the need, a node's worth of it, with nothing added. A request that names no parameters is judged the same way: the figure is read off the recipe, not off the request, where a measured footprint is found only by a request with the same intent — the same port, nodes and overrides.
+
 Fitting beside the others is half the question; the model then has to fit in the fraction it was given. vLLM sizes its KV cache from what is left of the fraction after the weights and refuses — *no available memory for the cache blocks* — after the load. The pre-flight's **GPU memory** line estimates weights (measured from the snapshot on the node) plus the KV cache at the run's context, and when that is more than the fraction it says by how much and offers the two ways down: the smallest fraction that holds it (a one-click value in the preview, when that much is left beside the others) and the longest context that fits in the fraction as given.
 
 ### Checked again at the launch

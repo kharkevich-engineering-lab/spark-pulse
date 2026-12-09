@@ -794,6 +794,18 @@ class Engine:
         """Public alias for :meth:`_block_env`, used by the deploy runtime."""
         return self._block_env(recipe)
 
+    def block_memory_bytes(self, recipe: dict[str, Any]) -> int | None:
+        """What the recipe says a run on this engine takes from a node.
+
+        ``engines.<name>.memory_gib``, in bytes; ``None`` when the recipe does
+        not say, or says something that is not a positive number.
+        """
+        try:
+            gib = float(self._engine_block(recipe).get("memory_gib"))
+        except (TypeError, ValueError):
+            return None
+        return int(gib * 2**30) if gib > 0 else None
+
     def _block_args(self, recipe: dict[str, Any]) -> str:
         """The engine-specific argument tail, normalised to one string."""
         args = self._engine_block(recipe).get("args")
