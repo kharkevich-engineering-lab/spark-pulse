@@ -986,7 +986,9 @@ async def diagnose_node(node_id: str, request: Request):
         auth_enabled=config.auth_enabled,
     )
     payload = {**report.to_dict(), "node_id": node.id}
-    tools.doctor_history.record_diagnose(node.id, payload, **_caller(request))
+    await asyncio.to_thread(
+        tools.doctor_history.record_diagnose, node.id, payload, **_caller(request)
+    )
     return payload
 
 
@@ -994,16 +996,17 @@ async def diagnose_node(node_id: str, request: Request):
 def get_node_doctor_history(
     node_id: str,
     limit: int = Query(100, ge=1, le=500, description="Rows to return"),
-    before: str | None = Query(
+    before_seq: int | None = Query(
         None,
-        description="Page cursor: only rows older than this ISO-8601 instant "
-        "(the `timestamp` of the oldest row of the previous page)",
+        ge=1,
+        description="Page cursor: only rows with a smaller `seq` come back "
+        "(`next_before_seq` of the previous page)",
     ),
 ) -> dict[str, Any]:
     """What the doctor found and did on a node, kept, newest first.
 
-    ``{node_id, events, total, limit, max_per_node, retention_days}``. A row is
-    ``{event_id, timestamp, kind, trigger, principal, check, status_from,
+    ``{node_id, events, total, limit, next_before_seq, max_per_node,
+    retention_days}``. A row is ``{seq, event_id, timestamp, kind, trigger, principal, check, status_from,
     status_to, via, action, applied, detail, report}``: ``kind`` is
     ``diagnose`` (a read that found something, or whose statuses changed),
     ``treat``, ``repair`` (one per step, with ``via`` helper, ssh or human and
@@ -1013,7 +1016,7 @@ def get_node_doctor_history(
     node = tools.node_registry.get_node(node_id)
     if node is None:
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
-    return tools.doctor_history.history(node.id, limit, before)
+    return tools.doctor_history.history(node.id, limit, before_seq)
 
 
 @router.post("/{node_id}/doctor")
@@ -1086,11 +1089,26 @@ async def treat_node(
             fixes=fixes,
             unfixes=unfixes,
         )
-    except BootstrapError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:
+        # It may have changed the node before it raised; say so in the history.
+        await asyncio.to_thread(
+            tools.doctor_history.record_treat_failure,
+            node.id,
+            str(exc) or exc.__class__.__name__,
+            scrub=[sudo_password or ""],
+            **_caller(request),
+        )
+        tools.doctor_history.publish(node.id, "treat failed")
+        if isinstance(exc, BootstrapError):
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise
     payload = {**report.to_dict(), "node_id": node.id}
-    tools.doctor_history.record_treat(
-        node.id, payload, scrub=[sudo_password or ""], **_caller(request)
+    await asyncio.to_thread(
+        tools.doctor_history.record_treat,
+        node.id,
+        payload,
+        scrub=[sudo_password or ""],
+        **_caller(request),
     )
     if payload.get("repairs"):
         tools.doctor_history.publish(node.id, "repaired")

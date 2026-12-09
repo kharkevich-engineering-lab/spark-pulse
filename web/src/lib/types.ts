@@ -1655,6 +1655,8 @@ export interface NodeHealth {
 
 /** One row of a node's kept doctor history. */
 export interface DoctorHistoryEvent {
+  /** Insertion order: what rows are sorted and paged on. */
+  seq: number;
   event_id: string;
   node_id: string;
   timestamp: string;
@@ -1677,6 +1679,7 @@ export interface DoctorHistoryWindow {
   events: DoctorHistoryEvent[];
   total: number;
   limit: number;
+  next_before_seq: number | null;
   max_per_node: number;
   retention_days: number;
 }

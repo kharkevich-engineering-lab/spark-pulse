@@ -1559,14 +1559,15 @@ TOOLS: list[Tool] = [
                 "maximum": 500,
                 "description": "Rows to return (default 100)",
             },
-            "before": {
-                "type": "string",
-                "description": "Only rows older than this ISO-8601 instant "
-                "(the oldest row's `timestamp` of the previous page)",
+            "before_seq": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Only rows with a smaller `seq` (the previous "
+                "page's `next_before_seq`)",
             },
         },
         required=("node_id",),
-        query=("limit", "before"),
+        query=("limit", "before_seq"),
         read_only=True,
     ),
     Tool(

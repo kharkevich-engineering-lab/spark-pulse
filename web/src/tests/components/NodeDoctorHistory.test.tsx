@@ -3,7 +3,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import NodeDoctorHistory, { mergeHistory, summary } from "@/components/nodes/NodeDoctorHistory";
+import NodeDoctorHistory, { mergeHistory, replaceFirstPage, summary } from "@/components/nodes/NodeDoctorHistory";
 import type { DoctorHistoryEvent, DoctorHistoryWindow } from "@/lib/types";
 
 vi.mock("@/lib/api", () => ({ fetchNodeDoctorHistory: vi.fn() }));
@@ -11,6 +11,7 @@ import { fetchNodeDoctorHistory } from "@/lib/api";
 
 function row(id: string, over: Partial<DoctorHistoryEvent> = {}): DoctorHistoryEvent {
   return {
+    seq: Number(id),
     event_id: id,
     node_id: "n1",
     timestamp: `2026-12-0${id}T10:00:00+00:00`,
@@ -30,7 +31,7 @@ function row(id: string, over: Partial<DoctorHistoryEvent> = {}): DoctorHistoryE
 }
 
 function win(events: DoctorHistoryEvent[], total = events.length): DoctorHistoryWindow {
-  return { node_id: "n1", events, total, limit: 25, max_per_node: 500, retention_days: 90 };
+  return { node_id: "n1", events, total, limit: 25, next_before_seq: null, max_per_node: 500, retention_days: 90 };
 }
 
 describe("NodeDoctorHistory", () => {
@@ -63,7 +64,7 @@ describe("NodeDoctorHistory", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Show older" }));
     await waitFor(() => expect(screen.getAllByTestId("doctor-history-repair")).toHaveLength(2));
     expect(vi.mocked(fetchNodeDoctorHistory).mock.calls[2][1]).toMatchObject({
-      before: "2026-12-02T10:00:00+00:00",
+      before_seq: 2,
     });
   });
 
@@ -81,5 +82,15 @@ describe("NodeDoctorHistory", () => {
     expect(
       summary(row("3", { kind: "transition", status_from: "ok", status_to: "broken", via: "" }), t),
     ).toContain("ok → broken");
+  });
+
+  it("replaces the newest page and drops held rows the server trimmed", () => {
+    const held = [row("5"), row("4"), row("3"), row("2"), row("1")];
+    // Page of two: 5 and 4 stay, 3 is below the floor and kept, nothing newer vanishes.
+    expect(replaceFirstPage(held, [row("5"), row("4")], true).map((e) => e.seq)).toEqual([5, 4, 3, 2, 1]);
+    // Row 4 was trimmed: the page (5, 3) no longer carries it.
+    expect(replaceFirstPage(held, [row("5"), row("3")], true).map((e) => e.seq)).toEqual([5, 3, 2, 1]);
+    // A short page is everything the server holds.
+    expect(replaceFirstPage(held, [row("5")], false).map((e) => e.seq)).toEqual([5]);
   });
 });

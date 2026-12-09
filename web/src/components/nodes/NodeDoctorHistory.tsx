@@ -23,11 +23,25 @@ export function mergeHistory(
   held: DoctorHistoryEvent[],
   incoming: DoctorHistoryEvent[],
 ): DoctorHistoryEvent[] {
-  const byId = new Map<string, DoctorHistoryEvent>();
-  for (const e of held) byId.set(e.event_id, e);
-  for (const e of incoming) byId.set(e.event_id, e);
-  return [...byId.values()].sort((a, b) =>
-    a.timestamp < b.timestamp ? 1 : a.timestamp > b.timestamp ? -1 : 0,
+  const bySeq = new Map<number, DoctorHistoryEvent>();
+  for (const e of held) bySeq.set(e.seq, e);
+  for (const e of incoming) bySeq.set(e.seq, e);
+  return [...bySeq.values()].sort((a, b) => b.seq - a.seq);
+}
+
+/** A poll's newest page replaces what is held in its range: a held row newer
+ *  than the page's oldest that the page no longer carries was trimmed. */
+export function replaceFirstPage(
+  held: DoctorHistoryEvent[],
+  page: DoctorHistoryEvent[],
+  full: boolean,
+): DoctorHistoryEvent[] {
+  // A short page is everything the server holds.
+  if (!full || page.length === 0) return mergeHistory([], page);
+  const floor = page[page.length - 1].seq;
+  return mergeHistory(
+    held.filter((e) => e.seq < floor),
+    page,
   );
 }
 
@@ -71,7 +85,7 @@ export default function NodeDoctorHistory({
         .then((w) => {
           if (generation.current !== gen) return;
           setMeta(w);
-          setEvents((held) => mergeHistory(held, w.events));
+          setEvents((held) => replaceFirstPage(held, w.events, w.events.length >= PAGE));
           setError(null);
         })
         .catch((e: unknown) => {
@@ -105,7 +119,7 @@ export default function NodeDoctorHistory({
     if (!oldest) return;
     const gen = generation.current;
     setMore(true);
-    fetchNodeDoctorHistory(nodeId, { limit: PAGE, before: oldest.timestamp })
+    fetchNodeDoctorHistory(nodeId, { limit: PAGE, before_seq: oldest.seq })
       .then((w) => {
         if (generation.current !== gen) return;
         setEvents((held) => mergeHistory(held, w.events));
@@ -137,7 +151,7 @@ export default function NodeDoctorHistory({
           <tbody>
             {events.length === 0 && <EmptyRow colSpan={COLUMNS}>{t("doctorHistory.none")}</EmptyRow>}
             {events.map((e) => (
-              <Tr key={e.event_id} data-testid={`doctor-history-${e.kind}`}>
+              <Tr key={e.seq} data-testid={`doctor-history-${e.kind}`}>
                 <Td muted className="whitespace-nowrap" title={e.timestamp}>
                   {new Date(e.timestamp).toLocaleString()}
                 </Td>

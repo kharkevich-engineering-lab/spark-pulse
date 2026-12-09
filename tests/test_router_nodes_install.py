@@ -1129,3 +1129,35 @@ async def test_removing_a_node_removes_its_doctor_history(client, running):
     assert doctor_history.history(PEER_ID)["total"] == 1
     assert (await client.delete(f"/api/nodes/{PEER_ID}")).status_code == 200
     assert doctor_history.history(PEER_ID)["total"] == 0
+
+
+async def test_a_treat_that_raises_is_still_recorded(client, running, monkeypatch):
+    from spark_pulse.agent import doctor as node_doctor
+    from spark_pulse.agent.bootstrap import BootstrapError
+    from spark_pulse.tools import doctor_history
+
+    async def fake_treat(server, node_id, **kwargs):
+        raise BootstrapError("the node dropped mid-repair")
+
+    monkeypatch.setattr(node_doctor, "treat", fake_treat)
+    response = await client.post(f"/api/nodes/{PEER_ID}/doctor", json={})
+    assert response.status_code == 502
+    row = doctor_history.history(PEER_ID)["events"][0]
+    assert row["kind"] == "treat" and "dropped mid-repair" in row["detail"]
+
+
+def test_an_mcp_call_is_attributed_to_the_principal_it_carries(monkeypatch):
+    from types import SimpleNamespace
+
+    from spark_pulse import mcp_auth
+    from spark_pulse.routers.nodes import _caller
+
+    monkeypatch.setenv("SPARK_PULSE_AUTH_ENABLED", "true")
+    principal = {"sub": "op-1", "email": "op-1@example.test"}
+    request = SimpleNamespace(
+        state=SimpleNamespace(user=principal),
+        headers=mcp_auth.internal_headers(principal),
+    )
+    assert _caller(request) == {"trigger": "mcp", "principal": "op-1@example.test"}
+    monkeypatch.setenv("SPARK_PULSE_AUTH_ENABLED", "false")
+    assert _caller(request)["principal"] == ""

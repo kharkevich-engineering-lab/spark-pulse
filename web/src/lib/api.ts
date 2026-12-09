@@ -123,14 +123,14 @@ export async function fetchNodeSignals(id: string, window = 3600, since?: number
 }
 
 /** What the doctor found and did on a node, kept, newest first. `before` is the
- *  `timestamp` of the oldest row already held. */
+ *  `seq` of the oldest row already held. */
 export async function fetchNodeDoctorHistory(
   id: string,
-  opts: { limit?: number; before?: string } = {},
+  opts: { limit?: number; before_seq?: number } = {},
 ): Promise<DoctorHistoryWindow> {
   const params = new URLSearchParams();
   if (opts.limit !== undefined) params.set("limit", String(opts.limit));
-  if (opts.before) params.set("before", opts.before);
+  if (opts.before_seq !== undefined) params.set("before_seq", String(opts.before_seq));
   const query = params.toString();
   return json<DoctorHistoryWindow>(`/nodes/${encodeURIComponent(id)}/doctor/history${query ? `?${query}` : ""}`);
 }

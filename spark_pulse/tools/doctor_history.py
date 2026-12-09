@@ -55,8 +55,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from spark_pulse.db import Base, session_scope
-from spark_pulse.tools import event_log
-from spark_pulse.tools.redaction import REDACTED, is_secret_env
+from spark_pulse.tools.redaction import REDACTED, is_secret_env, redact_script
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +73,9 @@ MAX_LIMIT = 500
 
 #: A detail longer than this is cut: it is a record, not a log.
 DETAIL_MAX = 4000
+
+#: A literal shorter than this is not scrubbed out of strings.
+MIN_SCRUB = 4
 
 _sweep_lock = threading.Lock()
 _last_sweep = 0.0
@@ -125,7 +127,9 @@ def clean(value: Any, scrub: Iterable[str] = ()) -> Any:
     plan's placeholder, and every non-empty string in ``scrub`` (the sudo
     password of this call) is removed from every string, wherever it sits.
     """
-    needles = [s for s in scrub if s]
+    # A password of one to three characters would blank every occurrence of
+    # those letters; the structural redaction still applies.
+    needles = [s for s in scrub if s and len(s) >= MIN_SCRUB]
 
     def walk(item: Any) -> Any:
         if isinstance(item, dict):
@@ -136,6 +140,7 @@ def clean(value: Any, scrub: Iterable[str] = ()) -> Any:
         if isinstance(item, (list, tuple, set)):
             return [walk(v) for v in item]
         if isinstance(item, str):
+            item = redact_script(item)
             for needle in needles:
                 item = item.replace(needle, REDACTED)
             return item
@@ -229,13 +234,13 @@ def _write(node_id: str, rows: list[dict[str, Any]], now: float | None = None) -
 
 
 def last_statuses(node_id: str) -> dict[str, str] | None:
-    """The status map of the newest kept ``diagnose``/``treat`` row, if any."""
+    """The status map of the newest kept ``diagnose`` row, if any."""
     with session_scope() as db:
         report = db.execute(
             select(DoctorEventRow.report)
             .where(
                 DoctorEventRow.node_id == node_id,
-                DoctorEventRow.kind.in_(("diagnose", "treat")),
+                DoctorEventRow.kind == "diagnose",
             )
             .order_by(DoctorEventRow.seq.desc())
             .limit(1)
@@ -255,14 +260,17 @@ def record_diagnose(
 ) -> bool:
     """Keep a read, but only one that says something new.
 
-    Written when anything is not ok or the status set differs from the last
-    row kept (including the first read). A healthy read that repeats the last
-    one writes nothing, so a dashboard polling the doctor leaves no trace.
+    Written when the status set differs from the last ``diagnose`` row kept
+    (including the first read). A read that repeats the last one, healthy or
+    not, writes nothing, so a dashboard polling the doctor leaves no trace.
     """
     try:
         current = statuses_of(report)
         bad = sorted(c for c, s in current.items() if s != "ok")
-        if not bad and last_statuses(node_id) == current:
+        # The same answer as the last read kept says nothing new, whether it is
+        # all ok or the same fault again: a page left open must not push the
+        # treats and repairs out of the cap.
+        if last_statuses(node_id) == current:
             return False
         detail = f"{len(bad)} not ok: {', '.join(bad)}" if bad else "every check is ok"
         return _write(
@@ -324,6 +332,57 @@ def record_treat(
         return False
 
 
+def record_treat_failure(
+    node_id: str,
+    error: str,
+    *,
+    trigger: str = "manual",
+    principal: str = "",
+    scrub: Iterable[str] = (),
+) -> bool:
+    """Keep a treat that raised: it may have changed the node before it did."""
+    try:
+        return _write(
+            node_id,
+            [
+                {
+                    "kind": "treat",
+                    "trigger": trigger,
+                    "principal": principal[:255],
+                    "status_to": "unknown",
+                    "applied": False,
+                    "detail": _text(f"the treat failed: {error}", scrub),
+                }
+            ],
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("could not record a failed treat of %s: %s", node_id, exc)
+        return False
+
+
+def record_changes(
+    node_id: str, before: list[dict[str, Any]], after: list[dict[str, Any]]
+) -> int:
+    """One ``transition`` row for each check whose status differs. Never raises."""
+    try:
+        was = {str(f.get("check")): f for f in before}
+        written = 0
+        for f in after:
+            old = was.get(str(f.get("check")))
+            if old is not None and old.get("status") != f.get("status"):
+                written += record_transition(
+                    node_id,
+                    str(f.get("check")),
+                    str(old.get("status")),
+                    str(f.get("status")),
+                    str(f.get("detail") or ""),
+                )
+        return written
+    except Exception:  # noqa: BLE001
+        logger.debug("could not record changes of %s", node_id, exc_info=True)
+        return 0
+
+
 def record_transition(
     node_id: str,
     check: str,
@@ -370,16 +429,35 @@ def trim(node_id: str) -> int:
         excess = held - MAX_PER_NODE
         if excess <= 0:
             return 0
-        doomed = (
+        # Reads go first, oldest first: a treat and its repairs are what the
+        # history is for and must outlive a page's worth of repeated reads.
+        doomed = list(
             db.execute(
                 select(DoctorEventRow.seq)
-                .where(DoctorEventRow.node_id == node_id)
+                .where(
+                    DoctorEventRow.node_id == node_id,
+                    DoctorEventRow.kind == "diagnose",
+                )
                 .order_by(DoctorEventRow.seq.asc())
                 .limit(excess)
             )
             .scalars()
             .all()
         )
+        if len(doomed) < excess:
+            doomed += list(
+                db.execute(
+                    select(DoctorEventRow.seq)
+                    .where(
+                        DoctorEventRow.node_id == node_id,
+                        DoctorEventRow.kind != "diagnose",
+                    )
+                    .order_by(DoctorEventRow.seq.asc())
+                    .limit(excess - len(doomed))
+                )
+                .scalars()
+                .all()
+            )
         db.execute(delete(DoctorEventRow).where(DoctorEventRow.seq.in_(doomed)))
         return len(doomed)
 
@@ -410,6 +488,7 @@ def sweep_if_due(now: float | None = None) -> int:
 
 def frame_of(row: DoctorEventRow) -> dict[str, Any]:
     return {
+        "seq": row.seq,
         "event_id": row.event_id,
         "node_id": row.node_id,
         "timestamp": row.ts,
@@ -428,15 +507,15 @@ def frame_of(row: DoctorEventRow) -> dict[str, Any]:
 
 
 def history(
-    node_id: str, limit: int = DEFAULT_LIMIT, before: str | None = None
+    node_id: str, limit: int = DEFAULT_LIMIT, before_seq: int | None = None
 ) -> dict[str, Any]:
     """A node's doctor history, newest first, with how many rows are held.
 
-    ``before`` is an ISO-8601 instant: only rows strictly older come back. A
-    value that is not an instant is ignored, as the event log does.
+    Paged on ``seq`` (the insertion order): only rows with a smaller ``seq``
+    than ``before_seq`` come back. Rows of one call share a timestamp, so a
+    time cursor would split a treat from its repairs or skip them.
     """
     capped = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
-    cutoff = event_log._parse(before) if before else None
     with session_scope() as db:
         total = (
             db.execute(
@@ -447,8 +526,8 @@ def history(
             or 0
         )
         query = select(DoctorEventRow).where(DoctorEventRow.node_id == node_id)
-        if cutoff is not None:
-            query = query.where(DoctorEventRow.recorded_at < cutoff)
+        if before_seq is not None:
+            query = query.where(DoctorEventRow.seq < before_seq)
         rows = (
             db.execute(query.order_by(DoctorEventRow.seq.desc()).limit(capped))
             .scalars()
@@ -459,6 +538,7 @@ def history(
             "events": [frame_of(r) for r in rows],
             "total": int(total),
             "limit": capped,
+            "next_before_seq": rows[-1].seq if len(rows) == capped and rows else None,
             "max_per_node": MAX_PER_NODE,
             "retention_days": RETENTION_DAYS,
         }

@@ -42,13 +42,13 @@ def test_a_healthy_read_is_kept_once_and_then_nothing():
     assert dh.history("n1")["total"] == 1
 
 
-def test_a_read_that_finds_something_or_changes_is_kept_every_time():
+def test_a_read_is_kept_when_the_statuses_change_not_when_they_repeat():
     bad = report(("unit", "ok"), ("docker", "broken"))
     assert dh.record_diagnose("n1", bad)
-    assert dh.record_diagnose("n1", bad)
+    assert not dh.record_diagnose("n1", bad)
     assert dh.record_diagnose("n1", report(("unit", "ok"), ("docker", "ok")))
     rows = dh.history("n1")["events"]
-    assert [r["status_to"] for r in rows] == ["ok", "broken", "broken"]
+    assert [r["status_to"] for r in rows] == ["ok", "broken"]
     assert rows[0]["kind"] == "diagnose" and rows[0]["report"]["healthy"] is True
 
 
@@ -88,9 +88,9 @@ def test_pages_walk_back_with_before_and_count_the_total():
     first = dh.history("n1", limit=2)
     assert [r["detail"] for r in first["events"]] == ["4", "3"]
     assert first["total"] == 5
-    second = dh.history("n1", limit=2, before=first["events"][-1]["timestamp"])
+    assert first["next_before_seq"] == first["events"][-1]["seq"]
+    second = dh.history("n1", limit=2, before_seq=first["next_before_seq"])
     assert [r["detail"] for r in second["events"]] == ["2", "1"]
-    assert dh.history("n1", before="not a time")["events"][0]["detail"] == "4"
     assert dh.history("other")["events"] == []
 
 
@@ -174,3 +174,76 @@ def test_a_failing_write_does_not_raise(monkeypatch):
 )
 def test_worst(statuses, expected):
     assert dh.worst(statuses) == expected
+
+
+def test_a_treat_group_split_across_a_page_is_not_lost_or_repeated():
+    treated = report(("a", "ok"), repairs=[repair("a"), repair("b"), repair("c")])
+    dh.record_treat("n1", treated)  # all four rows share one timestamp
+    seen, cursor = [], None
+    while True:
+        page = dh.history("n1", limit=3, before_seq=cursor)
+        seen += [r["seq"] for r in page["events"]]
+        cursor = page["next_before_seq"]
+        if cursor is None:
+            break
+    assert len(seen) == 4 and len(set(seen)) == 4
+
+
+def test_repeated_reads_never_push_a_treat_out(monkeypatch):
+    monkeypatch.setattr(dh, "MAX_PER_NODE", 10)
+    dh.record_treat("n1", report(("a", "ok"), repairs=[repair()]))
+    for i in range(600):
+        dh.record_diagnose("n1", report(("a", "warn")))
+        dh.record_diagnose("n1", report(("a", "broken" if i % 2 else "warn")))
+    kinds = [r["kind"] for r in dh.history("n1")["events"]]
+    assert "treat" in kinds and "repair" in kinds
+    assert dh.history("n1")["total"] <= 10
+
+
+def test_the_cap_drops_reads_before_treats(monkeypatch):
+    monkeypatch.setattr(dh, "MAX_PER_NODE", 4)
+    dh.record_treat("n1", report(("a", "ok"), repairs=[repair()]))
+    for status in ("warn", "broken", "unknown", "warn", "broken"):
+        dh.record_diagnose("n1", report(("a", status)))
+    kinds = [r["kind"] for r in dh.history("n1")["events"]]
+    assert kinds.count("treat") == 1 and kinds.count("repair") == 1
+
+
+def test_a_failed_treat_is_kept_with_its_reason_and_no_password():
+    assert dh.record_treat_failure(
+        "n1", "lost the node, pw hunter22", scrub=["hunter22"]
+    )
+    row = dh.history("n1")["events"][0]
+    assert row["kind"] == "treat" and "lost the node" in row["detail"]
+    assert "hunter22" not in row["detail"]
+
+
+def test_a_short_password_is_not_scrubbed_everywhere():
+    dh.record_treat(
+        "n1", report(("a", "ok"), repairs=[repair(detail="enabled")]), scrub=["e"]
+    )
+    assert dh.history("n1")["events"][0]["detail"] == "enabled"
+
+
+def test_free_text_uses_the_plans_value_redaction():
+    dh.record_treat(
+        "n1",
+        report(("a", "ok"), repairs=[repair(detail='export HF_TOKEN="abc123"')]),
+    )
+    assert "abc123" not in dh.history("n1")["events"][0]["detail"]
+
+
+def test_status_changes_of_the_sweep_become_transition_rows():
+    before = [{"check": "gpu", "status": "ok"}, {"check": "ntp", "status": "ok"}]
+    after = [
+        {"check": "gpu", "status": "broken", "detail": "Xid 79"},
+        {"check": "ntp", "status": "ok"},
+        {"check": "new", "status": "warn"},
+    ]
+    assert dh.record_changes("n1", before, after) == 1
+    row = dh.history("n1")["events"][0]
+    assert (row["check"], row["status_from"], row["status_to"]) == (
+        "gpu",
+        "ok",
+        "broken",
+    )
