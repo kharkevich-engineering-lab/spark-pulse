@@ -766,8 +766,11 @@ def check_ready() -> None:
     except cluster.ClusterKeyError as exc:
         # A configured key that is missing, unreadable or malformed is a start
         # refusal with its reason, never a raw traceback.
+        # HA only when a key is configured with PostgreSQL: a key error raised
+        # elsewhere is not an HA refusal and must not be worded as one.
+        where = " in HA mode" if cluster.ha_configured() else ""
         raise ConfigImportError(
-            f"cannot start in HA mode: the cluster key is unusable ({exc})"
+            f"cannot start{where}: the cluster key is unusable ({exc})"
         ) from exc
     except ConfigImportError:
         raise

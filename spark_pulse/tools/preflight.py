@@ -1570,7 +1570,9 @@ def _canonical_registry(host: str) -> str:
 
 
 def _upstream_unreachable(target: NodeTarget, ref: str) -> str:
-    """The registry host this node reports it cannot reach, when none is kept.
+    """The registry host this node reports it cannot reach (as the node names
+    it), when none is kept. Display only: its one caller puts it in a message,
+    so the node's spelling is returned and the canonical form just compares.
 
     Only with no registry (``image_registry.host: off``, or a control-only
     plane): then every pull is the node's own, from upstream. "" when a
@@ -1598,7 +1600,9 @@ def _upstream_unreachable(target: NodeTarget, ref: str) -> str:
         if not bare:
             continue  # an entry with no host is not Docker Hub
         if entry.get("state") == "unreachable" and _canonical_registry(bare) == wanted:
-            return _canonical_registry(bare)
+            # The canonical form only decides the match; the node's own name
+            # for the host is what the operator reads.
+            return bare
     return ""
 
 
