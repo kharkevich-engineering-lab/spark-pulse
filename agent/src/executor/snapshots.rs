@@ -70,6 +70,20 @@ fn confined_repo(raw: &str) -> Result<PathBuf, OpError> {
 /// one named, never the target: removing it removes the link, not the data.
 /// A path that does not exist yet is fine (a download makes it).
 pub(super) fn confine(repo: &Path, raw: &str) -> Result<PathBuf, OpError> {
+    confine_resolved(repo, raw).map(|(named, _)| named)
+}
+
+/// `confine`, and beside the named path the directory it was resolved to
+/// (`None` when nothing exists there yet). A caller that goes on to read the
+/// repository uses that one answer rather than resolving the link a second
+/// time, when the link may already point somewhere else. The target is not
+/// asked to look like a hub entry here: an empty or half-downloaded one
+/// (only `blobs/*.incomplete`) must still be removable and resumable. What is
+/// *read* is held to that shape by the caller (serve).
+pub(super) fn confine_resolved(
+    repo: &Path,
+    raw: &str,
+) -> Result<(PathBuf, Option<PathBuf>), OpError> {
     let refuse = |why: &str| OpError::new("ValueError", format!("repo_path {raw:?}: {why}"));
     if !repo.is_absolute()
         || repo
@@ -89,12 +103,12 @@ pub(super) fn confine(repo: &Path, raw: &str) -> Result<PathBuf, OpError> {
         .filter(|p| p.file_name().is_some_and(|n| n == "hub"))
         .ok_or_else(|| refuse("must sit directly inside a hub directory"))?;
     let Ok(meta) = fs::symlink_metadata(repo) else {
-        return Ok(repo.to_path_buf());
+        return Ok((repo.to_path_buf(), None));
     };
     let hub = fs::canonicalize(parent).map_err(|_| refuse("its hub cannot be read"))?;
     if !meta.file_type().is_symlink() {
         return match fs::canonicalize(repo) {
-            Ok(real) if real == hub.join(&name) => Ok(repo.to_path_buf()),
+            Ok(real) if real == hub.join(&name) => Ok((repo.to_path_buf(), Some(real))),
             _ => Err(refuse("resolves outside its hub")),
         };
     }
@@ -118,7 +132,9 @@ pub(super) fn confine(repo: &Path, raw: &str) -> Result<PathBuf, OpError> {
         .zip(target.file_name())
         .and_then(|(dir, leaf)| fs::canonicalize(dir).ok().map(|dir| dir.join(leaf)));
     match (fs::canonicalize(&target), direct) {
-        (Ok(real), Some(direct)) if real == direct && real.is_dir() => Ok(repo.to_path_buf()),
+        (Ok(real), Some(direct)) if real == direct && real.is_dir() => {
+            Ok((repo.to_path_buf(), Some(real)))
+        }
         // A dangling link names nothing to remove or serve; the rest is a
         // chain of links, which is what could lead out.
         (Ok(_), _) => Err(refuse("is a link whose target is itself a link")),
@@ -578,7 +594,7 @@ mod tests {
         let victim = tmp.path().join("hub/models--o--n");
         fs::create_dir_all(victim.join("snapshots/rev")).unwrap();
         let outside = tmp.path().join("precious");
-        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(outside.join("snapshots")).unwrap();
         fs::write(outside.join("x"), "x").unwrap();
         let ask = |path: &str, revision: &str| {
             remove(&RemoveSnapshot {
@@ -628,5 +644,29 @@ mod tests {
         }
         assert!(victim.exists());
         assert!(ask(&repo_path, "rev").unwrap().removed);
+    }
+
+    #[test]
+    fn a_link_to_a_half_downloaded_target_can_be_confined_and_removed() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let hub = tmp.path().join("hub");
+        fs::create_dir_all(&hub).unwrap();
+        let moved = tmp.path().join("disk2/models--o--half");
+        fs::create_dir_all(moved.join("blobs")).unwrap();
+        fs::write(moved.join("blobs/x.incomplete"), "x").unwrap();
+        symlink(&moved, hub.join("models--o--half")).unwrap();
+        let named = hub.join("models--o--half");
+        // What a download starts from: the same confinement, which accepts it
+        // (the download then refuses any link on its own, separately).
+        assert!(confine(&named, &named.to_string_lossy()).is_ok());
+        let removal = remove(&RemoveSnapshot {
+            repo_path: named.to_string_lossy().to_string(),
+            revision: String::new(),
+        })
+        .unwrap();
+        assert!(removal.removed);
+        assert!(!named.exists());
+        assert!(moved.join("blobs/x.incomplete").exists());
     }
 }

@@ -120,6 +120,10 @@ class NodeProfile:
         ("pswpout", 0),
     )
     extra_facts: dict[str, Any] = field(default_factory=dict)
+    #: The agent user's home, as ``NodeFacts.home``. Replication places a copy
+    #: under it, and an agent that reports facts without one is refused, so
+    #: every profile that reports facts must have one.
+    home: str = "/home/spark"
     #: Whether the node reaches the internet: the Hub and the registries (#295).
     online: bool = True
     #: The privileged helper's units on this node (#249): unit name (``SERVE``,
@@ -168,6 +172,13 @@ class NodeProfile:
         from spark_pulse.mock import agent_node
 
         extra = dict(self.extra_facts)
+        extra.setdefault("home", self.home)
+        # Merged, not defaulted: a profile that names capabilities of its own
+        # still reports the one every current agent does.
+        capabilities = list(extra.get("capabilities") or [])
+        if "tilde_paths" not in capabilities:
+            capabilities.append("tilde_paths")
+        extra["capabilities"] = capabilities
         if self.helper_units:
             from spark_pulse.mock import helper_sim
 
@@ -267,6 +278,7 @@ WORKSTATION = NodeProfile(
     gpu_memory_total_bytes=12_288 * MiB,
     gpu_memory_used_bytes=960 * MiB,
     gpu_power_limit_watts=170.0,
+    home="/home/ark",
     container_runtime="podman",
     runtime_version="4.9.3",
     rootless=True,

@@ -1726,10 +1726,7 @@ def _node_hub(node: str) -> str:
         return str(hub)
     home = str(getattr(facts, "home", "") or "").strip()
     if not home.startswith("/"):
-        message = (
-            f"node {node}'s agent does not report its home directory: "
-            f"update the agent on {node}"
-        )
+        message = f"update the agent on {node}: it does not report its home directory"
         if node not in _HOME_REFUSAL_LOGGED:
             _HOME_REFUSAL_LOGGED.add(node)
             logger.warning(message)

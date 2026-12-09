@@ -74,6 +74,9 @@ def _signed(raw: bytes) -> str:
         _signed(b'{"files_sha256":"x"}'),  # no file list
         _signed(b'{"files":[1,2],"files_sha256":"x"}'),  # files that are not names
         _signed(b'{"files":null,"files_sha256":"x"}'),
+        _signed(b'{"files":{"a":1},"files_sha256":"x"}'),  # files an object
+        _signed(b'{"files":"abc","files_sha256":"x"}'),  # files a string
+        _signed(b'{"files":[["a"]],"files_sha256":"x"}'),  # nested lists
         _signed(b"[1]"),  # not an object
         _signed(b"\xff\xfe"),  # not text
     ],

@@ -78,6 +78,27 @@ impl PeerVerifier {
         })
     }
 
+    /// Whether one of the trusted roots issued `leaf`.
+    ///
+    /// The rule is name *and* signature, always: a CA certificate in date,
+    /// named as the leaf's issuer, whose key verifies the leaf. The key
+    /// identifiers are only a tie-breaker when several roots share a name: the
+    /// one the leaf's authority key identifier names is tried first. They are
+    /// never a requirement, because a CA re-keyed under the same name can
+    /// leave leaves carrying a stale AKI, and it is the signature, not a label
+    /// the issuer wrote on the leaf, that proves who signed it.
+    fn issued_by_a_root(&self, leaf: &x509_parser::certificate::X509Certificate<'_>) -> bool {
+        let mut candidates: Vec<_> = self
+            .roots
+            .iter()
+            .filter_map(|root| x509_parser::parse_x509_certificate(root).ok())
+            .map(|(_, ca)| ca)
+            .filter(|ca| named_issuer(leaf, ca))
+            .collect();
+        candidates.sort_by_key(|ca| !key_identifiers_agree(leaf, ca));
+        candidates.iter().any(|ca| signed_by(leaf, ca))
+    }
+
     /// Why `der` is not the expected source, or `Ok`.
     pub fn check(&self, der: &[u8]) -> Result<(), String> {
         let (_, leaf) = x509_parser::parse_x509_certificate(der)
@@ -85,11 +106,7 @@ impl PeerVerifier {
         if !leaf.validity().is_valid() {
             return Err("the source's certificate is not valid now".into());
         }
-        let issued = self.roots.iter().any(|root| {
-            x509_parser::parse_x509_certificate(root)
-                .ok()
-                .is_some_and(|(_, ca)| issued_by(&leaf, &ca))
-        });
+        let issued = self.issued_by_a_root(&leaf);
         if !issued {
             return Err("the source's certificate was not issued by the cluster CA".into());
         }
@@ -105,38 +122,52 @@ impl PeerVerifier {
     }
 }
 
-/// Whether `ca` issued `leaf`: a CA certificate, in date, named as the
-/// leaf's issuer (by name: an identifier alone never stands in for it), and
-/// the key that signed the leaf. The signature alone says only that some key
-/// signed it.
-fn issued_by(
+/// Whether `ca` is a CA certificate, in date, named as the leaf's issuer.
+fn named_issuer(
     leaf: &x509_parser::certificate::X509Certificate<'_>,
     ca: &x509_parser::certificate::X509Certificate<'_>,
 ) -> bool {
-    if !ca.is_ca() || !ca.validity().is_valid() {
-        return false;
-    }
-    let named = same_name(leaf.issuer(), ca.subject()) && key_identifiers_agree(leaf, ca);
-    named && leaf.verify_signature(Some(ca.public_key())).is_ok()
+    ca.is_ca() && ca.validity().is_valid() && same_name(leaf.issuer(), ca.subject())
 }
 
-/// Two distinguished names are the same when their attributes are, by type
-/// and by decoded value, in order: the string type a CA's subject was
-/// encoded with (`PrintableString`, `UTF8String`) is not part of who it is.
+/// Whether the key of `ca` signed `leaf`. The name says who the leaf claims
+/// to come from; the signature says who it does.
+fn signed_by(
+    leaf: &x509_parser::certificate::X509Certificate<'_>,
+    ca: &x509_parser::certificate::X509Certificate<'_>,
+) -> bool {
+    leaf.verify_signature(Some(ca.public_key())).is_ok()
+}
+
+/// Two distinguished names are the same when their RDNs are, in order, and
+/// each RDN holds the same attributes (a multi-valued RDN is a set, so the
+/// order inside one does not matter), by type and decoded value. Values
+/// compare as RFC 5280 asks of a name match: case-insensitively, with the
+/// ends trimmed and inner whitespace runs collapsed to one space. The string
+/// type a CA's subject was encoded with (`PrintableString`, `UTF8String`) is
+/// not part of who it is.
 fn same_name(a: &x509_parser::x509::X509Name<'_>, b: &x509_parser::x509::X509Name<'_>) -> bool {
-    let flatten = |name: &x509_parser::x509::X509Name<'_>| -> Option<Vec<(String, String)>> {
+    type Rdns = Vec<Vec<(String, String)>>;
+    let normalise = |name: &x509_parser::x509::X509Name<'_>| -> Option<Rdns> {
         let mut out = Vec::new();
         for rdn in name.iter() {
+            let mut group = Vec::new();
             for attribute in rdn.iter() {
-                out.push((
-                    attribute.attr_type().to_id_string(),
-                    attribute.as_str().ok()?.to_string(),
-                ));
+                let value = attribute
+                    .as_str()
+                    .ok()?
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .to_lowercase();
+                group.push((attribute.attr_type().to_id_string(), value));
             }
+            group.sort();
+            out.push(group);
         }
         Some(out)
     };
-    match (flatten(a), flatten(b)) {
+    match (normalise(a), normalise(b)) {
         (Some(left), Some(right)) => left == right,
         // A value that is not text is compared as it was encoded.
         _ => a == b,
@@ -144,7 +175,7 @@ fn same_name(a: &x509_parser::x509::X509Name<'_>, b: &x509_parser::x509::X509Nam
 }
 
 /// The leaf's authority key identifier is the CA's subject key identifier,
-/// when both carry one: a further check, never a substitute for the name.
+/// when both carry one. Only an ordering among roots that share a name.
 fn key_identifiers_agree(
     leaf: &x509_parser::certificate::X509Certificate<'_>,
     ca: &x509_parser::certificate::X509Certificate<'_>,
@@ -333,8 +364,15 @@ mod tests {
     }
 
     fn leaf(issuer: &(CertificateParams, KeyPair, String)) -> Vec<u8> {
+        leaf_with(issuer, false)
+    }
+
+    /// A leaf, optionally carrying an authority key identifier taken from the
+    /// signer's `key_identifier_method`.
+    fn leaf_with(issuer: &(CertificateParams, KeyPair, String), aki: bool) -> Vec<u8> {
         let key = KeyPair::generate().unwrap();
         let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.use_authority_key_identifier_extension = aki;
         params.distinguished_name.push(DnType::CommonName, "src");
         params.subject_alt_names = vec![SanType::URI(
             "spiffe://spark-pulse/node/src".try_into().unwrap(),
@@ -436,5 +474,123 @@ mod tests {
         );
         let error = verifier(&trusted.2).check(&leaf(&other)).unwrap_err();
         assert!(error.contains("not issued by the cluster CA"), "{error}");
+    }
+
+    fn renamed_ca(
+        trusted: &(CertificateParams, KeyPair, String),
+        name: &str,
+    ) -> (CertificateParams, KeyPair, String) {
+        let mut p = trusted.0.clone();
+        p.distinguished_name = rcgen::DistinguishedName::new();
+        p.distinguished_name.push(DnType::CommonName, name);
+        (
+            p,
+            KeyPair::from_pem(&trusted.1.serialize_pem()).unwrap(),
+            String::new(),
+        )
+    }
+
+    #[test]
+    fn an_issuer_name_ignores_case_and_runs_of_whitespace() {
+        let trusted = ca("Cluster  CA", false);
+        let spelled = renamed_ca(&trusted, "  cluster ca ");
+        verifier(&trusted.2).check(&leaf(&spelled)).unwrap();
+    }
+
+    /// A DER `Name` built by hand: each RDN is a list of `(oid, value)` pairs,
+    /// so a multi-valued RDN (which rcgen cannot make) is one inner list.
+    fn name_der(rdns: &[&[(&[u8], &str)]]) -> Vec<u8> {
+        fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+            assert!(body.len() < 128);
+            let mut out = vec![tag, body.len() as u8];
+            out.extend_from_slice(body);
+            out
+        }
+        let mut name = Vec::new();
+        for rdn in rdns {
+            let mut set = Vec::new();
+            for (oid, value) in rdn.iter() {
+                let mut atv = tlv(0x06, oid);
+                atv.extend(tlv(0x0c, value.as_bytes()));
+                set.extend(tlv(0x30, &atv));
+            }
+            name.extend(tlv(0x31, &set));
+        }
+        tlv(0x30, &name)
+    }
+
+    #[test]
+    fn an_issuer_name_keeps_its_rdn_grouping() {
+        const O: &[u8] = &[0x55, 0x04, 0x0a];
+        const CN: &[u8] = &[0x55, 0x04, 0x03];
+        let same = |a: &[u8], b: &[u8]| {
+            let (_, a) = <x509_parser::x509::X509Name as x509_parser::prelude::FromDer<
+                x509_parser::error::X509Error,
+            >>::from_der(a)
+            .unwrap();
+            let (_, b) = <x509_parser::x509::X509Name as x509_parser::prelude::FromDer<
+                x509_parser::error::X509Error,
+            >>::from_der(b)
+            .unwrap();
+            same_name(&a, &b)
+        };
+        let one_rdn = name_der(&[&[(O, "a"), (CN, "b")]]);
+        let one_rdn_swapped = name_der(&[&[(CN, "b"), (O, "a")]]);
+        let two_rdns = name_der(&[&[(O, "a")], &[(CN, "b")]]);
+        // Within one RDN the attributes are a set: their order is not a name.
+        assert!(same(&one_rdn, &one_rdn_swapped));
+        // {O=a},{CN=b} is two RDNs; {O=a+CN=b} is one: not the same name.
+        assert!(!same(&two_rdns, &one_rdn));
+        // RDNs themselves are ordered.
+        assert!(!same(&two_rdns, &name_der(&[&[(CN, "b")], &[(O, "a")]])));
+    }
+
+    #[test]
+    fn a_leaf_with_a_stale_key_identifier_is_accepted_only_when_the_root_signed_it() {
+        use rcgen::KeyIdMethod;
+        let trusted = ca("cluster", false);
+        // The same CA, signing with an AKI that names some other key.
+        let mut stale = trusted.0.clone();
+        stale.key_identifier_method = KeyIdMethod::PreSpecified(vec![0xde, 0xad, 0xbe, 0xef]);
+        let signer = (
+            stale,
+            KeyPair::from_pem(&trusted.1.serialize_pem()).unwrap(),
+            String::new(),
+        );
+        let der = leaf_with(&signer, true);
+        let (_, parsed) = x509_parser::parse_x509_certificate(&der).unwrap();
+        let root_der = trusted_der(&trusted);
+        let (_, root) = x509_parser::parse_x509_certificate(&root_der).unwrap();
+        assert!(
+            !key_identifiers_agree(&parsed, &root),
+            "the AKI must be stale"
+        );
+        verifier(&trusted.2).check(&der).unwrap();
+        // The same name and the same stale AKI, signed by a key nobody
+        // trusts: the signature, not the label, refuses it.
+        let untrusted = ca("cluster", false);
+        let mut forged = untrusted.0.clone();
+        forged.key_identifier_method = KeyIdMethod::PreSpecified(vec![0xde, 0xad, 0xbe, 0xef]);
+        let forger = (forged, untrusted.1, String::new());
+        let error = verifier(&trusted.2)
+            .check(&leaf_with(&forger, true))
+            .unwrap_err();
+        assert!(error.contains("not issued by the cluster CA"), "{error}");
+    }
+
+    #[test]
+    fn a_ca_re_keyed_under_its_name_still_verifies_a_leaf_with_a_stale_identifier() {
+        // Two roots share a name; the leaf was signed by the second while its
+        // AKI names the first's key. Name plus signature decides.
+        let old = ca("cluster", false);
+        let new = ca("cluster", false);
+        let der = leaf(&new);
+        let pem = format!("{}{}", old.2, new.2);
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let both = PeerVerifier::new(pem.as_bytes(), "src", provider).unwrap();
+        both.check(&der).unwrap();
+        // And a root that merely shares the name, with another key, is not
+        // enough for a leaf it did not sign.
+        assert!(verifier(&old.2).check(&der).is_err());
     }
 }
