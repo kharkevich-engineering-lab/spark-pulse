@@ -63,8 +63,16 @@ class _Engine:
         usage=True,
         said=None,
         clip=b"m" * 1234,
+        job="job-1",
+        content_status=200,
+        embeddings_short=0,
+        down=False,
     ):
         self.clip = clip
+        self.job = job
+        self.content_status = content_status
+        self.embeddings_short = embeddings_short
+        self.down = down
         self.usage = usage
         self.said = said or {}
         self.requests: list[httpx.Request] = []
@@ -76,6 +84,8 @@ class _Engine:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         path = request.url.path
+        if self.down and path != "/v1/models":
+            raise httpx.ConnectError("connection refused", request=request)
         if path == "/v1/models":
             return httpx.Response(200, json={"data": [{"id": "listed/model"}]})
         if path == "/v1/images/generations":
@@ -83,7 +93,7 @@ class _Engine:
                 return httpx.Response(self.picture_status, text="size not supported")
             return httpx.Response(200, json={"data": [{"b64_json": "x" * 400}]})
         if path == "/v1/videos" and request.method == "POST":
-            return httpx.Response(200, json={"id": "job-1", "status": "queued"})
+            return httpx.Response(200, json={"id": self.job, "status": "queued"})
         if path == "/v1/videos/job-1":
             self._polls += 1
             if self._polls <= self.polls_before_done:
@@ -93,12 +103,19 @@ class _Engine:
                 body["error"] = {"message": "out of memory"}
             return httpx.Response(200, json=body)
         if path == "/v1/videos/job-1/content":
+            if self.content_status != 200:
+                return httpx.Response(self.content_status, text="file is gone")
             return httpx.Response(200, content=self.clip)
         if path == "/v1/embeddings":
             if self.picture_status != 200:
                 return httpx.Response(self.picture_status, text="input too long")
             texts = json.loads(request.content)["input"]
-            answer: dict = {"data": [{"embedding": [0.0] * 8} for _ in texts]}
+            answer: dict = {
+                "data": [
+                    {"embedding": [0.0] * 8}
+                    for _ in texts[: len(texts) - self.embeddings_short]
+                ]
+            }
             if self.usage:
                 answer["usage"] = {"prompt_tokens": 10 * len(texts)}
             return httpx.Response(200, json=answer)
@@ -533,6 +550,93 @@ class TestClips:
         assert "still in_progress after 250s" in done["results"]["error"]
 
 
+class TestWhatAnOperatorReadsWhenItFails:
+    """Each of these ended a real benchmark; the record must say which."""
+
+    @pytest.mark.parametrize(
+        ("serves", "params"),
+        [("image", {}), ("video", {}), ("embedding", {"min_seconds": 0})],
+    )
+    def test_an_engine_that_is_not_there_is_named_by_its_address(
+        self, store, engine, monkeypatch, serves, params
+    ):
+        engine(down=True)
+        _run_of(
+            monkeypatch,
+            serves=serves,
+            served_model="org/repo",
+            port=8003,
+            nodes=["10.0.0.7"],
+        )
+        record = benchmarking.create_benchmark("dep-1", params=params)
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        done = _finished(record["benchmark_id"])
+        assert done["status"] == "error" and done["completed_at"]
+        # The peer's address and the run's port: where to look.
+        assert done["results"]["error"].startswith(
+            "the engine at http://10.0.0.7:8003/v1 did not answer: "
+        )
+        assert "connection refused" in done["results"]["error"]
+
+    def test_a_clip_job_with_no_id_is_not_polled(self, store, engine, monkeypatch):
+        fake = engine(job="")
+        _run_of(monkeypatch, serves="video", served_model="org/video")
+        record = benchmarking.create_benchmark("dep-1")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        done = _finished(record["benchmark_id"])
+        assert done["status"] == "error"
+        assert done["results"]["error"] == (
+            "the engine accepted the clip but named no job"
+        )
+        assert [r.url.path for r in fake.requests if r.method == "GET"] == []
+
+    def test_a_finished_clip_that_cannot_be_fetched_is_an_error(
+        self, store, engine, monkeypatch
+    ):
+        engine(content_status=404)
+        _run_of(monkeypatch, serves="video", served_model="org/video")
+        record = benchmarking.create_benchmark("dep-1")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        done = _finished(record["benchmark_id"])
+        assert done["status"] == "error"
+        assert done["results"]["error"] == (
+            "the clip could not be fetched: 404 file is gone"
+        )
+
+    def test_fewer_embeddings_than_texts_is_not_timed_as_if_all_came_back(
+        self, store, engine, monkeypatch
+    ):
+        engine(embeddings_short=1)
+        _run_of(monkeypatch, serves="embedding", served_model="org/embed")
+        record = benchmarking.create_benchmark(
+            "dep-1", params={"batch_size": 4, "min_seconds": 0}
+        )
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        done = _finished(record["benchmark_id"])
+        assert done["status"] == "error"
+        assert done["results"]["error"] == (
+            "the engine answered 3 embeddings for 4 texts"
+        )
+
+    def test_a_failed_benchmark_is_not_a_summary_row(self, store, engine, monkeypatch):
+        engine(picture_status=500)
+        _run_of(monkeypatch, serves="image", served_model="org/repo")
+        record = benchmarking.create_benchmark("dep-1", recipe_id="oci-klein")
+
+        benchmarking.execute_benchmark(record["benchmark_id"])
+
+        assert _finished(record["benchmark_id"])["status"] == "error"
+        assert benchmarking.get_latest_by_recipe() == {}
+
+
 class TestBesideChatResults:
     def test_a_comparison_never_sets_seconds_beside_tokens(self, store):
         """Two kinds share no figure, so a comparison of them has none."""
@@ -808,6 +912,35 @@ class TestReadingTheNode:
         reading = benchmarking._read_host("")
 
         assert reading["gpu_memory_mib"] == 53_612.0
+
+    def test_a_node_with_no_gpu_reads_its_memory_and_nothing_of_a_gpu(
+        self, monkeypatch
+    ):
+        """A control node with no GPU, or a card whose driver answers nothing:
+        the memory the node gave out is still a figure, and the GPU's are
+        absent rather than zero."""
+        monkeypatch.setattr(tools_pkg.node_service, "control_node", lambda: "control")
+        monkeypatch.setattr(
+            tools_pkg.node_stats,
+            "for_node",
+            lambda node: self._block(gpu=[], processes=[]),
+        )
+
+        reading = benchmarking._read_host("")
+
+        assert reading == {
+            "memory_mib": 100_000.0,
+            "gpu_utilization": None,
+            "gpu_power_w": None,
+            "gpu_memory_mib": None,
+        }
+        host = _Sampled([{"t": 100.0 + n, **reading} for n in range(4)])
+        figures = benchmarking._host_figures(host, {}, "image")
+        assert figures["node_memory_peak_gb"] == 97.66
+        assert figures["host_samples"] == 4
+        for key in ("gpu_utilization_mean", "gpu_power_mean_w", "gpu_memory_peak_gb"):
+            assert figures[key] is None, key
+        assert figures["gpu_energy_wh_per_item"] is None
 
     def test_an_unreachable_node_is_no_reading(self, monkeypatch):
         monkeypatch.setattr(tools_pkg.node_service, "control_node", lambda: "control")

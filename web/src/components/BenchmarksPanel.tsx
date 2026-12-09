@@ -495,7 +495,11 @@ export default function BenchmarksPanel({
                 <section key={kind} className="space-y-2">
                   {heading(title)}
                   {rows.map(([rowKey, bench]) => (
-                    <div key={rowKey} className="rounded-md border border-line bg-surface p-4">
+                    <div
+                      key={rowKey}
+                      className="rounded-md border border-line bg-surface p-4"
+                      data-testid={`summary-card-${rowKey}`}
+                    >
                       <p className="truncate font-medium">{bench.recipe_name || bench.recipe_id}</p>
                       {engineOf(bench) && (
                         <p className="truncate text-[13px] text-muted">{engineOf(bench)}</p>
