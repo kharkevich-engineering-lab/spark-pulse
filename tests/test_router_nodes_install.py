@@ -1051,3 +1051,81 @@ async def test_a_control_only_install_with_no_address_at_all_is_a_400(
         )
     assert response.status_code == 400
     assert "no address" in response.json()["detail"]
+
+
+# ── The doctor's history (#272) ──────────────────────────────────────────────
+
+
+def _fake_report(node_id, status="broken"):
+    from spark_pulse.agent import doctor as node_doctor
+
+    report = node_doctor.DoctorReport(node_id=node_id)
+    report.add(node_doctor.Finding("linger", status, "linger is " + status, "ssh"))
+    return report
+
+
+async def test_a_treat_and_a_read_leave_history_that_the_route_serves(
+    client, running, monkeypatch
+):
+    from spark_pulse.agent import doctor as node_doctor
+
+    async def fake_diagnose(server, node_id, **kwargs):
+        return _fake_report(node_id)
+
+    async def fake_treat(server, node_id, *, sudo_password_prompt=None, **kwargs):
+        password = await sudo_password_prompt("?")
+        report = _fake_report(node_id, "ok")
+        report.repairs.append(
+            node_doctor.Repair(
+                "linger", "enable-linger", True, f"via {password}", "helper"
+            )
+        )
+        return report
+
+    monkeypatch.setattr(node_doctor, "diagnose", fake_diagnose)
+    monkeypatch.setattr(node_doctor, "treat", fake_treat)
+    await client.get(f"/api/nodes/{PEER_ID}/doctor")
+    await client.post(f"/api/nodes/{PEER_ID}/doctor", json={"sudo_password": "s3cret"})
+
+    response = await client.get(f"/api/nodes/{PEER_ID}/doctor/history")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [e["kind"] for e in body["events"]] == ["repair", "treat", "diagnose"]
+    repair = body["events"][0]
+    assert (repair["via"], repair["applied"], repair["trigger"]) == (
+        "helper",
+        True,
+        "manual",
+    )
+    assert "s3cret" not in response.text
+    assert body["max_per_node"] == 500 and body["retention_days"] == 90
+
+    limited = (await client.get(f"/api/nodes/{PEER_ID}/doctor/history?limit=1")).json()
+    assert len(limited["events"]) == 1 and limited["total"] == 3
+    assert (await client.get("/api/nodes/nope/doctor/history")).status_code == 404
+
+
+async def test_a_failing_history_write_does_not_fail_the_doctor(
+    client, running, monkeypatch
+):
+    from spark_pulse.agent import doctor as node_doctor
+    from spark_pulse.tools import doctor_history
+
+    async def fake_diagnose(server, node_id, **kwargs):
+        return _fake_report(node_id)
+
+    def boom(*a, **k):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(node_doctor, "diagnose", fake_diagnose)
+    monkeypatch.setattr(doctor_history, "session_scope", boom)
+    assert (await client.get(f"/api/nodes/{PEER_ID}/doctor")).status_code == 200
+
+
+async def test_removing_a_node_removes_its_doctor_history(client, running):
+    from spark_pulse.tools import doctor_history
+
+    doctor_history.record_transition(PEER_ID, "c", "ok", "broken")
+    assert doctor_history.history(PEER_ID)["total"] == 1
+    assert (await client.delete(f"/api/nodes/{PEER_ID}")).status_code == 200
+    assert doctor_history.history(PEER_ID)["total"] == 0

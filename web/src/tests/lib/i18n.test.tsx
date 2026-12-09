@@ -49,6 +49,9 @@ describe("the dictionaries", () => {
    *  French borrowed unchanged. */
   const IDENTICAL_ON_PURPOSE = new Set([
     "common.ok",
+    // Protocol names, written the same in French.
+    "doctorHistory.vias.ssh",
+    "doctorHistory.triggers.mcp",
     // The accelerator, written the same in French.
     "nodeRole.gpu",
     // A product's name.

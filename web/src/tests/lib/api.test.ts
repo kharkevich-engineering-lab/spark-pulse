@@ -158,6 +158,18 @@ const CASES: Case[] = [
     method: "GET",
   },
   {
+    name: "fetchNodeDoctorHistory",
+    call: () => api.fetchNodeDoctorHistory("n1"),
+    path: "/api/nodes/n1/doctor/history",
+    method: "GET",
+  },
+  {
+    name: "fetchNodeDoctorHistory paged",
+    call: () => api.fetchNodeDoctorHistory("n1", { limit: 25, before: "2026-12-01T10:00:00+00:00" }),
+    path: "/api/nodes/n1/doctor/history?limit=25&before=2026-12-01T10%3A00%3A00%2B00%3A00",
+    method: "GET",
+  },
+  {
     name: "fetchNodeEvents",
     call: () => api.fetchNodeEvents("n1"),
     path: "/api/nodes/n1/events",

@@ -111,6 +111,8 @@ Failures that matter develop between visits: a clock that drifted, a link that f
 
 The node page's **Findings** lists what the sweep found, and the Nodes list marks a node with a warning dot (a broken check is a warning on the node, never "dead"). A node that could not be asked at the last sweep keeps its previous findings and says **Could not ask this node**, with the reason; it is never shown as healthy. Checks that compare with the last reading (swap activity, fabric error counters) report from the second sweep on. A node a run is starting on is left alone until it is up. The result is `GET /api/nodes/{id}/health` and the `get_node_health` tool.
 
+The node page's **Doctor history** keeps what the doctor found and did: a read that found something (or whose results changed), each treat, and every repair step with how it ran (helper, SSH or a line left for you) and whether it applied, with who ran it when sign-in is on. The newest 500 rows per node are kept, for 90 days; removing a node removes them. It is `GET /api/nodes/{id}/doctor/history` and the `get_node_doctor_history` tool.
+
 ### Ending a process
 
 `DELETE /api/memory/processes/{pid}?node=…` works on any node:

@@ -950,7 +950,7 @@ def probe_node_outbound(node_id: str):
 
 
 @router.get("/{node_id}/doctor")
-async def diagnose_node(node_id: str):
+async def diagnose_node(node_id: str, request: Request):
     """Why is this node not working, read-only. Never changes anything.
 
     Everything the hub already knows is answered with no SSH; the checks that
@@ -985,11 +985,41 @@ async def diagnose_node(node_id: str):
         tunings=config.memory_node_tuning,
         auth_enabled=config.auth_enabled,
     )
-    return {**report.to_dict(), "node_id": node.id}
+    payload = {**report.to_dict(), "node_id": node.id}
+    tools.doctor_history.record_diagnose(node.id, payload, **_caller(request))
+    return payload
+
+
+@router.get("/{node_id}/doctor/history")
+def get_node_doctor_history(
+    node_id: str,
+    limit: int = Query(100, ge=1, le=500, description="Rows to return"),
+    before: str | None = Query(
+        None,
+        description="Page cursor: only rows older than this ISO-8601 instant "
+        "(the `timestamp` of the oldest row of the previous page)",
+    ),
+) -> dict[str, Any]:
+    """What the doctor found and did on a node, kept, newest first.
+
+    ``{node_id, events, total, limit, max_per_node, retention_days}``. A row is
+    ``{event_id, timestamp, kind, trigger, principal, check, status_from,
+    status_to, via, action, applied, detail, report}``: ``kind`` is
+    ``diagnose`` (a read that found something, or whose statuses changed),
+    ``treat``, ``repair`` (one per step, with ``via`` helper, ssh or human and
+    whether it ``applied``) or ``transition`` (the sweep). At most
+    ``max_per_node`` rows per node and ``retention_days`` days are kept.
+    """
+    node = tools.node_registry.get_node(node_id)
+    if node is None:
+        raise HTTPException(status_code=404, detail=f"No such node: {node_id}")
+    return tools.doctor_history.history(node.id, limit, before)
 
 
 @router.post("/{node_id}/doctor")
-async def treat_node(node_id: str, body: dict[str, Any] = Body(default={})):
+async def treat_node(
+    node_id: str, request: Request, body: dict[str, Any] = Body(default={})
+):
     """Diagnose, repair what is safely repairable, and check again.
 
     Each repair is carried out the way the node allows: through its privileged
@@ -1058,7 +1088,36 @@ async def treat_node(node_id: str, body: dict[str, Any] = Body(default={})):
         )
     except BootstrapError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return {**report.to_dict(), "node_id": node.id}
+    payload = {**report.to_dict(), "node_id": node.id}
+    tools.doctor_history.record_treat(
+        node.id, payload, scrub=[sudo_password or ""], **_caller(request)
+    )
+    if payload.get("repairs"):
+        tools.doctor_history.publish(node.id, "repaired")
+    return payload
+
+
+def _caller(request: Request) -> dict[str, str]:
+    """Who ran a doctor call and how it came, for its history rows.
+
+    The principal is the signed-in operator and is empty with sign-in off;
+    ``mcp`` is a call that arrived through the MCP endpoint's in-process request.
+    """
+    from spark_pulse import mcp_auth
+
+    user = getattr(request.state, "user", None)
+    if isinstance(user, dict):
+        who = str(
+            user.get("email")
+            or user.get("preferred_username")
+            or user.get("name")
+            or user.get("sub")
+            or ""
+        )
+    else:
+        who = str(user or "")
+    trigger = "mcp" if mcp_auth.is_internal(request.headers) else "manual"
+    return {"trigger": trigger, "principal": who if config.auth_enabled else ""}
 
 
 #: Named in a treat's ``apply``, it asks for the helper's install (#303).
@@ -1217,6 +1276,7 @@ def remove_node(node_id: str):
         # a new machine, not a continuation of this one's history.
         tools.node_events.forget(node_id)
         tools.node_health.forget(node_id)
+        tools.doctor_history.forget(node_id)
     except Exception:  # noqa: BLE001 — forgetting history must not undo the removal
         logger.exception("could not forget the events of node %s", node_id)
     return {"removed": True, "node": _node_payload(node)}

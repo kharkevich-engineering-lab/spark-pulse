@@ -131,6 +131,20 @@ def test_the_event_log_is_part_of_the_portable_schema():
     ), "a run's history is read by resource and time, so that is the index"
 
 
+def test_the_doctor_history_is_part_of_the_portable_schema():
+    from spark_pulse.tools import doctor_history  # noqa: F401 — registers the table
+
+    table = db.Base.metadata.tables["doctor_events"]
+    statement = str(CreateTable(table).compile(dialect=postgresql.dialect()))
+
+    assert "DATETIME" not in statement.upper()
+    assert "AUTOINCREMENT" not in statement.upper()
+    assert any(
+        [column.name for column in index.columns] == ["node_id", "recorded_at"]
+        for index in table.indexes
+    ), "a node's history is read by node and time, so that is the index"
+
+
 def test_the_schema_is_created_on_first_use(tmp_path):
     """No migration step to forget, and no empty-database failure mode."""
     path = tmp_path / "fresh.db"

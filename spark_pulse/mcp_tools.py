@@ -1541,6 +1541,35 @@ TOOLS: list[Tool] = [
         read_only=True,
     ),
     Tool(
+        "get_node_doctor_history",
+        "Get what the doctor found and did on a node",
+        "The doctor's kept history for a node, newest first: reads that found "
+        "something or whose statuses changed (`diagnose`), each `treat`, one "
+        "`repair` row per step (`via` helper, ssh or human, and whether it "
+        "`applied`) and the sweep's `transition`s, with who ran it and how it "
+        "was triggered. Bounded per node and by age; the limits are in the "
+        "answer. Read-only",
+        "GET",
+        "/nodes/{node_id}/doctor/history",
+        properties={
+            "node_id": NODE_ID,
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 500,
+                "description": "Rows to return (default 100)",
+            },
+            "before": {
+                "type": "string",
+                "description": "Only rows older than this ISO-8601 instant "
+                "(the oldest row's `timestamp` of the previous page)",
+            },
+        },
+        required=("node_id",),
+        query=("limit", "before"),
+        read_only=True,
+    ),
+    Tool(
         "get_node_events",
         "Get what a node's host reported",
         "The durable timeline of what a node's host reported, newest first: "

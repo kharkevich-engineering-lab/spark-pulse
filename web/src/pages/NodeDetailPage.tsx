@@ -27,6 +27,7 @@ import { FindingLine, NodeActions, STATE_CONDITION, interfaceSummary, useNodeAct
 import { NodeCharts, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
 import { NodeFabricPorts } from "@/components/FabricCard";
 import NodeEvents from "@/components/nodes/NodeEvents";
+import NodeDoctorHistory from "@/components/nodes/NodeDoctorHistory";
 import NodePressure, { mergeSignals } from "@/components/nodes/NodePressure";
 import NodeDoctor from "@/components/NodeDoctor";
 import NodeSweep, { sweepProblems, sweepSpeaks } from "@/components/nodes/NodeSweep";
@@ -333,6 +334,10 @@ export default function NodeDetailPage() {
 
         <Section title={t("nodeEvents.heading")}>
           <NodeEvents nodeId={node.id} />
+        </Section>
+
+        <Section title={t("doctorHistory.heading")}>
+          <NodeDoctorHistory nodeId={node.id} refreshKey={checksRun} />
         </Section>
 
         {live && reachable && (
