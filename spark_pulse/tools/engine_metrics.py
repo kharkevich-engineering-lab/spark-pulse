@@ -245,6 +245,29 @@ def _sum(families: dict[str, list[Series]], names: Iterable[str]) -> float | Non
     return float(sum(s.value for s in series))
 
 
+def _sum_without(
+    families: dict[str, list[Series]],
+    names: Iterable[str],
+    skip: Iterable[tuple[str, str]],
+) -> float | None:
+    """``_sum`` over the label sets that carry none of the ``skip`` pairs.
+
+    A series that does not have the label at all is counted: an engine build
+    from before the label existed is read as it always was.
+    """
+    series = _first_present(families, names)
+    if series is None:
+        return None
+    skipped = set(skip)
+    return float(
+        sum(
+            s.value
+            for s in series
+            if not any(pair in skipped for pair in s.labels.items())
+        )
+    )
+
+
 def _max(families: dict[str, list[Series]], names: Iterable[str]) -> float | None:
     """Highest across label sets — right for a fraction, which cannot be added."""
     series = _first_present(families, names)
@@ -274,6 +297,9 @@ class MetricNames:
     generation_tokens: tuple[str, ...]
     preemptions: tuple[str, ...]
     completed: tuple[str, ...] = ()
+    #: ``(label, value)`` pairs whose series are left out of ``completed``:
+    #: requests the engine made itself, which nobody asked for.
+    completed_skip: tuple[tuple[str, str], ...] = ()
 
 
 #: vLLM. ``kv_cache_usage_perc`` is a fraction from 0 to 1 despite its suffix;
@@ -319,8 +345,10 @@ LLAMA_CPP_METRICS = MetricNames(
 #: KV cache, no prompt or generation counter and nothing to preempt, so those
 #: stay empty rather than borrowed from the language server's names. Read from
 #: ``multimodal_gen/runtime/observability/metrics.py`` at v1.0.0.
-#: ``requests_total`` is every finished request, whatever its status, the
-#: start-up warm-up included.
+#: ``requests_total`` is every finished request, labelled ``status``
+#: (``success`` / ``error``) and ``is_warmup`` (``true`` / ``false``). The
+#: warm-up request the server sends itself at start is left out, so a run
+#: nobody has used reads 0; errors stay in, a failed request has finished.
 SGLANG_DIFFUSION_METRICS = MetricNames(
     running=("sglang:diffusion_num_running_reqs",),
     waiting=("sglang:diffusion_num_queue_reqs",),
@@ -329,6 +357,7 @@ SGLANG_DIFFUSION_METRICS = MetricNames(
     generation_tokens=(),
     preemptions=(),
     completed=("sglang:diffusion_requests_total",),
+    completed_skip=(("is_warmup", "true"),),
 )
 
 #: vLLM-Omni, which publishes under ``vllm_omni:`` rather than ``vllm:``. Read
@@ -336,6 +365,12 @@ SGLANG_DIFFUSION_METRICS = MetricNames(
 #: ``requests_success`` is a counter per finish reason (aborts among them), so
 #: its sum is requests finished. Its token counters are left unmapped: this
 #: build launches it for pictures, and a row of zeros is not a reading.
+#: ``num_requests_running`` is "requests currently running across all pipeline
+#: stages": every job the server has accepted and not finished, so four video
+#: jobs sent together read 4 while one is being made. Nothing it publishes at
+#: v0.34.0 counts the job actually executing (``stage_waiting_requests`` is a
+#: snapshot that only moves when an output arrives), so the figure is passed on
+#: as it is and the panel's hint says what it means.
 VLLM_OMNI_METRICS = MetricNames(
     running=("vllm_omni:num_requests_running",),
     waiting=("vllm_omni:num_requests_waiting",),
@@ -420,7 +455,9 @@ def read_families(families: dict[str, list[Series]], engine: str | None) -> Read
             prompt_tokens_total=_sum(families, names.prompt_tokens),
             generation_tokens_total=_sum(families, names.generation_tokens),
             preemptions_total=_sum(families, names.preemptions),
-            completed_total=_sum(families, names.completed),
+            completed_total=_sum_without(
+                families, names.completed, names.completed_skip
+            ),
         )
         if not _is_empty(reading):
             return reading
