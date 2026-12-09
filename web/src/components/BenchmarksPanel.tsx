@@ -55,6 +55,8 @@ const formatNumber = (n: number, decimals = 1) => n.toFixed(decimals);
 /** The columns of the summary, in order, and where each reads its number. */
 const SUMMARY_COLUMNS: { key: string; label: string; decimals?: number; suffix?: string }[] = [
   { key: "throughput", label: "benchmarking.colThroughput" },
+  // A picture or clip benchmark fills this one and none of the token columns.
+  { key: "seconds_per_item", label: "benchmarking.colSecondsPerItem", suffix: " s" },
   { key: "latency_ms", label: "benchmarking.colLatency" },
   { key: "decode_latency_ms", label: "benchmarking.colDecode" },
   { key: "gpu_memory_gb", label: "benchmarking.colGpuMemory" },

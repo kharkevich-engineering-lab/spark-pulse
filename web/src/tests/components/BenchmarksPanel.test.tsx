@@ -361,6 +361,25 @@ describe("BenchmarksPanel", () => {
 
       const table = within(screen.getByTestId("summary-table"));
       expect(table.getByText("bundled/qwen3-8b")).toBeInTheDocument();
+      expect(table.getAllByText("—").length).toBe(7);
+    });
+
+    /** A picture benchmark measured seconds, not tokens: its row fills the
+     *  per-picture column and leaves the token columns as dashes. */
+    it("puts a picture benchmark's seconds in their own column", async () => {
+      vi.mocked(fetchLatestByRecipe).mockResolvedValue({
+        "custom-flux": run({
+          recipe_name: "FLUX.2 klein",
+          results: { kind: "image", seconds_per_item: 2.13, items: 3 },
+        }),
+      });
+      render(<Harness />);
+
+      await userEvent.click(await screen.findByRole("tab", { name: /Summary/ }));
+
+      const table = within(screen.getByTestId("summary-table"));
+      expect(table.getByText("Per picture or clip")).toBeInTheDocument();
+      expect(table.getByText("2.1 s")).toBeInTheDocument();
       expect(table.getAllByText("—").length).toBe(6);
     });
 

@@ -1050,7 +1050,16 @@
     "toolMissing": "llama-benchy, the tool that measures a run, is not installed on the control plane. Install it, then restart the control plane:",
     "toolMissingHint": "Click the command to copy it. Run it in the control plane's own Python environment.",
     "copyInstall": "Copy the install command {command}",
-    "installCopied": "Copied to clipboard"
+    "installCopied": "Copied to clipboard",
+    "colSecondsPerItem": "Per picture or clip",
+    "imageHint": "Pictures are asked for one after another and timed; the first is a warm-up and is not counted. Empty fields take the defaults.",
+    "videoHint": "A clip takes minutes, so one short clip is made and timed unless you ask for more. Empty fields take the defaults.",
+    "pictures": "Pictures",
+    "clips": "Clips",
+    "size": "Size",
+    "steps": "Steps",
+    "clipSeconds": "Clip length, seconds",
+    "serverDefault": "server's"
   },
   "oci": {
     "noRegistries": "No registries configured",
@@ -1239,7 +1248,9 @@
       "mem_reclaim_stall": "Reclaim stall",
       "net_rdma_reg_mr_failed": "RDMA registration",
       "other": "Host event"
-    }
+    },
+    "secondsPerPicture": "{seconds} s / picture",
+    "secondsPerClip": "{seconds} s / clip"
   },
   "library": {
     "cacheUnreachable": "Could not ask",
@@ -1404,7 +1415,7 @@
     "video": "Video",
     "speech": "Speech",
     "hint": "What this serves. Only chat runs can be benchmarked.",
-    "benchmarkChatOnly": "This run does not serve chat, so it cannot be benchmarked."
+    "benchmarkChatOnly": "Nothing measures what this run serves, so it cannot be benchmarked."
   },
   "collection": {
     "updateAll": "Update all ({count})",

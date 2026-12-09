@@ -22,7 +22,7 @@
 import { Link } from "react-router-dom";
 import { useT, type Translator } from "@/lib/i18n";
 import { StatusBadge, Button, isSettling } from "@/ui";
-import { formatDuration, formatSize, servesChat } from "@/lib/utils";
+import { benchmarkKind, formatDuration, formatSize, servesChat } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 import ServesChip from "./ServesChip";
 import { isLiveRun } from "@/hooks/useDeployments";
@@ -48,6 +48,22 @@ export function metric(result: BenchmarkResult | undefined, ...keys: string[]): 
     if (typeof value === "number" && Number.isFinite(value)) return value;
   }
   return null;
+}
+
+/** Seconds for one picture or clip, when that is what the benchmark measured.
+ *
+ * A picture or clip benchmark carries `seconds_per_item` and `kind` and no
+ * token figures; said as what one costs, so it is never read as tokens. */
+export function mediaFigure(
+  benchmark: BenchmarkResult | undefined,
+  t: ReturnType<typeof useT>,
+): string | null {
+  const seconds = metric(benchmark, "seconds_per_item");
+  if (seconds == null) return null;
+  const kind = (benchmark?.results as Record<string, unknown> | null | undefined)?.kind;
+  return t(kind === "video" ? "runs.secondsPerClip" : "runs.secondsPerPicture", {
+    seconds: seconds.toFixed(1),
+  });
 }
 
 /** Where this run's ranks are, named rather than counted.
@@ -329,6 +345,8 @@ export default function RunRow({
   // launcher's to say, when the operator clicks Benchmark — not the row's.
   const measuring = benchmark?.status === "running";
   const throughput = metric(benchmark, "throughput");
+  // A picture or clip run was timed, not counted in tokens: seconds for one.
+  const media = mediaFigure(benchmark, t);
   // No engine publishes a time-to-first-token of its own, so the first-token
   // figure is the benchmark's own latency — named for what it measures rather
   // than for what would look better in the column.
@@ -350,11 +368,12 @@ export default function RunRow({
       ? t("runs.cancel")
       : t("runs.stop");
 
-  // Benchmarks drive chat completions; against an embeddings endpoint the
-  // button would only start a run the backend refuses.
+  // A chat run is driven by llama-benchy and a picture or clip run is timed
+  // over its own API; against an embeddings endpoint the button would only
+  // start a run the backend refuses.
   // Shown whether or not the feature is on: off, the launcher says so and
   // where to turn it on, rather than the button vanishing without a word.
-  const benchmarkable = live && servesChat(run.serves);
+  const benchmarkable = live && benchmarkKind(run.serves) !== null;
   const actionCount = benchmarkable ? 2 : 1;
 
   return (
@@ -429,9 +448,8 @@ export default function RunRow({
               value={
                 measuring
                   ? t("runs.benchmarkMeasuring")
-                  : throughput != null
-                    ? `${throughput.toFixed(1)} tok/s`
-                    : "—"
+                  : (media ??
+                    (throughput != null ? `${throughput.toFixed(1)} tok/s` : "—"))
               }
             />
             <Figure

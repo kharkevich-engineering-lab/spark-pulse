@@ -12,6 +12,11 @@
  * What survives from the form is what was actually a choice: which metrics to
  * measure, what context length to measure them at, and which earlier run to
  * diff against.
+ *
+ * A run that serves pictures or clips is timed over its own API instead, so
+ * for those the form asks what one request should ask for: how many, at what
+ * size and step count, and for a clip how long. Empty means the default: three
+ * pictures at 1024x1024 after a warm-up, or one three-second clip.
  */
 
 import { Link } from "react-router-dom";
@@ -20,7 +25,7 @@ import { useI18n } from "@/lib/i18n";
 import { runBenchmark } from "@/lib/api";
 import { Button, ErrorLine, Field, Input, Modal } from "@/ui";
 import { Flame } from "lucide-react";
-import { servesChat } from "@/lib/utils";
+import { benchmarkKind } from "@/lib/utils";
 import type { Deployment } from "@/lib/types";
 
 /** Every metric the backend knows how to measure. */
@@ -49,7 +54,6 @@ export interface BenchmarkLauncherProps {
 }
 
 export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = true, tool }: BenchmarkLauncherProps) {
-  const missing = tool && !tool.available ? tool : null;
   const [copied, setCopied] = useState(false);
   const { t } = useI18n();
   const [types, setTypes] = useState<string[]>(DEFAULT_TYPES);
@@ -57,10 +61,33 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
   const [baseline, setBaseline] = useState("");
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The row does not offer this for a run that serves something other than
-  // chat, but the launcher is a component somebody else can open; saying why
-  // here beats a 409 after the click.
-  const chat = servesChat(run.serves);
+  // The row does not offer this for a run nothing measures (embedding,
+  // speech), but the launcher is a component somebody else can open; saying
+  // why here beats a 409 after the click.
+  const kind = benchmarkKind(run.serves);
+  const chat = kind === "chat";
+  const media = kind === "image" || kind === "video";
+  // Kept as text: an empty field is "the default", which a number cannot say.
+  const [requests, setRequests] = useState("");
+  const [size, setSize] = useState("");
+  const [steps, setSteps] = useState("");
+  const [seconds, setSeconds] = useState("");
+  // llama-benchy is what a chat benchmark needs; pictures and clips are timed
+  // by the control plane itself.
+  const missing = chat && tool && !tool.available ? tool : null;
+
+  const mediaParams = () => {
+    const params: Record<string, unknown> = {};
+    const whole = (text: string) => {
+      const value = parseInt(text, 10);
+      return Number.isFinite(value) && value > 0 ? value : undefined;
+    };
+    if (whole(requests)) params.requests = whole(requests);
+    if (size.trim()) params.size = size.trim();
+    if (whole(steps)) params.steps = whole(steps);
+    if (kind === "video" && whole(seconds)) params.seconds = whole(seconds);
+    return params;
+  };
 
   const start = async () => {
     setRunning(true);
@@ -71,7 +98,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
         baseline_id: baseline || undefined,
         recipe_id: run.recipe_id,
         recipe_name: run.name,
-        params: { benchmarks: types, context_length: contextLength },
+        params: media ? mediaParams() : { benchmarks: types, context_length: contextLength },
       });
       onStarted();
     } catch (e) {
@@ -98,7 +125,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
             size="sm"
             variant="primary"
             loading={running}
-            disabled={types.length === 0 || !chat || !enabled || Boolean(missing)}
+            disabled={(chat && types.length === 0) || kind === null || !enabled || Boolean(missing)}
             onClick={start}
           >
             {running ? t("common.working") : t("runs.benchmarkRun")}
@@ -141,8 +168,77 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
             </Link>
           </p>
         )}
-        {!chat && <ErrorLine>{t("serves.benchmarkChatOnly")}</ErrorLine>}
+        {kind === null && <ErrorLine>{t("serves.benchmarkChatOnly")}</ErrorLine>}
 
+        {media && (
+          <div className="space-y-3" data-testid="benchmark-media-fields">
+            <p className="text-[13px] text-muted">
+              {t(kind === "video" ? "benchmarking.videoHint" : "benchmarking.imageHint")}
+            </p>
+            <div className="flex flex-wrap gap-3">
+              <Field label={t(kind === "video" ? "benchmarking.clips" : "benchmarking.pictures")}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="number"
+                    min={1}
+                    max={20}
+                    className="w-24"
+                    value={requests}
+                    placeholder={kind === "video" ? "1" : "3"}
+                    onChange={(e) => setRequests(e.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label={t("benchmarking.size")}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="text"
+                    className="w-32"
+                    value={size}
+                    placeholder={kind === "video" ? t("benchmarking.serverDefault") : "1024x1024"}
+                    onChange={(e) => setSize(e.target.value)}
+                  />
+                )}
+              </Field>
+              <Field label={t("benchmarking.steps")}>
+                {(control) => (
+                  <Input
+                    {...control}
+                    mono
+                    type="number"
+                    min={1}
+                    className="w-24"
+                    value={steps}
+                    placeholder={t("benchmarking.serverDefault")}
+                    onChange={(e) => setSteps(e.target.value)}
+                  />
+                )}
+              </Field>
+              {kind === "video" && (
+                <Field label={t("benchmarking.clipSeconds")}>
+                  {(control) => (
+                    <Input
+                      {...control}
+                      mono
+                      type="number"
+                      min={1}
+                      className="w-24"
+                      value={seconds}
+                      placeholder="3"
+                      onChange={(e) => setSeconds(e.target.value)}
+                    />
+                  )}
+                </Field>
+              )}
+            </div>
+          </div>
+        )}
+
+        {!media && (
         <div>
           <p className="mb-1.5 text-[13px] font-medium">{t("benchmarking.types")}</p>
           <div className="flex flex-wrap gap-x-4 gap-y-2">
@@ -164,6 +260,9 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
           </div>
         </div>
 
+        )}
+
+        {!media && (
         <Field label={t("benchmarking.contextLength")}>
           {(control) => (
             <Input
@@ -176,6 +275,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
             />
           )}
         </Field>
+        )}
 
         <Field label={t("benchmarking.baseline")}>
           {(control) => (

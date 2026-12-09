@@ -22,10 +22,21 @@ export function formatDuration(seconds: number): string {
 /** Whether a recipe or a run serves chat — the default, and what absence means.
  *
  * A record written before `serves` existed carries nothing and was started as
- * chat, since nothing else could be. Benchmarks drive chat completions, so this
- * is also the test for whether the Benchmark action is offered. */
+ * chat, since nothing else could be. */
 export function servesChat(serves?: string | null): boolean {
   return !serves || serves === "chat";
+}
+
+/** What a benchmark of a run that serves `serves` measures, or null when
+ * nothing measures it.
+ *
+ * A chat run is driven by llama-benchy; a run that serves pictures or clips is
+ * timed over its own API (seconds for one). Embedding and speech have no
+ * driver, and the Benchmark action is not offered for them. The server holds
+ * the same rule (`benchmarking.benchmark_kind`). */
+export function benchmarkKind(serves?: string | null): "chat" | "image" | "video" | null {
+  if (servesChat(serves)) return "chat";
+  return serves === "image" || serves === "video" ? serves : null;
 }
 
 export function timeAgo(dateStr: string): string {

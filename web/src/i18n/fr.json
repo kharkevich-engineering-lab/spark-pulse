@@ -1050,7 +1050,16 @@
     "toolMissing": "llama-benchy, l'outil qui mesure une exécution, n'est pas installé sur le plan de contrôle. Installez-le, puis redémarrez le plan de contrôle :",
     "toolMissingHint": "Cliquez sur la commande pour la copier. Lancez-la dans l'environnement Python du plan de contrôle.",
     "copyInstall": "Copier la commande d'installation {command}",
-    "installCopied": "Copié dans le presse-papiers"
+    "installCopied": "Copié dans le presse-papiers",
+    "colSecondsPerItem": "Par image ou clip",
+    "imageHint": "Les images sont demandées l'une après l'autre et chronométrées ; la première sert d'échauffement et n'est pas comptée. Un champ vide prend la valeur par défaut.",
+    "videoHint": "Un clip prend des minutes : un seul clip court est produit et chronométré, sauf demande contraire. Un champ vide prend la valeur par défaut.",
+    "pictures": "Images demandées",
+    "clips": "Clips demandés",
+    "size": "Taille",
+    "steps": "Étapes",
+    "clipSeconds": "Durée du clip, secondes",
+    "serverDefault": "du serveur"
   },
   "oci": {
     "noRegistries": "Aucun registre configuré",
@@ -1239,7 +1248,9 @@
       "mem_reclaim_stall": "Blocage de récupération",
       "net_rdma_reg_mr_failed": "Enregistrement RDMA",
       "other": "Événement de l'hôte"
-    }
+    },
+    "secondsPerPicture": "{seconds} s / image",
+    "secondsPerClip": "{seconds} s par clip"
   },
   "library": {
     "cacheUnreachable": "Injoignable",
@@ -1404,7 +1415,7 @@
     "video": "Vidéo",
     "speech": "Parole",
     "hint": "Ce qu'elle sert. Seule une exécution de chat peut être analysée.",
-    "benchmarkChatOnly": "Cette exécution ne sert pas de chat : elle ne peut pas être analysée."
+    "benchmarkChatOnly": "Rien ne mesure ce que sert cette exécution : elle ne peut pas être analysée."
   },
   "collection": {
     "updateAll": "Tout mettre à jour ({count})",
