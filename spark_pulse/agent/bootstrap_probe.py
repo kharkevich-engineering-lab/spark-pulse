@@ -42,6 +42,7 @@ dropped by :meth:`PrivilegedRunner.drop` when the caller is finished.
 
 from __future__ import annotations
 
+import fnmatch
 import logging
 import re
 import shlex
@@ -156,7 +157,14 @@ class SudoCapability:
             argv0 = shlex.split(command)[0]
         except (ValueError, IndexError):
             return False
-        return argv0 in self.passwordless_commands
+        if argv0 in self.passwordless_commands:
+            return True
+        # A rule with a ``*`` is the sudoers wildcard: it matches the way
+        # ``fnmatch`` does, across spaces and slashes alike.
+        return any(
+            "*" in rule and fnmatch.fnmatchcase(command, rule)
+            for rule in self.passwordless_commands
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {

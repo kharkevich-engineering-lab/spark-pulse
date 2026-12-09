@@ -1422,11 +1422,12 @@ fn root_runs_a_checked_copy_of_the_installer_and_removes_it() {
     let dir = tempfile::tempdir().unwrap();
     let exe = agent_file(dir.path());
     let (calls, mut run) = root_script(hex(&Sha256::digest(b"binary")), true);
-    let outcome = run_from_root_copy(&exe, &mut run, &|copy| {
+    let copied = run_from_root_copy(&exe, &mut run, &|copy| {
         vec![copy.to_string(), "install-helper".into()]
     })
     .unwrap();
-    assert!(outcome.ok());
+    assert!(copied.outcome.ok());
+    assert!(copied.left.is_none(), "{:?}", copied.left);
     let calls = calls.lock().unwrap().clone();
     assert!(calls[0].starts_with("mktemp -d /var/lib/spark-pulse-installer."));
     assert!(calls[1].starts_with("install -m 0755 -o root -g root "));
@@ -1738,6 +1739,48 @@ fn a_failed_mktemp_that_still_made_its_directory_has_it_removed() {
         seen.lock().unwrap().last().unwrap(),
         "rm -rf /var/lib/spark-pulse-installer.k3"
     );
+}
+
+#[test]
+fn a_root_copy_that_cannot_be_removed_is_reported_with_the_command_that_removes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = agent_file(dir.path());
+    let digest = hex(&Sha256::digest(b"binary"));
+    for refused in [true, false] {
+        let mut run = |parts: &[&str]| -> Result<Outcome> {
+            let text = parts.join(" ");
+            if text.starts_with("rm -rf") {
+                return if refused {
+                    Err(anyhow!("sudo went away"))
+                } else {
+                    Ok(Outcome {
+                        code: 1,
+                        stdout: String::new(),
+                        stderr: "busy".into(),
+                    })
+                };
+            }
+            Ok(Outcome {
+                code: 0,
+                stdout: if text.starts_with("mktemp") {
+                    "/var/lib/spark-pulse-installer.k3\n".into()
+                } else if text.starts_with("sha256sum") {
+                    format!("{digest}  copy\n")
+                } else {
+                    String::new()
+                },
+                stderr: String::new(),
+            })
+        };
+        let copied = run_from_root_copy(&exe, &mut run, &|c| vec![c.to_string()]).unwrap();
+        assert!(copied.outcome.ok(), "the run itself succeeded");
+        let left = copied.left.expect("the leftover is reported");
+        assert!(left.contains("/var/lib/spark-pulse-installer.k3"), "{left}");
+        assert!(
+            left.contains("sudo rm -rf /var/lib/spark-pulse-installer.k3"),
+            "{left}"
+        );
+    }
 }
 
 #[test]

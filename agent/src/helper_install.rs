@@ -1779,6 +1779,15 @@ pub fn run_here(
 /// suffix): a directory only root can write, under `/var/lib`.
 pub const ROOT_COPY_DIR: &str = "/var/lib/spark-pulse-installer";
 
+/// What `run_from_root_copy` came back with: the command's outcome, and, when
+/// the root copy could not be removed afterwards, what is left and why. A
+/// leftover is a concession the caller reports, never a silent one.
+#[derive(Debug)]
+pub(crate) struct RootCopy {
+    pub outcome: Outcome,
+    pub left: Option<String>,
+}
+
 /// Run an `install-helper` command from a root-owned copy of `exe`, the way the
 /// SSH path does: the file the login user holds stays theirs to replace until
 /// it is executed, so root never execs it. `sudo` runs one command's parts as
@@ -1789,7 +1798,7 @@ pub(crate) fn run_from_root_copy(
     exe: &Path,
     sudo: &mut dyn FnMut(&[&str]) -> Result<Outcome>,
     build: &dyn Fn(&str) -> Vec<String>,
-) -> Result<Outcome> {
+) -> Result<RootCopy> {
     let mut bytes = Vec::new();
     std::fs::File::open(exe)
         .and_then(|file| file.take(MAX_BUNDLE).read_to_end(&mut bytes))
@@ -1846,8 +1855,17 @@ pub(crate) fn run_from_root_copy(
         let parts: Vec<&str> = command.iter().map(String::as_str).collect();
         sudo(&parts)
     })();
-    let _ = sudo(&["rm", "-rf", &dir]);
-    result
+    let left = match sudo(&["rm", "-rf", &dir]) {
+        Ok(gone) if gone.ok() => None,
+        Ok(gone) => Some(format!(
+            "a root-owned directory was left on the node: {dir} ({}); remove it by hand: sudo rm -rf {dir}",
+            gone.stderr.trim()
+        )),
+        Err(error) => Some(format!(
+            "a root-owned directory was left on the node: {dir} ({error:#}); remove it by hand: sudo rm -rf {dir}"
+        )),
+    };
+    result.map(|outcome| RootCopy { outcome, left })
 }
 
 /// The `install-helper` command's arguments after the executable. The account
@@ -1897,17 +1915,21 @@ fn via_sudo(args: &InstallHelperArgs, password: Option<String>) -> HelperReport 
     let result = (|| -> Result<HelperReport> {
         let exe = std::env::current_exe().context("finding this binary")?;
         let account = Account::current()?;
-        let outcome =
+        let RootCopy { outcome, left } =
             run_from_root_copy(&exe, &mut as_root(&runner, password.as_deref()), &|copy| {
                 install_parts(args, copy, &account.user)
             })?;
-        serde_json::from_str(&outcome.stdout).map_err(|_| {
+        let mut read: HelperReport = serde_json::from_str(&outcome.stdout).map_err(|_| {
             anyhow!(
                 "the helper installer printed no report (exit {}): {}",
                 outcome.code,
                 outcome.stderr.trim()
             )
-        })
+        })?;
+        if let Some(left) = left {
+            read.notices.push(left);
+        }
+        Ok(read)
     })();
     match result {
         Ok(read) => read,
