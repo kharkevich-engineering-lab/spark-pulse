@@ -4,7 +4,7 @@
 
 **The control plane coordinates; agents execute.**
 
-Anything that lives on a node — a container, an image, a GPU reading, a model snapshot, a process — is reached by naming that node and sending the operation to its agent. Including when the node is the machine the control plane is installed on: this process runs an agent for itself and reaches it over loopback.
+Anything that lives on a node — a container, an image, a GPU reading, a model snapshot, a process — is reached by naming that node and sending the operation to its agent. Including when the node is the machine the control plane is installed on: by default this process runs an agent for itself and reaches it over loopback. A control plane run [control-only](../guide/topologies.md) has no machine of its own to act on.
 
 That last part is not a detail. The previous boundary had a host argument that defaulted to empty meaning "local", and the contract test written to catch drift hardcoded a remote address — so the local branch was never exercised, and thirteen call sites queried the control node while claiming to reach a worker. There is no local branch left to go untested.
 

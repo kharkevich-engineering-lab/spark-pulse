@@ -10,6 +10,12 @@ The id is **minted by the server** and never derived from a hostname or `/etc/ma
 
 Adding a node takes an address. Discovery *offers* peers it found over mDNS (`_spark-pulse._tcp`, `_ssh._tcp`), and typing an address always works — nothing requires discovery to have seen anything.
 
+For how the machines are arranged, see [Topologies](topologies.md); for what each way in needs, [Joining a node](joining.md).
+
+## Schedulable
+
+A node is **schedulable** unless you say otherwise. Set it off on the node's page (or `PATCH /api/nodes/{id}` with `{"schedulable": false}`) to keep new runs, the planner and recipe fit off it, the way a dedicated control machine is kept clear. A run already there is left alone, and the change is refused (409) if it would leave no schedulable node. A node that is awaiting approval, or not yet enrolled, is never schedulable.
+
 ## Bootstrap: SSH once, then never
 
 ```mermaid

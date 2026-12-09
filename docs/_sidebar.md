@@ -10,6 +10,13 @@
   - [Monitoring](/guide/monitoring.md)
   - [Nodes and the cluster](/guide/nodes.md)
 
+- **Running it**
+  - [Topologies](/guide/topologies.md)
+  - [Joining a node](/guide/joining.md)
+  - [HA runbook](/guide/ha-runbook.md)
+  - [Backups and restore](/guide/backups.md)
+  - [Upgrades](/guide/upgrades.md)
+
 - **How it works**
   - [Architecture](/architecture/overview.md)
   - [The node agent](/architecture/agent.md)

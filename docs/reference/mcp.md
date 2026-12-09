@@ -16,6 +16,8 @@ SPARK_PULSE_URL=http://spark-01:8100 spark-pulse mcp
 
 With sign-in on, the bridge signs in the way any native OAuth client does: the first call opens your browser (the URL is also printed to stderr), you approve it, and the code comes back to a loopback port. It keeps its tokens in `~/.config/spark-pulse/mcp-bridge.json` (0600) and refreshes them as they expire, so the browser opens once. Streams are relayed message by message, so progress and `subscriptions/listen` work through it, and a `notifications/cancelled` closes the request.
 
+With several control planes ([HA](../guide/ha-runbook.md)), `/mcp` may be called on any replica: a standby proxies it to the leader, so the tools and their results are the leader's. Minting a join token and admitting or denying a node are not MCP tools, by design: a client must not approve its own join.
+
 ## Protocol versions
 
 The endpoint serves both eras of the protocol, because clients speak both:
