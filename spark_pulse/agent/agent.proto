@@ -1012,6 +1012,9 @@ message Diagnose {
   // control plane's deploy names it; the `storage` read measures its
   // filesystem. Empty leaves that place unmeasured.
   string model_dir = 9;
+  // The control plane holds a recent reading of the swap counters to compare
+  // with, so an on-demand `swap` read does not take its own second sample.
+  bool swap_baseline = 10;
 }
 
 message TuningRead {

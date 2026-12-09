@@ -574,3 +574,32 @@ def test_swap_activity_is_judged_from_the_agents_own_two_samples_without_a_basel
     # A stored baseline still wins when there is one.
     earlier = CheckContext(previous={"pswpin": 10.0, "pswpout": 20.0})
     assert "since the last reading" in evaluate_swap(Reads(values=base), earlier).detail
+
+
+def test_a_request_with_a_swap_baseline_round_trips():
+    from spark_pulse.agent import diagnosis as dg
+
+    request = dg.DiagnoseRequest(swap_baseline=True)
+    assert request.to_pb().swap_baseline is True
+    assert dg.DiagnoseRequest.from_pb(request.to_pb()).swap_baseline is True
+    assert dg.DiagnoseRequest().to_pb().swap_baseline is False
+
+
+def test_stored_readings_are_a_baseline_only_while_recent(monkeypatch):
+    import time
+
+    from spark_pulse.agent import doctor
+    from spark_pulse.tools import node_health
+
+    class Before:
+        readings = {"swap": {"pswpin": 1.0, "pswpout": 2.0}}
+        readings_at = time.time() - 30
+
+    monkeypatch.setattr(node_health, "_stored", lambda node_id: Before)
+    monkeypatch.setattr(node_health, "_interval", lambda: 300)
+    assert doctor._stored_readings("n")["swap"]["pswpin"] == 1.0
+    Before.readings_at = time.time() - 4000
+    assert doctor._stored_readings("n") == {}
+    Before.readings_at = None
+    assert doctor._stored_readings("n") == {}
+    assert doctor._stored_readings("") == {}

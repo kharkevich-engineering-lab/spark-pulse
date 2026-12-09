@@ -99,6 +99,16 @@ pub fn system_path(path: &str) -> bool {
 /// environment — when it is no system path and is itself a directory the agent
 /// owns (not a link to one). Counting only reads, under the deadline, so that
 /// is enough.
+/// Whether this process may create entries in `dir` (write and search).
+fn can_create_under(dir: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `path` is a valid NUL-terminated string for the call.
+    unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+}
+
 pub fn engine_bound(dir: &str, host: &Host, uid: u32) -> Result<(), &'static str> {
     if confined(dir) {
         return Ok(());
@@ -110,12 +120,15 @@ pub fn engine_bound(dir: &str, host: &Host, uid: u32) -> Result<(), &'static str
         Ok(meta) if meta.is_dir() && meta.uid() == uid => Ok(()),
         // Not there is zero entries, as for a `~/` directory, and it is
         // measured where it would be made: at the nearest ancestor that
-        // exists, which is then the one that has to be the agent's own.
+        // exists. That ancestor is followed through links (a mount point or a
+        // link to one is a normal parent) and has to be a directory the agent
+        // can create under, because that is who would make the cache.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let mut at = std::path::PathBuf::from(dir);
             while at.pop() && !at.as_os_str().is_empty() {
-                match fs::symlink_metadata(host.at(&at)) {
-                    Ok(meta) if meta.is_dir() && meta.uid() == uid => return Ok(()),
+                let real = host.at(&at);
+                match fs::metadata(&real) {
+                    Ok(meta) if meta.is_dir() && can_create_under(&real) => return Ok(()),
                     Ok(_) => return Err("not_owned"),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(_) => return Err("not_owned"),
@@ -464,7 +477,11 @@ fn answer(check: &str, req: &Diagnose, env: &Env, deadline: Instant) -> Vec<Chec
         "gpu_xid" => vec![gpu_xid(env)],
         "time_sync" => vec![time_sync(env)],
         "storage" => storage(env, &req.model_dir),
-        "swap" => vec![swap(env, req.tier == "full", deadline)],
+        "swap" => vec![swap(
+            env,
+            req.tier == "full" && !req.swap_baseline,
+            deadline,
+        )],
         "nvme" => nvme(env),
         "kernel" => vec![kernel(env)],
         "fabric_peers" => fabric_peers(env, &req.peers),
@@ -481,6 +498,10 @@ fn answer(check: &str, req: &Diagnose, env: &Env, deadline: Instant) -> Vec<Chec
     }
 }
 
+/// How long `agent_identity` waits for the name service; unanswered, the
+/// account's groups are reported unread.
+const IDENTITY_NSS_BOUND: Duration = Duration::from_secs(2);
+
 /// Who the agent is: the user the engine caches are given back to, and the
 /// groups it is in and its account has (a group repair confirms itself from
 /// these, without the `docker version` and journal a full `docker_socket` read
@@ -489,7 +510,10 @@ fn agent_identity(env: &Env, deadline: Instant) -> CheckFinding {
     if env.identity.user.is_empty() {
         return unreadable("agent_identity", "unmeasured");
     }
-    let (groups, account, account_read) = group_names(env, deadline);
+    // The name service gets a short bound of its own: a repair asks this to
+    // confirm itself, and a hung sssd must not hold it for the whole request.
+    let bound = deadline.min(Instant::now() + IDENTITY_NSS_BOUND);
+    let (groups, account, account_read) = group_names(env, bound);
     read_ok(
         "agent_identity",
         vec![
@@ -2103,6 +2127,38 @@ fn foreign_count(host: &Host, dir: &str, uid: u32, deadline: Instant) -> Result<
     Ok(counted)
 }
 
+/// The directories a walk is still running on. A read blocked on a hung mount
+/// never returns, so without this every read would leave one more thread
+/// behind it: while an earlier walk of a directory is unfinished the next read
+/// answers `timeout` at once and starts nothing.
+static WALKING: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::OnceLock::new();
+
+struct Walking(String);
+
+impl Walking {
+    fn claim(key: String) -> Option<Self> {
+        let set = WALKING.get_or_init(Default::default);
+        let mut held = set.lock().unwrap_or_else(|e| e.into_inner());
+        held.insert(key.clone()).then(|| Self(key))
+    }
+}
+
+impl Drop for Walking {
+    fn drop(&mut self) {
+        if let Some(set) = WALKING.get() {
+            set.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.0);
+        }
+    }
+}
+
+#[cfg(test)]
+static TEST_WALKS_STARTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static TEST_WALK_RELEASE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// One cache directory's row: refused with a reason, counted, or out of time.
 fn walk_cache_dir(host: &Host, dir: &str, uid: u32, deadline: Instant) -> CheckFinding {
     if let Err(reason) = engine_bound(dir, host, uid) {
@@ -2136,14 +2192,42 @@ fn engine_caches(env: &Env, dirs: &[String], request_deadline: Instant) -> Vec<C
     // to join it would hold the whole reply past the request's deadline. A
     // directory that did not answer in time is `unknown`, never a count.
     let (tx, rx) = std::sync::mpsc::channel();
+    let mut answered: Vec<Option<CheckFinding>> = vec![None; dirs.len()];
     for (index, dir) in dirs.iter().enumerate() {
+        let key = env
+            .host
+            .at(expand_home(dir, &env.host.home))
+            .to_string_lossy()
+            .into_owned();
+        let Some(claim) = Walking::claim(key) else {
+            // An earlier walk of this directory is still stuck: say so now.
+            answered[index] = Some(finding(
+                "engine_caches",
+                "dir",
+                UNKNOWN,
+                "timeout",
+                dir,
+                vec![],
+            ));
+            continue;
+        };
         let (tx, dir, host, uid) = (tx.clone(), dir.clone(), env.host.clone(), env.identity.uid);
         std::thread::spawn(move || {
-            let _ = tx.send((index, walk_cache_dir(&host, &dir, uid, deadline)));
+            #[cfg(test)]
+            {
+                if dir.contains("block-me") {
+                    TEST_WALKS_STARTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    while !TEST_WALK_RELEASE.load(std::sync::atomic::Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+            }
+            let row = walk_cache_dir(&host, &dir, uid, deadline);
+            drop(claim);
+            let _ = tx.send((index, row));
         });
     }
     drop(tx);
-    let mut answered: Vec<Option<CheckFinding>> = vec![None; dirs.len()];
     // A walk that ran out of its own budget answers just after the deadline;
     // a little grace lets that answer arrive as the timeout it is.
     let wait_until = deadline + Duration::from_millis(250);
@@ -3205,6 +3289,48 @@ mod tests {
     }
 
     #[test]
+    fn a_walk_stuck_on_a_hung_mount_is_not_started_again_by_the_next_read() {
+        use std::sync::atomic::Ordering;
+        let root = scratch("walk-stuck");
+        fs::create_dir_all(root.join("home/spark/.cache/block-me")).unwrap();
+        let host = Host::for_tests(&root);
+        let identity = Identity {
+            user: "spark".to_string(),
+            uid: 1000,
+            ..Identity::default()
+        };
+        let addresses = Cidrs(BTreeMap::new());
+        let exec = Table::new(&[]);
+        let env = Env {
+            host: &host,
+            exec: &exec,
+            identity: &identity,
+            addresses: &addresses,
+        };
+        let dirs = vec!["~/.cache/block-me".to_string()];
+        TEST_WALK_RELEASE.store(false, Ordering::SeqCst);
+        let before = TEST_WALKS_STARTED.load(Ordering::SeqCst);
+        let soon = || Instant::now() + Duration::from_millis(80);
+        // The first read starts a walker that never finishes: a timeout.
+        let first = engine_caches(&env, &dirs, soon());
+        // The second answers at once, without starting another.
+        let began = Instant::now();
+        let second = engine_caches(&env, &dirs, soon());
+        assert!(began.elapsed() < Duration::from_millis(60));
+        for rows in [&first, &second] {
+            assert_eq!(rows[1].status, UNKNOWN);
+            assert_eq!(rows[1].reason_code, "timeout");
+        }
+        assert_eq!(TEST_WALKS_STARTED.load(Ordering::SeqCst) - before, 1);
+        // Once the walk ends, the directory can be read again.
+        TEST_WALK_RELEASE.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(150));
+        let third = engine_caches(&env, &dirs, Instant::now() + Duration::from_secs(5));
+        assert_eq!(third[1].status, OK, "{:?}", third[1]);
+        assert_eq!(TEST_WALKS_STARTED.load(Ordering::SeqCst) - before, 2);
+    }
+
+    #[test]
     fn an_nvme_controller_is_read_from_its_sysfs_entry_and_its_hwmon() {
         let root = scratch("nvme");
         let base = "/sys/class/nvme/nvme0";
@@ -3722,8 +3848,14 @@ mod tests {
         // however many levels up that is, and refused when it is not the
         // agent's own.
         assert_eq!(engine_bound("/mnt/nvme/new/deeper/hf", &host, me), Ok(()));
+        // An ancestor that is a link to a directory is followed: a mount point
+        // reached through a link is a normal parent.
+        std::os::unix::fs::symlink(root.join("mnt/nvme"), root.join("mnt/linked")).unwrap();
+        assert_eq!(engine_bound("/mnt/linked/new/hf", &host, me), Ok(()));
+        // The nearest existing ancestor being a file, not a directory, refuses.
+        write(&root, "/mnt/afile", "x");
         assert_eq!(
-            engine_bound("/mnt/nvme/new/deeper/hf", &host, me + 1),
+            engine_bound("/mnt/afile/new/hf", &host, me),
             Err("not_owned")
         );
         assert_eq!(engine_bound("/mnt/../etc", &host, me), Err("refused_path"));

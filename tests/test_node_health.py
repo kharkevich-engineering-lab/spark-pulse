@@ -854,3 +854,26 @@ def test_every_simulated_node_agrees_with_its_fabric_registry_record():
         )
         found = evaluate_registry(Reads(values={}, rows=rows), ctx)
         assert found is not None and found.status == "ok", (address, found)
+
+
+def test_the_signature_still_changes_for_a_different_xid_or_drive_but_not_for_swap_noise():
+    def sig(check, detail, status="warn"):
+        return node_health._signature(
+            [{"check": check, "status": status, "detail": detail}], False
+        )
+
+    # Figures that move on their own do not publish.
+    assert sig("swap", "the node is swapping: 4100 pages in, 20 out") == sig(
+        "swap", "the node is swapping: 9000 pages in, 31 out"
+    )
+    assert sig("gpu-xid", "Xid 79 x1 (newest 2026-12-08 10:00 UTC)") == sig(
+        "gpu-xid", "Xid 79 x1 (newest 2026-12-08 11:30 UTC)"
+    )
+    # A different Xid code, count or drive does.
+    assert sig("gpu-xid", "Xid 79 x1") != sig("gpu-xid", "Xid 13 x1")
+    assert sig("gpu-xid", "Xid 79 x1") != sig("gpu-xid", "Xid 79 x2")
+    assert sig("nvme-health", "nvme0 is dead") != sig("nvme-health", "nvme1 is dead")
+    # So does a changed remedy.
+    one = [{"check": "a", "status": "warn", "detail": "d", "remedy": "x"}]
+    two = [{"check": "a", "status": "warn", "detail": "d", "remedy": "y"}]
+    assert node_health._signature(one, False) != node_health._signature(two, False)

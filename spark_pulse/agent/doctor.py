@@ -723,6 +723,24 @@ def _stored_xids(node_id: str) -> tuple[tuple[int, float], ...] | None:
     return tuple(found)
 
 
+def _stored_readings(node_id: str) -> dict[str, dict[str, float]]:
+    """The health sweep's last numeric readings for ``node_id`` when they are
+    recent enough to be a baseline (three sweep intervals), else none. A node
+    never swept, or a table that cannot be read, has no baseline."""
+    if not node_id:
+        return {}
+    try:
+        before = tools.node_health._stored(node_id)
+        every = tools.node_health._interval()
+        if before.readings_at is None or every <= 0:
+            return {}
+        if time.time() - before.readings_at > 3 * every:
+            return {}
+        return dict(before.readings or {})
+    except Exception:  # noqa: BLE001 - no baseline is the safe answer
+        return {}
+
+
 async def _check_catalogue(
     entry: Any,
     report: DoctorReport,
@@ -781,11 +799,15 @@ async def _check_catalogue(
         "engine_caches",
         *(["tunings"] if request.tunings else []),
     ]
+    # What the sweep last stored for this node: a delta check compares with it,
+    # and the swap read then does not take a second sample of its own.
+    previous = await asyncio.to_thread(_stored_readings, getattr(entry, "id", ""))
+    request.swap_baseline = "pswpin" in (previous.get("swap") or {})
     reads = await ask(request)
     unanswered: dict[str, Finding] = {}
     now = _clock_midpoint(request, reads)
     for check in checks:
-        ctx = replace(base, now=now)
+        ctx = replace(base, now=now, previous=previous.get(check.id))
         found = reads.get(check.read, Reads(reachable=False, error="not asked"))
         finding = evaluate_reads(check, found, ctx, channel="agent")
         if finding is None:

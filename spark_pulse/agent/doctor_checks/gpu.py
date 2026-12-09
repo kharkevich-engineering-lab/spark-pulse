@@ -58,10 +58,6 @@ XID_MATCH_SECONDS = 60
 XID_WINDOW_SECONDS = 24 * 3600
 
 
-def _minute(epoch: float) -> int:
-    return int(epoch // 60)
-
-
 def _when(epoch: float) -> str:
     return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 

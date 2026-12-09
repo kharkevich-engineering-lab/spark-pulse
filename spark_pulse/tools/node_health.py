@@ -40,6 +40,7 @@ import asyncio
 import dataclasses
 import logging
 import random
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -190,13 +191,37 @@ def forget(node_id: str) -> None:
 # ── One sweep ────────────────────────────────────────────────────────────────
 
 
+#: Figures that move on their own (counts, sizes, times). Left alone: an Xid
+#: code, and a digit that is part of a name (``nvme0``, ``x2``), because those
+#: say *which* thing is wrong.
+_DIGITS = re.compile(r"(?<!Xid )(?<![A-Za-z0-9\-/.])\d+(?:[.:]\d+)*")
+
+
+def _stable(detail: str) -> str:
+    """A sentence without the figures that move: a delta check's counts change
+    on every sweep, while the words, an Xid code and a drive's name stay."""
+    return _DIGITS.sub("#", detail or "")
+
+
 def _signature(findings: list[dict[str, Any]], stale: bool) -> tuple:
-    """What a viewer would see change: which check says what, not the time, the
-    raw readings or the numbers in a sentence (a delta check's detail changes on
-    every sweep, and a frame per sweep says nothing a poll would not)."""
+    """What a viewer would see change: which check says what, with its verdict,
+    remedy and the sentence's wording, not the time, the raw readings or the
+    figures in it. A changed Xid set or a different drive still changes the
+    signature (the sentence names them); swap noise does not."""
     return (
         stale,
-        tuple(sorted((f["check"], f["status"]) for f in findings)),
+        tuple(
+            sorted(
+                (
+                    f["check"],
+                    f["status"],
+                    f.get("verdict", ""),
+                    f.get("remedy", ""),
+                    _stable(f.get("detail", "")),
+                )
+                for f in findings
+            )
+        ),
     )
 
 
