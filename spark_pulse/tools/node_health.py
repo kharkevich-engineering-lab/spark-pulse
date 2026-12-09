@@ -494,6 +494,8 @@ def sweep_once(
             readings_at=now,
         )
         outcomes[node_id] = "ok"
+        if before.existed:
+            tools.doctor_history.record_changes(node_id, before.findings, rows)
         if before.signature() != _signature(rows, False):
             _publish(node_id, rows, stale=False)
     return outcomes

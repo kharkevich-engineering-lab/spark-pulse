@@ -1,0 +1,303 @@
+"""The doctor's history (#272): written, read, bounded, forgotten, never leaking."""
+
+from __future__ import annotations
+
+import time
+
+import pytest
+from sqlalchemy import select
+
+from spark_pulse import db
+from spark_pulse.tools import doctor_history as dh
+
+
+def report(*findings, repairs=(), healthy=None):
+    items = [
+        {"check": c, "status": s, "detail": f"{c} is {s}", "verdict": "x"}
+        for c, s in findings
+    ]
+    return {
+        "healthy": all(s == "ok" for _, s in findings) if healthy is None else healthy,
+        "channels": ["agent"],
+        "findings": items,
+        "repairs": list(repairs),
+    }
+
+
+def repair(check="linger", applied=True, via="helper", detail="done"):
+    return {
+        "check": check,
+        "action": "loginctl enable-linger",
+        "applied": applied,
+        "detail": detail,
+        "via": via,
+    }
+
+
+def test_a_healthy_read_is_kept_once_and_then_nothing():
+    healthy = report(("unit", "ok"), ("docker", "ok"))
+    assert dh.record_diagnose("n1", healthy) is True
+    assert dh.record_diagnose("n1", healthy) is False
+    assert dh.record_diagnose("n1", healthy) is False
+    assert dh.history("n1")["total"] == 1
+
+
+def test_a_read_is_kept_when_the_statuses_change_not_when_they_repeat():
+    bad = report(("unit", "ok"), ("docker", "broken"))
+    assert dh.record_diagnose("n1", bad)
+    assert not dh.record_diagnose("n1", bad)
+    assert dh.record_diagnose("n1", report(("unit", "ok"), ("docker", "ok")))
+    rows = dh.history("n1")["events"]
+    assert [r["status_to"] for r in rows] == ["ok", "broken"]
+    assert rows[0]["kind"] == "diagnose" and rows[0]["report"]["healthy"] is True
+
+
+def test_a_treat_writes_one_treat_row_and_one_repair_row_per_repair():
+    treated = report(
+        ("linger", "ok"),
+        repairs=[repair(), repair("docker", False, "human", "run: sudo x")],
+    )
+    assert dh.record_treat("n1", treated, trigger="mcp", principal="a@b.c")
+    rows = dh.history("n1")["events"]
+    assert [r["kind"] for r in rows] == ["repair", "repair", "treat"]
+    docker, linger, treat = rows
+    assert (linger["via"], linger["applied"], linger["check"]) == (
+        "helper",
+        True,
+        "linger",
+    )
+    assert (docker["via"], docker["applied"]) == ("human", False)
+    assert treat["trigger"] == "mcp" and treat["principal"] == "a@b.c"
+    assert treat["report"]["repairs"][0]["via"] == "helper"
+
+
+def test_a_transition_row():
+    assert dh.record_transition("n1", "gpu", "ok", "broken", "Xid 79")
+    row = dh.history("n1")["events"][0]
+    assert (row["kind"], row["trigger"], row["status_from"], row["status_to"]) == (
+        "transition",
+        "sweep",
+        "ok",
+        "broken",
+    )
+
+
+def test_pages_walk_back_with_before_and_count_the_total():
+    for i in range(5):
+        dh._write("n1", [{"kind": "transition", "detail": str(i)}], now=1000.0 + i)
+    first = dh.history("n1", limit=2)
+    assert [r["detail"] for r in first["events"]] == ["4", "3"]
+    assert first["total"] == 5
+    assert first["next_before_seq"] == first["events"][-1]["seq"]
+    second = dh.history("n1", limit=2, before_seq=first["next_before_seq"])
+    assert [r["detail"] for r in second["events"]] == ["2", "1"]
+    assert dh.history("other")["events"] == []
+
+
+def test_the_per_node_cap_drops_the_oldest(monkeypatch):
+    monkeypatch.setattr(dh, "MAX_PER_NODE", 3)
+    for i in range(5):
+        dh.record_transition("n1", "c", "ok", "warn", str(i))
+    dh.record_transition("n2", "c", "ok", "warn", "other")
+    held = dh.history("n1")
+    assert [r["detail"] for r in held["events"]] == ["4", "3", "2"]
+    assert dh.history("n2")["total"] == 1
+
+
+def test_rows_older_than_the_age_limit_are_swept(monkeypatch):
+    now = time.time()
+    old = now - (dh.RETENTION_DAYS + 1) * 86400
+    dh._write("n1", [{"kind": "transition", "detail": "old"}], now=old)
+    dh._write("n1", [{"kind": "transition", "detail": "new"}], now=now)
+    monkeypatch.setattr(dh, "_last_sweep", 0.0)
+    dh.sweep_if_due(now)
+    assert [r["detail"] for r in dh.history("n1")["events"]] == ["new"]
+
+
+def test_removing_a_node_removes_its_history():
+    dh.record_transition("n1", "c", "ok", "warn")
+    dh.record_transition("n2", "c", "ok", "warn")
+    assert dh.forget("n1") == 1
+    assert dh.history("n1")["total"] == 0 and dh.history("n2")["total"] == 1
+
+
+def test_history_survives_a_restart(tmp_path):
+    path = tmp_path / "restart.db"
+    db.configure(f"sqlite:///{path}")
+    dh.record_transition("n1", "c", "ok", "broken", "kept")
+    db.configure(f"sqlite:///{path}")
+    assert dh.history("n1")["events"][0]["detail"] == "kept"
+
+
+def test_a_password_never_reaches_any_column():
+    secret = "hunter2-sudo"
+    dirty = report(("x", "broken"), repairs=[repair(detail=f"sudo -S {secret} failed")])
+    dirty["findings"][0]["detail"] = f"password={secret}"
+    dirty["repairs"][0]["action"] = f"echo {secret} | sudo -S true"
+    dh.record_treat("n1", dirty, scrub=[secret])
+    dh.record_diagnose("n2", dirty, scrub=[secret])
+    with db.session_scope() as s:
+        dump = "\n".join(
+            str(tuple(r))
+            for r in s.execute(select(*dh.DoctorEventRow.__table__.c)).all()
+        )
+    assert dump and secret not in dump
+    assert "[REDACTED]" in dump
+
+
+def test_clean_redacts_credential_keys_at_any_depth():
+    out = dh.clean({"a": [{"HF_TOKEN": "t", "ok": "v"}], "api_key": "k"})
+    assert out == {
+        "a": [{"HF_TOKEN": "[REDACTED]", "ok": "v"}],
+        "api_key": "[REDACTED]",
+    }
+
+
+def test_a_failing_write_does_not_raise(monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(dh, "session_scope", boom)
+    assert dh.record_treat("n1", report(("a", "ok"), repairs=[repair()])) is False
+    assert dh.record_diagnose("n1", report(("a", "broken"))) is False
+    assert dh.record_transition("n1", "a", "ok", "broken") is False
+    assert dh.forget("n1") == 0
+
+
+@pytest.mark.parametrize(
+    "statuses,expected",
+    [
+        (["ok"], "ok"),
+        (["ok", "warn", "broken"], "broken"),
+        (["unknown", "ok"], "unknown"),
+    ],
+)
+def test_worst(statuses, expected):
+    assert dh.worst(statuses) == expected
+
+
+def test_a_treat_group_split_across_a_page_is_not_lost_or_repeated():
+    treated = report(("a", "ok"), repairs=[repair("a"), repair("b"), repair("c")])
+    dh.record_treat("n1", treated)  # all four rows share one timestamp
+    seen, cursor = [], None
+    while True:
+        page = dh.history("n1", limit=3, before_seq=cursor)
+        seen += [r["seq"] for r in page["events"]]
+        cursor = page["next_before_seq"]
+        if cursor is None:
+            break
+    assert len(seen) == 4 and len(set(seen)) == 4
+
+
+def test_repeated_reads_never_push_a_treat_out(monkeypatch):
+    monkeypatch.setattr(dh, "MAX_PER_NODE", 10)
+    dh.record_treat("n1", report(("a", "ok"), repairs=[repair()]))
+    for i in range(600):
+        dh.record_diagnose("n1", report(("a", "warn")))
+        dh.record_diagnose("n1", report(("a", "broken" if i % 2 else "warn")))
+    kinds = [r["kind"] for r in dh.history("n1")["events"]]
+    assert "treat" in kinds and "repair" in kinds
+    assert dh.history("n1")["total"] <= 10
+
+
+def test_the_cap_drops_reads_before_treats(monkeypatch):
+    monkeypatch.setattr(dh, "MAX_PER_NODE", 4)
+    dh.record_treat("n1", report(("a", "ok"), repairs=[repair()]))
+    for status in ("warn", "broken", "unknown", "warn", "broken"):
+        dh.record_diagnose("n1", report(("a", status)))
+    kinds = [r["kind"] for r in dh.history("n1")["events"]]
+    assert kinds.count("treat") == 1 and kinds.count("repair") == 1
+
+
+def test_a_failed_treat_is_kept_with_its_reason_and_no_password():
+    assert dh.record_treat_failure(
+        "n1", "lost the node, pw hunter22", scrub=["hunter22"]
+    )
+    row = dh.history("n1")["events"][0]
+    assert row["kind"] == "treat" and "lost the node" in row["detail"]
+    assert "hunter22" not in row["detail"]
+
+
+def test_a_short_password_is_not_scrubbed_everywhere():
+    dh.record_treat(
+        "n1", report(("a", "ok"), repairs=[repair(detail="enabled")]), scrub=["e"]
+    )
+    assert dh.history("n1")["events"][0]["detail"] == "enabled"
+
+
+def test_free_text_uses_the_plans_value_redaction():
+    dh.record_treat(
+        "n1",
+        report(("a", "ok"), repairs=[repair(detail='export HF_TOKEN="abc123"')]),
+    )
+    assert "abc123" not in dh.history("n1")["events"][0]["detail"]
+
+
+def test_status_changes_of_the_sweep_become_transition_rows():
+    before = [{"check": "gpu", "status": "ok"}, {"check": "ntp", "status": "ok"}]
+    after = [
+        {"check": "gpu", "status": "broken", "detail": "Xid 79"},
+        {"check": "ntp", "status": "ok"},
+        {"check": "new", "status": "warn"},
+    ]
+    assert dh.record_changes("n1", before, after) == 1
+    row = dh.history("n1")["events"][0]
+    assert (row["check"], row["status_from"], row["status_to"]) == (
+        "gpu",
+        "ok",
+        "broken",
+    )
+
+
+def test_a_step_that_names_no_transport_is_stamped_with_the_one_it_ran_on():
+    from spark_pulse.agent import doctor
+
+    rep = doctor.DoctorReport(node_id="n1")
+    rep.repairs.append(doctor.Repair("old", "x", True, "kept", via="ssh"))
+    rep.repairs.append(doctor.Repair("a", "none", False, "stopped on an error"))
+    rep.repairs.append(doctor.Repair("b", "line", False, "printed"))
+    doctor._stamp(rep, 1, "helper")
+    assert [r.via for r in rep.repairs] == ["ssh", "helper", "helper"]
+    doctor._stamp(rep, 0, "")
+    assert [r.via for r in rep.repairs] == ["ssh", "helper", "helper"]
+
+
+def test_a_helper_repair_and_a_printed_one_keep_their_via():
+    dh.record_treat(
+        "n1",
+        report(
+            ("a", "ok"),
+            repairs=[repair("a", True, "helper"), repair("b", False, "human")],
+        ),
+    )
+    vias = {
+        r["check"]: r["via"]
+        for r in dh.history("n1")["events"]
+        if r["kind"] == "repair"
+    }
+    assert vias == {"a": "helper", "b": "human"}
+
+
+def test_unknown_is_not_a_transition():
+    before = [{"check": "a", "status": "ok"}, {"check": "b", "status": "unknown"}]
+    after = [{"check": "a", "status": "unknown"}, {"check": "b", "status": "broken"}]
+    assert dh.record_changes("n1", before, after) == 0
+    assert dh.history("n1")["total"] == 0
+
+
+def test_transitions_never_push_a_treat_out(monkeypatch):
+    monkeypatch.setattr(dh, "MAX_PER_NODE", 10)
+    dh.record_treat("n1", report(("a", "ok"), repairs=[repair()]))
+    for i in range(600):
+        dh.record_transition("n1", "a", "ok", "warn", str(i))
+    kinds = [r["kind"] for r in dh.history("n1")["events"]]
+    assert "treat" in kinds and "repair" in kinds and len(kinds) == 10
+
+
+def test_the_newest_read_is_never_trimmed(monkeypatch):
+    monkeypatch.setattr(dh, "MAX_PER_NODE", 3)
+    dh.record_diagnose("n1", report(("a", "warn")))
+    for i in range(5):
+        dh.record_transition("n1", "a", "ok", "warn", str(i))
+    kinds = [r["kind"] for r in dh.history("n1")["events"]]
+    assert kinds.count("diagnose") == 1

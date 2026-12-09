@@ -1653,6 +1653,37 @@ export interface NodeHealth {
   off?: boolean;
 }
 
+/** One row of a node's kept doctor history. */
+export interface DoctorHistoryEvent {
+  /** Insertion order: what rows are sorted and paged on. */
+  seq: number;
+  event_id: string;
+  node_id: string;
+  timestamp: string;
+  kind: "diagnose" | "treat" | "repair" | "transition";
+  trigger: "manual" | "mcp" | "sweep";
+  principal: string;
+  check: string;
+  status_from: string;
+  status_to: string;
+  via: "" | "helper" | "ssh" | "human";
+  action: string;
+  applied: boolean | null;
+  detail: string;
+  report: Record<string, unknown> | null;
+}
+
+/** `GET /api/nodes/{id}/doctor/history`: newest first, with the server's limits. */
+export interface DoctorHistoryWindow {
+  node_id: string;
+  events: DoctorHistoryEvent[];
+  total: number;
+  limit: number;
+  next_before_seq: number | null;
+  max_per_node: number;
+  retention_days: number;
+}
+
 /** The sweep's one word for a node: empty before the first sweep. */
 export type NodeHealthStatus = "" | "ok" | "warn" | "broken" | "unknown";
 

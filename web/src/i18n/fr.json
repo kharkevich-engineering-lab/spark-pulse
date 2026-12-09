@@ -1673,5 +1673,34 @@
     "installDoctor": "Lancez les vérifications pour voir s'il peut être installé par SSH.",
     "copyCommand": "Copier la commande {command}",
     "failed": "Impossible de lire l'assistant : {error}"
+  },
+  "doctorHistory": {
+    "heading": "Historique du médecin",
+    "reading": "Lecture de l'historique du médecin…",
+    "none": "Le médecin n'a encore rien trouvé à conserver.",
+    "time": "Heure",
+    "kind": "Type",
+    "how": "Comment",
+    "what": "Quoi",
+    "applied": "appliqué",
+    "notApplied": "non appliqué",
+    "older": "Afficher les plus anciens",
+    "retention": "Les {max} lignes les plus récentes par nœud sont conservées, pendant {days} jours.",
+    "kinds": {
+      "diagnose": "Contrôle",
+      "treat": "Traitement",
+      "repair": "Réparation",
+      "transition": "Changement"
+    },
+    "vias": {
+      "helper": "assistant",
+      "ssh": "SSH",
+      "human": "à la main"
+    },
+    "triggers": {
+      "manual": "manuel",
+      "mcp": "MCP",
+      "sweep": "balayage"
+    }
   }
 }

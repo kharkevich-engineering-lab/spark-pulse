@@ -21,6 +21,7 @@ vi.mock("@/lib/api", () => ({
   fetchNodeHelper: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchNodeHealth: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchNodeEvents: vi.fn(() => Promise.reject(new Error("not asked"))),
+  fetchNodeDoctorHistory: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchFabric: vi.fn(),
   fetchMemory: vi.fn(),
   connectMetricsStream: vi.fn(),

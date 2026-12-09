@@ -1673,5 +1673,34 @@
     "installDoctor": "Run the doctor to see whether it can be installed over SSH.",
     "copyCommand": "Copy the command {command}",
     "failed": "Could not read the helper: {error}"
+  },
+  "doctorHistory": {
+    "heading": "Doctor history",
+    "reading": "Reading the doctor's history…",
+    "none": "The doctor has found nothing to keep yet.",
+    "time": "Time",
+    "kind": "Kind",
+    "how": "How",
+    "what": "What",
+    "applied": "applied",
+    "notApplied": "not applied",
+    "older": "Show older",
+    "retention": "The newest {max} rows per node are kept, for {days} days.",
+    "kinds": {
+      "diagnose": "Check",
+      "treat": "Treat",
+      "repair": "Repair",
+      "transition": "Change"
+    },
+    "vias": {
+      "helper": "helper",
+      "ssh": "SSH",
+      "human": "by hand"
+    },
+    "triggers": {
+      "manual": "manual",
+      "mcp": "MCP",
+      "sweep": "sweep"
+    }
   }
 }
