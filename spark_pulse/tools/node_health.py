@@ -157,12 +157,26 @@ def all_health() -> dict[str, dict[str, Any]]:
         }
 
 
+def _one_row(node_id: str) -> dict[str, Any] | None:
+    """One node's row in the shape :func:`all_health` gives, or ``None``."""
+    with session_scope() as db:
+        r = db.get(NodeHealthRow, node_id)
+        if r is None:
+            return None
+        return {
+            "findings": [dict(f) for f in (r.findings or [])],
+            "stale": bool(r.stale) or _sweep_off(),
+            "checked_at": r.checked_at,
+        }
+
+
 def worst_status(node_id: str, rows: dict[str, dict[str, Any]] | None = None) -> str:
     """``broken``, ``warn``, ``unknown`` or ``ok`` for the Nodes list; ``""`` when
     the node has never been swept. The list draws a dot for ``warn`` and
     ``broken`` only. A ``broken`` light finding is a ``warn`` for the
     node, never offline, so the list asks this and maps it."""
-    row = (rows if rows is not None else all_health()).get(node_id)
+    # One node asks for its own row, not the whole table.
+    row = rows.get(node_id) if rows is not None else _one_row(node_id)
     if row is None:
         return ""
     statuses = {f.get("status") for f in row["findings"]}
@@ -191,16 +205,21 @@ def forget(node_id: str) -> None:
 # ── One sweep ────────────────────────────────────────────────────────────────
 
 
-#: Figures that move on their own (counts, sizes, times). Left alone: an Xid
-#: code, and a digit that is part of a name (``nvme0``, ``x2``), because those
-#: say *which* thing is wrong.
-_DIGITS = re.compile(r"(?<!Xid )(?<![A-Za-z0-9\-/.])\d+(?:[.:]\d+)*")
+#: Figures that move on their own: throughput, sizes and durations. A number
+#: that says *which* thing is wrong is kept: every code in an ``Xid ...`` list,
+#: a kernel release, a count of failed items, a drive's name.
+_MOVING = re.compile(
+    r"\d+(?:[.,:]\d+)*(?=\s*(?:pages?|[KMGT]i?B|[KMGT]B|bytes?|MiB|GiB|kB|s\b|ms\b|"
+    r"seconds?|out|tok/s|MB/s|GB/s|Gb/s|%|C\b|W\b))"
+)
+_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?: UTC)?")
 
 
 def _stable(detail: str) -> str:
-    """A sentence without the figures that move: a delta check's counts change
-    on every sweep, while the words, an Xid code and a drive's name stay."""
-    return _DIGITS.sub("#", detail or "")
+    """A sentence without the figures that move on their own, so a delta check's
+    throughput does not publish a frame every sweep while a new Xid code, a
+    different drive or one more failed item still does."""
+    return _MOVING.sub("#", _STAMP.sub("#", detail or ""))
 
 
 def _signature(findings: list[dict[str, Any]], stale: bool) -> tuple:
@@ -217,6 +236,9 @@ def _signature(findings: list[dict[str, Any]], stale: bool) -> tuple:
                     f["status"],
                     f.get("verdict", ""),
                     f.get("remedy", ""),
+                    # A finding's own typed marker is the structured part
+                    # (an offered fix, a persistence mode): no wording needed.
+                    f.get("reading", ""),
                     _stable(f.get("detail", "")),
                 )
                 for f in findings

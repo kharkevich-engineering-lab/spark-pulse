@@ -51,10 +51,16 @@ class TestList:
     def test_one_node_by_id(self, client):
         node = client.get("/api/nodes").json()[0]
         one = client.get(f"/api/nodes/{node['id']}").json()
-        # The listing carries the sweep's verdict (it read the table once for
-        # every node); a single-node route does not read the whole table.
-        assert "health" in node and "health" not in one
-        assert one == {k: v for k, v in node.items() if k != "health"}
+        # Every response that carried the sweep's verdict still does.
+        assert one == node and "health" in one
+
+    def test_an_update_response_carries_the_health_verdict(self, client):
+        node = client.get("/api/nodes").json()[0]
+        updated = client.patch(
+            f"/api/nodes/{node['id']}", json={"schedulable": node["schedulable"]}
+        )
+        assert updated.status_code == 200
+        assert "health" in updated.json()
 
     def test_an_unknown_id_is_a_404(self, client):
         assert client.get("/api/nodes/nope").status_code == 404

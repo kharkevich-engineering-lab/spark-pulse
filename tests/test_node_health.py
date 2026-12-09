@@ -796,24 +796,38 @@ def test_no_checks_is_not_a_node_that_failed_to_answer(monkeypatch):
     assert checks == [] and request.checks == [] and reads == {}
 
 
-def test_a_single_node_route_does_not_read_the_whole_health_table(monkeypatch):
+def test_a_single_node_payload_reads_its_own_row_not_the_whole_table(monkeypatch):
     from types import SimpleNamespace
 
     from spark_pulse import tools
     from spark_pulse.routers import nodes as nodes_router
 
-    calls = []
-    monkeypatch.setattr(
-        tools.node_health, "worst_status", lambda *a, **k: calls.append(a) or "ok"
+    node_health._write(
+        "a",
+        findings=[{"check": "x", "status": "warn", "detail": "d"}],
+        readings={},
+        checked_at=1.0,
+        stale=False,
+        reason="",
+        now=1.0,
     )
+
+    def never():
+        raise AssertionError("the whole table was read for one node")
+
+    monkeypatch.setattr(node_health, "all_health", never)
     monkeypatch.setattr(tools.node_registry, "is_inert_control", lambda n: True)
     node = SimpleNamespace(id="a", to_dict=lambda: {"id": "a"})
-    assert "health" not in nodes_router._node_payload(node)
-    assert calls == []
-    # The listing asks for it, and passes the rows it already holds.
-    rows = {"a": {"findings": []}}
-    assert nodes_router._node_payload(node, rows, with_health=True)["health"] == "ok"
-    assert calls == [("a", rows)]
+    assert nodes_router._node_payload(node)["health"] == "warn"
+    assert (
+        nodes_router._node_payload(SimpleNamespace(id="b", to_dict=lambda: {}))[
+            "health"
+        ]
+        == ""
+    )
+    # The listing passes the rows it already holds.
+    rows = {"a": {"findings": [], "stale": False}}
+    assert nodes_router._node_payload(node, rows)["health"] == "ok"
 
 
 def test_two_threads_asking_for_one_simulated_address_get_one_node():
@@ -868,6 +882,13 @@ def test_the_signature_still_changes_for_a_different_xid_or_drive_but_not_for_sw
     )
     assert sig("gpu-xid", "Xid 79 x1 (newest 2026-12-08 10:00 UTC)") == sig(
         "gpu-xid", "Xid 79 x1 (newest 2026-12-08 11:30 UTC)"
+    )
+    # Every code in an Xid list is kept: a new one publishes.
+    assert sig("gpu-xid", "Xid 79, 94 in the last 24 h") != sig(
+        "gpu-xid", "Xid 79, 94, 95 in the last 24 h"
+    )
+    assert sig("gpu-xid", "kernel 6.17.0-1021-nvidia") != sig(
+        "gpu-xid", "kernel 6.17.0-1032-nvidia"
     )
     # A different Xid code, count or drive does.
     assert sig("gpu-xid", "Xid 79 x1") != sig("gpu-xid", "Xid 13 x1")
