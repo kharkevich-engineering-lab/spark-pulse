@@ -18,6 +18,7 @@
   - [Engines and the registry](/architecture/engines.md)
   - [State and persistence](/architecture/persistence.md)
   - [Control-plane topologies and HA](/architecture/control-plane-ha.md)
+  - [Model transfer, measured](/architecture/model-transfer.md)
 
 - **Reference**
   - [Configuration](/reference/configuration.md)
