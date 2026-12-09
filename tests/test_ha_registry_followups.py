@@ -432,3 +432,30 @@ def test_the_rows_sweep_follows_the_collision_rule_and_a_db_error_is_no_work(
 
     monkeypatch.setattr(library_store, "row_paths", down)
     assert oci._rows_rename_pending() is False
+
+
+def test_a_transport_error_on_start_on_a_node_is_followed_by_a_recreate(monkeypatch):
+    from spark_pulse.config import config
+    from tests.test_registry_placement import FakeService, _host
+
+    monkeypatch.setattr(
+        registry,
+        "_host_node",
+        lambda host: SimpleNamespace(
+            id="node-b", address="10.0.0.2", is_control_plane=False
+        ),
+    )
+    monkeypatch.setitem(config._data, "image_registry", {})
+    _host("node-b")
+    settings = registry.load_settings()
+    service = FakeService()
+    service.containers[settings.container_name] = "exited"
+    inner = registry.AgentRunner(settings, service)
+
+    def runner(argv, timeout=120):
+        if argv[:2] == ["docker", "start"]:
+            return registry.CommandResult(1, "", "agent connection timed out")
+        return inner(argv, timeout)
+
+    state = registry.start(settings, runner)
+    assert state["running"] is True and len(service.runs) == 1

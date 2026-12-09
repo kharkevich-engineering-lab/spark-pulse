@@ -1053,15 +1053,15 @@ def start(
         return status(settings, runner)
     if record is not None and not _is_running(record):
         result = run(["docker", "start", settings.container_name], 60)
-        if not result.ok and not (
-            settings.on_node and result.message.strip() == NO_START_ON_A_NODE
-        ):
+        if not result.ok and not settings.on_node:
             raise RegistryError(
                 f"could not start the registry container: {result.message}"
             )
         # The status is read again and anything not serving is recreated
-        # below, never assumed started. On a node there is no start verb, so
-        # the stopped container is removed there and created afresh.
+        # below, never assumed started. On a node any failed start (no start
+        # verb, an agent that did not answer) is "look again": the stopped
+        # container is removed there and created afresh, and only a registry
+        # that still does not serve after that is an error.
         record = _inspect_container(settings, runner)
         if _serving(record, settings):
             return status(settings, runner)
